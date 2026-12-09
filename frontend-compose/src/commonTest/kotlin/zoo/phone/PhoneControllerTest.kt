@@ -17,7 +17,8 @@ class PhoneControllerTest {
         var ensured = 0
         override fun ensure() { ensured++ }
     }
-    private class Fixture(val scope: CoroutineScope, val deepFilter: DeepFilterSource? = null) {
+    private class Fixture(val scope: CoroutineScope, val deepFilter: DeepFilterSource? = null, val video: Boolean = false) {
+        var cameraPermission = true
         private val scheduler = checkNotNull(scope.coroutineContext[TestCoroutineScheduler])
         val heartbeatSentAt = mutableListOf<Long>()
         val requests = mutableListOf<String>()
@@ -101,7 +102,9 @@ class PhoneControllerTest {
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
         }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
-            saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter, reportCallConnect = { connectReports.add(it) })
+            saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter, reportCallConnect = { connectReports.add(it) },
+            videoSupported = video, cameraSupported = video, prepareCamera = { check(cameraPermission) },
+            videoLabels = { obj("you" to "自分") })
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
     private fun roomWith(vararg sessions: String, mode: String = "mesh") = obj(
@@ -415,6 +418,74 @@ class PhoneControllerTest {
         assertTrue("POST /api/channels/general/call/leave" in f.requests)
         assertFalse(f.controller.roomConnected)
         f.controller.close()
+    }
+
+    @Test fun cameraIsSentThroughTheEngineThenTheStateAndStopsInSfuRooms() = runTest {
+        val f = Fixture(backgroundScope, video = true)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"), obj("session_id" to "other"))), "max_participants" to 6, "mode" to "mesh"))
+        runCurrent()
+        // 申告と同じ値をエンジンに渡す
+        assertTrue(f.payloads.first().flag("video"))
+        assertEquals("自分", f.payloads.first()["video_labels"]?.jsonObject?.text("you"))
+        // エンジンの検査が通るまでは、カメラを使わない
+        f.controller.toggleCamera(); runCurrent()
+        assertFalse("video.camera" in f.commands)
+        f.events.getValue("channel")("video_available", obj("available" to true))
+        f.controller.toggleCamera(); runCurrent()
+        assertEquals(obj("on" to true, "facing" to "user"), f.payloads[f.commands.lastIndexOf("video.camera")])
+        assertTrue(f.controller.cameraOn)
+        assertTrue(f.controller.videoVisible)
+        assertEquals(obj("session_id" to "id-2", "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
+        f.controller.switchCamera(); runCurrent()
+        assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
+        assertEquals("environment", f.controller.cameraFacing)
+        f.events.getValue("channel")("video_tiles", obj("remote" to 1, "local" to true))
+        assertEquals(1, f.controller.remoteVideoTiles)
+        // SFU の部屋では映像を送らない
+        f.streamEvent!!("mode_changed", obj("mode" to "sfu", "max_participants" to 50)); runCurrent()
+        assertFalse(f.controller.cameraOn)
+        assertTrue(f.controller.sfuRoom)
+        val sent = f.commands.count { it == "video.camera" }
+        f.controller.toggleCamera(); runCurrent()
+        assertEquals(sent, f.commands.count { it == "video.camera" })
+        f.controller.hangup(); runCurrent()
+        assertFalse(f.controller.videoAvailable)
+        assertEquals(0, f.controller.remoteVideoTiles)
+        f.controller.close()
+    }
+
+    @Test fun cameraFailureIsShownAndTheStateIsTurnedOffWhenTheEngineStopsIt() = runTest {
+        val f = Fixture(backgroundScope, video = true)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"))), "max_participants" to 6))
+        runCurrent()
+        f.events.getValue("channel")("video_available", obj("available" to true))
+        // 権限を拒否した
+        f.cameraPermission = false
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraError)
+        assertFalse(f.controller.cameraOn)
+        assertFalse("video.camera" in f.commands)
+        assertFalse(f.controller.cameraBusy)
+        f.controller.clearCameraError()
+        f.cameraPermission = true
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        // 権限の取り消しなどで、エンジンがカメラを止めた
+        f.events.getValue("channel")("camera_ended", obj()); runCurrent()
+        assertFalse(f.controller.cameraOn)
+        assertEquals(obj("session_id" to "id-2", "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
+        // 映像に対応しない端末では、申告しない値をエンジンに渡す
+        f.controller.hangup(); runCurrent()
+        f.controller.close()
+        val plain = Fixture(backgroundScope)
+        plain.controller.callChannel("general", "General"); runCurrent()
+        plain.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"))), "max_participants" to 6)); runCurrent()
+        assertFalse(plain.payloads.first().flag("video"))
+        plain.controller.close()
     }
 
     @Test fun diagnosticsAreCollectedOnlyWhileWatchedAndKeepOnlyPresentPeers() = runTest {

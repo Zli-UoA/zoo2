@@ -1,0 +1,170 @@
+import { expect, it, vi } from "vite-plus/test";
+import { AudioCallMedia } from "../lib/call/audio-media";
+import { probeMeshVideo, unpackSdp } from "../lib/call/rtc-video";
+
+function canvasTrack() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 90;
+  const ctx = canvas.getContext("2d")!;
+  let frame = 0;
+  const timer = setInterval(() => {
+    ctx.fillStyle = frame++ % 2 ? "#f00" : "#00f";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }, 50);
+  const track = canvas.captureStream(15).getVideoTracks()[0];
+  return { track, stop: () => clearInterval(timer) };
+}
+
+type Route = (event: string, payload?: unknown) => void;
+
+/** 2 つのエンジンの間でシグナルを直接つなぐ（バックエンドは中身を見ないので、そのまま渡す）。 */
+async function pair(videoA: boolean, videoB: boolean, capableA = videoA, capableB = videoB) {
+  const context = new AudioContext();
+  const stream = () => new MediaStream(context.createMediaStreamDestination().stream.getTracks());
+  const signals: { from: string; signal: Record<string, unknown> }[] = [];
+  let a!: AudioCallMedia;
+  let b!: AudioCallMedia;
+  const route =
+    (from: string, target: () => AudioCallMedia): Route =>
+    (event, payload) => {
+      if (event !== "signal") {
+        signals.push({ from, signal: { type: `event:${event}` } });
+        return;
+      }
+      const signal = (payload as { signal: Record<string, unknown> }).signal;
+      signals.push({ from, signal });
+      void target().event("signal", { from_session_id: from, signal });
+    };
+  a = new AudioCallMedia(
+    "a",
+    [],
+    route("a", () => b),
+    async () => stream(),
+    false,
+    undefined,
+    {
+      keepRoomOpen: true,
+      video: { enabled: videoA },
+    },
+  );
+  b = new AudioCallMedia(
+    "b",
+    [],
+    route("b", () => a),
+    async () => stream(),
+    false,
+    undefined,
+    {
+      keepRoomOpen: true,
+      video: { enabled: videoB },
+    },
+  );
+  await a.start();
+  await b.start();
+  const participants = [
+    { session_id: "a", user_id: "alice", video_capable: capableA },
+    { session_id: "b", user_id: "bob", video_capable: capableB },
+  ];
+  await b.event("room_state", { participants });
+  await a.event("room_state", { participants });
+  const close = async () => {
+    a.close();
+    b.close();
+    await context.close();
+  };
+  return { a, b, signals, close };
+}
+
+it("negotiates camera and screen transceivers with a compressed offer, like the web client", async () => {
+  expect(await probeMeshVideo()).toBe(true);
+  const { a, b, signals, close } = await pair(true, true);
+  const camera = canvasTrack();
+  try {
+    await vi.waitFor(
+      () => {
+        expect(b.videoPeers()).toHaveLength(1);
+        expect(a.videoPeers()[0]?.pc.signalingState).toBe("stable");
+      },
+      { timeout: 10_000 },
+    );
+    const offer = signals.find((s) => s.signal.type === "offer")!.signal;
+    expect(offer.sdp).toBeUndefined();
+    expect(typeof offer.z).toBe("string");
+    const sent = a.videoPeers()[0].video;
+    expect(offer.mids).toEqual({ camera: sent.camera.mid, screen: sent.screen.mid });
+    expect((await unpackSdp(offer.z as string)).match(/^m=video/gm)).toHaveLength(2);
+    const answer = signals.find((s) => s.signal.type === "answer")!.signal;
+    expect(typeof answer.z).toBe("string");
+    expect((await unpackSdp(answer.z as string)).match(/^m=video/gm)).toHaveLength(2);
+    // アンサー側は、オファーの mids で同じ transceiver を対応付ける
+    const adopted = b.videoPeers()[0].video;
+    expect(adopted.camera.mid).toBe(sent.camera.mid);
+    expect(adopted.screen.mid).toBe(sent.screen.mid);
+    expect(adopted.camera.direction).toBe("sendrecv");
+
+    // オン・オフは replaceTrack だけで行い、再ネゴシエーションしない
+    const before = signals.length;
+    expect(await a.setLocalVideo("camera", camera.track)).toBe(true);
+    expect(sent.camera.sender.track).toBe(camera.track);
+    expect(sent.screen.sender.track).toBeNull();
+    expect(await a.setLocalVideo("camera", null)).toBe(true);
+    expect(sent.camera.sender.track).toBeNull();
+    expect(signals.slice(before).filter((s) => s.signal.type === "offer")).toHaveLength(0);
+  } finally {
+    camera.stop();
+    camera.track.stop();
+    await close();
+  }
+});
+
+it("answers a video offer audio-only when this side has no video, like the web client", async () => {
+  // b は映像に対応していない（申告したが検査が通らなかった）。Web と同じく、映像の transceiver を採らずに答える
+  const { a, b, signals, close } = await pair(true, false, true, true);
+  try {
+    await vi.waitFor(() => expect(a.peerConnections()[0]?.[1].signalingState).toBe("stable"), {
+      timeout: 10_000,
+    });
+    const answer = signals.find((s) => s.signal.type === "answer")!.signal;
+    expect(answer.z).toBeUndefined();
+    expect(typeof answer.sdp).toBe("string");
+    expect(b.videoPeers()).toHaveLength(0);
+  } finally {
+    await close();
+  }
+});
+
+it("re-offers audio only after video_declined", async () => {
+  const { a, signals, close } = await pair(true, true);
+  try {
+    await vi.waitFor(() => expect(a.videoPeers()[0]?.pc.signalingState).toBe("stable"), {
+      timeout: 10_000,
+    });
+    await a.event("signal", { from_session_id: "b", signal: { type: "video_declined" } });
+    await vi.waitFor(() => {
+      const offers = signals.filter((s) => s.from === "a" && s.signal.type === "offer");
+      expect(offers).toHaveLength(2);
+      expect(offers[1].signal.sdp).toEqual(expect.any(String));
+      expect(offers[1].signal.z).toBeUndefined();
+    });
+    await vi.waitFor(() => expect(a.peerConnections()[0]?.[1].signalingState).toBe("stable"), {
+      timeout: 10_000,
+    });
+    expect(a.videoPeers()).toHaveLength(0);
+  } finally {
+    await close();
+  }
+});
+
+it("offers audio only to a peer that did not declare video", async () => {
+  const { a, signals, close } = await pair(true, true, true, false);
+  try {
+    await vi.waitFor(() => expect(signals.some((s) => s.signal.type === "offer")).toBe(true));
+    const offer = signals.find((s) => s.signal.type === "offer")!.signal;
+    expect(offer.z).toBeUndefined();
+    expect(offer.sdp).not.toMatch(/^m=video/m);
+    expect(a.videoPeers()).toHaveLength(0);
+  } finally {
+    await close();
+  }
+});

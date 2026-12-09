@@ -5,10 +5,24 @@ import {
   answerAudioOffer,
   applyAudioAnswer,
   addAudioCandidate,
+  flushAudioCandidates,
   closePeerConnection,
   replaceSenderTrack,
 } from "./rtc-audio";
 import { adoptMicrophone } from "./denoise/pipeline";
+import {
+  addVideoTransceivers,
+  adoptVideoTransceivers,
+  isVideoMids,
+  MAX_SIGNAL_BYTES,
+  packSdp,
+  type PeerVideo,
+  sdpOfSignal,
+  signalBytes,
+  VIDEO_SLOTS,
+  type VideoSlot,
+  videoMidsOf,
+} from "./rtc-video";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 
@@ -18,7 +32,17 @@ interface Peer {
   audio: HTMLAudioElement;
   candidates: RTCIceCandidateInit[];
   bitrateTimer?: number;
-  answer?: { offer: string; sdp: string };
+  answer?: { offer: string; signal: Record<string, unknown> };
+  /** 映像の transceiver（docs/calls.md「ビデオと画面共有」）。双方が映像に対応しているときだけある。 */
+  video?: PeerVideo;
+}
+
+/** 映像の送受信の設定。Android の通話エンジンが使う（SIP は使わない）。 */
+export interface AudioCallVideoOptions {
+  /** この通話で映像に対応すると申告したか（`GET /call/stream?video=1`）。申告と同じ値にする。 */
+  enabled: boolean;
+  /** 相手ごとの映像の transceiver・受信トラックが変わった。 */
+  onChange?: () => void;
 }
 export class AudioCallMedia {
   private stream: MediaStream | null = null;
@@ -35,6 +59,10 @@ export class AudioCallMedia {
   private hadRemote = false;
   private connected = false;
   private offerer: string | undefined;
+  // 映像: 相手の申告（video_capable）、音声だけにした相手、送っているカメラ・画面
+  private videoCapable = new Map<string, boolean>();
+  private audioOnly = new Set<string>();
+  private localVideo: Record<VideoSlot, MediaStreamTrack | null> = { camera: null, screen: null };
   constructor(
     private session: string,
     private iceServers: RTCIceServer[],
@@ -45,8 +73,15 @@ export class AudioCallMedia {
     private options: {
       keepRoomOpen?: boolean;
       onPeerState?: (id: string, state: RTCPeerConnectionState) => void;
+      video?: AudioCallVideoOptions;
     } = {},
   ) {}
+  private get videoEnabled() {
+    return this.options.video?.enabled === true;
+  }
+  private videoChanged() {
+    if (!this.closed) this.options.video?.onChange?.();
+  }
   async start() {
     const stream = await this.acquire();
     if (this.closed) {
@@ -129,8 +164,16 @@ export class AudioCallMedia {
     closePeerConnection(peer.pc);
     peer.audio.pause();
     peer.audio.srcObject = null;
+    if (peer.video) this.videoChanged();
   }
-  private peer(id: string): Peer {
+  /** 相手との接続を閉じて忘れる（音声だけで作り直すとき）。 */
+  private dropPeer(id: string) {
+    const p = this.peers.get(id);
+    if (!p) return;
+    this.peers.delete(id);
+    this.closePeer(p);
+  }
+  private peer(id: string, withVideo = false): Peer {
     const existing = this.peers.get(id);
     if (existing) return existing;
     if (!this.stream || this.closed || this.peers.size >= 5 || this.left.has(id))
@@ -144,11 +187,22 @@ export class AudioCallMedia {
     this.hadRemote = true;
     const [track] = this.stream.getAudioTracks();
     const sender = track && pc.addTrack(track, this.stream);
+    // オファー側だけが映像の transceiver を足す。アンサー側は相手のオファーから受け取る（adoptVideo）。
+    if (withVideo) {
+      peer.video = addVideoTransceivers(pc);
+      void this.attachLocalVideo(peer);
+      this.videoChanged();
+    }
     pc.onicecandidate = (event) => {
       if (event.candidate && !this.closed)
         this.signal(id, { type: "candidate", candidate: event.candidate.toJSON() });
     };
     pc.ontrack = (event) => {
+      // 映像は transceiver の受信側から直接取る（videoPeers）。音声の再生先を映像で上書きしない。
+      if (event.track.kind !== "audio") {
+        this.videoChanged();
+        return;
+      }
       audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       void this.prepareAudio(audio)
         .then(() => {
@@ -208,19 +262,60 @@ export class AudioCallMedia {
   private async join({
     session_id: id,
     user_id: userId,
+    video_capable: videoCapable,
   }: {
     session_id: string;
     user_id?: string;
+    video_capable?: boolean;
   }) {
     if (userId && !this.left.has(id) && id !== this.session) this.participantUsers.set(id, userId);
+    if (id !== this.session) this.videoCapable.set(id, videoCapable === true);
     if (id === this.session || this.left.has(id) || this.peers.has(id)) return;
     this.members.add(id);
     this.hadRemote = true;
-    if (this.offerer ? this.offerer === this.session : this.session < id) {
-      const p = this.peer(id);
-      const offer = await createAudioOffer(p.pc);
+    if (this.isOfferer(id)) await this.offer(id);
+  }
+  private isOfferer(id: string) {
+    return this.offerer ? this.offerer === this.session : this.session < id;
+  }
+  /**
+   * 相手へオファーを送る。双方が映像に対応していれば、映像の m-line を足し、SDP を圧縮して送る（Web の
+   * sendMeshOffer と同じ形 `{type, z, mids}`）。上限（MAX_SIGNAL_BYTES）を超えるなら、音声だけで作り直す。
+   */
+  private async offer(id: string) {
+    const withVideo =
+      this.videoEnabled && this.videoCapable.get(id) === true && !this.audioOnly.has(id);
+    const p = this.peer(id, withVideo);
+    const offer = await createAudioOffer(p.pc);
+    if (this.closed || this.peers.get(id) !== p) return;
+    if (!withVideo) {
       this.signal(id, { type: "offer", sdp: offer.sdp });
+      return;
     }
+    const mids = p.video ? videoMidsOf(p.video) : null;
+    let signal: Record<string, unknown> | null = null;
+    if (mids && offer.sdp) {
+      try {
+        const packed = { type: "offer", z: await packSdp(offer.sdp), mids };
+        // signal_id（送信時に付ける）の分を見込む
+        if (signalBytes(packed) + 64 <= MAX_SIGNAL_BYTES) signal = packed;
+      } catch {
+        signal = null;
+      }
+    }
+    if (this.closed || this.peers.get(id) !== p) return;
+    if (signal) {
+      this.signal(id, signal);
+      return;
+    }
+    await this.reofferAudioOnly(id);
+  }
+  /** 映像付きでつなげない相手と、音声だけのオファーでつなぎ直す（オファー側だけ）。 */
+  private async reofferAudioOnly(id: string) {
+    if (!this.isOfferer(id) || this.audioOnly.has(id) || this.left.has(id)) return;
+    this.audioOnly.add(id);
+    this.dropPeer(id);
+    await this.offer(id);
   }
   private async handle(event: string, data: Record<string, unknown>) {
     if (this.closed) return;
@@ -236,6 +331,8 @@ export class AudioCallMedia {
       this.left.add(id);
       this.members.delete(id);
       this.participantUsers.delete(id);
+      this.videoCapable.delete(id);
+      this.audioOnly.delete(id);
       const p = this.peers.get(id);
       if (p) {
         this.closePeer(p);
@@ -247,20 +344,74 @@ export class AudioCallMedia {
       const id = data.from_session_id as string;
       if (!id || id === this.session || this.left.has(id)) return;
       if (!data.signal || typeof data.signal !== "object" || Array.isArray(data.signal)) return;
-      const s = data.signal as { type?: unknown; sdp?: unknown; candidate?: RTCIceCandidateInit };
-      if (s.type === "offer" && typeof s.sdp === "string" && s.sdp) {
-        const p = this.peer(id);
-        if (p.answer?.offer === s.sdp) {
-          this.signal(id, { type: "answer", sdp: p.answer.sdp });
+      const s = data.signal as {
+        type?: unknown;
+        sdp?: unknown;
+        z?: unknown;
+        mids?: unknown;
+        candidate?: RTCIceCandidateInit;
+      };
+      const sdp = s.type === "offer" || s.type === "answer" ? await sdpOfSignal(s) : null;
+      if (this.closed || this.left.has(id)) return;
+      if (s.type === "offer" && !sdp && typeof s.z === "string") {
+        // 圧縮した SDP を展開できない。オファー側に音声だけで作り直してもらう
+        this.signal(id, { type: "video_declined" });
+      } else if (
+        s.type === "video_declined" ||
+        // 圧縮したアンサーを展開できない
+        (s.type === "answer" && !sdp && typeof s.z === "string")
+      ) {
+        await this.reofferAudioOnly(id);
+      } else if (s.type === "offer" && sdp) {
+        let p = this.peers.get(id);
+        if (p?.answer?.offer === sdp) {
+          this.signal(id, p.answer.signal);
           return;
         }
-        const answer = await answerAudioOffer(p.pc, s.sdp, p.candidates);
-        p.answer = { offer: s.sdp, sdp: answer.sdp! };
-        this.signal(id, { type: "answer", sdp: answer.sdp });
-      } else if (s.type === "answer" && typeof s.sdp === "string" && s.sdp) {
+        // 相手が接続を作り直した（音声だけのオファーなど）。古い接続には重ねない
+        if (p?.pc.remoteDescription) {
+          this.dropPeer(id);
+          p = undefined;
+        }
+        p ??= this.peer(id);
+        const mids = this.videoEnabled && isVideoMids(s.mids) ? s.mids : null;
+        let answer: RTCSessionDescriptionInit;
+        if (mids) {
+          await p.pc.setRemoteDescription({ type: "offer", sdp });
+          // 相手が映像の m-line を付けてきたら、その transceiver から送受信する
+          const video = adoptVideoTransceivers(p.pc, mids);
+          if (video) {
+            p.video = video;
+            await this.attachLocalVideo(p);
+            this.videoChanged();
+          }
+          await flushAudioCandidates(p.pc, p.candidates);
+          answer = await p.pc.createAnswer();
+          await p.pc.setLocalDescription(answer);
+        } else answer = await answerAudioOffer(p.pc, sdp, p.candidates);
+        if (this.closed || this.peers.get(id) !== p) return;
+        let signal: Record<string, unknown> | null = { type: "answer", sdp: answer.sdp };
+        if (p.video && answer.sdp) {
+          try {
+            const packed = { type: "answer", z: await packSdp(answer.sdp) };
+            // signal_id（送信時に付ける）の分を見込む
+            signal = signalBytes(packed) + 64 <= MAX_SIGNAL_BYTES ? packed : null;
+          } catch {
+            signal = null;
+          }
+        }
+        if (!signal) {
+          // 映像付きのアンサーを送れない。オファー側に音声だけで作り直してもらう
+          this.signal(id, { type: "video_declined" });
+          return;
+        }
+        p.answer = { offer: sdp, signal };
+        this.signal(id, signal);
+      } else if (s.type === "answer" && sdp) {
         const p = this.peers.get(id);
         if (p?.pc.signalingState !== "have-local-offer") return;
-        await applyAudioAnswer(p.pc, s.sdp, p.candidates);
+        await applyAudioAnswer(p.pc, sdp, p.candidates);
+        if (p.video) void this.applyVideoEncodings(p);
       } else if (
         s.type === "candidate" &&
         s.candidate &&
@@ -374,6 +525,82 @@ export class AudioCallMedia {
     adoptMicrophone(stream);
     return true;
   }
+  /** 送信中のカメラ・画面を、相手の transceiver に付ける（途中参加・作り直しのとき）。 */
+  private async attachLocalVideo(peer: Peer) {
+    const video = peer.video;
+    if (!video) return;
+    for (const slot of VIDEO_SLOTS) {
+      // 差し替えを待つ間に送る track が変わったら、今の track で付け直す
+      for (let i = 0; i < 3; i++) {
+        const track = this.localVideo[slot];
+        if (video[slot].sender.track === track) break;
+        await replaceSenderTrack(peer.pc, video[slot].sender, track).catch(() => false);
+      }
+    }
+    await this.applyVideoEncodings(peer);
+  }
+  /** 映像の送信の設定を決める（media-quality.ts）。Android のエンジンが段階を渡す。 */
+  videoEncoder: ((id: string, slot: VideoSlot, sender: RTCRtpSender) => Promise<void>) | undefined;
+  private async applyVideoEncodings(peer: Peer) {
+    const video = peer.video;
+    const encode = this.videoEncoder;
+    if (!video || !encode) return;
+    const id = [...this.peers].find(([, p]) => p === peer)?.[0];
+    if (!id) return;
+    await Promise.all(
+      VIDEO_SLOTS.map((slot) =>
+        video[slot].sender.track
+          ? encode(id, slot, video[slot].sender).catch(() => {})
+          : Promise.resolve(),
+      ),
+    );
+  }
+  /**
+   * 送るカメラ・画面を差し替える（null で止める）。再ネゴシエーションはしない。どれかの相手が差し替えを
+   * 拒んだら、差し替えた相手を前の track へ戻して false を返す（呼び出し側が新しい track を止める）。
+   */
+  async setLocalVideo(slot: VideoSlot, track: MediaStreamTrack | null): Promise<boolean> {
+    if (this.closed) return false;
+    const previous = this.localVideo[slot];
+    this.localVideo[slot] = track;
+    const peers = [...this.peers.values()].filter((p) => p.video);
+    const results = await Promise.all(
+      peers.map((p) =>
+        replaceSenderTrack(p.pc, p.video![slot].sender, track).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    );
+    if (this.closed) return false;
+    if (track && results.some((ok) => !ok)) {
+      if (this.localVideo[slot] === track) this.localVideo[slot] = previous;
+      await Promise.all(
+        [...this.peers.values()].map((p) =>
+          p.video && p.video[slot].sender.track === track
+            ? replaceSenderTrack(p.pc, p.video[slot].sender, previous).catch(() => false)
+            : Promise.resolve(false),
+        ),
+      );
+      return false;
+    }
+    await Promise.all(peers.map((p) => this.applyVideoEncodings(p)));
+    return true;
+  }
+  /** 映像を送受信している相手（session ID・transceiver・接続）。 */
+  videoPeers(): { id: string; video: PeerVideo; pc: RTCPeerConnection }[] {
+    return Array.from(this.peers)
+      .filter(([, p]) => p.video)
+      .map(([id, p]) => ({ id, video: p.video!, pc: p.pc }));
+  }
+  /** 段階が変わった相手の送信の設定をやり直す。 */
+  async refreshVideoEncodings(ids?: string[]) {
+    await Promise.all(
+      Array.from(this.peers)
+        .filter(([id, p]) => p.video && (!ids || ids.includes(id)))
+        .map(([, p]) => this.applyVideoEncodings(p)),
+    );
+  }
   mute(muted: boolean) {
     // 差し替え中は、まだ古いトラックを送っている送信側があるので、古いマイクにも反映する
     for (const stream of [this.stream, this.replacing, this.cancelling]) {
@@ -390,6 +617,7 @@ export class AudioCallMedia {
     this.cancelling = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
+    this.localVideo = { camera: null, screen: null };
     this.peers.forEach((p) => this.closePeer(p));
     this.peers.clear();
     this.early.clear();

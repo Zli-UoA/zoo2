@@ -14,6 +14,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -79,10 +85,16 @@ internal fun CallAvatar(
 }
 
 @Composable
-internal fun CallToggle(label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, toggle: () -> Unit) {
+internal fun CallToggle(
+    label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, enabled: Boolean = true,
+    /** 読み上げの名前。ラベルだけでは操作が分からないとき（カメラのオン・オフなど）に渡す。 */
+    description: String? = null, toggle: () -> Unit,
+) {
     Column(
         Modifier.widthIn(min = 76.dp).heightIn(min = AndroidControlSize.target)
-            .toggleable(active, role = Role.Switch) { toggle() }.padding(vertical = 4.dp),
+            .toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
+            .alpha(if (enabled) 1f else .45f).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -209,7 +221,9 @@ internal fun CallPage(
     val status = call.participantCount?.let {
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
     } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val video = call.video.takeIf { !call.incoming && call.active }
+    if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
+    else BoxWithConstraints(Modifier.fillMaxSize()) {
         val detail = if (call.incomingChannel.isBlank()) call.caller else {
             val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
             "#${call.incomingChannel}\n$caller"
@@ -235,18 +249,7 @@ internal fun CallPage(
                     IncomingCallAction(answerLabel, UiIcon.Phone, Color(0xff1b743d), colors) { dispatch(AndroidUiAction.Answer) }
                     IncomingCallAction(dismissLabel, UiIcon.PhoneOff, Color(0xffbc3037), colors) { dispatch(AndroidUiAction.HangUp) }
                 }
-            } else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (call.active) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
-                    CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
-                        dispatch(AndroidUiAction.MuteCall)
-                    }
-                    CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
-                        dispatch(AndroidUiAction.SpeakerCall)
-                    }
-                }
-                TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
-                    icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
-            }
+            } else CallControls(call, colors, dispatch)
         }
     }
 
@@ -256,6 +259,79 @@ internal fun CallPage(
         CallSheet.Invites -> call.invites?.let { InviteSheet(it, colors, close, dispatch) }
         CallSheet.AudioProcessing -> call.audioProcessing?.let { AudioProcessingSheet(it, colors, close, dispatch) }
         null -> Unit
+    }
+}
+
+/** 通話中の操作（ミュート・スピーカー・カメラ）と終了。音声だけの画面と映像の画面で共有する。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+    Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 4 つ並ぶと狭い幅に収まらないので、折り返す
+        if (call.active) FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(if (call.camera != null) 8.dp else 20.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+                dispatch(AndroidUiAction.MuteCall)
+            }
+            CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
+                dispatch(AndroidUiAction.SpeakerCall)
+            }
+            call.camera?.let { camera ->
+                CallToggle(androidLabel("call.cameraLabel", "カメラ"), if (camera.on) UiIcon.Videocam else UiIcon.VideocamOff, camera.on, colors,
+                    enabled = camera.enabled && !camera.busy,
+                    description = if (camera.on) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
+                    dispatch(AndroidUiAction.ToggleCamera)
+                }
+                if (camera.on) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
+                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える")) {
+                    dispatch(AndroidUiAction.SwitchCamera)
+                }
+            }
+        }
+        call.camera?.let { camera ->
+            val message = when {
+                camera.error -> androidLabel("call.cameraFailed", "カメラを開始できませんでした。")
+                !camera.enabled -> camera.disabledReason
+                else -> null
+            }
+            if (message != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                if (camera.error) UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary,
+                    { dispatch(AndroidUiAction.DismissCameraError) })
+            }
+        }
+        TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+            icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
+    }
+}
+
+/**
+ * 映像がある通話の画面。相手の映像タイルと自分のカメラ（通話エンジンの WebView が描く）を上に広く取り、
+ * 操作は音声だけの画面と同じものを下に置く。
+ */
+@Composable
+private fun VideoCallPage(
+    call: AndroidScreen.Call, status: String, video: @Composable () -> Unit, colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit, openSheet: (CallSheet) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            CallMenu(call, colors, dispatch, openSheet)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
+        CallControls(call, colors, dispatch)
     }
 }
 

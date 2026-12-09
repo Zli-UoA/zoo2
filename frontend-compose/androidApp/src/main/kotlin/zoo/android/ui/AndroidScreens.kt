@@ -334,7 +334,11 @@ internal sealed interface AndroidScreen {
         val status: String? = null, val connection: CallConnection? = null, val invites: CallInvites? = null,
         val participantCount: Int? = null, val channelRoom: Boolean = false, val incomingChannel: String = "",
         /** 通話中の三点メニューから開く音声処理の項目（設定の子画面と同じ）。null なら項目を出さない。 */
-        val audioProcessing: List<SettingsGroup>? = null) : AndroidScreen
+        val audioProcessing: List<SettingsGroup>? = null,
+        /** カメラの操作。null なら出さない（映像に非対応の端末・通話・着信中）。 */
+        val camera: CallCamera? = null,
+        /** 映像の面（通話エンジンが描く映像タイル）。映像がないときは null。 */
+        val video: (@Composable () -> Unit)? = null) : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {
@@ -415,6 +419,9 @@ internal sealed interface AndroidUiAction {
     data class CancelCallInvite(val id: String) : AndroidUiAction
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction
+    data object ToggleCamera : AndroidUiAction
+    data object SwitchCamera : AndroidUiAction
+    data object DismissCameraError : AndroidUiAction
     /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
     data class WatchCallDiagnostics(val on: Boolean) : AndroidUiAction
     data object Back : AndroidUiAction
@@ -2158,3 +2165,15 @@ internal fun ProgressStrip(active: Boolean, color: androidx.compose.ui.graphics.
         if (active) LinearProgressIndicator(Modifier.fillMaxSize(), color = color)
     }
 }
+
+/**
+ * 通話のカメラ（docs/calls.md「ビデオと画面共有」）。[enabled] が false のときはボタンを無効にして
+ * [disabledReason] を出す（SFU の部屋など）。
+ */
+internal data class CallCamera(
+    val on: Boolean,
+    val busy: Boolean,
+    val enabled: Boolean,
+    val error: Boolean = false,
+    val disabledReason: String? = null,
+)

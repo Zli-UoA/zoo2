@@ -1,0 +1,411 @@
+/**
+ * Android の通話エンジンの映像（docs/calls.md「ビデオと画面共有」）。
+ *
+ * カメラの取得と送信、通信状況に応じた画質の段階（media-quality.ts。Web と同じ表）、映像タイルの描画を持つ。
+ * 映像はエンジンの WebView の中で描き、Kotlin はその WebView を通話画面に埋め込む（PhoneWebView.kt）。
+ * 画面共有は送らない（Android の WebView に getDisplayMedia がないため）。相手の画面共有は受けて出す。
+ */
+import type { AudioCallMedia } from "../lib/call/audio-media";
+import {
+  effectiveLevel,
+  encodingFor,
+  LinkQuality,
+  lowerLevel,
+  QUALITY_POLL_MS,
+  type QualityLevel,
+  sampleLink,
+} from "../lib/call/media-quality";
+import { applyVideoEncoding, CAMERA_CAPTURE, type VideoSlot } from "../lib/call/rtc-video";
+
+export type CameraFacing = "user" | "environment";
+
+/** 映像タイルに出す相手。Kotlin から届く通話のイベント（room_state・participant_*）から作る。 */
+export interface VideoParticipant {
+  session_id: string;
+  name: string;
+  is_video_on: boolean;
+  is_screen_sharing: boolean;
+}
+
+/** タイルの文言。WebView には翻訳がないので、Kotlin が rtc.start で渡す。 */
+export interface VideoLabels {
+  you: string;
+  /** `{{name}}` を相手の名前に置き換える。 */
+  screenOf: string;
+  qualityMedium: string;
+  qualityLow: string;
+  qualityPaused: string;
+}
+
+export function parseVideoLabels(value: unknown): VideoLabels {
+  const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const text = (key: string, fallback: string) =>
+    typeof v[key] === "string" && v[key] ? (v[key] as string) : fallback;
+  return {
+    you: text("you", "You"),
+    screenOf: text("screen_of", "{{name}}'s screen"),
+    qualityMedium: text("quality_medium", ""),
+    qualityLow: text("quality_low", ""),
+    qualityPaused: text("quality_paused", ""),
+  };
+}
+
+/** CPU が足りないと見たら、この間は全員の送信を抑えたままにする（Web と同じ）。 */
+const CPU_HOLD_MS = 30_000;
+
+interface Tile {
+  root: HTMLDivElement;
+  video: HTMLVideoElement;
+  label: HTMLSpanElement;
+  note: HTMLSpanElement;
+}
+
+export class AndroidVideo {
+  private camera: MediaStreamTrack | null = null;
+  private facing: CameraFacing = "user";
+  private queue: Promise<void> = Promise.resolve();
+  private closed = false;
+  private quality = new Map<string, LinkQuality>();
+  private applied = new Map<string, QualityLevel>();
+  private cpuLimited = false;
+  private cpuHoldUntil = 0;
+  private lastCount = -1;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private inFlight = false;
+  private sendLevel: QualityLevel | null = null;
+  private stage: HTMLDivElement | null = null;
+  private tiles = new Map<string, Tile>();
+  private lastTiles = "";
+
+  constructor(
+    private media: AudioCallMedia,
+    private emit: (event: string, payload?: unknown) => void,
+    private labels: VideoLabels,
+    private participants: () => VideoParticipant[],
+  ) {
+    media.videoEncoder = (id, slot, sender) => this.encode(id, slot, sender);
+  }
+
+  /** カメラのオン・オフと切り替え。1 本のキューで順に処理する（Web と同じ）。失敗は呼び出し側へ返す。 */
+  setCamera(on: boolean, facing: CameraFacing = this.facing): Promise<void> {
+    // 止めるときはキューを待たずに送信を止める（Web と同じ）
+    if (!on) this.stopCamera();
+    const run = this.queue.then(async () => {
+      if (this.closed) return;
+      if (!on) {
+        this.stopCamera();
+        return;
+      }
+      if (this.camera && this.facing === facing && this.camera.readyState === "live") return;
+      // 多くの端末は 2 台のカメラを同時に開けないので、前のカメラを止めてから開く
+      this.stopCamera();
+      const track = await openCamera(facing);
+      if (this.closed) {
+        track.stop();
+        return;
+      }
+      this.camera = track;
+      this.facing = facing;
+      track.onended = () => {
+        // 権限の取り消し・バックグラウンドでの停止など。状態をオフに戻す
+        if (this.camera !== track) return;
+        this.stopCamera();
+        this.emit("camera_ended", {});
+      };
+      if (!(await this.media.setLocalVideo("camera", track))) {
+        if (this.camera === track) this.stopCamera();
+        throw new Error("camera replacement failed");
+      }
+      this.watchQuality();
+      this.render();
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** 送っているカメラを止める（SFU への切り替え・退出でも呼ぶ）。 */
+  stopCamera() {
+    const track = this.camera;
+    if (!track) return;
+    this.camera = null;
+    track.onended = null;
+    track.stop();
+    void this.media.setLocalVideo("camera", null);
+    this.stopQuality();
+    this.render();
+  }
+
+  get cameraOn() {
+    return this.camera !== null;
+  }
+
+  private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
+    const level = this.quality.get(id)?.level ?? "high";
+    const count = this.media.videoPeers().length;
+    await applyVideoEncoding(sender, slot, encodingFor(slot, level, count, this.cpuLimited));
+    // 設定できたときだけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
+    this.applied.set(`${id}:${slot}`, effectiveLevel(level, count, this.cpuLimited));
+  }
+
+  /**
+   * 送信の段階のポーリング（docs/calls.md「ポーリング」）。必要な理由: 送信側の統計は通知されない。
+   * 頻度: 2 秒ごと、前の取得が終わる前には始めない。動く条件: カメラを送っている間。
+   * 止まる条件: カメラを止めた・SFU に移った・退出した。
+   */
+  private watchQuality() {
+    if (this.timer !== undefined) return;
+    this.timer = setInterval(() => void this.tick(), QUALITY_POLL_MS);
+  }
+
+  private stopQuality() {
+    if (this.timer !== undefined) clearInterval(this.timer);
+    this.timer = undefined;
+    this.quality.clear();
+    this.applied.clear();
+    this.cpuLimited = false;
+    this.cpuHoldUntil = 0;
+    this.lastCount = -1;
+    this.sendLevel = null;
+  }
+
+  private async tick() {
+    if (this.inFlight || !this.camera) return;
+    this.inFlight = true;
+    try {
+      const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
+      const now = performance.now();
+      const changed: string[] = [];
+      await Promise.all(
+        peers.map(async ({ id, pc }) => {
+          let report: RTCStatsReport;
+          try {
+            report = await pc.getStats();
+          } catch {
+            return;
+          }
+          const items: Record<string, unknown>[] = [];
+          report.forEach((v) => items.push(v as Record<string, unknown>));
+          let quality = this.quality.get(id);
+          if (!quality) this.quality.set(id, (quality = new LinkQuality()));
+          if (quality.push(sampleLink(items, now))) changed.push(id);
+        }),
+      );
+      if (!this.camera) return;
+      if (peers.some((p) => this.quality.get(p.id)?.reading?.cpuLimited))
+        this.cpuHoldUntil = now + CPU_HOLD_MS;
+      const cpu = now < this.cpuHoldUntil;
+      const count = this.media.videoPeers().length;
+      const all = cpu !== this.cpuLimited || count !== this.lastCount;
+      this.cpuLimited = cpu;
+      this.lastCount = count;
+      if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
+      // 表示は、実際に設定できた段階のうち、いちばん低いもの
+      let worst: QualityLevel | null = null;
+      for (const { id } of peers) {
+        const level = this.applied.get(`${id}:camera`) ?? "high";
+        worst = worst ? lowerLevel(worst, level) : level;
+      }
+      if (worst !== this.sendLevel) {
+        this.sendLevel = worst;
+        this.render();
+      }
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  /** 映像タイルを描き直す。相手の状態がオンで、映像の受信トラックがあるときだけ出す（Web と同じ）。 */
+  render() {
+    if (this.closed) return;
+    const wanted: {
+      key: string;
+      track: MediaStreamTrack;
+      label: string;
+      screen: boolean;
+      self: boolean;
+      note: string;
+    }[] = [];
+    const byId = new Map(this.participants().map((p) => [p.session_id, p]));
+    for (const { id, video } of this.media.videoPeers()) {
+      const p = byId.get(id);
+      if (!p) continue;
+      const camera = video.camera.receiver.track;
+      const screen = video.screen.receiver.track;
+      if (p.is_video_on && camera)
+        wanted.push({
+          key: `${id}:camera`,
+          track: camera,
+          label: p.name,
+          screen: false,
+          self: false,
+          note: "",
+        });
+      if (p.is_screen_sharing && screen)
+        wanted.push({
+          key: `${id}:screen`,
+          track: screen,
+          label: this.labels.screenOf.replace("{{name}}", p.name),
+          screen: true,
+          self: false,
+          note: "",
+        });
+    }
+    if (this.camera) {
+      const note =
+        this.sendLevel === "medium"
+          ? this.labels.qualityMedium
+          : this.sendLevel === "low"
+            ? this.labels.qualityLow
+            : this.sendLevel === "paused"
+              ? this.labels.qualityPaused
+              : "";
+      wanted.push({
+        key: "self",
+        track: this.camera,
+        label: this.labels.you,
+        screen: false,
+        self: true,
+        note,
+      });
+    }
+    const stage = this.ensureStage();
+    for (const [key, tile] of this.tiles) {
+      if (wanted.some((w) => w.key === key)) continue;
+      tile.video.srcObject = null;
+      tile.root.remove();
+      this.tiles.delete(key);
+    }
+    // 画面共有を先に、自分のカメラを最後に並べる
+    wanted.sort((a, b) => Number(b.screen) - Number(a.screen) || Number(a.self) - Number(b.self));
+    const columns = wanted.length <= 1 ? 1 : wanted.length <= 4 ? 2 : 3;
+    const rows = Math.max(1, Math.ceil(wanted.length / columns));
+    stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    for (const w of wanted) {
+      let tile = this.tiles.get(w.key);
+      if (!tile) {
+        tile = makeTile();
+        this.tiles.set(w.key, tile);
+      }
+      stage.appendChild(tile.root);
+      const current = tile.video.srcObject as MediaStream | null;
+      if (current?.getVideoTracks()[0] !== w.track) {
+        tile.video.srcObject = new MediaStream([w.track]);
+        void tile.video.play().catch(() => {});
+      }
+      tile.video.style.objectFit = w.screen ? "contain" : "cover";
+      tile.video.style.transform = w.self && this.facing === "user" ? "scaleX(-1)" : "none";
+      tile.label.textContent = w.label;
+      tile.note.textContent = w.note;
+      tile.note.style.display = w.note ? "block" : "none";
+    }
+    const summary = `${wanted.filter((w) => !w.self).length}:${this.camera ? 1 : 0}`;
+    if (summary !== this.lastTiles) {
+      this.lastTiles = summary;
+      this.emit("video_tiles", {
+        remote: wanted.filter((w) => !w.self).length,
+        local: this.camera !== null,
+      });
+    }
+  }
+
+  private ensureStage(): HTMLDivElement {
+    if (this.stage) return this.stage;
+    // CSP はスタイルの属性を許さないが、スクリプトからの CSSOM の変更は許す
+    const body = document.body;
+    body.style.margin = "0";
+    body.style.background = "transparent";
+    body.style.overflow = "hidden";
+    const stage = document.createElement("div");
+    Object.assign(stage.style, {
+      position: "fixed",
+      inset: "0",
+      display: "grid",
+      gap: "8px",
+      padding: "0",
+      boxSizing: "border-box",
+    });
+    body.appendChild(stage);
+    this.stage = stage;
+    return stage;
+  }
+
+  close() {
+    this.closed = true;
+    this.stopCamera();
+    this.stopQuality();
+    for (const tile of this.tiles.values()) {
+      tile.video.srcObject = null;
+      tile.root.remove();
+    }
+    this.tiles.clear();
+    this.stage?.remove();
+    this.stage = null;
+    if (this.media.videoEncoder) this.media.videoEncoder = undefined;
+  }
+}
+
+async function openCamera(facing: CameraFacing): Promise<MediaStreamTrack> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: { ideal: facing },
+      width: { ideal: CAMERA_CAPTURE.width },
+      height: { ideal: CAMERA_CAPTURE.height },
+      frameRate: { ideal: CAMERA_CAPTURE.frameRate, max: 30 },
+    },
+  });
+  const track = stream.getVideoTracks()[0];
+  if (!track) throw new DOMException("No camera track", "NotFoundError");
+  track.contentHint = "motion";
+  return track;
+}
+
+function makeTile(): Tile {
+  const root = document.createElement("div");
+  Object.assign(root.style, {
+    position: "relative",
+    overflow: "hidden",
+    borderRadius: "12px",
+    background: "#1f1f1f",
+    minWidth: "0",
+    minHeight: "0",
+  });
+  const video = document.createElement("video");
+  video.autoplay = true;
+  video.muted = true;
+  video.playsInline = true;
+  Object.assign(video.style, { width: "100%", height: "100%", display: "block" });
+  const caption = document.createElement("div");
+  Object.assign(caption.style, {
+    position: "absolute",
+    left: "8px",
+    right: "8px",
+    bottom: "8px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: "4px",
+    font: "500 13px/1.3 system-ui, sans-serif",
+    color: "#fff",
+  });
+  const chip = () => {
+    const span = document.createElement("span");
+    Object.assign(span.style, {
+      maxWidth: "100%",
+      padding: "2px 8px",
+      borderRadius: "8px",
+      background: "rgba(0,0,0,0.55)",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    });
+    return span;
+  };
+  const note = chip();
+  note.style.whiteSpace = "normal";
+  const label = chip();
+  caption.append(note, label);
+  root.append(video, caption);
+  return { root, video, label, note };
+}

@@ -4,7 +4,8 @@
  * Each peer connection carries two video transceivers next to the audio one: `camera` and `screen`. They are
  * negotiated once, with no track, and turned on and off with `replaceTrack` only, because the mesh
  * negotiates each pair exactly once. Video m-lines are offered only when both sides declared `video_capable`,
- * so iOS, Android and older web clients keep negotiating audio only.
+ * so iOS and older clients keep negotiating audio only. The Android call engine uses the same helpers
+ * (audio-media.ts).
  */
 
 export type VideoSlot = "camera" | "screen";

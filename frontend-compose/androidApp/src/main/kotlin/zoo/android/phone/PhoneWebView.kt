@@ -61,6 +61,8 @@ internal class PhoneWebView(
     private val event: (String, Row) -> Unit,
     /** 高品質の AI ノイズ除去の配信物（[DeepFilterDownload.asset]）。取得前・取得に失敗したときは null（404）。 */
     private val deepFilterAsset: (String) -> java.io.File? = { null },
+    /** カメラを渡してよいか（利用者がカメラをオンにした通話の間だけ。docs/calls.md「ビデオと画面共有」）。 */
+    private val mayCaptureVideo: () -> Boolean = { false },
 ) : PhoneMedia {
     private val origin = PHONE_ORIGIN
     private val main = Handler(Looper.getMainLooper())
@@ -72,8 +74,12 @@ internal class PhoneWebView(
     private var destroyed = false
     private val page = "$origin/__zoo_phone__/index.html"
     private val view = WebView(context.applicationContext)
+    /** 映像タイルを描く面。通話画面に埋め込む（[CallVideoSurface]）。閉じたあとは使わない。 */
+    internal val surface: WebView get() = view
     init {
         check(Looper.myLooper() == Looper.getMainLooper())
+        // 映像タイルの外側は通話画面の背景を見せる
+        view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false
@@ -88,7 +94,15 @@ internal class PhoneWebView(
         view.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 main.post {
-                    if (!closed && request.origin.toString().trimEnd('/') == origin && request.resources.toSet() == setOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && mayCapture()) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    val resources = request.resources.toSet()
+                    val allowed = resources.isNotEmpty() && resources.all { resource ->
+                        when (resource) {
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && mayCapture()
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED && mayCaptureVideo()
+                            else -> false
+                        }
+                    }
+                    if (!closed && request.origin.toString().trimEnd('/') == origin && allowed) request.grant(resources.toTypedArray())
                     else request.deny()
                 }
             }
@@ -133,7 +147,7 @@ internal class PhoneWebView(
         } else event(value.text("event"), payload)
     }
     override suspend fun command(method: String, payload: Row) = withContext(Dispatchers.Main.immediate) {
-        check(method in setOf("rtc.start", "rtc.event", "rtc.sfu.reply", "mute", "audio.processing", "diag.watch"))
+        check(method in setOf("rtc.start", "rtc.event", "rtc.sfu.reply", "mute", "audio.processing", "diag.watch", "video.camera"))
         withTimeout(15_000) {
             loaded.await(); check(!closed)
             val id = ++serial; val done = CompletableDeferred<Unit>(); commands[id] = done
@@ -153,5 +167,5 @@ internal class PhoneWebView(
             main.postDelayed({ destroy() }, 1_000)
         } else destroy()
     }
-    private fun destroy() { if (destroyed) return; destroyed = true; view.stopLoading(); view.removeJavascriptInterface("ZooNativePhone"); view.destroy() }
+    private fun destroy() { if (destroyed) return; destroyed = true; (view.parent as? android.view.ViewGroup)?.removeView(view); view.stopLoading(); view.removeJavascriptInterface("ZooNativePhone"); view.destroy() }
 }

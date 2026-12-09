@@ -5,6 +5,7 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -75,6 +76,17 @@ class PhoneController(
      * 送る値に IP・ユーザー ID・session ID は入れない。
      */
     private val reportCallConnect: (CallConnectReport) -> Unit = {},
+    /**
+     * 通話の映像（docs/calls.md「ビデオと画面共有」）を受けられる端末か。通話の申告（`video=1`）と、
+     * エンジンへの `rtc.start` の `video` に同じ値を使う（stream も同じ値で申告すること）。
+     */
+    val videoSupported: Boolean = false,
+    /** カメラを送れる端末か（カメラがある）。 */
+    val cameraSupported: Boolean = false,
+    /** カメラを使う前の準備（権限の要求）。拒否されたら例外にする。 */
+    private val prepareCamera: suspend () -> Unit = {},
+    /** 映像タイルの文言（WebView には翻訳がない）。キーは `video.ts` の `parseVideoLabels`。 */
+    private val videoLabels: () -> Row = { obj() },
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -109,6 +121,23 @@ class PhoneController(
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
+    /** この通話で映像を送受信できる（エンジンの検査が通った）。 */
+    var videoAvailable by mutableStateOf(false); private set
+    /** SFU の部屋（映像を送れない。docs/calls-sfu.md）。 */
+    var sfuRoom by mutableStateOf(false); private set
+    var cameraOn by mutableStateOf(false); private set
+    /** 使うカメラ。"user"（前面）か "environment"（背面）。 */
+    var cameraFacing by mutableStateOf("user"); private set
+    var cameraBusy by mutableStateOf(false); private set
+    /** カメラを開始・切り替えできなかった（権限の拒否を含む）。 */
+    var cameraError by mutableStateOf(false); private set
+    /** 表示している相手の映像の数（エンジンが描いている映像タイル）。 */
+    var remoteVideoTiles by mutableStateOf(0); private set
+    /** 映像の面（エンジンの WebView）を通話画面に出すか。 */
+    val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
+    private val cameraLock = Mutex()
+    private var cameraPending = 0
+    private var videoStateJob: Job? = null
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
     var audioProcessing by mutableStateOf(initialAudioProcessing); private set
     /**
@@ -402,6 +431,10 @@ class PhoneController(
                                     }
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
+                                "video_available" -> videoAvailable = payload.flag("available")
+                                "video_tiles" -> remoteVideoTiles = (payload["remote"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+                                // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
+                                "camera_ended" -> cameraStopped(next.target, session, epoch)
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
                             }
@@ -409,7 +442,8 @@ class PhoneController(
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
                             "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
-                            "audio_processing" to engineAudioProcessing().toRow()))
+                            "audio_processing" to engineAudioProcessing().toRow(),
+                            "video" to videoSupported, "video_labels" to videoLabels()))
                         if (epoch != callEpoch) return@stream
                         if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
                         if (next.kind == "channel") {
@@ -444,8 +478,12 @@ class PhoneController(
             "room_state" -> {
                 participants = value["participants"]?.rows().orEmpty()
                 roomCapacity = value["max_participants"]?.jsonPrimitive?.intOrNull ?: 6
+                sfuRoom = value.text("mode") == "sfu"
             }
             "mode_changed" -> {
+                // SFU の部屋では映像を送らない。サーバーは切り替えと同時に映像の状態を false にする
+                sfuRoom = value.text("mode") == "sfu"
+                if (sfuRoom && cameraOn) { cameraOn = false; videoStateJob?.cancel() }
                 // つながる前に SFU へ切り替わった入室は送らない（つながった後なら、送り済みなので何もしない）
                 if (value.text("mode") == "sfu") connectTimer.cancel()
                 value["max_participants"]?.jsonPrimitive?.intOrNull?.let { roomCapacity = it }
@@ -632,6 +670,71 @@ class PhoneController(
         }
         finishCall()
     }
+    /**
+     * カメラのオン・オフと切り替え（docs/calls.md「ビデオと画面共有」）。1 本の直列の処理で順に行い、
+     * エンジンが送信を切り替えたあとで `POST /call/state` の `is_video_on` を送る。mesh の部屋だけ。
+     */
+    fun setCamera(on: Boolean, facing: String = cameraFacing) {
+        val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
+        val engine = dm ?: return
+        val session = sessionId ?: return
+        if (on && (!videoAvailable || !cameraSupported || sfuRoom)) return
+        val face = if (facing == "environment") "environment" else "user"
+        val epoch = callEpoch
+        cameraError = false
+        cameraPending++; cameraBusy = true
+        scope.launch {
+            try {
+                cameraLock.withLock {
+                    if (epoch != callEpoch) return@withLock
+                    try {
+                        if (on) prepareCamera()
+                        if (epoch != callEpoch) return@withLock
+                        engine.command("video.camera", obj("on" to on, "facing" to face))
+                        if (epoch != callEpoch) return@withLock
+                        cameraFacing = face
+                        if (cameraOn != on) { cameraOn = on; sendVideoState(current.target, session, epoch) }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) {
+                        if (epoch != callEpoch) return@withLock
+                        // 切り替えに失敗したら、エンジンは前のカメラも止めている
+                        if (on) cameraError = true
+                        if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
+                    }
+                }
+            } finally {
+                if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
+            }
+        }
+    }
+    fun toggleCamera() = setCamera(!cameraOn)
+    fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
+    fun clearCameraError() { cameraError = false }
+    private fun cameraStopped(channel: String, session: String, epoch: Int) {
+        if (epoch != callEpoch || !cameraOn) return
+        cameraOn = false
+        sendVideoState(channel, session, epoch)
+    }
+    /**
+     * 自分の映像の状態をサーバーへ送る。最新の値だけを送り、失敗したら 10 秒ごとに送り直す
+     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。
+     */
+    private fun sendVideoState(channel: String, session: String, epoch: Int) {
+        val value = cameraOn
+        participants = participants.map { participant ->
+            if (participant.text("session_id") == session) JsonObject(participant + obj("is_video_on" to value)) else participant
+        }
+        videoStateJob?.cancel()
+        videoStateJob = scope.launch {
+            while (epoch == callEpoch && cameraOn == value) {
+                try {
+                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST", obj("session_id" to session, "is_video_on" to value))
+                    return@launch
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { delay(10_000) }
+            }
+        }
+    }
     /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
     fun watchDiagnostics(on: Boolean) {
         if (diagnosticsWatched == on) return
@@ -708,6 +811,8 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
+        videoStateJob?.cancel(); videoStateJob = null; cameraPending = 0
+        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }

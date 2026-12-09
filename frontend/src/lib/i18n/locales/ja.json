@@ -854,6 +854,8 @@
     "cameraFailed": "カメラを開始できませんでした。",
     "cameraSwitchFailed": "カメラを切り替えられませんでした",
     "cameraFellBack": "選んだカメラが見つからないため、既定のカメラを使っています",
+    "cameraSwitch": "切り替え",
+    "cameraSwitchDescription": "前面と背面のカメラを切り替える",
     "screenShareStart": "画面を共有する",
     "screenShareStop": "画面の共有を止める",
     "screenShareFailed": "画面を共有できませんでした。",

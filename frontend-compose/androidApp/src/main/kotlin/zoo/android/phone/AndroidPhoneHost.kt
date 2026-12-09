@@ -9,6 +9,10 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.*
 import android.telecom.*
+import android.view.View
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -37,6 +41,16 @@ internal fun readCallAudioProcessing(preferences: SharedPreferences): CallAudioP
 
 internal fun saveCallAudioProcessing(preferences: SharedPreferences, value: CallAudioProcessing) {
     preferences.edit().putString(CALL_AUDIO_PROCESSING_KEY, value.toRow().toString()).apply()
+}
+
+/**
+ * 通話の映像に使う API（`setCodecPreferences`・`deflate-raw` の `CompressionStream`）がある WebView か。
+ * `deflate-raw` は Chromium 103 から。エンジンも実行時に検査し、通らなければ映像付きのオファーを断る。
+ */
+internal fun callVideoSupported(context: Context): Boolean {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return false
+    val version = runCatching { android.webkit.WebView.getCurrentWebViewPackage()?.versionName }.getOrNull() ?: return false
+    return (version.substringBefore('.').toIntOrNull() ?: 0) >= 103
 }
 
 /** One owner per authenticated session, shared by all screens, notifications and Telecom. */
@@ -79,12 +93,27 @@ internal class AndroidPhoneHost(
     // 高品質の AI ノイズ除去の配信物の取得用。認証を付けず、大きなファイルなので全体の時間制限も置かない
     private val downloadHttp = HttpClient(OkHttp) { followRedirects = false }
     val deepFilter = DeepFilterDownload(File(context.filesDir, "deepfilter"), app.config.apiBaseUrl, downloadHttp, app.scope)
+    /** 通話の映像を受けられるか（WebView の版。docs/calls.md「ビデオと画面共有」）。申告と rtc.start に同じ値を使う。 */
+    private val videoSupported = callVideoSupported(context)
+    /** カメラの権限を要求する（画面を持つ Activity が設定する）。拒否されたら例外にする。 */
+    var prepareCamera: suspend () -> Unit = { error("Camera permission unavailable") }
+    /** 通話中のエンジンの WebView。映像の面に埋め込む。 */
+    var videoView by mutableStateOf<View?>(null); private set
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
-        stream = app.api::streamCall,
+        stream = { channel, session, event -> app.api.streamCall(channel, session, event, video = videoSupported) },
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events, deepFilter::asset) },
+        media = { kind, events ->
+            val engine = PhoneWebView(context, { mayCapture(kind) }, events, deepFilter::asset) { mayCaptureVideo(kind) }
+            if (kind != "sip") videoView = engine.surface
+            object : PhoneMedia by engine {
+                override fun close() {
+                    if (videoView === engine.surface) videoView = null
+                    engine.close()
+                }
+            }
+        },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,
@@ -93,6 +122,21 @@ internal class AndroidPhoneHost(
         saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
         deepFilter = deepFilter,
         reportCallConnect = ::sendCallConnect,
+        videoSupported = videoSupported,
+        cameraSupported = videoSupported && context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+        prepareCamera = {
+            if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) prepareCamera()
+            check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        },
+        videoLabels = {
+            obj(
+                "you" to app.t("call.diagMe"),
+                "screen_of" to app.t("call.screenOf"),
+                "quality_medium" to app.t("call.qualityMedium"),
+                "quality_low" to app.t("call.qualityLow"),
+                "quality_paused" to app.t("call.qualityPaused"),
+            )
+        },
     )
     /**
      * 入室から最初の相手とつながるまでの計測を送る（`POST /api/telemetry`）。認証の要らない口なので、利用者の認証は付けない
@@ -135,6 +179,10 @@ internal class AndroidPhoneHost(
         }
         if (available) controller.startDmWaiting()
     }
+    /** カメラは、利用者がカメラの操作をしている DM・チャンネルの通話の間だけ渡す。 */
+    private fun mayCaptureVideo(kind: String) =
+        mayCapture(kind) && kind != "sip" && controller.cameraBusy &&
+            context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

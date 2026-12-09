@@ -7,8 +7,10 @@ import {
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
 import { getDenoiseStatus, subscribeDenoiseStatus } from "../lib/call/denoise/pipeline";
 import { acquireCallMicrophone } from "../lib/call/rtc-audio";
+import { probeMeshVideo } from "../lib/call/rtc-video";
 import { collectPeerStats, iceServerKinds, peerCandidateType } from "./diagnostics";
 import { AndroidSfuCall } from "./sfu-call";
+import { AndroidVideo, type CameraFacing, parseVideoLabels, type VideoParticipant } from "./video";
 
 declare global {
   interface Window {
@@ -29,6 +31,9 @@ const localSfuReady = new Set<string>();
 const remoteSfuReady = new Set<string>();
 const SFU_AUDIO_READY = "sfu_audio_ready";
 const participants = new Map<string, { session_id: string }>();
+// 映像タイルに出す相手の名前と映像の状態（docs/calls.md「ビデオと画面共有」）
+const videoParticipants = new Map<string, VideoParticipant>();
+let video: AndroidVideo | null = null;
 let audioLevelTimer: ReturnType<typeof setTimeout> | undefined;
 // 通信状況（docs/android.md）。シートを開いている間だけ、2 秒ごとに統計を送る。
 let iceServers: RTCIceServer[] = [];
@@ -156,7 +161,37 @@ function emitMedia(event: string, payload?: unknown) {
 function finishMeshHandoff(id: string) {
   if (localSfuReady.has(id) && remoteSfuReady.has(id)) media?.retirePeer(id);
 }
+function toVideoParticipant(value: unknown): VideoParticipant | null {
+  const p = value as Record<string, unknown> | null | undefined;
+  if (!p || typeof p.session_id !== "string") return null;
+  const name =
+    (typeof p.display_name === "string" && p.display_name) ||
+    (typeof p.user_name === "string" && p.user_name) ||
+    "";
+  return {
+    session_id: p.session_id,
+    name,
+    is_video_on: p.is_video_on === true,
+    is_screen_sharing: p.is_screen_sharing === true,
+  };
+}
+function trackVideoParticipants(event: string, data: Record<string, unknown>) {
+  if (event === "room_state" && Array.isArray(data.participants)) {
+    videoParticipants.clear();
+    for (const raw of data.participants) {
+      const p = toVideoParticipant(raw);
+      if (p) videoParticipants.set(p.session_id, p);
+    }
+  } else if (event === "participant_joined" || event === "participant_updated") {
+    const p = toVideoParticipant(data.participant);
+    if (p) videoParticipants.set(p.session_id, p);
+  } else if (event === "participant_left" && typeof data.session_id === "string") {
+    videoParticipants.delete(data.session_id);
+  } else return;
+  video?.render();
+}
 function trackParticipants(event: string, data: Record<string, unknown>) {
+  trackVideoParticipants(event, data);
   if (event === "room_state" && Array.isArray(data.participants)) {
     participants.clear();
     for (const p of data.participants as { session_id?: string }[])
@@ -175,6 +210,11 @@ function trackParticipants(event: string, data: Record<string, unknown>) {
 async function switchToSfu() {
   if (sfuMode) return;
   sfuMode = true;
+  // SFU の部屋では映像を送らない（docs/calls-sfu.md）。Kotlin は mode_changed でも状態をオフにする
+  if (video?.cameraOn) {
+    video.stopCamera();
+    emit("camera_ended", {});
+  }
   // 参加者ごとに SFU の再生を開始し、双方の準備ができるまでメッシュを維持する。
   const source = media?.micTrack();
   const mic = source?.clone();
@@ -257,6 +297,9 @@ window.ZooPhone = {
       if (method === "rtc.start") {
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
         audioLevelTimer = undefined;
+        video?.close();
+        video = null;
+        videoParticipants.clear();
         media?.close();
         const previousSfu = sfu;
         sfu = null;
@@ -272,6 +315,11 @@ window.ZooPhone = {
         peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
         iceServers = Array.isArray(value.ice_servers) ? (value.ice_servers as RTCIceServer[]) : [];
         diagPrevious.clear();
+        // 映像に対応しているか。Kotlin が申告（video=1）した通話だけで、実行時の検査も通ったときに使う。
+        // 申告したのに検査が通らなければ、映像付きのオファーには video_declined を返して音声だけでつながる
+        const videoRequested = value.video === true;
+        const videoEnabled = videoRequested && (await probeMeshVideo());
+        const videoLabels = parseVideoLabels(value.video_labels);
         const next = new AudioCallMedia(
           value.session_id as string,
           value.ice_servers as RTCIceServer[],
@@ -286,6 +334,7 @@ window.ZooPhone = {
           undefined,
           {
             keepRoomOpen,
+            video: { enabled: videoEnabled, onChange: () => video?.render() },
             onPeerState: (id, state) => {
               if (media === next && !localSfuReady.has(id))
                 emit("peer_state", { session_id: id, state });
@@ -302,6 +351,10 @@ window.ZooPhone = {
           },
         );
         media = next;
+        if (videoEnabled)
+          video = new AndroidVideo(next, emit, videoLabels, () => [...videoParticipants.values()]);
+        // カメラのボタンを出すかを Kotlin が決める
+        emit("video_available", { available: videoEnabled });
         usedProcessing = null;
         await next.start();
         // マイクが取れた（Kotlin の call_connect の media_ms）
@@ -325,12 +378,23 @@ window.ZooPhone = {
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();
+      } else if (method === "video.camera") {
+        const on = value.on === true;
+        if (on && (sfuMode || !media)) throw new Error("Video unavailable");
+        if (!video) {
+          if (on) throw new Error("Video unavailable");
+        } else {
+          const facing: CameraFacing = value.facing === "environment" ? "environment" : "user";
+          await video.setCamera(on, facing);
+        }
       } else if (method === "diag.watch") {
         watchDiagnostics(value.on === true);
       } else if (method === "close") {
         watchDiagnostics(false);
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
         audioLevelTimer = undefined;
+        video?.close();
+        video = null;
         media?.close();
         media = null;
         const previousSfu = sfu;
