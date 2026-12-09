@@ -179,13 +179,13 @@ struct CallLinkSample: Equatable, Sendable {
                     sample.packetsSent += sent
                 }
                 if let lost = number(v["fractionLost"]),
-                   let seq = number(v["reportsReceived"]) ?? number(v["timestamp"]) {
+                   let seq = number(v["reportsReceived"]) ?? entry.timestampUs {
                     sample.reports[id] = Report(seq: seq, fractionLost: lost)
                 }
                 if let rtt = number(v["roundTripTime"]) {
                     let ms = rtt * 1000
                     remoteRtt = max(remoteRtt ?? ms, ms)
-                    if let seq = number(v["roundTripTimeMeasurements"]) ?? number(v["reportsReceived"]) ?? number(v["timestamp"]) {
+                    if let seq = number(v["roundTripTimeMeasurements"]) ?? number(v["reportsReceived"]) ?? entry.timestampUs {
                         rtts[id] = Rtt(seq: seq, rttMs: ms)
                     }
                 }

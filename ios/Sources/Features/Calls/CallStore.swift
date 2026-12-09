@@ -74,6 +74,9 @@ final class CallStore {
     /// `is_video_on` の送信に失敗した値。次の heartbeat で最新の値だけを送り直す。
     @ObservationIgnored private var pendingVideoState: Bool?
     @ObservationIgnored private var sendingVideoState = false
+    /// `/call/state` の送信を直列にする。ミュートとカメラの操作が重なっても、サーバーに届く順が入れ替わらないようにする。
+    @ObservationIgnored private var stateLockHeld = false
+    @ObservationIgnored private var stateWaiters: [CheckedContinuation<Void, Never>] = []
     var error: String?
     var showingCall = false
     @ObservationIgnored var canStart: ((Bool) -> Bool)?
@@ -467,9 +470,12 @@ final class CallStore {
         defer { if sessionID == session { sendingVideoState = false } }
         while sessionID == session, !Task.isCancelled, let value = pendingVideoState {
             do {
-                try await client.callCommand(channelID: channelID, action: "state", body: [
-                    "session_id": .string(session), "is_muted": .bool(muted), "is_video_on": .bool(value),
-                ])
+                try await withStateLock {
+                    // 待っている間に変わったミュートを上書きしないよう、送る時点の最新の値を使う。
+                    try await client.callCommand(channelID: channelID, action: "state", body: [
+                        "session_id": .string(session), "is_muted": .bool(muted), "is_video_on": .bool(value),
+                    ])
+                }
             } catch { return }
             if pendingVideoState == value { pendingVideoState = nil }
         }
@@ -568,13 +574,24 @@ final class CallStore {
         }
     }
 
+    private func withStateLock<T>(_ body: () async throws -> T) async rethrows -> T {
+        if stateLockHeld { await withCheckedContinuation { stateWaiters.append($0) } } else { stateLockHeld = true }
+        defer {
+            if stateWaiters.isEmpty { stateLockHeld = false } else { stateWaiters.removeFirst().resume() }
+        }
+        return try await body()
+    }
+
     private func sendMute(channelID: String, session: String, value: Bool) async throws {
         for attempt in 0..<3 {
             try Task.checkCancellation()
             guard sessionID == session else { throw CancellationError() }
             do {
-                try await client.callCommand(channelID: channelID, action: "state",
-                                             body: ["session_id": .string(session), "is_muted": .bool(value)])
+                try await withStateLock {
+                    // 待っている間にミュートが変わっていたら、最新の値を送る。
+                    try await client.callCommand(channelID: channelID, action: "state",
+                                                 body: ["session_id": .string(session), "is_muted": .bool(muted)])
+                }
                 return
             } catch {
                 guard CallRetryPolicy.isTransient(error), attempt < 2 else { throw error }

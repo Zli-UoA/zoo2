@@ -78,6 +78,10 @@ struct CallSignal: Codable, Equatable, Sendable {
     var z: String? = nil
     /// 映像付きの offer に添える、camera・screen の transceiver の mid。
     var mids: CallVideoMids? = nil
+    /// `video_pause`: 受信側が増やし続ける番号と、止めてもらう種類（docs/calls.md「受信側からの停止の依頼」）。
+    var seq: Int? = nil
+    var camera: Bool? = nil
+    var screen: Bool? = nil
 
     func json() throws -> JSONValue {
         let data = try JSONEncoder().encode(self)
@@ -93,7 +97,7 @@ struct CallSignal: Codable, Equatable, Sendable {
 }
 
 extension CallSignal {
-    private enum CodingKeys: String, CodingKey { case type, sdp, candidate, signal_id, z, mids }
+    private enum CodingKeys: String, CodingKey { case type, sdp, candidate, signal_id, z, mids, seq, camera, screen }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -104,6 +108,9 @@ extension CallSignal {
         z = try? values.decodeIfPresent(String.self, forKey: .z)
         // 形の違う mids は映像なしのオファーとして扱い、通話のイベントを止めない。
         mids = (try? values.decodeIfPresent(CallVideoMids.self, forKey: .mids)).flatMap { $0?.isValid == true ? $0 : nil }
+        seq = (try? values.decodeIfPresent(Int.self, forKey: .seq)) ?? nil
+        camera = (try? values.decodeIfPresent(Bool.self, forKey: .camera)) ?? nil
+        screen = (try? values.decodeIfPresent(Bool.self, forKey: .screen)) ?? nil
     }
 }
 

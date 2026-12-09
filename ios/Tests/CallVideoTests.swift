@@ -144,6 +144,25 @@ struct CallVideoQualityTests {
         #expect(CallTileQuality.audioSome.cameraNote == "回線が不安定な相手には、音声を優先して映像を止めています")
     }
 
+    @Test("reportsReceived がなければ、統計自体のタイムスタンプで受信報告の新しさを見分ける")
+    func readStatsWithoutReportsReceived() {
+        func report(_ timestampUs: Double) -> [String: CallStatsEntry] {
+            ["RI1": CallStatsEntry(type: "remote-inbound-rtp", values: ["fractionLost": NSNumber(value: 0.2)],
+                                   timestampUs: timestampUs)]
+        }
+        let first = CallLinkSample.read(report(1_000_000), at: 1_000)
+        let second = CallLinkSample.read(report(3_000_000), at: 3_000)
+        #expect(first.reports["RI1"]?.fractionLost == 0.2)
+        #expect(first.reports["RI1"]?.seq != second.reports["RI1"]?.seq)
+    }
+
+    @Test("video_pause のシグナルから seq・camera・screen を読む")
+    func decodeVideoPause() throws {
+        let data = Data(#"{"type":"video_pause","seq":4,"camera":true,"screen":false}"#.utf8)
+        let signal = try JSONDecoder().decode(CallSignal.self, from: data)
+        #expect(signal.seq == 4 && signal.camera == true && signal.screen == false)
+    }
+
     @Test("統計から損失・RTT・送信量・帯域の制限を読む")
     func readStats() {
         let report: [String: CallStatsEntry] = [

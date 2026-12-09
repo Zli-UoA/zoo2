@@ -124,6 +124,9 @@ final class NativeCallMedia: NSObject, CallMedia {
         var lastOffer: CallSignal?
         /// 映像の transceiver。双方が映像に対応しているときだけある。
         var video: PeerVideo?
+        /// 受信側の `video_pause` で受け取った最大の番号と、カメラを止める希望（docs/calls.md「受信側からの停止の依頼」）。
+        var pauseSeq = -1
+        var cameraPaused = false
         var state: CallPeerState = .connecting
         var recovery: Task<Void, Never>?
         var recoveryID = UUID()
@@ -171,6 +174,8 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var videoCapable: [String: Bool] = [:]
     /// 映像付きでつなげなかった相手。以後は音声だけでオファーする。
     private var audioOnly: Set<String> = []
+    /// session_id の大きい側が、音声だけでつなぎ直すためにオファーする相手。
+    private var forcedOfferer: Set<String> = []
     private var videoObserver: (@MainActor () -> Void)?
     private var cameraSource: RTCVideoSource?
     private var capturer: RTCCameraVideoCapturer?
@@ -281,7 +286,7 @@ final class NativeCallMedia: NSObject, CallMedia {
     private func join(_ id: String) async throws {
         guard id != sessionID, !left.contains(id), peers[id] == nil else { return }
         let epoch = generation
-        let offerer = sessionID < id
+        let offerer = sessionID < id || forcedOfferer.contains(id)
         let withVideo = videoEnabled && videoCapable[id] == true && !audioOnly.contains(id)
         let peer = try peer(id, video: offerer && withVideo)
         guard offerer else { return }
@@ -299,10 +304,12 @@ final class NativeCallMedia: NSObject, CallMedia {
         sendDescription(id, peer: peer, signal: offer)
     }
 
-    /// 映像付きでつなげない相手と、音声だけのオファーでつなぎ直す（オファー側だけ）。
+    /// 映像付きでつなげない相手と、音声だけのオファーでつなぎ直す。
+    /// session_id の大きい側も、ICE の再接続で映像のオファーを送った相手とは、この相手との接続だけを作り直す。
     private func reofferAudioOnly(_ id: String) async throws {
-        guard sessionID < id, !audioOnly.contains(id), !left.contains(id) else { return }
+        guard !audioOnly.contains(id), !left.contains(id) else { return }
         audioOnly.insert(id)
+        if sessionID > id { forcedOfferer.insert(id) }
         drop(id)
         try await join(id)
     }
@@ -375,6 +382,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             early[id] = nil
             videoCapable[id] = nil
             audioOnly.remove(id)
+            forcedOfferer.remove(id)
             if peers.isEmpty {
                 webRTCAudioRunning = false
                 try updateWaitingAudio()
@@ -436,6 +444,15 @@ final class NativeCallMedia: NSObject, CallMedia {
                 applyVideoEncoding(id, peer: peer)
             case "video_declined":
                 try await reofferAudioOnly(id)
+            case "video_pause":
+                // 受信側がその時点の希望の全体を送る。受け取った最大の番号より小さい依頼は、順が入れ替わったものとして捨てる。
+                guard let peer = peers[id], let seq = value.seq, seq >= peer.pauseSeq else { return }
+                peer.pauseSeq = seq
+                let paused = value.camera == true
+                guard paused != peer.cameraPaused else { return }
+                peer.cameraPaused = paused
+                applyVideoEncoding(id, peer: peer)
+                videoChanged()
             case "candidate":
                 // 空文字は候補収集の終了通知なので、接続候補として保留・追加しない。
                 guard let candidate = value.candidate, !candidate.candidate.isEmpty else { return }
@@ -515,7 +532,7 @@ final class NativeCallMedia: NSObject, CallMedia {
                     peer.restartCount += 1
                     guard let offer = offerSignal(peer, sdp: sdp) else {
                         // 映像付きのオファーが上限を超えた。オファー側なら音声だけで作り直す。
-                        if sessionID < id { try await reofferAudioOnly(id) } else { failed?() }
+                        try await reofferAudioOnly(id)
                         return
                     }
                     sendDescription(id, peer: peer, signal: offer)
@@ -567,7 +584,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             let summary: CallStatsSummary = await withCheckedContinuation { continuation in
                 peer.connection.statistics { report in
                     // 候補のアドレスなどは表示用の値に変換する前に捨て、保持しない。
-                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
                     continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: previous))
                 }
             }
@@ -587,7 +604,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         return await withCheckedContinuation { continuation in
             peer.connection.statistics { report in
                 // 候補のアドレスなどは捨て、経路の種類だけを返す。
-                let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
                 continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: nil).candidateType)
             }
         }
@@ -693,7 +710,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         applyVideoEncoding(id, peer: peer)
     }
 
-    private var videoPeerCount: Int { peers.values.filter { $0.video != nil }.count }
+    private var videoPeerCount: Int { peers.values.filter { $0.video != nil && !$0.cameraPaused }.count }
 
     /// 段階に合わせて、相手へのカメラの送信を設定する（docs/calls.md「通信状況に応じた調整」）。
     private func applyVideoEncoding(_ id: String, peer: Peer) {
@@ -703,7 +720,9 @@ final class NativeCallMedia: NSObject, CallMedia {
         let encoding = CallVideoQuality.encodings[.camera]![level]!
         let parameters = sender.parameters
         guard let first = parameters.encodings.first else { return }
-        first.isActive = encoding.active
+        // 受信側が止めるよう頼んだ相手は、段階の判定は続けたまま送らない。
+        let active = encoding.active && !peer.cameraPaused
+        first.isActive = active
         first.maxBitrateBps = NSNumber(value: encoding.maxBitrate)
         first.maxFramerate = NSNumber(value: encoding.maxFramerate)
         first.scaleResolutionDownBy = NSNumber(value: encoding.scaleResolutionDownBy)
@@ -711,7 +730,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         sender.parameters = parameters
         // 設定を拒まれても例外にならないので、読み直して確かめる。拒まれたら前に設定できた段階のまま表示する。
         let applied = sender.parameters.encodings.first
-        if applied?.isActive == encoding.active, applied?.maxBitrateBps?.intValue == encoding.maxBitrate {
+        if applied?.isActive == active, applied?.maxBitrateBps?.intValue == encoding.maxBitrate {
             appliedLevels[id] = level
         }
     }
@@ -810,7 +829,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             let sample: CallLinkSample = await withCheckedContinuation { continuation in
                 peer.connection.statistics { report in
                     // 候補のアドレスなどは読まず、送信の統計だけを数値にする。
-                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
                     continuation.resume(returning: CallLinkSample.read(entries, at: now * 1000))
                 }
             }
@@ -830,7 +849,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         for (id, peer) in peers where peer.video != nil && (all || changed.contains(id)) {
             applyVideoEncoding(id, peer: peer)
         }
-        let quality = CallVideoQuality.summarize(.camera, levels: connected.keys.map { appliedLevels[$0] ?? .high })
+        let quality = CallVideoQuality.summarize(.camera, levels: connected.filter { !$0.value.cameraPaused }.keys.map { appliedLevels[$0] ?? .high })
         if quality != cameraTileQuality {
             cameraTileQuality = quality
             videoChanged()
@@ -850,7 +869,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         stopCamera(notify: false)
         capturer = nil; cameraSource = nil; cameraTrack = nil
         videoObserver = nil
-        videoCapable = [:]; audioOnly = []
+        videoCapable = [:]; audioOnly = []; forcedOfferer = []
         generation = UUID()
         systemAudioActive = false
         waitingAudio.stop()
