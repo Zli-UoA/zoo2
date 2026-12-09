@@ -356,7 +356,11 @@ function RankedEmojiList({
     (skinTone !== "none" ? entry.skins?.[skinTone] : undefined) ?? entry.emoji;
   const rowCount = Math.ceil(results.length / COLUMNS);
 
-  useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    // 検索語が変わったら、選択もスクロールも先頭へ戻す（前の位置の候補を確定しないように）。
+    setActive(0);
+    if (viewportRef.current) viewportRef.current.scrollTop = 0;
+  }, [query, viewportRef]);
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -406,24 +410,6 @@ function RankedEmojiList({
     else if (rowTop + rowHeight > viewport.scrollTop + viewport.clientHeight)
       viewport.scrollTop = rowTop + rowHeight - viewport.clientHeight;
   }, [active, rowHeight, results.length, viewportRef]);
-  // スクロールで選択中の行が描画範囲を出たら、見えている候補へ選択を移す
-  // （検索欄の aria-activedescendant が存在しない要素を指さないように）。
-  useEffect(() => {
-    if (scroll.height === 0 || results.length === 0) return;
-    const topRow = Math.floor(scroll.top / rowHeight);
-    const bottomRow = Math.min(
-      rowCount - 1,
-      Math.floor((scroll.top + scroll.height - 1) / rowHeight),
-    );
-    if (topRow > rowCount - 1) return;
-    setActive((current) => {
-      const row = Math.floor(current / COLUMNS);
-      const column = current % COLUMNS;
-      const target = row < topRow ? topRow : row > bottomRow ? bottomRow : row;
-      if (target === row) return current;
-      return Math.min(target * COLUMNS + column, results.length - 1);
-    });
-  }, [scroll.top, scroll.height, rowHeight, rowCount, results.length]);
   const activeId = results.length > 0 ? `${idPrefix}-${active}` : undefined;
   useEffect(() => {
     setActiveId(activeId);
@@ -464,53 +450,65 @@ function RankedEmojiList({
   );
   const rows: number[] = [];
   for (let row = firstVisible; row <= lastVisible; row++) rows.push(row);
+  // 選択中の行が描画範囲の外にあっても、検索欄の aria-activedescendant の参照先を DOM に残す。
+  // 位置は本来の行と同じで、見えず操作もできない（レイアウトにも影響しない）。
+  const activeRow = Math.floor(active / COLUMNS);
+  const keepActiveRow = activeRow < firstVisible || activeRow > lastVisible;
+
+  const renderRow = (row: number, hidden: boolean) => (
+    <div
+      key={hidden ? "active" : row}
+      ref={!hidden && row === firstVisible ? firstRow : undefined}
+      role="row"
+      aria-rowindex={row + 1}
+      className={cn(
+        "grid grid-cols-8 gap-1 px-1",
+        hidden && "pointer-events-none absolute inset-x-0 top-(--ranked-active-top) opacity-0",
+      )}
+    >
+      {results.slice(row * COLUMNS, row * COLUMNS + COLUMNS).map((entry, column) => {
+        const index = row * COLUMNS + column;
+        return (
+          <button
+            key={entry.emoji}
+            id={`${idPrefix}-${index}`}
+            type="button"
+            role="gridcell"
+            tabIndex={-1}
+            aria-label={entry.label}
+            aria-colindex={column + 1}
+            aria-selected={index === active || undefined}
+            data-active={index === active ? "" : undefined}
+            data-ranked-emoji=""
+            className={cn(emojiButtonClassName, "flex-none", index === active && "bg-accent")}
+            onPointerDown={(event) => event.preventDefault()}
+            onPointerEnter={() => setActive(index)}
+            onClick={() => onSelect(glyph(entry))}
+          >
+            {glyph(entry)}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div
       role="grid"
       aria-label={t("reactions.searchEmoji")}
       aria-rowcount={rowCount}
       aria-colcount={COLUMNS}
-      className="pt-(--ranked-top) pb-(--ranked-bottom)"
+      className="relative pt-(--ranked-top) pb-(--ranked-bottom)"
       style={
         {
           "--ranked-top": `${firstVisible * rowHeight}px`,
           "--ranked-bottom": `${Math.max(0, rowCount - 1 - lastVisible) * rowHeight}px`,
+          "--ranked-active-top": `${activeRow * rowHeight}px`,
         } as CSSProperties
       }
     >
-      {rows.map((row, position) => (
-        <div
-          key={row}
-          ref={position === 0 ? firstRow : undefined}
-          role="row"
-          aria-rowindex={row + 1}
-          className="grid grid-cols-8 gap-1 px-1"
-        >
-          {results.slice(row * COLUMNS, row * COLUMNS + COLUMNS).map((entry, column) => {
-            const index = row * COLUMNS + column;
-            return (
-              <button
-                key={entry.emoji}
-                id={`${idPrefix}-${index}`}
-                type="button"
-                role="gridcell"
-                tabIndex={-1}
-                aria-label={entry.label}
-                aria-colindex={column + 1}
-                aria-selected={index === active || undefined}
-                data-active={index === active ? "" : undefined}
-                data-ranked-emoji=""
-                className={cn(emojiButtonClassName, "flex-none", index === active && "bg-accent")}
-                onPointerDown={(event) => event.preventDefault()}
-                onPointerEnter={() => setActive(index)}
-                onClick={() => onSelect(glyph(entry))}
-              >
-                {glyph(entry)}
-              </button>
-            );
-          })}
-        </div>
-      ))}
+      {rows.map((row) => renderRow(row, false))}
+      {keepActiveRow ? renderRow(activeRow, true) : null}
     </div>
   );
 }
