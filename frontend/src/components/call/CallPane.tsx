@@ -67,11 +67,11 @@ export function CallPane({
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, [liveKey]);
-  const focusedKey =
-    frozenKey !== undefined && (frozenKey === null || tiles.some((tile) => tile.key === frozenKey))
-      ? frozenKey
-      : liveKey;
+  // 固定した注目のタイルが消えても（画面共有の終了など）、全画面の間は注目表示の並べ方を保ち、
+  // 大きいタイルの場所を空けておく。一覧に戻すと、下の列のタイルを作り直してしまう。
+  const focusedKey = frozenKey !== undefined ? frozenKey : liveKey;
   const focused = tiles.find((tile) => tile.key === focusedKey) ?? null;
+  const focusLayout = focusedKey !== null && (focused !== null || frozenKey !== undefined);
   const others = focused ? tiles.filter((tile) => tile.key !== focused.key) : tiles;
 
   const renderTile = ({ key, ...tile }: StageTile, className?: string) => {
@@ -140,11 +140,11 @@ export function CallPane({
       ) : null}
 
       <div className="@container flex min-h-0 flex-1 flex-col gap-2 p-3">
-        {focused ? (
+        {focusLayout ? (
           <>
             {/* 大きいタイルは、領域の幅と高さの両方に収まる 16:9 にする */}
             <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
-              {renderTile(focused, "w-[min(100cqw,calc(100cqh*16/9))]")}
+              {focused ? renderTile(focused, "w-[min(100cqw,calc(100cqh*16/9))]") : null}
             </div>
             {others.length > 0 ? (
               <ul className="flex shrink-0 gap-2 overflow-x-auto pb-1 [@container_callpane_(max-height:30rem)]:hidden">

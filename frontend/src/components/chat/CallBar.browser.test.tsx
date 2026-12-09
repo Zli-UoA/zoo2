@@ -821,6 +821,36 @@ describe("通話の画面", () => {
     expect(screen.getByRole("button", { name: "一覧の表示に戻す" })).toBeDefined();
   });
 
+  it("下の列のタイルを全画面で出している間に画面共有が終わっても、タイルを作り直さない", async () => {
+    mockCallState = {
+      ...mockCallState,
+      participants: [self, { ...bob, is_video_on: true, is_screen_sharing: true }],
+      remoteVideos: new Map([[bob.session_id, { camera: canvasTrack(), screen: canvasTrack() }]]),
+    };
+    const { show } = renderShell("ch-1");
+    await screen.findByRole("figure", { name: "Bob の画面" });
+    const bobTile = screen.getByRole("figure", { name: "Bob" });
+    const fullscreen = vi
+      .spyOn(document, "fullscreenElement", "get")
+      .mockReturnValue(bobTile as Element);
+    try {
+      await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+      mockCallState = {
+        ...mockCallState,
+        participants: [self, { ...bob, is_video_on: true }],
+        remoteVideos: new Map([[bob.session_id, { camera: canvasTrack(), screen: null }]]),
+      };
+      show("ch-1");
+      await waitFor(() => expect(screen.queryByRole("figure", { name: "Bob の画面" })).toBeNull());
+      expect(screen.getByRole("figure", { name: "Bob" })).toBe(bobTile);
+    } finally {
+      fullscreen.mockRestore();
+    }
+    // 全画面を抜けたら、一覧に戻す
+    await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+    expect(screen.getByRole("button", { name: "Bobを大きく表示" })).toBeDefined();
+  });
+
   it("通話の画面を出しているときは、画面共有の案内を出さない", async () => {
     const { show } = renderShell("ch-1");
     await screen.findByRole("region", { name: "通話" });
