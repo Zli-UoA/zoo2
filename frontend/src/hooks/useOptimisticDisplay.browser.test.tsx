@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createCollection } from "@tanstack/react-db";
 import { expect, it, vi } from "vite-plus/test";
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
+import { optimisticReactionsFor } from "../lib/electric/optimisticReactions";
 import type { MessageRow, MessageReactionRow } from "../lib/electric/types";
 
 let sequence = 0;
@@ -22,10 +23,9 @@ function controlled<T extends { id: string }>(rows: T[], pending: Promise<void>)
   });
 }
 let messages: ReturnType<typeof controlled<MessageRow>>;
-let reactions: ReturnType<typeof controlled<MessageReactionRow>>;
 vi.mock("../lib/electric/collections-context", () => ({
   useOptionalCollections: () => null,
-  useCollections: () => ({ messages: () => messages, reactions: () => reactions }),
+  useCollections: () => ({ messages: () => messages }),
 }));
 
 it("renders pending reactions and replies immediately and rolls both back without dropping joined remote rows", async () => {
@@ -53,7 +53,6 @@ it("renders pending reactions and replies immediately and rolls both back withou
     display_data: { emojis: {}, attachments: [], reactions: [peer, own], reply_count: 10 },
   };
   messages = controlled([root], pending);
-  reactions = controlled([own], pending);
   const data = [root];
   function Probe() {
     const rows = useOptimisticDisplay("c", data);
@@ -69,26 +68,27 @@ it("renders pending reactions and replies immediately and rolls both back withou
   await expect
     .element(screen.getByTestId("display"))
     .toHaveTextContent("10 replies, 2 reactions, peer");
-  await Promise.all([messages.preload(), reactions.preload()]);
+  await messages.preload();
   const reply = messages.insert({
     ...root,
     id: "reply",
     parent_id: "root",
     display_data: undefined,
   });
-  const deleted = reactions.delete("own");
-  const writes = [
-    reply.when("settled").catch(() => undefined),
-    deleted.when("settled").catch(() => undefined),
-  ];
+  let release!: () => void;
+  act(() => {
+    release = optimisticReactionsFor(messages).remove(own);
+  });
+  const writes = [reply.when("settled").catch(() => undefined)];
   await waitFor(() =>
     expect(screen.getByTestId("display")).toHaveTextContent("11 replies, 1 reactions, peer"),
   );
   reject(new Error("Rejected by server"));
   await Promise.all(writes);
+  act(() => release());
   await waitFor(() =>
     expect(screen.getByTestId("display")).toHaveTextContent("10 replies, 2 reactions, peer"),
   );
   view.unmount();
-  await Promise.all([messages.cleanup(), reactions.cleanup()]);
+  await messages.cleanup();
 });

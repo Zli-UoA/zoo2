@@ -73,6 +73,8 @@ export function CallBar({ channels = [] }: CallBarProps) {
     selectedCameraId,
     setCamera,
     sendQuality,
+    setRemoteVideoVisible,
+    receivePausedVideo,
   } = useCall();
   const [stageCollapsed, setStageCollapsed] = useState(false);
 
@@ -175,6 +177,9 @@ export function CallBar({ channels = [] }: CallBarProps) {
           kind: "screen",
           track: screen,
           quality: isSelf ? (sendQuality?.screen ?? null) : null,
+          onVisibleChange: isSelf
+            ? undefined
+            : (visible: boolean) => setRemoteVideoVisible(p.session_id, "screen", visible),
         });
       if (isSelf ? camera : p.is_video_on)
         tiles.push({
@@ -185,6 +190,10 @@ export function CallBar({ channels = [] }: CallBarProps) {
           isSelf,
           // 段階は、カメラと画面それぞれのタイルに、その種類の段階を出す
           quality: isSelf ? (sendQuality?.camera ?? null) : null,
+          receivePaused: !isSelf && receivePausedVideo.has(p.session_id),
+          onVisibleChange: isSelf
+            ? undefined
+            : (visible: boolean) => setRemoteVideoVisible(p.session_id, "camera", visible),
         });
     }
     return tiles;
@@ -193,9 +202,11 @@ export function CallBar({ channels = [] }: CallBarProps) {
     localCamera,
     localScreen,
     participants,
+    receivePausedVideo,
     remoteVideos,
     roomMode,
     sendQuality,
+    setRemoteVideoVisible,
     speakingUserIds,
     users,
   ]);

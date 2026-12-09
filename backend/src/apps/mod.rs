@@ -559,7 +559,17 @@ pub async fn bot_can_chat(db: &mut toasty::Db, user: &str) -> Result<bool, AppEr
     Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.bot_user_id=$1 AND a.status='installed' AND i.active AND COALESCE((i.manifest::jsonb->>'dm_enabled')::boolean,false) AND NOT COALESCE((i.manifest::jsonb->>'notification_only')::boolean,false)))::text",&[user]).await?["ok"]==true)
 }
 
+/// ETagで再検証させるハンドラー（絵文字一覧）が付ける値。`no_store` はこの値だけを上書きしない。
+pub const REVALIDATE: &str = "private, no-cache";
+
 pub async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+    if response
+        .headers()
+        .get("cache-control")
+        .is_some_and(|value| value == REVALIDATE)
+    {
+        return response;
+    }
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("private, no-store"),

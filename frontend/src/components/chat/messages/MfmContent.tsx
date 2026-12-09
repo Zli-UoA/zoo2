@@ -12,7 +12,7 @@ import {
 import { parse, toString, type MfmNode } from "mfm-js";
 import katex from "katex";
 import hljs from "highlight.js/lib/common";
-import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
+import { useUnknownEmojiReporter, useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import type { DisplayEmoji } from "../../../lib/electric/types";
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { kitchenFromShortcode, kitchenImageUrl, kitchenLabel } from "../../../lib/emoji/kitchen";
@@ -436,6 +436,11 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
   const workspace = useWorkspaceEmojis(
     options.emojis === undefined && /:[a-z0-9_-]+:/.test(content),
   );
+  const reportUnknown = useUnknownEmojiReporter();
+  useEffect(() => {
+    // 投稿の表示データにあるのに一覧にない名前は、追加された可能性がある。
+    for (const name of Object.keys(options.emojis ?? {})) reportUnknown(name);
+  }, [options.emojis, reportUnknown]);
   const emojiUrls = Object.fromEntries(
     workspace.emojis.flatMap((e) =>
       [e.name, ...(e.aliases ?? [])].map((name) => [name, workspace.imageUrl(e.url)]),

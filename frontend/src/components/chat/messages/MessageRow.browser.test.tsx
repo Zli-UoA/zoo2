@@ -51,6 +51,7 @@ vi.mock("../../../lib/emoji/workspace", () => ({
     failed: false,
     retry: () => {},
   }),
+  useUnknownEmojiReporter: () => () => {},
 }));
 import { MessageRow, type MessageRowProps } from "./MessageRow";
 import { MESSAGE_TARGET_FLASH_MS } from "./messageTarget";

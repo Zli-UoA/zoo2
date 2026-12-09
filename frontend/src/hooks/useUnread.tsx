@@ -12,6 +12,10 @@ import {
 
 import { createConfiguredApiClient } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
+import { getAuthSessionGeneration } from "../lib/auth";
+import { getReadPositionsGeneration, readPositionsNamespace } from "../lib/offline/readPositions";
+import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
+import { parseUtcTimestamp } from "../lib/timestamps";
 import { useCurrentUser } from "./useCurrentUser";
 
 export const READ_STATE_CHANGED = "zoo-read-state-changed";
@@ -46,11 +50,32 @@ function useUnreadFeed() {
   const { config } = useCollections();
   const { currentUserId } = useCurrentUser();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
-  const [data, setData] = useState<{ userId: string; states: ChannelReadState[] } | null>(null);
+  const namespace = useMemo(
+    () => (currentUserId ? readPositionsNamespace(config, currentUserId) : null),
+    [config, currentUserId],
+  );
+  // 新しいセッションの Provider では、ログアウトで止めた保存を再開する。
+  useMemo(() => {
+    if (namespace) resumeReadStates(namespace);
+  }, [namespace]);
+  // 前回の一覧の控えで、起動直後からバッジを出す。ネットワークの応答で置き換わる。
+  const [data, setData] = useState<{
+    userId: string;
+    states: ChannelReadState[];
+    fromCache?: boolean;
+    confirmedChange?: boolean;
+  } | null>(() => {
+    const cached = namespace && currentUserId ? loadReadStates(namespace) : null;
+    return cached && currentUserId
+      ? { userId: currentUserId, states: cached, fromCache: true }
+      : null;
+  });
   const [isLoading, setIsLoading] = useState(false);
   const [isError, setIsError] = useState(false);
   const [revision, setRevision] = useState(0);
   const refreshRef = useRef<() => void>(() => {});
+  // `applyRead` で確定した既読。通信中だった古い応答が、これを未読へ巻き戻さないようにする。
+  const appliedReadsRef = useRef(new Map<string, ChannelReadState>());
 
   useEffect(() => {
     if (!currentUserId) {
@@ -75,12 +100,35 @@ function useUnreadFeed() {
       inFlight = true;
       pending = false;
       const request = ++issued;
+      const generation = namespace ? getReadPositionsGeneration(namespace) : 0;
+      const authGeneration = getAuthSessionGeneration();
       setIsLoading(true);
       try {
         const states = await client.get<ChannelReadState[]>("/api/channel-read-states");
         if (!active || request < applied) return;
         applied = request;
-        setData({ userId: currentUserId, states });
+        // ログアウト・アカウント切替をまたいだ応答は、反映も保存もしない。
+        if (
+          namespace &&
+          (generation !== getReadPositionsGeneration(namespace) ||
+            authGeneration !== getAuthSessionGeneration())
+        ) {
+          return;
+        }
+        // 通信中に `applyRead` で確定した既読を、古い応答で未読へ巻き戻さない。
+        const local = appliedReadsRef.current;
+        const merged = states.map((state) => {
+          const mine = local.get(state.channel_id);
+          if (!mine) return state;
+          const mineAt = mine.last_read_at ? parseUtcTimestamp(mine.last_read_at).getTime() : 0;
+          const theirAt = state.last_read_at ? parseUtcTimestamp(state.last_read_at).getTime() : 0;
+          if (theirAt >= mineAt) {
+            local.delete(state.channel_id);
+            return state;
+          }
+          return { ...state, ...mine };
+        });
+        setData({ userId: currentUserId, states: merged });
         setRevision(request);
         setIsError(false);
       } catch {
@@ -110,23 +158,29 @@ function useUnreadFeed() {
       window.removeEventListener(READ_STATE_CHANGED, onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [client, currentUserId]);
+  }, [client, currentUserId, namespace]);
 
   const refresh = useCallback(() => refreshRef.current(), []);
   // Use the server's response: a message that arrived after the read boundary
   // must remain unread instead of being cleared with a hard-coded value.
   const applyRead = useCallback((updated: ChannelReadState) => {
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            states: current.states.map((state) =>
-              state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
-            ),
-          }
-        : current,
-    );
+    appliedReadsRef.current.set(updated.channel_id, updated);
+    setData((current) => {
+      if (!current) return current;
+      const states = current.states.map((state) =>
+        state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
+      );
+      // 控え由来の一覧でも、確定した既読の反映は保存する (再起動で未読に戻さない)。
+      return { ...current, states, confirmedChange: true };
+    });
   }, []);
+  // 既読の反映も含めて、確定した一覧を控える (更新関数は純粋にする)。ログアウトで消した後は
+  // `saveReadStates` が止めているので、画面が残っていても書き戻さない。
+  useEffect(() => {
+    if (!namespace || !data || data.userId !== currentUserId) return;
+    if (data.fromCache && !data.confirmedChange) return;
+    saveReadStates(namespace, data.states);
+  }, [namespace, data, currentUserId]);
 
   const states = data?.userId === currentUserId ? data.states : [];
   const unreadStates = useMemo(() => unreadConversations(states), [states]);
@@ -141,6 +195,8 @@ function useUnreadFeed() {
     unreadChannelIds,
     unreadConversationCount: unreadStates.length,
     isReady: data?.userId === currentUserId,
+    /** 前回の控えを表示している間は true。ネットワークの応答で false になる。 */
+    isStale: data?.userId === currentUserId && !!data.fromCache,
     revision,
     isLoading,
     isError,
@@ -164,6 +220,11 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
     key: JSON.stringify([config.apiBaseUrl, config.devUserId, currentUserId]),
     children,
   });
+}
+
+/** `UnreadProvider` の外 (単体テストなど) では null。先読みなど、無くても動く用途で使う。 */
+export function useOptionalUnread() {
+  return useContext(UnreadContext);
 }
 
 export function useUnread() {

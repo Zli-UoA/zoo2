@@ -659,6 +659,10 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
 
     // Dialog remains open with read-only error and confirm button disabled
+    // 読み取り専用の通知が先に出るため、削除の失敗が反映されて「Working…」が戻るまで待つ。
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /Delete/i }).length).toBeGreaterThan(0),
+    );
     const dialogConfirm = screen
       .getAllByRole("button", { name: /Delete/i })
       .at(-1) as HTMLButtonElement;

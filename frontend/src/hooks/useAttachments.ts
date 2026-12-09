@@ -17,6 +17,7 @@ import {
 } from "../lib/api/attachments";
 import { uploadEncryptedAttachment, workerAttachmentCrypto } from "../lib/e2ee/attachments";
 import { useE2ee } from "../lib/e2ee/e2ee-context";
+import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 
 type AttachmentUrlStatus = "loading" | "ready" | "error";
@@ -37,6 +38,7 @@ export interface AttachmentUrlState {
 
 export function useMessageAttachments(channelId: string | null, enabled = true) {
   const { attachments } = useCollections();
+  useRetainChannel(enabled ? channelId : null);
   return useLiveQuery((q) =>
     channelId && enabled ? q.from({ attachments: attachments(channelId) }) : undefined,
   );

@@ -286,6 +286,8 @@ window.ZooPhone = {
           undefined,
           {
             keepRoomOpen,
+            // DM・チャンネル（mesh）だけ。SIP（GatewayPhone）はオファーを発信として送るので、つなぎ直さない
+            iceRecovery: value.ice_recovery === true,
             onPeerState: (id, state) => {
               if (media === next && !localSfuReady.has(id))
                 emit("peer_state", { session_id: id, state });

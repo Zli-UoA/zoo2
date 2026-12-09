@@ -25,6 +25,7 @@ vi.mock("../../../lib/emoji/workspace", () => ({
     retry: () => {},
     imageUrl: (url: string) => url,
   }),
+  useUnknownEmojiReporter: () => () => {},
 }));
 
 vi.mock("frimousse", async () => {

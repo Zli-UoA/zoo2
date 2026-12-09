@@ -869,7 +869,8 @@
     "qualityPaused": "회선이 불안정한 상대에게는 카메라 영상을 멈췄습니다",
     "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 프레임 속도로 계속하고 있습니다",
     "qualityAudioOnly": "회선이 불안정하여 음성을 우선하고 영상을 멈췄습니다",
-    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈췄습니다"
+    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈췄습니다",
+    "receivePaused": "수신이 따라가지 못해 이 사람의 카메라 영상을 멈췄습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -1338,7 +1339,9 @@
     "aliases": "별칭(쉼표로 구분)",
     "uncategorized": "미분류",
     "serviceHint": "이모지 등록과 편집은 공용 관리 서비스에서 합니다.",
-    "manageService": "이모지 관리 서비스 열기"
+    "manageService": "이모지 관리 서비스 열기",
+    "sync": "이모지 동기화",
+    "syncing": "동기화 중…"
   },
   "appConsole": {
     "title": "App 관리",

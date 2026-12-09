@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 
 import { useThreadIndex } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
@@ -98,6 +98,13 @@ export function ChannelSidebar({
     () => themeTopicFolders(sidebarChannels, topics ?? []),
     [sidebarChannels, topics],
   );
+  const folderIdPrefix = useId();
+  const getChannelFolder = (channelId: string) => {
+    const index = entries.findIndex(
+      (entry) => "topic" in entry && entry.channels.some((channel) => channel.id === channelId),
+    );
+    return index === -1 ? null : document.getElementById(`${folderIdPrefix}-${index}`);
+  };
   const joinChannel = useCallback(
     async (channelId: string) => {
       if (!currentUserId) {
@@ -123,11 +130,28 @@ export function ChannelSidebar({
       ),
     [channels, joinedChannelIds],
   );
+  const restoreFolderFocus = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    return () => {
+      if (!row.contains(document.activeElement)) return;
+      const heading = row.closest("section")?.querySelector<HTMLButtonElement>("h2 button");
+      // 行を削除する処理が終わるまで待ち、フォーカスが別の操作に移っていたらそのままにする。
+      queueMicrotask(() => {
+        if (!row.isConnected && heading?.isConnected && document.activeElement === document.body) {
+          heading.focus();
+        }
+      });
+    };
+  }, []);
   const renderChannel = (
     channel: ChannelRow,
     folderPosition?: { first: boolean; last: boolean },
   ) => (
-    <div key={channel.id} className={folderPosition ? "relative pl-6" : undefined}>
+    <div
+      key={channel.id}
+      ref={folderPosition ? restoreFolderFocus : undefined}
+      className={folderPosition ? "relative pl-6" : undefined}
+    >
       <ChannelListItem
         channel={channel}
         active={shell.selectedChannelId === channel.id}
@@ -182,6 +206,7 @@ export function ChannelSidebar({
           unreadChannelIds={unreadChannelIds}
           threads={threadIndex.threads}
           onObserveThread={threadIndex.observeThread}
+          getChannelFolder={getChannelFolder}
           onOpen={() => shell.showChat()}
           loading={sidebarLoading}
         />
@@ -235,9 +260,12 @@ export function ChannelSidebar({
                 </Button>
               </div>
             ) : (
-              entries.map((entry) => {
+              entries.map((entry, index) => {
                 if ("channel" in entry) return renderChannel(entry.channel);
-                const unread = entry.channels.some((channel) => unreadChannelIds.has(channel.id));
+                const unreadChannels = entry.channels.filter((channel) =>
+                  unreadChannelIds.has(channel.id),
+                );
+                const unread = unreadChannels.length > 0;
                 const folderKey = themeTopicFolderStorageKey(
                   config.apiBaseUrl,
                   currentUserId,
@@ -246,6 +274,7 @@ export function ChannelSidebar({
                 return (
                   <CollapsibleSection
                     key={folderKey}
+                    id={`${folderIdPrefix}-${index}`}
                     title={entry.topic.name}
                     triggerVariant="item"
                     unread={unread}
@@ -263,14 +292,19 @@ export function ChannelSidebar({
                         : undefined
                     }
                   >
-                    <div className="flex flex-col gap-0.5">
-                      {entry.channels.map((channel, index) =>
-                        renderChannel(channel, {
-                          first: index === 0,
-                          last: index === entry.channels.length - 1,
-                        }),
-                      )}
-                    </div>
+                    {(open) => {
+                      const visibleChannels = open ? entry.channels : unreadChannels;
+                      return (
+                        <div className="flex flex-col gap-0.5">
+                          {visibleChannels.map((channel, index) =>
+                            renderChannel(channel, {
+                              first: index === 0,
+                              last: index === visibleChannels.length - 1,
+                            }),
+                          )}
+                        </div>
+                      );
+                    }}
                   </CollapsibleSection>
                 );
               })

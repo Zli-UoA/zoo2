@@ -869,7 +869,8 @@
     "qualityPaused": "Your camera is paused for people whose connection is unstable",
     "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable",
     "qualityAudioOnly": "Your video is paused so your voice gets through on an unstable connection",
-    "qualityAudioSome": "Your video is paused for some people on an unstable connection, so your voice gets through"
+    "qualityAudioSome": "Your video is paused for some people on an unstable connection, so your voice gets through",
+    "receivePaused": "This camera is paused because your connection or device can't keep up"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -1338,7 +1339,9 @@
     "aliases": "Aliases (comma separated)",
     "uncategorized": "Uncategorized",
     "serviceHint": "Register and edit emoji in the shared management service.",
-    "manageService": "Open emoji management"
+    "manageService": "Open emoji management",
+    "sync": "Sync emojis",
+    "syncing": "Syncing…"
   },
   "appConsole": {
     "title": "App management",

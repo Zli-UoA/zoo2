@@ -180,6 +180,9 @@ final class WorkspaceStore {
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
+        // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
+        emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
+            ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
         inbox = InboxStore(client: client, userID: user.id)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
@@ -643,23 +646,77 @@ final class WorkspaceStore {
         return store
     }
 
-    func loadEmojis() async {
+    /// カスタム絵文字はほぼ変わらないので、取得済みの一覧はこの間は再取得しない。端末にも保存し、
+    /// 期限後・起動時は ETag で再検証する（304 なら一覧を保つ）。手動の再読み込みは `force` で期限を待たない。
+    private static let emojiFreshness: TimeInterval = 24 * 60 * 60
+    @ObservationIgnored private var emojisCheckedAt: Date?
+    @ObservationIgnored private var emojiEtag: String?
+    @ObservationIgnored private var emojiCatalogStore: EmojiCatalogStore?
+    @ObservationIgnored private var emojisHydrated = false
+
+    private func applyEmojis(_ catalog: [WorkspaceEmoji]) {
+        var byKey: [String: WorkspaceEmoji] = [:]
+        for emoji in catalog {
+            for name in [emoji.name] + emoji.aliases {
+                byKey[":\(name):"] = emoji
+            }
+        }
+        emojisByKey = byKey
+        emojis = catalog
+    }
+
+    /// ログアウトで、端末に保存した一覧を消す。
+    func forgetEmojiCatalog() { emojiCatalogStore?.remove() }
+
+    @ObservationIgnored private var emojiMisses: [String: String?] = [:]
+    @ObservationIgnored private var emojiMissAt: Date?
+    @ObservationIgnored private var emojiMissTask: Task<Void, Never>?
+
+    /// 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+    /// 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
+    private func noteUnknownEmoji(_ name: String) {
+        // 連合リアクション（`apub:`）はワークスペースの一覧にない。
+        guard active, emojisCheckedAt != nil, emojiMissTask == nil, !name.hasPrefix("apub:"),
+              emojisByKey[":\(name):"] == nil else { return }
+        if let tried = emojiMisses[name], tried == emojiEtag { return }
+        if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
+        emojiMissAt = Date()
+        if emojiMisses.count > 512 { emojiMisses.removeAll() }
+        let tried = emojiEtag
+        emojiMisses[name] = tried
+        emojiMissTask = Task { [weak self] in
+            await self?.loadEmojis(force: true)
+            // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+            if self?.emojiError != nil, self?.emojiMisses[name] == tried { self?.emojiMisses[name] = nil }
+            self?.emojiMissTask = nil
+        }
+    }
+
+    func loadEmojis(force: Bool = false) async {
         guard active else { return }
+        if !emojisHydrated {
+            emojisHydrated = true
+            if emojisCheckedAt == nil, let saved = emojiCatalogStore?.load() {
+                applyEmojis(saved.emojis)
+                emojiEtag = saved.etag
+                emojisCheckedAt = saved.checkedAt
+            }
+        }
+        if !force, emojiError == nil, let checked = emojisCheckedAt,
+           Date().timeIntervalSince(checked) < Self.emojiFreshness { return }
         let epoch = UUID()
         emojiGeneration = epoch
         do {
-            let catalog = try await client.emojis()
+            let response = try await client.emojiCatalog(ifNoneMatch: emojiEtag)
             try Task.checkCancellation()
             guard active, emojiGeneration == epoch else { return }
-            var byKey: [String: WorkspaceEmoji] = [:]
-            for emoji in catalog {
-                for name in [emoji.name] + emoji.aliases {
-                    byKey[":\(name):"] = emoji
-                }
+            if let response {
+                applyEmojis(response.emojis)
+                emojiEtag = response.etag
             }
-            emojisByKey = byKey
-            emojis = catalog
+            emojisCheckedAt = Date()
             emojiError = nil
+            emojiCatalogStore?.save(EmojiCatalogSnapshot(emojis: emojis, etag: emojiEtag, checkedAt: emojisCheckedAt ?? Date()))
         } catch {
             guard active, emojiGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
@@ -704,6 +761,7 @@ final class WorkspaceStore {
             return (url, key)
         }
         let custom = emoji(for: key)
+        if custom == nil, message?.display_data?.emojis[name] != nil { noteUnknownEmoji(name) }
         let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
         for spelling in spellings {
             if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
@@ -1076,7 +1134,7 @@ final class WorkspaceStore {
         unread = []
         markingReadChannelIDs = []
         readUpdateError = nil
-        emojis = []
+        emojis = []; emojisCheckedAt = nil; emojiEtag = nil
         emojisByKey = [:]
         emojiError = nil
         emojiAccounts = []

@@ -869,7 +869,8 @@
     "qualityPaused": "회선이 불안정한 상대에게는 촬영기 영상을 멈추었습니다",
     "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 화면수로 계속하고 있습니다",
     "qualityAudioOnly": "회선이 불안정하여 음성을 우선하고 영상을 멈추었습니다",
-    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈추었습니다"
+    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈추었습니다",
+    "receivePaused": "수신이 따라가지 못하여 이 사람의 촬영기 영상을 멈추었습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -1338,7 +1339,9 @@
     "aliases": "별명(반점으로 구분)",
     "uncategorized": "미분류",
     "serviceHint": "그림글자 등록과 편집은 공용 관리봉사에서 합니다.",
-    "manageService": "그림글자 관리봉사 열기"
+    "manageService": "그림글자 관리봉사 열기",
+    "sync": "그림글자 동기화",
+    "syncing": "동기화중…"
   },
   "appConsole": {
     "title": "App 관리",
