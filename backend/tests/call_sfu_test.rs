@@ -2752,3 +2752,248 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
         .await?;
     Ok(())
 }
+
+/// `holder` の接続（省略時は誰か）に止められている、`pattern` に合う問い合わせの数。
+async fn blocked_queries(
+    db: &mut toasty::Db,
+    pattern: &str,
+    holder: Option<&str>,
+) -> anyhow::Result<i64> {
+    let rows = toasty::sql::query(
+        "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid()
+           AND cardinality(pg_blocking_pids(pid)) > 0
+           AND (NULLIF($2, '') IS NULL OR $2::int = ANY(pg_blocking_pids(pid)))
+           AND query ILIKE $1",
+    )
+    .bind(pattern.to_string())
+    .bind(holder.unwrap_or_default().to_string())
+    .exec(&mut *db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .find_map(|row| match row {
+            toasty::stmt::Value::Record(rec) => match rec.fields.into_iter().next() {
+                Some(toasty::stmt::Value::String(s)) => s.parse().ok(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or(0))
+}
+
+async fn wait_blocked(
+    db: &mut toasty::Db,
+    pattern: &str,
+    holder: Option<&str>,
+    n: i64,
+) -> anyhow::Result<()> {
+    for _ in 0..200 {
+        if blocked_queries(db, pattern, holder).await? >= n {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("fewer than {n} queries like {pattern} were blocked")
+}
+
+/// 期限の切れかけた 2 人（1 人は映像中）の heartbeat がまだコミットされていないうちに 7 人目が入室しても、
+/// 入室は heartbeat のコミットを待ってから数える。期限切れと数えて SFU の定員で入れたあとに heartbeat で
+/// 在室に戻り、映像中の mesh が 7 人になることはない。映像を止めたあとの入室では SFU に切り替わる。
+#[tokio::test]
+async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
+    let cf = MockServer::start().await;
+    let sfus = json!({"cloudflare": {"api_base": cf.uri()}}).to_string();
+    let sfu_config = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+        "CALL_SFUS_JSON" => Some(sfus.clone()),
+        "CF_REALTIME_APP_ID" => Some("app".into()),
+        "CF_REALTIME_APP_SECRET" => Some("secret".into()),
+        "CALL_SFU_THRESHOLD" => Some("4".into()),
+        "CALL_SFU_MAX_PARTICIPANTS" => Some("50".into()),
+        _ => None,
+    })
+    .map_err(anyhow::Error::msg)?
+    .expect("sfu config");
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let state = AppState::with_call_sfu_config(db.clone(), config.clone(), Some(sfu_config));
+    let app = create_router(state.clone());
+    for _ in 0..50 {
+        if state.call_registry.is_listening() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    state.call_registry.set_db(db.clone()).await;
+
+    let users: Vec<String> = (0..7).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let channel = uuid::Uuid::new_v4().to_string();
+    for (i, id) in users.iter().enumerate() {
+        toasty::sql::statement(
+            "INSERT INTO users (id, user_name, display_name) VALUES ($1, $1, $2)",
+        )
+        .bind(id.as_str())
+        .bind(format!("User{i}"))
+        .exec(&mut db)
+        .await?;
+    }
+    toasty::sql::statement(
+        "INSERT INTO channels (id, channel_name, created_user_id, is_private) VALUES ($1, $1, $2, false)",
+    )
+    .bind(channel.as_str())
+    .bind(users[0].as_str())
+    .exec(&mut db)
+    .await?;
+    let sessions: Vec<uuid::Uuid> = (0..7).map(|_| uuid::Uuid::new_v4()).collect();
+    let mut streams = Vec::new();
+    let state_uri = format!("/api/channels/{channel}/call/state");
+    for i in 0..6 {
+        let (status, room, stream) =
+            open_stream_with(&app, &users[i], &channel, sessions[i], "&sfu=1&video=1").await?;
+        assert_eq!(status, StatusCode::OK, "join {i}");
+        assert_eq!(room.expect("room_state")["mode"], "mesh", "join {i}");
+        streams.push(stream);
+        if i == 0 {
+            let (status, _) = request(
+                &app,
+                &users[0],
+                "POST",
+                &state_uri,
+                Some(json!({"session_id": sessions[0], "is_muted": false, "is_video_on": true})),
+                None,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+
+    // 映像中の 0 と 1 の期限を、まもなく切れるようにする。
+    toasty::sql::statement(
+        "UPDATE call_presence SET expires_at = clock_timestamp() + interval '2 seconds'
+         WHERE channel_id = $1 AND session_id IN ($2::uuid, $3::uuid)",
+    )
+    .bind(channel.as_str())
+    .bind(sessions[0].to_string())
+    .bind(sessions[1].to_string())
+    .exec(&mut db)
+    .await?;
+    // 2 人の heartbeat を、期限の前に始めて、コミットの前で止める（行ロックで待たせる）。
+    let mut hold_db = db.clone();
+    let mut hold_tx = hold_db.transaction().await?;
+    let hold_pid = text_in(&mut hold_tx, "SELECT pg_backend_pid()::text").await?;
+    toasty::sql::query(
+        "SELECT 1 FROM call_presence WHERE channel_id = $1 AND session_id IN ($2::uuid, $3::uuid) FOR UPDATE",
+    )
+    .bind(channel.as_str())
+    .bind(sessions[0].to_string())
+    .bind(sessions[1].to_string())
+    .exec(&mut hold_tx)
+    .await?;
+    let heartbeats: Vec<_> = (0..2)
+        .map(|i| {
+            let app = app.clone();
+            let user = users[i].clone();
+            let session = sessions[i];
+            let uri = format!("/api/channels/{channel}/call/heartbeat");
+            tokio::spawn(async move {
+                request(
+                    &app,
+                    &user,
+                    "POST",
+                    &uri,
+                    Some(json!({"session_id": session})),
+                    None,
+                )
+                .await
+            })
+        })
+        .collect();
+    wait_blocked(&mut db, "%UPDATE call_presence%", Some(&hold_pid), 2).await?;
+    // 待っている間に、元の期限が過ぎる。
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+
+    // 7 人目の入室は、コミットされていない heartbeat を待つ。
+    let join = {
+        let app = app.clone();
+        let user = users[6].clone();
+        let channel = channel.clone();
+        let session = sessions[6];
+        tokio::spawn(async move {
+            open_stream_with(&app, &user, &channel, session, "&sfu=1&video=1")
+                .await
+                .map(|(status, _, _)| status)
+        })
+    };
+    wait_blocked(&mut db, "%FROM channels WHERE id = $1 FOR UPDATE%", None, 1).await?;
+    hold_tx.commit().await?;
+    for hb in heartbeats {
+        let (status, _) = hb.await??;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "heartbeat started before the expiry"
+        );
+    }
+    let status = join.await??;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the mesh room with video is full"
+    );
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT count(*) FROM call_presence WHERE channel_id = $1 AND expires_at > clock_timestamp()",
+            &channel
+        )
+        .await?,
+        6
+    );
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT mode FROM call_rooms WHERE channel_id = $1",
+            &channel
+        )
+        .await?,
+        "mesh"
+    );
+
+    // 映像を止めたあとの入室では SFU に切り替わる。
+    let (status, _) = request(
+        &app,
+        &users[0],
+        "POST",
+        &state_uri,
+        Some(json!({"session_id": sessions[0], "is_muted": true, "is_video_on": false})),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, room, stream) =
+        open_stream_with(&app, &users[6], &channel, sessions[6], "&sfu=1&video=1").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(room.expect("room_state")["mode"], "sfu");
+    streams.push(stream);
+
+    drop(streams);
+    toasty::sql::statement("DELETE FROM call_presence WHERE channel_id = $1")
+        .bind(channel.as_str())
+        .exec(&mut db)
+        .await?;
+    Ok(())
+}
+
+async fn text_in(tx: &mut toasty::Transaction<'_>, sql: &str) -> anyhow::Result<String> {
+    let rows = toasty::sql::query(sql.to_string()).exec(&mut *tx).await?;
+    rows.into_iter()
+        .find_map(|row| match row {
+            toasty::stmt::Value::Record(rec) => match rec.fields.into_iter().next() {
+                Some(toasty::stmt::Value::String(s)) => Some(s),
+                _ => None,
+            },
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no row"))
+}
