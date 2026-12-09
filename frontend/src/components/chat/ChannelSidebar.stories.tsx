@@ -66,7 +66,7 @@ export const ThemeFolders: Story = {
     const key = themeTopicFolderStorageKey(
       createStoryConfig().apiBaseUrl,
       DEFAULT_CURRENT_USER_ID,
-      "design",
+      "design-",
     );
     const previous = localStorage.getItem(key);
     localStorage.removeItem(key);
@@ -88,7 +88,9 @@ export const ThemeFolders: Story = {
     msw: {
       handlers: [
         http.get("*/api/workspace/theme-topics", () =>
-          HttpResponse.json({ topics: [{ prefix: "design", name: themeFolderName }] }),
+          HttpResponse.json({
+            topics: [{ prefix: "design-", name: themeFolderName }],
+          }),
         ),
         http.get("*/api/threads", () =>
           HttpResponse.json({

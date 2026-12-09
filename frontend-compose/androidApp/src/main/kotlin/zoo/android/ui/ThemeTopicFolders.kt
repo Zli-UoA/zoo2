@@ -24,19 +24,11 @@ internal sealed interface ChannelListEntry {
 }
 
 internal fun themeTopicFolders(channels: List<ChannelItem>, topics: List<ThemeTopic>): List<ChannelListEntry> {
-    val topicsByPrefix = topics.associateBy(ThemeTopic::prefix)
+    val longestFirst = topics.sortedByDescending { it.prefix.length }
     val folders = mutableMapOf<String, MutableList<ChannelItem>>()
     return buildList {
         for (channel in channels) {
-            // Search from the right so the longest registered prefix wins.
-            val name = channel.title
-            var boundary = name.lastIndexOf('-')
-            var topic: ThemeTopic? = null
-            while (boundary > 0) {
-                topic = topicsByPrefix[name.substring(0, boundary)]
-                if (topic != null) break
-                boundary = name.lastIndexOf('-', boundary - 1)
-            }
+            val topic = longestFirst.firstOrNull { channel.title.startsWith(it.prefix) }
             if (topic == null) {
                 add(ChannelListEntry.Channel(channel))
             } else {

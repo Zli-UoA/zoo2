@@ -50,7 +50,14 @@ async fn registry_is_shared_and_only_administrators_can_write() -> anyhow::Resul
         (StatusCode::OK, blank.clone())
     );
 
-    let updated = json!({"topics":[{"prefix":"デザイン","name":"デザイン部"},{"prefix":"デザイン-ui","name":"UI"}]});
+    let updated = json!({"topics":[
+        {"prefix":"z-","name":"ハイフン"},
+        {"prefix":"z_","name":"アンダースコア"},
+        {"prefix":"z","name":"共通"},
+        {"prefix":"z-ui","name":"UI"},
+        {"prefix":"general","name":"予約名を含むプレフィックス"},
+        {"prefix":"界".repeat(80),"name":"最大長"}
+    ]});
     assert_eq!(
         send(&app, member, "PATCH", PATH, updated.clone()).await?.0,
         StatusCode::FORBIDDEN
@@ -59,17 +66,19 @@ async fn registry_is_shared_and_only_administrators_can_write() -> anyhow::Resul
         send(&app, admin, "PATCH", PATH, updated.clone()).await?,
         (StatusCode::OK, updated.clone())
     );
-
     let bad_topics = [
-        json!([{"prefix":"デザイン", "name":"一"}, {"prefix":" デザイン ", "name":"二"}]),
+        json!([{"prefix":"z_", "name":"一"}, {"prefix":"z_", "name":"二"}]),
+        json!([{"prefix":" z_", "name":"一"}]),
+        json!([{"prefix":"z_\n", "name":"一"}]),
+        json!([{"prefix":"", "name":"一"}]),
         json!([{"prefix":"invalid:prefix", "name":"一"}]),
-        json!([{"prefix":"x".repeat(79), "name":"一"}]),
+        json!([{"prefix":"界".repeat(81), "name":"一"}]),
         json!([{"prefix":"valid", "name":" "}]),
         json!([{"prefix":"valid", "name":"a\nb"}]),
     ];
     for topics in bad_topics {
         assert_eq!(
-            send(&app, admin, "PATCH", PATH, json!({"topics": topics}))
+            send(&app, admin, "PATCH", PATH, json!({"topics":topics}))
                 .await?
                 .0,
             StatusCode::BAD_REQUEST

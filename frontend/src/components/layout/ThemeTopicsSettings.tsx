@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useThemeTopics, type ThemeTopic } from "../../hooks/useThemeTopics";
 import { ApiError } from "../../lib/api/client";
-import { channelNameLength, validateChannelName } from "../chat/channelName";
+import { channelNameLength, validateChannelNamePrefix } from "../chat/channelName";
 import { Button } from "../ui/button";
 import { SettingsSection } from "../ui/control-panel";
 import { Input } from "../ui/input";
@@ -34,7 +34,7 @@ export function ThemeTopicsSettings() {
             event.preventDefault();
             if (!draft || registry.saving) return;
             const topics = rows.map(({ prefix, name }) => ({
-              prefix: prefix.trim(),
+              prefix,
               name: name.trim(),
             }));
             const unique = new Set(topics.map((topic) => topic.prefix));
@@ -42,8 +42,7 @@ export function ThemeTopicsSettings() {
               unique.size !== topics.length ||
               topics.some(
                 ({ prefix, name }) =>
-                  !prefix ||
-                  validateChannelName(`${prefix}-x`) ||
+                  validateChannelNamePrefix(prefix) ||
                   !name ||
                   channelNameLength(name) > 80 ||
                   /\p{Cc}/u.test(name),

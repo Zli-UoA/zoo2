@@ -157,7 +157,7 @@ class IosParitySamplesTest {
         ui.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発", folderName))), dark, true,
+                AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
                     dispatch = { actions += it }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
             }
         }

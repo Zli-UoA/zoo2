@@ -5,7 +5,7 @@ import { ThemeTopicsProvider } from "../../hooks/useThemeTopics";
 import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 
 const path = "*/api/workspace/theme-topics";
-const initial = { topics: [{ prefix: "design", name: "デザイン" }] };
+const initial = { topics: [{ prefix: "z-", name: "デザイン" }] };
 const load = http.get(path, () => HttpResponse.json(initial));
 
 const meta = {
@@ -32,8 +32,9 @@ export const RegisterAndRename: Story = {
           const registry = await request.json();
           await expect(registry).toEqual({
             topics: [
-              { prefix: "design", name: "デザイン部" },
-              { prefix: "project", name: "プロジェクト" },
+              { prefix: "z-", name: "デザイン部" },
+              { prefix: "z_", name: "プロジェクト" },
+              { prefix: "z", name: "共通" },
             ],
           });
           return HttpResponse.json(registry);
@@ -47,8 +48,16 @@ export const RegisterAndRename: Story = {
     await userEvent.clear(name);
     await userEvent.type(name, "デザイン部");
     await userEvent.click(canvas.getByRole("button", { name: "追加" }));
-    await userEvent.type(canvas.getAllByRole("textbox", { name: "プレフィックス" })[1]!, "project");
+    await userEvent.type(canvas.getAllByRole("textbox", { name: "プレフィックス" })[1]!, "z_");
     await userEvent.type(canvas.getAllByRole("textbox", { name: "表示名" })[1]!, "プロジェクト");
+    await userEvent.click(canvas.getByRole("button", { name: "追加" }));
+    const prefix = canvas.getAllByRole("textbox", { name: "プレフィックス" })[2]!;
+    await userEvent.type(prefix, "z_");
+    await userEvent.type(canvas.getAllByRole("textbox", { name: "表示名" })[2]!, "共通");
+    await userEvent.click(canvas.getByRole("button", { name: "保存" }));
+    await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.clear(prefix);
+    await userEvent.type(prefix, "z");
     await userEvent.click(canvas.getByRole("button", { name: "保存" }));
     await expect(await canvas.findByRole("status")).toHaveTextContent(
       "テーマトピックを保存しました。",

@@ -45,13 +45,13 @@ class ThemeTopicRegistryTest {
                 }
                 val json = headersOf(HttpHeaders.ContentType, "application/json")
                 when (++requests) {
-                    1 -> respond("""{"topics":[{"prefix":"dev","name":"開発部"}]}""", headers = json)
+                    1 -> respond("""{"topics":[{"prefix":"dev_","name":"開発部"}]}""", headers = json)
                     2 -> try {
                         awaitCancellation()
                     } finally {
                         cancelled = true
                     }
-                    3 -> respond("""{"topics":[{"prefix":"dev","name":"技術部"}]}""", headers = json)
+                    3 -> respond("""{"topics":[{"prefix":"dev_","name":"技術部"}]}""", headers = json)
                     else -> respond("", HttpStatusCode.ServiceUnavailable)
                 }
             }
@@ -71,7 +71,7 @@ class ThemeTopicRegistryTest {
         try {
             assertEquals(emptyList(), state.themeTopics)
             runCurrent()
-            assertEquals(listOf(ThemeTopic("dev", "開発部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), state.themeTopics)
             assertEquals(1, requests)
             reconnects.value++
             runCurrent()
@@ -80,11 +80,11 @@ class ThemeTopicRegistryTest {
             runCurrent()
             assertTrue(cancelled)
             assertEquals(3, requests)
-            assertEquals(listOf(ThemeTopic("dev", "技術部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "技術部")), state.themeTopics)
             reconnects.value++
             runCurrent()
             assertEquals(4, requests)
-            assertEquals(listOf(ThemeTopic("dev", "技術部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "技術部")), state.themeTopics)
         } finally {
             refresh.cancelAndJoin()
             state.close()
