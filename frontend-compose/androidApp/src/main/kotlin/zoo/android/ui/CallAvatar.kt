@@ -33,6 +33,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.coerceAtMost
@@ -277,12 +285,8 @@ internal fun CallPage(
 @Composable
 private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, end: Boolean = true) {
     Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 4 つ並ぶと狭い幅に収まらないので、折り返す
-        if (call.active) FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (call.camera != null) 8.dp else 20.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        // 4 つ並ぶと狭い幅に収まらないので、折り返す（ミュートは折り返しても右端）
+        if (call.active) CallControlRow(Modifier.fillMaxWidth(), gap = if (call.camera != null) 8.dp else 20.dp) {
             // 並びは左から 切り替え・スピーカー・カメラ・ミュート（ミュートは右端）
             call.camera?.let { camera ->
                 if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
@@ -318,6 +322,61 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             }
         }
         if (end) CallEndAction(colors, dispatch)
+    }
+}
+
+/**
+ * 通話の操作を 1 行に並べる。収まらなければ、同じ幅の列の格子にして、最後の行を埋める（ミュートを右下に置く）。
+ * FlowRow は行ごとに中央へ寄せるので、折り返すと最後のミュートが右端から外れる。
+ */
+@Composable
+private fun CallControlRow(modifier: Modifier, gap: Dp, content: @Composable () -> Unit) {
+    Layout(content, modifier, remember(gap) { CallControlRowPolicy(gap) })
+}
+
+/** 内容の幅（IntrinsicSize.Max）は 1 行に並べた幅にする。既定の求め方では、格子に折り返した幅になる。 */
+private class CallControlRowPolicy(private val gap: Dp) : MeasurePolicy {
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        measurables.sumOf { it.maxIntrinsicWidth(height) } + gap.roundToPx() * (measurables.size - 1).coerceAtLeast(0)
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        measurables.maxOfOrNull { it.minIntrinsicWidth(height) } ?: 0
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val items = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val gapPx = gap.roundToPx()
+        val rowGap = 8.dp.roundToPx()
+        val cell = items.maxOfOrNull { it.width } ?: 0
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else items.sumOf { it.width } + gapPx * (items.size - 1).coerceAtLeast(0)
+        val n = items.size
+        // 1 行に収まらなければ、収まる列数で行数を決め、各行の数をならす（4 つなら 2 × 2）
+        val fit = ((width + gapPx) / (cell + gapPx).coerceAtLeast(1)).coerceIn(1, n.coerceAtLeast(1))
+        val columns = if (items.sumOf { it.width } + gapPx * (n - 1) <= width) n.coerceAtLeast(1)
+            else ((n + fit - 1) / fit).let { rowCount -> (n + rowCount - 1) / rowCount }
+        // 後ろから詰めて、最後の行（ミュートを含む）を埋める
+        val rows = items.reversed().chunked(columns).map { it.reversed() }.reversed()
+        val heights = rows.map { row -> row.maxOf { it.height } }
+        val height = heights.sum() + rowGap * (rows.size - 1).coerceAtLeast(0)
+        return layout(width, height) {
+            var y = 0
+            rows.forEachIndexed { index, row ->
+                // 1 行なら内容の幅で中央に、格子なら同じ幅の列にそろえる（最後の行は埋まっているので右端がミュート）
+                val gridWidth = if (rows.size == 1) row.sumOf { it.width } + gapPx * (row.size - 1) else columns * cell + gapPx * (columns - 1)
+                val left = (width - gridWidth) / 2
+                if (rows.size == 1) {
+                    var x = left
+                    row.forEach { it.placeRelative(x, y + (heights[index] - it.height) / 2); x += it.width + gapPx }
+                } else {
+                    // 埋まっていない最初の行は、列の格子の中で中央に寄せる
+                    val offset = (columns - row.size) * (cell + gapPx) / 2
+                    row.forEachIndexed { i, item ->
+                        val x = left + offset + i * (cell + gapPx) + (cell - item.width) / 2
+                        item.placeRelative(x, y + (heights[index] - item.height) / 2)
+                    }
+                }
+                y += heights[index] + rowGap
+            }
+        }
     }
 }
 
