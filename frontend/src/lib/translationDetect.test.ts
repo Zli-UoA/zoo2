@@ -145,8 +145,9 @@ describe("detectScript", () => {
     expect(detectScript("9:00-18:00 (월~금)")).toBe("ko");
     // ラテン文字を目に使う顔文字は、腕と一緒に除く。
     expect(detectScript("Good night (T_T)ノ")).toBe("latin");
-    // ラテン文字 1 字の括弧（単位）は顔文字にしない。
+    // 単位の括弧は顔文字にしない。ラテン文字を口に使う顔文字は除く。
     expect(detectScript("Celsius (°C)")).toBe("latin");
+    expect(detectScript("Good night (^o^)ノ")).toBe("latin");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {

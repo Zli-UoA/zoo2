@@ -2533,5 +2533,10 @@
     "text": "Fahrenheit (°F) only",
     "expected": "latin",
     "category": "en-short"
+  },
+  {
+    "text": "Good night (^o^)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
   }
 ]

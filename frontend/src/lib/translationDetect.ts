@@ -253,24 +253,24 @@ const KAOMOJI =
  */
 const KAOMOJI_PART = /(?![~〜～\-+=<>|/$%&＋＝＜＞｜])[\p{S}ωДﾟﾞ゜゛｡_]/u;
 /**
- * 顔に出ない文字（ハングル）。中身にあれば顔にしない（`(월~금)`）。ラテン文字は両目に使う（`(T_T)`）ので
- * 入れないが、1 字だけなら単位などとして顔にしない（`(°C)`）。2 字以上続けば語として顔にしない。
+ * 顔に出ない文字（ハングル）。中身にあれば顔にしない（`(월~금)`）。ラテン文字は目や口に使う（`(T_T)`・`(^o^)`）
+ * ので入れない（2 字以上続けば語として顔にしない）。
  */
 const NOT_KAOMOJI_LETTER = /\p{Script=Hangul}/u;
+/** 括弧で添える温度などの単位（`(°C)`・`(°F)`・`(℃)`）。顔の部品（`°`・`℃`）があっても顔にしない。 */
+const UNIT = /^\s*(?:[°º]\s*[A-Za-z]|[℃℉])\s*$/u;
 /** 2 字続けば語とみなす文字（顔の部品を除く）。 */
 const WORD_LETTER = /[\p{L}\p{N}]/u;
 
 /** 括弧の中身が顔なら true。顔の部品があり、2 字以上続く語（`月曜`・`要確認`・`#12`）がない。 */
 function isKaomojiFace(inner: string): boolean {
-  if (!KAOMOJI_PART.test(inner) || NOT_KAOMOJI_LETTER.test(inner)) return false;
+  if (!KAOMOJI_PART.test(inner) || NOT_KAOMOJI_LETTER.test(inner) || UNIT.test(inner)) return false;
   let run = 0;
-  let latin = 0;
   for (const ch of inner) {
     run = WORD_LETTER.test(ch) && !KAOMOJI_PART.test(ch) ? run + 1 : 0;
     if (run >= 2) return false;
-    if (LATIN.test(ch)) latin += 1;
   }
-  return latin !== 1;
+  return true;
 }
 
 /**
