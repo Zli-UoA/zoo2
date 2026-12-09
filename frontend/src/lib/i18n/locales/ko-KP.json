@@ -111,6 +111,9 @@
     "unexpectedError": "화면을 표시하는 중 문제가 발생하였습니다. 페지를 다시 읽어 주십시오."
   },
   "channels": {
+    "copyLink": "통로 주소 복사",
+    "linkCopied": "통로 주소를 복사했습니다",
+    "linkCopyFailed": "통로 주소를 복사하지 못했습니다",
     "view": "열기",
     "unread": "읽지 않은 통보문이 있습니다",
     "editTitle": "통로 편집",

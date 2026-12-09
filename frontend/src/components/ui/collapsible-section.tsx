@@ -2,7 +2,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "cn";
 
-import { sidebarItemSizeClassName } from "./sidebar-row-styles";
+import { sidebarItemClassName } from "./sidebar-row-styles";
 
 export function CollapsibleSection({
   title,
@@ -12,6 +12,7 @@ export function CollapsibleSection({
   children,
   className,
   triggerVariant = "section",
+  unread = false,
   defaultOpen = true,
   onOpenChange,
   ariaLabel,
@@ -23,6 +24,7 @@ export function CollapsibleSection({
   children: ReactNode;
   className?: string;
   triggerVariant?: "section" | "item";
+  unread?: boolean;
   defaultOpen?: boolean | (() => boolean);
   onOpenChange?: (open: boolean) => void;
   ariaLabel?: string;
@@ -36,7 +38,7 @@ export function CollapsibleSection({
       aria-labelledby={ariaLabel ? undefined : headingId}
       aria-label={ariaLabel}
     >
-      <div className="flex items-center gap-1 px-2">
+      <div className={cn("flex items-center gap-1", triggerVariant === "section" && "px-2")}>
         <h2 id={headingId} className="min-w-0 flex-1">
           <button
             type="button"
@@ -47,12 +49,11 @@ export function CollapsibleSection({
               setOpen(!open);
               onOpenChange?.(!open);
             }}
-            className={cn(
-              "flex w-full min-w-0 items-center rounded-md text-left font-semibold text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+            className={
               triggerVariant === "item"
-                ? cn(sidebarItemSizeClassName, "gap-2 pr-1")
-                : "min-h-9 gap-1.5 px-1 text-xs",
-            )}
+                ? cn(sidebarItemClassName(false, unread), "w-full text-left")
+                : "flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            }
           >
             {triggerVariant === "section" && (
               <ChevronRightIcon

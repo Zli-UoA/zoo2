@@ -21,9 +21,11 @@ describe("detectScript without the character set decoders", () => {
     vi.resetModules();
     const { charsetTables, detectScript } = await import("./translationDetect");
     expect(charsetTables()).toBeNull();
-    // 表がなければ、漢字だけの文は機能語・句読点の手がかりでだけ決める。
+    // 表がなければ、漢字だけの文は旧字体・機能語・口語の語・句読点の手がかりでだけ決める。
     expect(detectScript("会議室予約済")).toBeNull();
     expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBe("zh");
+    expect(detectScript("服务器重启")).toBeNull();
+    expect(detectScript("你們這個怎麼用，大家知道嗎")).toBe("zh");
     expect(detectScript("明日の会議は十時からです。")).toBe("ja");
   });
 });

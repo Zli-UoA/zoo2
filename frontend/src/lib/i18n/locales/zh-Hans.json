@@ -111,6 +111,9 @@
     "unexpectedError": "显示页面时出现问题，请重新加载。"
   },
   "channels": {
+    "copyLink": "复制频道链接",
+    "linkCopied": "已复制频道链接",
+    "linkCopyFailed": "无法复制频道链接",
     "view": "打开",
     "unread": "有未读消息",
     "editTitle": "编辑频道",

@@ -141,7 +141,15 @@
     },
     {
       "file": "src/components/chat/ChannelListItem.stories.tsx",
-      "states": ["Default", "Active", "Unread", "Nsfw", "DropIndicator", "ActiveCall"]
+      "states": [
+        "Default",
+        "Active",
+        "Unread",
+        "ActiveUnread",
+        "Nsfw",
+        "DropIndicator",
+        "ActiveCall"
+      ]
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
@@ -176,6 +184,7 @@
         "Default",
         "ThemeFolders",
         "MobileThemeFolders",
+        "UnreadThemeFolders",
         "Empty",
         "Loading",
         "LoadError",
@@ -213,6 +222,7 @@
         "Default",
         "Active",
         "Unread",
+        "ActiveUnread",
         "DropIndicator",
         "LongName",
         "UserAvatar",
@@ -1315,12 +1325,12 @@
       "file": "src/components/chat/ChannelPinMenu.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
-      "reason": "Pinned Story の行メニューで対象名入りの aria-label、ピン留め・解除・上下移動を確認し、下へ移動で PATCH /api/channel-pins/order が呼ばれることまで検証する。DmSection の PinFromMenu も使う。409 の回復は usePinnedChannels.test.ts で検証する。"
+      "reason": "Pinned Story でピン留め行の Shift+F10 メニューから下へ移動すると PATCH /api/channel-pins/order が呼ばれることを確認する。右クリック、ピン留め・解除、フォーカス復帰、チャンネルリンクのコピーと失敗時の通知は ChannelSidebar.browser.test.tsx、DM のボタンは DmSection の PinFromMenu でも確認する。"
     },
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
-      "reason": "ThemeFolders・MobileThemeFolders で長いフォルダ名、複数の直下チャンネル、スレッドを含むツリーを表示し、親子アイコンの段差と枝の終点、開閉前後のシェブロンの有無と行の寸法を確認する。開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
+      "reason": "ThemeFolders・MobileThemeFolders で長いフォルダ名、複数の直下チャンネル、スレッドを含むツリーを表示し、親子アイコンの段差と枝の終点、開閉前後のシェブロンの有無と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で未読と既読の混在、折りたたみ中の強調、通常チャンネルと同じ文字色・太さを確認する。開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
         "src/components/chat/ChannelSidebar.browser.test.tsx",

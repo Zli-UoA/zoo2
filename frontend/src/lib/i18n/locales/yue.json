@@ -111,6 +111,9 @@
     "unexpectedError": "顯示頁面嗰陣出現問題，請重新載入。"
   },
   "channels": {
+    "copyLink": "複製頻道連結",
+    "linkCopied": "已複製頻道連結",
+    "linkCopyFailed": "複製唔到頻道連結",
     "view": "開啟",
     "unread": "有未讀訊息",
     "editTitle": "編輯頻道",

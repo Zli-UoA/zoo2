@@ -858,5 +858,1720 @@
     "text": "今天我们在会上讨论了下周的发布计划。请大家在明天下午之前确认日文版产品名称「ゆき」的最终写法。",
     "expected": "zh",
     "category": "mixed-zh"
+  },
+  {
+    "text": "担当者不在時連絡先",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "在庫不足確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給休暇申請",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "佐々木部長",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "東京，大阪，名古屋",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "“重要”連絡事項",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "Great job everyone (ノ◕ヮ◕)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Thanks for the quick fix ヽ(・∀・)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Deploy finished, see you tomorrow (´・ω・`)",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "経費精算締切",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "年末年始休業案内",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "定例会議議事録",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "新入社員研修日程",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "本番環境障害報告",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "来週月曜日午前十時集合",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "品質管理部門",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "人事評価面談",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "交通費申請書提出",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "要確認事項一覧",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "在宅勤務申請",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "不具合修正完了",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "有効期限切",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "山田太郎",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "鈴木一郎課長",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "渡辺部長宛",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "高橋様",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "佐藤花子",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "大阪府大阪市北区梅田",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "北海道札幌市中央区",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "福岡県福岡市博多区",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "名古屋駅前広場",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "横浜市役所",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "京都府立大学",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "神奈川県川崎市",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "野々村",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "稟議書回覧",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "四半期決算説明会",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "来月分勤務表提出",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "石川県金沢市",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "不在時の個別連絡不要",
+    "expected": "ja",
+    "category": "ja-kana1"
+  },
+  {
+    "text": "東京都内の在庫有無不明",
+    "expected": "ja",
+    "category": "ja-kana1"
+  },
+  {
+    "text": "Zoomは10時、Teamsは11時",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "1つ、2つ、3つ",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "え? な?",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "Zoomは（月）、Teamsは（火）",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "担当者不在，要連絡",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給，代休，不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "重要，必要，不要",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "“重要”不在時連絡先",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給休暇取得不要",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "他社製品在庫有無要確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "過去在庫不足有無",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給休暇不足時要相談",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "日没時刻不在有無",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "什器備品在庫有無",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "必要書類不備有無確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "東京都内在庫不足要確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給休暇の申請不要",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不在時の連絡先要確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "在庫Aが3個、Bが5個不足、要確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "会議室Aは3階、Bは5階",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "至急対応願",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "本日休業",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "明日午前中不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "体調不良為本日欠席",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "資料送付済",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "確認済",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "検討中",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "電話番号変更",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "請求書発行依頼",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "出張申請承認待",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "議事録共有",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "来週火曜定例中止",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "都合不可",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "個人情報取扱注意",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "要対応：本番障害",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "重要：全員必読",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不要不急外出自粛",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "就業規則改定",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "過去分給与明細",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "感謝申上",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "返還請求",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "是非参加希望",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "我社製品",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "東京都，神奈川県，千葉県",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給残日数：十日",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "臺灣出張報告",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "渡邊課長不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "齋藤様来社",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "髙橋部長",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "德永課長不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "廣瀬様連絡先",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "國學院大學",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "慶應義塾大學",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "早稲田大学入学式",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "株式会社設立登記",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "源泉徴収票",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "確定申告書類",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "健康診断受診票",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "忘年会参加可否",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "送別会幹事",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "残業申請",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "休日出勤届",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "社内報掲載依頼",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "稟議書承認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "見積書送付",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "納期回答",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "検収完了",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "仕様変更依頼",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "障害一次報告",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "復旧見込未定",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "原因調査中",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "恒久対策検討",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "再発防止策",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "進捗報告",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "週次定例",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "月次決算",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "四半期業績",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "株主総会招集通知",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "取締役会議事録",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "新卒採用説明会",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "中途採用面接",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "内定通知書",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "入社手続書類",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "退職届受理",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "你好，請問一下",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我們明天見",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "這個問題怎麼解決",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "沒問題，我馬上處理",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "謝謝你的幫忙",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "請大家準時參加會議",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "伺服器已經重啟",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我不知道他在哪裡",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "有空的時候聯絡我",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "這是什麼意思",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "你吃飯了嗎",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "等一下再說吧",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我覺得還不錯",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "已經修好了，麻煩確認",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "明天要開會，不要遲到",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "今天晚上有時間嗎",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "對不起，我來晚了",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "他說他明天會來",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "檔案已經上傳",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "請幫我看一下這個",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "沒關係，慢慢來",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我現在在公司",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "週末一起吃飯吧",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "這個功能還沒做完",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "收到，謝謝",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "辛苦了，早點休息",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "大家好，我是新來的",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "下午三點開會",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "報告已經寄出",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "需要我幫忙嗎",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我明天請假",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "可以，沒問題",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "今天不用加班",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "東西已經收到了",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我已经吃饱了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "今天天气真好",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "你好，请问一下",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我们明天见",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "这个问题怎么解决",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "没问题，我马上处理",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "谢谢你的帮忙",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "服务器已经重启",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我不知道他在哪里",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "有空的时候联系我",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "这是什么意思",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "你吃饭了吗",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "等一下再说吧",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我觉得还不错",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "明天要开会，不要迟到",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "今天晚上有时间吗",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "对不起，我来晚了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "他说他明天会来",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "文件已经上传",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "没关系，慢慢来",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我现在在公司",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "周末一起吃饭吧",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "收到，谢谢",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "辛苦了，早点休息",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "大家好，我是新来的",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "下午三点开会",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "报告已经寄出",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我明天请假",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "可以，没问题",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "东西已经收到了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "明天上午十点",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "大家注意安全",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "可以了，上线吧",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "不好意思，打扰一下",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我去吃午饭了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "有人在吗",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "Bye everyone (・ω・)ノシ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Good morning team ヾ(＾∇＾)",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Nice work ( ´ ▽ ` )ﾉ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "whatever works ¯\\_(ツ)_/¯",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Table flip time (ノ｀Д´)ノ彡┻━┻",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Great job ヽ(´ー｀)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "I give up ┐(´ー｀)┌",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Thanks!! (っ◔◡◔)っ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Sorry about that (シ_ _)シ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Roger that (`・ω・´)ゞ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "What happened (ﾟДﾟ)ﾊｧ?",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Good night everyone (｡･ω･｡)ﾉｼ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "LGTM (≧▽≦)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Fixed it （ノ´∀｀）ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "done! (ノ^_^)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Thanks a lot (人´∀｀)",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "ok ツ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Congrats (*ﾟ▽ﾟ)ﾉ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Yay (ﾉ´ヮ`)ﾉ*: ･ﾟ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Let's go ｷﾀ━(ﾟ∀ﾟ)━!",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Merged, thank you all m(_ _)m",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "So tired today (´Д｀)ﾊｧ…",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "See you tomorrow (^^)ﾉｼ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Looks good to me (・∀・)ｲｲ!!",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Great work everyone ﾟ+.(・∀・)ﾟ+.ﾟ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "oh no (ﾉД`)ｼｸｼｸ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Thanks team ﾍ(ﾟ∀ﾟﾍ)",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Aは3でBは5",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "PR#12を3件merge",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "v2を3台、v3を5台deploy",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "API を(一旦)止める",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "◯か×か回答必須",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "A4を2部印刷要、不在時連絡",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "了解👍",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "3つ",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "2と3",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "明日10時に",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "東京と大阪",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "担当は3名",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "予算は100万円",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "残り3個が不足",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "第2回",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "1階で",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "A/Bテストは3日間",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "「あ」",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "ね!",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "あ!",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "え?",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "会議室Bが3F、会議室Cが5F",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "リリース3.2を本番適用",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "不在時は3番、要件は5番",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "Windows11を22H2にupdate",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "RAM16GBを32GBに",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "Node18を20にupgrade",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "iPhone15を2台購入",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "PR(#12)を merge",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "Python3.11を3.12に",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "有給は3日、代休は2日、不要分は返還",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "休暇の申請不要",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "有給の残日数要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "不在の場合要連絡",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "丸の内一丁目",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "都内の有給不要",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "担当者不在の為要連絡",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "個人の都合不可",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "有給休暇は不要",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "在庫が不足、要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "過去の在庫不足有無",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "他社の在庫有無要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "至急，要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "要確認，要対応",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "不在，要連絡",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "重要，要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "本日不在，明日出社",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "東京都，京都府",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "有無確認，至急",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "“不要”“必要”分類",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "承認済，要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "未対応；要確認",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "不在時対応手順書",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "在庫数要確認",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "有給申請期限",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "来客対応不要",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "明日朝会中止",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "本番反映完了",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "社用車予約要",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "至急折返連絡要",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "他部署共有不要",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "会場予約有無確認",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "有給は明日まで",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "在庫の有無要確認",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "本日は不在",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "Slackは9時から",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "3F会議室を2時間予約",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "Macbookを3台返却",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "CPU使用率が90%超",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "第3四半期の売上報告",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "来週は在宅",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "佐藤さん不在",
+    "expected": "ja",
+    "category": "ja-heldout"
+  },
+  {
+    "text": "我等一下就過去",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "你們今天幾點下班",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "這份文件需要簽名",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "明天會下雨嗎",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "我已經把檔案傳給你了",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "請問會議室在哪裡",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "他們還在路上",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "謝謝大家的支持",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "晚上一起吃飯嗎",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "這個版本有問題",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "我覺得可以試試看",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "週五之前要交報告",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "系統已經恢復正常",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "你說的對",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "等你回來再討論",
+    "expected": "zh",
+    "category": "zh-hant-heldout"
+  },
+  {
+    "text": "我等一下就过去",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "你们今天几点下班",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "这份文件需要签名",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "明天会下雨吗",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "我已经把文件发给你了",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "请问会议室在哪里",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "他们还在路上",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "谢谢大家的支持",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "晚上一起吃饭吗",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "这个版本有问题",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "我觉得可以试试看",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "周五之前要交报告",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "系统已经恢复正常",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "你说得对",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "等你回来再讨论",
+    "expected": "zh",
+    "category": "zh-hans-heldout"
+  },
+  {
+    "text": "Zoomは？Teamsは？🤔",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "Great job everyone ヽ(・ω・)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "おはよう(^^)",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "9:00-18:00 (월~금)",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "氣志團万博",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不用品，回収予約",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不用意発言注意",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "大家不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "Good night (T_T)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Celsius (°C)",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "Fahrenheit (°F) only",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "Good night (^o^)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Too cold (0°C)",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "Too cold (-5 °F)",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "#s_academic",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#general #random",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#日本語のタグ",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#s_academic 見てね",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "See #s_academic for details",
+    "expected": "latin",
+    "category": "en-short"
   }
 ]

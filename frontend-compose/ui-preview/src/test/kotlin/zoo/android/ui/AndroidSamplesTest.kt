@@ -407,7 +407,7 @@ class AndroidSamplesTest {
                 SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
         )
         val channels = AndroidScreen.Channels(listOf(
-            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営")), ChannelSectionKind.Pinned),
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true)), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
                 ChannelItem("news", "お知らせ"))),
             ChannelSection("ダイレクトメッセージ", listOf(

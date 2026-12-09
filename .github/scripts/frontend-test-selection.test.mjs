@@ -14,10 +14,10 @@ test('source and test additions or edits select tests through imports', () => {
   }
 });
 
-test('an edit to the translation detection corpus selects the corpus test', () => {
+test('an edit to the translation detection corpus selects the corpus tests', () => {
   const selection = selectTests('pull_request', event, [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
   assert.equal(selection.mode, 'related');
-  assert.deepEqual(selection.files, ['src/lib/translationDetect.corpus.test.ts']);
+  assert.deepEqual(selection.files, ['src/lib/translationDetect.corpus.test.ts', 'src/lib/translationDetect.corpus.browser.test.ts']);
 });
 
 test('push and manual runs always run the complete suite', () => {
