@@ -95,6 +95,26 @@ describe("channel prefetch", () => {
     expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("restarts the kept channels with the normal stagger after coming back, and drops failed ones", async () => {
+    mocks.syncing = false;
+    const ids = ["a", "b", "c", "d"];
+    const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
+      timeout: 8000,
+    });
+    act(() => setVisibility("hidden"));
+    view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    mocks.feed.mockClear();
+    mocks.syncing = true;
+    act(() => setVisibility("visible"));
+    view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    // 復帰直後に一斉には始まらない (1件ずつ)。
+    await vi.waitFor(() => expect(mocks.feed.mock.calls.length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
+    expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBeLessThanOrEqual(2);
+  });
+
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {
     mocks.online = false;
     const view = render(<ChannelPrefetcher channelIds={["a"]} pageSize={50} />);

@@ -54,16 +54,17 @@ function PrefetchChannel({
 }: {
   channelId: string;
   pageSize: number;
-  onDone: (channelId: string) => void;
+  onDone: (channelId: string, ok: boolean) => void;
 }) {
   const feed = useMessageFeed(channelId, { pageSize });
-  // 初回同期が済んだら (失敗でも) 終える。取得した行は端末に保存されるので、購読は外してよい。
-  // 初回の取得失敗 (isLoadingError / isCrashed) でも終える。終えないと枠が空かず、後続が始まらない。
-  const settled =
-    !feed.isInitialSyncLoading || feed.isSyncError || feed.isLoadingError || feed.isCrashed;
+  // 初回同期が済んだら終える。取得した行は端末に保存されるので、購読は外してよい。
+  // 初回の取得失敗 (isLoadingError / isCrashed / isSyncError) でも終える (枠を空けて後続を始める)。
+  // ただし失敗したものは `ok` を偽にして、本表示へ引き継がず解放する。
+  const failed = feed.isSyncError || feed.isLoadingError || feed.isCrashed;
+  const settled = !feed.isInitialSyncLoading || failed;
   useEffect(() => {
-    if (settled) onDone(channelId);
-  }, [settled, channelId, onDone]);
+    if (settled) onDone(channelId, !failed);
+  }, [settled, failed, channelId, onDone]);
   // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
   useReleaseChannelOnUnmount(channelId);
   return null;
@@ -84,17 +85,33 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
   const channelIds = useMemo(() => channelIdList, [key]);
   const [started, setStarted] = useState<ReadonlySet<string>>(new Set());
   const [done, setDone] = useState<ReadonlySet<string>>(new Set());
-  const markDone = useCallback(
-    (id: string) => setDone((current) => (current.has(id) ? current : new Set(current).add(id))),
-    [],
-  );
+  // 同期に失敗したもの。本表示へ引き継がず解放する。
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const markDone = useCallback((id: string, ok: boolean) => {
+    setDone((current) => (current.has(id) ? current : new Set(current).add(id)));
+    setFailed((current) => {
+      if (ok === !current.has(id)) return current;
+      const next = new Set(current);
+      if (ok) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!enabled) {
-      // 途中のものは、復帰したら改めて始める (終えたものは控え済みなので繰り返さない)。
-      setStarted((current) => {
-        const kept = new Set([...current].filter((id) => done.has(id)));
-        return kept.size === current.size ? current : kept;
-      });
+      // 非表示・オフラインの間は購読が外れる。先頭の保持分と失敗したものは、復帰したとき
+      // 通常の開始待ち (空き枠と間隔) からやり直す。後ろの終えたものは、端末に保存済みなので繰り返さない。
+      const reset = new Set(
+        channelIds.filter((id, index) => index < PREFETCH_KEEP_COUNT || failed.has(id)),
+      );
+      const keepDone = (id: string) => done.has(id) && !reset.has(id);
+      if ([...started].some((id) => !keepDone(id))) {
+        setStarted(new Set([...started].filter(keepDone)));
+      }
+      if ([...done].some((id) => reset.has(id))) {
+        setDone(new Set([...done].filter((id) => !reset.has(id))));
+      }
+      if ([...failed].length > 0) setFailed(new Set());
       return;
     }
     // 候補から外れた未完了のものは開始済みから外す。戻ったときは空き枠と間隔を待つ。
@@ -114,9 +131,10 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
       started.size === 0 ? 0 : PREFETCH_STAGGER_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [channelIds, started, done, enabled]);
+  }, [channelIds, started, done, failed, enabled]);
   const active = channelIds.filter(
-    (id, index) => started.has(id) && (!done.has(id) || index < PREFETCH_KEEP_COUNT),
+    (id, index) =>
+      started.has(id) && (!done.has(id) || (index < PREFETCH_KEEP_COUNT && !failed.has(id))),
   );
   return { active, markDone };
 }
