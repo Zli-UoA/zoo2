@@ -44,6 +44,8 @@ class PhoneControllerTest {
         var stateGate: CompletableDeferred<Unit>? = null
         /** カメラの起動が PhoneWebView の 15 秒の制限を超える。 */
         var cameraTimeout = false
+        /** true なら、カメラを止める指示（`{on: false}`）が失敗する。 */
+        var cameraStopFails = false
         /** カメラの開始をこれが完了するまで止め、完了したら取り消された開始として失敗させる（エンジンと同じ）。 */
         var cameraStartGate: CompletableDeferred<Unit>? = null
         /** true なら、ゲートを開けたあとの開始は失敗せずに成功を返す（止める指示より先に開き終えた場合）。 */
@@ -106,6 +108,7 @@ class PhoneControllerTest {
                     if (method == "video.camera" && cameraTimeout && payload.flag("on")) withTimeout(15_000) { awaitCancellation() }
                     if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); if (!cameraStartLateSuccess) error("camera request cancelled") }
                     if (method == "video.camera" && !payload.flag("on")) cameraStopGate?.await()
+                    if (method == "video.camera" && !payload.flag("on") && cameraStopFails) error("camera stop failed")
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -562,6 +565,21 @@ class PhoneControllerTest {
         f.stateGate = null; gate.complete(Unit); runCurrent()
         assertEquals(sending + 1, f.requests.count { it == "POST /api/channels/general/call/state" })
         assertEquals(obj("session_id" to "id-2", "is_muted" to true, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
+        // 初回の開始がタイムアウトし、止めたことも確かめられなければ、オンの表示にしてもう一度止められるようにする
+        f.cameraTimeout = true; f.cameraStopFails = true
+        val posts = f.requests.count { it == "POST /api/channels/general/call/state" }
+        f.controller.toggleCamera(); advanceTimeBy(16_000); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        assertFalse(f.controller.cameraBusy)
+        assertEquals(posts, f.requests.count { it == "POST /api/channels/general/call/state" })
+        // ミュートの送信でも、確かめていない is_video_on = true は送らない
+        f.controller.mute(false); runCurrent()
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
+        // 次に押すと、開始ではなく停止をもう一度試す
+        f.cameraTimeout = false; f.cameraStopFails = false
+        f.controller.toggleCamera(); runCurrent()
+        assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("video.camera")])
+        assertFalse(f.controller.cameraOn)
         f.controller.hangup(); runCurrent()
         f.controller.close()
     }

@@ -738,9 +738,12 @@ class PhoneController(
         // 権限の拒否などでエンジンへ送る前に失敗したときは、取り消すものがない
         val stopped = !sent || stopEngineCamera(engine)
         if (epoch != callEpoch) return
-        // オフにできたか確かめられないときは、オンの表示のままにする（もう一度押してオフにできる。
-        // エンジンが止めれば camera_ended でオフになる）
-        if (!stopped && (cameraOn || !on)) return
+        // オフにできたか確かめられないときは、オンの表示にする（撮影が続いているかもしれないので、もう一度押して
+        // オフにできる。エンジンが止めれば camera_ended でオフになる）。初回の開始では is_video_on は送らない
+        if (!stopped) {
+            if (!cameraOn) { cameraOn = true; cameraOnUnsent = true }
+            return
+        }
         // SFU へ移ったために無効になった要求は、失敗として表示しない
         if (on && !sfuRoom) cameraError = true
         if (cameraOn) { cameraOn = false; sendVideoState(channel, session, epoch) }
@@ -810,7 +813,7 @@ class PhoneController(
         callStateJob = scope.launch {
             while (epoch == callEpoch) {
                 val muted = call?.muted ?: false
-                val video = cameraOn
+                val video = sentVideo()
                 try {
                     callStateSending = true
                     api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST",
@@ -822,12 +825,14 @@ class PhoneController(
                 } catch (_: Exception) {
                     callStateSending = false; delay(10_000); continue
                 } finally { callStateSending = false }
-                if (muted == (call?.muted ?: false) && video == cameraOn) return@launch
+                if (muted == (call?.muted ?: false) && video == sentVideo()) return@launch
             }
         }
     }
+    /** サーバーと相手に知らせる映像の状態。止めたか確かめられずにオンの表示にしただけなら、送らない（オフのまま）。 */
+    private fun sentVideo() = cameraOn && !cameraOnUnsent
     private fun sendVideoState(channel: String, session: String, epoch: Int) {
-        val value = cameraOn
+        val value = sentVideo()
         participants = participants.map { participant ->
             if (participant.text("session_id") == session) JsonObject(participant + obj("is_video_on" to value)) else participant
         }
