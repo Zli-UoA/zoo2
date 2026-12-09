@@ -1,11 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { expect, screen, userEvent, waitFor } from "storybook/test";
 
 import { StoryCallMenus, StoryCallMoreMenu } from "../../../.storybook/call-menus";
 import { avatarDataUrl, type Paint, usePaintedTiles } from "../../../.storybook/call-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../.storybook/shell";
+import { CallPortalContainerContext } from "./call-portal";
+import { openCallWindow, syncCallWindow } from "./call-window";
 import { CallControls } from "./CallControls";
 import { CallChannelLayout, CallPane } from "./CallPane";
 import type { StageTile } from "./CallStage";
@@ -62,6 +65,60 @@ function CallScreenStory({
   const [camera, setCamera] = useState(true);
   const [sharing, setSharing] = useState(false);
   const shown = usePaintedTiles<StageTile>(tiles);
+  const [popout, setPopout] = useState<Window | null>(null);
+  useEffect(() => {
+    if (!popout) return;
+    const stop = syncCallWindow(popout);
+    const onClosed = () => setPopout(null);
+    popout.addEventListener("pagehide", onClosed);
+    return () => {
+      stop();
+      popout.removeEventListener("pagehide", onClosed);
+    };
+  }, [popout]);
+  const controls = (
+    <CallControls
+      isMuted={muted}
+      onToggleMute={() => setMuted((v) => !v)}
+      onLeave={() => {}}
+      menus={<StoryCallMenus slots={2} grouped />}
+      more={<StoryCallMoreMenu />}
+      camera={{
+        on: camera && !videoDisabledReason,
+        disabledReason: videoDisabledReason,
+        onToggle: () => setCamera((v) => !v),
+      }}
+      screen={{
+        on: sharing && !videoDisabledReason,
+        disabledReason: videoDisabledReason,
+        supported: true,
+        onToggle: () => setSharing((v) => !v),
+      }}
+    />
+  );
+  // 別のウィンドウに出している間は、そのウィンドウに描き、こちらにはチャットだけを出す
+  if (popout)
+    return (
+      <>
+        {createPortal(
+          <CallPortalContainerContext.Provider value={popout.document.body}>
+            <CallPane
+              channelName="# 定例ミーティング"
+              status={status}
+              tiles={shown}
+              inWindow
+              onMinimize={() => {
+                popout.close();
+                setPopout(null);
+              }}
+              controls={controls}
+            />
+          </CallPortalContainerContext.Provider>,
+          popout.document.body,
+        )}
+        <ChatPlaceholder />
+      </>
+    );
   return (
     <CallChannelLayout
       chatOpen={chatOpen}
@@ -74,26 +131,8 @@ function CallScreenStory({
           chatOpen={chatOpen}
           onChatOpenChange={setChatOpen}
           onMinimize={() => {}}
-          controls={
-            <CallControls
-              isMuted={muted}
-              onToggleMute={() => setMuted((v) => !v)}
-              onLeave={() => {}}
-              menus={<StoryCallMenus slots={2} grouped />}
-              more={<StoryCallMoreMenu />}
-              camera={{
-                on: camera && !videoDisabledReason,
-                disabledReason: videoDisabledReason,
-                onToggle: () => setCamera((v) => !v),
-              }}
-              screen={{
-                on: sharing && !videoDisabledReason,
-                disabledReason: videoDisabledReason,
-                supported: true,
-                onToggle: () => setSharing((v) => !v),
-              }}
-            />
-          }
+          onPopOut={() => void openCallWindow("通話 - # 定例ミーティング").then(setPopout)}
+          controls={controls}
         />
       }
     />

@@ -266,7 +266,14 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
                 false
             })
             // `target="_blank"` や `window.open` も、新しいウィンドウは作らず、既定のブラウザーで開く。
-            .on_new_window(move |url, _features| {
+            // 例外は、(b) の Web の画面が通話の画面を出すために開く空のウィンドウ (`about:blank`)。
+            .on_new_window(move |url, features| {
+                if url.as_str() == "about:blank" {
+                    return match create_call_window(&popup_handle, &popup_core, features) {
+                        Some(window) => NewWindowResponse::Create { window },
+                        None => NewWindowResponse::Deny,
+                    };
+                }
                 open_external(&popup_handle, &popup_core, &url);
                 NewWindowResponse::Deny
             })
@@ -308,6 +315,47 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     enable_webrtc(&window);
     Ok(())
+}
+
+/// 通話の画面を出す別のウィンドウのラベル。
+pub const CALL_WINDOW: &str = "call-window";
+
+/// 通話の画面を出す、常に手前のウィンドウを作る。
+///
+/// Web の画面 (React) は、通話の接続と映像を自分の JavaScript に置いたまま、`window.open` で開いた
+/// 同じオリジンの空のウィンドウへ通話の画面を描く (docs/calls.md「通話の画面」)。そのため、開いた
+/// 画面と同じ WebView の環境で作る (`window_features`)。読み込むのは `about:blank` だけで、ほかへは
+/// 移らせない。IPC の権限 (capability) は `main` だけのものなので、このウィンドウにはない。
+/// (b) の Web の画面を読み込んでいないとき (同梱の画面) は作らない。
+fn create_call_window(
+    app: &AppHandle,
+    core: &Core,
+    features: tauri::webview::NewWindowFeatures,
+) -> Option<tauri::WebviewWindow> {
+    let main = app.get_webview_window(MAIN)?;
+    if !main.url().is_ok_and(|url| classify(&url, core) == Origin::Remote) {
+        return None;
+    }
+    // 開き直したときは、前のウィンドウを閉じてから作る (ラベルは 1 つだけ)
+    if let Some(old) = app.get_webview_window(CALL_WINDOW) {
+        let _ = old.destroy();
+    }
+    let blank: Url = "about:blank".parse().ok()?;
+    let window = WebviewWindowBuilder::new(app, CALL_WINDOW, WebviewUrl::External(blank))
+        .window_features(features)
+        .title("zoo2")
+        .always_on_top(true)
+        .min_inner_size(320.0, 240.0)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
+        .on_navigation(|url| url.as_str() == "about:blank")
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+        .ok()?;
+    #[cfg(target_os = "linux")]
+    enable_webrtc(&window);
+    Some(window)
 }
 
 /// WebKitGTK は WebRTC と getUserMedia が既定で無効なので、通話のために有効にする。

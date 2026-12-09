@@ -19,6 +19,7 @@ import { CallBarView } from "../call/CallBarView";
 import { CallControls, CallMenu, CallMoreMenu } from "../call/CallControls";
 import { CallPane } from "../call/CallPane";
 import { useCallScreen } from "../call/call-screen-context";
+import { CallPortalContainerContext } from "../call/call-portal";
 import { CallDeviceSelects } from "../call/CallDeviceSelects";
 import { CallInvitePicker, type CallInviteCandidate } from "../call/CallInvitePicker";
 import { CallStage, type StageTile } from "../call/CallStage";
@@ -234,7 +235,8 @@ export function CallBar({ channels = [] }: CallBarProps) {
     sessions: null,
   });
   const screenOpenRef = useRef(callScreen.open);
-  screenOpenRef.current = callScreen.open;
+  // 通話の画面（チャンネルの中か別のウィンドウ）を出している間は案内しない
+  screenOpenRef.current = callScreen.open || !!callScreen.popout;
   const roomStateReady =
     connectionState !== "idle" && participants.some((p) => p.session_id === currentSessionId);
   useEffect(() => {
@@ -324,20 +326,91 @@ export function CallBar({ channels = [] }: CallBarProps) {
   );
 
   // 通話の画面を出している間は、右下の通話バーとステージを丸ごと消し、操作は通話の画面の下端に置く
+  const paneStatus =
+    connectionState !== "connected"
+      ? t("call.connecting")
+      : t("call.participantCount", { count: participants.length });
+  const paneControls = (
+    <CallControls
+      isMuted={isMuted}
+      onToggleMute={() => void toggleMute()}
+      onLeave={() => void leaveCall()}
+      camera={camera}
+      screen={screen}
+      menus={inviteMenu}
+      more={<CallMoreMenu devices={deviceSelects} status={statusPanel} />}
+    />
+  );
+  const windowTitle = t("call.windowTitle", { name: channelName });
+
+  // 通話の画面を出している間は、右下の通話バーとステージを丸ごと消し、操作は通話の画面の下端に置く
   if (callScreen.open && callScreen.element) {
     return createPortal(
       <CallPane
         channelName={channelName}
-        status={
-          connectionState !== "connected"
-            ? t("call.connecting")
-            : t("call.participantCount", { count: participants.length })
-        }
+        status={paneStatus}
         tiles={paneTiles}
         chatOpen={callScreen.chatOpen}
         onChatOpenChange={callScreen.setChatOpen}
         onMinimize={callScreen.minimize}
+        onPopOut={() => callScreen.openPopout(windowTitle)}
         outgoing={outgoingInvites}
+        controls={paneControls}
+      />,
+      callScreen.element,
+    );
+  }
+
+  // 別のウィンドウに出している間は、通話の画面をそのウィンドウに描き、メインのウィンドウには
+  // 映像のない通話バーだけを残す（映像のタイルを2か所に出すと、見えているかの知らせが食い違う）
+  const popout = callScreen.popout;
+  const popoutBody = popout ? popout.document.body : null;
+  const popoutPane = popoutBody
+    ? createPortal(
+        <CallPortalContainerContext.Provider value={popoutBody}>
+          <CallPane
+            channelName={channelName}
+            status={paneStatus}
+            tiles={paneTiles}
+            onMinimize={callScreen.closePopout}
+            inWindow
+            outgoing={outgoingInvites}
+            controls={paneControls}
+          />
+        </CallPortalContainerContext.Provider>,
+        popoutBody,
+      )
+    : null;
+
+  return (
+    <>
+      {popoutPane}
+      <CallBarView
+        channelId={currentChannelId}
+        channelName={channelName}
+        connecting={connectionState !== "connected"}
+        participants={participants.map((p) => ({
+          key: p.session_id,
+          name: p.display_name,
+          avatarUrl: users.find((user) => user.id === p.user_id)?.avatar_url,
+          isMuted: p.is_muted,
+          isSpeaking: speakingUserIds.has(p.user_id),
+        }))}
+        outgoing={outgoingInvites}
+        sharingScreen={!!localScreen}
+        onOpenCallScreen={() => {
+          callScreen.closePopout();
+          restoreCallScreen();
+        }}
+        stage={
+          popoutPane ? undefined : (
+            <CallStage
+              tiles={stageTiles}
+              collapsed={stageCollapsed}
+              onCollapsedChange={setStageCollapsed}
+            />
+          )
+        }
         controls={
           <CallControls
             isMuted={isMuted}
@@ -345,61 +418,27 @@ export function CallBar({ channels = [] }: CallBarProps) {
             onLeave={() => void leaveCall()}
             camera={camera}
             screen={screen}
-            menus={inviteMenu}
-            more={<CallMoreMenu devices={deviceSelects} status={statusPanel} />}
+            menus={
+              <>
+                {inviteMenu}
+                <CallMenu
+                  label={t("call.statusButton")}
+                  icon={<ActivityIcon className="size-4" />}
+                  wide
+                >
+                  {statusPanel}
+                </CallMenu>
+                <CallMenu
+                  label={t("call.devicesButton")}
+                  icon={<Settings2Icon className="size-4" />}
+                >
+                  {deviceSelects}
+                </CallMenu>
+              </>
+            }
           />
         }
-      />,
-      callScreen.element,
-    );
-  }
-
-  return (
-    <CallBarView
-      channelId={currentChannelId}
-      channelName={channelName}
-      connecting={connectionState !== "connected"}
-      participants={participants.map((p) => ({
-        key: p.session_id,
-        name: p.display_name,
-        avatarUrl: users.find((user) => user.id === p.user_id)?.avatar_url,
-        isMuted: p.is_muted,
-        isSpeaking: speakingUserIds.has(p.user_id),
-      }))}
-      outgoing={outgoingInvites}
-      sharingScreen={!!localScreen}
-      onOpenCallScreen={restoreCallScreen}
-      stage={
-        <CallStage
-          tiles={stageTiles}
-          collapsed={stageCollapsed}
-          onCollapsedChange={setStageCollapsed}
-        />
-      }
-      controls={
-        <CallControls
-          isMuted={isMuted}
-          onToggleMute={() => void toggleMute()}
-          onLeave={() => void leaveCall()}
-          camera={camera}
-          screen={screen}
-          menus={
-            <>
-              {inviteMenu}
-              <CallMenu
-                label={t("call.statusButton")}
-                icon={<ActivityIcon className="size-4" />}
-                wide
-              >
-                {statusPanel}
-              </CallMenu>
-              <CallMenu label={t("call.devicesButton")} icon={<Settings2Icon className="size-4" />}>
-                {deviceSelects}
-              </CallMenu>
-            </>
-          }
-        />
-      }
-    />
+      />
+    </>
   );
 }

@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { useCallPortalContainer } from "./call-portal";
 
 export interface CallVideoControl {
   on: boolean;
@@ -133,6 +134,7 @@ export interface CallMenuProps {
 
 /** 通話の操作の並びに置く、ポップオーバーを開く丸いボタン（招待・状態・機器の設定）。 */
 export function CallMenu({ label, icon, disabled, wide, onOpenChange, children }: CallMenuProps) {
+  const portalContainer = useCallPortalContainer();
   return (
     <Popover.Root onOpenChange={onOpenChange}>
       <Popover.Trigger
@@ -150,7 +152,7 @@ export function CallMenu({ label, icon, disabled, wide, onOpenChange, children }
       >
         {icon}
       </Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Portal container={portalContainer}>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
           <Popover.Popup
             className={
@@ -184,6 +186,7 @@ type MoreView = "list" | "devices" | "status";
  */
 export function CallMoreMenu({ devices, status }: CallMoreMenuProps) {
   const { t } = useTranslation();
+  const portalContainer = useCallPortalContainer();
   const [view, setView] = useState<MoreView>("list");
   const label = t("call.more");
   const items: { key: Exclude<MoreView, "list">; label: string; icon: ReactNode }[] = [
@@ -212,7 +215,7 @@ export function CallMoreMenu({ devices, status }: CallMoreMenuProps) {
       >
         <MoreVerticalIcon className="size-4" />
       </Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Portal container={portalContainer}>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
           <Popover.Popup
             className={

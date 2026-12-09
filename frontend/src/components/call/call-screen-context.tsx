@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { useCall } from "../../lib/call/call-context";
+import { openCallWindow, syncCallWindow } from "./call-window";
 
 /**
  * 通話の画面（通話中のチャンネルで、スレッドの列のように出す画面）の状態。
@@ -36,6 +37,12 @@ interface CallScreenContextValue extends CallScreenState {
   minimize: () => void;
   /** 小さくしていた通話の画面を、もう一度出す。 */
   restore: () => void;
+  /** 通話の画面を出している別のウィンドウ。開いている間は、メインのウィンドウには通話の画面を出さない。 */
+  popout: Window | null;
+  /** 別のウィンドウを開く。クリックの中で呼ぶ。 */
+  openPopout: (title: string) => void;
+  /** 別のウィンドウを閉じ、メインのウィンドウに戻す。 */
+  closePopout: () => void;
 }
 
 const CallScreenContext = createContext<CallScreenContextValue | null>(null);
@@ -85,17 +92,77 @@ export function CallScreenProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const [popout, setPopout] = useState<Window | null>(null);
+  const openPopout = useCallback((title: string) => {
+    void openCallWindow(title).then((win) => {
+      if (win) setPopout(win);
+    });
+  }, []);
+  const closePopout = useCallback(() => {
+    setPopout((prev) => {
+      prev?.close();
+      return null;
+    });
+  }, []);
+
   const inCall = Boolean(currentChannelId && connectionState !== "idle");
+  // 別のウィンドウは、閉じられたら（利用者が閉じる・Document PiP の「タブに戻る」）メインに戻す。
+  // メインのウィンドウを閉じる・読み込み直すときと、通話が終わったときは閉じる。
+  useEffect(() => {
+    if (!popout) return;
+    const stopSync = syncCallWindow(popout);
+    const onClosed = () => setPopout((prev) => (prev === popout ? null : prev));
+    const onMainHide = () => popout.close();
+    popout.addEventListener("pagehide", onClosed);
+    window.addEventListener("pagehide", onMainHide);
+    // `window.open` のウィンドウは、閉じても pagehide が届かないことがあるので、閉じたかも確かめる
+    const timer = window.setInterval(() => {
+      if (popout.closed) onClosed();
+    }, 1000);
+    return () => {
+      stopSync();
+      popout.removeEventListener("pagehide", onClosed);
+      window.removeEventListener("pagehide", onMainHide);
+      window.clearInterval(timer);
+    };
+  }, [popout]);
+  useEffect(() => {
+    if (!inCall && popout) closePopout();
+  }, [closePopout, inCall, popout]);
+
   const open = Boolean(
     inCall &&
+    !popout &&
     state.element &&
     state.viewingChannelId === currentChannelId &&
     state.minimizedChannelId !== currentChannelId,
   );
 
   const value = useMemo<CallScreenContextValue>(
-    () => ({ ...state, open, setViewing, setElement, setChatOpen, minimize, restore }),
-    [state, open, setViewing, setElement, setChatOpen, minimize, restore],
+    () => ({
+      ...state,
+      open,
+      setViewing,
+      setElement,
+      setChatOpen,
+      minimize,
+      restore,
+      popout,
+      openPopout,
+      closePopout,
+    }),
+    [
+      state,
+      open,
+      setViewing,
+      setElement,
+      setChatOpen,
+      minimize,
+      restore,
+      popout,
+      openPopout,
+      closePopout,
+    ],
   );
   return <CallScreenContext.Provider value={value}>{children}</CallScreenContext.Provider>;
 }
@@ -108,6 +175,9 @@ const fallback: CallScreenContextValue = {
   setChatOpen: () => {},
   minimize: () => {},
   restore: () => {},
+  popout: null,
+  openPopout: () => {},
+  closePopout: () => {},
 };
 
 /** プロバイダーの外（Story の単体の画面など）では、通話の画面を出さない。 */
@@ -131,7 +201,8 @@ export function useCallScreenSlot(channelId: string) {
     currentChannelId === channelId &&
     connectionState !== "idle" &&
     screen.viewingChannelId === channelId &&
-    screen.minimizedChannelId !== channelId;
+    screen.minimizedChannelId !== channelId &&
+    !screen.popout;
   return {
     /** 差し込み口を出すか。 */
     shown,

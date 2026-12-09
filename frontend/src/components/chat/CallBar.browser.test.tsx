@@ -851,6 +851,73 @@ describe("通話の画面", () => {
     expect(screen.getByRole("button", { name: "Bobを大きく表示" })).toBeDefined();
   });
 
+  it("別のウィンドウに通話の画面を出し、メインのウィンドウに戻す", async () => {
+    // 別のウィンドウの代わりに、同じオリジンの iframe の文書へ描かせる
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const win = frame.contentWindow as Window;
+    const open = vi.spyOn(window, "open").mockReturnValue(win);
+    const pip = Object.getOwnPropertyDescriptor(window, "documentPictureInPicture");
+    Object.defineProperty(window, "documentPictureInPicture", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      renderShell("ch-1");
+      const pane = await screen.findByRole("region", { name: "通話" });
+      await userEvent.click(within(pane).getByRole("button", { name: "別ウィンドウで開く" }));
+      expect(open).toHaveBeenCalledWith("about:blank", "zoo-call-window", expect.any(String));
+      const popped = within(win.document.body);
+      const windowPane = await popped.findByRole("region", { name: "通話" });
+      expect(win.document.title).toBe("通話 - general");
+      // メインのウィンドウには、通話の画面を出さず、通話バーを残す
+      expect(screen.queryByRole("region", { name: "通話" })).toBeNull();
+      expect(screen.getByLabelText("通話の画面を開く")).toBeDefined();
+      expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible();
+      // 別のウィンドウにはチャットのボタンを出さない。ポップオーバーはそのウィンドウに開く
+      expect(within(windowPane).queryByRole("button", { name: "チャットを表示" })).toBeNull();
+      await userEvent.click(within(windowPane).getByRole("button", { name: "その他の操作" }));
+      const item = await popped.findByRole("button", { name: "オーディオデバイス" });
+      expect(item.ownerDocument).toBe(win.document);
+      // 戻すと、チャンネルの画面に通話の画面が戻る
+      await userEvent.click(
+        within(windowPane).getAllByRole("button", { name: "メインのウィンドウに戻す" })[0],
+      );
+      expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
+      expect(popped.queryByRole("region", { name: "通話" })).toBeNull();
+    } finally {
+      open.mockRestore();
+      if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
+      else delete (window as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+      frame.remove();
+    }
+  });
+
+  it("別のウィンドウを閉じたら、メインのウィンドウに戻す", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const win = frame.contentWindow as Window;
+    const open = vi.spyOn(window, "open").mockReturnValue(win);
+    const pip = Object.getOwnPropertyDescriptor(window, "documentPictureInPicture");
+    Object.defineProperty(window, "documentPictureInPicture", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      renderShell("ch-1");
+      const pane = await screen.findByRole("region", { name: "通話" });
+      await userEvent.click(within(pane).getByRole("button", { name: "別ウィンドウで開く" }));
+      await within(win.document.body).findByRole("region", { name: "通話" });
+      await act(async () => win.dispatchEvent(new Event("pagehide")));
+      expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
+    } finally {
+      open.mockRestore();
+      if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
+      else delete (window as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+      frame.remove();
+    }
+  });
+
   it("通話の画面を出しているときは、画面共有の案内を出さない", async () => {
     const { show } = renderShell("ch-1");
     await screen.findByRole("region", { name: "通話" });

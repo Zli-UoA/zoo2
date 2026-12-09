@@ -7,6 +7,7 @@ import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { useCallPortalContainer } from "./call-portal";
 import { useFullscreen } from "./useFullscreen";
 
 export interface VideoTileProps {
@@ -106,6 +107,7 @@ export function VideoTile({
   className,
 }: VideoTileProps) {
   const { t } = useTranslation();
+  const portalContainer = useCallPortalContainer();
   const videoRef = useRef<HTMLVideoElement>(null);
   const figureRef = useRef<HTMLElement>(null);
   const live = useTrackLive(track);
@@ -203,7 +205,9 @@ export function VideoTile({
                 </span>
               }
             />
-            <TooltipContent>{t("call.qualityAudioOnly")}</TooltipContent>
+            <TooltipContent container={portalContainer}>
+              {t("call.qualityAudioOnly")}
+            </TooltipContent>
           </Tooltip>
         </div>
       ) : live ? null : (

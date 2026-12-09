@@ -2,6 +2,8 @@ import {
   MessageSquareIcon,
   MessageSquareOffIcon,
   PictureInPicture2Icon,
+  SquareArrowDownLeftIcon,
+  SquareArrowOutUpRightIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -20,10 +22,15 @@ export interface CallPaneProps {
   status: string;
   /** 参加者のタイル。映像のない人もアバターのタイルで渡す。 */
   tiles: StageTile[];
-  chatOpen: boolean;
-  onChatOpenChange: (open: boolean) => void;
-  /** 通話の画面を閉じて、右下の通話バーに戻す。 */
+  /** チャットの開閉。別のウィンドウに出すときは渡さない（チャットのボタンを出さない）。 */
+  chatOpen?: boolean;
+  onChatOpenChange?: (open: boolean) => void;
+  /** 通話の画面を閉じて、右下の通話バーに戻す。`inWindow` のときは、メインのウィンドウに戻す。 */
   onMinimize?: () => void;
+  /** 通話の画面を別のウィンドウに出す。 */
+  onPopOut?: () => void;
+  /** 別のウィンドウに出している。全画面のボタンは出さない（小さいウィンドウでは要らない）。 */
+  inWindow?: boolean;
   /** 呼び出し中の相手。通話バーと同じく、取り消せる。 */
   outgoing?: CallBarOutgoingInvite[];
   /** 下端の操作（`CallControls`）。招待・通信状況・オーディオデバイスもここに入れる。 */
@@ -39,14 +46,22 @@ export function CallPane({
   channelName,
   status,
   tiles,
-  chatOpen,
+  chatOpen = false,
   onChatOpenChange,
   onMinimize,
+  onPopOut,
+  inWindow = false,
   outgoing = [],
   controls,
   className,
 }: CallPaneProps) {
   const { t } = useTranslation();
+  const minimizeLabel = inWindow ? t("call.popIn") : t("call.minimizePane");
+  const minimizeIcon = inWindow ? (
+    <SquareArrowDownLeftIcon className="size-4" />
+  ) : (
+    <PictureInPicture2Icon className="size-4" />
+  );
   // undefined: 自動（画面共有があれば最初の画面共有）、null: 一覧、文字列: 選んだタイル
   const [chosenKey, setChosenKey] = useState<string | null | undefined>(undefined);
   const autoKey = tiles.find((tile) => tile.kind === "screen")?.key ?? null;
@@ -59,13 +74,15 @@ export function CallPane({
   const sectionRef = useRef<HTMLElement>(null);
   const [frozenKey, setFrozenKey] = useState<string | null | undefined>(undefined);
   useEffect(() => {
+    // 別のウィンドウに出しているときは、そのウィンドウの文書の全画面を見る
+    const doc = sectionRef.current?.ownerDocument ?? document;
     const onChange = () => {
-      const el = document.fullscreenElement;
+      const el = doc.fullscreenElement;
       const inside = !!el && !!sectionRef.current?.contains(el);
       setFrozenKey((prev) => (inside ? (prev === undefined ? liveKey : prev) : undefined));
     };
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
+    doc.addEventListener("fullscreenchange", onChange);
+    return () => doc.removeEventListener("fullscreenchange", onChange);
   }, [liveKey]);
   // 固定した注目のタイルが消えても（画面共有の終了など）、全画面の間は注目表示の並べ方を保ち、
   // 大きいタイルの場所を空けておく。一覧に戻すと、下の列のタイルを作り直してしまう。
@@ -81,7 +98,7 @@ export function CallPane({
       <VideoTile
         key={key}
         {...tile}
-        allowFullscreen
+        allowFullscreen={!inWindow}
         activateLabel={isFocused ? t("call.unfocusTile") : t("call.focusTile", { name: label })}
         onActivate={() => setChosenKey(isFocused ? null : key)}
         className={className}
@@ -105,16 +122,28 @@ export function CallPane({
           <h2 className="truncate text-sm font-semibold">{channelName}</h2>
           <p className="truncate text-micro text-muted-foreground">{status}</p>
         </div>
+        {onPopOut ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("call.popOut")}
+            title={t("call.popOut")}
+            onClick={onPopOut}
+          >
+            <SquareArrowOutUpRightIcon />
+          </Button>
+        ) : null}
         {onMinimize ? (
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={t("call.minimizePane")}
-            title={t("call.minimizePane")}
+            aria-label={minimizeLabel}
+            title={minimizeLabel}
             onClick={onMinimize}
           >
-            <PictureInPicture2Icon />
+            {minimizeIcon}
           </Button>
         ) : null}
       </header>
@@ -188,30 +217,32 @@ export function CallPane({
               variant="secondary"
               size="icon-lg"
               shape="circle"
-              aria-label={t("call.minimizePane")}
-              title={t("call.minimizePane")}
+              aria-label={minimizeLabel}
+              title={minimizeLabel}
               onClick={onMinimize}
             >
-              <PictureInPicture2Icon className="size-4" />
+              {minimizeIcon}
             </Button>
           </span>
         ) : null}
-        <Button
-          type="button"
-          variant={chatOpen ? "default" : "secondary"}
-          size="icon-lg"
-          shape="circle"
-          aria-pressed={chatOpen}
-          aria-label={chatOpen ? t("call.chatHide") : t("call.chatShow")}
-          title={chatOpen ? t("call.chatHide") : t("call.chatShow")}
-          onClick={() => onChatOpenChange(!chatOpen)}
-        >
-          {chatOpen ? (
-            <MessageSquareOffIcon className="size-4" />
-          ) : (
-            <MessageSquareIcon className="size-4" />
-          )}
-        </Button>
+        {onChatOpenChange ? (
+          <Button
+            type="button"
+            variant={chatOpen ? "default" : "secondary"}
+            size="icon-lg"
+            shape="circle"
+            aria-pressed={chatOpen}
+            aria-label={chatOpen ? t("call.chatHide") : t("call.chatShow")}
+            title={chatOpen ? t("call.chatHide") : t("call.chatShow")}
+            onClick={() => onChatOpenChange(!chatOpen)}
+          >
+            {chatOpen ? (
+              <MessageSquareOffIcon className="size-4" />
+            ) : (
+              <MessageSquareIcon className="size-4" />
+            )}
+          </Button>
+        ) : null}
         {controls}
       </footer>
     </section>
