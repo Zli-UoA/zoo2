@@ -708,10 +708,13 @@ async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> an
         }
     };
     let result = std::panic::AssertUnwindSafe(async {
-        // 先頭の行を飛ばしても、再試行の行を新規の行の予算で処理しない。
-        client
-            .query_one("SELECT refresh_next_display()", &[])
-            .await?;
+        // 先頭の行を飛ばしても、再試行の行を新規の行の予算では処理しない。飛ばした行は短く延期される。
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
         assert_eq!(
             name(retried.clone()).await?,
             "Before",
@@ -727,15 +730,17 @@ async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> an
                 .get::<_, i32>(0),
             1
         );
-        locker.batch_execute("COMMIT").await?;
-        // 先頭の行が空けば、新規の行、続いて再試行の行が、それぞれ次の呼び出しで処理される。
         assert!(
             client
-                .query_one("SELECT refresh_next_display()", &[])
+                .query_one(
+                    "SELECT retry_at>clock_timestamp() FROM display_refresh_queue WHERE target=$1",
+                    &[&busy]
+                )
                 .await?
-                .get::<_, bool>(0)
+                .get::<_, bool>(0),
+            "the busy row is deferred briefly"
         );
-        assert_eq!(name(busy.clone()).await?, "After");
+        // 次の呼び出しは、先頭の行がまだ編集中でも、再試行の行を単独で処理できる。
         assert!(
             client
                 .query_one("SELECT refresh_next_display()", &[])
@@ -743,6 +748,25 @@ async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> an
                 .get::<_, bool>(0)
         );
         assert_eq!(name(retried.clone()).await?, "After");
+        assert_eq!(
+            name(busy.clone()).await?,
+            "Before",
+            "the busy row is still locked"
+        );
+        locker.batch_execute("COMMIT").await?;
+        client
+            .execute(
+                "UPDATE display_refresh_queue SET retry_at='-infinity' WHERE target=$1",
+                &[&busy],
+            )
+            .await?;
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert_eq!(name(busy.clone()).await?, "After");
         anyhow::Ok(())
     })
     .catch_unwind()
