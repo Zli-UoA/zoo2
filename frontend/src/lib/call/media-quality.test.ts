@@ -453,6 +453,37 @@ describe("RTT of stopped streams", () => {
     for (const n of [5, 6, 7, 8, 9]) q.push(stats(n * 2000, n, 50, 600, 4));
     expect(q.audioOnly).toBe(false);
   });
+  it("keeps the runs over polls with no new RTT when the loss is not read (no fractionLost)", () => {
+    // RTT measured every 4 seconds, polled every 2; no fractionLost at all
+    const at = (t: number, n: number, rtt: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            roundTripTimeMeasurements: n,
+            roundTripTime: rtt / 1000,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1, 50));
+    const polls: [number, number][] = [
+      [2000, 1],
+      [4000, 2],
+      [6000, 2],
+      [8000, 3],
+      [10000, 3],
+    ];
+    for (const [t, n] of polls) q.push(at(t, n, 500));
+    expect(q.reading?.pending).toBe(true);
+    expect(q.audioOnly).toBe(false);
+    q.push(at(12000, 4, 500));
+    expect(q.audioOnly).toBe(true);
+  });
   it("falls back to the candidate pair's RTT without remote reports", () => {
     const s = sampleLink(
       [

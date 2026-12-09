@@ -185,6 +185,12 @@ export interface LinkReading {
    * hysteresis keeps its runs as they are instead of counting the poll as good.
    */
   lossPending: boolean;
+  /**
+   * Nothing new was observed: no new loss report (`lossPending`), or, where the loss is not read at all
+   * (no `fractionLost`), no new RTT measurement either. The hysteresis keeps its runs as they are, so a
+   * link whose reports come slower than the polls still steps down (or guards) on a steady problem.
+   */
+  pending: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
 }
@@ -226,10 +232,15 @@ export function gradeLink(
     grade = "bad";
   else if (loss < LOSS_GOOD && rise < RTT_RISE_GOOD_MS) grade = "good";
   else grade = "ok";
+  const lossPending = sent >= 20 && fromReports === null;
+  const lossFresh = sent >= 20 && typeof fromReports === "number";
+  // A sample with per-report RTTs and none measured since the last poll says nothing about the RTT
+  const rttPending = next.rtts !== undefined && rtt === null;
   return {
     grade,
     lossRatio,
-    lossPending: sent >= 20 && fromReports === null,
+    lossPending,
+    pending: lossPending || (rttPending && !lossFresh),
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
   };
@@ -302,7 +313,7 @@ export class LinkQuality {
         if (this.level !== before && this.sinceUp <= FAILED_UP_WINDOW)
           this.upSamples = Math.min(MAX_UP_SAMPLES, this.upSamples * 2);
       }
-    } else if (reading.lossPending) {
+    } else if (reading.pending) {
       // No new loss report and nothing else is bad: neither break a bad run nor extend a good one,
       // so a link whose reports come slower than the polls still steps down on steady loss.
     } else {
@@ -337,7 +348,7 @@ export class LinkQuality {
         if (this.sinceRelease <= FAILED_RELEASE_WINDOW)
           this.releaseSamples = Math.min(MAX_RELEASE_SAMPLES, this.releaseSamples * 2);
       }
-    } else if (reading.lossPending) {
+    } else if (reading.pending) {
       // No new loss report: keep both runs, as the ladder does
     } else {
       this.severeRun = 0;

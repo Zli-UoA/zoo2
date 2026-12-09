@@ -140,10 +140,6 @@ export function VideoTile({
             />
             <TooltipContent>{t("call.qualityAudioOnly")}</TooltipContent>
           </Tooltip>
-          {/* 切り替わったことは、スクリーンリーダーにも知らせる */}
-          <p role="status" className="sr-only">
-            {t("call.qualityAudioOnly")}
-          </p>
         </div>
       ) : live ? null : (
         <div className="absolute inset-0 flex items-center justify-center">
@@ -163,15 +159,27 @@ export function VideoTile({
           />
         ) : null}
       </figcaption>
-      {qualityNote ? (
-        <p
-          role="status"
-          className="absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
-        >
-          <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
-          <span>{qualityNote}</span>
-        </p>
-      ) : null}
+      {/*
+        段階の表示とスクリーンリーダーへの通知。ライブリージョンは常に置き、文言だけを変える（現れたときの
+        内容は読み上げない読み上げソフトがあるため）。音声の保護（全員）の理由は、見た目はツールチップだけ
+      */}
+      <p
+        role="status"
+        className={
+          qualityNote
+            ? "absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
+            : "sr-only"
+        }
+      >
+        {qualityNote ? (
+          <>
+            <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
+            <span>{qualityNote}</span>
+          </>
+        ) : audioOnly ? (
+          t("call.qualityAudioOnly")
+        ) : null}
+      </p>
     </figure>
   );
 }
