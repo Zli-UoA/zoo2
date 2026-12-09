@@ -129,6 +129,10 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   keepalive?: boolean;
+  /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `undefined` で返す。 */
+  ifNoneMatch?: string;
+  /** 応答のステータスと ETag を受け取る（`get` が本文だけを返すため）。 */
+  onResponse?: (meta: { status: number; etag: string | null }) => void;
 }
 
 /** Start the request synchronously while pagehide still owns the document. */
@@ -229,14 +233,20 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const method = requestOptions.method ?? "GET";
     const requestRoute = telemetry ? normalizeRouteGroup() : undefined;
     const { headers, authHeaders } = await abortable(
-      buildHeaders(requestOptions.headers, hasBody, {
-        signal: requestOptions.signal,
-        verifyViewer: path === "/api/users/me" && method === "GET",
-        write:
-          method !== "GET" &&
-          method !== "HEAD" &&
-          !(method === "POST" && path === "/api/messages/forwards/resolve"),
-      }),
+      buildHeaders(
+        requestOptions.ifNoneMatch
+          ? { ...requestOptions.headers, "If-None-Match": requestOptions.ifNoneMatch }
+          : requestOptions.headers,
+        hasBody,
+        {
+          signal: requestOptions.signal,
+          verifyViewer: path === "/api/users/me" && method === "GET",
+          write:
+            method !== "GET" &&
+            method !== "HEAD" &&
+            !(method === "POST" && path === "/api/messages/forwards/resolve"),
+        },
+      ),
       requestOptions.signal,
     );
     assertRequestStillValid(requestOptions.signal, authSessionGeneration, tokenProviderGeneration);
@@ -289,6 +299,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     );
 
     const body = parseBody(rawText);
+    requestOptions.onResponse?.({ status: response.status, etag: response.headers.get("ETag") });
+    if (response.status === 304 && requestOptions.ifNoneMatch) {
+      return undefined as T;
+    }
     if (!response.ok) {
       if (
         response.status === 401 &&

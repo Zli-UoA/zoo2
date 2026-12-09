@@ -9,12 +9,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 
 class WorkspaceEmojisTest {
-    private class Browser : Platform {
+    private class Browser(val cache: MutableMap<String, String> = mutableMapOf()) : Platform {
         override suspend fun headers() = emptyMap<String, String>()
 
-        override suspend fun readCache(key: String): String? = null
+        override suspend fun readCache(key: String): String? = cache[key]
 
-        override suspend fun writeCache(key: String, value: String) {}
+        override suspend fun writeCache(key: String, value: String) { cache[key] = value }
 
         override fun uuid() = "apub-test"
 
@@ -31,7 +31,11 @@ class WorkspaceEmojisTest {
         override fun day(timestamp: String) = timestamp
     }
 
-    private fun TestScope.app(profiles: String = "{\"accounts\":[]}", handler: MockRequestHandler): Session {
+    private fun TestScope.app(
+        profiles: String = "{\"accounts\":[]}",
+        browser: Browser = Browser(),
+        handler: MockRequestHandler,
+    ): Session {
         val http =
             HttpClient(MockEngine) {
                 engine {
@@ -46,7 +50,7 @@ class WorkspaceEmojisTest {
         return Session(
             Repository(
                 Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                Browser(),
+                browser,
                 http,
                 backgroundScope,
             ),
@@ -115,7 +119,7 @@ class WorkspaceEmojisTest {
         session.loadWorkspaceEmojis()
         assertTrue(session.workspaceEmojiCatalogIsFresh())
         assertFalse(session.workspaceEmojiCatalogIsFresh(
-            kotlin.time.Clock.System.now().toEpochMilliseconds() + 60_000,
+            kotlin.time.Clock.System.now().toEpochMilliseconds() + 24 * 60 * 60 * 1000L,
         ))
     }
 
@@ -135,4 +139,61 @@ class WorkspaceEmojisTest {
         assertEquals(2, requests)
     }
 
+
+    @Test
+    fun savedCatalogIsShownAtOnceAndRevalidatedWithTheEtag() = runTest {
+        val browser = Browser()
+        var conditional = emptyList<String?>()
+        val handler: MockRequestHandler = { request ->
+            if (request.url.encodedPath != "/api/emojis") awaitCancellation()
+            conditional = conditional + request.headers[HttpHeaders.IfNoneMatch]
+            if (request.headers[HttpHeaders.IfNoneMatch] == "\"v1\"") respond("", HttpStatusCode.NotModified, headersOf(HttpHeaders.ETag, "\"v1\""))
+            else respond(
+                "[{\"name\":\"cat\"}]",
+                headers = headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")),
+            )
+        }
+        app(browser = browser, handler = handler).loadWorkspaceEmojis()
+        assertEquals(listOf<String?>(null), conditional)
+        // 再起動: 保存済みの一覧が期限内なら、取得せずに表示する。
+        val restarted = app(browser = browser, handler = handler)
+        restarted.loadWorkspaceEmojis()
+        assertEquals("cat", restarted.workspaceEmojis.single().text("name"))
+        assertEquals(1, conditional.size)
+        // 手動の再読み込みはETagで再検証し、304なら一覧を保つ。
+        restarted.loadWorkspaceEmojis(force = true)
+        assertEquals("\"v1\"", conditional.last())
+        assertEquals("cat", restarted.workspaceEmojis.single().text("name"))
+    }
+
+    @Test
+    fun unknownNamesRevalidateOncePerEtagWithinTheMinimumInterval() = runTest {
+        var requests = 0
+        val session = app { request ->
+            if (request.url.encodedPath != "/api/emojis") awaitCancellation()
+            requests++
+            respond(
+                "[{\"name\":\"cat\"}]",
+                headers = headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")),
+            )
+        }
+        // 通信は実スレッドで進むため、実時間で待つ。
+        suspend fun settle(expected: Int) = withContext(Dispatchers.Default) {
+            withTimeout(5_000) { while (requests < expected) delay(10) }
+            delay(100)
+        }
+        session.noteUnknownEmojis(listOf("dog"))
+        settle(0)
+        assertEquals(0, requests) // 一覧が未取得なら何もしない
+        session.loadWorkspaceEmojis()
+        session.noteUnknownEmojis(listOf("cat"))
+        settle(1)
+        assertEquals(1, requests) // 既知の名前では再検証しない
+        session.noteUnknownEmojis(listOf("dog"))
+        settle(2)
+        assertEquals(2, requests)
+        session.noteUnknownEmojis(listOf("dog", "bird"))
+        settle(2)
+        assertEquals(2, requests) // 最短間隔の内
+    }
 }

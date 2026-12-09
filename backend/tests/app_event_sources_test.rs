@@ -2711,6 +2711,71 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let get = |if_none_match: Option<String>| {
+        let mut r = Request::builder()
+            .method("GET")
+            .uri("/api/emojis")
+            .header("x-dev-user", &f.owner);
+        if let Some(value) = if_none_match {
+            r = r.header("if-none-match", value);
+        }
+        let app = f.app.clone();
+        async move { app.oneshot(r.body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    // 他のテストが同じDBの一覧を変えると、ETagが途中で変わる。一覧が落ち着くまで取り直す。
+    let mut stable = None;
+    for _ in 0..20 {
+        let first = get(None).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()["cache-control"], "private, no-cache");
+        let etag = first.headers()["etag"].to_str()?.to_owned();
+        let mut matched = true;
+        // 弱いETagと複数値でも一致し、本文なしの304になる。
+        for header in [etag.clone(), format!("\"other\", W/{etag}"), "*".into()] {
+            let cached = get(Some(header)).await;
+            if cached.status() != StatusCode::NOT_MODIFIED {
+                matched = false;
+                break;
+            }
+            if cached.headers()["etag"] != etag.as_str() {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            stable = Some(etag);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let etag = stable.expect("the emoji catalog never settled");
+    let changed = get(Some("\"stale\"".into())).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    // 同期は現在のETagを返し、共有カタログがない環境でも成功する。
+    // 他のテストが一覧を変えても落ちないよう、同期の直後に取り直した値と一致するまで繰り返す。
+    let mut agreed = false;
+    for _ in 0..20 {
+        let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+        let current = get(None).await;
+        if current.headers()["etag"] == synced["etag"].as_str().unwrap_or_default() {
+            agreed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(agreed, "sync never returned the current etag");
+    let _ = etag;
+    // 登録可能な名前 `sync` は、固定の同期ルートがあっても取得・削除できる（405にならない）。
+    for method in ["GET", "DELETE"] {
+        let (status, _) = request(&f.app, method, "/api/emojis/sync", &f.owner, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn upload_shortcode_remains_readable_and_removable() -> anyhow::Result<()> {
     let f = fixture().await?;
     backend::storage::ensure_bucket_exists(&f.state.s3_client, &f.state.config.s3.bucket).await;

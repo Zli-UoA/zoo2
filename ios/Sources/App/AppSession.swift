@@ -310,6 +310,7 @@ final class AppSession {
         destinationDelivery?.task.cancel()
         destinationDelivery = nil
         systemCalls?.disconnect()
+        workspace?.forgetEmojiCatalog()
         workspace?.shutdown()
         workspace = nil
         userID = nil
