@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -267,10 +268,13 @@ internal fun CallPage(
     }
 }
 
-/** 通話中の操作（ミュート・スピーカー・カメラ）と終了。音声だけの画面と映像の画面で共有する。 */
+/**
+ * 通話中の操作（ミュート・スピーカー・カメラ）と終了。音声だけの画面と映像の画面で共有する。
+ * 映像の画面は、操作だけをスクロールさせ、終了ボタンを外の下端に置くので `end = false` で呼ぶ。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, end: Boolean = true) {
     Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 4 つ並ぶと狭い幅に収まらないので、折り返す
         if (call.active) FlowRow(
@@ -308,9 +312,14 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     { dispatch(AndroidUiAction.DismissCameraError) })
             }
         }
-        TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
-            icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
+        if (end) CallEndAction(colors, dispatch)
     }
+}
+
+@Composable
+private fun CallEndAction(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+    TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+        icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
 }
 
 /**
@@ -323,8 +332,9 @@ private fun VideoCallPage(
     dispatch: (AndroidUiAction) -> Unit, openSheet: (CallSheet) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        // 低い画面・大きい文字でも終了ボタンを画面内に残す。操作は高さの半分までにして、超えたら操作だけをスクロールする
-        val controlsMax = maxHeight / 2
+        // 低い画面・横向き・大きい文字でも終了ボタンを常に画面内に残す。終了ボタンはスクロールの外の下端に置き、
+        // ほかの操作は高さの半分（終了ボタンの分を除く）までにして、超えたら操作だけをスクロールする
+        val controlsMax = (maxHeight / 2 - AndroidControlSize.target).coerceAtLeast(AndroidControlSize.target)
         Column(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -339,7 +349,8 @@ private fun VideoCallPage(
                 CallMenu(call, colors, dispatch, openSheet)
             }
             Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
-            Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch) }
+            Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }
+            CallEndAction(colors, dispatch)
         }
     }
 }

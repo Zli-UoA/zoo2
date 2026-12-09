@@ -78,6 +78,7 @@ export class AndroidVideo {
   private applied = new Map<string, QualityLevel>();
   /** 送信の設定を拒まれた相手。次のポーリングで、段階が変わらなくてもかけ直す。 */
   private failed = new Set<string>();
+  private previewHidden = false;
   private cpuLimited = false;
   private cpuHoldUntil = 0;
   private lastCount = -1;
@@ -200,6 +201,7 @@ export class AndroidVideo {
     this.quality.clear();
     this.applied.clear();
     this.failed.clear();
+    this.previewHidden = false;
     this.cpuLimited = false;
     this.cpuHoldUntil = 0;
     this.lastCount = -1;
@@ -247,13 +249,30 @@ export class AndroidVideo {
         "camera",
         peers.map(({ id }) => this.applied.get(`${id}:camera`) ?? "high"),
       );
-      if (worst !== this.sendLevel) {
+      // 段階の要約が同じでも、全員に止めたか（プレビューを隠すか）は変わりうる
+      const hidden = this.cameraReachesNobody();
+      if (worst !== this.sendLevel || hidden !== this.previewHidden) {
         this.sendLevel = worst;
+        this.previewHidden = hidden;
         this.render();
       }
     } finally {
       this.inFlight = false;
     }
+  }
+
+  /**
+   * つながっている映像の相手がいて、その全員へのカメラの設定が送信停止（`paused`・`audio`）なら true。
+   * `summarizeSendLevels` は最も低い段階を返すので、一部の相手にだけ止めているときも `paused` になる。
+   * そのときはほかの相手に届いているので、プレビューを出したままにする。
+   */
+  private cameraReachesNobody(): boolean {
+    const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
+    if (peers.length === 0) return false;
+    return peers.every(({ id }) => {
+      const level = this.applied.get(`${id}:camera`);
+      return level === "paused" || level === "audio";
+    });
   }
 
   /** 映像タイルを描き直す。相手の状態がオンで、映像の受信トラックがあるときだけ出す（Web と同じ）。 */
@@ -316,8 +335,7 @@ export class AndroidVideo {
         screen: false,
         self: true,
         note,
-        // `paused`・`audio` は、どの相手にもカメラを送っていない（`audioSome` は一部に届いている）
-        hidden: this.sendLevel === "paused" || this.sendLevel === "audio",
+        hidden: this.cameraReachesNobody(),
       });
     }
     const stage = this.ensureStage();
