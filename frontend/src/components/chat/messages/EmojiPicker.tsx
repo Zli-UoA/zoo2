@@ -27,7 +27,7 @@ import { EMOJIBASE_DATA_URL, SUPPORTED_EMOJI_VERSION } from "../../../lib/emoji/
 import { resolveEmojiDataLocale } from "../../../lib/emoji/locale";
 import { MAX_TRACKED_EMOJIS, loadFrequentEmojis } from "../../../lib/emoji/recents";
 import { rankStandardEmojis } from "../../../lib/emoji/rank";
-import { resolveMultilingualEmojiData } from "../../../lib/emoji/resolver";
+import { isSearchIndexLoaded, resolveMultilingualEmojiData } from "../../../lib/emoji/resolver";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { inputClassName } from "../../ui/input-styles";
 
@@ -309,7 +309,8 @@ function useStandardEmojiData() {
     ).then(
       (value) => {
         if (controller.signal.aborted) return;
-        standardEmojiCache.set(emojiLocale, value);
+        // 多言語の検索語を取得できなかったデータは共有しない（次の検索で取得し直す）。
+        if (isSearchIndexLoaded()) standardEmojiCache.set(emojiLocale, value);
         setData(value);
       },
       () => {
@@ -405,6 +406,24 @@ function RankedEmojiList({
     else if (rowTop + rowHeight > viewport.scrollTop + viewport.clientHeight)
       viewport.scrollTop = rowTop + rowHeight - viewport.clientHeight;
   }, [active, rowHeight, results.length, viewportRef]);
+  // スクロールで選択中の行が描画範囲を出たら、見えている候補へ選択を移す
+  // （検索欄の aria-activedescendant が存在しない要素を指さないように）。
+  useEffect(() => {
+    if (scroll.height === 0 || results.length === 0) return;
+    const topRow = Math.floor(scroll.top / rowHeight);
+    const bottomRow = Math.min(
+      rowCount - 1,
+      Math.floor((scroll.top + scroll.height - 1) / rowHeight),
+    );
+    if (topRow > rowCount - 1) return;
+    setActive((current) => {
+      const row = Math.floor(current / COLUMNS);
+      const column = current % COLUMNS;
+      const target = row < topRow ? topRow : row > bottomRow ? bottomRow : row;
+      if (target === row) return current;
+      return Math.min(target * COLUMNS + column, results.length - 1);
+    });
+  }, [scroll.top, scroll.height, rowHeight, rowCount, results.length]);
   const activeId = results.length > 0 ? `${idPrefix}-${active}` : undefined;
   useEffect(() => {
     setActiveId(activeId);
@@ -433,10 +452,15 @@ function RankedEmojiList({
     );
   }
   const viewportHeight = scroll.height || RANKED_FALLBACK_VIEWPORT;
-  const firstVisible = Math.max(0, Math.floor(scroll.top / rowHeight) - RANKED_OVERSCAN_ROWS);
+  // スクロール位置にはこの一覧の後ろに続くカスタム絵文字の分も含まれるため、行数で打ち切る。
+  // これで、描画する行と上下の余白の合計が、どこまでスクロールしても一覧の全高と一致する。
   const lastVisible = Math.min(
     rowCount - 1,
     Math.ceil((scroll.top + viewportHeight) / rowHeight) + RANKED_OVERSCAN_ROWS,
+  );
+  const firstVisible = Math.min(
+    lastVisible,
+    Math.max(0, Math.floor(scroll.top / rowHeight) - RANKED_OVERSCAN_ROWS),
   );
   const rows: number[] = [];
   for (let row = firstVisible; row <= lastVisible; row++) rows.push(row);

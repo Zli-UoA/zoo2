@@ -21,7 +21,7 @@ import {
 } from "./EmojiPicker";
 import { MAX_TRACKED_EMOJIS, addRecentEmoji, loadFrequentEmojis } from "../../../lib/emoji/recents";
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
-import { RecentReactions } from "./RecentReactions";
+import { RecentReactions, useAvailableReactions } from "./RecentReactions";
 
 type ReactionTab = "emoji" | "kitchen" | "custom";
 
@@ -50,8 +50,10 @@ export function ReactionPicker({
   const [query, setQuery] = useState("");
   const [frequent, setFrequent] = useState<string[]>([]);
   // Emoji Kitchen の組み合わせが頻出欄に入るときだけカタログを取得する（タブ側は開いたときに取得する）。
+  // 実際に表示する8件で判定する（9位以下の Kitchen のために取得しない）。
+  const shownFrequent = useAvailableReactions(frequent, 8);
   const { catalog: kitchenCatalog } = useKitchenCatalog(
-    open && frequent.some((emoji) => emoji.startsWith("kitchen:")),
+    open && shownFrequent.some((emoji) => emoji.startsWith("kitchen:")),
   );
   useEffect(() => {
     if (!open) return;
@@ -122,10 +124,10 @@ export function ReactionPicker({
             </Tabs.List>
             <Tabs.Panel value="emoji" className="flex min-h-0 flex-1 flex-col">
               {/* A panel that is leaving must not render a second copy of the results. */}
-              {tab === "emoji" && !searching && frequent.length > 0 ? (
+              {tab === "emoji" && !searching && shownFrequent.length > 0 ? (
                 <div className="mb-3 shrink-0">
                   <RecentReactions
-                    values={frequent}
+                    values={shownFrequent}
                     catalog={kitchenCatalog}
                     onSelect={select}
                     label={t("reactions.frequent")}

@@ -6,9 +6,27 @@ import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import { ReactionEmoji } from "./ReactionEmoji";
 
 /**
- * クイックリアクションに出す最近使った絵文字。`label` を渡すと「よく使う絵文字」などにも使える。
+ * 現在のワークスペースで送れる値だけに絞り、先頭から `limit` 件を返す。
  * ワークスペース外のカスタム絵文字は送信できないので、現在のカタログで解決できるものだけを残す。
  */
+export function useAvailableReactions(values: string[], limit: number): string[] {
+  const { emojis } = useWorkspaceEmojis();
+  return useMemo(
+    () =>
+      values
+        .filter((value) => {
+          // アカウントのショートコードは MfmAccounts 側で解決するのでカタログ照合しない。
+          if (value.startsWith(":@")) return true;
+          if (!value.startsWith(":")) return true;
+          const name = value.slice(1, -1);
+          return emojis.some((emoji) => emoji.name === name || emoji.aliases?.includes(name));
+        })
+        .slice(0, limit),
+    [values, emojis, limit],
+  );
+}
+
+/** クイックリアクションに出す最近使った絵文字。`label` を渡すと「よく使う絵文字」などにも使える。 */
 export function RecentReactions({
   values,
   catalog,
@@ -24,20 +42,7 @@ export function RecentReactions({
   limit?: number;
 }) {
   const { t } = useTranslation();
-  const { emojis } = useWorkspaceEmojis();
-  const available = useMemo(
-    () =>
-      values
-        .filter((value) => {
-          // アカウントのショートコードは MfmAccounts 側で解決するのでカタログ照合しない。
-          if (value.startsWith(":@")) return true;
-          if (!value.startsWith(":")) return true;
-          const name = value.slice(1, -1);
-          return emojis.some((emoji) => emoji.name === name || emoji.aliases?.includes(name));
-        })
-        .slice(0, limit),
-    [values, emojis, limit],
-  );
+  const available = useAvailableReactions(values, limit);
 
   if (available.length === 0) return null;
   const heading = label ?? t("reactions.recent");
