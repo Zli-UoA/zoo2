@@ -3,17 +3,19 @@ import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import { Button } from "../../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip";
 import { noAutofill } from "../../ui/autofill";
-import { EmojiPicker as Frimousse } from "frimousse";
+import { EmojiPicker as Frimousse, useSkinTone, type EmojiData } from "frimousse";
 import { SearchIcon } from "lucide-react";
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +23,7 @@ import { cn } from "cn";
 
 import { EMOJIBASE_DATA_URL, SUPPORTED_EMOJI_VERSION } from "../../../lib/emoji/data";
 import { resolveEmojiDataLocale } from "../../../lib/emoji/locale";
+import { rankStandardEmojis } from "../../../lib/emoji/rank";
 import { resolveMultilingualEmojiData } from "../../../lib/emoji/resolver";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { inputClassName } from "../../ui/input-styles";
@@ -44,6 +47,15 @@ const KeyboardNavigationContext = createContext<{ current: number }>({
   current: 0,
 });
 
+/**
+ * 検索中の標準絵文字は frimousse の一覧ではなく自前の並び（完全一致 → 前方一致 → 部分一致）で
+ * 出すため、ルートが選択処理とキー操作の受け口を共有する。
+ */
+const RankedPickerContext = createContext<{
+  onSelect: (emoji: string) => void;
+  keys: MutableRefObject<((event: KeyboardEvent<HTMLDivElement>) => boolean) | null>;
+}>({ onSelect: () => {}, keys: { current: null } });
+
 /** Owns the frimousse state (search, skin tone, keyboard navigation) for its children. */
 export function EmojiPickerRoot({
   onSelect,
@@ -59,6 +71,7 @@ export function EmojiPickerRoot({
 }) {
   const { locale } = useLocale();
   const keyboardNavigationAt = useRef(0);
+  const rankedKeys = useRef<((event: KeyboardEvent<HTMLDivElement>) => boolean) | null>(null);
 
   // Base UI Dialog stops arrow-key propagation at the popup, but frimousse
   // listens on document for grid navigation. Re-dispatch the key on document
@@ -74,6 +87,8 @@ export function EmojiPickerRoot({
         !event.target.closest("[frimousse-search], [frimousse-viewport]")
       )
         return;
+      // 検索中の自前の一覧が矢印・Enter を受ける（frimousse の一覧は表示していない）。
+      if (gridVisible && rankedKeys.current?.(event)) return;
       if (!gridVisible) {
         // frimousse listens on document; keep Enter/arrows from reaching it
         // so they cannot select an emoji that is not on screen.
@@ -102,21 +117,24 @@ export function EmojiPickerRoot({
     },
     [keyboardNavigationAt, gridVisible],
   );
+  const rankedContext = { onSelect, keys: rankedKeys };
 
   return (
     <KeyboardNavigationContext.Provider value={keyboardNavigationAt}>
-      <Frimousse.Root
-        locale={resolveEmojiDataLocale(locale)}
-        columns={COLUMNS}
-        emojibaseUrl={EMOJIBASE_DATA_URL}
-        resolveEmojiData={resolveMultilingualEmojiData}
-        emojiVersion={SUPPORTED_EMOJI_VERSION}
-        onEmojiSelect={(emoji) => onSelect(emoji.emoji)}
-        onKeyDown={forwardNavigationKey}
-        className={cn("flex h-full min-h-0 flex-col gap-2", className)}
-      >
-        {children}
-      </Frimousse.Root>
+      <RankedPickerContext.Provider value={rankedContext}>
+        <Frimousse.Root
+          locale={resolveEmojiDataLocale(locale)}
+          columns={COLUMNS}
+          emojibaseUrl={EMOJIBASE_DATA_URL}
+          resolveEmojiData={resolveMultilingualEmojiData}
+          emojiVersion={SUPPORTED_EMOJI_VERSION}
+          onEmojiSelect={(emoji) => onSelect(emoji.emoji)}
+          onKeyDown={forwardNavigationKey}
+          className={cn("flex h-full min-h-0 flex-col gap-2", className)}
+        >
+          {children}
+        </Frimousse.Root>
+      </RankedPickerContext.Provider>
     </KeyboardNavigationContext.Provider>
   );
 }
@@ -163,9 +181,12 @@ export function EmojiSearchBar({
 export function EmojiGrid({
   children,
   hideEmpty = false,
+  query = "",
 }: {
   children?: ReactNode;
   hideEmpty?: boolean;
+  /** 空でなければ標準絵文字を一致の強い順に並べた一覧に切り替える。 */
+  query?: string;
 }) {
   const { t } = useTranslation();
   const keyboardNavigationAt = useContext(KeyboardNavigationContext);
@@ -195,47 +216,163 @@ export function EmojiGrid({
       ref={viewportRef}
       className="min-h-0 flex-1 rounded-lg border border-border"
     >
-      <Frimousse.Loading className="block p-3 text-center text-xs text-muted-foreground">
-        {t("reactions.emojiLoading")}
-      </Frimousse.Loading>
-      <Frimousse.Empty
-        className={cn("block text-center text-xs text-muted-foreground", !hideEmpty && "p-3")}
-      >
-        {hideEmpty ? null : t("reactions.noSearchResults")}
-      </Frimousse.Empty>
-      <Frimousse.List
-        components={{
-          Row: ({ children, "aria-rowindex": ariaRowIndex, ...props }) => (
-            <div
-              {...props}
-              aria-rowindex={ariaRowIndex === undefined ? undefined : Number(ariaRowIndex) + 1}
-              className="flex w-full gap-1 px-1"
-            >
-              {children}
-            </div>
-          ),
-          CategoryHeader: ({ category, ...props }) => (
-            <div
-              {...props}
-              className="flex items-center bg-popover px-2 text-xs font-medium text-muted-foreground"
-            >
-              {category.label}
-            </div>
-          ),
-          Emoji: ({ emoji, "aria-colindex": ariaColIndex, ...props }) => (
-            <button
-              {...props}
-              aria-colindex={ariaColIndex === undefined ? undefined : Number(ariaColIndex) + 1}
-              type="button"
-              className={cn(emojiButtonClassName, emoji.isActive && "bg-accent")}
-            >
-              {emoji.emoji}
-            </button>
-          ),
-        }}
-      />
+      {query.trim() !== "" ? (
+        <RankedEmojiList query={query} hideEmpty={hideEmpty} />
+      ) : (
+        <>
+          <Frimousse.Loading className="block p-3 text-center text-xs text-muted-foreground">
+            {t("reactions.emojiLoading")}
+          </Frimousse.Loading>
+          <Frimousse.Empty
+            className={cn("block text-center text-xs text-muted-foreground", !hideEmpty && "p-3")}
+          >
+            {hideEmpty ? null : t("reactions.noSearchResults")}
+          </Frimousse.Empty>
+          <Frimousse.List
+            components={{
+              Row: ({ children, "aria-rowindex": ariaRowIndex, ...props }) => (
+                <div
+                  {...props}
+                  aria-rowindex={ariaRowIndex === undefined ? undefined : Number(ariaRowIndex) + 1}
+                  className="flex w-full gap-1 px-1"
+                >
+                  {children}
+                </div>
+              ),
+              CategoryHeader: ({ category, ...props }) => (
+                <div
+                  {...props}
+                  className="flex items-center bg-popover px-2 text-xs font-medium text-muted-foreground"
+                >
+                  {category.label}
+                </div>
+              ),
+              Emoji: ({ emoji, "aria-colindex": ariaColIndex, ...props }) => (
+                <button
+                  {...props}
+                  aria-colindex={ariaColIndex === undefined ? undefined : Number(ariaColIndex) + 1}
+                  type="button"
+                  className={cn(emojiButtonClassName, emoji.isActive && "bg-accent")}
+                >
+                  {emoji.emoji}
+                </button>
+              ),
+            }}
+          />
+        </>
+      )}
       {children}
     </Frimousse.Viewport>
+  );
+}
+
+/** ピッカーと同じ言語・絵文字バージョンの標準絵文字データ（多言語の検索語つき）。 */
+function useStandardEmojiData(): EmojiData | null {
+  const { locale } = useLocale();
+  const [data, setData] = useState<EmojiData | null>(null);
+  const emojiLocale = resolveEmojiDataLocale(locale);
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve(
+      resolveMultilingualEmojiData(emojiLocale, {
+        emojibaseUrl: EMOJIBASE_DATA_URL,
+        emojiVersion: SUPPORTED_EMOJI_VERSION,
+        signal: controller.signal,
+      }),
+    ).then(
+      (value) => {
+        if (!controller.signal.aborted) setData(value);
+      },
+      () => {},
+    );
+    return () => controller.abort();
+  }, [emojiLocale]);
+  return data;
+}
+
+/** 検索中の標準絵文字。完全一致 → 前方一致 → 部分一致の順で、矢印キーと Enter で選べる。 */
+function RankedEmojiList({ query, hideEmpty }: { query: string; hideEmpty: boolean }) {
+  const { t } = useTranslation();
+  const data = useStandardEmojiData();
+  const [skinTone] = useSkinTone();
+  const { onSelect, keys } = useContext(RankedPickerContext);
+  const [active, setActive] = useState(0);
+  const results = useMemo(
+    () => (data ? rankStandardEmojis(data.emojis, query) : []),
+    [data, query],
+  );
+  const glyph = (entry: (typeof results)[number]) =>
+    (skinTone !== "none" ? entry.skins?.[skinTone] : undefined) ?? entry.emoji;
+
+  useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    keys.current = (event) => {
+      if (results.length === 0) return false;
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -COLUMNS, ArrowDown: COLUMNS }[
+        event.key as "ArrowLeft"
+      ];
+      if (step !== undefined) {
+        setActive((index) => Math.min(Math.max(index + step, 0), results.length - 1));
+      } else if (event.key === "Enter") {
+        const entry = results[Math.min(active, results.length - 1)];
+        if (entry) onSelect(glyph(entry));
+      } else {
+        return false;
+      }
+      event.preventDefault();
+      // frimousse は document で矢印・Enter を聞くので、そちらへ届けない。
+      event.stopPropagation();
+      return true;
+    };
+    return () => {
+      keys.current = null;
+    };
+  });
+  useEffect(() => {
+    document
+      .querySelector<HTMLElement>("[data-ranked-emoji][data-active]")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  if (!data) {
+    return (
+      <span className="block p-3 text-center text-xs text-muted-foreground">
+        {t("reactions.emojiLoading")}
+      </span>
+    );
+  }
+  if (results.length === 0) {
+    return hideEmpty ? null : (
+      <span className="block p-3 text-center text-xs text-muted-foreground">
+        {t("reactions.noSearchResults")}
+      </span>
+    );
+  }
+  return (
+    <div
+      role="grid"
+      aria-label={t("reactions.searchEmoji")}
+      className="grid grid-cols-8 gap-1 px-1 py-1"
+    >
+      {results.map((entry, index) => (
+        <button
+          key={entry.emoji}
+          type="button"
+          role="gridcell"
+          tabIndex={-1}
+          aria-label={entry.label}
+          aria-selected={index === active || undefined}
+          data-ranked-emoji=""
+          data-active={index === active ? "" : undefined}
+          className={cn(emojiButtonClassName, "flex-none", index === active && "bg-accent")}
+          onPointerDown={(event) => event.preventDefault()}
+          onPointerEnter={() => setActive(index)}
+          onClick={() => onSelect(glyph(entry))}
+        >
+          {glyph(entry)}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -245,7 +382,7 @@ export function EmojiPicker({ onSelect }: { onSelect: (emoji: string) => void })
   return (
     <EmojiPickerRoot onSelect={onSelect}>
       <EmojiSearchBar query={query} onQueryChange={setQuery} />
-      <EmojiGrid />
+      <EmojiGrid query={query} />
     </EmojiPickerRoot>
   );
 }
