@@ -183,6 +183,39 @@ class Session(
     internal fun workspaceEmojiCatalogIsFresh(now: Long): Boolean =
         workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < WORKSPACE_EMOJI_FRESH_MS
 
+    private var emojiNamesFor: List<Row>? = null
+    private var emojiNames: Set<String> = emptySet()
+    private val emojiMisses = HashMap<String, String?>()
+    private var emojiMissAt = 0L
+
+    /**
+     * 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+     * 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする（進行中の取得にも重ねない）。
+     */
+    fun noteUnknownEmojis(names: Collection<String>) {
+        if (names.isEmpty() || workspaceEmojiChecked == 0L || workspaceEmojiLoading) return
+        if (emojiNamesFor !== workspaceEmojis) {
+            emojiNamesFor = workspaceEmojis
+            emojiNames = workspaceEmojis.flatMapTo(HashSet()) { emoji ->
+                listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            }
+        }
+        val unknown = names.map { it.trim(':') }.filter {
+            it.isNotBlank() && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
+        }
+        if (unknown.isEmpty()) return
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        if (now - emojiMissAt < 5 * 60_000L) return
+        emojiMissAt = now
+        if (emojiMisses.size > 512) emojiMisses.clear()
+        unknown.forEach { emojiMisses[it] = workspaceEmojiEtag }
+        scope.launch {
+            try { loadWorkspaceEmojis(force = true) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {}
+        }
+    }
+
     private val workspaceEmojiMutex = kotlinx.coroutines.sync.Mutex()
     suspend fun loadWorkspaceEmojis(force: Boolean = false, sync: Boolean = false) {
         workspaceEmojiMutex.lock()

@@ -56,6 +56,9 @@ struct EmojiCatalogStore {
         defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(EmojiCatalogSnapshot.self, from: $0) }
     }
 
+    /// ログアウトで、保存した一覧を消す。
+    func remove() { defaults?.removeObject(forKey: key) }
+
     func save(_ snapshot: EmojiCatalogSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot), data.count <= Self.maxBytes else { return }
         defaults?.set(data, forKey: key)

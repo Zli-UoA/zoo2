@@ -165,4 +165,35 @@ class WorkspaceEmojisTest {
         assertEquals("\"v1\"", conditional.last())
         assertEquals("cat", restarted.workspaceEmojis.single().text("name"))
     }
+
+    @Test
+    fun unknownNamesRevalidateOncePerEtagWithinTheMinimumInterval() = runTest {
+        var requests = 0
+        val session = app { request ->
+            if (request.url.encodedPath != "/api/emojis") awaitCancellation()
+            requests++
+            respond(
+                "[{\"name\":\"cat\"}]",
+                headers = headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")),
+            )
+        }
+        // 通信は実スレッドで進むため、実時間で待つ。
+        suspend fun settle(expected: Int) = withContext(Dispatchers.Default) {
+            withTimeout(5_000) { while (requests < expected) delay(10) }
+            delay(100)
+        }
+        session.noteUnknownEmojis(listOf("dog"))
+        settle(0)
+        assertEquals(0, requests) // 一覧が未取得なら何もしない
+        session.loadWorkspaceEmojis()
+        session.noteUnknownEmojis(listOf("cat"))
+        settle(1)
+        assertEquals(1, requests) // 既知の名前では再検証しない
+        session.noteUnknownEmojis(listOf("dog"))
+        settle(2)
+        assertEquals(2, requests)
+        session.noteUnknownEmojis(listOf("dog", "bird"))
+        settle(2)
+        assertEquals(2, requests) // 最短間隔の内
+    }
 }

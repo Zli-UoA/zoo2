@@ -663,6 +663,28 @@ final class WorkspaceStore {
         emojis = catalog
     }
 
+    /// ログアウトで、端末に保存した一覧を消す。
+    func forgetEmojiCatalog() { emojiCatalogStore?.remove() }
+
+    @ObservationIgnored private var emojiMisses: [String: String?] = [:]
+    @ObservationIgnored private var emojiMissAt: Date?
+    @ObservationIgnored private var emojiMissTask: Task<Void, Never>?
+
+    /// 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+    /// 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
+    private func noteUnknownEmoji(_ name: String) {
+        guard active, emojisCheckedAt != nil, emojiMissTask == nil, emojisByKey[":\(name):"] == nil else { return }
+        if let tried = emojiMisses[name], tried == emojiEtag { return }
+        if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
+        emojiMissAt = Date()
+        if emojiMisses.count > 512 { emojiMisses.removeAll() }
+        emojiMisses[name] = emojiEtag
+        emojiMissTask = Task { [weak self] in
+            await self?.loadEmojis(force: true)
+            self?.emojiMissTask = nil
+        }
+    }
+
     func loadEmojis(force: Bool = false) async {
         guard active else { return }
         if !emojisHydrated {
@@ -732,6 +754,7 @@ final class WorkspaceStore {
             return (url, key)
         }
         let custom = emoji(for: key)
+        if custom == nil, message?.display_data?.emojis[name] != nil { noteUnknownEmoji(name) }
         let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
         for spelling in spellings {
             if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
