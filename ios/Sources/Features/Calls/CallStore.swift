@@ -468,7 +468,8 @@ final class CallStore {
 
     /// 最新の `is_video_on` を送る。失敗したら次の heartbeat（10 秒）で送り直す（送信中には積まない）。
     private func flushVideoState(channelID: String, session: String) async {
-        guard !sendingVideoState else { return }
+        // 退出済みのタスクが、次の通話の送信中フラグを変えない。
+        guard sessionID == session, !sendingVideoState else { return }
         sendingVideoState = true
         defer { if sessionID == session { sendingVideoState = false } }
         while sessionID == session, !Task.isCancelled, let value = pendingVideoState {
