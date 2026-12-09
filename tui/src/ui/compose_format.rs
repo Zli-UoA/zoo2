@@ -212,8 +212,9 @@ fn unwrap_with(
             && value[end..end + close_chars.len()] == close_chars[..]
             && !covered(&all, start - open_chars.len())
             && !covered(&all, end)
-            && !has(0, selected_text.len(), open)
-            && !has(0, selected_text.len(), close)
+            // 繰り返しの解除（`outer_only`）は、選択に元からある記号を本文として残すので、数えない。
+            && (outer_only
+                || (!has(0, selected_text.len(), open) && !has(0, selected_text.len(), close)))
         {
             let from = start - open_chars.len();
             return Some(result(
@@ -549,9 +550,22 @@ fn doc_spans(value: &[char]) -> Vec<(usize, usize)> {
         );
         base += line.len() + 1;
     }
+    // コードの中に書かれた `<plain>` の区切りは、区切りとして数えない。
+    let code = spans.clone();
+    let in_code = |byte: usize| code.iter().any(|&(s, e)| s <= byte && byte < e);
+    let tag = |from: usize, name: &str| {
+        let mut at = from;
+        while let Some(p) = full[at..].find(name).map(|k| k + at) {
+            if !in_code(p) {
+                return Some(p);
+            }
+            at = p + name.len();
+        }
+        None
+    };
     let mut i = 0;
-    while let Some(o) = full[i..].find("<plain>").map(|k| k + i) {
-        let Some(c) = full[o..].find("</plain>").map(|k| k + o) else {
+    while let Some(o) = tag(i, "<plain>") {
+        let Some(c) = tag(o + "<plain>".len(), "</plain>") else {
             break;
         };
         spans.push((o, c + "</plain>".len()));
@@ -1127,6 +1141,28 @@ mod tests {
         // 改行をまたぐ `<plain>` の中の `<s>` は数えず、外側の 1 組だけを外す。
         let text = "<s><plain>\n<s>\n</plain></s>";
         assert_eq!(value(text, 0, 29, Format::Strike), "<plain>\n<s>\n</plain>");
+    }
+
+    #[test]
+    fn plain_tags_written_in_code_do_not_protect_other_lines() {
+        let text = "開始タグは `<plain>`\n**太字**\n終了タグは `</plain>`";
+        let start = text.chars().position(|c| c == '太').unwrap();
+        assert_eq!(
+            value(text, start, start + 2, Format::Bold),
+            "開始タグは `<plain>`\n太字\n終了タグは `</plain>`"
+        );
+        // 選択にバッククォートを含むコードブロックの繰り返しも、直前に付けた 1 組を外す。
+        let code = "```\nconst s = `abc`;\n```";
+        let first = apply(code, 14, 19, Format::InlineCode);
+        assert_eq!(first.value, "```\nconst s = ``abc``;\n```");
+        let second = apply_after(
+            &first.value,
+            first.selection_start,
+            first.selection_end,
+            Format::InlineCode,
+            true,
+        );
+        assert_eq!(second.value, code);
     }
 
     #[test]
