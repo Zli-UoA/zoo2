@@ -868,9 +868,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const video = entry.video;
       if (!video) return;
       for (const slot of VIDEO_SLOTS) {
-        const track = localVideoRef.current[slot];
-        if (video[slot].sender.track === track) continue;
-        await replaceSenderTrack(entry.pc, video[slot].sender, track).catch(() => false);
+        // 差し替えを待つ間に送る track が変わったら（カメラの巻き戻しなど）、今の track で付け直す
+        for (let i = 0; i < 3; i++) {
+          const track = localVideoRef.current[slot];
+          if (video[slot].sender.track === track) break;
+          await replaceSenderTrack(entry.pc, video[slot].sender, track).catch(() => false);
+        }
       }
       await applyPeerEncodings(entry);
     },
@@ -1305,7 +1308,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       );
       if (rejected && track) {
         // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
-        // 元の track も戻さずに止める。巻き戻しを待つ間のことがあるので、戻す直前にも確かめる
+        // 元の track も戻さずに止める
         const left = () =>
           callGenerationRef.current !== gen ||
           sessionIdRef.current !== sessionId ||
@@ -1316,6 +1319,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           return false;
         };
         if (left()) return abandon();
+        // 先に送る track を元に戻す。巻き戻しの間に参加したピアは、元の track を付ける
+        // （付けている途中で変わったものは、attachLocalVideo が付け直す）
+        show(prev);
         // 新しい track を載せた送信側をすべて元に戻す（差し替えの間に参加し、新しい track で
         // つながったピアも含める）
         await Promise.all(
@@ -1325,9 +1331,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               await replaceSenderTrack(entry.pc, sender, prev).catch(() => false);
           }),
         );
-        if (left()) return abandon();
-        show(prev);
+        // 巻き戻しを待つ間に退出していたら、元の track は退出の処理が止めている（表示中だったため）
         track.stop();
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) prev?.stop();
         return false;
       }
       if (prev && prev !== track) prev.stop();
