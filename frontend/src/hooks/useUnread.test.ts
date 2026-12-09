@@ -224,3 +224,36 @@ it("removes what it wrote when another tab clears between the generation check a
   }
   expect(loadReadStates(namespace)).toBeNull();
 });
+
+it("does not roll back a read applied while a slower GET was in flight", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  api.get.mockReset();
+  window.localStorage.clear();
+  const root = createRoot(document.createElement("div"));
+  let value!: ReturnType<typeof useUnread>;
+  function Test() {
+    value = useUnread();
+    return null;
+  }
+  let release!: (value: unknown) => void;
+  api.get.mockImplementation(() => new Promise((resolve) => (release = resolve)));
+  try {
+    await act(async () => root.render(createElement(UnreadProvider, null, createElement(Test))));
+    // GET の通信中に、Catch Up が既読を確定する。
+    await act(async () => {
+      value.applyRead({
+        ...state("a", null),
+        last_read_at: "2026-02-01T00:00:00Z",
+        has_unread: false,
+      });
+    });
+    await act(async () => {
+      release([{ ...state("a", "2026-01-01"), last_read_at: "2026-01-01T00:00:00Z" }]);
+      await Promise.resolve();
+    });
+    expect(value.unreadStates.map((s) => s.channel_id)).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

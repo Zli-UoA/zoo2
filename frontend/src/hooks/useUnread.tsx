@@ -15,6 +15,7 @@ import { useCollections } from "../lib/electric/collections-context";
 import { getAuthSessionGeneration } from "../lib/auth";
 import { getReadPositionsGeneration, readPositionsNamespace } from "../lib/offline/readPositions";
 import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
+import { parseUtcTimestamp } from "../lib/timestamps";
 import { useCurrentUser } from "./useCurrentUser";
 
 export const READ_STATE_CHANGED = "zoo-read-state-changed";
@@ -73,6 +74,8 @@ function useUnreadFeed() {
   const [isError, setIsError] = useState(false);
   const [revision, setRevision] = useState(0);
   const refreshRef = useRef<() => void>(() => {});
+  // `applyRead` で確定した既読。通信中だった古い応答が、これを未読へ巻き戻さないようにする。
+  const appliedReadsRef = useRef(new Map<string, ChannelReadState>());
 
   useEffect(() => {
     if (!currentUserId) {
@@ -112,7 +115,20 @@ function useUnreadFeed() {
         ) {
           return;
         }
-        setData({ userId: currentUserId, states });
+        // 通信中に `applyRead` で確定した既読を、古い応答で未読へ巻き戻さない。
+        const local = appliedReadsRef.current;
+        const merged = states.map((state) => {
+          const mine = local.get(state.channel_id);
+          if (!mine) return state;
+          const mineAt = mine.last_read_at ? parseUtcTimestamp(mine.last_read_at).getTime() : 0;
+          const theirAt = state.last_read_at ? parseUtcTimestamp(state.last_read_at).getTime() : 0;
+          if (theirAt >= mineAt) {
+            local.delete(state.channel_id);
+            return state;
+          }
+          return { ...state, ...mine };
+        });
+        setData({ userId: currentUserId, states: merged });
         setRevision(request);
         setIsError(false);
       } catch {
@@ -148,6 +164,7 @@ function useUnreadFeed() {
   // Use the server's response: a message that arrived after the read boundary
   // must remain unread instead of being cleared with a hard-coded value.
   const applyRead = useCallback((updated: ChannelReadState) => {
+    appliedReadsRef.current.set(updated.channel_id, updated);
     setData((current) => {
       if (!current) return current;
       const states = current.states.map((state) =>

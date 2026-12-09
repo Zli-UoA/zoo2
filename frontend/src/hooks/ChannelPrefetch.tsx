@@ -204,8 +204,13 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
     const inFlight = channelIds.filter((id) => started.has(id) && !done.has(id)).length;
     const next = channelIds.find((id) => !started.has(id));
     if (next === undefined || inFlight >= PREFETCH_CONCURRENCY) return;
-    const idle = (window as { requestIdleCallback?: (cb: () => void) => number })
-      .requestIdleCallback;
+    // 忙しい間も先読みが止まらないよう、空き時間待ちには期限を付ける。
+    const ric = (
+      window as {
+        requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      }
+    ).requestIdleCallback;
+    const idle = ric ? (cb: () => void) => ric.call(window, cb, { timeout: 1_000 }) : undefined;
     const add = () => setStarted((current) => new Set(current).add(next));
     const timer = window.setTimeout(
       () => (idle ? idle(add) : add()),
