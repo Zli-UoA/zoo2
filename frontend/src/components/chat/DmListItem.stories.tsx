@@ -29,6 +29,7 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 export const Active: Story = { args: { active: true } };
 export const Unread: Story = { args: { unread: true } };
+export const ActiveUnread: Story = { args: { active: true, unread: true } };
 /** ドラッグ中の挿入位置。行の下端に移動先の線を出す。 */
 export const DropIndicator: Story = {
   args: { dropIndicator: "after", draggable: true },

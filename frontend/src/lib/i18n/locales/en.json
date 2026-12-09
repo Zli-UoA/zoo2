@@ -111,6 +111,9 @@
     "unexpectedError": "Something went wrong while displaying this page. Please reload."
   },
   "channels": {
+    "copyLink": "Copy channel link",
+    "linkCopied": "Channel link copied",
+    "linkCopyFailed": "Could not copy the channel link",
     "view": "Open",
     "unread": "Unread messages",
     "editTitle": "Edit channel",

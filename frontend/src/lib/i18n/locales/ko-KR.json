@@ -111,6 +111,9 @@
     "unexpectedError": "화면을 표시하는 중 문제가 발생했습니다. 페이지를 새로고침해 주세요."
   },
   "channels": {
+    "copyLink": "채널 링크 복사",
+    "linkCopied": "채널 링크를 복사했습니다",
+    "linkCopyFailed": "채널 링크를 복사하지 못했습니다",
     "view": "열기",
     "unread": "읽지 않은 메시지 있음",
     "editTitle": "채널 편집",

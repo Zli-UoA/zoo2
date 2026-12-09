@@ -111,6 +111,9 @@
     "unexpectedError": "表示中に問題が発生しました。ページを再読み込みしてください。"
   },
   "channels": {
+    "copyLink": "チャンネルリンクをコピー",
+    "linkCopied": "チャンネルリンクをコピーしました",
+    "linkCopyFailed": "チャンネルリンクをコピーできませんでした",
     "view": "開く",
     "unread": "未読メッセージあり",
     "editTitle": "チャンネルを編集",

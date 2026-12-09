@@ -30,7 +30,6 @@ import { CreateDmDialog } from "./CreateDmDialog";
 import { DmSection } from "./DmSection";
 import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
-import { ChannelPinMenu } from "./ChannelPinMenu";
 import { PinnedSection } from "./PinnedSection";
 import { themeTopicFolders, themeTopicFolderStorageKey } from "./themeTopicFolders";
 
@@ -134,8 +133,6 @@ export function ChannelSidebar({
         active={shell.selectedChannelId === channel.id}
         unread={unreadChannelIds.has(channel.id)}
         onOpen={() => shell.showChat()}
-        actions={<ChannelPinMenu channelId={channel.id} itemLabel={channel.channel_name} />}
-        compactActions={folderPosition !== undefined}
       />
       <ChannelThreadItems
         channel={channel}
@@ -251,6 +248,7 @@ export function ChannelSidebar({
                     key={folderKey}
                     title={entry.topic.name}
                     triggerVariant="item"
+                    unread={unread}
                     defaultOpen={() =>
                       !currentUserId || readStorageValue(folderKey) !== "collapsed"
                     }
@@ -258,13 +256,7 @@ export function ChannelSidebar({
                       if (currentUserId)
                         writeStorageValue(folderKey, open ? "expanded" : "collapsed");
                     }}
-                    icon={
-                      <FolderIcon
-                        className={
-                          unread ? "fill-sidebar-primary/25 text-sidebar-primary" : undefined
-                        }
-                      />
-                    }
+                    icon={<FolderIcon />}
                     ariaLabel={
                       unread
                         ? `${entry.topic.name} · ${t("notifications.unreadStatus")}`
