@@ -6,12 +6,13 @@ import { ChannelPrefetcher, UnreadChannelPrefetch } from "./ChannelPrefetch";
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
+  channelsLoading: false,
   channels: [] as { id: string; is_private: boolean }[],
   unread: null as { unreadStates: { channel_id: string; last_read_at: string | null }[] } | null,
 }));
 
 vi.mock("./useRealtime", () => ({
-  useActiveChannels: () => ({ data: mocks.channels }),
+  useActiveChannels: () => ({ data: mocks.channels, isInitialSyncLoading: mocks.channelsLoading }),
   useMessageFeed: (channelId: string, options: { pageSize: number }) =>
     mocks.feed(channelId, options),
 }));
@@ -32,6 +33,7 @@ describe("channel prefetch", () => {
     mocks.online = true;
     mocks.unread = null;
     mocks.channels = [];
+    mocks.channelsLoading = false;
     setVisibility("visible");
   });
 
@@ -71,6 +73,14 @@ describe("channel prefetch", () => {
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
     expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u3", "u4", "u2"]);
+  });
+
+  it("waits for the channel list to sync before prefetching (cached rows may be stale)", () => {
+    mocks.unread = { unreadStates: [{ channel_id: "pub", last_read_at: null }] };
+    mocks.channels = [{ id: "pub", is_private: false }];
+    mocks.channelsLoading = true;
+    render(<UnreadChannelPrefetch activeChannelId="active" />);
+    expect(mocks.feed).not.toHaveBeenCalled();
   });
 
   it("skips private or unknown channels (a stale cache may list ones the user lost access to)", () => {

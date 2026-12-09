@@ -72,7 +72,8 @@ export function ChannelPrefetcher({
 export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: string }) {
   const unread = useOptionalUnread();
   const channelsQuery = useActiveChannels();
-  if (!unread) return null;
+  // 保存済みの行は古い可能性がある (公開→非公開の変更)。ネットワーク同期が済むまで保留する。
+  if (!unread || channelsQuery.isInitialSyncLoading) return null;
   // 控えには閲覧権限を失ったチャンネルが残りうる。direct モードでは Shape が認可しないため、
   // 公開と確認できたチャンネルだけを先読みする (未解決・非公開は先読みしない)。
   const publicIds = new Set(
