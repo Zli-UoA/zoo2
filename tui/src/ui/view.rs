@@ -38,7 +38,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.parsed_links.next_frame();
     // 書式バーは、狭い端末では折り返して、全項目が見えるだけの行数を取る。
     let bar_lines = if app.mode == Mode::Insert && app.format_bar {
-        format_bar_lines(usize::from(frame.area().width.saturating_sub(2)))
+        bar_lines_for(
+            app,
+            usize::from(frame.area().width.saturating_sub(2)),
+            frame.area().height,
+        )
     } else {
         Vec::new()
     };
@@ -1015,7 +1019,11 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let insert = app.mode == Mode::Insert;
     let bar_lines = if insert && app.format_bar {
-        format_bar_lines(usize::from(area.width.saturating_sub(2)))
+        bar_lines_for(
+            app,
+            usize::from(area.width.saturating_sub(2)),
+            frame.area().height,
+        )
     } else {
         Vec::new()
     };
@@ -1233,8 +1241,16 @@ struct Cluster {
     w: usize,
 }
 
+/// 書式バーの行。画面の高さから、タイムライン（5 行）・状態表示・入力欄の枠と本文を引いた残りに収める。
+fn bar_lines_for(app: &App, width: usize, frame_height: u16) -> Vec<Line<'static>> {
+    let text_rows = app.composer.lines().len().clamp(1, 6);
+    let room = usize::from(frame_height).saturating_sub(5 + 1 + 2 + text_rows);
+    format_bar_lines(width, room.max(1))
+}
+
 /// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
-fn format_bar_lines(width: usize) -> Vec<Line<'static>> {
+/// `max_lines` に収まらないときは、キーだけの表示にし、それでも収まらなければ、キーの間の空白も詰める。
+fn format_bar_lines(width: usize, max_lines: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let mut items: Vec<Vec<Span<'static>>> =
         vec![vec![Span::styled(" 書式", Style::new().fg(ACCENT))]];
@@ -1289,24 +1305,36 @@ fn format_bar_lines(width: usize) -> Vec<Line<'static>> {
         current.extend(item);
     }
     lines.push(Line::from(current));
-    // 縦に収まらないほど折り返すときは、キーだけの短い表示にする（キーは必ず全部見える）。
-    if lines.len() > 3 {
+    if lines.len() <= max_lines {
+        return lines;
+    }
+    // 縦に収まらないほど折り返すときは、キーだけの短い表示にする。まだ収まらなければ空白も詰める。
+    let keys = |gap: usize| {
         let mut compact: Vec<Line<'static>> = Vec::new();
         let mut current: Vec<Span<'static>> = Vec::new();
         let mut used = 0;
         for format in Format::ALL {
             let key = format!("[{}]", format.key());
-            if used > 0 && used + key.len() > width {
+            let need = key.len() + if used > 0 { gap } else { 0 };
+            if used > 0 && used + need > width {
                 compact.push(Line::from(std::mem::take(&mut current)));
                 used = 0;
+            }
+            if used > 0 && gap > 0 {
+                current.push(Span::raw(" ".repeat(gap)));
+                used += gap;
             }
             used += key.len();
             current.push(Span::styled(key, Style::new().fg(ACCENT)));
         }
         compact.push(Line::from(current));
-        return compact;
+        compact
+    };
+    let spaced = keys(1);
+    if spaced.len() <= max_lines {
+        return spaced;
     }
-    lines
+    keys(0)
 }
 
 /// 入力欄の送り先 (タイムラインかスレッド) で入力中の人。
@@ -1813,19 +1841,30 @@ mod tests {
 
     #[test]
     fn format_bar_wraps_on_a_narrow_terminal() {
-        let lines = format_bar_lines(40);
+        let lines = format_bar_lines(40, 3);
         assert!(lines.len() > 1);
         let text: String = lines.iter().map(|line| line.to_string()).collect();
         assert!(text.contains("[k]コードブロック") && text.contains("Esc"));
         assert!(lines.iter().all(|line| line.width() <= 40));
-        assert_eq!(format_bar_lines(100).len(), 1);
+        assert_eq!(format_bar_lines(100, 3).len(), 1);
         // 縦に収まらないほど狭いときは、キーだけの表示にする（キーは全部見える）。
-        let compact = format_bar_lines(12);
+        let compact = format_bar_lines(12, 3);
         let text: String = compact.iter().map(|line| line.to_string()).collect();
         for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
             assert!(text.contains(key));
         }
         assert!(compact.len() <= 3);
+        // 縦に余裕があれば、狭くても書式名を残す。
+        let roomy = format_bar_lines(32, 10);
+        let text: String = roomy.iter().map(|line| line.to_string()).collect();
+        assert!(text.contains("[c]") && text.contains("[k]コードブロック"));
+        // 高さが 2 行しかなくても、キーの間の空白を詰めて全部見せる。
+        let tight = format_bar_lines(12, 2);
+        let text: String = tight.iter().map(|line| line.to_string()).collect();
+        for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+            assert!(text.contains(key));
+        }
+        assert!(tight.len() <= 2);
     }
 
     /// 入力欄の中の、`text` が始まるセル。

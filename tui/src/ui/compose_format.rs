@@ -110,9 +110,11 @@ pub fn apply(
         Format::CodeBlock => code_block(&chars, start, end),
         Format::Link => link(&chars, start, end),
         // コードブロックの中は原文なので、既存のバッククォートを動かさず、選択をそのまま囲む。
-        Format::InlineCode if in_code_block_at(&chars, start) => inline_code(&chars, start, end),
+        Format::InlineCode if in_code_block_at(&chars, start) => {
+            inline_code(&chars, start, end, true)
+        }
         Format::InlineCode => match expand_to_code(&chars, start, end) {
-            Expanded::Range(from, to) => inline_code(&chars, from, to),
+            Expanded::Range(from, to) => inline_code(&chars, from, to, false),
             Expanded::Inside(open, close) => split_code(&chars, start, end, open, close),
         },
         // `*x*` は日本語に効かず太字の `**` と区別もできないので、斜体はタグにする。
@@ -129,39 +131,41 @@ pub fn apply(
 }
 
 /// 選択の中、またはすぐ外にある記号の組を外す。
+/// インラインコードと閉じた `<plain>…</plain>` の中の記号は、書式の記号ではないので数えず、
+/// 解除する組の両端も、その外になければならない。
 fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
     let selected = &value[start..end];
-    // 組の記号が、中にもう一度現れる（`**A** と **B**` の先頭と末尾など）なら、選択全体を囲む 1 組では
-    // ない。
-    // インラインコードの中の記号は、書式の記号ではないので数えない。
-    let has = |haystack: &[char], needle: &[char]| {
-        let mut i = 0;
-        while i < haystack.len() {
-            // 探すのが `` ` `` 自身のときは、コードの区切りそのものなので読み飛ばさない。
-            if needle != ['`']
-                && haystack[i] == '`'
-                && let Some(close) = haystack[i + 1..].iter().position(|c| *c == '`')
-                && close > 0
-            {
-                i += close + 2;
-                continue;
-            }
-            if haystack[i..].starts_with(needle) {
-                return true;
-            }
-            i += 1;
-        }
-        false
+    let selected_text = text(selected);
+    // 解除する記号がバッククォート自身のときは、コードの区切りそのものなので保護しない。
+    let backtick = pairs.iter().any(|(open, _)| *open == "`");
+    let spans = if backtick {
+        Vec::new()
+    } else if selected.contains(&'\n') {
+        protected_spans(&selected_text)
+    } else {
+        clipped_spans(value, start, end)
+    };
+    let covers = |spans: &[(usize, usize)], p: usize| spans.iter().any(|&(s, e)| s <= p && p < e);
+    // `inner`（選択のバイト範囲 `lo..hi`）に、`needle` が書式の記号として現れるか。
+    let has = |lo: usize, hi: usize, needle: &str| {
+        let inner: Vec<(usize, usize)> = spans
+            .iter()
+            .filter(|&&(s, e)| s < hi && e > lo)
+            .map(|&(s, e)| (s.max(lo) - lo, e.min(hi) - lo))
+            .collect();
+        !outside_code(&selected_text[lo..hi], needle, &inner).is_empty()
     };
     for (open, close) in pairs {
-        let (open, close) = (chars(open), chars(close));
-        if selected.len() >= open.len() + close.len()
-            && selected.starts_with(&open)
-            && selected.ends_with(&close)
-            && !has(&selected[open.len()..selected.len() - close.len()], &open)
-            && !has(&selected[open.len()..selected.len() - close.len()], &close)
+        let (open_chars, close_chars) = (chars(open), chars(close));
+        if selected.len() >= open_chars.len() + close_chars.len()
+            && selected.starts_with(&open_chars)
+            && selected.ends_with(&close_chars)
+            && !covers(&spans, 0)
+            && !covers(&spans, selected_text.len() - close.len())
+            && !has(open.len(), selected_text.len() - close.len(), open)
+            && !has(open.len(), selected_text.len() - close.len(), close)
         {
-            let inner = text(&selected[open.len()..selected.len() - close.len()]);
+            let inner = text(&selected[open_chars.len()..selected.len() - close_chars.len()]);
             let inner_len = len(&inner);
             return Some(result(
                 splice(value, start, end, &inner),
@@ -169,18 +173,20 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
                 start + inner_len,
             ));
         }
-        if start >= open.len()
-            && value[start - open.len()..start] == open[..]
-            && value.len() >= end + close.len()
-            && value[end..end + close.len()] == close[..]
-            && !has(selected, &open)
-            && !has(selected, &close)
+        if start >= open_chars.len()
+            && value[start - open_chars.len()..start] == open_chars[..]
+            && value.len() >= end + close_chars.len()
+            && value[end..end + close_chars.len()] == close_chars[..]
+            && (backtick
+                || (!protected_at(value, start - open_chars.len()) && !protected_at(value, end)))
+            && !has(0, selected_text.len(), open)
+            && !has(0, selected_text.len(), close)
         {
-            let from = start - open.len();
+            let from = start - open_chars.len();
             return Some(result(
-                splice(value, from, end + close.len(), &text(selected)),
+                splice(value, from, end + close_chars.len(), &text(selected)),
                 from,
-                end - open.len(),
+                end - open_chars.len(),
             ));
         }
     }
@@ -540,6 +546,26 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> Expanded {
 
 /// `pos` を、途中で横切る（両端の記号は含まない）インラインコードの、文書全体での文字位置の範囲。
 /// 位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
+/// 文字位置 `pos` が、その行のインラインコードか閉じた `<plain>…</plain>` の中（両端を含む）にあるか。
+fn protected_at(value: &[char], pos: usize) -> bool {
+    let ls = value[..pos]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1);
+    let le = value[pos..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(value.len(), |i| pos + i);
+    let full = text(&value[ls..le]);
+    let byte = full
+        .char_indices()
+        .nth(pos - ls)
+        .map_or(full.len(), |(i, _)| i);
+    protected_spans(&full)
+        .iter()
+        .any(|&(s, e)| s <= byte && byte < e)
+}
+
 fn code_span_at(value: &[char], pos: usize) -> Option<(usize, usize)> {
     let ls = value[..pos]
         .iter()
@@ -603,7 +629,15 @@ fn in_code_block_at(value: &[char], pos: usize) -> bool {
 }
 
 /// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
-fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
+/// `raw` は、コードブロックの中。原文なので、既存のバッククォートは外さず、選択をそのまま囲む。
+fn inline_code(value: &[char], start: usize, end: usize, raw: bool) -> FormatResult {
+    let unwrap = |value: &[char], start, end, pairs: &[Pair]| {
+        if raw {
+            None
+        } else {
+            unwrap(value, start, end, pairs)
+        }
+    };
     if start == end {
         // キャレットの両側に記号があれば外し、なければ 2 個入れて間にキャレットを置く。
         return unwrap(value, start, end, &[("`", "`")])
@@ -886,6 +920,28 @@ mod tests {
         assert_eq!(value("~~a~~", 0, 5, Format::Strike), "a");
         // Web 版が作った複数行の `<s>` も外せる（1 行ずつ付けた形ではない）。
         assert_eq!(value("<s>A</s>\n<s>B</s>", 0, 17, Format::Strike), "A\nB");
+    }
+
+    #[test]
+    fn unwrap_ignores_marks_inside_plain_and_code() {
+        // `<plain>` の中の `**` は書式の記号ではないので、外側の太字を 1 組だけ外せる。
+        let bolded = value("p <plain>**x**</plain>", 0, 22, Format::Bold);
+        assert_eq!(bolded, "**p <plain>**x**</plain>**");
+        assert_eq!(
+            value(&bolded, 0, 26, Format::Bold),
+            "p <plain>**x**</plain>"
+        );
+        assert_eq!(
+            value(&bolded, 2, 24, Format::Bold),
+            "p <plain>**x**</plain>"
+        );
+        // 選択がコードの外で始まり、中で終わるとき、コード内の `**` を解除の相手にしない。
+        assert_eq!(value("**x `y**` ", 0, 8, Format::Bold), "****x `y****` ");
+        // コードブロックの中では、既存のバッククォートを外さず囲む。
+        assert_eq!(
+            value("```\n`abc`\n```", 4, 9, Format::InlineCode),
+            "```\n``abc``\n```"
+        );
     }
 
     #[test]

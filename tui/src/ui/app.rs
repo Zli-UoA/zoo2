@@ -208,7 +208,28 @@ pub enum SidebarItem {
     },
 }
 
+/// キャレットを `cursor` に、選択があれば起点からキャレットまでを選択した状態にする。
+fn restore_cursor(
+    composer: &mut TextArea<'static>,
+    cursor: (usize, usize),
+    selection: Option<((usize, usize), (usize, usize))>,
+) {
+    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+        composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+    };
+    composer.cancel_selection();
+    match selection {
+        Some((anchor, caret)) => {
+            jump(composer, anchor);
+            composer.start_selection();
+            jump(composer, caret);
+        }
+        None => jump(composer, cursor),
+    }
+}
+
 /// 書式を当てる前の入力欄の状態。
+#[derive(Clone)]
 struct FormatUndo {
     before: Vec<String>,
     cursor: (usize, usize),
@@ -218,6 +239,9 @@ struct FormatUndo {
     yank: String,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
     after: Vec<String>,
+    /// 適用後のキャレットと選択（やり直したあとに戻す）。
+    after_cursor: (usize, usize),
+    after_selection: Option<((usize, usize), (usize, usize))>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,8 +354,8 @@ pub struct App {
     pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
     format_undo: Option<FormatUndo>,
-    /// 書式を `Ctrl+U` で戻した直後の（戻した後の本文, 戻す前の本文）。`Ctrl+R` で 1 操作でやり直すため。
-    format_redo: Option<(Vec<String>, Vec<String>)>,
+    /// 書式を `Ctrl+U` で戻した直後の状態。`Ctrl+R` で 1 操作でやり直し、選択と次の `Ctrl+U` も復元する。
+    format_redo: Option<FormatUndo>,
     pub target: Target,
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
@@ -1923,7 +1947,7 @@ impl App {
             {
                 // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
                 let undo = self.format_undo.take().expect("checked above");
-                self.format_redo = Some((undo.before.clone(), undo.after.clone()));
+                self.format_redo = Some(undo.clone());
                 for _ in 0..2 {
                     if self.composer.lines() == undo.before.as_slice() {
                         break;
@@ -1931,19 +1955,7 @@ impl App {
                     self.composer.undo();
                 }
                 if self.composer.lines() == undo.before.as_slice() {
-                    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
-                        composer
-                            .move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
-                    };
-                    self.composer.cancel_selection();
-                    match undo.selection {
-                        Some((anchor, caret)) => {
-                            jump(&mut self.composer, anchor);
-                            self.composer.start_selection();
-                            jump(&mut self.composer, caret);
-                        }
-                        None => jump(&mut self.composer, undo.cursor),
-                    }
+                    restore_cursor(&mut self.composer, undo.cursor, undo.selection);
                 } else {
                     self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
                 }
@@ -1954,16 +1966,29 @@ impl App {
                     && self
                         .format_redo
                         .as_ref()
-                        .is_some_and(|(before, _)| before == self.composer.lines()) =>
+                        .is_some_and(|redo| redo.before == self.composer.lines()) =>
             {
                 // 書式のやり直しも 1 回で行う（履歴では、削除と挿入の 2 回に分かれている）。
-                let (_, after) = self.format_redo.take().expect("checked above");
+                let redo = self.format_redo.take().expect("checked above");
                 for _ in 0..2 {
-                    if self.composer.lines() == after.as_slice() {
+                    if self.composer.lines() == redo.after.as_slice() {
                         break;
                     }
                     self.composer.redo();
                 }
+                if self.composer.lines() == redo.after.as_slice() {
+                    // 履歴のやり直しは選択を解除するので、適用直後のキャレットと選択を戻す。
+                    restore_cursor(&mut self.composer, redo.after_cursor, redo.after_selection);
+                } else {
+                    self.composer = composer_with_lines(
+                        redo.after.clone(),
+                        redo.after_cursor,
+                        redo.after_selection,
+                    );
+                }
+                self.composer.set_yank_text(redo.yank.clone());
+                // もう一度 `Ctrl+U` で、1 回で戻せるようにする。
+                self.format_undo = Some(redo);
             }
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.format_bar = true;
@@ -1997,7 +2022,7 @@ impl App {
         if self
             .format_redo
             .as_ref()
-            .is_some_and(|(before, _)| before != self.composer.lines())
+            .is_some_and(|redo| redo.before != self.composer.lines())
         {
             self.format_redo = None;
         }
@@ -2085,17 +2110,7 @@ impl App {
         if self.composer.lines() != lines.as_slice() {
             self.composer = composer_with_lines(lines.clone(), (row, col), selection);
         } else {
-            let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
-                composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
-            };
-            match selection {
-                Some((anchor, caret)) => {
-                    jump(&mut self.composer, anchor);
-                    self.composer.start_selection();
-                    jump(&mut self.composer, caret);
-                }
-                None => jump(&mut self.composer, (row, col)),
-            }
+            restore_cursor(&mut self.composer, (row, col), selection);
         }
         self.composer.set_yank_text(yank.clone());
         self.format_undo = Some(FormatUndo {
@@ -2103,6 +2118,8 @@ impl App {
             cursor: before_cursor,
             selection: before_selection,
             yank,
+            after_cursor: selection.map_or((row, col), |(_, caret)| caret),
+            after_selection: selection,
             after: lines,
         });
     }
@@ -4179,6 +4196,35 @@ mod tests {
         key(&mut app, 'u', KeyModifiers::CONTROL);
         assert_eq!(app.composer.lines().join("\n"), "abc");
         assert_eq!(app.composer.selection_range(), Some(((0, 0), (0, 3))));
+    }
+
+    #[tokio::test]
+    async fn redo_restores_the_selection_and_the_next_ctrl_u() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("docs");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        let key = |app: &mut App, c: char, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers)));
+        };
+        key(&mut app, 't', KeyModifiers::CONTROL);
+        key(&mut app, 'l', KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "[docs](https://)");
+        let linked = app.composer.selection_range();
+        assert!(linked.is_some());
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "docs");
+        key(&mut app, 'r', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "[docs](https://)");
+        // 選択（URL）が戻り、続けて入力するとリンクの中に入る。
+        assert_eq!(app.composer.selection_range(), linked);
+        // もう一度の `Ctrl+U` 1 回で、書式の前に戻る。
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "docs");
+        assert_eq!(app.composer.selection_range(), Some(((0, 0), (0, 4))));
     }
 
     #[tokio::test]
