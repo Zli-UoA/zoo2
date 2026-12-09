@@ -52,8 +52,9 @@ describe("detectScript", () => {
     // 中国語の口語の 2 字の語（今天・已經・大家 など）は 1 点の機能語と同じに数える。
     expect(detectScript("今天天氣真好")).toBe("zh");
     expect(detectScript("報告已經寄出")).toBe("zh");
-    // 日本語でも使う「不用」は数えない。
+    // 日本語でも使う「不用」「大家」は数えない。
     expect(detectScript("不用品，回収予約")).not.toBe("zh");
+    expect(detectScript("大家不在")).not.toBe("zh");
     // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
     expect(detectScript("天気预报们说")).toBeNull();
     // 全角の「，」「“”」は日本語でも使うので、それだけでは中国語にしない（「！」「？」は数えない）。
@@ -142,6 +143,8 @@ describe("detectScript", () => {
     expect(detectScript("おはよう(^^)")).toBe("ja");
     // 語を記号でつないだ括弧（曜日の範囲など）は顔文字にしない。
     expect(detectScript("9:00-18:00 (월~금)")).toBe("ko");
+    // ラテン文字を目に使う顔文字は、腕と一緒に除く。
+    expect(detectScript("Good night (T_T)ノ")).toBe("latin");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {

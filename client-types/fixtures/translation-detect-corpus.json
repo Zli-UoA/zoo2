@@ -2513,5 +2513,15 @@
     "text": "不用意発言注意",
     "expected": "ja",
     "category": "ja-kanji"
+  },
+  {
+    "text": "大家不在",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "Good night (T_T)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
   }
 ]
