@@ -52,6 +52,10 @@ export async function resetWorkspaceEmojiCache(): Promise<void> {
   await clearEmojiCatalogs();
 }
 
+// ブラウザーテストの後始末から呼ぶための入口（読み込み済みのときだけ存在する）。
+(globalThis as { __zooResetEmojiCache?: () => Promise<void> }).__zooResetEmojiCache =
+  resetWorkspaceEmojiCache;
+
 function catalogState(config: AppConfig): CatalogState {
   let state = states.get(config);
   if (state) return state;
