@@ -5,7 +5,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config,
+    db::{configured_max_pool_size, init_db, init_db_with_pool},
+    routes::create_router,
+    state::AppState,
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -993,7 +998,8 @@ async fn invite_world() -> anyhow::Result<InviteWorld> {
     dotenvy::from_filename("../.env").ok();
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let mut db = init_db(&config.database_url).await?;
+    // 競合テストは、ロックを持つ接続・待たされる要求・待ちを確かめる接続を同時に使う。
+    let mut db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(6)).await?;
     let state = AppState::new(db.clone(), config.clone());
     let app = create_router(state.clone());
     let new_id = || uuid::Uuid::new_v4().to_string();
@@ -2165,5 +2171,166 @@ async fn test_join_waits_for_a_concurrent_accept_and_then_records_the_join() -> 
             if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true"))
     });
     assert!(joined);
+    Ok(())
+}
+
+/// 入室がチャンネル行をロックして在室を数えている間の heartbeat は、そのロックを待つ。待っている間に期限が
+/// 切れた参加者は、入室のコミット後の heartbeat で在室に戻らない（入室が期限切れと数えた人が戻り、定員を
+/// 超えることを防ぐ）。
+#[tokio::test]
+async fn test_heartbeat_waits_for_a_join_and_does_not_revive_an_expired_session()
+-> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let (channel, bob) = (w.public_ch.clone(), w.bob.clone());
+    let session = uuid::Uuid::new_v4();
+    toasty::sql::statement(
+        "INSERT INTO call_presence (
+            channel_id, session_id, user_id, user_name, display_name, is_muted, joined_at, expires_at
+         ) VALUES ($1, $2::uuid, $3, $3, $3, false, '2026-01-01T00:00:00Z', statement_timestamp() + interval '10 minutes')",
+    )
+    .bind(channel.as_str())
+    .bind(session.to_string())
+    .bind(bob.as_str())
+    .exec(&mut w.db)
+    .await?;
+
+    // 入室と同じく、チャンネル行を FOR UPDATE でロックしたトランザクション
+    let mut join_db = w.state.db.clone();
+    let mut join_tx = join_db.transaction().await?;
+    let holder_pid = backend_pid(&mut join_tx).await?;
+    toasty::sql::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(channel.as_str())
+        .exec(&mut join_tx)
+        .await?;
+    let heartbeat = {
+        let app = w.app.clone();
+        let path = format!("/api/channels/{channel}/call/heartbeat");
+        tokio::spawn(async move {
+            request(
+                &app,
+                &bob,
+                "POST",
+                &path,
+                Some(serde_json::json!({"session_id": session})),
+            )
+            .await
+        })
+    };
+    // heartbeat がチャンネル行のロックを待っていることを確かめる
+    let mut blocked = false;
+    for _ in 0..100 {
+        let rows = toasty::sql::query(
+            "SELECT count(*)::text FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND $1::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FROM channels%'",
+        )
+        .bind(holder_pid.clone())
+        .exec(&mut w.db)
+        .await?;
+        blocked = rows.into_iter().next().is_some_and(|row| {
+            matches!(row, toasty::stmt::Value::Record(r)
+                if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s != "0"))
+        });
+        if blocked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(blocked, "heartbeat did not wait on the join's channel lock");
+    // 待っている間（heartbeat が始まったあと）に期限が切れる。入室は、この人を期限切れと数えてコミットする。
+    // 期限は今の時刻にする（過去にすると、heartbeat の開始時刻で期限を見る誤りでも 404 になって通ってしまう）。
+    toasty::sql::statement(
+        "UPDATE call_presence SET expires_at = clock_timestamp()
+         WHERE session_id = $1::uuid",
+    )
+    .bind(session.to_string())
+    .exec(&mut w.db)
+    .await?;
+    join_tx.commit().await?;
+    let (status, _) = heartbeat.await??;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "an expired session came back"
+    );
+    let rows = toasty::sql::query(
+        "SELECT (expires_at > clock_timestamp())::text FROM call_presence WHERE session_id = $1::uuid",
+    )
+    .bind(session.to_string())
+    .exec(&mut w.db)
+    .await?;
+    let alive = rows.into_iter().next().is_some_and(|row| {
+        matches!(row, toasty::stmt::Value::Record(r)
+            if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true"))
+    });
+    assert!(!alive);
+    toasty::sql::statement("DELETE FROM call_presence WHERE session_id = $1::uuid")
+        .bind(session.to_string())
+        .exec(&mut w.db)
+        .await?;
+    Ok(())
+}
+
+/// SFU が無効なら、部屋の行に以前の mode = 'sfu' が残っていても、状態の更新は入室と同じく mesh と見て、
+/// 映像の状態を false に丸めない。
+#[tokio::test]
+async fn test_update_state_keeps_video_when_sfu_is_disabled() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let app = create_router(AppState::with_call_sfu_config(
+        w.db.clone(),
+        w.state.config.clone(),
+        None,
+    ));
+    let (channel, bob) = (w.public_ch.clone(), w.bob.clone());
+    let session = uuid::Uuid::new_v4();
+    toasty::sql::statement(
+        "INSERT INTO call_rooms (channel_id, mode) VALUES ($1, 'sfu')
+         ON CONFLICT (channel_id) DO UPDATE SET mode = 'sfu'",
+    )
+    .bind(channel.as_str())
+    .exec(&mut w.db)
+    .await?;
+    toasty::sql::statement(
+        "INSERT INTO call_presence (
+            channel_id, session_id, user_id, user_name, display_name, is_muted, joined_at, expires_at,
+            video_capable
+         ) VALUES ($1, $2::uuid, $3, $3, $3, false, '2026-01-01T00:00:00Z',
+                   statement_timestamp() + interval '10 minutes', true)",
+    )
+    .bind(channel.as_str())
+    .bind(session.to_string())
+    .bind(bob.as_str())
+    .exec(&mut w.db)
+    .await?;
+    let (status, _) = request(
+        &app,
+        &bob,
+        "POST",
+        &format!("/api/channels/{channel}/call/state"),
+        Some(serde_json::json!({
+            "session_id": session, "is_muted": false, "is_video_on": true, "is_screen_sharing": true
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let rows = toasty::sql::query(
+        "SELECT (is_video_on AND is_screen_sharing)::text FROM call_presence WHERE session_id = $1::uuid",
+    )
+    .bind(session.to_string())
+    .exec(&mut w.db)
+    .await?;
+    let on = rows.into_iter().next().is_some_and(|row| {
+        matches!(row, toasty::stmt::Value::Record(r)
+            if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true"))
+    });
+    assert!(on, "video was cleared by a leftover SFU room row");
+    toasty::sql::statement("DELETE FROM call_presence WHERE session_id = $1::uuid")
+        .bind(session.to_string())
+        .exec(&mut w.db)
+        .await?;
+    toasty::sql::statement("DELETE FROM call_rooms WHERE channel_id = $1")
+        .bind(channel.as_str())
+        .exec(&mut w.db)
+        .await?;
     Ok(())
 }

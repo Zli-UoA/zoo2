@@ -1,0 +1,134 @@
+import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+import type { QualityLevel } from "../../lib/call/media-quality";
+import { cn } from "../../lib/utils";
+import { AppAvatar } from "../chat/AppIdentity";
+
+export interface VideoTileProps {
+  name: string;
+  avatarUrl?: string | null;
+  /** 映像のトラック。無い・まだ届かないときはアバターを出す。 */
+  track: MediaStreamTrack | null;
+  kind: "camera" | "screen";
+  isMuted?: boolean;
+  isSpeaking?: boolean;
+  /** 自分のカメラ。鏡像で表示する。 */
+  isSelf?: boolean;
+  /** 自分の送信の段階。下げているときに理由を出す（自分のタイルだけ）。 */
+  quality?: QualityLevel | null;
+  className?: string;
+}
+
+/** 届いているフレームがあるか。相手が止めた・回線で止めたときは `mute` になる。 */
+function useTrackLive(track: MediaStreamTrack | null) {
+  const [live, setLive] = useState(() => !!track && !track.muted && track.readyState === "live");
+  useEffect(() => {
+    if (!track) {
+      setLive(false);
+      return;
+    }
+    const update = () => setLive(!track.muted && track.readyState === "live");
+    update();
+    track.addEventListener("mute", update);
+    track.addEventListener("unmute", update);
+    track.addEventListener("ended", update);
+    return () => {
+      track.removeEventListener("mute", update);
+      track.removeEventListener("unmute", update);
+      track.removeEventListener("ended", update);
+    };
+  }, [track]);
+  return live;
+}
+
+/** 通話の映像 1 つ。音声は通話の処理が別に再生するので、ここは常に無音で再生する。 */
+export function VideoTile({
+  name,
+  avatarUrl,
+  track,
+  kind,
+  isMuted,
+  isSpeaking,
+  isSelf,
+  quality,
+  className,
+}: VideoTileProps) {
+  const { t } = useTranslation();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const live = useTrackLive(track);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = track ? new MediaStream([track]) : null;
+    if (track) void video.play().catch(() => {});
+    return () => {
+      video.srcObject = null;
+    };
+  }, [track]);
+
+  const label = kind === "screen" ? t("call.screenOf", { name }) : name;
+  const qualityNote =
+    quality === "paused"
+      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
+      : quality === "low"
+        ? t("call.qualityLow")
+        : quality === "medium"
+          ? t("call.qualityMedium")
+          : null;
+
+  return (
+    <figure
+      aria-label={label}
+      className={cn(
+        "relative m-0 flex aspect-video min-w-0 items-center justify-center overflow-hidden rounded-xl bg-muted",
+        isSpeaking && kind === "camera" ? "ring-2 ring-success" : "",
+        className,
+      )}
+    >
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        aria-hidden="true"
+        className={cn(
+          "size-full",
+          kind === "screen" ? "object-contain" : "object-cover",
+          isSelf && kind === "camera" ? "-scale-x-100" : "",
+          live ? "" : "invisible",
+        )}
+      />
+      {live ? null : (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
+        </div>
+      )}
+      <figcaption className="absolute bottom-1.5 left-1.5 flex max-w-[calc(100%-0.75rem)] items-center gap-1 rounded-md bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-foreground backdrop-blur">
+        {kind === "screen" ? (
+          <MonitorUpIcon className="size-3 shrink-0" aria-hidden="true" />
+        ) : null}
+        <span className="truncate">{label}</span>
+        {isMuted && kind === "camera" ? (
+          <MicOffIcon
+            className="size-3 shrink-0 text-destructive"
+            aria-label={t("call.muted")}
+            role="img"
+          />
+        ) : null}
+      </figcaption>
+      {qualityNote ? (
+        <p
+          role="status"
+          className="absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
+        >
+          <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
+          <span>{qualityNote}</span>
+        </p>
+      ) : null}
+    </figure>
+  );
+}

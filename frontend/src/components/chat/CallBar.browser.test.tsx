@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { startMockServer } from "../../test/browser-setup";
 
-import type { CallParticipant } from "../../lib/call/types";
+import type { CallParticipant, SendQuality } from "../../lib/call/types";
 import type { ChannelRow } from "../../lib/electric/types";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { CallBar } from "./CallBar";
@@ -34,7 +34,37 @@ const mockMemberships = [
   { channel_id: "ch-dm", user_id: "user-bob" },
 ];
 
+function videoDefaults() {
+  return {
+    currentSessionId: "00000000-0000-0000-0000-000000000001" as string | null,
+    roomMode: "mesh" as "mesh" | "sfu",
+    videoSupported: true,
+    screenShareSupported: true,
+    localCamera: null as MediaStreamTrack | null,
+    localScreen: null as MediaStreamTrack | null,
+    remoteVideos: new Map<
+      string,
+      { camera: MediaStreamTrack | null; screen: MediaStreamTrack | null }
+    >(),
+    toggleCamera: vi.fn(),
+    toggleScreenShare: vi.fn(),
+    selectedCameraId: "",
+    setCamera: vi.fn(),
+    sendQuality: null as SendQuality | null,
+  };
+}
+
+/** A live video track drawn on a canvas (no camera permission needed). */
+function canvasTrack(): MediaStreamTrack {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 36;
+  canvas.getContext("2d")?.fillRect(0, 0, 64, 36);
+  return canvas.captureStream(5).getVideoTracks()[0];
+}
+
 let mockCallState = {
+  ...videoDefaults(),
   currentChannelId: "ch-1" as string | null,
   connectionState: "connected" as "idle" | "connecting" | "connected",
   isMuted: false,
@@ -141,6 +171,7 @@ describe("CallBar browser tests", () => {
     localStorage.clear();
     localStorage.setItem("zoo-locale", "ja");
     mockCallState = {
+      ...videoDefaults(),
       currentChannelId: "ch-1",
       connectionState: "connected",
       isMuted: false,
@@ -290,6 +321,7 @@ describe("CallBar の招待", () => {
     mockInviteRequest.mockClear();
     mockOutgoing = [];
     mockCallState = {
+      ...videoDefaults(),
       currentChannelId: "ch-1",
       connectionState: "connected",
       isMuted: false,
@@ -343,5 +375,130 @@ describe("CallBar の招待", () => {
     ];
     renderCallBar();
     expect(screen.queryByText("Bob さんを呼び出し中…")).toBeNull();
+  });
+});
+
+describe("CallBar の映像", () => {
+  const self = {
+    session_id: "00000000-0000-0000-0000-000000000001",
+    user_id: "user-alice",
+    user_name: "alice",
+    display_name: "Alice",
+    is_muted: false,
+    joined_at: "2026-01-01T00:00:00Z",
+  };
+  const bob = {
+    session_id: "00000000-0000-0000-0000-000000000002",
+    user_id: "user-bob",
+    user_name: "bob",
+    display_name: "Bob",
+    is_muted: false,
+    joined_at: "2026-01-01T00:00:01Z",
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem("zoo-locale", "ja");
+    mockOutgoing = [];
+    mockCallState = {
+      ...videoDefaults(),
+      currentChannelId: "ch-1",
+      connectionState: "connected",
+      isMuted: false,
+      participants: [self, bob],
+      speakingUserIds: new Set<string>(),
+      toggleMute: vi.fn(),
+      leaveCall: vi.fn(),
+    };
+  });
+
+  it("カメラと画面共有のボタンで切り替える", async () => {
+    renderCallBar();
+    await userEvent.click(screen.getByRole("button", { name: "カメラをオンにする" }));
+    expect(mockCallState.toggleCamera).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "画面を共有する" }));
+    expect(mockCallState.toggleScreenShare).toHaveBeenCalledTimes(1);
+    // 映像がなければパネルは出ない
+    expect(screen.queryByRole("region", { name: "映像" })).toBeNull();
+  });
+
+  it("映像に対応していないクライアントにはボタンを出さない", () => {
+    mockCallState.videoSupported = false;
+    renderCallBar();
+    expect(screen.queryByRole("button", { name: "カメラをオンにする" })).toBeNull();
+  });
+
+  it("SFU の部屋ではボタンを無効にし、理由を示す", () => {
+    mockCallState.roomMode = "sfu";
+    mockCallState.participants = [{ ...bob, is_video_on: true }];
+    renderCallBar();
+    const buttons = screen.getAllByRole("button", { name: "大人数の通話では映像を使えません" });
+    expect(buttons).toHaveLength(2);
+    for (const b of buttons) expect(b).toBeDisabled();
+    // SFU の部屋では映像を出さない
+    expect(screen.queryByRole("region", { name: "映像" })).toBeNull();
+  });
+
+  it("画面を共有できない環境では、共有のボタンを無効にして理由を示す", () => {
+    mockCallState.screenShareSupported = false;
+    renderCallBar();
+    expect(
+      screen.getByRole("button", { name: "このアプリでは画面を共有できません" }),
+    ).toBeDisabled();
+  });
+
+  it("自分のカメラと、相手の画面共有をパネルに出す", () => {
+    const camera = canvasTrack();
+    const remoteScreen = canvasTrack();
+    mockCallState.localCamera = camera;
+    mockCallState.participants = [
+      { ...self, is_video_on: true },
+      { ...bob, is_screen_sharing: true },
+    ];
+    mockCallState.remoteVideos = new Map([
+      [bob.session_id, { camera: null, screen: remoteScreen }],
+    ]);
+    renderCallBar();
+    expect(screen.getByRole("region", { name: "映像" })).toBeDefined();
+    expect(screen.getByRole("figure", { name: "Alice" })).toBeDefined();
+    expect(screen.getByRole("figure", { name: "Bob の画面" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "カメラをオフにする" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("映像の m-line がない相手の映像は出さない", () => {
+    mockCallState.participants = [self, { ...bob, is_video_on: true }];
+    renderCallBar();
+    expect(screen.queryByRole("figure", { name: "Bob" })).toBeNull();
+  });
+
+  it("画面を共有している間は、そのことを示す", () => {
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.participants = [{ ...self, is_screen_sharing: true }, bob];
+    renderCallBar();
+    expect(screen.getByText("画面を共有しています")).toBeDefined();
+    expect(screen.getByRole("button", { name: "画面の共有を止める" })).toBeDefined();
+  });
+
+  it("送信の段階を下げたら、自分のタイルに理由を出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.sendQuality = { camera: "paused", screen: null };
+    mockCallState.participants = [{ ...self, is_video_on: true }, bob];
+    renderCallBar();
+    expect(screen.getByText("回線が不安定な相手へのカメラ映像を止めています")).toBeDefined();
+  });
+
+  it("カメラと画面の段階は、それぞれのタイルに出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.sendQuality = { camera: "high", screen: "paused" };
+    mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
+    renderCallBar();
+    expect(
+      screen.getByText("回線が不安定なため、画面共有のコマ数を大きく下げて続けています"),
+    ).toBeDefined();
+    expect(screen.queryByText("回線が不安定な相手へのカメラ映像を止めています")).toBeNull();
   });
 });

@@ -270,14 +270,20 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
                 open_external(&popup_handle, &popup_core, &url);
                 NewWindowResponse::Deny
             })
-            // 通話 (getUserMedia) のマイクとカメラは、(b) の Web の画面にだけ許す。
-            // macOS では、このあと OS がマイクの使用を尋ねる (Info.plist の説明文を出す)。
+            // 通話 (getUserMedia) のマイクとカメラ、画面共有 (getDisplayMedia) は、(b) の Web の画面に
+            // だけ許す。macOS では、このあと OS がマイクやカメラの使用を尋ねる (Info.plist の説明文を出す)。
+            // 画面共有の許可を wry が尋ねてくるのは WebKitGTK だけで、共有する画面は OS のポータルで選ぶ。
+            // Windows (WebView2) と macOS は、それぞれの WebView が自分で尋ねる (docs/calls.md)。
             .on_permission_request(move |webview, kind| {
                 let remote = webview
                     .url()
                     .is_ok_and(|url| classify(&url, &perm_core) == Origin::Remote);
                 match kind {
-                    PermissionKind::Microphone | PermissionKind::Camera if remote => {
+                    PermissionKind::Microphone
+                    | PermissionKind::Camera
+                    | PermissionKind::DisplayCapture
+                        if remote =>
+                    {
                         PermissionResponse::Allow
                     }
                     _ => PermissionResponse::Default,

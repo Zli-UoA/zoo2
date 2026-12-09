@@ -102,6 +102,9 @@ erDiagram
       text sfu_room
       text cf_session_id
       text livekit_identity
+      boolean video_capable
+      boolean is_video_on
+      boolean is_screen_sharing
     }
     call_presence }o--o| channels : call_presence_channel_id_fkey
     call_presence }o--o| users : call_presence_user_id_fkey

@@ -35,6 +35,18 @@
       "states": ["Settings", "Panel", "Unavailable", "AllOff"]
     },
     {
+      "file": "src/components/call/CallStage.stories.tsx",
+      "states": [
+        "Cameras",
+        "ScreenShare",
+        "WaitingForVideo",
+        "QualityPaused",
+        "QualityReduced",
+        "LongNames",
+        "Collapse"
+      ]
+    },
+    {
       "file": "src/components/call/CallInvitePicker.stories.tsx",
       "states": ["SelectAndInvite", "LimitedSlots", "Full", "Nobody", "Failed", "Sending"]
     },
@@ -1232,12 +1244,23 @@
     },
     {
       "file": "src/components/call/CallDeviceSelects.tsx",
-      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー選択と音声処理の切替。一覧の整形と選択値の保存は call-devices.test.ts、音声処理の表示は Features/Calls/AudioProcessing、その保存は call-audio-processing.test.ts で検証する。",
+      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー/カメラ選択と音声処理の切替。カメラの選択は映像に対応したクライアントだけに出す。一覧の整形と選択値の保存は call-devices.test.ts、音声処理の表示は Features/Calls/AudioProcessing、その保存は call-audio-processing.test.ts で検証する。",
       "checks": ["src/lib/call/call-devices.test.ts", "src/lib/call/call-audio-processing.test.ts"]
     },
     {
       "file": "src/components/call/CallInvitePicker.tsx",
       "story": "src/components/call/CallInvitePicker.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallStage.tsx",
+      "story": "src/components/call/CallStage.stories.tsx"
+    },
+    {
+      "file": "src/components/call/VideoTile.tsx",
+      "story": "src/components/call/CallStage.stories.tsx",
+      "composed": true,
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused と QualityReduced で送信の段階の表示、LongNames で名前の切り詰めを確認する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
     },
     {
       "file": "src/components/call/IncomingCallCard.tsx",
@@ -1267,7 +1290,7 @@
     },
     {
       "file": "src/components/chat/CallBar.tsx",
-      "reason": "通話バーのWebRTCシグナリングおよびUI制御層。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
+      "reason": "通話バーのWebRTCシグナリングおよびUI制御層。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
       "checks": [
         "src/components/chat/CallBar.browser.test.tsx",
         "src/lib/call/call-context.test.ts",
