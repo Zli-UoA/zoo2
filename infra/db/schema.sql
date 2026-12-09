@@ -2839,14 +2839,18 @@ $$;
 -- One item per transaction: no workspace-wide gate and no multi-message lock
 -- order to invert with old backends. Busy rows are retried on a later pass.
 CREATE FUNCTION refresh_next_display() RETURNS boolean LANGUAGE plpgsql SET jit=off AS $$
--- 1回の呼び出しで最大32行 (かつ最初の行から約50ms以内に始められる行) を1トランザクションで投影する。
+-- 1回の呼び出しで、新規の行 (attempts=0) を最大32行、最初の行から約50ms以内に始められる分だけ
+-- 1トランザクションで投影する。再試行の行 (attempts>0) は、呼び出し側が行ごとに広げた
+-- statement_timeout で動くため、必ず単独で (先頭の1行として) 処理し、新規の行とは混ぜない。
+-- 50ms は GUC zoo.display_refresh_budget_ms で上書きできる (テスト用)。
 -- 表示名の変更などで同じ投稿者の全投稿を書き直すとき、行ごとに別トランザクションにすると、
 -- Electric が行ごとに別の更新として配信し、購読側の要求数が行数に比例して増える。
 -- ロックの保持は、この呼び出しの間に限る (呼び出し側の statement_timeout が上限)。
 DECLARE job record; started timestamptz := clock_timestamp(); processed integer := 0;
+  budget interval := COALESCE(NULLIF(current_setting('zoo.display_refresh_budget_ms',true),'')::integer,50) * interval '1 millisecond';
 BEGIN
   FOR job IN SELECT * FROM display_refresh_queue WHERE kind IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 32 FOR UPDATE SKIP LOCKED LOOP
-    EXIT WHEN processed>0 AND clock_timestamp()-started>interval '50 milliseconds';
+    EXIT WHEN processed>0 AND (job.attempts>0 OR clock_timestamp()-started>budget);
     BEGIN
     IF job.kind='message' THEN
       IF EXISTS(SELECT 1 FROM messages WHERE id=job.target) THEN
@@ -2865,6 +2869,7 @@ BEGIN
     END IF;
     DELETE FROM display_refresh_queue WHERE kind=job.kind AND target=job.target AND generation=job.generation;
     processed := processed+1;
+    EXIT WHEN job.attempts>0;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
       UPDATE display_refresh_queue SET attempts=attempts+1,
         retry_at=clock_timestamp()+LEAST(60,power(2,LEAST(job.attempts,6))) * interval '1 second'

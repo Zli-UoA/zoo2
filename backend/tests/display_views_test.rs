@@ -482,8 +482,23 @@ async fn deferred_metadata_expands_in_bounded_batches_without_repainting_sources
     Ok(())
 }
 
+async fn after_count(
+    client: &tokio_postgres::Client,
+    channel: &str,
+    name: &str,
+) -> anyhow::Result<i64> {
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM messages WHERE channel_id=$1 AND display_data->'author'->>'display_name'=$2",
+            &[&channel, &name],
+        )
+        .await?
+        .get(0))
+}
+
 #[tokio::test]
-async fn one_refresh_call_projects_many_rows_in_a_single_transaction() -> anyhow::Result<()> {
+async fn one_refresh_call_projects_up_to_32_rows_within_its_time_budget() -> anyhow::Result<()> {
+    use futures_util::FutureExt as _;
     let _guard = DISPLAY_TESTS.lock().await;
     let config = Config::from_env();
     let client = queue_client(&config.database_url).await?;
@@ -494,35 +509,33 @@ async fn one_refresh_call_projects_many_rows_in_a_single_transaction() -> anyhow
     client
         .batch_execute("BEGIN; SET LOCAL session_replication_role=replica")
         .await?;
-    client.execute("INSERT INTO messages(id,user_id,channel_id,content) SELECT $1||i,$1,$1,'batch' FROM generate_series(1,20) i", &[&id]).await?;
+    client.execute("INSERT INTO messages(id,user_id,channel_id,content) SELECT $1||i,$1,$1,'batch' FROM generate_series(1,40) i", &[&id]).await?;
     client.batch_execute("COMMIT").await?;
-    client
-        .execute("UPDATE users SET display_name='After' WHERE id=$1", &[&id])
-        .await?;
     isolate_queue(&others, &id).await?;
+    let result = std::panic::AssertUnwindSafe(async {
+        // 時間の予算を十分に大きくすると、件数の上限 (32行) で止まり、残りは次の呼び出しで処理される。
+        client.batch_execute("SET zoo.display_refresh_budget_ms='60000'").await?;
+        client.execute("UPDATE users SET display_name='After' WHERE id=$1", &[&id]).await?;
+        client.query_one("SELECT expand_next_display_scope()", &[]).await?;
+        assert!(client.query_one("SELECT refresh_next_display()", &[]).await?.get::<_, bool>(0));
+        assert_eq!(after_count(&client, &id, "After").await?, 32, "one call is bounded to 32 rows");
+        assert!(client.query_one("SELECT refresh_next_display()", &[]).await?.get::<_, bool>(0));
+        assert_eq!(after_count(&client, &id, "After").await?, 40, "the rest is projected by the next call");
+        // 予算を 0 にすると、最初の行だけで打ち切る。残りは次の呼び出しに残る。
+        client.batch_execute("SET zoo.display_refresh_budget_ms='0'").await?;
+        client.execute("UPDATE users SET display_name='Later' WHERE id=$1", &[&id]).await?;
+        client.query_one("SELECT expand_next_display_scope()", &[]).await?;
+        assert!(client.query_one("SELECT refresh_next_display()", &[]).await?.get::<_, bool>(0));
+        assert_eq!(after_count(&client, &id, "Later").await?, 1, "an exhausted time budget stops after the first row");
+        client.batch_execute("RESET zoo.display_refresh_budget_ms").await?;
+        drain_queue(&client).await?;
+        let drift:i64=client.query_one("SELECT count(*) FROM messages m JOIN message_display v USING(id) WHERE m.channel_id=$1 AND m.display_data IS DISTINCT FROM v.display_data", &[&id]).await?.get(0);
+        assert_eq!(drift, 0);
+        anyhow::Ok(())
+    }).catch_unwind().await;
     client
-        .query_one("SELECT expand_next_display_scope()", &[])
+        .batch_execute("RESET zoo.display_refresh_budget_ms")
         .await?;
-    let queued: i64 = client.query_one("SELECT count(*) FROM display_refresh_queue WHERE kind='message' AND starts_with(target,$1)", &[&id]).await?.get(0);
-    assert_eq!(queued, 20);
-    // 1回の SELECT (=1トランザクション) で複数行を確定する。行ごとに別の更新として配信しない。
-    // (xmin は plpgsql の例外ブロックの副トランザクションごとに変わるため、行の xmin では数えない。)
-    assert!(
-        client
-            .query_one("SELECT refresh_next_display()", &[])
-            .await?
-            .get::<_, bool>(0)
-    );
-    let row = client.query_one("SELECT count(*) FROM messages WHERE channel_id=$1 AND display_data<>'{}'::jsonb", &[&id]).await?;
-    let painted: i64 = row.get(0);
-    assert!(
-        painted > 1,
-        "one call must project several rows, got {painted}"
-    );
-    assert!(painted <= 32, "one call is bounded to 32 rows");
-    drain_queue(&client).await?;
-    let drift:i64=client.query_one("SELECT count(*) FROM messages m JOIN message_display v USING(id) WHERE m.channel_id=$1 AND m.display_data IS DISTINCT FROM v.display_data", &[&id]).await?.get(0);
-    assert_eq!(drift, 0);
     client
         .batch_execute("BEGIN; SET LOCAL session_replication_role=replica")
         .await?;
@@ -531,7 +544,107 @@ async fn one_refresh_call_projects_many_rows_in_a_single_transaction() -> anyhow
         .await?;
     client.batch_execute("COMMIT").await?;
     others.batch_execute("COMMIT").await?;
-    Ok(())
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[tokio::test]
+async fn a_retried_row_is_never_batched_with_fresh_rows() -> anyhow::Result<()> {
+    use futures_util::FutureExt as _;
+    let _guard = DISPLAY_TESTS.lock().await;
+    let config = Config::from_env();
+    let client = queue_client(&config.database_url).await?;
+    let others = queue_client(&config.database_url).await?;
+    let prefix = format!("retried-{}", uuid::Uuid::new_v4().simple());
+    let fresh = format!("{prefix}-a");
+    let retried = format!("{prefix}-z");
+    client.execute("INSERT INTO users(id,user_name,display_name,is_bot) VALUES($1::text,$1::text,'Before',false)", &[&prefix]).await?;
+    client.execute("INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1::text,$1::text,$1::text,false)", &[&prefix]).await?;
+    for id in [&fresh, &retried] {
+        client
+            .execute(
+                "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$2,$2,'body')",
+                &[id, &prefix],
+            )
+            .await?;
+    }
+    client
+        .execute(
+            "UPDATE users SET display_name='After' WHERE id=$1",
+            &[&prefix],
+        )
+        .await?;
+    client
+        .execute(
+            "DELETE FROM display_refresh_queue WHERE starts_with(target,$1)",
+            &[&prefix],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO display_refresh_queue(kind,target) VALUES('message',$1)",
+            &[&fresh],
+        )
+        .await?;
+    client.execute("INSERT INTO display_refresh_queue(kind,target,attempts,retry_at) VALUES('message',$1,1,clock_timestamp()-interval '1 second')", &[&retried]).await?;
+    isolate_queue(&others, &prefix).await?;
+    let name = |id: String| {
+        let client = &client;
+        async move {
+            anyhow::Ok(
+                client
+                    .query_one(
+                        "SELECT display_data->'author'->>'display_name' FROM messages WHERE id=$1",
+                        &[&id],
+                    )
+                    .await?
+                    .get::<_, String>(0),
+            )
+        }
+    };
+    let result = std::panic::AssertUnwindSafe(async {
+        client
+            .batch_execute("SET zoo.display_refresh_budget_ms='60000'")
+            .await?;
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert_eq!(name(fresh.clone()).await?, "After");
+        assert_eq!(
+            name(retried.clone()).await?,
+            "Before",
+            "a retried row keeps its own timeout budget and waits for its own call"
+        );
+        assert!(
+            client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM display_refresh_queue WHERE target=$1)",
+                    &[&retried]
+                )
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert_eq!(name(retried.clone()).await?, "After");
+        anyhow::Ok(())
+    })
+    .catch_unwind()
+    .await;
+    client
+        .batch_execute("RESET zoo.display_refresh_budget_ms")
+        .await?;
+    others.batch_execute("COMMIT").await?;
+    client
+        .execute("DELETE FROM messages WHERE channel_id=$1", &[&prefix])
+        .await?;
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 #[tokio::test]
