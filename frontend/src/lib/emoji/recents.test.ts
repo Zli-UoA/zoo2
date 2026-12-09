@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  EMOJI_USAGE_STORAGE_KEY,
   MAX_RECENT_EMOJIS,
+  MAX_TRACKED_EMOJIS,
   RECENT_EMOJIS_STORAGE_KEY,
   addRecentEmoji,
+  loadFrequentEmojis,
   loadRecentEmojis,
   recentReactionValue,
 } from "./recents";
@@ -74,5 +77,41 @@ describe("recent emojis", () => {
       },
     };
     expect(addRecentEmoji("🎉", storage)).toEqual(["🎉", "👍"]);
+  });
+
+  it("lists frequently used emojis by count, newest first on ties, ignoring one-off use", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => void map.set(key, value),
+    };
+    for (const emoji of ["🎉", "👍", "👍", "🔥", "🔥", "😂", "👍"]) addRecentEmoji(emoji, storage);
+    // 👍 3 回、🔥 2 回、🎉 と 😂 は 1 回だけなので対象外。
+    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🔥"]);
+    addRecentEmoji("🎉", storage);
+    // 🔥 と 🎉 は同数で、🎉 の方が新しい。
+    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🎉", "🔥"]);
+    expect(loadFrequentEmojis(1, storage)).toEqual(["👍"]);
+  });
+
+  it("ignores malformed usage data", () => {
+    const storage = { getItem: () => '{"a":"x","b":-1,"c":3}' };
+    expect(loadFrequentEmojis(8, storage)).toEqual(["c"]);
+    expect(loadFrequentEmojis(8, { getItem: () => "[1]" })).toEqual([]);
+  });
+
+  it("keeps the emoji just used when more than 200 are tracked", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => void map.set(key, value),
+    };
+    const usage = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`e${i}`, 5]));
+    map.set(EMOJI_USAGE_STORAGE_KEY, JSON.stringify(usage));
+    addRecentEmoji("new", storage);
+    addRecentEmoji("new", storage);
+    const saved = JSON.parse(map.get(EMOJI_USAGE_STORAGE_KEY)!) as Record<string, number>;
+    expect(Object.keys(saved)).toHaveLength(MAX_TRACKED_EMOJIS);
+    expect(saved.new).toBe(2);
   });
 });
