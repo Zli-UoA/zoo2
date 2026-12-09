@@ -16,6 +16,7 @@ import { MfmChannelsProvider } from "../chat/messages/MfmChannels";
 import { MfmAccountsProvider } from "../chat/messages/MfmAccounts";
 import { useAuthZAccounts } from "../../lib/emoji/accounts";
 import { CallBar } from "../chat/CallBar";
+import { CallScreenProvider, useCallScreen } from "../call/call-screen-context";
 import { DesktopBridge } from "../desktop/DesktopBridge";
 import { AppBadgeBridge } from "../pwa/AppBadgeBridge";
 import { ChannelSidebar } from "../chat/ChannelSidebar";
@@ -58,7 +59,11 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
 
   const call = useCall();
-  const isCallActive = Boolean(call.currentChannelId && call.connectionState !== "idle");
+  const callScreen = useCallScreen();
+  // 右下の通話バーを出している間だけ、本文の下に通話バーの分の余白を空ける
+  const isCallActive = Boolean(
+    call.currentChannelId && call.connectionState !== "idle" && !callScreen.open,
+  );
 
   const { persistenceStatus } = useOfflineStatus();
   const channelsQuery = useActiveChannels();
@@ -291,7 +296,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           await router.navigate({ to: "/settings", search: { tab: "general" } });
       }}
     >
-      <AppShellContent>{children}</AppShellContent>
+      <CallScreenProvider>
+        <AppShellContent>{children}</AppShellContent>
+      </CallScreenProvider>
     </OnboardingProvider>
   );
 }

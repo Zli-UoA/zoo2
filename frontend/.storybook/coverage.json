@@ -48,6 +48,34 @@
       ]
     },
     {
+      "file": "src/components/call/CallBarView.stories.tsx",
+      "states": [
+        "Connected",
+        "Connecting",
+        "Calling",
+        "DirectMessage",
+        "ManyParticipants",
+        "WithVideo",
+        "VideoUnavailable",
+        "ScreenShareUnsupported",
+        "LongChannelName",
+        "Mobile"
+      ]
+    },
+    {
+      "file": "src/components/call/CallPane.stories.tsx",
+      "states": [
+        "Grid",
+        "ScreenShareFocused",
+        "SwitchFocus",
+        "ChatOpen",
+        "AudioOnly",
+        "LongNames",
+        "Mobile",
+        "MobileChatOpen"
+      ]
+    },
+    {
       "file": "src/components/call/CallInvitePicker.stories.tsx",
       "states": ["SelectAndInvite", "LimitedSlots", "Full", "Nobody", "Failed", "Sending"]
     },
@@ -1257,6 +1285,26 @@
       "story": "src/components/call/CallStage.stories.tsx"
     },
     {
+      "file": "src/components/call/CallBarView.tsx",
+      "story": "src/components/call/CallBarView.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallPane.tsx",
+      "story": "src/components/call/CallPane.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallControls.tsx",
+      "story": "src/components/call/CallPane.stories.tsx",
+      "composed": true,
+      "reason": "通話の操作のボタン（CallControls・CallMenu）は、通話の画面（CallPane）と通話バーの中だけで使う。Grid でカメラ・画面共有・ミュート・退出のボタン、AudioOnly で SFU の部屋での無効化と理由を確認する。通話バーでの並びと招待・状態・機器のポップオーバーは CallBarView.stories.tsx で確認する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/call/call-screen-context.tsx",
+      "reason": "通話の画面を出すかとチャットの開閉を持つ状態だけの層で、見た目を持たない。通話中のチャンネルでの表示、ほかのチャンネルへ移ったときの通話バーへの切り替え、小さくして開き直す操作、画面共有の案内は CallBar.browser.test.tsx で検証する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+    },
+    {
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
@@ -1291,7 +1339,7 @@
     },
     {
       "file": "src/components/chat/CallBar.tsx",
-      "reason": "通話バーのWebRTCシグナリングおよびUI制御層。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
+      "reason": "通話バーの、通話の状態・招待・映像のタイルを組み立てて CallBarView に渡す層。見た目の状態は CallBarView.stories.tsx で確認する。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
       "checks": [
         "src/components/chat/CallBar.browser.test.tsx",
         "src/lib/call/call-context.test.ts",

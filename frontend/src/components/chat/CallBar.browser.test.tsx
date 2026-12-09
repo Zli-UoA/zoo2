@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -7,10 +7,15 @@ import { startMockServer } from "../../test/browser-setup";
 import type { CallParticipant, SendQuality } from "../../lib/call/types";
 import type { ChannelRow } from "../../lib/electric/types";
 import { LocaleProvider } from "../i18n/LocaleProvider";
+import { CallScreenProvider, useCallScreenSlot } from "../call/call-screen-context";
+import { CallChannelLayout } from "../call/CallPane";
+import { Toaster, toast } from "sonner";
 import { CallBar } from "./CallBar";
 
 // TanStack Router の Link をテスト用にモック
+const mockNavigate = vi.fn();
 vi.mock("@tanstack/react-router", () => ({
+  useRouter: () => ({ navigate: mockNavigate }),
   Link: ({ children, className, ...props }: any) => (
     <a className={className} {...props}>
       {children}
@@ -573,5 +578,157 @@ describe("CallBar の映像", () => {
     expect(
       screen.queryByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
     ).toBeNull();
+  });
+});
+
+/** 通話の画面を差し込むチャンネルの画面の代わり。 */
+function ChannelStub({ channelId }: { channelId: string }) {
+  const slot = useCallScreenSlot(channelId);
+  return (
+    <CallChannelLayout
+      chatOpen={slot.chatOpen}
+      chat={<p>チャンネル {channelId} の本文</p>}
+      call={slot.shown ? <div ref={slot.ref} className="flex min-h-0 flex-1" /> : null}
+    />
+  );
+}
+
+describe("通話の画面", () => {
+  const self = {
+    session_id: "00000000-0000-0000-0000-000000000001",
+    user_id: "user-alice",
+    user_name: "alice",
+    display_name: "Alice",
+    is_muted: false,
+    joined_at: "2026-01-01T00:00:00Z",
+  };
+  const bob = {
+    session_id: "00000000-0000-0000-0000-000000000002",
+    user_id: "user-bob",
+    user_name: "bob",
+    display_name: "Bob",
+    is_muted: false,
+    joined_at: "2026-01-01T00:00:01Z",
+  };
+
+  function renderShell(channelId: string | null) {
+    const ui = (id: string | null) => (
+      <LocaleProvider>
+        <CallScreenProvider>
+          {id ? <ChannelStub channelId={id} /> : null}
+          <CallBar channels={channels} />
+          <Toaster />
+        </CallScreenProvider>
+      </LocaleProvider>
+    );
+    const result = render(ui(channelId));
+    return { ...result, show: (id: string | null) => result.rerender(ui(id)) };
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem("zoo-locale", "ja");
+    mockOutgoing = [];
+    mockNavigate.mockReset();
+    // 前のテストの案内を持ち越さない
+    toast.dismiss();
+    mockCallState = {
+      ...videoDefaults(),
+      currentChannelId: "ch-1",
+      connectionState: "connected",
+      isMuted: false,
+      participants: [self, bob],
+      speakingUserIds: new Set<string>(),
+      toggleMute: vi.fn(),
+      leaveCall: vi.fn(),
+    };
+  });
+
+  it("通話中のチャンネルでは通話の画面を出し、右下の通話バーを消す", async () => {
+    renderShell("ch-1");
+    const pane = await screen.findByRole("region", { name: "通話" });
+    // 映像のない人も、アバターのタイルで出す
+    expect(within(pane).getByRole("figure", { name: "Alice" })).toBeDefined();
+    expect(within(pane).getByRole("figure", { name: "Bob" })).toBeDefined();
+    expect(screen.queryByLabelText("通話の画面を開く")).toBeNull();
+    // チャットは既定で格納している
+    expect(screen.getByText("チャンネル ch-1 の本文")).not.toBeVisible();
+    await userEvent.click(within(pane).getByRole("button", { name: "チャットを表示" }));
+    expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible();
+    // 三点のボタンに、オーディオデバイスと通信状況をまとめる
+    expect(within(pane).getByRole("button", { name: "その他の操作" })).toBeDefined();
+    expect(within(pane).queryByRole("button", { name: "通信状況" })).toBeNull();
+  });
+
+  it("ほかのチャンネルへ移ると、右下の通話バーに戻る", async () => {
+    const { show } = renderShell("ch-1");
+    await screen.findByRole("region", { name: "通話" });
+    show("ch-other");
+    await waitFor(() => expect(screen.queryByRole("region", { name: "通話" })).toBeNull());
+    expect(screen.getByLabelText("通話の画面を開く")).toBeDefined();
+    expect(screen.getByText("チャンネル ch-other の本文")).toBeVisible();
+  });
+
+  it("小さくすると右下に戻し、通話バーの拡大のボタンでもう一度開く", async () => {
+    renderShell("ch-1");
+    const pane = await screen.findByRole("region", { name: "通話" });
+    await userEvent.click(
+      within(pane).getByRole("button", { name: "通話の画面を閉じて小さく表示" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "通話" })).toBeNull());
+    expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible();
+    await userEvent.click(screen.getByLabelText("通話の画面を開く"));
+    expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
+  });
+
+  it("タイルを押すと大きく出し、もう一度押すと一覧に戻す", async () => {
+    renderShell("ch-1");
+    const pane = await screen.findByRole("region", { name: "通話" });
+    await userEvent.click(within(pane).getByRole("button", { name: "Bobを大きく表示" }));
+    await userEvent.click(within(pane).getByRole("button", { name: "一覧の表示に戻す" }));
+    expect(within(pane).getByRole("button", { name: "Bobを大きく表示" })).toBeDefined();
+  });
+
+  it("ほかの人が画面共有を始めたら、通話の画面を出していないときだけ案内する", async () => {
+    const { rerender } = render(
+      <LocaleProvider>
+        <CallScreenProvider>
+          <CallBar channels={channels} />
+          <Toaster />
+        </CallScreenProvider>
+      </LocaleProvider>,
+    );
+    // 通話に入った時点の状態では案内しない
+    expect(screen.queryByText("Bobさんが画面共有を始めました")).toBeNull();
+    mockCallState = { ...mockCallState, participants: [self, { ...bob, is_screen_sharing: true }] };
+    await act(async () => {
+      rerender(
+        <LocaleProvider>
+          <CallScreenProvider>
+            <CallBar channels={channels} />
+            <Toaster />
+          </CallScreenProvider>
+        </LocaleProvider>,
+      );
+    });
+    expect(await screen.findByText("Bobさんが画面共有を始めました")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "通話の画面を開く" }));
+    expect(mockNavigate).toHaveBeenCalledWith({
+      to: "/channels/$channelId",
+      params: { channelId: "ch-1" },
+    });
+  });
+
+  it("通話の画面を出しているときは、画面共有の案内を出さない", async () => {
+    const { show } = renderShell("ch-1");
+    await screen.findByRole("region", { name: "通話" });
+    mockCallState = {
+      ...mockCallState,
+      participants: [self, { ...bob, is_screen_sharing: true }],
+      remoteVideos: new Map([[bob.session_id, { camera: null, screen: canvasTrack() }]]),
+    };
+    show("ch-1");
+    expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeDefined();
+    expect(screen.queryByText("Bobさんが画面共有を始めました")).toBeNull();
   });
 });

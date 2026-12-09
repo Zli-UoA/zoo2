@@ -1,11 +1,13 @@
-import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
+import { MaximizeIcon, MicOffIcon, MinimizeIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { TileQuality } from "../../lib/call/media-quality";
 import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { useFullscreen } from "./useFullscreen";
 
 export interface VideoTileProps {
   name: string;
@@ -26,6 +28,11 @@ export interface VideoTileProps {
    * 送信側に止めてもらう（docs/calls.md「受信側からの停止の依頼」）。
    */
   onVisibleChange?: (visible: boolean) => void;
+  /** タイルを押したときの操作（通話の画面で、大きく出す・戻す）。`activateLabel` がその名前。 */
+  onActivate?: () => void;
+  activateLabel?: string;
+  /** 全画面のボタンを出す（全画面を使えない環境では出さない）。 */
+  allowFullscreen?: boolean;
   className?: string;
 }
 
@@ -91,6 +98,9 @@ export function VideoTile({
   quality,
   receivePaused,
   onVisibleChange,
+  onActivate,
+  activateLabel,
+  allowFullscreen,
   className,
 }: VideoTileProps) {
   const { t } = useTranslation();
@@ -98,6 +108,7 @@ export function VideoTile({
   const figureRef = useRef<HTMLElement>(null);
   const live = useTrackLive(track);
   useVisibility(figureRef, onVisibleChange);
+  const fullscreen = useFullscreen(figureRef);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -135,7 +146,8 @@ export function VideoTile({
       ref={figureRef}
       aria-label={label}
       className={cn(
-        "relative m-0 flex aspect-video min-w-0 items-center justify-center overflow-hidden rounded-xl bg-muted",
+        // 押せるタイルのフォーカスの枠は、タイル全体に付ける（中の透明なボタンが受ける）
+        "group/tile relative m-0 flex aspect-video min-w-0 items-center justify-center overflow-hidden rounded-xl bg-muted has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring [&:fullscreen]:rounded-none",
         isSpeaking && kind === "camera" ? "ring-2 ring-success" : "",
         className,
       )}
@@ -153,8 +165,17 @@ export function VideoTile({
           showVideo ? "" : "invisible",
         )}
       />
+      {onActivate ? (
+        <button
+          type="button"
+          aria-label={activateLabel}
+          title={activateLabel}
+          onClick={onActivate}
+          className="absolute inset-0 cursor-pointer outline-none"
+        />
+      ) : null}
       {audioOnly ? (
-        <div className="absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           {avatarUrl ? (
             <img
               src={avatarUrl}
@@ -171,7 +192,7 @@ export function VideoTile({
                   tabIndex={0}
                   role="img"
                   aria-label={t("call.qualityAudioOnly")}
-                  className="relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="pointer-events-auto relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
                   <span className="absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full bg-background text-warning ring-1 ring-border">
@@ -184,11 +205,11 @@ export function VideoTile({
           </Tooltip>
         </div>
       ) : live ? null : (
-        <div className="absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
         </div>
       )}
-      <figcaption className="absolute bottom-1.5 left-1.5 flex max-w-[calc(100%-0.75rem)] items-center gap-1 rounded-md bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-foreground backdrop-blur">
+      <figcaption className="pointer-events-none absolute bottom-1.5 left-1.5 flex max-w-[calc(100%-0.75rem)] items-center gap-1 rounded-md bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-foreground backdrop-blur">
         {kind === "screen" ? (
           <MonitorUpIcon className="size-3 shrink-0" aria-hidden="true" />
         ) : null}
@@ -201,6 +222,21 @@ export function VideoTile({
           />
         ) : null}
       </figcaption>
+      {allowFullscreen && fullscreen.supported ? (
+        // ホバー・フォーカスのときだけ出す（タッチの端末では常に出す）
+        <span className="absolute right-1.5 bottom-1.5 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 [@media(hover:none)]:opacity-100">
+          <Button
+            type="button"
+            variant="secondary"
+            size="icon-sm"
+            aria-label={fullscreen.active ? t("call.exitFullscreen") : t("call.fullscreen")}
+            title={fullscreen.active ? t("call.exitFullscreen") : t("call.fullscreen")}
+            onClick={fullscreen.toggle}
+          >
+            {fullscreen.active ? <MinimizeIcon /> : <MaximizeIcon />}
+          </Button>
+        </span>
+      ) : null}
       {/*
         段階の表示とスクリーンリーダーへの通知。ライブリージョンは常に置き、文言だけを変える（現れたときの
         内容は読み上げない読み上げソフトがあるため）。音声の保護（全員）の理由は、見た目はツールチップだけ
@@ -209,7 +245,7 @@ export function VideoTile({
         role="status"
         className={
           qualityNote
-            ? "absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
+            ? "pointer-events-none absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
             : "sr-only"
         }
       >
