@@ -74,7 +74,7 @@ internal enum class UiIcon(val pathData: String, val outlined: Boolean = false) 
     ExpandMore("M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"),
     Home("M12 5.69l5 4.5V18h-2v-6H9v6H7v-7.81l5-4.5M12 3L2 12h3v8h6v-6h2v6h6v-8h3L12 3z"),
     Channels("M20,10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4H20z M14,14h-4v-4h4V14z"),
-    // Web's channel list glyphs from Lucide (ISC, see Lucide-LICENSE.txt).
+    // Web's channel list glyphs from Lucide. See Lucide-LICENSE.txt.
     ChannelHash("M4 9L20 9 M4 15L20 15 M10 3L8 21 M16 3L14 21", true),
     ChannelLock("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2Z M7 11V7a5 5 0 0 1 10 0v4", true),
     ChannelLockKeyhole("M11 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M5 10h14a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2Z M7 10V7a5 5 0 0 1 10 0v3", true),
