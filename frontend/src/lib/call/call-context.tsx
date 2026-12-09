@@ -67,6 +67,7 @@ import {
   type CallContextValue,
   type CallParticipant,
   type RemoteVideo,
+  type SendQuality,
 } from "./types";
 import {
   playCallSound,
@@ -340,7 +341,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     screen: null,
   });
   const [remoteVideos, setRemoteVideos] = useState<Map<string, RemoteVideo>>(new Map());
-  const [sendQuality, setSendQuality] = useState<QualityLevel | null>(null);
+  const [sendQuality, setSendQuality] = useState<SendQuality | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState(() => loadSelectedDevice("camera"));
   const cameraIdRef = useRef(selectedCameraId);
   cameraIdRef.current = selectedCameraId;
@@ -375,8 +376,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     video?: PeerVideo;
     /** この相手への送信の段階（media-quality.ts）。 */
     quality?: LinkQuality;
-    /** この相手の送信に実際に設定できた段階（人数と CPU の上限を含む）。表示はこれで決める。 */
-    appliedLevel?: QualityLevel;
+    /** この相手の送信に、カメラと画面ごとに実際に設定できた段階（人数と CPU の上限を含む）。表示はこれで決める。 */
+    appliedLevel?: Partial<Record<VideoSlot, QualityLevel>>;
   }
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
   // SFU モード（docs/calls-sfu.md）。mesh の peersRef とは別に、SFU のアダプタと話者ごとの音声を持つ。
@@ -841,7 +842,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     if (!video) return;
     const level = entry.quality?.level ?? "high";
     const count = videoPeerCount();
-    let failed = false;
+    const effective = effectiveLevel(level, count, cpuLimitedRef.current);
     await Promise.all(
       VIDEO_SLOTS.map(async (slot) => {
         const sender = video[slot].sender;
@@ -852,14 +853,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             slot,
             encodingFor(slot, level, count, cpuLimitedRef.current),
           );
+          // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
+          entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
         } catch {
           // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
-          failed = true;
         }
       }),
     );
-    // 設定を拒まれたら、表示は前に設定できた段階のまま（送っていない段階を出さない）
-    if (!failed) entry.appliedLevel = effectiveLevel(level, count, cpuLimitedRef.current);
   }, []);
 
   /** 送信中のカメラと画面を、相手の transceiver に付ける（ピアを作り直したとき・途中参加のとき）。 */
@@ -1305,16 +1305,17 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       );
       if (rejected && track) {
         // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
-        // 元の track も戻さずに止める
-        if (
+        // 元の track も戻さずに止める。巻き戻しを待つ間のことがあるので、戻す直前にも確かめる
+        const left = () =>
           callGenerationRef.current !== gen ||
           sessionIdRef.current !== sessionId ||
-          localVideoRef.current[slot] !== track
-        ) {
+          localVideoRef.current[slot] !== track;
+        const abandon = () => {
           track.stop();
           if (prev && prev !== track) prev.stop();
           return false;
-        }
+        };
+        if (left()) return abandon();
         // 新しい track を載せた送信側をすべて元に戻す（差し替えの間に参加し、新しい track で
         // つながったピアも含める）
         await Promise.all(
@@ -1324,6 +1325,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               await replaceSenderTrack(entry.pc, sender, prev).catch(() => false);
           }),
         );
+        if (left()) return abandon();
         show(prev);
         track.stop();
         return false;
@@ -1613,13 +1615,19 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         lastCount = count;
         await Promise.all((all ? entries : [...changed]).map((e) => applyPeerEncodings(e)));
         if (disposed) return;
-        // 表示は実際に設定できた段階（人数と CPU の上限を含む）で決める
-        let worst: QualityLevel | null = null;
-        for (const e of entries) {
-          const level = e.appliedLevel ?? "high";
-          worst = worst ? lowerLevel(worst, level) : level;
+        // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限を含む）で決める
+        const worst: SendQuality = { camera: null, screen: null };
+        for (const slot of VIDEO_SLOTS) {
+          for (const e of entries) {
+            if (!e.video?.[slot].sender.track) continue;
+            const level = e.appliedLevel?.[slot] ?? "high";
+            const was = worst[slot];
+            worst[slot] = was ? lowerLevel(was, level) : level;
+          }
         }
-        setSendQuality(worst);
+        setSendQuality((prev) =>
+          prev && prev.camera === worst.camera && prev.screen === worst.screen ? prev : worst,
+        );
       } finally {
         inFlight = false;
       }

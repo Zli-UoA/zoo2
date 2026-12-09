@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { startMockServer } from "../../test/browser-setup";
 
-import type { CallParticipant } from "../../lib/call/types";
+import type { CallParticipant, SendQuality } from "../../lib/call/types";
 import type { ChannelRow } from "../../lib/electric/types";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { CallBar } from "./CallBar";
@@ -50,7 +50,7 @@ function videoDefaults() {
     toggleScreenShare: vi.fn(),
     selectedCameraId: "",
     setCamera: vi.fn(),
-    sendQuality: null as "high" | "medium" | "low" | "paused" | null,
+    sendQuality: null as SendQuality | null,
   };
 }
 
@@ -484,9 +484,21 @@ describe("CallBar の映像", () => {
 
   it("送信の段階を下げたら、自分のタイルに理由を出す", () => {
     mockCallState.localCamera = canvasTrack();
-    mockCallState.sendQuality = "paused";
+    mockCallState.sendQuality = { camera: "paused", screen: null };
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
     expect(screen.getByText("回線が不安定な相手へのカメラ映像を止めています")).toBeDefined();
+  });
+
+  it("カメラと画面の段階は、それぞれのタイルに出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.sendQuality = { camera: "high", screen: "paused" };
+    mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
+    renderCallBar();
+    expect(
+      screen.getByText("回線が不安定なため、画面共有のコマ数を大きく下げて続けています"),
+    ).toBeDefined();
+    expect(screen.queryByText("回線が不安定な相手へのカメラ映像を止めています")).toBeNull();
   });
 });
