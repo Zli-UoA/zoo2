@@ -259,10 +259,16 @@ export function ChannelPrefetcher({
   channelIds: readonly string[];
   pageSize: number;
 }) {
-  const { isOnline } = useOfflineStatus();
+  const { isOnline, persistenceStatus } = useOfflineStatus();
   const visible = useDocumentVisible();
+  // 端末への保存 (OPFS) が使えないと、接続を閉じた5件目以降は取得した行が残らず、先読みが無駄になる。
+  // その環境では、購読を保つ先頭の分だけにする。
+  const targetIds = useMemo(
+    () => (persistenceStatus === "ready" ? channelIds : channelIds.slice(0, PREFETCH_KEEP_COUNT)),
+    [channelIds, persistenceStatus],
+  );
   const { active, markDone, markLeft } = useStaggeredStart(
-    channelIds,
+    targetIds,
     isOnline && visible,
     pageSize,
   );
@@ -274,7 +280,7 @@ export function ChannelPrefetcher({
           key={channelId}
           channelId={channelId}
           pageSize={pageSize}
-          handover={channelIds.indexOf(channelId) < PREFETCH_KEEP_COUNT}
+          handover={targetIds.indexOf(channelId) < PREFETCH_KEEP_COUNT}
           onDone={markDone}
           onLeave={markLeft}
         />
@@ -294,19 +300,15 @@ export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: st
   // 控え由来の一覧 (isStale) には、不在中に閲覧権限を失ったチャンネルが残りうる (ゲストの参加など。
   // direct モードでは Shape が認可しない)。参加中に絞られたサーバーの応答が届くまで保留する。
   if (!unread || unread.isStale || channelsQuery.isInitialSyncLoading) return null;
-  // 控えには閲覧権限を失ったチャンネルが残りうる。direct モードでは Shape が認可しないため、
-  // 公開と確認できたチャンネルだけを先読みする (未解決・非公開は先読みしない)。
-  const publicIds = new Set(
-    (channelsQuery.data ?? [])
-      .filter((channel) => !channel.is_private)
-      .map((channel) => channel.id),
-  );
+  // 控え由来でない未読一覧 (`isStale` が偽) は、サーバーが参加中のチャンネル (DM・非公開を含む) だけに
+  // 絞って返す。そこにあるもののうち、チャンネル一覧にあるもの (削除済みでない) を先読みする。
+  const knownIds = new Set((channelsQuery.data ?? []).map((channel) => channel.id));
   // 直近まで読んでいたチャンネルほど、続けて開かれやすい。共有の取得には `first_unread_at` が無いので、
   // 既読位置が新しい順にする。
   const channelIds = [...unread.unreadStates]
     .sort(compareByLastRead)
     .map((state) => state.channel_id)
-    .filter((id) => id !== activeChannelId && publicIds.has(id))
+    .filter((id) => id !== activeChannelId && knownIds.has(id))
     .slice(0, UNREAD_PREFETCH_COUNT);
   return <ChannelPrefetcher channelIds={channelIds} pageSize={MESSAGE_PAGE_SIZE} />;
 }

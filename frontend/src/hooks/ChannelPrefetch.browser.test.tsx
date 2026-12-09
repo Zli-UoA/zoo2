@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
   scope: {} as object,
+  persistence: "ready" as string,
   channelsLoading: false,
   syncing: true,
   loadingError: false,
@@ -41,7 +42,7 @@ vi.mock("./useRetainChannel", () => ({
 }));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({ isOnline: mocks.online }),
+  useOfflineStatus: () => ({ isOnline: mocks.online, persistenceStatus: mocks.persistence }),
 }));
 
 function setVisibility(state: "visible" | "hidden") {
@@ -62,6 +63,7 @@ describe("channel prefetch", () => {
     mocks.unread = null;
     mocks.channels = [];
     mocks.channelsLoading = false;
+    mocks.persistence = "ready";
     mocks.syncing = true;
     mocks.loadingError = false;
     setVisibility("visible");
@@ -244,9 +246,9 @@ describe("channel prefetch", () => {
     expect(mocks.feed).not.toHaveBeenCalled();
   });
 
-  it("skips private or unknown channels (a stale cache may list ones the user lost access to)", async () => {
+  it("includes private channels and DMs that the server returned, but skips unknown ones", async () => {
     mocks.unread = {
-      unreadStates: ["pub", "priv", "gone"].map((channel_id) => ({
+      unreadStates: ["pub", "priv", "dm", "gone"].map((channel_id) => ({
         channel_id,
         last_read_at: null,
       })),
@@ -254,12 +256,29 @@ describe("channel prefetch", () => {
     mocks.channels = [
       { id: "pub", is_private: false },
       { id: "priv", is_private: true },
+      { id: "dm", is_private: true },
     ];
+    mocks.syncing = false;
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("pub", expect.anything()), {
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("dm", expect.anything()), {
       timeout: 5000,
     });
-    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["pub"]);
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
+      "dm",
+      "priv",
+      "pub",
+    ]);
+  });
+
+  it("limits to the kept head when local persistence is unavailable", async () => {
+    mocks.persistence = "unavailable";
+    mocks.syncing = false;
+    render(<ChannelPrefetcher channelIds={["a", "b", "c", "d", "e", "f"]} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
+      timeout: 5000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).has("e")).toBe(false);
   });
 
   it("does nothing outside an UnreadProvider", () => {
