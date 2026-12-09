@@ -1035,13 +1035,48 @@
     "category": "ja-kanji-heldout"
   },
   {
-    "text": "了解",
+    "text": "稟議書回覧",
     "expected": "ja",
     "category": "ja-kanji-heldout"
   },
   {
-    "text": "承知",
+    "text": "四半期決算説明会",
     "expected": "ja",
     "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "来月分勤務表提出",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "石川県金沢市",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "不在時の個別連絡不要",
+    "expected": "ja",
+    "category": "ja-kana1"
+  },
+  {
+    "text": "東京都内の在庫有無不明",
+    "expected": "ja",
+    "category": "ja-kana1"
+  },
+  {
+    "text": "Zoomは10時、Teamsは11時",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "1つ、2つ、3つ",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "え? な?",
+    "expected": "ja",
+    "category": "ja-short"
   }
 ]

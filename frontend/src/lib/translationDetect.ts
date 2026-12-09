@@ -200,12 +200,16 @@ const ZH_CUE_SCORE = 2;
 const ZH_PUNCTUATION = /[，；“”]/u;
 /** かなの前後にあれば、そのかなを本文の一部とみなす文字（かな・漢字・長音記号）。 */
 const JAPANESE_LETTER = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ーｰ]/u;
-/** かなの前後にあっても、本文として扱う区切り（空白・日本語の句読点と括弧）。 */
-const TEXT_BOUNDARY = /[\s、。，．「」『』（）・！？…]/u;
+/**
+ * かなの前後にあっても、本文として扱う文字（空白・数字・句読点・かぎ括弧）。顔文字に多い括弧・中黒・記号
+ * （`(`・`)`・`・`・`∀`・`◕`）は入れない。
+ */
+const TEXT_BOUNDARY = /[\s\p{N}、。，．,.!?！？:;：；「」『』…〜~"'”’]/u;
 
 /**
- * 前後にかな・漢字のないかなが、顔文字などの記号に挟まれていれば数えない（`(ノ◕ヮ◕)ノ`）。
- * 空白やラテン文字に挟まれたかな（`Docker image を rebuild`）は数える。
+ * 前後にかな・漢字のないかなが、顔文字などの記号に接していれば数えない（`(ノ◕ヮ◕)ノ`）。
+ * 空白・ラテン文字・数字・句読点に挟まれたかな（`Docker image を rebuild`、`Zoomは10時`、`1つ、2つ`、
+ * `え? な?`）は数える。
  */
 function isKaomojiKana(chars: string[], i: number): boolean {
   const prev = chars[i - 1];
@@ -255,20 +259,26 @@ export function detectScript(text: string): DetectedScript | null {
   let zhSign = false;
   // 中国語の機能語と句読点の点数が `ZH_CUE_SCORE` 以上。句読点や機能語 1 つだけでは決め手にしない。
   let zhFunctionWords = false;
+  // 上のうち、日本語の熟語にも多い機能語（0.5 点）を除いた点数で `ZH_CUE_SCORE` 以上。
+  let zhStrongFunctionWords = false;
   if (kana < KANA_MIN && kanji.length > 0) {
     const t = charsetTables();
     const functionWords = new Set<string>();
     let score = zhPunctuation ? 1 : 0;
+    let strongScore = score;
     for (const ch of kanji) {
       const sign = t ? kanjiSign(ch, t) : null;
       if (sign === "ja") jaSign = true;
       else if (sign === "zh") zhSign = true;
       if (functionWords.has(ch)) continue;
       functionWords.add(ch);
-      if (ZH_FUNCTION_WORDS.has(ch)) score += 1;
-      else if (ZH_COMMON_FUNCTION_WORDS.has(ch)) score += 0.5;
+      if (ZH_FUNCTION_WORDS.has(ch)) {
+        score += 1;
+        strongScore += 1;
+      } else if (ZH_COMMON_FUNCTION_WORDS.has(ch)) score += 0.5;
     }
     zhFunctionWords = score >= ZH_CUE_SCORE;
+    zhStrongFunctionWords = strongScore >= ZH_CUE_SCORE;
   }
   if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
   if (letters >= MIN_DETECT_LETTERS && other / letters >= OTHER_RATIO) return "other";
@@ -278,8 +288,10 @@ export function detectScript(text: string): DetectedScript | null {
   // かなが 2 字以上でも 5% 未満の文は、日本語とも中国語とも決めない（中国語の長文に「ゆき」を混ぜたなど。
   // 漢字の手がかりも調べていない）。ラテン文字が主ならラテン文字。
   if (kana >= KANA_MIN) return latinText ? "latin" : null;
-  // かな 1 字は、中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`、`東京都内の在庫状況`）。
-  if (kana === 1 && !zhSign && !zhFunctionWords && latin / letters < LATIN_RATIO) return "ja";
+  // かな 1 字は、表か、日本語の熟語に出ない機能語・句読点による中国語の手がかりがなく、ラテン文字が主でなければ
+  // 日本語（`丸の内一丁目`）。日本語の熟語にも多い機能語（都・在・有・不 など）の点数だけでは覆さない
+  // （`東京都内の在庫有無不明`、`不在時の個別連絡不要`）。
+  if (kana === 1 && !zhSign && !zhStrongFunctionWords && latin / letters < LATIN_RATIO) return "ja";
   if (han / letters >= HAN_RATIO) {
     // 漢字が主の文は、日本語か中国語の片方の手がかりだけがあるときに決める。どちらもない、または両方ある
     // （`東京都千代田区永田町`）ときは決めない。

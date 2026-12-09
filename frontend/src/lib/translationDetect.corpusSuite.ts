@@ -83,7 +83,7 @@ function measure(locale: Locale, family: DetectedScript): { counts: Counts; erro
 export function describeCorpus(environment: string): void {
   describe(`translation detection corpus (${environment})`, () => {
     it("has well-formed rows", () => {
-      expect(corpus.length).toBeGreaterThanOrEqual(209);
+      expect(corpus.length).toBeGreaterThanOrEqual(216);
       for (const row of corpus) {
         expect(typeof row.text).toBe("string");
         expect(["ja", "latin", "zh", "ko", "other", null]).toContain(row.expected);
@@ -100,19 +100,19 @@ export function describeCorpus(environment: string): void {
      *   （`ok thx`）、かな 2 字以上を含む英文（`What does よろしく mean`）、ほかの文字の言語（自動では勧めない）、
      *   かなを 2 字含むが 5% 未満の中国語（日本語とも中国語とも決めない）。
      * - en の UI の誤って出す 2 件: かな 2 字以上を含む英文を日本語とみなすため（`What does よろしく mean`）。
-     *   出し漏れ 70 件の多くは、英語以外のラテン文字の言語（19 件。文字の種類では見分けない）と、漢字だけの文。
+     *   出し漏れ 69 件の多くは、英語以外のラテン文字の言語（19 件。文字の種類では見分けない）と、漢字だけの文。
      * - zh・ko の UI の出し漏れ: 手がかりのない漢字だけの日本語（`東京都千代田区永田町`・`担当者不在時連絡先`・
      *   規則の調整に使わない `ja-kanji-heldout` の業務用語・人名・地名）と、8 文字未満のラテン文字が主。
      *   漢字だけの日本語は、中国語と取り違えるより、判定しない（出さない）側に倒す。
      */
     const LIMITS: Record<string, Counts> = {
       ja: { falseOffer: 0, missed: 28, falseOfferLong: 0, missedLong: 10 },
-      en: { falseOffer: 2, missed: 70, falseOfferLong: 2, missedLong: 36 },
-      "zh-Hans": { falseOffer: 0, missed: 41, falseOfferLong: 0, missedLong: 13 },
-      "ko-KR": { falseOffer: 0, missed: 57, falseOfferLong: 0, missedLong: 17 },
+      en: { falseOffer: 2, missed: 69, falseOfferLong: 2, missedLong: 37 },
+      "zh-Hans": { falseOffer: 0, missed: 40, falseOfferLong: 0, missedLong: 14 },
+      "ko-KR": { falseOffer: 0, missed: 56, falseOfferLong: 0, missedLong: 18 },
     };
-    /** 系統の正解数の下限（196 件中）。 */
-    const MIN_CORRECT = 140;
+    /** 系統の正解数の下限（203 件中）。 */
+    const MIN_CORRECT = 148;
 
     it("keeps the family accuracy", () => {
       const correct = corpus.filter(

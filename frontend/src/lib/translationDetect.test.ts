@@ -83,6 +83,9 @@ describe("detectScript", () => {
     expect(detectScript("有給休暇申請")).not.toBe("zh");
     // 踊り字「々」は手がかりにしない（ブラウザーの big5 は HKSCS も復号する）。
     expect(detectScript("佐々木部長")).not.toBe("zh");
+    // かなが 1 字あれば、日本語の熟語にも多い機能語の点数だけでは中国語にしない。
+    expect(detectScript("不在時の個別連絡不要")).toBe("ja");
+    expect(detectScript("東京都内の在庫有無不明")).toBe("ja");
   });
 
   it("does not count kana in kaomoji", () => {
@@ -91,6 +94,10 @@ describe("detectScript", () => {
     // 空白に挟まれたかな、括弧の中の日本語は数える。
     expect(detectScript("Docker image を rebuild して push した")).toBe("ja");
     expect(detectScript("(ノートを見て)")).toBe("ja");
+    // 数字・ASCII の句読点に接するかなも数える。
+    expect(detectScript("Zoomは10時、Teamsは11時")).toBe("ja");
+    expect(detectScript("1つ、2つ、3つ")).toBe("ja");
+    expect(detectScript("え? な?")).toBe("ja");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {
