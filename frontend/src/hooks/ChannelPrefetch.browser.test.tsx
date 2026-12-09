@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
   channelsLoading: false,
+  syncing: true,
   channels: [] as { id: string; is_private: boolean }[],
   unread: null as {
     isStale?: boolean;
@@ -16,8 +17,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./useRealtime", () => ({
   useActiveChannels: () => ({ data: mocks.channels, isInitialSyncLoading: mocks.channelsLoading }),
-  useMessageFeed: (channelId: string, options: { pageSize: number }) =>
-    mocks.feed(channelId, options),
+  useMessageFeed: (channelId: string, options: { pageSize: number }) => {
+    mocks.feed(channelId, options);
+    return { isInitialSyncLoading: mocks.syncing, isSyncError: false };
+  },
 }));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
@@ -37,6 +40,7 @@ describe("channel prefetch", () => {
     mocks.unread = null;
     mocks.channels = [];
     mocks.channelsLoading = false;
+    mocks.syncing = true;
     setVisibility("visible");
   });
 
@@ -46,6 +50,21 @@ describe("channel prefetch", () => {
       timeout: 5000,
     });
     expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 150 });
+  });
+
+  it("syncs at most two at a time, and releases a channel once its initial sync is done", async () => {
+    const view = render(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50 }), {
+      timeout: 5000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // a・b が同期中の間は、c・d は始まらない。
+    expect(mocks.feed.mock.calls.some(([id]) => id === "c")).toBe(false);
+    mocks.syncing = false;
+    view.rerender(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
+      timeout: 8000,
+    });
   });
 
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {
@@ -77,6 +96,7 @@ describe("channel prefetch", () => {
         last_read_at: lastRead[channel_id],
       })),
     };
+    mocks.syncing = false; // 各チャンネルは同期が済み次第、次へ進む。
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
     await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(4), {

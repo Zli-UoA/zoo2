@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useActiveChannels, useMessageFeed } from "./useRealtime";
 import { useOptionalUnread, type ChannelReadState } from "./useUnread";
@@ -7,9 +7,11 @@ import { parseUtcTimestamp } from "../lib/timestamps";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 
 /** Catch Up で、表示中の次に先読みする未読会話の数。 */
-export const CATCHUP_PREFETCH_COUNT = 3;
+export const CATCHUP_PREFETCH_COUNT = 100;
 /** 通常画面で、表示中のチャンネルの同期後に先読みする未読チャンネルの数。 */
-export const UNREAD_PREFETCH_COUNT = 5;
+export const UNREAD_PREFETCH_COUNT = 100;
+/** 同時に同期する先読みの数。残りは、終わったものから順に始める (接続を積み上げない)。 */
+export const PREFETCH_CONCURRENCY = 2;
 
 function compareByLastRead(a: ChannelReadState, b: ChannelReadState): number {
   if (a.last_read_at === b.last_read_at) return a.channel_id.localeCompare(b.channel_id);
@@ -38,32 +40,66 @@ function useDocumentVisible(): boolean {
  * (parentId + pageSize) 単位で数えるため、別の取り方をすると本表示で初回同期が済んだことにならない。
  * 保持 (`retainChannel`) は `useMessageFeed` が行い、本表示に切り替わった後も解放されない。
  */
-function PrefetchChannel({ channelId, pageSize }: { channelId: string; pageSize: number }) {
-  useMessageFeed(channelId, { pageSize });
+function PrefetchChannel({
+  channelId,
+  pageSize,
+  onDone,
+}: {
+  channelId: string;
+  pageSize: number;
+  onDone: (channelId: string) => void;
+}) {
+  const feed = useMessageFeed(channelId, { pageSize });
+  // 初回同期が済んだら (失敗でも) 終える。取得した行は端末に保存されるので、購読は外してよい。
+  const settled = !feed.isInitialSyncLoading || feed.isSyncError;
+  useEffect(() => {
+    if (settled) onDone(channelId);
+  }, [settled, channelId, onDone]);
   return null;
 }
 
 /** 先読みを始める間隔。表示中の画面の取得と競合しないよう、1件ずつ空き時間に始める。 */
 export const PREFETCH_STAGGER_MS = 400;
 
-/** ブラウザの空き時間に、1件ずつ数を増やす (背景で順に始める)。 */
-function useStaggeredCount(total: number, enabled: boolean): number {
-  const [count, setCount] = useState(0);
+/**
+ * ブラウザの空き時間に、まだ始めていないチャンネルを `PREFETCH_CONCURRENCY` 件までずつ始める。
+ * 終えたもの (`done`) は購読を外し、次を始める。開始済みは ID で持つので、対象が入れ替わっても
+ * 続けて対象のものは維持され、新しく入ったものだけが間隔を空けて始まる。
+ */
+function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
+  // 親の再描画で配列が作り直されても、中身が同じなら待機をやり直さない。
+  const key = channelIdList.join("\n");
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
+  const channelIds = useMemo(() => channelIdList, [key]);
+  const [started, setStarted] = useState<ReadonlySet<string>>(new Set());
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set());
+  const markDone = useCallback(
+    (id: string) => setDone((current) => (current.has(id) ? current : new Set(current).add(id))),
+    [],
+  );
   useEffect(() => {
     if (!enabled) {
-      setCount(0);
+      // 途中のものは、復帰したら改めて始める (終えたものは控え済みなので繰り返さない)。
+      setStarted((current) => {
+        const kept = new Set([...current].filter((id) => done.has(id)));
+        return kept.size === current.size ? current : kept;
+      });
       return;
     }
-    if (count >= total) return;
+    const inFlight = channelIds.filter((id) => started.has(id) && !done.has(id)).length;
+    const next = channelIds.find((id) => !started.has(id));
+    if (next === undefined || inFlight >= PREFETCH_CONCURRENCY) return;
     const idle = (window as { requestIdleCallback?: (cb: () => void) => number })
       .requestIdleCallback;
+    const add = () => setStarted((current) => new Set(current).add(next));
     const timer = window.setTimeout(
-      () => (idle ? idle(() => setCount((n) => n + 1)) : setCount((n) => n + 1)),
-      count === 0 ? 0 : PREFETCH_STAGGER_MS,
+      () => (idle ? idle(add) : add()),
+      started.size === 0 ? 0 : PREFETCH_STAGGER_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [count, total, enabled]);
-  return Math.min(count, total);
+  }, [channelIds, started, done, enabled]);
+  const active = channelIds.filter((id) => started.has(id) && !done.has(id));
+  return { active, markDone };
 }
 
 /**
@@ -79,12 +115,17 @@ export function ChannelPrefetcher({
 }) {
   const { isOnline } = useOfflineStatus();
   const visible = useDocumentVisible();
-  const started = useStaggeredCount(channelIds.length, isOnline && visible);
+  const { active, markDone } = useStaggeredStart(channelIds, isOnline && visible);
   if (!isOnline || !visible) return null;
   return (
     <>
-      {channelIds.slice(0, started).map((channelId) => (
-        <PrefetchChannel key={channelId} channelId={channelId} pageSize={pageSize} />
+      {active.map((channelId) => (
+        <PrefetchChannel
+          key={channelId}
+          channelId={channelId}
+          pageSize={pageSize}
+          onDone={markDone}
+        />
       ))}
     </>
   );
