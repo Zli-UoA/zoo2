@@ -40,13 +40,15 @@ describe("channel prefetch", () => {
     setVisibility("visible");
   });
 
-  it("syncs each channel with the requested page size so the real view reuses the same demand", () => {
+  it("syncs each channel with the requested page size so the real view reuses the same demand", async () => {
     render(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={150} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 150 }), {
+      timeout: 5000,
+    });
     expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 150 });
-    expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 150 });
   });
 
-  it("does not open connections while offline or hidden, and starts when it comes back", () => {
+  it("does not open connections while offline or hidden, and starts when it comes back", async () => {
     mocks.online = false;
     const view = render(<ChannelPrefetcher channelIds={["a"]} pageSize={50} />);
     expect(mocks.feed).not.toHaveBeenCalled();
@@ -55,10 +57,12 @@ describe("channel prefetch", () => {
     view.rerender(<ChannelPrefetcher channelIds={["a"]} pageSize={50} />);
     expect(mocks.feed).not.toHaveBeenCalled();
     act(() => setVisibility("visible"));
-    expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50 });
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50 }), {
+      timeout: 5000,
+    });
   });
 
-  it("prefetches only a few of the most recently read unread channels and skips the active one", () => {
+  it("prefetches a limited number of the most recently read unread channels and skips the active one", async () => {
     // `first_unread_at` の無い軽量な取得なので、直近まで読んでいた (既読位置が新しい) 順に先読みし、一度も読んでいないものは最後にする。
     const lastRead: Record<string, string | null> = {
       active: "2026-01-01T00:00:00Z",
@@ -75,7 +79,10 @@ describe("channel prefetch", () => {
     };
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u1", "u2", "u4"]);
+    await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(4), {
+      timeout: 5000,
+    });
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["u1", "u2", "u4", "u3"]);
   });
 
   it("waits for the channel list to sync before prefetching (cached rows may be stale)", () => {
@@ -93,7 +100,7 @@ describe("channel prefetch", () => {
     expect(mocks.feed).not.toHaveBeenCalled();
   });
 
-  it("skips private or unknown channels (a stale cache may list ones the user lost access to)", () => {
+  it("skips private or unknown channels (a stale cache may list ones the user lost access to)", async () => {
     mocks.unread = {
       unreadStates: ["pub", "priv", "gone"].map((channel_id) => ({
         channel_id,
@@ -105,7 +112,10 @@ describe("channel prefetch", () => {
       { id: "priv", is_private: true },
     ];
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["pub"]);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("pub", expect.anything()), {
+      timeout: 5000,
+    });
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["pub"]);
   });
 
   it("does nothing outside an UnreadProvider", () => {

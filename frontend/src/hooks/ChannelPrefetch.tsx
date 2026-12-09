@@ -7,9 +7,9 @@ import { parseUtcTimestamp } from "../lib/timestamps";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 
 /** Catch Up で、表示中の次に先読みする未読会話の数。 */
-export const CATCHUP_PREFETCH_COUNT = 2;
+export const CATCHUP_PREFETCH_COUNT = 3;
 /** 通常画面で、表示中のチャンネルの同期後に先読みする未読チャンネルの数。 */
-export const UNREAD_PREFETCH_COUNT = 3;
+export const UNREAD_PREFETCH_COUNT = 5;
 
 function compareByLastRead(a: ChannelReadState, b: ChannelReadState): number {
   if (a.last_read_at === b.last_read_at) return a.channel_id.localeCompare(b.channel_id);
@@ -43,6 +43,29 @@ function PrefetchChannel({ channelId, pageSize }: { channelId: string; pageSize:
   return null;
 }
 
+/** 先読みを始める間隔。表示中の画面の取得と競合しないよう、1件ずつ空き時間に始める。 */
+export const PREFETCH_STAGGER_MS = 400;
+
+/** ブラウザの空き時間に、1件ずつ数を増やす (背景で順に始める)。 */
+function useStaggeredCount(total: number, enabled: boolean): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!enabled) {
+      setCount(0);
+      return;
+    }
+    if (count >= total) return;
+    const idle = (window as { requestIdleCallback?: (cb: () => void) => number })
+      .requestIdleCallback;
+    const timer = window.setTimeout(
+      () => (idle ? idle(() => setCount((n) => n + 1)) : setCount((n) => n + 1)),
+      count === 0 ? 0 : PREFETCH_STAGGER_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [count, total, enabled]);
+  return Math.min(count, total);
+}
+
 /**
  * 次に開きそうなチャンネルを、少数だけ先に同期する。非表示・オフライン中は何もしない
  * (接続を増やさず、復帰したら先読みを始める)。
@@ -56,10 +79,11 @@ export function ChannelPrefetcher({
 }) {
   const { isOnline } = useOfflineStatus();
   const visible = useDocumentVisible();
+  const started = useStaggeredCount(channelIds.length, isOnline && visible);
   if (!isOnline || !visible) return null;
   return (
     <>
-      {channelIds.map((channelId) => (
+      {channelIds.slice(0, started).map((channelId) => (
         <PrefetchChannel key={channelId} channelId={channelId} pageSize={pageSize} />
       ))}
     </>
