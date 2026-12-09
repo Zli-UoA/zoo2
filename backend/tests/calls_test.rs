@@ -1441,6 +1441,69 @@ async fn test_call_invite_cancelled_when_room_empties() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 退出せずに落ちて presence の期限が切れたときは、定期処理（チャンネルを指定しない取り消し）が招待を取り消す。
+#[tokio::test]
+async fn test_sweep_cancels_invites_of_room_whose_presence_expired() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let (alice, bob) = (w.alice.clone(), w.bob.clone());
+    put_presence(&mut w.db, &w.public_ch.clone(), &alice).await?;
+    let (_, body) = invite(&w, &alice, &w.public_ch.clone(), &[&bob]).await?;
+    let id = body["invites"][0]["id"].as_str().unwrap().to_string();
+
+    // 部屋に人がいるあいだは取り消さない
+    backend::call_invites::sweep(&mut w.db).await?;
+    assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
+
+    toasty::sql::statement(
+        "UPDATE call_presence SET expires_at = statement_timestamp() - interval '1 second' WHERE channel_id = $1",
+    )
+    .bind(w.public_ch.as_str())
+    .exec(&mut w.db)
+    .await?;
+    backend::call_invites::sweep(&mut w.db).await?;
+    assert_eq!(invite_status(&mut w.db, &id).await?, "cancelled");
+    Ok(())
+}
+
+/// 期限を過ぎて不在着信の処理を待っている招待は、部屋が空でも取り消さない（`missed` にして通知を残す）。
+#[tokio::test]
+async fn test_expired_invite_of_empty_room_is_left_for_the_missed_call() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let (alice, bob) = (w.alice.clone(), w.bob.clone());
+    put_presence(&mut w.db, &w.public_ch.clone(), &alice).await?;
+    let (_, body) = invite(&w, &alice, &w.public_ch.clone(), &[&bob]).await?;
+    let id = body["invites"][0]["id"].as_str().unwrap().to_string();
+
+    // 並列のテストやバックグラウンドの定期処理の `sweep`（`FOR UPDATE ... SKIP LOCKED`）が、この招待を
+    // 先に `missed` にしないように、別の接続で `FOR KEY SHARE` のロックを持っておく。
+    // 取り消しの UPDATE（キーの列を変えない）はこのロックと競合しないので、待たずに走る。
+    let mut guard_db = w.state.db.clone();
+    let mut guard_tx = guard_db.transaction().await?;
+    toasty::sql::query("SELECT id::text FROM call_invites WHERE id = $1::uuid FOR KEY SHARE")
+        .bind(id.as_str())
+        .exec(&mut guard_tx)
+        .await?;
+
+    toasty::sql::statement("UPDATE call_invites SET expires_at = statement_timestamp() - interval '1 second' WHERE id = $1::uuid")
+        .bind(id.as_str())
+        .exec(&mut w.db)
+        .await?;
+    toasty::sql::statement(
+        "UPDATE call_presence SET expires_at = statement_timestamp() - interval '1 second' WHERE channel_id = $1",
+    )
+    .bind(w.public_ch.as_str())
+    .exec(&mut w.db)
+    .await?;
+    // 不在着信の処理より先に取り消しが走っても（1 回の上限を超えて残った行など）、取り消さない。
+    backend::call_invites::cancel_orphaned(&mut w.db, &w.public_ch.clone()).await;
+    assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
+
+    // ロックを外すと、`sweep` の不在着信の処理が `missed` にする。
+    guard_tx.commit().await?;
+    sweep_until(&mut w.db, &id, "missed").await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_dm_call_rings_the_other_member_and_join_accepts() -> anyhow::Result<()> {
     let mut w = invite_world().await?;
