@@ -237,6 +237,8 @@ struct FormatUndo {
     selection: Option<((usize, usize), (usize, usize))>,
     /// 切り取り・コピーした文字列（`Ctrl+Y` で貼る）。
     yank: String,
+    /// 適用した書式。
+    format: compose_format::Format,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
     after: Vec<String>,
     /// 適用後のキャレットと選択（やり直したあとに戻す）。
@@ -2044,7 +2046,18 @@ impl App {
             None => (cursor, cursor),
         };
         let value = lines.join("\n");
-        let result = compose_format::apply(&value, start, end, format);
+        // 直前に同じ書式を同じ選択へ当てた直後か（コードブロック内のインラインコードの繰り返し）。
+        let repeat = self.format_undo.as_ref().is_some_and(|undo| {
+            let ordered = |(a, b): ((usize, usize), (usize, usize))| (a.min(b), a.max(b));
+            undo.format == format
+                && undo.after.as_slice() == self.composer.lines()
+                && undo.after_selection.map(ordered)
+                    == self
+                        .composer
+                        .selection_range()
+                        .map(|(a, b)| ordered((a, b)))
+        });
+        let result = compose_format::apply_after(&value, start, end, format, repeat);
         // 本文も選択も変わらない操作は、入力欄にも取り消し履歴にも触れない。
         if result.value == value && result.selection_start == start && result.selection_end == end {
             if format == compose_format::Format::Link
@@ -2120,6 +2133,7 @@ impl App {
             yank,
             after_cursor: selection.map_or((row, col), |(_, caret)| caret),
             after_selection: selection,
+            format,
             after: lines,
         });
     }
