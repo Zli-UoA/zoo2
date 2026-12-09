@@ -347,6 +347,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const videoQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // 押した操作から決まる、枠ごとの希望（オンかオフか）。キューの処理は、この希望に合わせる
   const wantVideoRef = useRef<Record<VideoSlot, boolean>>({ camera: false, screen: false });
+  // カメラの選択の連番（setCamera）。最新の選択だけが表示と保存値を変える
+  const cameraSelectSeqRef = useRef(0);
   // サーバーへの状態（ミュート・映像）の送信が失敗した。次の heartbeat で 1 件だけ送り直す
   const stateSyncFailedRef = useRef(false);
   // 段階の判定の CPU の上限（どの相手のエンコーダーも同じ CPU を使うので、全員にかける）
@@ -1372,7 +1374,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   /** カメラの選択。通話中にカメラを送っていれば取り直し、取れたときだけ選択を確定する。 */
   const setCamera = useCallback(
     (deviceId: string) => {
+      // 選択の連番。後から選んだものがあれば、古い要求は表示も保存値も変えない
+      const seq = ++cameraSelectSeqRef.current;
       const commit = () => {
+        if (cameraSelectSeqRef.current !== seq) return;
         saveSelectedDevice("camera", deviceId);
         setSelectedCameraId(deviceId);
         cameraIdRef.current = deviceId;
@@ -1385,7 +1390,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       // 送信中または起動中。起動と同じキューに積むので、起動が済んでから選んだカメラに替える
       const gen = callGenerationRef.current;
       return enqueueVideo(async () => {
-        if (callGenerationRef.current !== gen) return;
+        // 後から選び直していれば、その要求に任せる
+        if (callGenerationRef.current !== gen || cameraSelectSeqRef.current !== seq) return;
         const current = localVideoRef.current.camera;
         // 起動に失敗した、またはその間にオフにした。次にオンにするときに使う
         if (!current || !wantVideoRef.current.camera) {
