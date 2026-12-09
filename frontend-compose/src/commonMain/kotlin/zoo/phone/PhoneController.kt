@@ -685,6 +685,8 @@ class PhoneController(
      * エンジンが送信を切り替えたあとで `POST /call/state` の `is_video_on` を送る。mesh の部屋だけ。
      */
     fun setCamera(on: Boolean, facing: String = cameraFacing) {
+        // オフは直列の処理を待たずに止める（初回を含めて 2 回まで試す）
+        if (!on) { stopCamera(); return }
         val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
         val engine = dm ?: return
         val session = sessionId ?: return

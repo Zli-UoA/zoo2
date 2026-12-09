@@ -121,12 +121,15 @@ export class AndroidVideo {
       // 多くの端末は 2 台のカメラを同時に開けないので、前のカメラを止めてから開く
       this.stopCamera();
       let track: MediaStreamTrack;
+      // 開いたカメラの向きの既定（トラックが向きを報告しないとき）。切り替えに失敗したら前の向き
+      let opened = facing;
       try {
         track = await openCamera(facing, switching);
       } catch (error) {
         if (!switching || this.closed || generation !== this.generation) throw error;
         // 切り替え先のカメラがない・開けない。前の向きのカメラを開き直して、相手への映像を続ける
         track = await openCamera(previous, false);
+        opened = previous;
         this.emit("camera_switchable", { switchable: false });
       }
       // 開いている間に止められた（オフ・SFU への切り替え・退出）なら、送らずに止める
@@ -137,7 +140,7 @@ export class AndroidVideo {
       this.camera = track;
       // 初回は向きを優先するだけなので、端末が報告する実際の向きを使う（背面だけの端末など）。
       // 鏡像の表示と、Kotlin の次の切り替えの向きをこれに合わせる
-      this.facing = facingOf(track) ?? facing;
+      this.facing = facingOf(track) ?? opened;
       track.onended = () => {
         // 権限の取り消し・バックグラウンドでの停止など。状態をオフに戻す
         if (this.camera !== track) return;
