@@ -14,7 +14,8 @@ import {
   createChannelUserWrites,
   createChannelWrites,
   createMessageWrites,
-  createReactionWrites,
+  createReactionActions,
+  type WriteDependencies,
   createNotificationWrites,
 } from "./writes";
 
@@ -718,7 +719,7 @@ describe("channel notification settings writes", () => {
   });
 });
 
-describe("reaction writes", () => {
+describe("reaction actions", () => {
   const reaction = {
     id: "r1",
     message_id: "m1",
@@ -726,46 +727,42 @@ describe("reaction writes", () => {
     emoji: "kitchen:1f431_1f600",
     created_at: "now",
   };
-  it("sends a stable id and waits for its INSERT in awaitMatch mode", async () => {
+  const deps = (client: WriteDependencies["client"], txidMode: "awaitTxId" | "awaitMatch") =>
+    createReactionActions({ client, txidMode, getCurrentUserId: () => CURRENT_USER });
+  const target = (collection: { utils: unknown }) => collection.utils as never;
+  const messageUpdate = (reactions: unknown[]) => ({
+    key: "m1",
+    headers: { operation: "update" },
+    value: { id: "m1", display_data: { reactions } },
+  });
+
+  it("sends a stable id and waits for the messages display_data in awaitMatch mode", async () => {
     const { client, post } = makeClient();
     post.mockResolvedValueOnce({ data: reaction, txid: TXID });
     const { collection, awaitMatch } = makeCollection();
-    const writes = createReactionWrites({
-      client,
-      txidMode: "awaitMatch",
-      getCurrentUserId: () => CURRENT_USER,
-    });
-    await writes.onInsert(params(collection, [insertMutation(reaction)]));
+    await deps(client, "awaitMatch").add(reaction, target(collection));
     expect(post).toHaveBeenCalledWith("/api/messages/m1/reactions", {
       id: "r1",
       emoji: reaction.emoji,
     });
     const matcher = awaitMatch.mock.calls[0][0];
-    expect(
-      matcher({
-        key: "reaction-key",
-        headers: { operation: "insert" },
-        value: reaction,
-      }),
-    ).toBe(true);
-    expect(
-      matcher({
-        key: "reaction-key",
-        headers: { operation: "insert" },
-        value: { ...reaction, id: "someone-else" },
-      }),
-    ).toBe(false);
+    expect(matcher(messageUpdate([reaction]))).toBe(true);
+    expect(matcher(messageUpdate([{ ...reaction, id: "someone-else", user_id: "peer" }]))).toBe(
+      false,
+    );
   });
-  it("does not wait for a nonexistent INSERT when another tab added the reaction", async () => {
+  it("waits for the txid on the messages collection", async () => {
+    const { client, post } = makeClient();
+    post.mockResolvedValueOnce({ data: reaction, txid: TXID });
+    const { collection, awaitTxId } = makeCollection();
+    await deps(client, "awaitTxId").add(reaction, target(collection));
+    expect(awaitTxId).toHaveBeenCalledWith(Number(TXID), undefined);
+  });
+  it("does not wait for a nonexistent change when another tab added the reaction", async () => {
     const { client, post } = makeClient();
     post.mockResolvedValueOnce({ data: { ...reaction, id: "existing-id" }, txid: TXID });
     const { collection, awaitTxId, awaitMatch } = makeCollection();
-    const writes = createReactionWrites({
-      client,
-      txidMode: "awaitTxId",
-      getCurrentUserId: () => CURRENT_USER,
-    });
-    await writes.onInsert(params(collection, [insertMutation(reaction)]));
+    await deps(client, "awaitTxId").add(reaction, target(collection));
     expect(awaitTxId).not.toHaveBeenCalled();
     expect(awaitMatch).not.toHaveBeenCalled();
   });
@@ -778,12 +775,7 @@ describe("reaction writes", () => {
         }),
     });
     const { collection, awaitTxId, awaitMatch } = makeCollection();
-    const writes = createReactionWrites({
-      client,
-      txidMode: "awaitTxId",
-      getCurrentUserId: () => CURRENT_USER,
-    });
-    await writes.onInsert(params(collection, [insertMutation(reaction)]));
+    await deps(client, "awaitTxId").add(reaction, target(collection));
     expect(awaitTxId).not.toHaveBeenCalled();
     expect(awaitMatch).not.toHaveBeenCalled();
   });
@@ -791,33 +783,28 @@ describe("reaction writes", () => {
   it("encodes the emoji when removing my reaction and waits for the txid", async () => {
     const { client, del } = makeClient();
     const { collection, awaitTxId } = makeCollection();
-    const writes = createReactionWrites({
-      client,
-      txidMode: "awaitTxId",
-      getCurrentUserId: () => CURRENT_USER,
-    });
-    await writes.onDelete(params(collection, [deleteMutation(reaction)]));
+    await deps(client, "awaitTxId").remove(reaction, target(collection));
     expect(del).toHaveBeenCalledWith("/api/messages/m1/reactions?emoji=kitchen%3A1f431_1f600");
     expect(awaitTxId).toHaveBeenCalledWith(Number(TXID), undefined);
+  });
+  it("matches the removal once display_data no longer lists my reaction", async () => {
+    const { client } = makeClient();
+    const { collection, awaitMatch } = makeCollection();
+    await deps(client, "awaitMatch").remove(reaction, target(collection));
+    const matcher = awaitMatch.mock.calls[0][0];
+    expect(matcher(messageUpdate([]))).toBe(true);
+    expect(matcher(messageUpdate([reaction]))).toBe(false);
   });
   it("rejects another person's removal and propagates HTTP errors for rollback", async () => {
     const { client, del, post } = makeClient();
     const { collection } = makeCollection();
-    const writes = createReactionWrites({
-      client,
-      txidMode: "awaitTxId",
-      getCurrentUserId: () => CURRENT_USER,
-    });
+    const actions = deps(client, "awaitTxId");
     await expect(
-      writes.onDelete(
-        params(collection, [deleteMutation({ ...reaction, user_id: "someone-else" })]),
-      ),
+      actions.remove({ ...reaction, user_id: "someone-else" }, target(collection)),
     ).rejects.toThrow("自分のリアクション");
     expect(del).not.toHaveBeenCalled();
     post.mockRejectedValueOnce(new Error("403 forbidden"));
-    await expect(writes.onInsert(params(collection, [insertMutation(reaction)]))).rejects.toThrow(
-      "403 forbidden",
-    );
+    await expect(actions.add(reaction, target(collection))).rejects.toThrow("403 forbidden");
   });
 });
 

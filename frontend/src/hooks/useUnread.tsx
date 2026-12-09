@@ -12,6 +12,9 @@ import {
 
 import { createConfiguredApiClient } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
+import { getAuthSessionGeneration } from "../lib/auth";
+import { getReadPositionsGeneration, readPositionsNamespace } from "../lib/offline/readPositions";
+import { loadReadStates, saveReadStates } from "../lib/offline/readStatesCache";
 import { useCurrentUser } from "./useCurrentUser";
 
 export const READ_STATE_CHANGED = "zoo-read-state-changed";
@@ -46,7 +49,21 @@ function useUnreadFeed() {
   const { config } = useCollections();
   const { currentUserId } = useCurrentUser();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
-  const [data, setData] = useState<{ userId: string; states: ChannelReadState[] } | null>(null);
+  const namespace = useMemo(
+    () => (currentUserId ? readPositionsNamespace(config, currentUserId) : null),
+    [config, currentUserId],
+  );
+  // 前回の一覧の控えで、起動直後からバッジを出す。ネットワークの応答で置き換わる。
+  const [data, setData] = useState<{
+    userId: string;
+    states: ChannelReadState[];
+    fromCache?: boolean;
+  } | null>(() => {
+    const cached = namespace && currentUserId ? loadReadStates(namespace) : null;
+    return cached && currentUserId
+      ? { userId: currentUserId, states: cached, fromCache: true }
+      : null;
+  });
   const [isLoading, setIsLoading] = useState(false);
   const [isError, setIsError] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -75,11 +92,21 @@ function useUnreadFeed() {
       inFlight = true;
       pending = false;
       const request = ++issued;
+      const generation = namespace ? getReadPositionsGeneration(namespace) : 0;
+      const authGeneration = getAuthSessionGeneration();
       setIsLoading(true);
       try {
         const states = await client.get<ChannelReadState[]>("/api/channel-read-states");
         if (!active || request < applied) return;
         applied = request;
+        // ログアウト・アカウント切替をまたいだ応答は、控えに残さない。
+        if (
+          namespace &&
+          generation === getReadPositionsGeneration(namespace) &&
+          authGeneration === getAuthSessionGeneration()
+        ) {
+          saveReadStates(namespace, states);
+        }
         setData({ userId: currentUserId, states });
         setRevision(request);
         setIsError(false);
@@ -110,23 +137,25 @@ function useUnreadFeed() {
       window.removeEventListener(READ_STATE_CHANGED, onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [client, currentUserId]);
+  }, [client, currentUserId, namespace]);
 
   const refresh = useCallback(() => refreshRef.current(), []);
   // Use the server's response: a message that arrived after the read boundary
   // must remain unread instead of being cleared with a hard-coded value.
-  const applyRead = useCallback((updated: ChannelReadState) => {
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            states: current.states.map((state) =>
-              state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
-            ),
-          }
-        : current,
-    );
-  }, []);
+  const applyRead = useCallback(
+    (updated: ChannelReadState) => {
+      setData((current) => {
+        if (!current) return current;
+        const states = current.states.map((state) =>
+          state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
+        );
+        // 既読直後に再読み込みしても、古い未読バッジを出さない。
+        if (namespace) saveReadStates(namespace, states);
+        return { ...current, states };
+      });
+    },
+    [namespace],
+  );
 
   const states = data?.userId === currentUserId ? data.states : [];
   const unreadStates = useMemo(() => unreadConversations(states), [states]);
@@ -141,6 +170,8 @@ function useUnreadFeed() {
     unreadChannelIds,
     unreadConversationCount: unreadStates.length,
     isReady: data?.userId === currentUserId,
+    /** 前回の控えを表示している間は true。ネットワークの応答で false になる。 */
+    isStale: data?.userId === currentUserId && !!data.fromCache,
     revision,
     isLoading,
     isError,
@@ -164,6 +195,11 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
     key: JSON.stringify([config.apiBaseUrl, config.devUserId, currentUserId]),
     children,
   });
+}
+
+/** `UnreadProvider` の外 (単体テストなど) では null。先読みなど、無くても動く用途で使う。 */
+export function useOptionalUnread() {
+  return useContext(UnreadContext);
 }
 
 export function useUnread() {

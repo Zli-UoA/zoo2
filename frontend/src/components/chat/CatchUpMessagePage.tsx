@@ -17,13 +17,15 @@ import { groupAttachmentsByMessage } from "../../lib/attachments";
 import { useOfflineStatus } from "../../lib/offline/offline-context";
 import { MessageList } from "./messages/MessageList";
 import { ReactionPicker } from "./messages/ReactionPicker";
+import { useCollections } from "../../lib/electric/collections-context";
+import { hasLegacyDisplayRows } from "../../lib/electric/legacyDisplay";
 import { useChannelReactions } from "./messages/useChannelReactions";
 import type { FeedMessage } from "./messages/messageFormat";
 
 /** How many pages back we look for the unread divider before leaving it to scrolling. */
 const MAX_UNREAD_PAGES = 5;
 /** 未読の範囲を少ない往復で覆うため、通常の投稿一覧より大きいページを使う。 */
-const CATCHUP_PAGE_SIZE = 150;
+export const CATCHUP_PAGE_SIZE = 150;
 
 /**
  * One conversation's unread history, rendered with the ordinary message list
@@ -37,6 +39,7 @@ export function CatchUpMessagePage({
   firstUnreadAt,
   onBoundaryMessage,
   onRangeReady,
+  onInitialSync,
   loadOlderRef,
 }: {
   channelId: string;
@@ -46,10 +49,17 @@ export function CatchUpMessagePage({
   firstUnreadAt: string | null;
   onBoundaryMessage: (messageId: string | null, createdAt: number | null) => void;
   onRangeReady?: (ready: boolean, exhausted: boolean, boundaryTooOld: boolean) => void;
+  /** このチャンネルの初回ネットワーク同期が済んだとき。次の会話の先読みを始める合図。 */
+  onInitialSync?: (channelId: string) => void;
   loadOlderRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useTranslation();
   const feed = useMessageFeed(channelId, { pageSize: CATCHUP_PAGE_SIZE });
+  const { messages: messagesTable } = useCollections();
+  const messagesCollection = messagesTable(channelId);
+  useEffect(() => {
+    if (!feed.isInitialSyncLoading) onInitialSync?.(channelId);
+  }, [feed.isInitialSyncLoading, onInitialSync, channelId]);
   const { currentUserId } = useCurrentUser();
   const messages = feed.data as FeedMessage[];
   const usersQuery = useUsers();
@@ -69,10 +79,12 @@ export function CatchUpMessagePage({
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
     readOnly: readOnly || !isOnline || feed.isLoading || feed.isLoadingError || feed.isCrashed,
+    syncStopped: feed.isSyncError,
+    rows: messages,
   });
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    messages.some((row) => !row.display_data),
+    hasLegacyDisplayRows(messagesCollection.base, messages),
   );
   const attachments = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),
@@ -236,6 +248,7 @@ export function CatchUpMessagePage({
           canCompose={false}
           isOffline={!isOnline}
           unreadBoundaryId={firstUnreadId}
+          autoLoadToUnread={false}
           unreadBoundaryAt={firstUnreadAt ? parseUtcTimestamp(firstUnreadAt).getTime() : null}
           hasOlder={feed.hasOlder}
           isLoadingOlder={feed.isLoadingOlder}

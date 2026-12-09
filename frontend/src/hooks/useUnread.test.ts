@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import { clearReadPositions, readPositionsNamespace } from "../lib/offline/readPositions";
+import { loadReadStates, saveReadStates } from "../lib/offline/readStatesCache";
 import { READ_STATE_CHANGED, UnreadProvider, useUnread } from "./useUnread";
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
@@ -111,4 +113,52 @@ it("does not fetch while the tab is hidden and refreshes on return", async () =>
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it("shows the saved unread list before the response, then replaces and re-saves it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  window.localStorage.clear();
+  api.get.mockReset();
+  const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: user.id }, user.id);
+  saveReadStates(namespace, [state("cached", "2026-01-01")]);
+  let respond!: (value: unknown) => void;
+  api.get.mockImplementation(() => new Promise((resolve) => (respond = resolve)));
+  const root = createRoot(document.createElement("div"));
+  let value!: ReturnType<typeof useUnread>;
+  function Test() {
+    value = useUnread();
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(UnreadProvider, null, createElement(Test))));
+    // The network has not answered yet; the previous badges are already visible.
+    expect(value.unreadStates.map((s) => s.channel_id)).toEqual(["cached"]);
+    expect(value.isStale).toBe(true);
+    await act(async () => {
+      respond([state("fresh", "2026-01-02")]);
+      await Promise.resolve();
+    });
+    expect(value.unreadStates.map((s) => s.channel_id)).toEqual(["fresh"]);
+    expect(value.isStale).toBe(false);
+    expect(loadReadStates(namespace)?.map((s) => s.channel_id)).toEqual(["fresh"]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("drops the saved list when read positions are cleared (logout / account switch)", () => {
+  window.localStorage.clear();
+  const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: user.id }, user.id);
+  saveReadStates(namespace, [state("cached", "2026-01-01")]);
+  expect(loadReadStates(namespace)).not.toBeNull();
+  clearReadPositions(namespace);
+  expect(loadReadStates(namespace)).toBeNull();
+});
+
+it("ignores a saved list for another account", () => {
+  window.localStorage.clear();
+  const mine = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "alice");
+  const other = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "bob");
+  saveReadStates(mine, [state("cached", "2026-01-01")]);
+  expect(loadReadStates(other)).toBeNull();
 });

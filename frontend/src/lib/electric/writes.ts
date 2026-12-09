@@ -20,7 +20,7 @@ import type {
 } from "../api/types";
 import { reactionKey } from "../emoji/kitchen";
 import type { TxidMode } from "../config";
-import { changeMessageMatcher, syncTxid } from "./txid";
+import { changeMessageMatcher, syncTxid, type TxidSyncTarget } from "./txid";
 import { THREADS_CHANGED, THREAD_REPLY_REDIRECTED, type ThreadReplyRedirect } from "./threads";
 import type {
   ChannelNotificationSettingRow,
@@ -450,67 +450,64 @@ export function createChannelNotificationSettingsWrites({
   return { onUpdate };
 }
 
-/** リアクションの追加・解除。REST の正規化後の値で同期を照合する。 */
-export function createReactionWrites({ client, txidMode, getCurrentUserId }: WriteDependencies) {
-  async function onInsert({
-    transaction,
-    collection,
-  }: InsertMutationFnParams<
-    MessageReactionRow,
-    string | number,
-    ElectricCollectionUtils<MessageReactionRow>
-  >): Promise<void> {
-    for (const mutation of transaction.mutations) {
-      const row = mutation.modified;
-      if (!getCurrentUserId() || row.user_id !== getCurrentUserId())
-        throw new Error("自分のリアクションだけ追加できます");
-      const { data, txid } = await client.post<MessageReactionRow>(
-        apiPath`/api/messages/${row.message_id}/reactions`,
-        { id: row.id, emoji: row.emoji },
-      );
-      // A concurrent tab may have added this reaction already. In that case the
-      // API returns the existing row without a new INSERT or replicated txid.
-      if (data.id !== row.id) continue;
-      await syncTxid({
-        mode: txidMode,
-        txid,
-        target: collection.utils,
-        match: changeMessageMatcher<MessageReactionRow>("insert", (value) => value.id === data.id),
-      });
-    }
-  }
-  async function onDelete({
-    transaction,
-    collection,
-  }: DeleteMutationFnParams<
-    MessageReactionRow,
-    string | number,
-    ElectricCollectionUtils<MessageReactionRow>
-  >): Promise<void> {
-    for (const mutation of transaction.mutations) {
-      const row = mutation.original;
-      if (!getCurrentUserId() || row.user_id !== getCurrentUserId())
-        throw new Error("自分のリアクションだけ解除できます");
-      const { txid } = await client.delete<MessageReactionRow>(
-        `/api/messages/${encodeURIComponent(row.message_id)}/reactions?${new URLSearchParams({ emoji: row.emoji })}`,
-      );
-      await syncTxid({
-        mode: txidMode,
-        txid,
-        target: collection.utils,
-        match: changeMessageMatcher<MessageReactionRow>(
-          "delete",
-          (value) =>
-            value.id === row.id ||
-            (value.message_id === row.message_id &&
-              value.user_id === row.user_id &&
-              reactionKey(value.emoji) === reactionKey(row.emoji)),
-        ),
-      });
-    }
-  }
-  return { onInsert, onDelete };
+type MessageSyncTarget = TxidSyncTarget<MessageRow>;
+
+function hasReaction(value: MessageRow, row: MessageReactionRow): boolean {
+  const key = reactionKey(row.emoji);
+  return (value.display_data?.reactions ?? []).some(
+    (reaction) =>
+      reaction.id === row.id ||
+      (reaction.user_id === row.user_id && reactionKey(reaction.emoji) === key),
+  );
 }
+
+/**
+ * リアクションの追加・解除。
+ *
+ * 表示用のリアクションは `messages.display_data` に同梱され、DB トリガー
+ * (`reactions_display`) が同一トランザクションで更新して `txid` を返す。そのため
+ * `message_reactions` の Shape を購読せず、`messages` の変更で確定を待つ。
+ * 楽観表示は呼び出し側の `optimisticReactions` ストアが担う。失敗は例外のまま伝播させ、
+ * 呼び出し側が楽観変更を取り消す。
+ */
+export function createReactionActions({ client, txidMode, getCurrentUserId }: WriteDependencies) {
+  async function add(row: MessageReactionRow, target: MessageSyncTarget): Promise<void> {
+    if (!getCurrentUserId() || row.user_id !== getCurrentUserId())
+      throw new Error("自分のリアクションだけ追加できます");
+    const { data, txid } = await client.post<MessageReactionRow>(
+      apiPath`/api/messages/${row.message_id}/reactions`,
+      { id: row.id, emoji: row.emoji },
+    );
+    // A concurrent tab may have added this reaction already. In that case the
+    // API returns the existing row without a new INSERT or replicated txid.
+    if (data.id !== row.id) return;
+    await syncTxid({
+      mode: txidMode,
+      txid,
+      target,
+      match: changeMessageMatcher<MessageRow>("update", (value) => hasReaction(value, row)),
+    });
+  }
+  async function remove(row: MessageReactionRow, target: MessageSyncTarget): Promise<void> {
+    if (!getCurrentUserId() || row.user_id !== getCurrentUserId())
+      throw new Error("自分のリアクションだけ解除できます");
+    const { txid } = await client.delete<MessageReactionRow>(
+      `/api/messages/${encodeURIComponent(row.message_id)}/reactions?${new URLSearchParams({ emoji: row.emoji })}`,
+    );
+    await syncTxid({
+      mode: txidMode,
+      txid,
+      target,
+      match: changeMessageMatcher<MessageRow>(
+        "update",
+        (value) => !!value.display_data && !hasReaction(value, row),
+      ),
+    });
+  }
+  return { add, remove };
+}
+
+export type ReactionActions = ReturnType<typeof createReactionActions>;
 
 /**
  * チャンネル・DM のピン留め。

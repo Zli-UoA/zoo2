@@ -1,0 +1,72 @@
+import { useEffect, useState } from "react";
+
+import { useMessageFeed } from "../../hooks/useRealtime";
+import { useOptionalUnread } from "../../hooks/useUnread";
+import { MESSAGE_PAGE_SIZE } from "../../lib/electric/messageOrder";
+import { useOfflineStatus } from "../../lib/offline/offline-context";
+
+/** Catch Up で、表示中の次に先読みする未読会話の数。 */
+export const CATCHUP_PREFETCH_COUNT = 2;
+/** 通常画面で、表示中のチャンネルの同期後に先読みする未読チャンネルの数。 */
+export const UNREAD_PREFETCH_COUNT = 3;
+
+function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState !== "hidden",
+  );
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  return visible;
+}
+
+/**
+ * 1 チャンネルの最新ページを、表示しないまま同期する。
+ *
+ * 本表示と同じ `useMessageFeed(channelId, { pageSize })` を使う。同期待ちは要求
+ * (parentId + pageSize) 単位で数えるため、別の取り方をすると本表示で初回同期が済んだことにならない。
+ * 保持 (`retainChannel`) は `useMessageFeed` が行い、本表示に切り替わった後も解放されない。
+ */
+function PrefetchChannel({ channelId, pageSize }: { channelId: string; pageSize: number }) {
+  useMessageFeed(channelId, { pageSize });
+  return null;
+}
+
+/**
+ * 次に開きそうなチャンネルを、少数だけ先に同期する。非表示・オフライン中は何もしない
+ * (接続を増やさず、復帰したら先読みを始める)。
+ */
+export function ChannelPrefetcher({
+  channelIds,
+  pageSize,
+}: {
+  channelIds: readonly string[];
+  pageSize: number;
+}) {
+  const { isOnline } = useOfflineStatus();
+  const visible = useDocumentVisible();
+  if (!isOnline || !visible) return null;
+  return (
+    <>
+      {channelIds.map((channelId) => (
+        <PrefetchChannel key={channelId} channelId={channelId} pageSize={pageSize} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * 通常画面: 表示中のチャンネルの初回同期が済んだ後に、古い順の上位の未読チャンネルを先読みする。
+ * `UnreadProvider` の外では何もしない。
+ */
+export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: string }) {
+  const unread = useOptionalUnread();
+  if (!unread) return null;
+  const channelIds = unread.unreadStates
+    .map((state) => state.channel_id)
+    .filter((id) => id !== activeChannelId)
+    .slice(0, UNREAD_PREFETCH_COUNT);
+  return <ChannelPrefetcher channelIds={channelIds} pageSize={MESSAGE_PAGE_SIZE} />;
+}

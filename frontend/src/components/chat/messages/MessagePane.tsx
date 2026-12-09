@@ -65,6 +65,8 @@ import type { FeedMessage } from "./messageFormat";
 import { ReactionPicker } from "./ReactionPicker";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadPaneStatus } from "./ThreadPaneStatus";
+import { hasLegacyDisplayRows } from "../../../lib/electric/legacyDisplay";
+import { UnreadChannelPrefetch } from "../ChannelPrefetch";
 import { useChannelReactions } from "./useChannelReactions";
 import { EncryptionRecipientsNotice } from "./EncryptionRecipientsNotice";
 import { encryptedMentions } from "./mentions";
@@ -398,11 +400,14 @@ export function MessagePane({
     [noticeJoinRequired, t],
   );
 
+  const displayRows = useMemo(
+    () => [...feed, ...threadReplies, ...(threadRoot ? [threadRoot] : [])],
+    [feed, threadReplies, threadRoot],
+  );
+  // 添付・リアクションの別 Shape は、display_data を持たない旧キャッシュ行があるときだけ購読する。
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    [...feed, ...threadReplies, ...(threadRoot ? [threadRoot] : [])].some(
-      (row) => !row.display_data,
-    ),
+    hasLegacyDisplayRows(messagesCollection.base, displayRows),
   );
   const attachmentsByMessage = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),
@@ -482,6 +487,8 @@ export function MessagePane({
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
     readOnly,
+    syncStopped: messagesQuery.isSyncError,
+    rows: displayRows,
     isBlockedMessage: isBlockedReactionMessage,
     runWrite: run,
   });
@@ -1138,6 +1145,9 @@ export function MessagePane({
       encryptedSince={encryptedSince}
     >
       <ForwardedMessagesProvider value={forwardedMessages}>
+        {isActive && !messagesQuery.isInitialSyncLoading ? (
+          <UnreadChannelPrefetch activeChannelId={channelId} />
+        ) : null}
         <section className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {channelReactions.isError ||

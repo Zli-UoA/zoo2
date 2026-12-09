@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-db";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
+import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -22,6 +23,7 @@ const NO_ROWS: never[] = [];
  */
 export function useThreadFeed(channelId: string, rootId: string | null) {
   const { messages, users } = useCollections();
+  useRetainChannel(rootId ? channelId : null);
   const empty = useMemo(
     () =>
       createCollection(
@@ -58,6 +60,7 @@ export function useThreadFeed(channelId: string, rootId: string | null) {
  */
 export function useMessageById(channelId: string | null, messageId: string | null) {
   const { messages, users } = useCollections();
+  useRetainChannel(channelId && messageId ? channelId : null);
   const query = useLiveQuery((q) =>
     channelId && messageId
       ? messageFeedQuery(
@@ -122,6 +125,7 @@ function linkedMessageQuery(sources: MessageFeedSources, messageId: string) {
  */
 export function useLinkedMessageRows(channelId: string | null, messageId: string | null) {
   const { messages, users } = useCollections();
+  useRetainChannel(channelId && messageId ? channelId : null);
   const query =
     channelId && messageId
       ? linkedMessageQuery({ messages: messages(channelId), users }, messageId)
@@ -144,6 +148,7 @@ export function useLinkedMessageRows(channelId: string | null, messageId: string
  */
 export function useChannelHasCiphertext(channelId: string | null): boolean {
   const { messages } = useCollections();
+  useRetainChannel(channelId);
   const collection = channelId ? messages(channelId) : null;
   const subscribe = useCallback(
     (onChange: () => void) => {

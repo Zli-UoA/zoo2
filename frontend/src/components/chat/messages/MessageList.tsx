@@ -103,6 +103,11 @@ interface MessageListProps {
   unreadBoundaryId?: string | null;
   /** 境界時刻。読み足した後に未読の先頭へ戻る判定に使う。 */
   unreadBoundaryAt?: number | null;
+  /**
+   * 既読位置まで自動で読み足すか。呼び出し側が自分で読み足す画面 (キャッチアップ) では false にして、
+   * 二重に読み足さないようにする。
+   */
+  autoLoadToUnread?: boolean;
   /** 上端付近で過去のメッセージを読み足す。 */
   onLoadOlder?: () => void;
   /** 端末より古いメッセージが、まだあるか (ページ単位で取る)。 */
@@ -244,6 +249,7 @@ export function MessageList({
   isOffline = false,
   unreadBoundaryId,
   unreadBoundaryAt,
+  autoLoadToUnread = true,
   onLoadOlder,
   hasOlder = true,
   isLoadingOlder = false,
@@ -305,6 +311,7 @@ export function MessageList({
   // 既読位置が、いま読み込んでいる範囲より古いときは、既読位置を含むまで読み足す (未読の区切りを置くため)。
   // 未読が多すぎるときのために、読み足す回数には上限がある。
   useEffect(() => {
+    if (!autoLoadToUnread) return;
     if (!isActive || readBoundary === null || readBoundary <= 0 || messages.length === 0) return;
     const decision = decideUnreadLoad({
       readBoundary,
@@ -321,7 +328,16 @@ export function MessageList({
       // 上限までに、既読位置まで届かなかった。未読の先頭は、読み込んでいない範囲にある。
       toast.info(t("threads.unreadTooOld"), { id: "unread-too-old" });
     }
-  }, [isActive, readBoundary, messages, hasOlder, isLoadingOlder, onLoadOlder, t]);
+  }, [
+    autoLoadToUnread,
+    isActive,
+    readBoundary,
+    messages,
+    hasOlder,
+    isLoadingOlder,
+    onLoadOlder,
+    t,
+  ]);
 
   const stalled = useLoadingTimeout(
     (isLoading || readStateLoading) && messages.length === 0 && !isOffline,

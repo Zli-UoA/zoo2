@@ -3,6 +3,7 @@ import { eq, isNull, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { createConfiguredApiClient } from "../lib/api/client";
+import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -104,6 +105,7 @@ function confirmedRows<Row extends { id: string }>(
  */
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
   const { messages, users, namespace } = useCollections();
+  useRetainChannel(channelId);
   const { isOnline } = useOfflineStatus();
   // 楽観削除の行は live query から消えて 0 件に見える。書き込みが確定するまで
   // 控えの保存・消去と「正常な空応答」の記録を止め、直前の控えを保持する。
@@ -326,13 +328,17 @@ export function useChannelMembers(channelId: string | null) {
   return { ...query, isInitialSyncLoading: query.isLoading || !networkSynced };
 }
 
-/** チャンネル内のメッセージへのリアクションを購読する。 */
-export function useMessageReactions(channelId: string) {
+/**
+ * `display_data` を持たない旧キャッシュ行があるときだけ、チャンネル内のリアクションを購読する。
+ *
+ * 通常の表示用リアクション (連合ユーザー含む) は `messages.display_data` に同梱される。
+ * 全履歴の `message_reactions` Shape を常時購読すると初回表示の接続・帯域を奪うため、
+ * `useMessageAttachments` と同じく、旧行の表示に必要なときだけ起動する。
+ */
+export function useMessageReactions(channelId: string, enabled = true) {
   const { reactions } = useCollections();
-  const native = useLiveQuery((q) => q.from({ reactions: reactions(channelId) }));
-  // Display reactions, including federated actors, arrive with messages.display_data.
-  // Keep this collection for optimistic writes and legacy cached messages only.
-  return native;
+  useRetainChannel(enabled ? channelId : null);
+  return useLiveQuery((q) => (enabled ? q.from({ reactions: reactions(channelId) }) : undefined));
 }
 
 export interface WorkspaceAdminIds {
