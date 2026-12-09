@@ -283,8 +283,12 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             horizontalArrangement = Arrangement.spacedBy(if (call.camera != null) 8.dp else 20.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
-                dispatch(AndroidUiAction.MuteCall)
+            // 並びは左から 切り替え・スピーカー・カメラ・ミュート（ミュートは右端）
+            call.camera?.let { camera ->
+                if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
+                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), switch = false) {
+                    dispatch(AndroidUiAction.SwitchCamera)
+                }
             }
             CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
                 dispatch(AndroidUiAction.SpeakerCall)
@@ -296,10 +300,9 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     description = if (camera.on || camera.busy) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
                     dispatch(AndroidUiAction.ToggleCamera)
                 }
-                if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
-                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), switch = false) {
-                    dispatch(AndroidUiAction.SwitchCamera)
-                }
+            }
+            CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+                dispatch(AndroidUiAction.MuteCall)
             }
         }
         call.camera?.let { camera ->
