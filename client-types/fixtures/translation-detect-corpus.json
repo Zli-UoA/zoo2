@@ -2523,5 +2523,15 @@
     "text": "Good night (T_T)ノ",
     "expected": "latin",
     "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Celsius (°C)",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "Fahrenheit (°F) only",
+    "expected": "latin",
+    "category": "en-short"
   }
 ]

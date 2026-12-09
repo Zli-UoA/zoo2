@@ -253,8 +253,8 @@ const KAOMOJI =
  */
 const KAOMOJI_PART = /(?![~〜～\-+=<>|/$%&＋＝＜＞｜])[\p{S}ωДﾟﾞ゜゛｡_]/u;
 /**
- * 顔に出ない文字（ハングル）。中身にあれば顔にしない（`(월~금)`）。ラテン文字は目などに使う（`(T_T)`）ので
- * 入れない（2 字以上続けば語として顔にしない）。
+ * 顔に出ない文字（ハングル）。中身にあれば顔にしない（`(월~금)`）。ラテン文字は両目に使う（`(T_T)`）ので
+ * 入れないが、1 字だけなら単位などとして顔にしない（`(°C)`）。2 字以上続けば語として顔にしない。
  */
 const NOT_KAOMOJI_LETTER = /\p{Script=Hangul}/u;
 /** 2 字続けば語とみなす文字（顔の部品を除く）。 */
@@ -264,11 +264,13 @@ const WORD_LETTER = /[\p{L}\p{N}]/u;
 function isKaomojiFace(inner: string): boolean {
   if (!KAOMOJI_PART.test(inner) || NOT_KAOMOJI_LETTER.test(inner)) return false;
   let run = 0;
+  let latin = 0;
   for (const ch of inner) {
     run = WORD_LETTER.test(ch) && !KAOMOJI_PART.test(ch) ? run + 1 : 0;
     if (run >= 2) return false;
+    if (LATIN.test(ch)) latin += 1;
   }
-  return true;
+  return latin !== 1;
 }
 
 /**

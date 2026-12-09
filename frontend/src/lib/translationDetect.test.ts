@@ -49,7 +49,7 @@ describe("detectScript", () => {
     expect(detectScript("德永課長不在")).toBeNull();
     // 旧字体だけの固有名詞は、機能語や句読点がなければ決めない。
     expect(detectScript("氣志團万博")).toBeNull();
-    // 中国語の口語の 2 字の語（今天・已經・大家 など）は 1 点の機能語と同じに数える。
+    // 中国語の口語の 2 字の語（今天・已經 など）は 1 点の機能語と同じに数える。
     expect(detectScript("今天天氣真好")).toBe("zh");
     expect(detectScript("報告已經寄出")).toBe("zh");
     // 日本語でも使う「不用」「大家」は数えない。
@@ -145,6 +145,8 @@ describe("detectScript", () => {
     expect(detectScript("9:00-18:00 (월~금)")).toBe("ko");
     // ラテン文字を目に使う顔文字は、腕と一緒に除く。
     expect(detectScript("Good night (T_T)ノ")).toBe("latin");
+    // ラテン文字 1 字の括弧（単位）は顔文字にしない。
+    expect(detectScript("Celsius (°C)")).toBe("latin");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {
