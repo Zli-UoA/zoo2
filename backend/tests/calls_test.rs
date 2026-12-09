@@ -5,7 +5,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config,
+    db::{configured_max_pool_size, init_db, init_db_with_pool},
+    routes::create_router,
+    state::AppState,
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -993,7 +998,8 @@ async fn invite_world() -> anyhow::Result<InviteWorld> {
     dotenvy::from_filename("../.env").ok();
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let mut db = init_db(&config.database_url).await?;
+    // 競合テストは、ロックを持つ接続・待たされる要求・待ちを確かめる接続を同時に使う。
+    let mut db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(6)).await?;
     let state = AppState::new(db.clone(), config.clone());
     let app = create_router(state.clone());
     let new_id = || uuid::Uuid::new_v4().to_string();

@@ -1,5 +1,5 @@
 import type { CallDiagnostics } from "./call-diagnostics";
-import type { QualityLevel } from "./media-quality";
+import type { SendQuality } from "./media-quality";
 import type { RoomMode } from "./sfu/types";
 
 export interface PublicCallParticipant {
@@ -111,5 +111,5 @@ export interface CallContextValue {
   selectedCameraId: string;
   setCamera: (deviceId: string) => Promise<void>;
   /** 映像を送っている相手のうち、いちばん低い送信の段階（docs/calls.md）。映像を送っていなければ null。 */
-  sendQuality: QualityLevel | null;
+  sendQuality: SendQuality | null;
 }

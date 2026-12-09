@@ -9,7 +9,12 @@ use axum::{
     extract::ConnectInfo,
     http::{Request, StatusCode},
 };
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config,
+    db::{configured_max_pool_size, init_db, init_db_with_pool},
+    routes::create_router,
+    state::AppState,
+};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -2541,7 +2546,8 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
 
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let mut db = init_db(&config.database_url).await?;
+    // ロックを持つ接続と、待たされる要求、待ちを確かめる接続が同時に要る（環境の上限で足りなくならないように）。
+    let mut db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(8)).await?;
     let state = AppState::with_call_sfu_config(db.clone(), config.clone(), Some(sfu_config));
     let app = create_router(state.clone());
     for _ in 0..50 {
@@ -2816,7 +2822,8 @@ async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
     .expect("sfu config");
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let mut db = init_db(&config.database_url).await?;
+    // ロックを持つ接続と、待たされる要求、待ちを確かめる接続が同時に要る（環境の上限で足りなくならないように）。
+    let mut db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(8)).await?;
     let state = AppState::with_call_sfu_config(db.clone(), config.clone(), Some(sfu_config));
     let app = create_router(state.clone());
     for _ in 0..50 {
@@ -2868,9 +2875,9 @@ async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
         }
     }
 
-    // 映像中の 0 と 1 の期限を、まもなく切れるようにする。
+    // 映像中の 0 と 1 の期限を、まもなく切れるようにする（heartbeat が期限の前に始まる余裕を取る）。
     toasty::sql::statement(
-        "UPDATE call_presence SET expires_at = clock_timestamp() + interval '2 seconds'
+        "UPDATE call_presence SET expires_at = clock_timestamp() + interval '5 seconds'
          WHERE channel_id = $1 AND session_id IN ($2::uuid, $3::uuid)",
     )
     .bind(channel.as_str())
@@ -2920,8 +2927,46 @@ async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
         &hold_pid,
     )
     .await?;
-    // 待っている間に、元の期限が過ぎる。
-    tokio::time::sleep(Duration::from_millis(2300)).await;
+    // 2 件の heartbeat の UPDATE が、元の期限の前に始まっていることを確かめる（遅い環境で期限の後に
+    // 始まると、正しい実装でも 404 になる）。
+    assert_eq!(
+        text(
+            &mut db,
+            &format!(
+                "SELECT (count(*) = 2 AND bool_and(a.query_start < (
+                     SELECT min(expires_at) FROM call_presence
+                     WHERE channel_id = $1 AND session_id IN ('{}', '{}'))))::text
+                 FROM pg_stat_activity a
+                 WHERE a.pid = ANY(string_to_array('{heartbeat_pids}', ',')::int[])",
+                sessions[0], sessions[1]
+            ),
+            &channel,
+        )
+        .await?,
+        "true",
+        "heartbeats started after the expiry"
+    );
+    // 待っている間に、DB の時刻で元の期限が過ぎるのを待つ。
+    let mut expired = false;
+    for _ in 0..200 {
+        if text(
+            &mut db,
+            &format!(
+                "SELECT (clock_timestamp() > max(expires_at))::text FROM call_presence
+                 WHERE channel_id = $1 AND session_id IN ('{}', '{}')",
+                sessions[0], sessions[1]
+            ),
+            &channel,
+        )
+        .await?
+            == "true"
+        {
+            expired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(expired, "the sessions did not pass their expiry");
 
     // 7 人目の入室は、コミットされていない heartbeat を待つ。
     let join = {

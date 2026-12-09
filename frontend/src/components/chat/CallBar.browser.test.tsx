@@ -50,7 +50,7 @@ function videoDefaults() {
     toggleScreenShare: vi.fn(),
     selectedCameraId: "",
     setCamera: vi.fn(),
-    sendQuality: null as "high" | "medium" | "low" | "paused" | "audio" | null,
+    sendQuality: null as "high" | "medium" | "low" | "paused" | "audio" | "audioSome" | null,
   };
 }
 
@@ -487,7 +487,7 @@ describe("CallBar の映像", () => {
     mockCallState.sendQuality = "paused";
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
-    expect(screen.getByText("回線が不安定なため、カメラの映像を止めています")).toBeDefined();
+    expect(screen.getByText("回線が不安定な相手へのカメラ映像を止めています")).toBeDefined();
   });
 
   it("音声を守るために映像を止めたら、画面共有のタイルにそのことを出す", () => {
@@ -500,5 +500,18 @@ describe("CallBar の映像", () => {
     expect(
       screen.getAllByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
     ).toHaveLength(1);
+  });
+
+  it("一部の相手だけ映像を止めたら、プレビューは出したまま、そのことを出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.sendQuality = "audioSome";
+    mockCallState.participants = [{ ...self, is_video_on: true }, bob];
+    renderCallBar();
+    expect(
+      screen.getByText("回線が不安定な相手には、音声を優先して映像を止めています"),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
+    ).toBeNull();
   });
 });

@@ -67,6 +67,13 @@ export interface LinkSample {
    * reports. Empty where the browser gives no `fractionLost`.
    */
   reports: Record<string, { seq: number; fractionLost: number }>;
+  /**
+   * Each remote report's latest RTT and a value that grows with each new measurement (`seq`:
+   * `roundTripTimeMeasurements`, else `reportsReceived`, else `timestamp`), by remote stream id. A
+   * stream that stopped (a video sender set inactive) keeps its last RTT in the stats, so only the RTTs
+   * measured since the last poll are judged. Absent in hand-made samples, which use `rttMs`.
+   */
+  rtts?: Record<string, { seq: number; rttMs: number }>;
   /** Chromium and Safari. */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
 }
@@ -81,6 +88,7 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   let available: number | null = null;
   let limitation: LinkSample["limitation"] = null;
   const reports: LinkSample["reports"] = {};
+  const rtts: NonNullable<LinkSample["rtts"]> = {};
   const byId = new Map<string, Record<string, unknown>>();
   for (const s of items) if (typeof s.id === "string") byId.set(s.id, s);
   for (const s of items) {
@@ -100,6 +108,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       if (typeof s.roundTripTime === "number") {
         const ms = s.roundTripTime * 1000;
         remoteRttMs = remoteRttMs === null ? ms : Math.max(remoteRttMs, ms);
+        const seq =
+          typeof s.roundTripTimeMeasurements === "number"
+            ? s.roundTripTimeMeasurements
+            : typeof s.reportsReceived === "number"
+              ? s.reportsReceived
+              : typeof s.timestamp === "number"
+                ? s.timestamp
+                : null;
+        if (typeof s.id === "string" && seq !== null) rtts[s.id] = { seq, rttMs: ms };
       }
     } else if (s.type === "outbound-rtp") {
       if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
@@ -120,8 +137,26 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     availableOutgoingBitrate: available,
     bytesSent,
     reports,
+    // Without a remote report (or in a browser without one), fall back to the candidate pair's RTT
+    ...(Object.keys(rtts).length > 0 ? { rtts } : {}),
     limitation,
   };
+}
+
+/**
+ * The RTT over the poll: the highest RTT among the remote reports measured since the last sample (a
+ * stream seen for the first time counts). `null` when no report brought a new measurement. Samples
+ * without per-report RTTs use their `rttMs`.
+ */
+export function freshRtt(prev: LinkSample | null, next: LinkSample): number | null {
+  if (!next.rtts) return next.rttMs;
+  let rtt: number | null = null;
+  for (const [id, r] of Object.entries(next.rtts)) {
+    const before = prev?.rtts?.[id];
+    if (before !== undefined && r.seq <= before.seq) continue;
+    rtt = rtt === null ? r.rttMs : Math.max(rtt, r.rttMs);
+  }
+  return rtt;
 }
 
 /**
@@ -166,8 +201,8 @@ export function gradeLink(
   // sent and the reported losses split one interval's loss across polls and overstate it).
   const fromReports = reportedLoss(prev, next);
   const lossRatio = sent < 20 ? null : (fromReports ?? null);
-  const rttRiseMs =
-    next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
+  const rtt = freshRtt(prev, next);
+  const rttRiseMs = rtt !== null && minRttMs !== null ? Math.max(0, rtt - minRttMs) : null;
   // The estimate follows what is actually sent, so compare it with the measured send rate, not the
   // encoder caps (a still screen share sends far less than its cap). And only when the encoder itself
   // says it is held back (not "none").
@@ -249,8 +284,8 @@ export class LinkQuality {
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
     const prev = this.prev;
     this.prev = sample;
-    if (sample.rttMs !== null)
-      this.minRttMs = this.minRttMs === null ? sample.rttMs : Math.min(this.minRttMs, sample.rttMs);
+    const rtt = freshRtt(prev, sample);
+    if (rtt !== null) this.minRttMs = this.minRttMs === null ? rtt : Math.min(this.minRttMs, rtt);
     if (!prev) return null;
     const reading = gradeLink(prev, sample, this.minRttMs);
     this.reading = reading;
@@ -317,6 +352,18 @@ export class LinkQuality {
       }
     }
   }
+}
+
+/**
+ * What the sender's own tile shows: the lowest level sent to any peer, or `audioSome` when the audio
+ * guard stopped the video to some peers only (the others still receive it).
+ */
+export type SendQuality = QualityLevel | "audioSome";
+
+export function summarizeSendLevels(levels: readonly QualityLevel[]): SendQuality | null {
+  if (levels.length === 0) return null;
+  const worst = levels.reduce(lowerLevel);
+  return worst === "audio" && levels.some((l) => l !== "audio") ? "audioSome" : worst;
 }
 
 /** Peers above which every sender is capped, since each peer runs its own encoder. */

@@ -8,6 +8,7 @@ import {
   LinkQuality,
   REDUCED_AUDIO_BITRATE,
   sampleLink,
+  summarizeSendLevels,
   type LinkSample,
 } from "./media-quality";
 
@@ -402,6 +403,81 @@ describe("LinkQuality audio guard", () => {
       }),
     );
     expect(on?.level).toBe("audio");
+  });
+});
+
+describe("RTT of stopped streams", () => {
+  /** Stats of a link whose audio reports keep coming and whose (stopped) video report is frozen. */
+  const stats = (at: number, n: number, audioRtt: number, videoRtt: number, videoN: number) =>
+    sampleLink(
+      [
+        { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: n * 100 },
+        { id: "v", type: "outbound-rtp", kind: "video", packetsSent: 5000 },
+        {
+          id: "ra",
+          type: "remote-inbound-rtp",
+          localId: "a",
+          reportsReceived: n,
+          roundTripTimeMeasurements: n,
+          fractionLost: 0,
+          roundTripTime: audioRtt / 1000,
+        },
+        {
+          id: "rv",
+          type: "remote-inbound-rtp",
+          localId: "v",
+          reportsReceived: videoN,
+          roundTripTimeMeasurements: videoN,
+          fractionLost: 0,
+          roundTripTime: videoRtt / 1000,
+        },
+      ],
+      at,
+    );
+
+  it("judges only the RTTs measured since the last poll", () => {
+    const q = new LinkQuality();
+    q.push(stats(0, 1, 50, 50, 1));
+    // The video's last report says 500 ms, then the video stops and its report never changes again
+    q.push(stats(2000, 2, 50, 500, 2));
+    const readings = [3, 4, 5].map((n) => (q.push(stats(n * 2000, n, 50, 500, 2)), q.reading));
+    for (const r of readings) expect(r?.rttRiseMs).toBe(0);
+  });
+  it("lets the video back once the audio's own RTT is good, whatever the stopped video's last RTT", () => {
+    const q = new LinkQuality();
+    q.push(stats(0, 1, 50, 50, 1));
+    // Severe: both streams report a high RTT, so the guard stops the video
+    for (const n of [2, 3, 4]) q.push(stats(n * 2000, n, 600, 600, n));
+    expect(q.audioOnly).toBe(true);
+    // The video report stays at 600 ms; the audio recovers
+    for (const n of [5, 6, 7, 8, 9]) q.push(stats(n * 2000, n, 50, 600, 4));
+    expect(q.audioOnly).toBe(false);
+  });
+  it("falls back to the candidate pair's RTT without remote reports", () => {
+    const s = sampleLink(
+      [
+        {
+          id: "p",
+          type: "candidate-pair",
+          nominated: true,
+          state: "succeeded",
+          currentRoundTripTime: 0.08,
+        },
+      ],
+      0,
+    );
+    expect(s.rtts).toBeUndefined();
+    expect(s.rttMs).toBe(80);
+  });
+});
+
+describe("summarizeSendLevels", () => {
+  it("shows the lowest level, and says when the video stopped for some peers only", () => {
+    expect(summarizeSendLevels([])).toBeNull();
+    expect(summarizeSendLevels(["high", "low"])).toBe("low");
+    expect(summarizeSendLevels(["audio", "audio"])).toBe("audio");
+    expect(summarizeSendLevels(["high", "audio"])).toBe("audioSome");
+    expect(summarizeSendLevels(["paused", "audio"])).toBe("audioSome");
   });
 });
 

@@ -2,7 +2,7 @@ import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { QualityLevel } from "../../lib/call/media-quality";
+import type { SendQuality } from "../../lib/call/media-quality";
 import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -18,7 +18,7 @@ export interface VideoTileProps {
   /** 自分のカメラ。鏡像で表示する。 */
   isSelf?: boolean;
   /** 自分の送信の段階。下げているときに理由を出す（自分のタイルだけ）。 */
-  quality?: QualityLevel | null;
+  quality?: SendQuality | null;
   className?: string;
 }
 
@@ -77,14 +77,17 @@ export function VideoTile({
   const showVideo = live && !audioOnly;
   const qualityNote = audioOnly
     ? null
-    : quality === "paused"
-      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
-        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
-      : quality === "low"
-        ? t("call.qualityLow")
-        : quality === "medium"
-          ? t("call.qualityMedium")
-          : null;
+    : quality === "audioSome"
+      ? // 一部の相手だけ止めている。ほかの相手には映像が届いているので、プレビューはそのまま出す
+        t("call.qualityAudioSome")
+      : quality === "paused"
+        ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+          t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
+        : quality === "low"
+          ? t("call.qualityLow")
+          : quality === "medium"
+            ? t("call.qualityMedium")
+            : null;
 
   return (
     <figure
