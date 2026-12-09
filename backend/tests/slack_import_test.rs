@@ -4798,6 +4798,105 @@ async fn test_slack_import_same_name_files_keep_the_unfetched_name() -> anyhow::
     Ok(())
 }
 
+/// Slack でアーカイブ済みのチャンネル (エクスポートにメンバーが残っていない) は、取り込みの完了時にアーカイブした後で、
+/// Slack で作った人をメンバーに加えて所有者にする。アーカイブされていないチャンネルでは、メンバーでない作った人を加えない
+#[tokio::test]
+async fn test_slack_import_gives_archived_channels_to_their_slack_creator() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.slack.import_bot_token = None;
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db.clone(), config.clone());
+    ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
+    let app = create_router(state.clone());
+    let admin = create_user(&app, "slack_admin_arch_owner").await?;
+    sql(
+        &state,
+        "INSERT INTO user_role(user_id,role_id) VALUES($1,'role_admin') RETURNING json_build_object('ok',true)::text",
+        &[&admin],
+    )
+    .await?;
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let day = |ts: &str| json!([{"ts": ts, "user": "U2", "text": "hello"}]);
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([
+                {"id":"U1","team_id":team,"name":"alice"},
+                {"id":"U2","team_id":team,"name":"bob"}
+            ]),
+        ),
+        (
+            "channels.json".into(),
+            json!([
+                {"id":"C1","name":format!("arch-owner-{suffix}"),"creator":"U2","is_archived":true,"members":[]},
+                {"id":"C2","name":format!("arch-active-{suffix}"),"creator":"U2","members":["U1"]}
+            ]),
+        ),
+        (
+            format!("arch-owner-{suffix}/2024-01-01.json"),
+            day("1704070000.000100"),
+        ),
+        (
+            format!("arch-active-{suffix}/2024-01-01.json"),
+            day("1704070000.000100"),
+        ),
+    ]);
+    let export = upload(&state, &app, &admin, &zip).await?;
+    let (status, run) = start(
+        &app,
+        &admin,
+        export["id"].as_str().unwrap(),
+        json!([
+            {"slack_channel_id":"C1","action":"create","name":format!("arch-owner-{suffix}")},
+            {"slack_channel_id":"C2","action":"create","name":format!("arch-active-{suffix}")}
+        ]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    drive(
+        &state,
+        &app,
+        &admin,
+        run["id"].as_str().unwrap(),
+        "completed",
+    )
+    .await?;
+    let bob = backend::slack::user_id(&team, "U2");
+    let row = |name: String| {
+        let state = state.clone();
+        let bob = bob.clone();
+        async move {
+            sql(
+                &state,
+                "SELECT json_build_object('owner',created_user_id,'archived',archive_at IS NOT NULL,\
+                 'member',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=channels.id AND user_id=$2))::text \
+                 FROM channels WHERE channel_name=$1",
+                &[&name, &bob],
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let archived = row(format!("arch-owner-{suffix}")).await;
+    assert_eq!(
+        archived[0],
+        json!({"owner": bob, "archived": true, "member": true}),
+        "the Slack creator joins the archived channel and owns it"
+    );
+    let active = row(format!("arch-active-{suffix}")).await;
+    assert_eq!(
+        active[0],
+        json!({"owner": admin, "archived": false, "member": false}),
+        "a creator who is not a member of an active channel is not added"
+    );
+    Ok(())
+}
+
 /// 取り込み先は、新しく作ったチャンネルも既存のチャンネルも「Slack から取り込んだ」印が付く。
 /// 新しく作るチャンネルは、指定があれば取り込みの完了時にアーカイブされる (既存のチャンネルはアーカイブしない)。
 #[tokio::test]

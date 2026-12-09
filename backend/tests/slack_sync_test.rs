@@ -1883,6 +1883,150 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     Ok(())
 }
 
+/// アーカイブ済みの公開チャンネルでは、作った人がメンバーでなくても、メンバーに加えてから所有者にする
+/// (Slack でアーカイブ済みのチャンネルは、エクスポートにメンバーが残らないため)。非公開・アーカイブ前・
+/// 2 つの Slack チャンネルが対応するもの・ゲストが作ったものには加えない。連携すると、加えた参加ごと本人へ移る
+#[tokio::test]
+async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let team = format!("TSYNC{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+
+    let importer = create_user(&app, "owner_arch_admin").await?;
+    let carol = create_user(&app, "owner_arch_carol").await?;
+    let guest = create_user(&app, "owner_arch_guest").await?;
+    sql(
+        &state,
+        "UPDATE users SET guest_kind='multi' WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        &[&guest],
+    )
+    .await?;
+    let placeholder = backend::slack::user_id(&team, "UC");
+    sql(
+        &state,
+        "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'carol (Slack)','deactivated') \
+         RETURNING json_build_object('ok',true)::text",
+        &[&placeholder, &format!("slack-c.{}", &uuid::Uuid::new_v4().simple().to_string()[..8])],
+    )
+    .await?;
+    for (slack_user, user) in [("UC", &placeholder), ("UG", &guest)] {
+        sql(
+            &state,
+            "INSERT INTO slack_users(team_id,slack_user_id,user_id,name,linked) VALUES($1,$2,$3,$2,$3<>$4) \
+             RETURNING json_build_object('ok',true)::text",
+            &[&team, slack_user, user, &placeholder],
+        )
+        .await?;
+    }
+    // archived: 公開・アーカイブ済み (加えて所有者にする)
+    // archived_private: 非公開・アーカイブ済み (加えない)
+    // active: 公開・アーカイブ前 (Slack で作った人が抜けたもの。加えない)
+    // shared: 公開・アーカイブ済み。Slack の C4 (UC が作った) と C5 の 2 つが対応している (加えない)
+    // by_guest: 公開・アーカイブ済み。ゲスト (UG) が作った (加えない)
+    let archived = create_channel(&app, &importer, false).await?;
+    let archived_private = create_channel(&app, &importer, true).await?;
+    let active = create_channel(&app, &importer, false).await?;
+    let shared = create_channel(&app, &importer, false).await?;
+    let by_guest = create_channel(&app, &importer, false).await?;
+    for channel in [&archived, &archived_private, &active, &shared, &by_guest] {
+        sql(
+            &state,
+            "UPDATE channels SET imported_from_slack=true,slack_import_kind='created',\
+             archive_at=CASE WHEN id=$2 THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id=$1 \
+             RETURNING json_build_object('ok',true)::text",
+            &[channel, &active],
+        )
+        .await?;
+    }
+    for (slack_channel, channel, creator) in [
+        ("C1", &archived, "UC"),
+        ("C2", &archived_private, "UC"),
+        ("C3", &active, "UC"),
+        ("C4", &shared, "UC"),
+        ("C5", &shared, ""),
+        ("C6", &by_guest, "UG"),
+    ] {
+        sql(
+            &state,
+            "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_user_id,last_ts) \
+             VALUES($1,$2,$3,NULLIF($4,''),'1704067200.000000') \
+             RETURNING json_build_object('ok',true)::text",
+            &[&team, slack_channel, channel, creator],
+        )
+        .await?;
+    }
+    let state_of = |channel: String, user: String| {
+        let state = state.clone();
+        async move {
+            let row = sql(
+                &state,
+                "SELECT json_build_object('owner',created_user_id,'member',\
+                 EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text \
+                 FROM channels WHERE id=$1",
+                &[&channel, &user],
+            )
+            .await
+            .unwrap();
+            (
+                row[0]["owner"].as_str().unwrap().to_string(),
+                row[0]["member"].as_bool().unwrap(),
+            )
+        }
+    };
+
+    let changed = {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        tx.commit().await?;
+        changed
+    };
+    assert_eq!(changed, 1);
+    assert_eq!(
+        state_of(archived.clone(), placeholder.clone()).await,
+        (placeholder.clone(), true)
+    );
+    for channel in [&archived_private, &active, &shared] {
+        assert_eq!(
+            state_of(channel.clone(), placeholder.clone()).await,
+            (importer.clone(), false),
+            "{channel}"
+        );
+    }
+    assert_eq!(
+        state_of(by_guest.clone(), guest.clone()).await,
+        (importer.clone(), false)
+    );
+    // 2 回目は何も変えない
+    {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        assert_eq!(backend::slack::owner::apply(&mut tx, &team, "").await?, 0);
+        tx.commit().await?;
+    }
+
+    // 連携すると、加えた参加と所有者が本人へ移る
+    {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        tx.commit().await?;
+    }
+    assert_eq!(
+        state_of(archived.clone(), carol.clone()).await,
+        (carol.clone(), true)
+    );
+    assert_eq!(
+        state_of(active.clone(), carol.clone()).await,
+        (importer.clone(), false)
+    );
+    Ok(())
+}
+
 /// トランザクションの接続 (backend の pid) を返す
 async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
     Ok(query(

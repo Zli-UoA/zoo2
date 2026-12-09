@@ -14,6 +14,11 @@
 //! - 作った人が取り込み先のメンバー (`channel_user`) のときだけ所有者にする (公開・非公開とも)。Zoo では所有者は
 //!   退出できない (`routes::channels` の退出) ので、所有者はいつもメンバーで、メンバーでない人に非公開の履歴を
 //!   公開に変えられる権限を渡さない (公開で付けた後に非公開へ切り替えられても同じ)。
+//! - ただし、アーカイブ済みの公開チャンネルでは、作った人がメンバーでなければメンバーに加えてから所有者にする。
+//!   Slack でアーカイブ済みのチャンネルは、エクスポートにメンバーがほとんど残らず、取り込んだ管理者だけがメンバーに
+//!   なるため (本番では作った人がメンバーでない取り込みチャンネルの大半がこれ)。公開なので履歴は誰でも読め、
+//!   アーカイブ済みなので未読にも数えない (`routes::read_states`)。アーカイブされていないチャンネルでは加えない
+//!   (Slack で作った人が抜けたものを、Zoo で勝手に戻さない)。非公開のチャンネルにも加えない (履歴を見せる相手を増やさない)。
 
 use crate::{
     apps::{one, query},
@@ -45,6 +50,7 @@ pub async fn record_creator(
 /// 主キーの両列 (team_id, slack_channel_id) を検索条件にするため (`$2='' OR ...` だと、計画のときに決められない)。
 /// `slack_channels` の行から始めて、チャンネル・参加・ほかの対応を 1 行ずつ主キーと索引で引くように、
 /// `OFFSET 0` で副問い合わせを結合に引き上げさせない (`channel_user` や `channels` の全体を順に読まない)
+/// アーカイブ済みの公開チャンネル (`c.joinable`) では、作った人がメンバーでなくても対象にする (`apply` が加える)。
 fn targets(slack_channel: &str) -> String {
     let scope = if slack_channel.is_empty() {
         "sc.team_id=$1"
@@ -53,7 +59,8 @@ fn targets(slack_channel: &str) -> String {
     };
     format!(
         "FROM slack_channels sc \
-         CROSS JOIN LATERAL (SELECT c.id,c.created_user_id FROM channels c WHERE c.id=sc.channel_id \
+         CROSS JOIN LATERAL (SELECT c.id,c.created_user_id,c.archive_at IS NOT NULL AND NOT c.is_private AS joinable \
+           FROM channels c WHERE c.id=sc.channel_id \
            AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL OFFSET 0) c \
          JOIN slack_users su ON su.team_id=sc.team_id AND su.slack_user_id=sc.creator_slack_user_id \
          JOIN users u ON u.id=su.user_id \
@@ -61,9 +68,12 @@ fn targets(slack_channel: &str) -> String {
          AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi') \
          AND NOT EXISTS(SELECT 1 FROM slack_channels other WHERE other.channel_id=c.id \
            AND (other.team_id,other.slack_channel_id)<>(sc.team_id,sc.slack_channel_id) OFFSET 0) \
-         AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id OFFSET 0)"
+         AND (c.joinable OR {MEMBER})"
     )
 }
+
+/// 作った人 (`su.user_id`) が取り込み先 (`c.id`) のメンバーか
+const MEMBER: &str = "EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id OFFSET 0)";
 
 /// ワークスペース `team` の取り込みで作ったチャンネルの所有者を、作った人の Zoo ユーザーにそろえる。
 /// `slack_channel` が空でなければ、そのチャンネルだけ。変えたチャンネルの数を返す。
@@ -96,6 +106,22 @@ pub async fn apply(
     }
     super::link::lock_links(tx).await?;
     super::worker::suppress_app_events(tx).await?;
+    // メンバーに加える人は、チャンネルの行より先に、参加と同じロック (`users` の行とメンバー単位のロック) を取る
+    // (ロックの順: 全体の付け替え → users → メンバー単位 → チャンネルの行。`link::lock_moves` と同じ)
+    let joiners: Vec<String> = query(
+        tx,
+        &format!(
+            "SELECT DISTINCT json_build_object('id',su.user_id)::text {targets} \
+             AND c.joinable AND NOT {MEMBER}"
+        ),
+        &params,
+    )
+    .await?
+    .into_iter()
+    .filter_map(|row| row["id"].as_str().map(str::to_string))
+    .collect();
+    let joiner_refs: Vec<&str> = joiners.iter().map(String::as_str).collect();
+    crate::routes::e2ee_channels::lock_members(tx, &joiner_refs).await?;
     // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
     // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
     // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため。
@@ -117,13 +143,31 @@ pub async fn apply(
         return Ok(0);
     }
     let locked = serde_json::to_string(&locked).map_err(|e| AppError::Internal(e.into()))?;
+    let joiners = serde_json::to_string(&joiners).map_err(|e| AppError::Internal(e.into()))?;
     let ids = format!("${}", params.len() + 1);
+    let users = format!("${}", params.len() + 2);
     params.push(&locked);
+    params.push(&joiners);
+    // 行を取った後の別の文で、アーカイブ済みの公開チャンネルかを読み直して加える (取る前に公開へ戻された・
+    // 非公開にされたものには加えない)。加えるのは、先にロックを取った人だけ
+    one(
+        tx,
+        &format!(
+            "WITH joined AS (INSERT INTO channel_user(user_id,channel_id,joined_at) \
+             SELECT su.user_id,c.id,CURRENT_TIMESTAMP {targets} AND c.joinable \
+             AND c.id IN (SELECT jsonb_array_elements_text({ids}::jsonb)) \
+             AND su.user_id IN (SELECT jsonb_array_elements_text({users}::jsonb)) \
+             ON CONFLICT DO NOTHING RETURNING 1) \
+             SELECT json_build_object('joined',count(*))::text FROM joined"
+        ),
+        &params,
+    )
+    .await?;
     let changed = one(
         tx,
         &format!(
             "WITH changed AS (UPDATE channels o SET created_user_id=t.user_id \
-             FROM (SELECT c.id,su.user_id {targets} \
+             FROM (SELECT c.id,su.user_id {targets} AND {MEMBER} \
                AND c.id IN (SELECT jsonb_array_elements_text({ids}::jsonb))) t \
              WHERE o.id=t.id AND o.created_user_id<>t.user_id \
              RETURNING 1) SELECT json_build_object('changed',count(*))::text FROM changed"
