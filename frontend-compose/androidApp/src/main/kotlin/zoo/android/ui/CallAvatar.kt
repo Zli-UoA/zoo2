@@ -34,7 +34,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -334,8 +333,9 @@ private fun VideoCallPage(
     dispatch: (AndroidUiAction) -> Unit, openSheet: (CallSheet) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        // 低い画面・横向き・大きい文字でも終了ボタンを常に画面内に残す。終了ボタンはスクロールの外の下端に置き、
-        // ほかの操作は高さの半分（終了ボタンの分を除く）までにして、超えたら操作だけをスクロールする
+        // 低い画面・横向き・大きい文字でも終了ボタンを常に画面内に残す。Column は重みのない子を先に測るので、
+        // 操作と終了ボタンを重みのない下の組にして先に高さを取り、見出しと映像は残りの高さ（重み）に置く。
+        // 操作は高さの半分（終了ボタンの分を除く）まで、見出しは 1/4 までにし、超えたらそれぞれをスクロールする
         val headerMax = maxHeight / 4
         val controlsMax = (maxHeight / 2 - AndroidControlSize.target).coerceAtLeast(AndroidControlSize.target)
         Column(
@@ -343,16 +343,18 @@ private fun VideoCallPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 大きい文字でも終了ボタンの高さを残すよう、見出しは高さの 1/4 までにする（はみ出した分は切る）
-            Row(Modifier.fillMaxWidth().heightIn(max = headerMax).clipToBounds(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                    Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(max = headerMax).verticalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    CallMenu(call, colors, dispatch, openSheet)
                 }
-                CallMenu(call, colors, dispatch, openSheet)
+                Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
             // 通話の主要操作は内容幅で中央に置く（docs/android-design.md）。終了ボタンは操作と同じ幅にする
             Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }

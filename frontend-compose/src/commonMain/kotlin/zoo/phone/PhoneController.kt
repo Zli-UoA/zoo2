@@ -144,6 +144,8 @@ class PhoneController(
     /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
     private var cameraStops = 0
     private var cameraStopJob: Job? = null
+    /** 止めたことを確かめられずにオンの表示にした。サーバーの is_video_on はまだ送っていない（false のまま）。 */
+    private var cameraOnUnsent = false
     private var callStateJob: Job? = null
     private var callStateSending = false
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
@@ -711,7 +713,8 @@ class PhoneController(
                         // 待つ間に利用者が止めた（stopCamera）。エンジンは開きかけの要求も取り消している
                         if (epoch != callEpoch || stops != cameraStops) return@withLock
                         if (on && reportedFacing == null) cameraFacing = face
-                        if (cameraOn != on) { cameraOn = on; sendVideoState(current.target, session, epoch) }
+                        // 止めたか確かめられずにオンの表示にしていたら、開けた時点で is_video_on = true を送る
+                        if (cameraOn != on || cameraOnUnsent) { cameraOn = on; cameraOnUnsent = false; sendVideoState(current.target, session, epoch) }
                     } catch (cancel: CancellationException) {
                         // 応答の 15 秒の制限（PhoneWebView）は CancellationException の派生。エンジンの処理は続いているので、失敗として扱う
                         if (cancel !is TimeoutCancellationException) throw cancel
@@ -771,7 +774,12 @@ class PhoneController(
             try {
                 val stopped = stopEngineCamera(engine)
                 if (epoch != callEpoch) return@launch
-                if (!stopped) { cameraOn = true; return@launch }
+                if (!stopped) {
+                    // 撮影が続いているかもしれないので、オンの表示にしてもう一度止められるようにする
+                    if (!cameraOn) { cameraOn = true; cameraOnUnsent = true }
+                    return@launch
+                }
+                cameraOnUnsent = false
                 if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
             } finally {
                 if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
@@ -784,6 +792,7 @@ class PhoneController(
     fun clearCameraError() { cameraError = false }
     private fun cameraStopped(channel: String, session: String, epoch: Int) {
         if (epoch != callEpoch || !cameraOn) return
+        cameraOnUnsent = false
         cameraOn = false
         sendVideoState(channel, session, epoch)
     }
@@ -898,7 +907,7 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
-        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraPending = 0
+        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)

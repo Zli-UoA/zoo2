@@ -598,6 +598,10 @@ class PhoneControllerTest {
         f.cameraStartGate = null; gate2.complete(Unit); runCurrent()
         assertTrue(f.controller.cameraOn)
         assertFalse(f.controller.cameraBusy)
+        // そのあと切り替えて開けたら、まだ送っていない is_video_on = true を送る
+        f.controller.switchCamera(); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
         // 止める応答を待つ間は操作中（切り替えを受け付けない）で、重ねて押しても要求は 1 件
         val stopGate = CompletableDeferred<Unit>()
         f.cameraStopGate = stopGate
