@@ -5,7 +5,9 @@ import {
   formatKbps,
   formatMs,
   formatPercent,
+  formatVideoSize,
   kindsOfIceServers,
+  summarizeOutboundVideo,
   summarizeStats,
 } from "./call-diagnostics";
 
@@ -107,5 +109,39 @@ describe("assessQuality / format", () => {
     expect(formatMs(12.4)).toBe("12 ms");
     expect(formatPercent(0.125)).toBe("12.5%");
     expect(formatKbps(31.6)).toBe("32 kbps");
+  });
+});
+
+describe("summarizeOutboundVideo", () => {
+  it("送っている映像の解像度・コマ数・ブラウザーの制限を、mid とトラックごとに取り出す", () => {
+    const v = summarizeOutboundVideo([
+      { id: "a", type: "outbound-rtp", kind: "audio", bytesSent: 10 },
+      {
+        id: "v1",
+        type: "outbound-rtp",
+        kind: "video",
+        mid: "1",
+        mediaSourceId: "src1",
+        frameWidth: 640,
+        frameHeight: 360,
+        framesPerSecond: 14.6,
+        qualityLimitationReason: "bandwidth",
+      },
+      { id: "src1", type: "media-source", trackIdentifier: "track-1" },
+      { id: "v2", type: "outbound-rtp", kind: "video", qualityLimitationReason: "none" },
+    ]);
+    expect(v).toEqual([
+      {
+        mid: "1",
+        trackId: "track-1",
+        width: 640,
+        height: 360,
+        fps: 14.6,
+        limitation: "bandwidth",
+      },
+      { mid: null, trackId: null, width: null, height: null, fps: null, limitation: null },
+    ]);
+    expect(formatVideoSize(v[0])).toBe("640×360 · 15 fps");
+    expect(formatVideoSize(v[1])).toBe("-");
   });
 });

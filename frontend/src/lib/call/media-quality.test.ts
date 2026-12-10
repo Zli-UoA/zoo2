@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   audioBitrateFor,
   effectiveLevel,
+  explainSendLevel,
   encodingFor,
   gradeLink,
   LinkQuality,
@@ -704,5 +705,20 @@ describe("effectiveLevel", () => {
     expect(effectiveLevel("high", 3, true)).toBe("low");
     expect(effectiveLevel("paused", 3, true)).toBe("paused");
     expect(effectiveLevel("audio", 3, true)).toBe("audio");
+  });
+});
+
+describe("explainSendLevel", () => {
+  it("実際に送る段階と、下げた理由（回線・人数・CPU）を分けて返す", () => {
+    expect(explainSendLevel("high", 1)).toEqual({ level: "high", reasons: [] });
+    expect(explainSendLevel("low", 1)).toEqual({ level: "low", reasons: ["link"] });
+    expect(explainSendLevel("high", 3)).toEqual({ level: "medium", reasons: ["crowd"] });
+    expect(explainSendLevel("high", 1, true)).toEqual({ level: "medium", reasons: ["cpu"] });
+    expect(explainSendLevel("medium", 3, true)).toEqual({
+      level: "low",
+      reasons: ["link", "cpu"],
+    });
+    // 回線ですでに十分下がっていれば、人数や CPU は理由にしない
+    expect(explainSendLevel("audio", 3, true)).toEqual({ level: "audio", reasons: ["link"] });
   });
 });

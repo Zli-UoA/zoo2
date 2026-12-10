@@ -1330,8 +1330,12 @@
     },
     {
       "file": "src/components/call/CallStatusPanel.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
-      "checks": ["src/lib/call/call-diagnostics.test.ts", "src/lib/call/call-context.tsx"]
+      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
+      "checks": [
+        "src/lib/call/call-diagnostics.test.ts",
+        "src/components/call/CallStatusPanel.browser.test.tsx",
+        "src/lib/call/call-context.tsx"
+      ]
     },
     {
       "file": "src/components/call/CallSoundsSwitch.tsx",

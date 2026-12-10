@@ -460,6 +460,27 @@ export function effectiveLevel(
   return effective;
 }
 
+/** Why a slot is sent below `high`: the link's level, the number of peers, or the CPU. */
+export type SendReason = "link" | "crowd" | "cpu";
+
+/**
+ * The level actually sent and what lowered it, for the status panel. The same caps as `effectiveLevel`,
+ * split by cause.
+ */
+export function explainSendLevel(
+  level: QualityLevel,
+  peerCount: number,
+  cpuLimited = false,
+): { level: QualityLevel; reasons: SendReason[] } {
+  const crowd = effectiveLevel(level, peerCount);
+  const effective = effectiveLevel(level, peerCount, cpuLimited);
+  const reasons: SendReason[] = [];
+  if (level !== "high") reasons.push("link");
+  if (crowd !== level) reasons.push("crowd");
+  if (effective !== crowd) reasons.push("cpu");
+  return { level: effective, reasons };
+}
+
 /**
  * The Opus cap on a bad link, in bits per second: wideband speech and in-band FEC still fit. The Android
  * engine (audio-media.ts) and the web mesh's audio guard use the same value.

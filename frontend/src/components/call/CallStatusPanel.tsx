@@ -6,10 +6,14 @@ import {
   formatKbps,
   formatMs,
   formatPercent,
+  formatVideoSize,
   type CallDiagnostics,
   type QualityLevel,
+  type SendDiagnostics,
+  type SentVideoDiagnostics,
 } from "../../lib/call/call-diagnostics";
 import { useCall } from "../../lib/call/call-context";
+import type { SendReason } from "../../lib/call/media-quality";
 
 const qualityClass: Record<QualityLevel, string> = {
   good: "bg-emerald-500",
@@ -24,6 +28,81 @@ function Row({ label, value }: { label: string; value: string }) {
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
     </div>
+  );
+}
+
+const reasonKey = {
+  link: "call.diagReasonLink",
+  crowd: "call.diagReasonCrowd",
+  cpu: "call.diagReasonCpu",
+} as const satisfies Record<SendReason, string>;
+
+const slotKey = {
+  camera: "call.diagSendCamera",
+  screen: "call.diagSendScreen",
+} as const;
+
+const limitationKey = {
+  bandwidth: "call.diagReasonBandwidth",
+  cpu: "call.diagReasonCpu",
+  other: "call.diagReasonOther",
+} as const;
+
+/** 送信の値と、下げているならその様子（2行目）。 */
+function SendRow({ label, value, note }: { label: string; value: string; note: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 text-xs">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-right">
+        <span className="block truncate font-medium">{value}</span>
+        <span className="block text-muted-foreground">{note}</span>
+      </dd>
+    </div>
+  );
+}
+
+/** 自分からこの相手への送信を、回線・人数・CPU に合わせてどれだけ下げているか。 */
+function SendRows({ sending }: { sending: SendDiagnostics }) {
+  const { t } = useTranslation();
+  const noteOf = (v: SentVideoDiagnostics): string => {
+    if (v.pausedByReceiver) return t("call.diagSendNotViewed");
+    if (v.level !== null && v.level !== "high") {
+      const note =
+        v.level === "audio"
+          ? t("call.diagSendAudioOnly")
+          : v.level === "paused"
+            ? t(v.slot === "screen" ? "call.diagSendScreenPaused" : "call.diagSendPaused")
+            : t(v.level === "low" ? "call.diagSendLow" : "call.diagSendMedium");
+      if (v.reasons.length === 0) return note;
+      const reasons = v.reasons.map((r) => t(reasonKey[r])).join(t("call.diagReasonJoin"));
+      return t("call.diagSendBecause", { note, reasons });
+    }
+    if (v.limitation) return t("call.diagSendBrowser", { reason: t(limitationKey[v.limitation]) });
+    return t("call.diagSendNormal");
+  };
+  // 音声の上限は、回線ごとに調整するメッシュでだけ出す（SFU では映像の実際の値だけ）
+  const mesh = sending.video.some((v) => v.level !== null) || sending.audioCapBps !== null;
+  return (
+    <>
+      {mesh ? (
+        <Row
+          label={t("call.diagSendAudio")}
+          value={
+            sending.audioCapBps === null
+              ? t("call.diagSendNormal")
+              : t("call.diagSendAudioCapped", { kbps: Math.round(sending.audioCapBps / 1000) })
+          }
+        />
+      ) : null}
+      {sending.video.map((v, i) => (
+        <SendRow
+          key={v.slot ?? i}
+          label={t(v.slot ? slotKey[v.slot] : "call.diagSendVideo")}
+          value={formatVideoSize(v)}
+          note={noteOf(v)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -120,6 +199,7 @@ export function CallStatusPanel() {
                   <Row label={t("call.diagJitter")} value={formatMs(p.jitterMs)} />
                   <Row label={t("call.diagInbound")} value={formatKbps(p.inboundKbps)} />
                   <Row label={t("call.diagOutbound")} value={formatKbps(p.outboundKbps)} />
+                  {p.sending ? <SendRows sending={p.sending} /> : null}
                 </dl>
               </div>
             );
