@@ -99,11 +99,22 @@ struct NativeChatClient: ChatClient {
             throw error
         }
     }
-    func people() async throws -> [Person] {
+    func people() async throws -> [Person] { try await peopleSnapshot().people }
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
         // REST のユーザー応答には avatar_url がないため、Web と同じ shape を使う。
-        let people = try await shapes.snapshot("api/shapes/users", as: Person.self)
-        try await sync?.storeRecovery(people, key: "workspace:people")
-        return people
+        // 通常は同じチャンネルに参加している人だけを同期する。全件は DM 作成などで allPeople() が取得する。
+        let result = try await shapes.snapshotResult("api/shapes/users", query: ["scope": "shared"], as: Person.self)
+        try await sync?.storeRecovery(result.values, key: "workspace:people")
+        return (result.values, result.fresh)
+    }
+    func allPeople() async throws -> [Person] { try await directorySnapshot().people }
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let result = try await shapes.snapshotResult("api/shapes/users", as: Person.self)
+        if result.fresh { try await sync?.storeRecovery(result.values, key: "workspace:directory") }
+        return (result.values, result.fresh)
+    }
+    func cachedDirectory() async throws -> [Person]? {
+        try await sync?.load("workspace:directory", as: [Person].self)
     }
     func person(id: String) async throws -> Person { try await api.get("api/users/\(try segment(id))") }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
