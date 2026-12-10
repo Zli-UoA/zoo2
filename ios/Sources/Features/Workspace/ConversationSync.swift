@@ -54,7 +54,9 @@ struct ConversationSync: ViewModifier {
         let readable = feedConversation.flatMap { !$0.blocked && ($0.channel.encrypted != true || $0.supportsEncryption) ? $0 : nil }
         let attachments = readable.flatMap { $0.needsAttachmentStream ? $0 : nil }
         let reactions = readable.flatMap { $0.needsReactionStream ? $0 : nil }
-        let authors = (scenePhase == .active ? readable : nil).map { Authors(channelID: $0.channel.id, ids: Set($0.messages.map(\.user_id))) }
+        // 入力中・メンバー・投稿者の取得は、前面（.active）の会話だけで動かす。
+        let activeReadable = scenePhase == .active ? readable : nil
+        let authors = activeReadable.map { Authors(channelID: $0.channel.id, ids: Set($0.messages.map(\.user_id))) }
         let needsEmojiCatalog = scenePhase == .active && (store != nil || workspace.selectedTab == .notifications || workspace.selectedTab == .search)
         let typing = typingScope
         let messageScope = readable.map { MessageScope(channelID: $0.channel.id, requestID: $0.syncRequest) }
@@ -69,7 +71,7 @@ struct ConversationSync: ViewModifier {
             }
             // スレッドの開閉は、購読を張り直さずに取得する窓だけを変える。
             .onChange(of: feedParentID) { _, parentID in feedConversation?.selectFeed(parentID: parentID) }
-            .task(id: readable?.channel.id) { if let readable { await workspace.loadMembers(channelID: readable.channel.id) } }
+            .task(id: activeReadable?.channel.id) { if let activeReadable { await workspace.loadMembers(channelID: activeReadable.channel.id) } }
             // 鍵が届いた、解錠した：読めなかったメッセージを読み直す。
             .task(id: readable?.decryptionRevision) { readable?.redecrypt() }
             .task(id: attachments?.syncRequest) { await attachments?.runAttachments() }
@@ -86,7 +88,7 @@ struct ConversationSync: ViewModifier {
                 _ = await (emojis, accounts)
             }
             .task(id: authors) {
-                if let readable { await workspace.resolveAuthors(in: readable.messages) }
+                if let activeReadable { await workspace.resolveAuthors(in: activeReadable.messages) }
             }
     }
 }

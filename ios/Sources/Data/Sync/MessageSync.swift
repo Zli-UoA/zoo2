@@ -20,14 +20,16 @@ struct MessageFeedRequest: Equatable, Sendable {
     /// 表示中のスレッド（親投稿）。nil は本流。
     private(set) var activeParentID: String?
     private(set) var revision = 0
-    let changes: AsyncStream<Void>
-    private let continuation: AsyncStream<Void>.Continuation
+    /// 現在のフォーカス先（取り直しの対象はこれと表示中の親だけ）。
+    private var currentFocusID: String?
+    /// 変更の通知は購読ごとに作り直す（終了済みのストリームを次の購読へ持ち越さない）。窓の件数と指定は保持する。
+    private var continuation: AsyncStream<Void>.Continuation?
 
     nonisolated static func == (lhs: MessageFeedDemand, rhs: MessageFeedDemand) -> Bool { lhs === rhs }
 
     init(limit: Int = 50, parentID: String? = nil, focusID: String? = nil) {
-        (changes, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         activeParentID = parentID
+        currentFocusID = focusID
         windows[parentID ?? "root"] = Window(parentID: parentID, limit: limit)
         if parentID != nil { windows["root"] = Window(parentID: nil, limit: limit) }
         if let focusID { focusIDs.insert(focusID) }
@@ -39,6 +41,14 @@ struct MessageFeedRequest: Equatable, Sendable {
     }
 
     var activeKey: String { activeParentID ?? "root" }
+
+    /// 購読を始めるたびに新しい通知の列を作る。前の列は終了させる。
+    func subscribe() -> AsyncStream<Void> {
+        continuation?.finish()
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.continuation = continuation
+        return stream
+    }
 
     /// 窓の件数を増やす（減らさない）。
     func want(parentID: String?, limit: Int) {
@@ -53,6 +63,8 @@ struct MessageFeedRequest: Equatable, Sendable {
         if activeParentID != parentID { activeParentID = parentID; touched = true }
         let key = parentID ?? "root"
         if (windows[key]?.limit ?? 0) < limit { windows[key] = Window(parentID: parentID, limit: limit); touched = true }
+        // 取得済みの投稿は取り直さないため、以前のフォーカス先は残すが、取り直しの対象は prune で絞る。
+        currentFocusID = focusID
         var ids = Set([focusID, parentID].compactMap { $0 })
         ids.formUnion(focusIDs)
         if ids != focusIDs { focusIDs = ids; touched = true }
@@ -62,12 +74,13 @@ struct MessageFeedRequest: Equatable, Sendable {
     /// 同期の取り直し後は、本流と表示中のスレッドの窓だけを取り直す。
     func prune() {
         windows = windows.filter { $0.key == "root" || $0.key == activeKey }
+        focusIDs = Set([currentFocusID, activeParentID].compactMap { $0 })
     }
 
     /// 読み取りの開始直前に、届いていた需要を取りこぼさないよう起こす。
-    func nudge() { continuation.yield() }
-    private func changed() { revision += 1; continuation.yield() }
-    func finish() { continuation.finish() }
+    func nudge() { continuation?.yield() }
+    private func changed() { revision += 1; continuation?.yield() }
+    func finish() { continuation?.finish(); continuation = nil }
 }
 
 /// 表示中の暗号化履歴だけを保持し、追加取得で既読のページを取り直さない。
@@ -162,6 +175,9 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     var query: [String: String] {
         shape.query.merging(["log": "changes_only"]) { _, value in value }
     }
+
+    /// リンク先の購読は、暗号化の判定に行の全列が要るため `replica=full` のまま読む。
+    var fullReplicaQuery: [String: String] { query.merging(["replica": "full"]) { _, value in value } }
 
     mutating func apply(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws {
         if response.statusCode == 409 { try apply(events: [], response: response, onEncrypted: onEncrypted); return }
@@ -325,9 +341,15 @@ struct MessageSync {
                 if error is CancellationError || error is SyncInvalidation { throw error }
             }
         }
+        // 旧形式（replica=full）の記録は同期位置として使わず、行だけを表示用に引き継ぐ（更新直後のオフラインでも履歴を見せる）。
+        // 新形式の保存に成功してから消す。
+        if !request.encrypted, restored == nil, var legacy = try? await sync.load(legacyKey, as: MessageSyncState.self),
+           legacy.shape.isLive, !legacy.shape.rows.isEmpty {
+            legacy.needsRefetch = true
+            restored = legacy
+        }
         let demand = request.demand ?? MessageFeedDemand(request)
         let rowCache = MessageRowCache()
-        if !request.encrypted { await sync.removeLegacy(legacyKey) }
         // 保存済みの窓の件数までは、取り直さずに維持する。
         for (key, window) in demand.windows { demand.want(parentID: window.parentID, limit: restored?.windows[key]?.limit ?? 0) }
         let box = MessageStateBox(restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState())
@@ -342,6 +364,7 @@ struct MessageSync {
             guard savedState != value, .now >= retrySaveAfter else { return }
             if try await sync.storeRecovery(value, key: key, channelID: channelID, channelVersion: version) {
                 savedState = value
+                await sync.removeLegacy(legacyKey)
             } else {
                 retrySaveAfter = .now + .seconds(1)
             }
@@ -435,17 +458,22 @@ struct MessageSync {
                     try await fulfill()
                     let fetched = box.revision != before
                     try sync.check(channelID: channelID, channelVersion: version)
-                    // 貯めた更新を順に反映する（反映中に届いた更新も、順序を守るため貯める）。
-                    while !box.buffered.isEmpty {
-                        let (batch, response) = box.buffered.removeFirst()
-                        try await commitLive(batch, response, buffering: false)
-                    }
-                    // 取得した窓があるときだけ、新しい窓を表示へ反映する（需要が満たされていれば通知しない）。
-                    if fetched, box.value.shape.isLive { try await publish(box.value, fromCache: false) }
+                    var needsPublish = fetched
+                    // 貯めた更新を順に反映する。反映・表示・保存の待機中に届いた更新も貯まるので、空になるまで繰り返す。
+                    // 空の確認と busy の解除の間には待機を挟まない（挟むと届いた更新が失われる）。
+                    repeat {
+                        while !box.buffered.isEmpty {
+                            let (batch, response) = box.buffered.removeFirst()
+                            try await commitLive(batch, response, buffering: false)
+                            needsPublish = false
+                        }
+                        // 取得した窓があるときだけ、新しい窓を表示へ反映する（需要が満たされていれば通知しない）。
+                        if needsPublish, box.value.shape.isLive { needsPublish = false; try await publish(box.value, fromCache: false) }
+                    } while !box.buffered.isEmpty
                 } catch {
                     if !(error is CancellationError) { box.demandFailure = error; box.readTask?.cancel() }
+                    box.buffered.removeAll()
                 }
-                box.buffered.removeAll()
                 box.busy -= 1
                 box.job = nil
             }
@@ -455,8 +483,9 @@ struct MessageSync {
         if let restored, restored.shape.isLive {
             try await publish(restored, fromCache: true)
         }
+        let changes = demand.subscribe()
         let demandListener = Task { @MainActor in
-            for await _ in demand.changes where !Task.isCancelled { await serveDemand() }
+            for await _ in changes where !Task.isCancelled { await serveDemand() }
         }
         // 通知（非エスケープの receive）を呼ぶタスクは、ここを抜ける前にすべて終わらせる。
         @MainActor func cleanup() async {
@@ -492,10 +521,14 @@ struct MessageSync {
                     }
                 }
                 do {
+                    let before = box.revision
                     try await fulfill()
                     if publishesEarly, box.value.shape.handle != nil {
                         publishesEarly = false
                         try await publishEarly(box.value)
+                    } else if box.revision != before, box.value.shape.isLive {
+                        // 接続の合間に取得した窓は、次の読み取りを待たずに表示する。
+                        try await publish(box.value, fromCache: false)
                     }
                 } catch MessageSyncError.reset {
                     try await resetAll()
@@ -521,6 +554,7 @@ struct MessageSync {
                         transportResult = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
                     } catch {
                         box.reading = false
+                        if Task.isCancelled { box.job?.cancel() }
                         await box.job?.value
                         if let failure = box.demandFailure { box.demandFailure = nil; throw failure }
                         throw error

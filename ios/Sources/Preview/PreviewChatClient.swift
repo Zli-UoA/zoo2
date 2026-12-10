@@ -666,7 +666,7 @@ final class PreviewChatClient: ChatClient {
         // 取得済みの件数を超える窓の要求は、画面テストが解放するまで待たせる。
         var allowed = 50
         let gate = Task { @MainActor in
-            for await _ in demand.changes where demand.windows.values.contains(where: { $0.limit > 50 }) {
+            for await _ in demand.subscribe() where demand.windows.values.contains(where: { $0.limit > 50 }) {
                 await PreviewTestControl.waitForHistory()
                 allowed = .max
                 return

@@ -85,18 +85,21 @@ enum ElectricBatch: Sendable {
 }
 
 extension HTTPTransport {
+    /// 従来の呼び出し元向け。バッチの JSON 化は、メインアクターへ渡す前にこの並行の文脈で行う。
     @concurrent func consumeElectricSSE(_ request: URLRequest,
                                         receive: @MainActor @Sendable (Data, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
-        try await consumeElectricSSEBatches(request) { batch, response in
-            switch batch {
-            case .raw(let data): try await receive(data, response)
-            case .events(let events): try await receive(try JSONEncoder().encode(events), response)
-            }
+        try await consumeElectricSSEBatches(request, encodeEvents: true) { batch, response in
+            guard case .raw(let data) = batch else { throw ZooError.invalidResponse }
+            try await receive(data, response)
         }
     }
 
-    @concurrent func consumeElectricSSEBatches(_ request: URLRequest,
+    /// `encodeEvents` が真のとき、復号済みの行を JSON の `.raw` に直してから渡す（呼び出し元がメインアクターでも変換は持ち込まない）。
+    @concurrent func consumeElectricSSEBatches(_ request: URLRequest, encodeEvents: Bool = false,
                                                receive: @MainActor @Sendable (ElectricBatch, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
+        @Sendable func batch(_ events: [ShapeEvent]) throws -> ElectricBatch {
+            encodeEvents ? .raw(try JSONEncoder().encode(events)) : .events(events)
+        }
         let (bytes, rawResponse) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let response = rawResponse as? HTTPURLResponse else { throw ZooError.invalidResponse }
@@ -131,7 +134,7 @@ extension HTTPTransport {
                 pendingBytes += data.count
                 guard pendingBytes <= 64 * 1024 * 1024 else { throw ZooError.invalidResponse }
                 if event.headers.control == "must-refetch" {
-                    try await receive(.events(events), response)
+                    try await receive(try batch(events), response)
                     return
                 }
                 guard event.headers.control == "up-to-date" else { continue }
@@ -144,7 +147,7 @@ extension HTTPTransport {
                 guard let batchResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers) else {
                     throw ZooError.invalidResponse
                 }
-                try await receive(.events(events), batchResponse)
+                try await receive(try batch(events), batchResponse)
                 receivedBatch = true
                 events.removeAll(keepingCapacity: true)
                 pendingBytes = 0

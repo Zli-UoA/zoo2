@@ -1863,6 +1863,8 @@ struct PersistentSyncIntegrationTests {
         for page in 1...10 {
             if page > 1 {
                 store.loadOlder(parentID: nil)
+                // 追加取得が終わってから止める（取得中に止めると、その取得は破棄されて取り直す）。
+                for _ in 0..<500 where store.messages.count < page * 50 { try await Task.sleep(for: .milliseconds(10)) }
                 run.cancel(); await run.value
                 try #require(await iterator.next() == false)
                 run = start()
@@ -1929,8 +1931,30 @@ struct PersistentSyncIntegrationTests {
         #expect(queries.withLock { $0 }.allSatisfy { $0["replica"] != "full" })
     }
 
-    @Test("旧形式（replica=full）の同期位置は使わず、1 回だけ消す")
-    func legacyStateIsNotReused() async throws {
+    @Test("需要の通知は購読ごとに作り直し、復帰後の購読でもページ送りの通知を受ける")
+    func demandResubscribesAfterFinish() async {
+        let demand = MessageFeedDemand()
+        _ = demand.subscribe()
+        demand.finish()
+        var iterator = demand.subscribe().makeAsyncIterator()
+        demand.want(parentID: nil, limit: 100)
+        #expect(await iterator.next() != nil)
+        // 取り直しの対象は、表示中の親と現在のフォーカス先だけに絞る。
+        demand.activate(parentID: "11111111-1111-4111-8111-111111111111", limit: 50, focusID: "22222222-2222-4222-8222-222222222222")
+        demand.activate(parentID: nil, limit: 50, focusID: nil)
+        demand.prune()
+        #expect(demand.focusIDs.isEmpty)
+    }
+
+    @Test("リンク先の購読は replica=full を保ち、会話フィードは使わない")
+    func replicaQueries() {
+        let state = MessageSyncState()
+        #expect(state.query["replica"] == nil)
+        #expect(state.fullReplicaQuery["replica"] == "full")
+    }
+
+    @Test("旧形式（replica=full）は同期位置に使わず、行だけを表示用に引き継ぐ（新形式の保存前は消さない）")
+    func legacyStateIsDisplayOnly() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let sync = try await session(harness)
@@ -1950,8 +1974,10 @@ struct PersistentSyncIntegrationTests {
             try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) { log.snapshots.append($0) }
         }
         #expect(handles.withLock { $0 }.allSatisfy { $0 != "old" })
-        #expect(log.snapshots.isEmpty)
-        #expect(try await sync.load("messages-v1:" + syncChannel, as: MessageSyncState.self) == nil)
+        // オフラインでも、旧形式の行を保存済みの表示として出す。新形式を保存できるまでは旧記録を残す。
+        #expect(log.snapshots.first?.fromCache == true)
+        #expect(log.snapshots.first?.messages?.count == 1)
+        #expect(try await sync.load("messages-v1:" + syncChannel, as: MessageSyncState.self) != nil)
     }
 
 

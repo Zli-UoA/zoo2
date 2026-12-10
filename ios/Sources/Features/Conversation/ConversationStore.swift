@@ -351,7 +351,7 @@ final class ConversationStore {
                         self.pageLimits[key] = max(self.pageLimits[key] ?? 50, window.limit)
                     }
                     if !update.fromCache, update.messages != nil, let key = self.pendingHistoryKey,
-                       (update.windows[key]?.limit ?? 0) >= self.pendingHistoryLimit {
+                       let window = update.windows[key], window.limit >= self.pendingHistoryLimit || !window.hasMore {
                         self.historyRevision += 1
                         self.pendingHistoryKey = nil
                     }
