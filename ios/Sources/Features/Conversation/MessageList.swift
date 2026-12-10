@@ -90,7 +90,7 @@ struct MessageList: View {
     }
 
     private var positionKey: String {
-        "\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(store.showingCachedMessages)|\(positionedUnread)|\(layoutMessageCount)|\(firstUnreadID ?? "")|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
+        "\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(store.showingCachedMessages)|\(store.feedSettled)|\(positionedUnread)|\(layoutMessageCount)|\(firstUnreadID ?? "")|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
     }
 
     private var messages: [Message] {
@@ -372,7 +372,7 @@ struct MessageList: View {
                 }
             }
             // 今回の投稿のレイアウトが確定するまで判断せず、その間は既読にしない。
-            if parentID == nil, !store.showingCachedMessages, layoutMessageCount == messages.count { positionedUnread = true }
+            if parentID == nil, !store.showingCachedMessages, store.feedSettled, layoutMessageCount == messages.count { positionedUnread = true }
         }
         .onChange(of: scrollTarget, initial: true) { _, id in
             if id != nil { viewport.pendingRevision = nil; viewport.pendingAnchor = nil }

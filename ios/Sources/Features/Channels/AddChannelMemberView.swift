@@ -20,6 +20,12 @@ struct AddChannelMemberView: View {
         NavigationStack {
             AppList {
                 if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("channel-member-error") }
+                if workspace.directoryFailed {
+                    Section {
+                        Text("全員の一覧を取得できませんでした。同じチャンネルのメンバーだけを表示しています。").foregroundStyle(.secondary)
+                        Button("再読み込み") { Task { await workspace.loadDirectory() } }
+                    }
+                }
                 if selected != nil { ProgressView("追加中…") }
                 Section("追加するメンバー") {
                     ForEach(candidates) { person in

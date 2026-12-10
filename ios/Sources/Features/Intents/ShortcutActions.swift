@@ -40,6 +40,11 @@ struct ShortcutActions {
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
         // 共有ユーザーだけの一覧では同名の別人を見落とすため、名前の一意性は全件の名簿で判定する。
         if workspace.hasLoaded {
+            // 取得済みの名簿があれば通信を待たずに使い、更新は別に進める。
+            if let directory = workspace.directory {
+                Task { await workspace.loadDirectory() }
+                return try recipients(in: Array(directory.values))
+            }
             await workspace.loadDirectory()
             if let directory = workspace.directory { return try recipients(in: Array(directory.values)) }
         }

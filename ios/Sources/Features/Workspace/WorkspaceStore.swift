@@ -74,6 +74,9 @@ final class WorkspaceStore {
     /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
     private(set) var directory: [String: Person]?
     private var directoryTask: Task<Void, Never>?
+    /// 全件名簿の取得に失敗した（共有ユーザーだけを表示している）。画面から再取得できる。
+    private(set) var directoryFailed = false
+    private var sessionToken = UUID()
     private var peopleInFlight: Task<[Person], Error>?
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var prefetchedChannelIDs: Set<String> = []
@@ -318,9 +321,20 @@ final class WorkspaceStore {
     func loadDirectory() async {
         guard active else { return }
         if let directoryTask { await directoryTask.value; return }
-        let epoch = channelGeneration
+        // チャンネルの増減では破棄せず、サインアウト・アカウント切替（sessionToken の更新）でだけ破棄する。
+        let token = sessionToken
         let task = Task { [weak self] in
-            guard let self, let all = try? await client.allPeople(), active, channelGeneration == epoch else { return }
+            guard let self else { return }
+            let all: [Person]
+            do { all = try await client.allPeople() }
+            catch {
+                guard active, sessionToken == token else { return }
+                if case ZooError.expiredSession = error { report(error) }
+                directoryFailed = true
+                return
+            }
+            guard active, sessionToken == token else { return }
+            directoryFailed = false
             let next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             guard next != directory else { return }
             directory = next
@@ -351,8 +365,8 @@ final class WorkspaceStore {
                 guard let self else { return }
                 do {
                     try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
-                        // 取り直した窓が live に追いつくと保存済み。ここで止める。
-                        if update.messages != nil, !update.fromCache, update.settled {
+                        // 取り直した窓が live に追いつき、保存まで成功したら止める（保存に失敗した間は 20 秒の上限まで再試行する）。
+                        if update.messages != nil, !update.fromCache, update.settled, update.persisted {
                             withUnsafeCurrentTask { $0?.cancel() }
                         }
                     }
@@ -371,9 +385,18 @@ final class WorkspaceStore {
     }
 
     private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID) async {
-        let result = try? await task.value
+        let result: Result<[Person], Error>
+        do { result = .success(try await task.value) } catch { result = .failure(error) }
         if peopleInFlight == task { peopleInFlight = nil }
-        guard let people = result, active, channelGeneration == epoch else { return }
+        guard active, channelGeneration == epoch else { return }
+        let people: [Person]
+        switch result {
+        case .success(let value): people = value
+        case .failure(let error):
+            // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
+            if case ZooError.expiredSession = error { report(error) }
+            return
+        }
         let previousPeople = self.people
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
@@ -1217,6 +1240,8 @@ final class WorkspaceStore {
         channelWrites = [:]
         people = [:]
         directory = nil
+        directoryFailed = false
+        sessionToken = UUID()
         directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
         prefetchTasks.values.forEach { $0.cancel() }; prefetchTasks = [:]; prefetchedChannelIDs = []

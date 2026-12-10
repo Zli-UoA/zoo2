@@ -26,6 +26,12 @@ struct PeopleView: View {
         NavigationStack {
             AppList {
                 if let error { Text(error).foregroundStyle(.red) }
+                if workspace.directoryFailed {
+                    Section {
+                        Text("全員の一覧を取得できませんでした。同じチャンネルのメンバーだけを表示しています。").foregroundStyle(.secondary)
+                        Button("再読み込み") { Task { await workspace.loadDirectory() } }
+                    }
+                }
                 if draftContent == nil, workspace.e2ee != nil {
                     Section {
                         Toggle("暗号化", isOn: $encrypted).accessibilityIdentifier("dm-encrypted")

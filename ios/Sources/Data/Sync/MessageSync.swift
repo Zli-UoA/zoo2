@@ -45,6 +45,8 @@ struct MessageFeedSnapshot: Sendable {
     var fromCache = false
     /// false: オフセットから取り直した直後の最初の窓。まだ live に追いついておらず、既読化はしない。
     var settled = true
+    /// 保存まで成功した。保存に失敗した間は false（先読みはこの間止めない）。
+    var persisted = true
     var hasMore = false
     var loadedLimit = 0
 }
@@ -237,7 +239,8 @@ struct MessageSync {
             let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
-            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: fromCache,
+            let saved = fromCache || request.encrypted || savedState == value
+            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: fromCache, persisted: saved,
                                                hasMore: value.windows[request.key]?.hasMore ?? true,
                                                loadedLimit: value.windows[request.key]?.limit ?? 0)
             committedState = value
