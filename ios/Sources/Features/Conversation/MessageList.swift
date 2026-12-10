@@ -86,13 +86,34 @@ struct MessageList: View {
     @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
     @State private var hasAppeared = false
+    /// 50 件より古い最初の未読の位置を確認した（取得中は位置決めを待つ）。
+    @State private var boundaryResolved = false
+    @State private var boundaryRequested = false
+    /// サーバーが確定した最初の未読。一覧にあれば、区切りと位置決めはこの投稿を使う。
+    @State private var boundaryMessageID: String?
 
     private var firstUnreadID: String? {
-        parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
+        if parentID == nil, let id = boundaryMessageID, messages.contains(where: { $0.id == id }) { return id }
+        // 最初の未読が読み込んだ範囲より古い可能性があり、境界を確定できなかったときは、途中を「ここから未読」にしない。
+        if boundaryResolved, mayHaveOlderUnread { return nil }
+        return parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
     }
 
+    /// 読み込んだ範囲に既読の投稿がなく、最初の未読がさらに古い可能性がある。位置は確認の結果を待つ。
+    private var mayHaveOlderUnread: Bool {
+        // 通知やリンクで移動先が指定されている間は、そちらを優先して自動の移動をしない。
+        guard parentID == nil, isVisible, store.focusedMessageID == nil, !preservesFocusedPosition,
+              !store.isPublicPreview, !store.blocked, readStateLoaded, let state = initialReadState,
+              state.has_unread, !store.loading, !store.showingCachedMessages, store.feedSettled, !store.viewingHistory,
+              store.hasOlder(parentID: nil), let oldest = messages.first(where: { $0.parent_id == nil }) else { return false }
+        let cursor = state.last_read_at.flatMap(ZooDate.parse) ?? .distantPast
+        return (oldest.date ?? .distantPast) > cursor
+    }
+
+    private var awaitingBoundary: Bool { (mayHaveOlderUnread && !boundaryResolved && !scrolledBeforeSettled) || store.openingHistory }
+
     private var positionKey: String {
-        "\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(store.showingCachedMessages)|\(store.feedSettled)|\(positionedUnread)|\(layoutMessageCount)|\(firstUnreadID ?? "")|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
+        "\(boundaryResolved)|\(store.viewingHistory)|\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(store.showingCachedMessages)|\(store.feedSettled)|\(positionedUnread)|\(layoutMessageCount)|\(firstUnreadID ?? "")|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
     }
 
     private var messages: [Message] {
@@ -130,7 +151,7 @@ struct MessageList: View {
     }
 
     private var readID: String? {
-        guard isVisible, !store.isPublicPreview, !userScrolling, parentID == nil, !store.showingCachedMessages, store.feedSettled, readStateLoaded, initialReadState != nil, positionedInitialMessages, positionedUnread, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
+        guard isVisible, !store.isPublicPreview, !store.viewingHistory, !awaitingBoundary, !userScrolling, parentID == nil, !store.showingCachedMessages, store.feedSettled, readStateLoaded, initialReadState != nil, positionedInitialMessages, positionedUnread, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
     }
@@ -241,6 +262,12 @@ struct MessageList: View {
                         .id(message.id)
                     }
                 }
+                if parentID == nil, store.viewingHistory, store.historyHasNewer {
+                    // 末尾に届いたら、新しい側の続きを取得する（最新の窓に届くと連結される）。
+                    ProgressView().frame(maxWidth: .infinity).padding()
+                        .onAppear { store.loadNewer() }
+                        .accessibilityIdentifier("loading-newer-messages")
+                }
             }
             .scrollTargetLayout()
             .padding(.top, 8)
@@ -267,7 +294,11 @@ struct MessageList: View {
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
                 // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
-                if phase == .interacting, !store.feedSettled { scrolledBeforeSettled = true }
+                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved || store.openingHistory {
+                    scrolledBeforeSettled = true
+                    // 取得中の履歴は表示に切り替えず、読んでいる最新側の一覧を保つ。
+                    store.cancelHistoryOpening()
+                }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
@@ -286,7 +317,8 @@ struct MessageList: View {
         } action: { previous, layout in
             contentFits = layout.fits
             layoutMessageCount = messages.count
-            guard isVisible, !store.loading, !userScrolling, !preservesFocusedPosition,
+            // 履歴を読んでいる間は、続きの取得で末尾へ引き戻さない（最新の窓まで連続して取得しない）。
+            guard isVisible, !store.loading, !userScrolling, !preservesFocusedPosition, !store.viewingHistory,
                   previous.contentHeight != layout.contentHeight || previous.viewportHeight != layout.viewportHeight ||
                   previous.topInset != layout.topInset || previous.bottomInset != layout.bottomInset else { return }
             if parentID == nil {
@@ -350,7 +382,7 @@ struct MessageList: View {
             showsLatestButton = state.showsLatestButton
         }
         .onChange(of: positionKey, initial: true) { _, _ in
-            guard isVisible, !messages.isEmpty, !store.loading, parentID != nil || readStateLoaded else { return }
+            guard isVisible, !messages.isEmpty, !store.loading, parentID != nil || readStateLoaded, !awaitingBoundary else { return }
             if let focused = scrollTarget, messages.contains(where: { $0.id == focused }) {
                 positionFocusedMessage(focused)
             } else if parentID == nil, !positionedUnread, !store.showingCachedMessages, !preservesFocusedPosition,
@@ -408,8 +440,9 @@ struct MessageList: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if positionedInitialMessages, showsLatestButton, !messages.isEmpty {
+            if positionedInitialMessages, showsLatestButton || store.viewingHistory, !messages.isEmpty {
                 Button {
+                    if store.viewingHistory { store.closeHistory(); return }
                     guard let last = messages.last else { return }
                     viewport.pendingRevision = nil
                     viewport.pendingAnchor = nil
@@ -456,6 +489,9 @@ struct MessageList: View {
             let epoch = readRequest.generation
             guard appliedReadRequest != readRequest || !readStateLoaded else { return }
             appliedReadRequest = readRequest
+            boundaryResolved = false
+            boundaryRequested = false
+            boundaryMessageID = nil
             initialReadState = nil
             readStateLoaded = false
             positionedInitialMessages = false
@@ -478,6 +514,18 @@ struct MessageList: View {
             }
             readStateLoaded = true
         }
+        .task(id: mayHaveOlderUnread) { await resolveUnreadBoundary() }
+        // 最初の未読へ移った（履歴を開いた）ときは未読の位置へ、最新へ戻ったときは末尾へ、位置決めをやり直す。
+        .onChange(of: store.historyOpenEpoch) { _, _ in
+            // 履歴の取得中にユーザーが動かしたときは、自動の移動をしない。
+            guard !scrolledBeforeSettled else { return }
+            preservesFocusedPosition = false; followsLatestIntent = false
+            positionedInitialMessages = false; positionedUnread = false; scrolledBeforeSettled = false
+        }
+        .onChange(of: store.historyCloseEpoch) { _, _ in
+            preservesFocusedPosition = false; followsLatestIntent = true
+            positionedInitialMessages = false; positionedUnread = true
+        }
         .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
         .onDisappear { noticeReader.display([], in: workspace.inbox) }
         .task(id: readID) {
@@ -493,6 +541,29 @@ struct MessageList: View {
         .onChange(of: selectedActionsAvailable) { _, available in
             if !available, selectedMessage != nil { workspace.presentedSheet = nil }
         }
+    }
+
+    /// 読み込んだ 50 件に最初の未読がないとき、サーバーの境界へ移る。境界を確認できなければ従来どおり末尾から表示する。
+    private func resolveUnreadBoundary() async {
+        guard mayHaveOlderUnread, !boundaryRequested, !boundaryResolved else { return }
+        boundaryRequested = true
+        let epoch = store.accessGeneration
+        do {
+            let state = try await workspace.client.readState(channelID: store.channel.id, allowCached: false, boundary: true)
+            try Task.checkCancellation()
+            // 取得の間にユーザーが動かした・会話の権限が変わった場合は移動しない。
+            if epoch == store.accessGeneration, !scrolledBeforeSettled, !userScrolling, !store.viewingHistory,
+               store.focusedMessageID == nil, !preservesFocusedPosition, let boundary = state.unread_boundary {
+                // 履歴と未読の区切りは、同じ既読状態（境界の応答）から決める。
+                initialReadState = state
+                boundaryMessageID = boundary.id
+                store.openHistory(around: boundary.id, createdAt: boundary.created_at)
+            }
+        } catch {
+            guard !Task.isCancelled else { boundaryRequested = false; return }
+            if case ZooError.expiredSession = error { workspace.report(error) }
+        }
+        boundaryResolved = true
     }
 
     private struct ReadRequest: Equatable {

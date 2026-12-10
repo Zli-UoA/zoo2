@@ -220,10 +220,14 @@ struct NativeChatClient: ChatClient {
             receive(ChannelNotificationSnapshot(rows: rows, transactionIDs: transactionIDs, freshSnapshot: freshSnapshot))
         }
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         let id = try segment(channelID)
         if sync?.isRevoked(id) == true { _ = try await channel(id: id) }
         let path = "api/channels/\(id)/read-state"
+        // 境界は保存せず、オフラインでも保存済みの値を信用しない。
+        if boundary {
+            return try await cachedGet(path, query: ["boundary": "1"], channelID: id, allowCached: false, allowOfflineFallback: false)
+        }
         return try await cachedGet(path, channelID: id, allowCached: allowCached)
     }
     func attachmentURL(id: String) async throws -> URL {
@@ -473,7 +477,7 @@ struct NativeChatClient: ChatClient {
         try sync?.check(channelID: id, channelVersion: version)
         // 全履歴や端末のキャッシュではなく、サーバーの最新の親投稿を1件だけ取得する。
         let data = try await api.data("api/shapes/messages", query: [
-            "channel_id": id, "offset": "-1", "log": "changes_only", "replica": "full",
+            "channel_id": id, "offset": "-1", "log": "changes_only",
             "subset__where": "parent_id IS NULL AND deleted_at IS NULL",
             "subset__order_by": "created_at DESC, id DESC", "subset__limit": "1"
         ])

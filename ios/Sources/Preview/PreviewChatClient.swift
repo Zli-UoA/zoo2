@@ -489,7 +489,7 @@ final class PreviewChatClient: ChatClient {
         }
         throw CancellationError()
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-read-retry"), !failedReadOnce {
             failedReadOnce = true
             throw URLError(.notConnectedToInternet)
@@ -662,19 +662,33 @@ final class PreviewChatClient: ChatClient {
             try await observeMessages(channelID: channelID) { receive(MessageFeedSnapshot(messages: $0)) }
             return
         }
-        if request.limit > 50 { await PreviewTestControl.waitForHistory(); try Task.checkCancellation() }
-        historyLimits[request.key] = request.limit
+        let demand = request.demand ?? MessageFeedDemand(request)
+        // 取得済みの件数を超える窓の要求は、画面テストが解放するまで待たせる。
+        var allowed = 50
+        let gate = Task { @MainActor in
+            for await _ in demand.subscribe() where demand.windows.values.contains(where: { $0.limit > 50 }) {
+                await PreviewTestControl.waitForHistory()
+                allowed = .max
+                return
+            }
+        }
+        defer { gate.cancel() }
+        if demand.windows.values.contains(where: { $0.limit > 50 }) { await PreviewTestControl.waitForHistory(); allowed = .max }
         try await observeMessages(channelID: channelID) { rows in
             let rows = rows ?? []
             var selected = Set<String>()
-            for (key, limit) in self.historyLimits {
-                let parent = key == "root" ? nil : key
-                selected.formUnion(rows.filter { $0.parent_id == parent }.suffix(limit).map(\.id))
-                if let parent { selected.insert(parent) }
+            var windows: [String: MessageWindow] = [:]
+            for window in demand.windows.values {
+                let limit = min(window.limit, allowed)
+                self.historyLimits[window.parentID ?? "root"] = limit
+                let count = rows.filter { $0.parent_id == window.parentID }.count
+                windows[window.parentID ?? "root"] = MessageWindow(parentID: window.parentID, limit: limit, hasMore: count > limit)
+                selected.formUnion(rows.filter { $0.parent_id == window.parentID }.suffix(limit).map(\.id))
+                if let parent = window.parentID { selected.insert(parent) }
             }
-            let count = rows.filter { $0.parent_id == request.parentID }.count
+            let active = windows[demand.activeKey]
             receive(MessageFeedSnapshot(messages: rows.filter { selected.contains($0.id) },
-                                        hasMore: count > request.limit, loadedLimit: request.limit))
+                                        hasMore: active?.hasMore ?? false, loadedLimit: active?.limit ?? 0, windows: windows))
         }
     }
 
