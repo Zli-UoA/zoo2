@@ -241,6 +241,15 @@ final class SyncSession {
         }
     }
 
+    /// 旧形式（`replica=full` で作った同期位置）の記録を、この接続で 1 回だけ消す。新しい形式のキーでは読まない。
+    private var removedLegacyKeys: Set<String> = []
+    func removeLegacy(_ key: String) async {
+        guard removedLegacyKeys.insert(key).inserted else { return }
+        // 記録があるときだけ消す（毎回の保存を避ける）。
+        guard let existing = try? await cache.load(key, lease: lease), existing != nil else { return }
+        try? await cache.remove(key, lease: lease)
+    }
+
     func close() -> Task<Void, Error> {
         active = false
         for download in attachmentDownloads.values { download.task.cancel() }

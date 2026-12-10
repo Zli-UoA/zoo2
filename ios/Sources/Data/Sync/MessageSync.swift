@@ -160,19 +160,24 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     var needsRefetch: Bool?
 
     var query: [String: String] {
-        shape.query.merging(["log": "changes_only", "replica": "full"]) { _, value in value }
+        shape.query.merging(["log": "changes_only"]) { _, value in value }
     }
 
     mutating func apply(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws {
+        if response.statusCode == 409 { try apply(events: [], response: response, onEncrypted: onEncrypted); return }
+        try HTTPTransport.check(data, response)
+        try apply(events: data.isEmpty ? [] : JSONDecoder().decode([ShapeEvent].self, from: data), response: response, onEncrypted: onEncrypted)
+    }
+
+    /// 応答を一度だけ復号した行の列を直接受け取る（SSE の 1 回分を JSON へ戻して読み直さない）。状態コードは確認済みとする。
+    mutating func apply(events: [ShapeEvent], response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws {
         if response.statusCode == 409 {
             self = MessageSyncState()
             shape.reset(handle: response.value(forHTTPHeaderField: "electric-handle"))
             shape.offset = "now"
             return
         }
-        try HTTPTransport.check(data, response)
         shape.isLive = false
-        let events = data.isEmpty ? [] : try JSONDecoder().decode([ShapeEvent].self, from: data)
         if events.contains(where: { $0.headers.control == "must-refetch" }) {
             self = MessageSyncState()
             return
@@ -199,7 +204,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
                 case "insert", "update":
                     guard let value = event.value else { throw ZooError.invalidResponse }
                     let row = (shape.rows[key] ?? [:]).merging(value) { _, value in value }
-                    // replica=fullでも未取得の古い行は増やさず、表示している範囲だけを保持する。
+                    // replica=defaultの更新は変更列だけを持つ。保持している行にだけ重ね、窓の外の行は増やさない。
                     if shape.rows[key] != nil || includes(row) {
                         shape.rows[key] = row
                         shape.recordTags(event.headers, key: key)
@@ -256,13 +261,32 @@ extension JSONValue {
     var text: String? { if case .string(let value) = self { value } else { nil } }
 }
 
+/// 行ごとに復号結果を覚え、変わった行だけを復号する（表示のたびに全行を JSON へ戻して読み直さない）。
+@MainActor final class MessageRowCache {
+    private var entries: [String: (row: [String: JSONValue], message: Message)] = [:]
+
+    func decode(_ rows: [String: [String: JSONValue]]) async throws -> [Message] {
+        let changed = rows.filter { entries[$0.key]?.row != $0.value }
+        if !changed.isEmpty {
+            for (key, message) in try await decodeKeyedRows(changed) { entries[key] = (rows[key] ?? [:], message) }
+        }
+        if entries.count > rows.count { entries = entries.filter { rows[$0.key] != nil } }
+        return rows.keys.compactMap { entries[$0]?.message }
+    }
+}
+
+@concurrent private func decodeKeyedRows(_ rows: [String: [String: JSONValue]]) async throws -> [String: Message] {
+    let decoder = JSONDecoder(), encoder = JSONEncoder()
+    return try rows.mapValues { try decoder.decode(Message.self, from: encoder.encode($0)) }
+}
+
 /// 同期状態を参照型で持つ。取得の往復（await）をまたいで書き込み権を持たず、ライブ更新と窓の取得を交互に進める。
 @MainActor final class MessageStateBox {
     var value: MessageSyncState { didSet { revision += 1 } }
     private(set) var revision = 0
     /// 窓の取得中は、届いたライブ更新を貯めて、窓の更新後に適用する。
     var busy = 0
-    var buffered: [(Data, HTTPURLResponse)] = []
+    var buffered: [(ElectricBatch, HTTPURLResponse)] = []
     /// ライブの読み取り中。窓の追加取得はこの間だけ、読み取りと並行して行う。
     var reading = false
     var job: Task<Void, Never>?
@@ -278,7 +302,9 @@ struct MessageSync {
     let api: APIClient
     let sync: SyncSession
     let channelID: String
-    var key: String { "messages-v1:" + channelID }
+    /// `replica=default` の同期位置。旧形式（`messages-v1:`、`replica=full`）は読まず、消す。
+    var key: String { "messages-v2:" + channelID }
+    private var legacyKey: String { "messages-v1:" + channelID }
 
     func observe(_ request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws {
         // 窓の追加取得を並行して進めるため、表示への通知を別のタスクからも呼べるようにする（呼び出しの間だけ有効）。
@@ -300,6 +326,8 @@ struct MessageSync {
             }
         }
         let demand = request.demand ?? MessageFeedDemand(request)
+        let rowCache = MessageRowCache()
+        if !request.encrypted { await sync.removeLegacy(legacyKey) }
         // 保存済みの窓の件数までは、取り直さずに維持する。
         for (key, window) in demand.windows { demand.want(parentID: window.parentID, limit: restored?.windows[key]?.limit ?? 0) }
         let box = MessageStateBox(restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState())
@@ -326,7 +354,7 @@ struct MessageSync {
                                        hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows)
         }
         @MainActor func publish(_ value: MessageSyncState, fromCache: Bool) async throws {
-            let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
+            let messages = try await rowCache.decode(value.shape.rows)
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
             let saved = fromCache || request.encrypted || savedState == value
@@ -337,7 +365,7 @@ struct MessageSync {
         }
         // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
         @MainActor func publishEarly(_ value: MessageSyncState) async throws {
-            let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
+            let messages = try await rowCache.decode(value.shape.rows)
             try sync.check(channelID: channelID, channelVersion: version)
             let next = snapshot(value, messages: messages, fromCache: false, settled: false, persisted: true)
             visibleSnapshot = next
@@ -362,12 +390,12 @@ struct MessageSync {
             }
         }
         /// ライブの 1 回分を反映して表示する。反映の間に窓の取得が状態を変えたら、最新の状態から計算し直す。
-        @MainActor func commitLive(_ data: Data, _ response: HTTPURLResponse, buffering: Bool) async throws {
+        @MainActor func commitLive(_ batch: ElectricBatch, _ response: HTTPURLResponse, buffering: Bool) async throws {
             while true {
                 let revision = box.revision
-                let next = try await updateMessageState(box.value, data: data, response: response)
+                let next = try await updateMessageState(box.value, batch: batch, response: response)
                 try sync.check(channelID: channelID, channelVersion: version)
-                if buffering, box.busy > 0 { box.buffered.append((data, response)); return }
+                if buffering, box.busy > 0 { box.buffered.append((batch, response)); return }
                 guard revision == box.revision else { continue }
                 box.value = next
                 if next.shape.isLive {
@@ -409,8 +437,8 @@ struct MessageSync {
                     try sync.check(channelID: channelID, channelVersion: version)
                     // 貯めた更新を順に反映する（反映中に届いた更新も、順序を守るため貯める）。
                     while !box.buffered.isEmpty {
-                        let (data, response) = box.buffered.removeFirst()
-                        try await commitLive(data, response, buffering: false)
+                        let (batch, response) = box.buffered.removeFirst()
+                        try await commitLive(batch, response, buffering: false)
                     }
                     // 取得した窓があるときだけ、新しい窓を表示へ反映する（需要が満たされていれば通知しない）。
                     if fetched, box.value.shape.isLive { try await publish(box.value, fromCache: false) }
@@ -480,8 +508,8 @@ struct MessageSync {
                 let started = ContinuousClock.now
                 do {
                     let reading = Task { @MainActor in
-                        try await ElectricTransport(api: api).read("api/shapes/messages", query: query, sse: useSSE) { data, response in
-                            try await commitLive(data, response, buffering: true)
+                        try await ElectricTransport(api: api).readBatches("api/shapes/messages", query: query, sse: useSSE) { batch, response in
+                            try await commitLive(batch, response, buffering: true)
                         }
                     }
                     box.readTask = reading
@@ -592,5 +620,15 @@ struct MessageSync {
                                            response: HTTPURLResponse) async throws -> MessageSyncState {
     var state = original
     try state.apply(data, response: response)
+    return state
+}
+
+@concurrent private func updateMessageState(_ original: MessageSyncState, batch: ElectricBatch,
+                                           response: HTTPURLResponse) async throws -> MessageSyncState {
+    var state = original
+    switch batch {
+    case .raw(let data): try state.apply(data, response: response)
+    case .events(let events): try state.apply(events: events, response: response)
+    }
     return state
 }

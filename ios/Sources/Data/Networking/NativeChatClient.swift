@@ -473,7 +473,7 @@ struct NativeChatClient: ChatClient {
         try sync?.check(channelID: id, channelVersion: version)
         // 全履歴や端末のキャッシュではなく、サーバーの最新の親投稿を1件だけ取得する。
         let data = try await api.data("api/shapes/messages", query: [
-            "channel_id": id, "offset": "-1", "log": "changes_only", "replica": "full",
+            "channel_id": id, "offset": "-1", "log": "changes_only",
             "subset__where": "parent_id IS NULL AND deleted_at IS NULL",
             "subset__order_by": "created_at DESC, id DESC", "subset__limit": "1"
         ])

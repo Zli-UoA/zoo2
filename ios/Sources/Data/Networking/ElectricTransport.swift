@@ -44,6 +44,23 @@ struct ElectricSSEParser: Sendable {
 struct ElectricTransport {
     let api: APIClient
 
+    /// `read` と同じ読み取りで、SSE の 1 回分を復号済みの行のまま渡す（JSON へ戻して読み直さない）。
+    func readBatches(_ path: String, query: [String: String], sse: Bool,
+                     receive: @MainActor (ElectricBatch, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
+        var query = query
+        if sse { query["live_sse"] = "true" }
+        var request = try await api.request(path, query: query)
+        if sse {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            return try await api.transport.consumeElectricSSEBatches(request, receive: receive)
+        } else {
+            let (data, response) = try await api.transport.send(request)
+            try Task.checkCancellation()
+            try await receive(.raw(data), response)
+            return .complete
+        }
+    }
+
     func read(_ path: String, query: [String: String], sse: Bool,
               receive: @MainActor (Data, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
         var query = query
@@ -61,15 +78,31 @@ struct ElectricTransport {
     }
 }
 
+/// 受け取った 1 回分。SSE は復号済みの行を渡し、JSON の応答（409・ロングポーリング）は本文のまま渡す。
+enum ElectricBatch: Sendable {
+    case raw(Data)
+    case events([ShapeEvent])
+}
+
 extension HTTPTransport {
     @concurrent func consumeElectricSSE(_ request: URLRequest,
                                         receive: @MainActor @Sendable (Data, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
+        try await consumeElectricSSEBatches(request) { batch, response in
+            switch batch {
+            case .raw(let data): try await receive(data, response)
+            case .events(let events): try await receive(try JSONEncoder().encode(events), response)
+            }
+        }
+    }
+
+    @concurrent func consumeElectricSSEBatches(_ request: URLRequest,
+                                               receive: @MainActor @Sendable (ElectricBatch, HTTPURLResponse) async throws -> Void) async throws -> ElectricReadResult {
         let (bytes, rawResponse) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let response = rawResponse as? HTTPURLResponse else { throw ZooError.invalidResponse }
         if response.statusCode == 409 {
             try Task.checkCancellation()
-            try await receive(Data(), response)
+            try await receive(.raw(Data()), response)
             return .complete
         }
         try Self.check(Data(), response)
@@ -81,7 +114,7 @@ extension HTTPTransport {
                 guard data.count <= 64 * 1024 * 1024 else { throw ZooError.invalidResponse }
             }
             try Task.checkCancellation()
-            try await receive(data, response)
+            try await receive(.raw(data), response)
             return .longPolling
         }
         try await withTaskCancellationHandler {
@@ -98,7 +131,7 @@ extension HTTPTransport {
                 pendingBytes += data.count
                 guard pendingBytes <= 64 * 1024 * 1024 else { throw ZooError.invalidResponse }
                 if event.headers.control == "must-refetch" {
-                    try await receive(try JSONEncoder().encode(events), response)
+                    try await receive(.events(events), response)
                     return
                 }
                 guard event.headers.control == "up-to-date" else { continue }
@@ -111,7 +144,7 @@ extension HTTPTransport {
                 guard let batchResponse = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers) else {
                     throw ZooError.invalidResponse
                 }
-                try await receive(try JSONEncoder().encode(events), batchResponse)
+                try await receive(.events(events), batchResponse)
                 receivedBatch = true
                 events.removeAll(keepingCapacity: true)
                 pendingBytes = 0

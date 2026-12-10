@@ -636,7 +636,7 @@ struct PersistentSyncIntegrationTests {
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         state.shape.rows = ["k1": syncRow(1)]
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
         defer { started.continuation.finish(); release.continuation.finish() }
         harness.stub { _ in
@@ -672,7 +672,7 @@ struct PersistentSyncIntegrationTests {
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         state.shape.rows = ["k1": syncRow(1)]
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         try await sync.store(state, key: key, channelID: syncChannel)
         saves.withLock { $0 = 0 }
         let requests = Mutex(0)
@@ -834,7 +834,7 @@ struct PersistentSyncIntegrationTests {
         #expect(snapshots.first?.messages?.count == 1)
         // 追いつきの1往復目より前に表示し、その状態は保存しない。
         #expect(calls.withLock { $0.subsets } == 1)
-        #expect(try await sync.load("messages-v1:" + syncChannel, as: MessageSyncState.self) == nil)
+        #expect(try await sync.load("messages-v2:" + syncChannel, as: MessageSyncState.self) == nil)
     }
 
     @Test("people は同じチャンネルの人だけを scope=shared で取得し、allPeople は全件を取得する")
@@ -864,7 +864,7 @@ struct PersistentSyncIntegrationTests {
         _ = try state.addSnapshot(subsetData([1]), response: syncResponse())
         state.shape.rows["k1"]?["content"] = .string(content)
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         try await sync.store(state, key: key, channelID: syncChannel)
         harness.stub { _ in throw URLError(.notConnectedToInternet) }
         for _ in 0..<2 {
@@ -888,7 +888,7 @@ struct PersistentSyncIntegrationTests {
         let harness = try ChatHarness()
         defer { harness.close() }
         let sync = try await session(harness)
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         var state = MessageSyncState()
         state.shape.handle = "h"
         state.shape.offset = "100_0"
@@ -966,7 +966,7 @@ struct PersistentSyncIntegrationTests {
         })
         let lease = try await cache.activate(connection: "connection", user: syncUser)
         let sync = SyncSession(cache: cache, lease: lease)
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         var state = MessageSyncState()
         state.shape.handle = "h"
         state.shape.offset = "100_0"
@@ -1022,7 +1022,7 @@ struct PersistentSyncIntegrationTests {
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         _ = try state.addSnapshot(subsetData([1]), response: syncResponse())
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
         let directory = try #require(FileManager.default.contentsOfDirectory(
             at: url.appendingPathExtension("permissions"), includingPropertiesForKeys: nil).first)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
@@ -1272,7 +1272,7 @@ struct PersistentSyncIntegrationTests {
         defer { harness.close() }
         let sync = try await session(harness)
         let version = sync.channelVersion(syncChannel)
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         try await sync.store("秘密になる前の本文", key: key, channelID: syncChannel, channelVersion: version)
         let channel = Channel(id: syncChannel, channel_name: "暗号化", is_private: true, is_dm: false, encrypted: true)
         harness.stub { _ in (200, [:], try JSONEncoder().encode(channel)) }
@@ -1661,7 +1661,7 @@ struct PersistentSyncIntegrationTests {
         var state = MessageSyncState()
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        if messages { try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel) }
+        if messages { try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel) }
         else { try await sync.store(state.shape, key: "shape:api/shapes/messages|channel_id=" + syncChannel, channelID: syncChannel) }
         let requests = Mutex((sse: 0, plain: 0))
         harness.stub { request in
@@ -1749,7 +1749,7 @@ struct PersistentSyncIntegrationTests {
         var cached = MessageSyncState()
         cached.shape.handle = "h"; cached.shape.offset = "100_0"; cached.shape.isLive = true
         _ = try cached.addSnapshot(subsetData([1]), response: syncResponse())
-        let key = "messages-v1:" + syncChannel
+        let key = "messages-v2:" + syncChannel
         try await sync.store(cached, key: key, channelID: syncChannel)
         let original = try #require(await sync.cache.load(key, lease: sync.lease))
         harness.stub { request in
@@ -1817,7 +1817,7 @@ struct PersistentSyncIntegrationTests {
         #expect(values.filter { $0["subset__where"] != nil }.count == 2)
         #expect(values.filter { $0["offset"] == "now" }.count == 1)
         #expect(!values.contains { $0["offset"] == "-1" })
-        if encrypted { #expect(try await sync.cache.load("messages-v1:" + syncChannel, lease: sync.lease) == nil) }
+        if encrypted { #expect(try await sync.cache.load("messages-v2:" + syncChannel, lease: sync.lease) == nil) }
     }
 
     @Test("暗号化履歴500件は10回で読み、一覧へ戻った後は最初の50件から再開する", arguments: [false, true])
@@ -1871,7 +1871,7 @@ struct PersistentSyncIntegrationTests {
             #expect(store.messages.count == page * 50)
             #expect(subsets.withLock { $0 } == page)
         }
-        #expect(try await sync.cache.load("messages-v1:" + syncChannel, lease: sync.lease) == nil)
+        #expect(try await sync.cache.load("messages-v2:" + syncChannel, lease: sync.lease) == nil)
         let thread = ChatRoute.thread(channelID: channel.id, parentID: syncRow(500)["id"]!.text!, focusComposer: false)
         if directMessage { workspace.dmPath.append(thread); workspace.dmPath.removeLast() }
         else { workspace.channelPath.append(thread); workspace.channelPath.removeLast() }
@@ -1891,6 +1891,70 @@ struct PersistentSyncIntegrationTests {
 
     @MainActor private final class FeedLog { var snapshots: [MessageFeedSnapshot] = [] }
 
+    @Test("replica=defaultの部分更新は保持中の行へ重ね、窓の外の行は増やさない")
+    func partialUpdatesMergeIntoHeldRows() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        state.shape.rows = ["k1": syncRow(1)]
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
+        let requests = Mutex(0)
+        let queries = Mutex<[[String: String]]>([])
+        let held = try #require(syncRow(1)["id"]?.text)
+        let edit = try JSONEncoder().encode([
+            JSONValue.object(["key": .string("k1"), "headers": .object(["operation": .string("update")]),
+                              "value": .object(["id": .string(held), "content": .string("編集後")])]),
+            .object(["key": .string("k9"), "headers": .object(["operation": .string("update")]),
+                     "value": .object(["id": .string("99999999-9999-4999-8999-999999999999"), "content": .string("窓の外")])]),
+            .object(["headers": .object(["control": .string("up-to-date")])])
+        ])
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            queries.withLock { $0.append(query) }
+            let count = requests.withLock { $0 += 1; return $0 }
+            if count >= 3 { throw URLError(.cancelled) }
+            return (200, ["electric-handle": "h", "electric-offset": count == 1 ? "100_0" : "101_0", "electric-up-to-date": "true"],
+                    count == 1 ? Data(#"[{"headers":{"control":"up-to-date"}}]"# .utf8) : edit)
+        }
+        let log = FeedLog()
+        await #expect(throws: URLError.self) {
+            try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) { log.snapshots.append($0) }
+        }
+        let last = try #require(log.snapshots.last?.messages)
+        #expect(last.count == 1 && last.first?.content == "編集後")
+        // 変更列だけの更新で足りるよう、replica=full は要求しない。
+        #expect(queries.withLock { $0 }.allSatisfy { $0["replica"] != "full" })
+    }
+
+    @Test("旧形式（replica=full）の同期位置は使わず、1 回だけ消す")
+    func legacyStateIsNotReused() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "old"; state.shape.offset = "100_0"; state.shape.isLive = true
+        state.shape.rows = ["k1": syncRow(1)]
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
+        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        let handles = Mutex<[String]>([])
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            handles.withLock { $0.append(query["handle"] ?? "") }
+            throw URLError(.cancelled)
+        }
+        let log = FeedLog()
+        await #expect(throws: URLError.self) {
+            try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) { log.snapshots.append($0) }
+        }
+        #expect(handles.withLock { $0 }.allSatisfy { $0 != "old" })
+        #expect(log.snapshots.isEmpty)
+        #expect(try await sync.load("messages-v1:" + syncChannel, as: MessageSyncState.self) == nil)
+    }
+
+
     @Test("スレッドの窓を追加しても購読を張り直さず、取得中に届いた新着は窓の更新後に反映する")
     func demandAddsWindowWithoutReconnecting() async throws {
         let harness = try ChatHarness()
@@ -1900,7 +1964,7 @@ struct PersistentSyncIntegrationTests {
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         state.shape.rows = ["k1": syncRow(1)]
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
-        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
         let parentID = try #require(syncRow(1)["id"]?.text)
         let live = Mutex(0), subsets = Mutex(0)
         let liveStarted = AsyncStream<Void>.makeStream(), releaseLive = AsyncStream<Void>.makeStream()
@@ -1970,7 +2034,7 @@ struct PersistentSyncIntegrationTests {
         _ = try state.addSnapshot(subsetData(Array(51...150)), response: syncResponse())
         state.windows["root"] = MessageWindow(parentID: nil, limit: 100, hasMore: true,
                                                oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(51)["id"]?.text)
-        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let ready = AsyncStream<Bool>.makeStream()
