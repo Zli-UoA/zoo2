@@ -464,20 +464,26 @@ export function effectiveLevel(
 export type SendReason = "link" | "crowd" | "cpu";
 
 /**
- * The level actually sent and what lowered it, for the status panel. The same caps as `effectiveLevel`,
- * split by cause.
+ * The level actually sent and what lowered it, for the status panel. Each cause has its own cap (the
+ * link's level; `medium` with three or more peers; one more step when the CPU is short), the level sent
+ * is the lowest of them (as `effectiveLevel`), and every cause whose cap reaches that level is a reason.
  */
 export function explainSendLevel(
   level: QualityLevel,
   peerCount: number,
   cpuLimited = false,
 ): { level: QualityLevel; reasons: SendReason[] } {
-  const crowd = effectiveLevel(level, peerCount);
+  const crowded = peerCount >= CROWD_PEERS;
+  const caps: [SendReason, QualityLevel][] = [
+    ["link", level],
+    ["crowd", crowded ? "medium" : "high"],
+    ["cpu", cpuLimited ? (crowded ? "low" : "medium") : "high"],
+  ];
   const effective = effectiveLevel(level, peerCount, cpuLimited);
-  const reasons: SendReason[] = [];
-  if (level !== "high") reasons.push("link");
-  if (crowd !== level) reasons.push("crowd");
-  if (effective !== crowd) reasons.push("cpu");
+  const reasons =
+    effective === "high"
+      ? []
+      : caps.filter(([, cap]) => cap === effective).map(([reason]) => reason);
   return { level: effective, reasons };
 }
 

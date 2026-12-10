@@ -50,11 +50,13 @@ export interface SentVideoDiagnostics extends Omit<OutboundVideo, "mid" | "track
   level: SendLevel | null;
   /** 段階を下げている理由。 */
   reasons: SendReason[];
-  /** 相手がこの映像を表示していないので、止めている。 */
+  /** 相手（受信側）が止めるよう頼んだので、止めている（表示していない・受信の不調）。 */
   pausedByReceiver: boolean;
 }
 
 export interface SendDiagnostics {
+  /** メッシュ（相手ごとに送信を調整する）か、SFU か。 */
+  mode: "mesh" | "sfu";
   /** 音声の保護で Opus にかけている上限（bps）。かけていなければ null。 */
   audioCapBps: number | null;
   video: SentVideoDiagnostics[];

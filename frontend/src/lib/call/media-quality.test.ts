@@ -709,16 +709,19 @@ describe("effectiveLevel", () => {
 });
 
 describe("explainSendLevel", () => {
-  it("実際に送る段階と、下げた理由（回線・人数・CPU）を分けて返す", () => {
+  it("実際に送る段階と、その段階まで下げている理由（回線・人数・CPU）をすべて返す", () => {
     expect(explainSendLevel("high", 1)).toEqual({ level: "high", reasons: [] });
     expect(explainSendLevel("low", 1)).toEqual({ level: "low", reasons: ["link"] });
     expect(explainSendLevel("high", 3)).toEqual({ level: "medium", reasons: ["crowd"] });
     expect(explainSendLevel("high", 1, true)).toEqual({ level: "medium", reasons: ["cpu"] });
-    expect(explainSendLevel("medium", 3, true)).toEqual({
-      level: "low",
+    // 回線と人数が同じ上限なら、両方を理由にする
+    expect(explainSendLevel("medium", 3)).toEqual({ level: "medium", reasons: ["link", "crowd"] });
+    expect(explainSendLevel("medium", 1, true)).toEqual({
+      level: "medium",
       reasons: ["link", "cpu"],
     });
-    // 回線ですでに十分下がっていれば、人数や CPU は理由にしない
+    // 一番低い上限をかけている理由だけ（人数の medium より、CPU の low が効いている）
+    expect(explainSendLevel("medium", 3, true)).toEqual({ level: "low", reasons: ["cpu"] });
     expect(explainSendLevel("audio", 3, true)).toEqual({ level: "audio", reasons: ["link"] });
   });
 });

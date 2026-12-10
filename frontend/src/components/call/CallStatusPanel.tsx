@@ -48,14 +48,18 @@ const limitationKey = {
   other: "call.diagReasonOther",
 } as const;
 
-/** 送信の値と、下げているならその様子（2行目）。 */
-function SendRow({ label, value, note }: { label: string; value: string; note: string }) {
+/** 送信の値と、その下に、下げている様子（複数あれば行を分ける）。 */
+function SendRow({ label, value, notes }: { label: string; value: string; notes: string[] }) {
   return (
     <div className="flex items-baseline justify-between gap-3 text-xs">
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-right">
         <span className="block truncate font-medium">{value}</span>
-        <span className="block text-muted-foreground">{note}</span>
+        {notes.map((note) => (
+          <span key={note} className="block text-muted-foreground">
+            {note}
+          </span>
+        ))}
       </dd>
     </div>
   );
@@ -64,8 +68,10 @@ function SendRow({ label, value, note }: { label: string; value: string; note: s
 /** 自分からこの相手への送信を、回線・人数・CPU に合わせてどれだけ下げているか。 */
 function SendRows({ sending }: { sending: SendDiagnostics }) {
   const { t } = useTranslation();
-  const noteOf = (v: SentVideoDiagnostics): string => {
-    if (v.pausedByReceiver) return t("call.diagSendNotViewed");
+  const notesOf = (v: SentVideoDiagnostics): string[] => {
+    // 受信側の依頼（表示していない・受信の不調）で止めている。理由は依頼からは分からない
+    if (v.pausedByReceiver) return [t("call.diagSendRequested")];
+    const notes: string[] = [];
     if (v.level !== null && v.level !== "high") {
       const note =
         v.level === "audio"
@@ -73,18 +79,18 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
           : v.level === "paused"
             ? t(v.slot === "screen" ? "call.diagSendScreenPaused" : "call.diagSendPaused")
             : t(v.level === "low" ? "call.diagSendLow" : "call.diagSendMedium");
-      if (v.reasons.length === 0) return note;
       const reasons = v.reasons.map((r) => t(reasonKey[r])).join(t("call.diagReasonJoin"));
-      return t("call.diagSendBecause", { note, reasons });
+      notes.push(reasons ? t("call.diagSendBecause", { note, reasons }) : note);
     }
-    if (v.limitation) return t("call.diagSendBrowser", { reason: t(limitationKey[v.limitation]) });
-    return t("call.diagSendNormal");
+    // アプリの上限に加えて、ブラウザー自身も下げていれば並べて出す
+    if (v.limitation)
+      notes.push(t("call.diagSendBrowser", { reason: t(limitationKey[v.limitation]) }));
+    return notes.length > 0 ? notes : [t("call.diagSendNormal")];
   };
-  // 音声の上限は、回線ごとに調整するメッシュでだけ出す（SFU では映像の実際の値だけ）
-  const mesh = sending.video.some((v) => v.level !== null) || sending.audioCapBps !== null;
   return (
     <>
-      {mesh ? (
+      {/* 音声の上限は、相手ごとに調整するメッシュでだけ（映像の有無にかかわらず）出す */}
+      {sending.mode === "mesh" ? (
         <Row
           label={t("call.diagSendAudio")}
           value={
@@ -99,7 +105,7 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
           key={v.slot ?? i}
           label={t(v.slot ? slotKey[v.slot] : "call.diagSendVideo")}
           value={formatVideoSize(v)}
-          note={noteOf(v)}
+          notes={notesOf(v)}
         />
       ))}
     </>

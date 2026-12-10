@@ -35,6 +35,7 @@ const diagnostics: CallDiagnostics = {
       sessionId: "a",
       userId: "alice",
       sending: {
+        mode: "mesh",
         audioCapBps: 16384,
         video: [
           {
@@ -55,7 +56,7 @@ const diagnostics: CallDiagnostics = {
             width: 1280,
             height: 720,
             fps: 5,
-            limitation: null,
+            limitation: "bandwidth",
           },
         ],
       },
@@ -64,6 +65,7 @@ const diagnostics: CallDiagnostics = {
       sessionId: "b",
       userId: "bob",
       sending: {
+        mode: "mesh",
         audioCapBps: null,
         video: [
           {
@@ -89,6 +91,13 @@ const diagnostics: CallDiagnostics = {
         ],
       },
     }),
+    // 映像を交渉していない（音声だけの）メッシュの相手にも、音声の送信を出す
+    peer({
+      sessionId: "c",
+      userId: "carol",
+      sending: { mode: "mesh", audioCapBps: null, video: [] },
+    }),
+    peer({ sessionId: "d", userId: "sfu", sending: { mode: "sfu", audioCapBps: null, video: [] } }),
   ],
 };
 
@@ -114,9 +123,11 @@ it("相手ごとに、送信をどれだけ・なぜ下げているかを出す"
   // 回線と人数で、画面共有の画質を下げている
   expect(screen.getByText("1280×720 · 5 fps")).toBeDefined();
   expect(screen.getByText("画質を下げています（回線・人数）")).toBeDefined();
-  // アプリは下げていないが、ブラウザーが帯域に合わせて調整している
+  // アプリの上限とブラウザーの制限が重なれば、両方を出す。アプリは下げていなくても、ブラウザーの制限は出す
   expect(screen.getByText("640×360 · 15 fps")).toBeDefined();
-  expect(screen.getByText("ブラウザーが画質を調整しています（帯域）")).toBeDefined();
-  expect(screen.getByText("相手が表示していないため止めています")).toBeDefined();
-  expect(screen.getByText("下げていません")).toBeDefined();
+  expect(screen.getAllByText("ブラウザーが画質を調整しています（帯域）")).toHaveLength(2);
+  expect(screen.getByText("相手からの要求で止めています")).toBeDefined();
+  // 音声の送信は、メッシュの相手（Bob と、音声だけの Carol）にだけ出し、SFU には出さない
+  expect(screen.getAllByText("音声の送信")).toHaveLength(3);
+  expect(screen.getAllByText("下げていません")).toHaveLength(2);
 });
