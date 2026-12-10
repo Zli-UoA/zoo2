@@ -10,6 +10,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func channel(id: String) async throws -> Channel
     /// 同じチャンネルに参加している人（`scope=shared`）。
     func people() async throws -> [Person]
+    /// `fresh` が偽のときは、オフラインのため保存済みの共有ユーザーを返している。
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool)
     /// 全ユーザー。DM 作成・メンバー追加など、全員が必要な画面だけで使う。
     func allPeople() async throws -> [Person]
     /// `fresh` が偽のときは、オフラインのため保存済みの名簿を返している。
@@ -100,6 +102,7 @@ extension ChatClient {
         }
         return plaintext
     }
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) { (try await people(), true) }
     func allPeople() async throws -> [Person] { try await people() }
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) { (try await allPeople(), true) }
     func cachedDirectory() async throws -> [Person]? { nil }

@@ -96,7 +96,7 @@ struct StartZooSchemaCallIntent: AudioRecordingIntent, AudioPlaybackIntent {
             try audioVisualMode.validate()
             let workspace = try await AppSession.shared.prepareForShortcut()
             let actions = ShortcutActions(workspace: workspace)
-            let recipient = try await destination.resolve(in: actions.recipients())
+            let recipient = try await destination.resolve(in: actions.recipients(requiresCurrent: false))
             let person = try await actions.resolve(recipient)
             Self.logger.notice("通話相手を解決し、発信確認を要求します。")
             try await requestConfirmation(dialog: "Zooで\(person.name)（@\(person.user_name)）さんに音声通話を発信しますか？")

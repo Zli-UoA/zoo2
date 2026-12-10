@@ -36,7 +36,9 @@ struct ShortcutActions {
         "\(workspace.client.serverURL)|\(workspace.user.id)|\(personID)"
     }
 
-    func recipients() async throws -> [ShortcutRecipient] {
+    /// `requiresCurrent` は、名前で宛先を探すとき真にする。名簿の更新を確認できなければ失敗させる。
+    /// 選択済みの ID で引くときは偽にし、取得済みの名簿で照合する（送信前に `resolve` が有効性を確認する）。
+    func recipients(requiresCurrent: Bool = true) async throws -> [ShortcutRecipient] {
         try check()
         // Siriの宛先照合は同期済み一覧で行い、短時間のバックグラウンド実行で全件通信を始めない。
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
@@ -44,7 +46,10 @@ struct ShortcutActions {
         if workspace.hasLoaded {
             // 名前の一意性は最新の全件名簿で確認する（更新は最大 2 秒待つ）。
             // 最新を確認できないまま名前だけで宛先を確定しない（同名の別人への誤送信を防ぐ）。
-            guard await refreshDirectory(), let directory = workspace.directory else { throw URLError(.timedOut) }
+            if requiresCurrent {
+                guard await refreshDirectory() else { throw URLError(.timedOut) }
+            }
+            let directory = workspace.directory ?? workspace.people
             let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
             return try recipients(in: merged.people, aliases: merged.aliases)
         }

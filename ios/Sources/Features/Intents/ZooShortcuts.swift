@@ -24,14 +24,14 @@ struct ZooRecipientQuery: EntityStringQuery, EnumerableEntityQuery {
     init() { self.init { try await AppSession.shared.prepareForShortcut() } }
     init(prepare: @escaping @MainActor @Sendable () async throws -> WorkspaceStore) { self.prepare = prepare }
 
-    @MainActor private func recipients() async throws -> [ZooRecipientEntity] {
+    @MainActor private func recipients(requiresCurrent: Bool = true) async throws -> [ZooRecipientEntity] {
         let workspace = try await prepare()
-        return try await ShortcutActions(workspace: workspace).recipients().map(ZooRecipientEntity.init)
+        return try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: requiresCurrent).map(ZooRecipientEntity.init)
     }
 
     func entities(for identifiers: [String]) async throws -> [ZooRecipientEntity] {
         let ids = Set(identifiers)
-        return try await recipients().filter { ids.contains($0.id) }
+        return try await recipients(requiresCurrent: false).filter { ids.contains($0.id) }
     }
 
     func entities(matching string: String) async throws -> [ZooRecipientEntity] {

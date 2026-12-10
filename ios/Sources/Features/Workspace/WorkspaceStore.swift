@@ -77,7 +77,7 @@ final class WorkspaceStore {
     /// 全件名簿の取得に失敗した（共有ユーザーだけを表示している）。画面から再取得できる。
     private(set) var directoryFailed = false
     private var sessionToken = UUID()
-    private var peopleInFlight: Task<[Person], Error>?
+    private var peopleInFlight: Task<(people: [Person], fresh: Bool), Error>?
     /// 取得の開始順。共有ユーザーと全件名簿のどちらが新しいかは、応答の到着順ではなくこの開始順で決める。
     private var fetchClock = 0
     private var peopleInFlightStamp = 0
@@ -269,7 +269,7 @@ final class WorkspaceStore {
         // 共有ユーザーの同期は一覧・未読の反映を待たせない。完了後に別の世代ガードで反映する。
         // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
         let sharedPeople = peopleInFlight
-        let peopleTask = sharedPeople ?? Task { try await client.people() }
+        let peopleTask = sharedPeople ?? Task { try await client.peopleSnapshot() }
         if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
         let peopleStamp = peopleInFlightStamp
         peopleInFlight = peopleTask
@@ -338,6 +338,7 @@ final class WorkspaceStore {
         fetchClock += 1
         let stamp = fetchClock
         peopleDirectoryLoading = true
+        directoryLastFresh = false
         let task = Task { [weak self] in
             guard let self else { return }
             defer { if sessionToken == token { peopleDirectoryLoading = false } }
@@ -422,14 +423,14 @@ final class WorkspaceStore {
         prefetchTasks[channelID] = nil
     }
 
-    private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID, stamp: Int) async {
-        let result: Result<[Person], Error>
+    private func applyPeople(_ task: Task<(people: [Person], fresh: Bool), Error>, epoch: UUID, stamp: Int) async {
+        let result: Result<(people: [Person], fresh: Bool), Error>
         do { result = .success(try await task.value) } catch { result = .failure(error) }
         if peopleInFlight == task { peopleInFlight = nil }
         guard active, channelGeneration == epoch else { return }
-        let people: [Person]
+        let people: [Person], fresh: Bool
         switch result {
-        case .success(let value): people = value
+        case .success(let value): (people, fresh) = (value.people, value.fresh)
         case .failure(let error):
             // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
             if case ZooError.expiredSession = error { report(error) }
@@ -441,9 +442,10 @@ final class WorkspaceStore {
         self.people.merge(resolvedAuthors) { current, _ in current }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
         // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
-        if stamp >= peopleAppliedStamp { lastSharedPeople = people }
-        peopleAppliedStamp = max(peopleAppliedStamp, stamp)
-        if directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
+        // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
+        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
+        if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
+        if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
         if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
     }
