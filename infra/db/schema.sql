@@ -2888,12 +2888,15 @@ CREATE FUNCTION enqueue_emoji_display_scopes(changes jsonb) RETURNS void LANGUAG
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text)
+CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
 RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
+  -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
   SELECT 'message'::text,t.id FROM (
-    SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target
+    (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
+      ORDER BY m.id LIMIT batch)
     UNION
-    SELECT r.message_id FROM message_reactions r WHERE scope_kind='user_messages' AND r.user_id=scope_target
+    (SELECT r.message_id FROM message_reactions r WHERE scope_kind='user_messages' AND r.user_id=scope_target AND r.message_id>after_id
+      GROUP BY r.message_id ORDER BY r.message_id LIMIT batch)
   ) t
   UNION ALL
   SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
@@ -2917,7 +2920,7 @@ BEGIN
     WHERE kind NOT IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
-  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target)
+  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target,job.cursor_id,128)
     WHERE row_id>job.cursor_id ORDER BY row_id LIMIT 128 LOOP
     INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
     last_id := item.row_id;
