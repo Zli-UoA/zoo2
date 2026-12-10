@@ -95,6 +95,10 @@ struct ShortcutActions {
         else if let stored = try? await workspace.client.cachedDirectory() {
             for person in stored where pool[person.id] == nil { pool[person.id] = person }
         }
+        // 共有ユーザーだけに保存されている相手もあるため、保存済みの共有名簿も照合に使う。
+        if let shared = try? await workspace.client.cachedPeople() {
+            for person in shared where pool[person.id] == nil { pool[person.id] = person }
+        }
         var result = try recipients(in: Array(pool.values))
         let prefix = identifier("")
         for id in Set(identifiers) where id.hasPrefix(prefix) && !result.contains(where: { $0.id == id }) {
