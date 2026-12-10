@@ -144,15 +144,15 @@ export function createZoo(
 
   async function snapshot<Row>(
     name: "channels" | "messages",
-    params: Record<string, string>,
+    channelId: string | undefined,
+    subsets: Record<string, string>[],
     row: z.ZodType<Row>,
     limit: number,
     signal: AbortSignal,
   ) {
     await verifyBotToken(signal);
-    const { channel_id, ...subset } = params;
     const shapeParams: Record<string, string> = { log: "changes_only", replica: "full" };
-    if (channel_id) shapeParams.channel_id = channel_id;
+    if (channelId) shapeParams.channel_id = channelId;
 
     const initial = await app.shape(name, { ...shapeParams, offset: "now" }, signal);
     const handle = initial.headers.get("electric-handle");
@@ -160,15 +160,21 @@ export function createZoo(
     if (!handle || !offset || offset === "now" || offset === "-1") {
       throw new ToolError("Zoo did not provide a Shape position.");
     }
-    const response = await app.shape(name, {
-      ...shapeParams, ...subset, handle, offset, subset__limit: String(limit + 1),
-    }, signal);
-    if (response.headers.get("electric-handle") !== handle) {
-      throw new ToolError("Zoo changed the Shape position. Run the read again.");
-    }
     const message = z.object({ headers: z.object({ operation: z.literal("insert") }), value: row });
-    const { data } = z.object({ data: z.array(message).max(limit + 1) }).parse(await response.json());
-    return data.map(({ value }) => value);
+    const rows: Row[] = [];
+    for (const subset of subsets) {
+      const remaining = limit + 1 - rows.length;
+      if (remaining === 0) break;
+      const response = await app.shape(name, {
+        ...shapeParams, ...subset, handle, offset, subset__limit: String(remaining),
+      }, signal);
+      if (response.headers.get("electric-handle") !== handle) {
+        throw new ToolError("Zoo changed the Shape position. Run the read again.");
+      }
+      const { data } = z.object({ data: z.array(message).max(remaining) }).parse(await response.json());
+      rows.push(...data.map(({ value }) => value));
+    }
+    return rows;
   }
 
   return {
@@ -179,22 +185,28 @@ export function createZoo(
         params.subset__where = "id > $1";
         params.subset__params = JSON.stringify({ "1": after });
       }
-      const rows = await snapshot("channels", params, channelRow, limit, signal);
+      const rows = await snapshot("channels", undefined, [params], channelRow, limit, signal);
       return page(rows.map(({ id, channel_name, is_dm, is_private, archive_at }) => ({
         id, channel_name, is_dm, is_private, archived: archive_at !== null,
       })), limit, (channel) => channel.id);
     },
     async messages(channelId: string, limit: number, before: z.infer<typeof messageCursor> | undefined, signal: AbortSignal) {
-      const params: Record<string, string> = {
-        channel_id: channelId,
-        subset__order_by: "created_at DESC, id DESC",
-        subset__where: "deleted_at IS NULL",
-      };
-      if (before) {
-        params.subset__where += " AND (created_at < $1 OR (created_at = $1 AND id < $2))";
-        params.subset__params = JSON.stringify({ "1": before.created_at, "2": before.id });
-      }
-      const rows = await snapshot("messages", params, messageRow, limit, signal);
+      const base = { subset__order_by: "created_at DESC, id DESC", subset__where: "deleted_at IS NULL" };
+      // Electric 1.8.1 does not accept a row comparison. Read adjacent indexed ranges
+      // in order, using one Shape position and one combined page budget.
+      const subsets = before ? [
+        {
+          ...base,
+          subset__where: "deleted_at IS NULL AND created_at = $1 AND id < $2",
+          subset__params: JSON.stringify({ "1": before.created_at, "2": before.id }),
+        },
+        {
+          ...base,
+          subset__where: "deleted_at IS NULL AND created_at < $1",
+          subset__params: JSON.stringify({ "1": before.created_at }),
+        },
+      ] : [base];
+      const rows = await snapshot("messages", channelId, subsets, messageRow, limit, signal);
       if (rows.some((row) => row.channel_id !== channelId)) {
         throw new ToolError("Zoo returned a message outside the requested channel.");
       }

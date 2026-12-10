@@ -321,6 +321,10 @@ CREATE TABLE channel_read_states (
 CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
 
+-- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
+CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
+  WHERE deleted_at IS NULL;
+
 CREATE TABLE push_subscriptions (
   id text NOT NULL PRIMARY KEY,
   user_id text NOT NULL REFERENCES users (id) ON UPDATE CASCADE ON DELETE CASCADE,

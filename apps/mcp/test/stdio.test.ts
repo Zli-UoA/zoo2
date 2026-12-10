@@ -20,7 +20,9 @@ const encryptedChannel = uuid(3);
 const archivedChannel = uuid(4);
 const message = uuid(11);
 const olderMessage = uuid(10);
+const previousDayMessage = uuid(9);
 const date = "2026-12-10 10:00:00.000";
+const previousDay = "2026-12-09 10:00:00.000";
 const base = "/api/apps/v1";
 const shapePosition = { "electric-handle": "mock-handle", "electric-offset": "1_0" };
 
@@ -115,12 +117,15 @@ async function mockZoo(t: TestContext) {
       is_private: "t", is_dm: "f", archive_at: id === channel ? null : date,
       deleted_at: null, encrypted: "f", ignored: token,
     })).filter(({ id }) => !params["1"] || id > params["1"]);
-    const messageRows = [message, olderMessage].map((id) => ({
+    const messageRows = [message, olderMessage, previousDayMessage].map((id) => ({
       id, channel_id: behavior.nextSnapshot === "wrong channel" ? otherChannel : channel,
-      user_id: uuid(5), created_at: date,
+      user_id: uuid(5), created_at: id === previousDayMessage ? previousDay : date,
       parent_id: id === message ? olderMessage : null, deleted_at: null,
       content: id === message ? `prefix ${token} ${"x".repeat(3_000)}` : "older", metadata: token,
-    })).filter(({ id }) => !params["2"] || id < params["2"]);
+    })).filter(({ id, created_at }) => {
+      if (!params["1"]) return true;
+      return params["2"] ? created_at === params["1"] && id < params["2"] : created_at < params["1"];
+    });
     const rows = channels ? channelRows : query.get("channel_id") === archivedChannel ? [] : messageRows;
     const data = events(behavior.nextSnapshot === "too many rows"
       ? [...rows, ...rows]
@@ -221,21 +226,35 @@ test("read-only token pages channels and messages over current stdio", async (t)
   const older = await client.callTool({ name: "zoo_get_messages", arguments: {
     channel_id: channel, before: body.next_cursor, limit: 50,
   } });
-  assert.equal(JSON.parse(resultText(older)).entries[0].id, olderMessage);
+  assert.deepEqual(JSON.parse(resultText(older)).entries.map(({ id }: { id: string }) => id), [
+    olderMessage, previousDayMessage,
+  ]);
   assert.equal(JSON.parse(resultText(older)).next_cursor, null);
   const empty = await client.callTool({ name: "zoo_get_messages", arguments: { channel_id: archivedChannel } });
   assert.deepEqual(JSON.parse(resultText(empty)), { entries: [], next_cursor: null });
 
   assert.equal(zoo.requests.filter(({ path }) => path === `${base}/auth`).length, 1);
   const snapshots = zoo.requests.filter(({ query }) => query.has("subset__limit"));
-  assert.equal(snapshots.length, 5);
+  assert.equal(snapshots.length, 6);
   assert.equal(zoo.requests.filter(({ query }) => query.get("offset") === "now").length, 5);
   assert.ok(zoo.requests.every(({ query }) => !query.has("live") && !query.has("live_sse")));
   assert.equal(snapshots[2].query.get("subset__limit"), "2");
   assert.equal(snapshots[3].query.get("subset__limit"), "51");
   assert.equal(snapshots[3].query.get("subset__order_by"), "created_at DESC, id DESC");
-  assert.equal(snapshots[3].query.get("subset__where"), "deleted_at IS NULL AND (created_at < $1 OR (created_at = $1 AND id < $2))");
+  assert.equal(snapshots[3].query.get("subset__where"), "deleted_at IS NULL AND created_at = $1 AND id < $2");
   assert.deepEqual(JSON.parse(snapshots[3].query.get("subset__params")!), { "1": date, "2": message });
+  assert.equal(snapshots[4].query.get("subset__where"), "deleted_at IS NULL AND created_at < $1");
+  assert.deepEqual(JSON.parse(snapshots[4].query.get("subset__params")!), { "1": date });
+  assert.equal(snapshots[4].query.get("subset__limit"), "50");
+
+  const requestCount = zoo.requests.length;
+  const sameTime = await client.callTool({ name: "zoo_get_messages", arguments: {
+    channel_id: channel, before: { id: uuid(30), created_at: date }, limit: 1,
+  } });
+  assert.equal(JSON.parse(resultText(sameTime)).entries[0].id, message);
+  const sameTimeRequests = zoo.requests.slice(requestCount).filter(({ query }) => query.has("subset__limit"));
+  assert.equal(sameTimeRequests.length, 1);
+  assert.equal(sameTimeRequests[0].query.get("subset__limit"), "2");
 
   checkedError(await client.callTool({ name: "zoo_post_message", arguments: {
     channel_id: channel, id: uuid(20), content: "mock post",
@@ -353,7 +372,7 @@ test("MCP cancellation closes a pending Shape request and allows a fresh read", 
   await zoo.slowSnapshotClosed;
   zoo.behavior.nextSnapshot = "normal";
   const result = await client.callTool(args);
-  assert.equal(JSON.parse(resultText(result)).entries.length, 2);
+  assert.equal(JSON.parse(resultText(result)).entries.length, 3);
   assert.equal(zoo.requests.filter(({ path }) => path === `${base}/auth`).length, 1);
 });
 
