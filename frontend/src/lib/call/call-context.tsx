@@ -1010,8 +1010,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const audioCap = audioBitrateFor(level);
       const applyAudio = audioSender
         ? applyAudioEncoding(audioSender, audioCap).then(
-            () => {
-              entry.appliedAudioCapBps = audioCap;
+            (applied) => {
+              // encodings がまだなく設定できなかったときは、前の値のまま、次のポーリングでかけ直す
+              if (applied) entry.appliedAudioCapBps = audioCap;
+              else failed = true;
             },
             () => {
               failed = true;
@@ -1026,19 +1028,21 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
           const sender = video![slot].sender;
           if (!sender.track) return;
+          // 設定と表示の記録で、同じ時点の依頼を使う（設定中に届いた依頼は、次の設定で反映する）
+          const requested = entry.remotePause?.[slot] ?? false;
           try {
             const encoding = encodingFor(slot, level, count, cpuLimitedRef.current);
             // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
             await applyVideoEncoding(
               sender,
               slot,
-              entry.remotePause?.[slot] ? { ...encoding, active: false } : encoding,
+              requested ? { ...encoding, active: false } : encoding,
             );
             // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
             entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
             entry.appliedSend = {
               ...entry.appliedSend,
-              [slot]: { reasons, requested: entry.remotePause?.[slot] ?? false },
+              [slot]: { reasons, requested },
             };
           } catch {
             // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
