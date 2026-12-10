@@ -195,7 +195,9 @@ enum ComposerFormat: CaseIterable, Sendable {
                         let inner = text.slice(open.lineEnd + 1, offset - 1)
                         let value = text.replacing(open.start, offset + length, with: inner)
                         let shift = open.lineEnd + 1 - open.start
-                        return Result(value: value, selectionStart: start - shift, selectionEnd: start == end ? start - shift : end - shift)
+                        // 選択が内側の末尾を超えていても（末尾の改行を含むなど）、解除後の本文長を超えないようにする。
+                        let innerEnd = start - shift + max(0, min(end, offset - 1) - start)
+                        return Result(value: value, selectionStart: start - shift, selectionEnd: start == end ? start - shift : innerEnd)
                     }
                     opener = nil
                 }
@@ -207,7 +209,7 @@ enum ComposerFormat: CaseIterable, Sendable {
         return nil
     }
 
-    private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\("#)
+    private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([\s\S]*?)\]\("#)
     private static let linkTail = try! NSRegularExpression(pattern: #"^\]\("#)
 
     /// `(` の直後から、対応する `)` の次の位置までのUTF-16長。括弧は深さを数え、空白があれば nil（MfmDocument の解析と同じ）。
@@ -235,14 +237,19 @@ enum ComposerFormat: CaseIterable, Sendable {
         }
         // URL欄だけを選んでいる（リンクを作った直後）場合はリンクを外す。
         if start >= 2, end < text.length, text.slice(start - 2, start) == "](", text.char(at: end) == UniChar(UInt8(ascii: ")")) {
-            let open = text.ns.range(of: "[", options: .backwards, range: NSRange(location: 0, length: start - 2))
-            if open.location != NSNotFound {
-                let label = text.slice(open.location + 1, start - 2)
-                let invalid = label.contains("]") || label.utf16.contains(newline)
-                if !invalid, selected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
-                    return Result(value: text.replacing(open.location, end + 1, with: label),
-                                  selectionStart: open.location, selectionEnd: open.location + count(label))
-                }
+            // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。同じ行を後ろ向きにたどり、直前のリンクの `](` で止める。
+            var open: Int?
+            var index = start - 3
+            while index >= 0 {
+                let unit = text.char(at: index)
+                if unit == newline { break }
+                if unit == UniChar(UInt8(ascii: "[")) { open = index }
+                if unit == UniChar(UInt8(ascii: "]")), index + 1 < start - 2, text.char(at: index + 1) == UniChar(UInt8(ascii: "(")) { break }
+                index -= 1
+            }
+            if let open, start - 2 > open + 1, selected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
+                let label = text.slice(open + 1, start - 2)
+                return Result(value: text.replacing(open, end + 1, with: label), selectionStart: open, selectionEnd: open + count(label))
             }
         }
         let rest = text.slice(from: end)

@@ -289,4 +289,29 @@ struct ComposerFormatTests {
         #expect(result.value == "😀 **a**")
         #expect(result.selected == "a")
     }
+
+    @Test("表示名に [ や ] を含むリンクも、全体選択・URLだけの選択のどちらでも元に戻せる")
+    func linkLabelWithBracketsRoundTrips() {
+        let whole = "[a] b](https://example.com)"
+        let unlinked = run(whole, 0, whole.utf16.count, .link)
+        #expect(unlinked.value == "a] b")
+
+        let created = run("記号 [ の説明", 0, 8, .link)
+        #expect(created.value == "[記号 [ の説明](https://)")
+        let restored = run(created.value, created.start, created.end, .link)
+        #expect(restored.value == "記号 [ の説明")
+        #expect(restored.selected == "記号 [ の説明")
+
+        // 直前のリンクがあっても、その `](` より後ろの `[` から表示名とする。
+        let before = "[x](https://a.example) [b [ c](https://)"
+        let url = (before as NSString).range(of: "https://", options: .backwards)
+        #expect(run(before, url.location, url.location + url.length, .link).value == "[x](https://a.example) b [ c")
+    }
+
+    @Test("コードブロックの解除は、末尾の改行を含む選択でも本文長を超えない")
+    func unwrapKeepsSelectionInBounds() {
+        let result = run("```\na\n```", 4, 6, .codeBlock)
+        #expect(result.value == "a")
+        #expect(result.end <= result.value.utf16.count)
+    }
 }
