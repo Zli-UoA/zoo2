@@ -458,7 +458,8 @@ final class CallStore {
                 return
             }
             guard sessionID == session, !Task.isCancelled else { return }
-            cameraFront = front
+            // 開始のときは要求と違う向きで始めることがある。実際に開いた向きを、切り替え先と戻し先の基準にする。
+            cameraFront = media.openedCameraFront ?? front
             guard !cameraOn else { return }
             cameraOn = true
             sendVideoState(channelID: channel.id, session: session)

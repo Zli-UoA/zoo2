@@ -31,6 +31,8 @@ protocol CallMedia: AnyObject {
     var cameraTileQuality: CallTileQuality? { get }
     /// 前面と背面を切り替えられるか（カメラが 2 台以上あるか）。
     var cameraSwitchable: Bool { get }
+    /// 実際に開いているカメラが前面か。開始のときは要求と違う向きで始めることがある。分からなければ nil。
+    var openedCameraFront: Bool? { get }
 }
 
 extension CallMedia {
@@ -43,6 +45,7 @@ extension CallMedia {
     var localCamera: RTCVideoTrack? { nil }
     var cameraTileQuality: CallTileQuality? { nil }
     var cameraSwitchable: Bool { false }
+    var openedCameraFront: Bool? { nil }
 }
 
 struct CallRemoteVideo {
@@ -185,6 +188,7 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var cameraTrack: RTCVideoTrack?
     private var cameraRequest = 0
     private(set) var cameraOn = false
+    private(set) var openedCameraFront: Bool?
     private var linkQuality: [String: CallLinkQuality] = [:]
     /// 相手ごとに、カメラの送信に実際に設定できた段階。
     private var appliedLevels: [String: CallQualityLevel] = [:]
@@ -800,6 +804,11 @@ final class NativeCallMedia: NSObject, CallMedia {
         // 起動を待つ間に止めた・別のカメラを選んだ・通話を終えたら、この結果は使わない。
         guard request == cameraRequest, track != nil else { throw CancellationError() }
         cameraOn = true
+        openedCameraFront = switch device.position {
+        case .front: true
+        case .back: false
+        default: nil
+        }
         for (id, peer) in peers { attachLocalVideo(id, peer: peer) }
         watchQuality()
         videoChanged()
@@ -814,6 +823,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         capturer?.stopCapture()
         guard cameraOn else { return }
         cameraOn = false
+        openedCameraFront = nil
         for peer in peers.values { peer.video?.camera.sender.track = nil }
         if notify { videoChanged() }
     }

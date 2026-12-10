@@ -163,6 +163,9 @@ final class FakeCallMedia: CallMedia {
     var cameraFailure: Error?
     /// この向きのカメラだけ開けない。
     var failingFront: Bool?
+    /// 背面のカメラしかない（前面を求めても背面で始める）。
+    var onlyBack = false
+    var openedCameraFront: Bool?
     /// 開けない向きのカメラで失敗する直前に呼ぶ（切り替えの途中の操作を挟む）。
     var beforeFailure: (() -> Void)?
     var videoAvailable: Bool { video }
@@ -172,6 +175,7 @@ final class FakeCallMedia: CallMedia {
         cameraCalls.append((on, front))
         if on, let cameraFailure { throw cameraFailure }
         if on, front == failingFront { beforeFailure?(); throw CallCameraError.notFound }
+        if on { openedCameraFront = onlyBack ? false : front }
     }
 }
 
@@ -297,6 +301,33 @@ struct CallStoreTests {
         #expect(store.cameraError == "カメラを切り替えられませんでした")
         // 背面を試してから、前面に戻す。
         #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-false", "true-true"])
+        #expect(!store.cameraSwitchable)
+    }
+
+    @Test("開始で要求と違う向きのカメラを開いたら、その向きを基準に切り替える")
+    func cameraStartFallback() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.onlyBack = true
+        media.failingFront = true
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        // 開始は前面を求めるが、背面で始まる（前面の失敗は切り替えのときだけ）。
+        media.failingFront = nil
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!store.cameraFront)
+        media.failingFront = true
+        // 最初の切り替えで前面を求め、開けないので背面へ戻して切り替えを出さない。
+        store.switchCamera()
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-true", "true-false"])
+        #expect(!store.cameraFront && store.cameraOn)
+        #expect(store.cameraError == "カメラを切り替えられませんでした")
         #expect(!store.cameraSwitchable)
     }
 
