@@ -48,15 +48,18 @@ const limitationKey = {
   other: "call.diagReasonOther",
 } as const;
 
-/** 送信の値と、その下に、下げている様子（複数あれば行を分ける）。 */
+/**
+ * 送信の値と、その下に、下げている様子（複数あれば行を分ける）。様子は行の幅いっぱいに出し、
+ * 「（帯域）」のような短い語の途中で折り返さないようにする。
+ */
 function SendRow({ label, value, notes }: { label: string; value: string; notes: string[] }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 text-xs">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 text-right">
-        <span className="block truncate font-medium">{value}</span>
+      <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
+      <dd className="basis-full text-right text-pretty text-muted-foreground">
         {notes.map((note) => (
-          <span key={note} className="block text-muted-foreground">
+          <span key={note} className="block">
             {note}
           </span>
         ))}
