@@ -41,7 +41,8 @@ final class AppCardUITests: XCTestCase {
         XCTAssertTrue(block.waitForExistence(timeout: 10))
         XCTAssertEqual(block.label, "ブロックのカード")
         XCTAssertTrue(app.staticTexts["ブロックの説明"].exists)
-        XCTAssertFalse(app.buttons["実行"].isEnabled)
+        // 操作先のアプリ（app_origin_id）があるので、旧形式のボタンも押せる。
+        XCTAssertTrue(app.buttons["実行"].isEnabled)
         XCTAssertFalse(app.staticTexts["message-content-\(blockID)"].exists)
         XCTAssertTrue(app.staticTexts["Tracker · APP"].exists)
         let unfurl = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'message-unfurl-' AND identifier ENDSWITH '-0-title'")).firstMatch

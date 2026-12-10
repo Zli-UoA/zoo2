@@ -25,13 +25,41 @@ struct MessageCardData: Hashable, Sendable {
     var hasFooter: Bool { !source.isEmpty || !context.isEmpty || !badge.isEmpty }
 }
 
-/// `app_blocks`（旧形式）の 1 ブロック。操作のブロック（button・input・select）は表示だけで、押せない。
+/// `app_blocks`（旧形式）の 1 ブロック。操作のブロック（button・input・select）は、アプリがあるとき操作できる（`LegacyBlocksView`）。
 enum AppBlock: Hashable, Sendable {
     case card(MessageCardData)
     case text(String)
-    case button(label: String)
-    case input(label: String)
-    case select(label: String)
+    case button(label: String, actionID: String, value: String?)
+    case input(label: String, actionID: String, required: Bool)
+    case select(label: String, actionID: String, options: [String])
+
+    /// 操作のブロックを、部品（`ComponentControlView` で描ける形）にする。カードと文章は `nil`。
+    /// 旧形式の入力は `required` を明示したときだけ必須（部品の既定は必須なので、明示して上書きする）。
+    var control: Component? {
+        switch self {
+        case .card, .text: return nil
+        case .button(let label, let actionID, let value):
+            var fields: [String: JSONValue] = ["type": .number(Double(ComponentType.button)), "custom_id": .string(actionID),
+                                               "label": .string(label), "style": .number(2), "legacy": .bool(true)]
+            if let value { fields["value"] = .string(value) }
+            return Component(type: ComponentType.button, fields: fields)
+        case .input(_, let actionID, let required):
+            return Component(type: ComponentType.textInput, fields: [
+                "type": .number(Double(ComponentType.textInput)), "custom_id": .string(actionID), "required": .bool(required),
+                "max_length": .number(4000), "legacy": .bool(true)])
+        case .select(let label, let actionID, let options):
+            return Component(type: ComponentType.stringSelect, fields: [
+                "type": .number(Double(ComponentType.stringSelect)), "custom_id": .string(actionID), "placeholder": .string(label), "legacy": .bool(true),
+                "options": .array(options.prefix(100).map { .object(["label": .string($0), "value": .string($0)]) })])
+        }
+    }
+
+    var label: String? {
+        switch self {
+        case .card, .text: nil
+        case .button(let label, _, _), .input(let label, _, _), .select(let label, _, _): label
+        }
+    }
 }
 
 /// `app_unfurls` の 1 件。`components` が読めるときは、`card` を使わない。
@@ -154,13 +182,21 @@ enum MessageCards {
                 guard case .string(let text) = block["text"] else { return nil }
                 return .text(text)
             case "button", "input", "select":
-                guard case .string = block["action_id"], case .string(let label) = block["label"] else { return nil }
+                guard case .string(let actionID) = block["action_id"], case .string(let label) = block["label"] else { return nil }
                 if type == "select" {
-                    guard case .array(let options) = block["options"],
-                          options.allSatisfy({ if case .string = $0 { true } else { false } }) else { return nil }
-                    return .select(label: label)
+                    guard case .array(let options) = block["options"] else { return nil }
+                    let names = options.compactMap { if case .string(let name) = $0 { name } else { nil } }
+                    guard names.count == options.count else { return nil }
+                    return .select(label: label, actionID: actionID, options: names)
                 }
-                return type == "button" ? .button(label: label) : .input(label: label)
+                if type == "button" {
+                    var value: String?
+                    if case .string(let text) = block["value"] { value = text }
+                    return .button(label: label, actionID: actionID, value: value)
+                }
+                var required = false
+                if case .bool(true) = block["required"] { required = true }
+                return .input(label: label, actionID: actionID, required: required)
             default: return nil
             }
         }

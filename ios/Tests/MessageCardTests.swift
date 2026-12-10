@@ -146,8 +146,14 @@ struct MessageCardTests {
                 .object(["type": .number(Double(type)), "options": .array(list)])])]))).components[0]
         }
         let radio = try options(ComponentType.radioGroup), check = try options(ComponentType.checkboxGroup)
-        #expect(radio.options.map { ComponentControlView.isSelected($0, in: radio) } == [true, false, false])
-        #expect(check.options.map { ComponentControlView.isSelected($0, in: check) } == [true, true, false])
+        let values = ComponentInteractionModel.initialValues(ComponentDocument(flags: 0, components: [radio, check]))
+        #expect(values.isEmpty, "custom_id のない部品は値を持たない")
+        var radioWithID = radio, checkWithID = check
+        radioWithID.fields["custom_id"] = .string("r")
+        checkWithID.fields["custom_id"] = .string("c")
+        let withIDs = ComponentInteractionModel.initialValues(ComponentDocument(flags: 0, components: [radioWithID, checkWithID]))
+        #expect(withIDs["r"] == .text("a"))
+        #expect(withIDs["c"] == .list(["a", "b"]))
     }
 
     @Test("展開は位置ではなくアプリと URL で見分ける")
@@ -173,7 +179,7 @@ struct MessageCardTests {
         let blocks = MessageCards.blocks(value)
         #expect(blocks.count == 5)
         #expect(blocks[1] == .text("説明"))
-        #expect(blocks[2] == .button(label: "実行"))
+        #expect(blocks[2] == .button(label: "実行", actionID: "go", value: nil))
         #expect(MessageCards.blocks(.array(Array(repeating: .object(["type": .string("text"), "text": .string("a")]), count: 51))).isEmpty)
         #expect(MessageCards.blocks(.string(json(value))).count == 5)
         #expect(MessageCards.blocks(.object(["blocks": value])).isEmpty)

@@ -10,6 +10,8 @@ enum WorkspaceSheet: Identifiable {
     case draftDirectMessage(String)
     case channelDetails(Channel)
     case messageActions(MessageActionSheet)
+    /// アプリのモーダル（`AppSurfaces`）。
+    case appModal(String)
 
     var id: String {
         switch self {
@@ -22,6 +24,7 @@ enum WorkspaceSheet: Identifiable {
         case .verification: "verification"
         case .channelDetails(let channel): "details-\(channel.id)"
         case .messageActions(let sheet): sheet.id.uuidString
+        case .appModal(let id): "app-modal-\(id)"
         }
     }
 }
@@ -60,6 +63,7 @@ final class WorkspaceStore {
     let channelNotifications: ChannelNotifications
     let threads: ChannelThreads
     let search: GlobalSearchStore
+    let appSurfaces: AppSurfaces
     let calls: CallStore
     @ObservationIgnored weak var systemCalls: SystemCallController?
     let videoPlayback = AttachmentVideoPlayback()
@@ -187,12 +191,14 @@ final class WorkspaceStore {
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
+        appSurfaces = AppSurfaces(client: client)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
     func name(for channel: Channel) -> String {
@@ -1104,6 +1110,7 @@ final class WorkspaceStore {
 
     func shutdown() {
         active = false
+        appSurfaces.shutdown()
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.clear(in: self) }
         destinationGeneration = UUID()
         channelGeneration = UUID()
