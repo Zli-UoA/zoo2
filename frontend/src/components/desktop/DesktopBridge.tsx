@@ -103,10 +103,16 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
       // メッセージ）への移動では、移動したことが画面に伝わらないので、ここで開く
       setChatOpen(true);
       const messageId = target.message_id ?? undefined;
-      void router.navigate({
+      const destination = {
         to: "/channels/$channelId",
         params: { channelId: target.channel_id },
         search: { message: messageId },
+      } as const;
+      // 表示中と同じ URL なら、履歴を積まずに置き換える（「戻る」1回で元の画面へ戻れるように）
+      const sameHref = router.state.location.href === router.buildLocation(destination).href;
+      void router.navigate({
+        ...destination,
+        replace: sameHref,
         // 押すたびに、そのメッセージへ移り直す（一覧は一度移ったメッセージへの移動を省くので、
         // 同じ URL でも、チャットを開いた後に移るよう、履歴の状態に移動先を残す）
         state: messageId
