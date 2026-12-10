@@ -11,8 +11,9 @@ export const id = z.string().length(36).regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[
 // MCP clients validate the advertised JSON Schema, which does not carry regex flags.
 const hex = "[0-9A-Fa-f]";
 const hyphenated = `${hex}{8}(?:-${hex}{4}){3}-${hex}{12}`;
+const urn = "[uU][rR][nN]:[uU][uU][iI][dD]:";
 export const existingId = z.string().regex(new RegExp(
-  `^(?:${hex}{32}|(?:urn:uuid:)?${hyphenated}|\\{${hyphenated}\\})(?![\\s\\S])`,
+  `^(?:${hex}{32}|(?:${urn})?${hyphenated}|\\{${hyphenated}\\})(?![\\s\\S])`,
 ));
 const timestamp = z.string().regex(
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/,

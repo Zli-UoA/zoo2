@@ -11,7 +11,8 @@ const writer = `zoo_at_${"b".repeat(64)}`;
 const delegated = `zoo_at_${"c".repeat(64)}`;
 const unknown = `zoo_at_${"d".repeat(64)}`;
 const channelA = uuid(1);
-const channelB = "00000000-0000-4000-8000-00000000000B";
+const mixedCaseId = "00000000-0000-4000-8000-00000000000B";
+const channelB = `URN:UUID:${mixedCaseId}`;
 const parent = uuid(3);
 const threadRoot = uuid(5);
 const installA = uuid(51);
@@ -153,7 +154,10 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
     const field = tool.name === "zoo_list_channels" ? "after" : "channel_id";
     const property = tool.inputSchema.properties?.[field] as { pattern?: string } | undefined;
     assert.ok(property?.pattern, `${tool.name}.${field} should publish a UUID pattern`);
-    assert.match(channelB, new RegExp(property.pattern), `${tool.name}.${field}`);
+    const pattern = new RegExp(property.pattern);
+    for (const existingId of [mixedCaseId, mixedCaseId.replaceAll("-", ""), `{${mixedCaseId}}`, channelB]) {
+      assert.match(existingId, pattern, `${tool.name}.${field}`);
+    }
   }
 
   const [channelsA, channelsB] = await Promise.all([
