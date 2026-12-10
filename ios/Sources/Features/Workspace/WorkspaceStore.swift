@@ -312,12 +312,7 @@ final class WorkspaceStore {
     }
 
     /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
-    var directoryPeople: [Person] {
-        // 30 秒ごとに更新する共有ユーザーを優先し、全件名簿の古い行を上書きする。
-        var merged = directory ?? [:]
-        merged.merge(people) { _, new in new }
-        return Array(merged.values)
-    }
+    var directoryPeople: [Person] { Array((directory ?? people).values) }
 
     /// 全員が必要な画面を開くたびに呼ぶ。同時に開いた画面は進行中の取得を共有し、再訪時は shape の差分で最新にする。
     func loadDirectory() async {
@@ -340,12 +335,14 @@ final class WorkspaceStore {
     /// live に追いついた時点で止める。開いた会話の同期とは同じキーに書かないよう、開いたら中断する。
     private func prefetchUnread(_ states: [ChannelReadState]) {
         guard active else { return }
-        let candidates = states.filter(\.has_unread)
-            .sorted { ($0.last_read_at ?? "") > ($1.last_read_at ?? "") }
-            .compactMap { state in channels.first { $0.id == state.channel_id } }
-            .filter { $0.encrypted != true && $0.deleted_at == nil && $0.archive_at == nil }
-        for channel in candidates {
-            guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit,
+        // 枠を使い切った後は、未読やチャンネルの数にかかわらず何も探索しない。
+        guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit else { return }
+        let byID = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let unreadStates = states.filter(\.has_unread).sorted { ($0.last_read_at ?? "") > ($1.last_read_at ?? "") }
+        for state in unreadStates {
+            guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit else { break }
+            guard let channel = byID[state.channel_id],
+                  channel.encrypted != true, channel.deleted_at == nil, channel.archive_at == nil,
                   !prefetchedChannelIDs.contains(channel.id), conversations[channel.id] == nil,
                   !path.contains(where: { $0.channelID == channel.id }) else { continue }
             prefetchedChannelIDs.insert(channel.id)
@@ -380,6 +377,8 @@ final class WorkspaceStore {
         let previousPeople = self.people
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
+        // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
+        if directory != nil { for person in people { directory?[person.id] = person } }
         if self.people != previousPeople { onPeopleChanged?() }
     }
 

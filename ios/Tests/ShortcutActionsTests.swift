@@ -98,6 +98,23 @@ struct ShortcutActionsTests {
         #expect(recipients.allSatisfy { !$0.matches(" ") })
     }
 
+    @Test("全件名簿の保存後に共有ユーザーへ加わった同名の別人も、Siriの宛先に含める")
+    func includesNewerSharedPeople() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let twin = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "twin", display_name: peer.display_name)
+        try await sync.store([user, peer], key: "workspace:directory")
+        try await sync.store([user, peer, twin], key: "workspace:people")
+        harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
+        let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let candidates = try await ShortcutActions(workspace: workspace).recipients()
+        #expect(Set(candidates.map(\.personID)) == [peer.id, twin.id])
+    }
+
     @Test("参加状態の欠損・破損によらずSiriは保存済み宛先を使い、送信前に相手を再検証する",
           arguments: [false, true], [false, true])
     func usesSyncedRecipients(loadWorkspace: Bool, corruptMemberships: Bool) async throws {
@@ -107,6 +124,8 @@ struct ShortcutActionsTests {
         let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
         let sync = SyncSession(cache: cache, lease: lease)
         try await sync.store([user, peer], key: "workspace:people")
+        // 通信を省けるのは、全件名簿を保存済みのときだけ。
+        try await sync.store([user, peer], key: "workspace:directory")
         if corruptMemberships { try await sync.store("旧形式", key: "rest:api/channel-read-states") }
         let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }

@@ -43,8 +43,11 @@ struct ShortcutActions {
             await workspace.loadDirectory()
             if let directory = workspace.directory { return try recipients(in: Array(directory.values)) }
         }
-        if let people = try await workspace.client.cachedDirectory() {
-            return try recipients(in: people)
+        if let directory = try await workspace.client.cachedDirectory() {
+            // 全件名簿の保存後に共有ユーザーへ加わった同名の別人を見落とさないよう、新しい共有ユーザーの保存分を重ねる。
+            var merged = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            for person in try await workspace.client.cachedPeople() ?? [] { merged[person.id] = person }
+            return try recipients(in: Array(merged.values))
         }
         let people = try await workspace.client.allPeople()
         return try recipients(in: people)
