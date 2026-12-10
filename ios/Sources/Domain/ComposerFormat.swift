@@ -278,8 +278,7 @@ enum ComposerFormat: CaseIterable, Sendable {
     /// 最初の `[` から最初の `](` までを表示名とするリンクのうち、この `](` で終わるものを探す。
     private static func linkOpen(_ text: Text, urlStart: Int, remembered: Int?) -> Int? {
         let close = urlStart - 2
-        if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")),
-           !text.slice(remembered + 1, close).utf16.contains(newline) { return remembered }
+        if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")) { return remembered }
         var lineStart = close
         while lineStart > 0, text.char(at: lineStart - 1) != newline { lineStart -= 1 }
         var at = lineStart
@@ -287,7 +286,8 @@ enum ComposerFormat: CaseIterable, Sendable {
         while at < close {
             let unit = text.char(at: at)
             // `$[` は MFM 関数の開始で、リンクの `[` ではない。
-            if unit == UniChar(UInt8(ascii: "$")), at + 1 < text.length, text.char(at: at + 1) == UniChar(UInt8(ascii: "[")) { at += 2; continue }
+            if unit == UniChar(UInt8(ascii: "$")), at + 1 < text.length, text.char(at: at + 1) == UniChar(UInt8(ascii: "[")),
+               isFunctionHeader(text, at + 2) { at += 2; continue }
             guard unit == UniChar(UInt8(ascii: "[")) else { at += 1; continue }
             if nextClose <= at { nextClose = firstLinkClose(text, from: at + 1, limit: close) ?? Int.max }
             if nextClose == close { return at }
@@ -295,6 +295,19 @@ enum ComposerFormat: CaseIterable, Sendable {
             if let length = destinationLength(text.slice(nextClose + 2, text.length)) { at = nextClose + 2 + length } else { at += 1 }
         }
         return nil
+    }
+
+    /// `from` が MFM 関数の `名前[.引数]` と、その後の空白で始まるか。`$[100](…)` のように名前の後が空白でなければ関数ではない。
+    private static func isFunctionHeader(_ text: Text, _ from: Int) -> Bool {
+        func word(_ unit: UniChar) -> Bool { (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 }
+        var at = from
+        while at < text.length, word(text.char(at: at)) { at += 1 }
+        guard at > from else { return false }
+        if at < text.length, text.char(at: at) == 46 {
+            at += 1
+            while at < text.length, word(text.char(at: at)) || [61, 44, 43, 46, 45].contains(text.char(at: at)) { at += 1 }
+        }
+        return at < text.length && [32, 9, newline].contains(text.char(at: at))
     }
 
     /// `from` 以降（`limit` を含めて）、同じ行で最初の `](` の位置。

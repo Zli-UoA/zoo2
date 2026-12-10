@@ -334,4 +334,17 @@ struct ComposerFormatTests {
         let empty = "[](https://)"
         #expect(run(empty, 3, 11, .link).value == "")
     }
+
+    @Test("複数行のリンクも作成直後に戻せ、$[100](…) は関数と見なさずに解除できる")
+    func unlinkMultilineAndDollar() {
+        let original = "一行目\n二行目"
+        let created = ComposerFormat.apply(.link, to: original, selectionStart: 0, selectionEnd: original.utf16.count)
+        let restored = ComposerFormat.apply(.link, to: created.value, selectionStart: created.selectionStart, selectionEnd: created.selectionEnd,
+                                            placeholder: .init(separator: false, linkOpen: created.createdLinkOpen))
+        #expect(restored.value == original)
+
+        let pasted = "$[100](https://example.com)"
+        let url = (pasted as NSString).range(of: "https://example.com")
+        #expect(run(pasted, url.location, url.location + url.length, .link).value == "$100")
+    }
 }
