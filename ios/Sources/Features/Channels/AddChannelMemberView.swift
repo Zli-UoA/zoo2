@@ -20,9 +20,13 @@ struct AddChannelMemberView: View {
         NavigationStack {
             AppList {
                 if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("channel-member-error") }
-                if workspace.directoryFailed {
+                if workspace.peopleDirectoryLoading && workspace.directory == nil {
+                    Section { ProgressView("全員の一覧を取得中…") }
+                } else if workspace.directoryFailed {
                     Section {
-                        Text("全員の一覧を取得できませんでした。同じチャンネルのメンバーだけを表示しています。").foregroundStyle(.secondary)
+                        Text(workspace.directory == nil
+                             ? "全員の一覧を取得できませんでした。同じチャンネルのメンバーだけを表示しています。"
+                             : "最新の一覧を取得できませんでした。前回取得した一覧を表示しています。").foregroundStyle(.secondary)
                         Button("再読み込み") { Task { await workspace.loadDirectory() } }
                     }
                 }
@@ -34,7 +38,7 @@ struct AddChannelMemberView: View {
                         }
                         .accessibilityIdentifier("add-channel-member-\(person.id)")
                     }
-                    if candidates.isEmpty { Text("追加できるメンバーが見つかりません。").foregroundStyle(.secondary) }
+                    if candidates.isEmpty, !workspace.peopleDirectoryLoading, !workspace.directoryFailed { Text("追加できるメンバーが見つかりません。").foregroundStyle(.secondary) }
                 }
             }
             .task { await workspace.loadDirectory() }

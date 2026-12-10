@@ -40,28 +40,40 @@ struct ShortcutActions {
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
         // 共有ユーザーだけの一覧では同名の別人を見落とすため、名前の一意性は全件の名簿で判定する。
         if workspace.hasLoaded {
-            // 取得済みの名簿があれば通信を待たずに使い、更新は別に進める。
+            // 名前の一意性は最新の全件名簿で確認する。更新が短時間で終わらないときは、取得済みの名簿を使う。
+            await refreshDirectory()
             if let directory = workspace.directory {
-                Task { await workspace.loadDirectory() }
-                return try recipients(in: Array(directory.values))
+                return try recipients(in: mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values)))
             }
-            await workspace.loadDirectory()
-            if let directory = workspace.directory { return try recipients(in: Array(directory.values)) }
         }
         if let directory = try await workspace.client.cachedDirectory() {
-            // 全件名簿の保存後に共有ユーザーへ加わった同名の別人を見落とさないよう、新しい共有ユーザーの保存分を重ねる。
-            // どちらが新しいか分からないため上書きせず、名前が食い違う行は両方を候補に残す（一意と断定せず選択を求める）。
-            var merged = directory
-            for person in try await workspace.client.cachedPeople() ?? [] {
-                let known = directory.filter { $0.id == person.id }
-                if known.isEmpty || !known.contains(where: { $0.name == person.name && $0.user_name == person.user_name }) {
-                    merged.append(person)
-                }
-            }
-            return try recipients(in: merged)
+            return try recipients(in: mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? []))
         }
         let people = try await workspace.client.allPeople()
         return try recipients(in: people)
+    }
+
+    /// どちらが新しいか分からないため上書きせず、名前が食い違う行は両方を候補に残す（一意と断定せず選択を求める）。
+    private func mergedCandidates(directory: [Person], shared: [Person]) -> [Person] {
+        var merged = directory
+        for person in shared {
+            let known = directory.filter { $0.id == person.id }
+            if known.isEmpty || !known.contains(where: { $0.name == person.name && $0.user_name == person.user_name }) {
+                merged.append(person)
+            }
+        }
+        return merged
+    }
+
+    /// 全件名簿の更新を最大 2 秒だけ待つ。
+    private func refreshDirectory() async {
+        let workspace = workspace
+        let finished = AsyncStream<Void>.makeStream()
+        let load = Task { await workspace.loadDirectory(); finished.continuation.yield() }
+        let timer = Task { try? await Task.sleep(for: .seconds(2)); finished.continuation.yield() }
+        for await _ in finished.stream { break }
+        timer.cancel()
+        _ = load
     }
 
     func recipients(in people: [Person]) throws -> [ShortcutRecipient] {

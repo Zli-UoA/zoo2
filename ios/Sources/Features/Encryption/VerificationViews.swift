@@ -49,7 +49,7 @@ struct VerificationSheet: View {
     }
 
     private func name(_ userID: String) -> String {
-        guard let person = workspace.people[userID] ?? workspace.directory?[userID] else { return userID }
+        guard let person = workspace.directory?[userID] ?? workspace.people[userID] else { return userID }
         return "\(person.name)（@\(person.user_name)）"
     }
 }

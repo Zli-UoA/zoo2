@@ -76,6 +76,53 @@ struct ChannelReadTests {
         #expect(prefetched.withLock { $0 } == counts)
     }
 
+    @Test("先に始めた共有ユーザーの古い応答が、後から取得した全件名簿を戻さない")
+    func staleSharedPeopleDoNotOverwriteDirectory() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let target = Person(id: "77777777-7777-4777-8777-777777777777", user_name: "target", display_name: "対象")
+        var deactivated = target
+        deactivated.is_deactivated = true
+        func rows(_ person: Person) throws -> Data {
+            let value = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(person))
+            return try JSONEncoder().encode([JSONValue.object(["key": .string(person.id), "headers": .object(["operation": .string("insert")]), "value": value]),
+                                             JSONValue.object(["headers": .object(["control": .string("up-to-date")])])])
+        }
+        let sharedStarted = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { sharedStarted.continuation.finish(); release.continuation.finish() }
+        let sharedData = try rows(target), directoryData = try rows(deactivated)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/channels": return (200, [:], Data("[]".utf8))
+            case "/api/channel-read-states": return (200, [:], Data("[]".utf8))
+            case "/api/shapes/users":
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let headers = ["electric-handle": "users", "electric-offset": "1_0", "electric-up-to-date": "true"]
+                if query.contains(where: { $0.name == "scope" }) {
+                    sharedStarted.continuation.yield(())
+                    for await _ in release.stream { break }
+                    return (200, headers, sharedData)
+                }
+                return (200, headers, directoryData)
+            default: Issue.record("想定外の通信です：\(request.url?.path ?? "")"); return (500, [:], Data())
+            }
+        }
+        let store = workspace(harness)
+        defer { store.shutdown() }
+        let refresh = Task { await store.refresh() }
+        defer { refresh.cancel() }
+        var iterator = sharedStarted.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        // 共有ユーザーの取得が終わる前に、より新しい全件名簿を取得する。
+        await store.loadDirectory()
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+        release.continuation.finish()
+        await refresh.value
+        for _ in 0..<50 where store.people[target.id] == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(store.people[target.id]?.is_deactivated != true)
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+    }
+
     @Test("最新の親投稿を1件取得し、そのIDを既読APIへ送る")
     func latestMessageRequest() async throws {
         let harness = try ChatHarness()

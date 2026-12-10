@@ -78,6 +78,12 @@ final class WorkspaceStore {
     private(set) var directoryFailed = false
     private var sessionToken = UUID()
     private var peopleInFlight: Task<[Person], Error>?
+    /// 取得の開始順。共有ユーザーと全件名簿のどちらが新しいかは、応答の到着順ではなくこの開始順で決める。
+    private var fetchClock = 0
+    private var peopleInFlightStamp = 0
+    private var peopleAppliedStamp = 0
+    private var directoryStamp = 0
+    private(set) var peopleDirectoryLoading = false
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var prefetchedChannelIDs: Set<String> = []
     /// 開く前に先読みする未読チャンネルの上限（同時実行と、セッション中の試行の両方）。
@@ -260,6 +266,8 @@ final class WorkspaceStore {
         // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
         let sharedPeople = peopleInFlight
         let peopleTask = sharedPeople ?? Task { try await client.people() }
+        if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
+        let peopleStamp = peopleInFlightStamp
         peopleInFlight = peopleTask
         var peopleHandedOff = false
         defer { if !peopleHandedOff, sharedPeople == nil { peopleTask.cancel(); peopleInFlight = nil } }
@@ -283,7 +291,7 @@ final class WorkspaceStore {
                 $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending
             }
             peopleHandedOff = true
-            Task { await applyPeople(peopleTask, epoch: epoch) }
+            Task { await applyPeople(peopleTask, epoch: epoch, stamp: peopleStamp) }
             unread = Set(states.filter(\.has_unread).map(\.channel_id))
             readStateRevision = UUID()
             applyListedMemberships(states)
@@ -323,8 +331,12 @@ final class WorkspaceStore {
         if let directoryTask { await directoryTask.value; return }
         // チャンネルの増減では破棄せず、サインアウト・アカウント切替（sessionToken の更新）でだけ破棄する。
         let token = sessionToken
+        fetchClock += 1
+        let stamp = fetchClock
+        peopleDirectoryLoading = true
         let task = Task { [weak self] in
             guard let self else { return }
+            defer { if sessionToken == token { peopleDirectoryLoading = false } }
             let all: [Person], fresh: Bool
             do { (all, fresh) = try await client.directorySnapshot() }
             catch {
@@ -340,7 +352,11 @@ final class WorkspaceStore {
                 // オフラインで保存済みの名簿を復元したときは、後から確認した共有ユーザーの更新（無効化・改名）を保つ。
                 if let directory { next = directory }
                 for person in people.values { next[person.id] = person }
+            } else if peopleAppliedStamp > stamp {
+                // この取得より後に始めた共有ユーザーの結果が、先に届いていた場合も保つ。
+                for person in people.values { next[person.id] = person }
             }
+            if fresh { directoryStamp = stamp }
             guard next != directory else { return }
             directory = next
             onPeopleChanged?()
@@ -368,14 +384,21 @@ final class WorkspaceStore {
             let id = channel.id
             let task = Task { [weak self] in
                 guard let self else { return }
-                do {
-                    try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
-                        // 取り直した窓が live に追いつき、保存まで成功したら止める（保存に失敗した間は 20 秒の上限まで再試行する）。
-                        if update.messages != nil, !update.fromCache, update.settled, update.persisted {
-                            withUnsafeCurrentTask { $0?.cancel() }
-                        }
+                var saved = false
+                // 保存に失敗したときは、次の応答を待たず 1 秒後に取り直して保存を再試行する（20 秒の上限まで）。
+                while !saved, !Task.isCancelled {
+                    let attempt = Task { @MainActor in
+                        do {
+                            try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
+                                guard update.messages != nil, !update.fromCache, update.settled else { return }
+                                saved = update.persisted
+                                withUnsafeCurrentTask { $0?.cancel() }
+                            }
+                        } catch {}
                     }
-                } catch {}
+                    await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
+                    if !saved { try? await Task.sleep(for: .seconds(1)) }
+                }
                 prefetchTasks[id] = nil
             }
             prefetchTasks[id] = task
@@ -389,7 +412,7 @@ final class WorkspaceStore {
         prefetchTasks[channelID] = nil
     }
 
-    private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID) async {
+    private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID, stamp: Int) async {
         let result: Result<[Person], Error>
         do { result = .success(try await task.value) } catch { result = .failure(error) }
         if peopleInFlight == task { peopleInFlight = nil }
@@ -406,7 +429,9 @@ final class WorkspaceStore {
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
-        if directory != nil { for person in people { directory?[person.id] = person } }
+        // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
+        peopleAppliedStamp = max(peopleAppliedStamp, stamp)
+        if directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
         if self.people != previousPeople { onPeopleChanged?() }
     }
 
@@ -1246,6 +1271,8 @@ final class WorkspaceStore {
         people = [:]
         directory = nil
         directoryFailed = false
+        peopleDirectoryLoading = false
+        directoryStamp = 0; peopleAppliedStamp = 0
         sessionToken = UUID()
         directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
