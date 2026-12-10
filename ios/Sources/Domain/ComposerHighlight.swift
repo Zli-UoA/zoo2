@@ -244,7 +244,10 @@ enum ComposerHighlight {
             guard at > from else { return false }
             if at < units.count, units[at] == 46 {
                 at += 1
+                let argsStart = at
                 while at < units.count, word(units[at]) || [61, 44, 43, 46, 45].contains(units[at]) { at += 1 }
+                // `.` の後には引数が1文字以上必要（`No. 1` の `.` は関数の区切りではない）。
+                guard at > argsStart else { return false }
             }
             return at < units.count && [32, 9, Self.newline].contains(units[at])
         }

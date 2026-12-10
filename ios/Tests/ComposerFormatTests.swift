@@ -347,4 +347,21 @@ struct ComposerFormatTests {
         let url = (pasted as NSString).range(of: "https://example.com")
         #expect(run(pasted, url.location, url.location + url.length, .link).value == "$100")
     }
+
+    @Test("$[a](…) は関数でないリンクとして解除でき、無効なURLが続く大量の [ でも遅くならない")
+    func unlinkDollarAndStaysFast() {
+        let dollar = "$[a](https://x)"
+        let url = (dollar as NSString).range(of: "https://x")
+        #expect(run(dollar, url.location, url.location + url.length, .link).value == "$a")
+
+        let dotted = "$[No. 1](https://example.com)"
+        let dottedURL = (dotted as NSString).range(of: "https://example.com")
+        #expect(run(dotted, dottedURL.location, dottedURL.location + dottedURL.length, .link).value == "$No. 1")
+
+        let text = String(repeating: "[", count: 20_000) + "](https://" + String(repeating: "a", count: 20_000) + "[z](https://x)"
+        let target = (text as NSString).range(of: "https://x)", options: .backwards)
+        let begin = Date()
+        _ = run(text, target.location, target.location + 9, .link)
+        #expect(Date().timeIntervalSince(begin) < 2)
+    }
 }

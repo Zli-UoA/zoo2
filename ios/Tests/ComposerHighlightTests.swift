@@ -110,6 +110,7 @@ struct ComposerHighlightTests {
     func linkAfterFunction() {
         #expect(styles("$[tada 注目] [資料](https://example.com)", of: "資料") == .link)
         #expect(styles("$[tada 注目] [資料](https://example.com)", of: "tada 注目] [資料") == nil)
+        #expect(styles("$[No. 1](https://example.com)", of: "No. 1") == .link)
     }
 
     @Test("太字は改行をまたげる")

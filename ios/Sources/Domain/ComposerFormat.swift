@@ -292,7 +292,8 @@ enum ComposerFormat: CaseIterable, Sendable {
             if nextClose <= at { nextClose = firstLinkClose(text, from: at + 1, limit: close) ?? Int.max }
             if nextClose == close { return at }
             if nextClose > close { return nil }
-            if let length = destinationLength(text.slice(nextClose + 2, text.length)) { at = nextClose + 2 + length } else { at += 1 }
+            // 途中の `[` はどれも同じ `](` に対応するので、URL が無効ならその `](` の後ろまで読み飛ばす（`[` ごとの再走査を避ける）。
+            if let length = destinationLength(text.slice(nextClose + 2, text.length)) { at = nextClose + 2 + length } else { at = nextClose + 2 }
         }
         return nil
     }
@@ -305,7 +306,10 @@ enum ComposerFormat: CaseIterable, Sendable {
         guard at > from else { return false }
         if at < text.length, text.char(at: at) == 46 {
             at += 1
+            let argsStart = at
             while at < text.length, word(text.char(at: at)) || [61, 44, 43, 46, 45].contains(text.char(at: at)) { at += 1 }
+            // `.` の後には引数が1文字以上必要（`No. 1` の `.` は関数の区切りではない）。
+            guard at > argsStart else { return false }
         }
         return at < text.length && [32, 9, newline].contains(text.char(at: at))
     }
