@@ -301,7 +301,7 @@ struct MessageSync {
                         try await loadMessage(id, state: &state)
                         lookedUpMessages.insert(id)
                     }
-                    if publishesEarly, !state.shape.isLive, state.shape.handle != nil {
+                    if publishesEarly, state.shape.handle != nil {
                         publishesEarly = false
                         try await publishEarly(state)
                     }

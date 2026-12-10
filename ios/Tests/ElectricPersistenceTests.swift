@@ -1731,7 +1731,7 @@ struct PersistentSyncIntegrationTests {
             try await client.observeMessageFeed(channelID: syncChannel, request: request) { updates.continuation.yield($0) }
         }
         return try await withTaskCancellationHandler {
-            for await value in updates.stream where !value.fromCache && value.messages != nil {
+            for await value in updates.stream where !value.fromCache && value.settled && value.messages != nil {
                 task.cancel()
                 _ = await task.result
                 return value

@@ -38,11 +38,12 @@ struct ShortcutActions {
         try check()
         // Siriの宛先照合は同期済み一覧で行い、短時間のバックグラウンド実行で全件通信を始めない。
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
+        // 共有ユーザーだけの一覧では同名の別人を見落とすため、名前の一意性は全件の名簿で判定する。
         if workspace.hasLoaded {
             await workspace.loadDirectory()
-            return try recipients(in: workspace.directoryPeople)
+            if let directory = workspace.directory { return try recipients(in: Array(directory.values)) }
         }
-        if let people = try await workspace.client.cachedPeople() {
+        if let people = try await workspace.client.cachedDirectory() {
             return try recipients(in: people)
         }
         let people = try await workspace.client.allPeople()

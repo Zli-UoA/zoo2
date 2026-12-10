@@ -49,7 +49,7 @@ struct VerificationSheet: View {
     }
 
     private func name(_ userID: String) -> String {
-        guard let person = workspace.people[userID] else { return userID }
+        guard let person = workspace.directory?[userID] ?? workspace.people[userID] else { return userID }
         return "\(person.name)（@\(person.user_name)）"
     }
 }
@@ -262,6 +262,7 @@ struct VerifyUsersView: View {
                 Text("相手の鍵を、QR か互いの画面の絵文字で確かめます。対面や通話など、チャンネルの外で行ってください。鍵が変わった相手には、再検証するまで、鍵を配りません。")
             }
         }
+        .task { await workspace.loadDirectory() }
         .navigationTitle("ユーザーの検証")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $reverifying) { person in

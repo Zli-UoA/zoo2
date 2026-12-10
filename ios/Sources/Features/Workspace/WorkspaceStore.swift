@@ -74,6 +74,11 @@ final class WorkspaceStore {
     /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
     private(set) var directory: [String: Person]?
     private var directoryTask: Task<Void, Never>?
+    private var peopleInFlight: Task<[Person], Error>?
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    private var prefetchedChannelIDs: Set<String> = []
+    /// 開く前に先読みする未読チャンネルの上限（同時実行と、セッション中の試行の両方）。
+    static let prefetchLimit = 3
     /// サーバーが平文だと返したが、暗号化チャンネルだったはずのチャンネル（格下げ。送信を止める）。
     private(set) var downgradedChannelIDs = Set<String>()
     @ObservationIgnored var onPeopleChanged: (() -> Void)?
@@ -249,9 +254,12 @@ final class WorkspaceStore {
             }
         }
         // 共有ユーザーの同期は一覧・未読の反映を待たせない。完了後に別の世代ガードで反映する。
-        let peopleTask = Task { try await client.people() }
+        // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
+        let sharedPeople = peopleInFlight
+        let peopleTask = sharedPeople ?? Task { try await client.people() }
+        peopleInFlight = peopleTask
         var peopleHandedOff = false
-        defer { if !peopleHandedOff { peopleTask.cancel() } }
+        defer { if !peopleHandedOff, sharedPeople == nil { peopleTask.cancel(); peopleInFlight = nil } }
         do {
             let channels = try await client.channels()
             // 一覧のキャッシュ除外が終わった世代で既読状態を取得する。
@@ -291,6 +299,7 @@ final class WorkspaceStore {
             }
             hasLoaded = true
             error = nil
+            prefetchUnread(states)
             let groups = Set(self.channels.filter(\.isGroupDM).map(\.id))
             if !groups.isEmpty {
                 let members = try await client.dmMemberships()
@@ -303,15 +312,23 @@ final class WorkspaceStore {
     }
 
     /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
-    var directoryPeople: [Person] { Array((directory ?? people).values) }
+    var directoryPeople: [Person] {
+        // 30 秒ごとに更新する共有ユーザーを優先し、全件名簿の古い行を上書きする。
+        var merged = directory ?? [:]
+        merged.merge(people) { _, new in new }
+        return Array(merged.values)
+    }
 
+    /// 全員が必要な画面を開くたびに呼ぶ。同時に開いた画面は進行中の取得を共有し、再訪時は shape の差分で最新にする。
     func loadDirectory() async {
-        guard directory == nil, active else { return }
+        guard active else { return }
         if let directoryTask { await directoryTask.value; return }
         let epoch = channelGeneration
         let task = Task { [weak self] in
             guard let self, let all = try? await client.allPeople(), active, channelGeneration == epoch else { return }
-            directory = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            let next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            guard next != directory else { return }
+            directory = next
             onPeopleChanged?()
         }
         directoryTask = task
@@ -319,8 +336,47 @@ final class WorkspaceStore {
         if directoryTask == task { directoryTask = nil }
     }
 
+    /// 未読チャンネルの最新の窓を、開く前に保存しておく。非暗号化のチャンネルだけを、1 回ずつ（セッション中）、
+    /// live に追いついた時点で止める。開いた会話の同期とは同じキーに書かないよう、開いたら中断する。
+    private func prefetchUnread(_ states: [ChannelReadState]) {
+        guard active else { return }
+        let candidates = states.filter(\.has_unread)
+            .sorted { ($0.last_read_at ?? "") > ($1.last_read_at ?? "") }
+            .compactMap { state in channels.first { $0.id == state.channel_id } }
+            .filter { $0.encrypted != true && $0.deleted_at == nil && $0.archive_at == nil }
+        for channel in candidates {
+            guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit,
+                  !prefetchedChannelIDs.contains(channel.id), conversations[channel.id] == nil,
+                  !path.contains(where: { $0.channelID == channel.id }) else { continue }
+            prefetchedChannelIDs.insert(channel.id)
+            let id = channel.id
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
+                        // 取り直した窓が live に追いつくと保存済み。ここで止める。
+                        if update.messages != nil, !update.fromCache, update.settled {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        }
+                    }
+                } catch {}
+                prefetchTasks[id] = nil
+            }
+            prefetchTasks[id] = task
+            // 追いつけないまま接続を持ち続けないよう、一定時間で止める。
+            Task { try? await Task.sleep(for: .seconds(20)); task.cancel() }
+        }
+    }
+
+    private func cancelPrefetch(_ channelID: String) {
+        prefetchTasks[channelID]?.cancel()
+        prefetchTasks[channelID] = nil
+    }
+
     private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID) async {
-        guard let people = try? await task.value, active, channelGeneration == epoch else { return }
+        let result = try? await task.value
+        if peopleInFlight == task { peopleInFlight = nil }
+        guard let people = result, active, channelGeneration == epoch else { return }
         let previousPeople = self.people
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
@@ -650,6 +706,7 @@ final class WorkspaceStore {
     func conversation(for channel: Channel) -> ConversationStore {
         let channel = applyingDowngradeCheck(channel)
         if let existing = conversations[channel.id] { return existing }
+        cancelPrefetch(channel.id)
         let store = ConversationStore(channel: channel, client: client, userID: user.id) { [weak self] in
             self?.joinedChannelIDs.contains(channel.id) == true
         }
@@ -975,7 +1032,9 @@ final class WorkspaceStore {
 
     func resolveAuthors(in messages: [Message]) async {
         // 一覧 API に含まれない bot も、個別 API の閲覧権限を確認して補完する。
-        let ids = Set(messages.map(\.user_id)).subtracting(people.keys)
+        // 投稿に含まれる作者情報（display_data.author）で足りる人は取得しない。
+        let embedded = Set(messages.compactMap { $0.display_data?.author != nil ? $0.user_id : nil })
+        let ids = Set(messages.map(\.user_id)).subtracting(people.keys).subtracting(embedded)
         for id in ids.sorted() {
             guard active, !Task.isCancelled else { return }
             do {
@@ -1160,6 +1219,8 @@ final class WorkspaceStore {
         people = [:]
         directory = nil
         directoryTask?.cancel(); directoryTask = nil
+        peopleInFlight?.cancel(); peopleInFlight = nil
+        prefetchTasks.values.forEach { $0.cancel() }; prefetchTasks = [:]; prefetchedChannelIDs = []
         resolvedAuthors = [:]
         unread = []
         markingReadChannelIDs = []

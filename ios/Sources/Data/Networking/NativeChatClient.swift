@@ -107,7 +107,12 @@ struct NativeChatClient: ChatClient {
         return people
     }
     func allPeople() async throws -> [Person] {
-        try await shapes.snapshot("api/shapes/users", as: Person.self)
+        let people = try await shapes.snapshot("api/shapes/users", as: Person.self)
+        try await sync?.storeRecovery(people, key: "workspace:directory")
+        return people
+    }
+    func cachedDirectory() async throws -> [Person]? {
+        try await sync?.load("workspace:directory", as: [Person].self)
     }
     func person(id: String) async throws -> Person { try await api.get("api/users/\(try segment(id))") }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {

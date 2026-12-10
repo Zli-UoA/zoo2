@@ -12,6 +12,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func people() async throws -> [Person]
     /// 全ユーザー。DM 作成・メンバー追加など、全員が必要な画面だけで使う。
     func allPeople() async throws -> [Person]
+    /// 全ユーザーの保存済み名簿。共有ユーザーだけの `cachedPeople()` とは別に持つ。
+    func cachedDirectory() async throws -> [Person]?
     func person(id: String) async throws -> Person
     func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins
     func observeChannelPinChanges(receive: @MainActor () -> Void) async throws
@@ -97,6 +99,7 @@ extension ChatClient {
         return plaintext
     }
     func allPeople() async throws -> [Person] { try await people() }
+    func cachedDirectory() async throws -> [Person]? { nil }
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
