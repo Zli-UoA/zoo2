@@ -1,47 +1,75 @@
 import SwiftUI
 
-/// 操作部品（ボタン・選択・入力・ピッカー）。操作は未対応（#877）なので、押せない状態で、アプリが渡した値だけを見せる。
-/// リンクボタン（`style` 5）だけは、`url` を開ける。
+/// 操作部品（ボタン・選択・入力・ピッカー）。Web の `Interactive` / `InteractiveControl`（`ComponentTree.tsx`）と同じ規則で、
+/// 送り先のアプリがあるときだけ押せる。ないとき（Webhook・Slack の取り込み・転送カード）は、アプリが渡した値を押せない状態で見せる。
+/// リンクボタン（`style` 5）は `url` を開くだけで、送らない。
 struct ComponentControlView: View {
     let component: Component
+    /// Label の中。入力は送信でまとめて送る。
+    var labelled = false
     @Environment(\.openURL) private var openURL
     @Environment(\.componentContext) private var context
+    @State private var pending: PendingConfirm?
+
+    /// 開いている確認。文書が変わったら（`generation`）捨てる。
+    private struct PendingConfirm {
+        var confirm: ComponentConfirm
+        var generation: Int
+        var action: @MainActor () -> Void
+    }
+
+    private var interaction: ComponentInteraction? { context?.interaction }
+    private var id: String { component.customID ?? "" }
+    /// モーダル・Label の入力欄は送信でまとめて送る。メッセージの選択などは、選んだときに送る。
+    private var deferred: Bool { labelled || interaction?.target.submit == true }
+    /// アプリが指定した `disabled` と、送り先のアプリがないことは、どこでも無効にする。送信中は、まとめて送る欄以外を無効にする。
+    private var enabled: Bool {
+        guard let interaction, interaction.canInvoke, !component.isDisabled else { return false }
+        return deferred || !interaction.busy
+    }
 
     var body: some View {
         let c = component
+        content(c)
+            .alert(pending?.confirm.title ?? "", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                   presenting: pending) { pending in
+                Button(pending.confirm.confirm, role: pending.confirm.isDanger ? .destructive : nil) {
+                    // 文書が更新されていたら、古い値で送る処理は使わない。
+                    if pending.generation == interaction?.generation { pending.action() }
+                }
+                Button(pending.confirm.deny, role: .cancel) {}
+            } message: { pending in
+                Text(pending.confirm.text)
+            }
+            .onChange(of: interaction?.generation) { _, _ in pending = nil }
+    }
+
+    @ViewBuilder private func content(_ c: Component) -> some View {
         switch c.type {
         case ComponentType.button: button(c)
-        case ComponentType.stringSelect, ComponentType.overflow, ComponentType.radioGroup:
-            if c.type == ComponentType.radioGroup {
-                choices(c, selected: "largecircle.fill.circle", unselected: "circle")
-            } else if c.type == ComponentType.stringSelect, (c.int("max_values") ?? 1) > 1 {
-                choices(c, selected: "checkmark.square.fill", unselected: "square")
-            } else {
-                field(c.type == ComponentType.overflow ? "…" : selectedLabel(c) ?? placeholder(c) ?? "選択してください", symbol: "chevron.up.chevron.down")
-            }
-        case ComponentType.checkboxGroup:
-            choices(c, selected: "checkmark.square.fill", unselected: "square")
+        case ComponentType.stringSelect, ComponentType.overflow, ComponentType.radioGroup, ComponentType.checkboxGroup:
+            ComponentChoiceView(component: c, interaction: interaction, enabled: enabled, deferred: deferred, choose: choose)
         case ComponentType.checkbox:
-            Image(systemName: c.bool("default") == true ? "checkmark.square.fill" : "square")
-                .foregroundStyle(.secondary).opacity(0.6).accessibilityLabel("チェックボックス")
-                .accessibilityValue(c.bool("default") == true ? "オン" : "オフ").accessibilityHint("操作は Web 版で行えます")
+            let on = interaction?.value(c.customID) == .flag(true) || (interaction == nil && c.bool("default") == true)
+            Button { choose(.flag(!on)) } label: {
+                Image(systemName: on ? "checkmark.square.fill" : "square").imageScale(.large)
+            }
+            .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.6)
+            .accessibilityLabel("チェックボックス").accessibilityValue(on ? "オン" : "オフ")
+            .accessibilityIdentifier("component-" + id)
         case ComponentType.textInput:
-            field(c.string("value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? "", symbol: nil, tall: c.int("style") == 2 || c.string("format") == "rich")
+            ComponentTextInputView(component: c, interaction: interaction, enabled: enabled)
         case ComponentType.datePicker, ComponentType.timePicker, ComponentType.dateTimePicker:
-            let fallback = c.type == ComponentType.datePicker ? "日付" : c.type == ComponentType.timePicker ? "時刻" : "日時"
-            let initial = c.string("initial_value").flatMap { $0.isEmpty ? nil : $0 }
-            let shown = c.type == ComponentType.dateTimePicker ? initial.map { Self.localDateTime($0) } : initial
-            field(shown ?? placeholder(c) ?? fallback, symbol: "calendar")
+            ComponentDateView(component: c, interaction: interaction, deferred: deferred,
+                              enabled: interaction?.canInvoke == true && !c.isDisabled, busy: interaction?.busy == true, run: run)
         case ComponentType.userSelect, ComponentType.channelSelect, ComponentType.mentionableSelect:
-            // 既定値は、同期済みのユーザーとチャンネルから名前を引く（新しい取得はしない）。
-            let labels = Self.entityLabels(c, people: context?.workspace.people ?? [:], channels: context?.workspace.channels ?? [])
-            field(labels.isEmpty ? placeholder(c) ?? "選択してください" : labels.joined(separator: "、"), symbol: "chevron.up.chevron.down")
+            ComponentEntitySelectView(component: c, interaction: interaction, enabled: enabled, choose: choose)
         case ComponentType.roleSelect:
             Text("この部品にはまだ対応していません").font(.caption).foregroundStyle(.secondary)
         case ComponentType.externalSelect:
-            field(selectedLabel(c) ?? placeholder(c) ?? "検索", symbol: "magnifyingglass")
+            ComponentExternalSelectView(component: c, interaction: interaction, enabled: enabled, choose: choose)
         case ComponentType.fileUpload:
-            field("ファイルを選択", symbol: "paperclip")
+            ComponentFileUploadView(component: c, interaction: interaction, enabled: enabled && interaction?.target.channelID != nil)
         default:
             EmptyView()
         }
@@ -51,7 +79,7 @@ struct ComponentControlView: View {
         let label = c.buttonLabel
         if c.int("style") == 5 {
             // 押せない状態（disabled）のリンクボタンは、リンクにせず押せないボタンで出す
-            if c.bool("disabled") == true {
+            if c.isDisabled {
                 Button(label) {}.buttonStyle(.bordered).controlSize(.small).disabled(true)
             } else if let url = MessageLinks.httpsURL(c.string("url")) {
                 Button(label) { openURL(url) }
@@ -59,22 +87,186 @@ struct ComponentControlView: View {
                     .accessibilityAddTraits(.isLink)
             }
         } else {
-            Button(label, role: c.int("style") == 4 ? .destructive : nil) {}
-                .buttonStyle(.bordered).controlSize(.small).disabled(true)
-                .accessibilityHint("操作は Web 版で行えます")
+            let style = c.int("style") ?? 2
+            Button(label, role: style == 4 ? .destructive : nil) {
+                run { Task { await interaction?.invoke(actionID: id, value: .text(c.string("value") ?? "")) } }
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            .tint(style == 1 ? Color.accentColor : style == 3 ? .green : nil)
+            .disabled(!enabled || c.customID == nil)
         }
     }
 
-    private func placeholder(_ c: Component) -> String? {
-        c.string("placeholder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    /// `confirm` があれば、確認してから実行する。なければ、すぐ実行する。
+    private func run(_ action: @escaping @MainActor () -> Void) {
+        guard let confirm = component.confirmation, let interaction else { return action() }
+        pending = PendingConfirm(confirm: confirm, generation: interaction.generation, action: action)
     }
 
-    /// dateTimePicker の `initial_value`（UNIX 秒の文字列）を、端末のタイムゾーンの `yyyy-MM-ddTHH:mm` にする（Web と同じ）。
-    /// 数値でなければ、そのまま返す。
+    /// 選んだ値。まとめて送る欄は値を持つだけ。ほかは、確認のあとで値を持ち、送る（「いいえ」なら値を残さない）。
+    private func choose(_ value: ComponentValue) {
+        guard let interaction else { return }
+        if deferred { return interaction.set(id, value) }
+        run {
+            interaction.set(id, value)
+            Task { await interaction.invoke(actionID: id, value: value) }
+        }
+    }
+}
+
+// MARK: - 選択（String・Overflow・Radio・Checkbox グループ）
+
+struct ComponentChoiceView: View {
+    let component: Component
+    let interaction: ComponentInteraction?
+    let enabled: Bool
+    let deferred: Bool
+    let choose: (ComponentValue) -> Void
+
+    private var id: String { component.customID ?? "" }
+
+    var body: some View {
+        let c = component
+        VStack(alignment: .leading, spacing: 4) {
+            switch c.type {
+            case ComponentType.radioGroup:
+                choices(c, selected: "largecircle.fill.circle", unselected: "circle", multiple: false)
+            case ComponentType.checkboxGroup:
+                choices(c, selected: "checkmark.square.fill", unselected: "square", multiple: true)
+            case ComponentType.stringSelect where (c.int("max_values") ?? 1) > 1:
+                choices(c, selected: "checkmark.square.fill", unselected: "square", multiple: true)
+            case ComponentType.overflow:
+                Menu {
+                    ForEach(Array(c.options.enumerated()), id: \.offset) { _, option in
+                        Button(optionTitle(option)) { choose(.text(option.value)) }
+                    }
+                } label: {
+                    ComponentFieldBox(text: "…", symbol: "chevron.up.chevron.down", enabled: enabled)
+                }
+                .disabled(!enabled).accessibilityLabel("その他の操作")
+            default:
+                menu(c)
+            }
+            if let message = interaction?.fieldErrors[id] { ComponentFieldError(message: message) }
+        }
+        .accessibilityIdentifier("component-" + id)
+    }
+
+    private func optionTitle(_ option: SelectOption) -> String {
+        [option.emoji, option.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private func menu(_ c: Component) -> some View {
+        let options = c.options.isEmpty ? c.initialOptions : c.options
+        // 旧形式の select は、選んだ値を文字列で送る（Web の `LegacyBlocks`）。
+        let legacy = c.bool("legacy") == true
+        let current: String? = {
+            switch interaction?.value(c.customID) {
+            case .list(let list)?: return list.first
+            case .text(let text)?: return text
+            default: return nil
+            }
+        }()
+        let title = options.first { $0.value == current }?.label
+        return Menu {
+            Button("選択しない") { choose(legacy ? .text("") : .list([])) }
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                Button(optionTitle(option)) { choose(legacy ? .text(option.value) : .list([option.value])) }
+            }
+        } label: {
+            ComponentFieldBox(text: title ?? c.string("placeholder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+                              ?? c.string("label") ?? "選択してください", symbol: "chevron.up.chevron.down", enabled: enabled)
+        }
+        .disabled(!enabled)
+    }
+
+    private func choices(_ c: Component, selected: String, unselected: String, multiple: Bool) -> some View {
+        let value = interaction?.value(c.customID)
+        let chosen: Set<String> = {
+            switch value {
+            case .list(let list)?: return Set(list)
+            case .text(let text)?: return [text]
+            default: return []
+            }
+        }()
+        let maximum = c.int("max_values") ?? (c.type == ComponentType.checkboxGroup ? c.options.count : 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(c.options.enumerated()), id: \.offset) { _, option in
+                let on = chosen.contains(option.value)
+                // 上限まで選んでいるときは、ほかを選べなくする（サーバーは上限を超えた送信を拒む）。
+                let full = multiple && !on && chosen.count >= max(1, maximum)
+                Button {
+                    if multiple {
+                        var list: [String] = []
+                        if case .list(let current)? = value { list = current }
+                        if on { list.removeAll { $0 == option.value } } else { list.append(option.value) }
+                        choose(.list(list))
+                    } else {
+                        choose(.text(option.value))
+                    }
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: on ? selected : unselected).foregroundStyle(on ? Color.accentColor : .secondary).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(optionTitle(option)).font(.subheadline)
+                            if let description = option.description, !description.isEmpty {
+                                Text(description).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled || full)
+                .opacity(enabled ? 1 : 0.6)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(on ? "選択済み" : "未選択")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+}
+
+// MARK: - 共通の見た目
+
+/// 選択・検索・ファイルなどの入力欄の外枠。
+struct ComponentFieldBox: View {
+    let text: String
+    let symbol: String?
+    var enabled = true
+    var tall = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(tall ? 4 : 1)
+                .frame(maxWidth: .infinity, minHeight: tall ? 56 : nil, alignment: .topLeading)
+            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: 320, alignment: .leading)
+        .background(AppDesign.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
+        .opacity(enabled ? 1 : 0.6)
+        .contentShape(Rectangle())
+    }
+}
+
+struct ComponentFieldError: View {
+    let message: String
+    var body: some View {
+        Text(message).font(.caption).foregroundStyle(.red)
+    }
+}
+
+/// 表示専用の補助。dateTimePicker の `initial_value`（UNIX 秒の文字列）を、端末のタイムゾーンの `yyyy-MM-ddTHH:mm` にする（Web と同じ）。
+/// 数値でなければ、そのまま返す。
+extension ComponentControlView {
     static func localDateTime(_ raw: String, timeZone: TimeZone = .current) -> String {
         guard let seconds = Double(raw), seconds.isFinite else { return raw }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
@@ -90,70 +282,15 @@ struct ComponentControlView: View {
             return nil
         }
         let many = (c.int("max_values") ?? 1) > 1
-        let labels = (many ? ids : Array(ids.prefix(1))).compactMap { id -> String? in
-            if c.type == ComponentType.channelSelect {
+        return entityLabels(ids: many ? ids : Array(ids.prefix(1)), type: c.type, people: people, channels: channels)
+    }
+
+    static func entityLabels(ids: [String], type: Int, people: [String: Person], channels: [Channel]) -> [String] {
+        ids.compactMap { id -> String? in
+            if type == ComponentType.channelSelect {
                 return channels.first { $0.id == id && $0.deleted_at == nil }.map { "#" + $0.channel_name }
             }
             return people[id].map { "@" + $0.user_name }
         }
-        return labels
-    }
-
-    /// 最初から選ばれている候補の名前。
-    private func selectedLabel(_ c: Component) -> String? {
-        guard case .array(let list) = c.fields["options"] else { return c.initialOptions.first?.label }
-        for raw in list {
-            if case .object(let object) = raw, case .bool(true) = object["default"], case .string(let label) = object["label"] { return label }
-        }
-        return c.initialOptions.first?.label
-    }
-
-    static func isSelected(_ option: SelectOption, in c: Component) -> Bool {
-        guard case .array(let list) = c.fields["options"] else { return false }
-        let defaults = list.compactMap { raw -> String? in
-            if case .object(let object) = raw, case .string(let value) = object["value"], case .bool(true) = object["default"] { return value }
-            return nil
-        }
-        // radioGroup は、Web の `initialValues` と同じく最初の既定値だけを選ぶ。チェックボックス系は複数を選べる。
-        if c.type == ComponentType.radioGroup { return defaults.first == option.value }
-        return defaults.contains(option.value)
-    }
-
-    private func choices(_ c: Component, selected: String, unselected: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(c.options.enumerated()), id: \.offset) { _, option in
-                let on = Self.isSelected(option, in: c)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: on ? selected : unselected).foregroundStyle(.secondary).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text([option.emoji, option.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")).font(.subheadline)
-                        if let description = option.description, !description.isEmpty {
-                            Text(description).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                // 候補ごとに、選ばれているかを VoiceOver へ伝える。
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(on ? "選択済み" : "未選択")
-                .accessibilityHint("操作は Web 版で行えます")
-            }
-        }
-        .opacity(0.6)
-        .accessibilityElement(children: .contain)
-    }
-
-    private func field(_ text: String, symbol: String?, tall: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(tall ? 4 : 1)
-                .frame(maxWidth: .infinity, minHeight: tall ? 56 : nil, alignment: .topLeading)
-            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true) }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .frame(maxWidth: 320, alignment: .leading)
-        .background(AppDesign.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
-        .opacity(0.6)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("操作は Web 版で行えます")
     }
 }

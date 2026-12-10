@@ -10,11 +10,19 @@ struct WorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var messageActionSheet: MessageActionSheet?
+    /// 開いているアプリのモーダル。閉じる操作（スワイプなど）のときだけ、サーバーの画面も消す。
+    @State private var shownModalID: String?
 
     /// 受けた検証の要求があり、ほかのシートを開いていなければ、検証の画面を出す。
     private func presentPendingVerification() {
         let pending = workspace.e2ee?.verification?.entries.contains { $0.view.phase == .incoming } ?? false
         if pending, case .none = workspace.presentedSheet { workspace.presentedSheet = .verification }
+    }
+
+    /// アプリのモーダルが届いていて、ほかのシートを開いていなければ、モーダルを出す。
+    private func presentPendingModal() {
+        guard let modal = workspace.appSurfaces.modal, case .none = workspace.presentedSheet else { return }
+        workspace.presentedSheet = .appModal(modal.id)
     }
 
     var body: some View {
@@ -33,7 +41,14 @@ struct WorkspaceView: View {
         // 検証のシート自身を閉じたときは、同じ要求で開き直さない（応答するか、期限が切れるまで、要求は残る）。
         .onChange(of: workspace.presentedSheet?.id) { old, id in
             if id == nil, old != "verification" { presentPendingVerification() }
+            // 開いていたモーダルを、送信以外（閉じる・スワイプ）で閉じたときは、すぐ「閉じる途中」にして出し直さず、サーバーの画面も消す。
+            if let shown = shownModalID, id != "app-modal-\(shown)" {
+                shownModalID = nil
+                Task { await workspace.appSurfaces.dismiss(shown) }
+            }
+            if id == nil { presentPendingModal() }
         }
+        .onChange(of: workspace.appSurfaces.modal?.id) { _, _ in presentPendingModal() }
         // 開閉で一覧や会話が入れ替わっても、入力中のシートを破棄しない。
         .sheet(item: $workspace.presentedSheet, onDismiss: {
             let action = messageActionSheet
@@ -60,6 +75,19 @@ struct WorkspaceView: View {
                         withTransaction(transaction) { workspace.presentedSheet = nil }
                     }
                     .onAppear { messageActionSheet = action }
+                }
+            case .appModal(let id):
+                if let surface = workspace.appSurfaces.surfaces.first(where: { $0.id == id }) {
+                    AppModalView(surface: surface, workspace: workspace, onDone: {
+                        // 送信できたら、サーバーの画面は消えているので、手元だけで外して閉じる。
+                        shownModalID = nil
+                        workspace.appSurfaces.remove(id)
+                        workspace.presentedSheet = nil
+                    }, onClose: { workspace.presentedSheet = nil })
+                    .onAppear { shownModalID = id }
+                } else {
+                    // 画面が期限切れなどで消えていたら、空のシートを残さず閉じる。
+                    Color.clear.onAppear { workspace.presentedSheet = nil }
                 }
             case .profile:
                 if let profile = workspace.publicProfile {
@@ -114,6 +142,10 @@ struct WorkspaceView: View {
         }
         .task(id: scenePhase) {
             if scenePhase == .active { await workspace.inbox.run() }
+        }
+        // アプリの画面（モーダル・一時の返信）は、前面にいる間だけ取る。
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
         }
     }
 
