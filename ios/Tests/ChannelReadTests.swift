@@ -121,12 +121,37 @@ struct ChannelReadTests {
         release.continuation.finish()
         await refresh.value
         for _ in 0..<50 where store.people[target.id] == nil { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(store.people[target.id]?.is_deactivated != true)
+        #expect(store.people[target.id]?.is_deactivated == false)
         #expect(store.directory?[target.id]?.is_deactivated == true)
         // オフラインで開き直しても、無効化を確認した相手が古い共有行で候補に戻らない。
         offline.withLock { $0 = true }
         await store.loadDirectory()
         #expect(store.directory?[target.id]?.is_deactivated == true)
+    }
+
+    @Test("閲覧を拒否された未読チャンネルの先読みは、再試行せず1回で終了する")
+    func prefetchStopsWhenAccessIsDenied() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/channels": return (200, [:], try JSONEncoder().encode([readChannel]))
+            case "/api/channel-read-states":
+                return (200, [:], try JSONEncoder().encode([ChannelReadState(channel_id: readChannel.id, has_unread: true, last_read_at: nil)]))
+            case "/api/shapes/messages":
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                if let id = query.first(where: { $0.name == "channel_id" })?.value { requests.withLock { $0[id, default: 0] += 1 } }
+                return (403, [:], Data())
+            default: return try readWorkspaceResponse(request)
+            }
+        }
+        let store = workspace(harness)
+        defer { store.shutdown() }
+        await store.refresh()
+        try await Task.sleep(for: .milliseconds(2500))
+        // 403 を受けた後に 1 秒ごとの再試行をしない（20 秒の上限まで接続を繰り返さない）。
+        #expect(requests.withLock { $0[readChannel.id] ?? 0 } <= 1)
     }
 
     @Test("最新の親投稿を1件取得し、そのIDを既読APIへ送る")

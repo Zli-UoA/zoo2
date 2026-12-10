@@ -436,6 +436,7 @@ final class WorkspaceStore {
             return
         }
         let previousPeople = self.people
+        let previousDirectory = directory
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
@@ -443,7 +444,8 @@ final class WorkspaceStore {
         if stamp >= peopleAppliedStamp { lastSharedPeople = people }
         peopleAppliedStamp = max(peopleAppliedStamp, stamp)
         if directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
-        if self.people != previousPeople { onPeopleChanged?() }
+        // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
+        if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
     }
 
     func run() async {

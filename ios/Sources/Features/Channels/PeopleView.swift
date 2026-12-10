@@ -26,8 +26,8 @@ struct PeopleView: View {
         NavigationStack {
             AppList {
                 if let error { Text(error).foregroundStyle(.red) }
-                if workspace.peopleDirectoryLoading && workspace.directory == nil {
-                    Section { ProgressView("全員の一覧を取得中…") }
+                if workspace.peopleDirectoryLoading {
+                    Section { ProgressView(workspace.directory == nil ? "全員の一覧を取得中…" : "一覧を更新中…") }
                 } else if workspace.directoryFailed {
                     Section {
                         Text(workspace.directory == nil
