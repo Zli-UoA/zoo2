@@ -16,12 +16,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 private class FakePlatform : Platform {
     var token = "first-token"
     val readKeys = mutableListOf<String>()
     val cache = mutableMapOf<String, String>()
     val saved = CompletableDeferred<Unit>()
+    /** 設定すると、控えの書き込みはこれが完了するまで終わらない。 */
+    var writeGate: CompletableDeferred<Unit>? = null
 
     override suspend fun headers() = mapOf("Authorization" to "Bearer $token")
 
@@ -31,6 +35,7 @@ private class FakePlatform : Platform {
     }
 
     override suspend fun writeCache(key: String, value: String) {
+        writeGate?.await()
         cache[key] = value
         saved.complete(Unit)
     }
@@ -1526,6 +1531,131 @@ class RepositoryTest {
     }
 
     @Test
+    fun firstPageIsRequestedWithoutWaitingForTheInitialUpToDateAndLiveChangesContinue() = runTest(timeout = 10.seconds) {
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    val params = request.url.parameters
+                    when {
+                        params["subset__where"] != null -> {
+                            requests += "subset:${params["offset"]}"
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        // 最初の changes_only の要求には答えない（最新ページは、これを待たずに取る）。
+                        params["offset"] == "now" -> {
+                            requests += "initial"
+                            awaitCancellation()
+                        }
+                        params["offset"] == "1_0" && params["live"] != "true" -> {
+                            requests += "follow:${params["handle"]}"
+                            respond("""[
+                                {"key":"m1","value":{"content":"edited"},"headers":{"operation":"update","txids":[5]}},
+                                {"headers":{"control":"up-to-date"}}
+                            ]""", headers = protocolHeaders(offset = "2_0", cursor = "2"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            assertEquals(listOf("m001"), table.rows.first { it.isNotEmpty() }.map { it.text("id") })
+            // スナップショットの応答の handle・offset から live が続き、取得済みの行の編集が届く。
+            table.rows.first { rows -> rows.any { it.text("content") == "edited" } }
+            assertTrue(table.initialSyncReady.first { it })
+            assertEquals("follow:h", requests.last())
+            assertEquals(1, requests.count { it.startsWith("subset") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun historyRequestsBothSidesOfTheTargetConcurrently() = runTest(timeout = 10.seconds) {
+        val newerRequested = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    val where = request.url.parameters["subset__where"] ?: awaitCancellation()
+                    when {
+                        "created_at <" in where -> {
+                            // 新しい側の要求が届くまで答えない（直列に取ると、ここで止まる）。
+                            newerRequested.await()
+                            respond(snapshot(listOf(message(499), message(498))), headers = protocolHeaders())
+                        }
+                        "created_at >" in where -> {
+                            newerRequested.complete(Unit)
+                            respond(snapshot(listOf(message(500), message(501))), headers = protocolHeaders())
+                        }
+                        else -> respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            val target = json.parseToJsonElement(message(500)).jsonObject.getValue("value").jsonObject
+            val window = assertNotNull(table.openMessageHistory(target))
+            assertEquals(listOf("m498", "m499", "m500", "m501"), window.rows.map { it.text("id") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun prefetchReturnsAfterTheFirstPageAndKeepsTheFeedOnceItIsWritten() = runTest(timeout = 10.seconds) {
+        val platform = FakePlatform()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["subset__where"] != null) {
+                        respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                    } else awaitCancellation()
+                }
+            }
+        }
+        val clock = TestTimeSource()
+        val repo = Repository(config.copy(apiBaseUrl = "https://prefetch.zoo.test"), platform, http, backgroundScope)
+        repo.clock = clock
+        try {
+            val gate = CompletableDeferred<Unit>()
+            platform.writeGate = gate
+            repo.prefetchChannel("c1") { null }
+            // 書き込みが済むまで購読を残す（もう一度は取らない）。
+            assertFalse(repo.canPrefetchChannel("c1", Long.MAX_VALUE))
+            gate.complete(Unit)
+            runCurrent()
+
+            val newest = assertNotNull(timestampMillis("2026-11-01T00:00:01Z"))
+            assertFalse(repo.canPrefetchChannel("c1"), "既読のチャンネルは、メモリの控えがあれば取らない")
+            assertTrue(repo.canPrefetchChannel("c1", newest), "控えに未読が 1 件もなければ取り直す")
+            assertFalse(repo.canPrefetchChannel("c1", newest - 1), "控えに未読が入っていて新しければ取らない")
+            clock += PREFETCH_STALE_AFTER
+            assertTrue(repo.canPrefetchChannel("c1", newest - 1), "控えが古ければ、未読のチャンネルは取り直す")
+
+            repo.prefetchChannel("c2", keepInMemory = false) { null }
+            runCurrent()
+            assertTrue(repo.canPrefetchChannel("c2"), "メモリに残さないチャンネルは、控えがメモリにない")
+            assertNotNull(platform.cache[shapeCacheKey(repo.config, "messages", mapOf("channel_id" to "c2"), onDemand = true)])
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryKeepsPartialNotificationCatchUpPrivate() = runTest {
         val finishCatchUp = CompletableDeferred<Unit>()
         var waitingForReadUpdate = false
@@ -1672,9 +1802,10 @@ class RepositoryTest {
                         parameters["subset__where"] != null -> {
                             subsetCalls++
                             assertEquals("50", parameters["subset__limit"])
-                            assertEquals(if (subsetCalls == 1) "old" else "new", handle)
+                            // 最初のページは初回の up-to-date を待たずに送るので、handle はまだない。
+                            assertEquals(if (subsetCalls == 1) null else "new", handle)
                             val index = if (subsetCalls == 1) 1 else 2
-                            respond(snapshot(listOf(message(index))), headers = protocolHeaders(handle!!, "${index}_0"))
+                            respond(snapshot(listOf(message(index))), headers = protocolHeaders(handle ?: "old", "${index}_0"))
                         }
                         live -> {
                             if (handle != "new") awaitCancellation()
