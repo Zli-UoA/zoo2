@@ -241,7 +241,7 @@ struct CallView: View {
     private var controls: some View {
         let showsCamera = store.channel != nil && store.ready && (store.roomMode == "sfu" || store.videoAvailable)
         return VStack(spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
+            CallControlsLayout(spacing: 16) {
                 if let channel = store.channel, !channel.is_dm {
                     CallToggle(title: "招待", systemImage: "person.badge.plus") { sheet = .invite(channel) }
                         .disabled(!store.ready)
@@ -292,6 +292,48 @@ struct CallView: View {
         }
         .accessibilityLabel("その他の操作")
         .accessibilityIdentifier("call-menu")
+    }
+}
+
+/// 操作の円形ボタンを中央寄せで並べ、幅に収まらないときは次の行へ折り返す（狭い画面で見切れない）。
+private struct CallControlsLayout: Layout {
+    var spacing: CGFloat
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[Int]] {
+        var rows: [[Int]] = [[]]
+        var used: CGFloat = 0
+        for index in subviews.indices {
+            let w = subviews[index].sizeThatFits(.unspecified).width
+            let next = rows[rows.count - 1].isEmpty ? w : used + spacing + w
+            if next > width, !rows[rows.count - 1].isEmpty {
+                rows.append([index]); used = w
+            } else {
+                rows[rows.count - 1].append(index); used = next
+            }
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let rows = rows(subviews, width: width)
+        let heights = rows.map { $0.map { subviews[$0].sizeThatFits(.unspecified).height }.max() ?? 0 }
+        let widths = rows.map { row in row.reduce(CGFloat(0)) { $0 + subviews[$1].sizeThatFits(.unspecified).width } + spacing * CGFloat(max(0, row.count - 1)) }
+        return CGSize(width: min(width, widths.max() ?? 0), height: heights.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let sizes = row.map { subviews[$0].sizeThatFits(.unspecified) }
+            let total = sizes.reduce(CGFloat(0)) { $0 + $1.width } + spacing * CGFloat(max(0, row.count - 1))
+            var x = bounds.midX - total / 2
+            for (offset, index) in row.enumerated() {
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: .unspecified)
+                x += sizes[offset].width + spacing
+            }
+            y += (sizes.map(\.height).max() ?? 0) + spacing
+        }
     }
 }
 
