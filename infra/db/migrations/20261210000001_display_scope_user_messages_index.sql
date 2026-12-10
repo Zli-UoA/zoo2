@@ -3,19 +3,26 @@
 -- display_scope_targets の user_messages が OR で messages を Seq Scan していたため、索引を引ける UNION に分ける。
 -- さらに after_id（カーソル）と batch を関数へ渡し、各索引から次の異なる投稿IDを batch 件までだけ読む。
 -- 関数はDB内の expand_next_display_scope からだけ呼ばれる（アプリは呼ばない）。
+-- どの文の完了後に Atlas が止まっても再実行できるよう、CREATE OR REPLACE と DROP IF EXISTS を使う。
 -- 新関数を追加 → 呼び出し側を置き換え → 旧関数を削除の順にし、どの時点でも呼び出しが壊れないようにする。
 CREATE INDEX CONCURRENTLY messages_user_id_id ON messages (user_id, id);
 CREATE INDEX CONCURRENTLY message_reactions_user_message ON message_reactions (user_id, message_id);
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
+CREATE OR REPLACE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
 RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
   -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
+  -- リアクション側は投稿IDごとに索引を引き直すため、同じ投稿に絵文字が多くても読む行数は batch 行で済む。
   SELECT 'message'::text,t.id FROM (
     (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
       ORDER BY m.id LIMIT batch)
     UNION
-    (SELECT r.message_id FROM message_reactions r WHERE scope_kind='user_messages' AND r.user_id=scope_target AND r.message_id>after_id
-      GROUP BY r.message_id ORDER BY r.message_id LIMIT batch)
+    (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>after_id
+         ORDER BY x.message_id LIMIT 1),1 WHERE scope_kind='user_messages'
+       UNION ALL
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>r.id
+         ORDER BY x.message_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL)
   ) t
   UNION ALL
   SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
@@ -59,4 +66,4 @@ BEGIN
   RETURN true;
 END;
 $$;
-DROP FUNCTION display_scope_targets(text,text);
+DROP FUNCTION IF EXISTS display_scope_targets(text,text);
