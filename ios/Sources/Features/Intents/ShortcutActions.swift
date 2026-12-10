@@ -88,13 +88,25 @@ struct ShortcutActions {
     /// 選択済みの宛先 ID で引く。名簿にいない ID は、現在のアカウントのものであれば相手を個別に取得して候補に加える
     /// （全件名簿を取得できなくても、共有チャンネルのない相手へ送れるようにする）。
     func recipients(including identifiers: [String]) async throws -> [ShortcutRecipient] {
-        // 名簿を取得できなくても、選択済みの ID は個別取得で解決できるため、ここでは失敗させない。
-        var result = (try? await recipients(requiresCurrent: false)) ?? []
+        try check()
+        // 全件の取得は待たず、メモリと保存済みの名簿だけで探す。
+        var pool = workspace.people
+        if let directory = workspace.directory { pool.merge(directory) { _, new in new } }
+        else if let stored = try? await workspace.client.cachedDirectory() {
+            for person in stored where pool[person.id] == nil { pool[person.id] = person }
+        }
+        var result = try recipients(in: Array(pool.values))
         let prefix = identifier("")
         for id in Set(identifiers) where id.hasPrefix(prefix) && !result.contains(where: { $0.id == id }) {
             let personID = String(id.dropFirst(prefix.count))
-            guard !personID.isEmpty, let person = try? await workspace.client.person(id: personID), person.id == personID else { continue }
-            result += try recipients(in: [person])
+            guard MessageLinks.validID(personID) else { continue }
+            do {
+                let person = try await workspace.client.person(id: personID)
+                guard person.id == personID else { continue }
+                result += try recipients(in: [person])
+            } catch ZooError.rejected(let code, _) where code == 403 || code == 404 {
+                continue  // 見つからない・閲覧できない相手は候補から外す。通信の失敗は呼び出し元へ伝える。
+            }
         }
         return result
     }
