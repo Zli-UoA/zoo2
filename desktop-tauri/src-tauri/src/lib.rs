@@ -26,17 +26,22 @@ use zoo2_client_types::ipc::UiMode;
 /// 設定ディレクトリとトークンの置き場所の名前。TUI とは分ける。
 pub const APP_NAME: &str = "zoo2-desktop-tauri";
 
-/// 画面の種類。`desktop_ui` (`ZOO_DESKTOP_UI`) で `remote` か `leptos` を選ぶ。
-/// 指定がなければ、zli.chat の Web 版の画面 (`remote`) にする。ただし dev 認証 (`ZOO_DEV_USER`) で
-/// ローカルの backend に向けているときは、backend が Web の画面を配信しないので、同梱の画面にする。
-/// 知らない値はエラーにする (打ち間違いに気づけるように)。
+/// 画面の種類。zli.chat の Web 版の画面 (`remote`) だけを使う。同梱の Leptos のメッセージ画面は
+/// 廃止したので、`desktop_ui` に `leptos` を指定したときと、dev 認証 (`ZOO_DEV_USER`) は設定の
+/// エラーにする (同梱の画面はログインと設定のエラーの表示だけ)。
+/// 知らない値もエラーにする (打ち間違いに気づけるように)。
 fn ui_mode(desktop_ui: Option<&str>, dev_auth: bool) -> anyhow::Result<UiMode> {
+    if dev_auth {
+        anyhow::bail!(
+            "デスクトップ版は dev 認証 (ZOO_DEV_USER、dev_user) に対応していません。外してください"
+        );
+    }
     match desktop_ui {
-        Some("remote") => Ok(UiMode::Remote),
-        Some("leptos") => Ok(UiMode::Leptos),
-        Some(other) => anyhow::bail!("desktop_ui は remote か leptos にしてください: {other}"),
-        None if dev_auth => Ok(UiMode::Leptos),
-        None => Ok(UiMode::Remote),
+        None | Some("remote") => Ok(UiMode::Remote),
+        Some("leptos") => {
+            anyhow::bail!("desktop_ui = leptos は廃止しました。外すか remote にしてください")
+        }
+        Some(other) => anyhow::bail!("desktop_ui は remote にしてください: {other}"),
     }
 }
 
@@ -50,7 +55,7 @@ pub fn run() {
             if config.is_ok() {
                 config = Err(err);
             }
-            UiMode::Leptos
+            UiMode::Bundled
         }
     };
     tauri::Builder::default()
@@ -84,12 +89,6 @@ pub fn run() {
             commands::zoo_set_notifications,
             commands::zoo_channel_notification_settings,
             commands::zoo_set_channel_notification_level,
-            commands::zoo_open_channel,
-            commands::zoo_resync,
-            commands::zoo_account_profiles,
-            commands::zoo_send_message,
-            commands::zoo_invoke_app_action,
-            commands::zoo_watch_links,
             commands::zoo_access_token,
             commands::zoo_notifications_observed,
             commands::zoo_take_call_accept,
@@ -144,14 +143,14 @@ mod tests {
     use zoo2_client_types::ipc::{UiMode, command};
 
     #[test]
-    fn ui_mode_defaults_to_remote_except_dev_auth() {
+    fn ui_mode_is_remote_only() {
         use super::ui_mode;
         assert_eq!(ui_mode(None, false).unwrap(), UiMode::Remote);
-        assert_eq!(ui_mode(None, true).unwrap(), UiMode::Leptos);
-        assert_eq!(ui_mode(Some("leptos"), false).unwrap(), UiMode::Leptos);
-        assert_eq!(ui_mode(Some("remote"), true).unwrap(), UiMode::Remote);
+        assert_eq!(ui_mode(Some("remote"), false).unwrap(), UiMode::Remote);
+        assert!(ui_mode(Some("leptos"), false).is_err());
         assert!(ui_mode(Some("leptso"), false).is_err());
-        assert!(ui_mode(Some("web"), true).is_err());
+        assert!(ui_mode(None, true).is_err());
+        assert!(ui_mode(Some("remote"), true).is_err());
     }
 
     #[test]
@@ -167,12 +166,6 @@ mod tests {
             command::SET_NOTIFICATIONS,
             command::CHANNEL_NOTIFICATION_SETTINGS,
             command::SET_CHANNEL_NOTIFICATION_LEVEL,
-            command::OPEN_CHANNEL,
-            command::RESYNC,
-            command::ACCOUNT_PROFILES,
-            command::SEND_MESSAGE,
-            command::INVOKE_APP_ACTION,
-            command::WATCH_LINKS,
             command::ACCESS_TOKEN,
             command::NOTIFICATIONS_OBSERVED,
             command::TAKE_CALL_ACCEPT,
