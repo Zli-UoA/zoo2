@@ -4,7 +4,7 @@
   "mainBinaryName": "zoo2-desktop-tauri",
   "identifier": "chat.zli.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui/public"
   },
   "app": {
     "withGlobalTauri": true,

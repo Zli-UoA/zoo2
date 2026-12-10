@@ -2,13 +2,13 @@
 
 Linux・macOS・Windows 向けのデスクトップ版を Tauri v2 で作る。PR の CI（`ci-desktop-tauri.yaml`）は、Linux に加えて macOS（macos-15）と Windows（windows-latest）でもビルドを確かめる。
 
-画面は `https://zli.chat` の React（Web 版）をリモートで読み込む。同梱の画面（`desktop-tauri/ui` の静的な HTML と JS）は、ログインと、起動・設定のエラーの表示だけを持つ。以前は Leptos（Rust の wasm）で書いたメッセージ画面とログイン画面を同梱していたが、動作の確認用だったので廃止し、ビルド（trunk、wasm-bindgen）も外した。
+画面は `https://zli.chat` の React（Web 版）をリモートで読み込む。同梱の画面（`desktop-tauri/ui/public` の静的な HTML と JS）は、ログインと、起動・設定のエラーの表示だけを持つ。以前は Leptos（Rust の wasm）で書いたメッセージ画面とログイン画面を同梱していたが、動作の確認用だったので廃止し、ビルド（trunk、wasm-bindgen）も外した。
 
 利用者向けの説明（インストール、ログイン、更新、困ったとき）は [desktop-tauri/README.md](../desktop-tauri/README.md) にある。
 
 | 項目 | 値 |
 |---|---|
-| ディレクトリ | `desktop-tauri/`（Rust 側は `desktop-tauri/src-tauri`、同梱の画面は `desktop-tauri/ui`） |
+| ディレクトリ | `desktop-tauri/`（Rust 側は `desktop-tauri/src-tauri`、同梱の画面は `desktop-tauri/ui/public`） |
 | crate 名 | `zoo2-desktop-tauri` |
 | 更新タグ | `desktop-tauri-v*` |
 | 設定ディレクトリ | `config_dir_for("zoo2-desktop-tauri")`（TUI の `zoo2-tui` とは別） |
@@ -30,7 +30,7 @@ client-types/   zoo2-client-types   型と純粋関数（通信・ファイル�
 client-core/    zoo2-client-core    ネイティブ専用。通信（ShapeStream、ApiClient）、認証（認可コード + PKCE、デバイスコード、TokenManager）、設定、更新の確認
                                     types のモジュールを同じパスで再公開しているので、TUI の import は変わらない
 desktop-tauri/src-tauri             Tauri のコマンドとイベントの層
-desktop-tauri/ui                    同梱の画面（静的な HTML と JS。ログインとエラーの表示だけ。ビルドなし）
+desktop-tauri/ui/public             同梱の画面（静的な HTML と JS。ログインとエラーの表示だけ。ビルドなし）
 ```
 
 ## 同期の境界
@@ -45,7 +45,7 @@ Electric の Shape は、WebView 側（React。既存の TanStack DB / Electric�
 | 通知の Shape | React が購読している（通知の画面で使う）。React は変化を `zoo_notifications_observed` で Rust 側に渡す |
 | 通話の招待の Shape | Rust 側が購読する（着信のトースト用。画面の表示用には、WebView 側も別に購読する）。詳しくは [音声通話と呼び出し](calls.md) |
 | 通知の判定と表示 | Rust 側（`client_types::notify`、Unix は `notify-rust`、Windows は WinRT `ToastNotificationManager`） |
-| ログイン画面 | 同梱の画面（`ui/login.js`） |
+| ログイン画面 | 同梱の画面（`ui/public/login.js`） |
 
 ### React（リモート）
 
@@ -107,10 +107,10 @@ React 側（`frontend/src/lib/desktopDownloads.ts`）は、署名付き URL を 
 ## 配布と更新
 
 - **配布**: `cd-desktop-tauri-release.yaml` が、`desktop-tauri/src-tauri/Cargo.toml` の `version` を上げて `main` に入れたときに、`desktop-tauri-v<version>` の GitHub Release を作る（TUI の `cd-tui-release.yaml` と同じ流れ）。Linux は deb と AppImage を、glibc と WebKitGTK を古めに合わせるため ubuntu-22.04 で作る。macOS は Apple シリコンと Intel の両方で動く universal の `.app`（自動更新用の `.app.tar.gz`）と `.dmg` を macos-15 で作る。Windows は `windows-latest` 上で `cargo tauri build --no-bundle` と Inno Setup（`desktop-tauri/installer/zoo2.iss`）を組み合わせて `zoo2_<version>_x64-setup.exe` を作る（ユーザー権限・WebView2 未導入時はブートストラッパーから導入・アンインストール時に設定とログインデータの削除有無を確認）。自動更新に使うものには、それぞれの署名（`.sig`。Inno Setup 版は `cargo tauri signer sign` で作成）を置く。リポジトリの「Latest」は TUI のままにする（`--latest=false`）。
-- **Nix**: flake の `packages.<system>.zoo2-desktop-tauri`（Linux のみ）。同梱の画面（`ui/`）は、`tauri/custom-protocol` の feature で Rust 側に埋め込む。`wrapGAppsHook3` で GIO のモジュールと schema を渡し、dlopen で読まれる `libayatana-appindicator` は `LD_LIBRARY_PATH` に足す。Nix のストアは書き換えられず、`bundle_type()` も取れないので、アプリの中からは更新しない。更新は flake の入力を上げて行う。
+- **Nix**: flake の `packages.<system>.zoo2-desktop-tauri`（Linux のみ）。同梱の画面（`ui/public/`）は、`tauri/custom-protocol` の feature で Rust 側に埋め込む。`wrapGAppsHook3` で GIO のモジュールと schema を渡し、dlopen で読まれる `libayatana-appindicator` は `LD_LIBRARY_PATH` に足す。Nix のストアは書き換えられず、`bundle_type()` も取れないので、アプリの中からは更新しない。更新は flake の入力を上げて行う。
 - **更新の確認**: `tauri-plugin-updater` を Rust 側だけで使う（WebView には許可を出さない）。起動の 30 秒後と 6 時間ごとに `latest.json` を読み、新しい版があれば裏で取得して署名を確かめる。Windows の `--no-bundle` + Inno Setup 版は `bundle_type()` が `None` になるため、レジストリの Inno Setup アンインストール情報（`InstallLocation`・`UninstallString`）が実行ファイル配置先の `uninsNNN.exe` の実在ファイルと一致すること（`is_inno_installed`）でインストール済みを判定する。自動更新時は `Update::verify` で Minisign 署名を検証したうえで `<app_local_data_dir>/updates/` 配下に試行ごと一意の `zoo2-updater-*.exe.part` を書き出し、システム PowerShell の隠し監視プロセスが `.lock` への排他ロック確立（`LOCKED` 通知）後の `.exe` 配置確認（`ARMED` 通知）を返したタイミングで `zoo2` 側が `app.exit(0)` により自プロセスの終了を要求する。監視プロセスはまず旧 `zoo2` プロセスの終了を `WaitForExit(15000)` で待機し、15 秒以内に終了を確認できた場合のみ Inno Setup（`/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="..." /WAITPID=<pid> /RELAUNCH=1`）を起動してセットアップ自身の終了を `$p.WaitForExit()` で待って終了コードを取得する（旧プロセス待機がタイムアウトした場合はセットアップを起動せず一時ファイルを削除し、`--update-failed -2` を通知して再試行可能に戻す）。セットアップ正常終了時は Inno Setup 側で再起動し、非 0 終了時は一時インストーラー削除後に、配置先の実行ファイル（`zoo2-desktop-tauri.exe` など）が存在する場合のみ `--update-failed <code>` 付きで再起動して `updater_window` にエラーを出す（取り消しや中断で実行ファイルが失われた場合は再起動・エラー表示を行わず、インストーラーからの再導入が必要になる）。入れ替えと再起動は、通知かトレイのメニューを利用者が押したときだけ行う（書きかけの下書きを勝手に失わないため）。`check_updates = false`（`ZOO_CHECK_UPDATES=false`、TUI と同じ設定）なら自動では確かめない。
 - **メニューバーとトレイからの手動確認**: macOS はアプリメニュー（`window::create_app_menu`）、Linux と Windows はトレイメニュー（`window::create_tray`）に「アップデートを確認…」を足す。押すと `updater_window` を開き、準備済みの更新があればすぐ入れて再起動し、なければ「更新を確かめています」を出してその場で確かめ、新しい版があれば取得して入れて再起動する。新しい版がないときと失敗したときは OS 通知ではなく `updater_window` に結果を出し、少し後に閉じる。自動の確認と重ならないよう、確かめている間は「更新を確かめています」を出したまま進行中の確認へ結果表示を予約し、確認が終わったときに同じ `updater_window` へ結果を出す。利用者が自分で押したときだけ確かめるので、`check_updates = false` でも使える。確認とダウンロードの通信には、受信が 30 秒止まったら諦める `read_timeout` と、接続の `connect_timeout`（15 秒）を付ける（`configure_client`）。応答が止まっても、確かめている最中のまま残らないように。全体の時間には上限を付けない（遅い回線でも、受信が進んでいれば数十 MB の取得を終えられるように）。
-- **更新のウィンドウ**: 利用者が更新を始めたとき（メニューの「アップデートを確認…」、トレイや通知の「更新して再起動」）は、アイコン、状態の文言、進捗バーだけの小さなウィンドウ（`updater_window`、画面は `ui/updater/`）に、確認、ダウンロードの進み具合（1% ごと）、インストールを順に出す。最新のときと失敗したときは結果を出して、少し後に閉じる。画面には IPC を許さず、状態は Rust 側から `window.zooUpdater.set()` を `eval` で渡す（読み込みの前に渡した状態は `on_page_load` で渡し直す）。自動の確認は裏で静かに行い、自動の取得の最中にメニューから押されたら、取得が終わり次第そのまま入れる。
+- **更新のウィンドウ**: 利用者が更新を始めたとき（メニューの「アップデートを確認…」、トレイや通知の「更新して再起動」）は、アイコン、状態の文言、進捗バーだけの小さなウィンドウ（`updater_window`、画面は `ui/public/updater/`）に、確認、ダウンロードの進み具合（1% ごと）、インストールを順に出す。最新のときと失敗したときは結果を出して、少し後に閉じる。画面には IPC を許さず、状態は Rust 側から `window.zooUpdater.set()` を `eval` で渡す（読み込みの前に渡した状態は `on_page_load` で渡し直す）。自動の確認は裏で静かに行い、自動の取得の最中にメニューから押されたら、取得が終わり次第そのまま入れる。
 - **`latest.json` の置き場所**: 「Latest」が TUI なので `releases/latest/download/` は使えない。決まったタグ `desktop-tauri-updater` のリリース（prerelease）を 1 つ作り、リリースのたびに `latest.json` だけを置き直す。`platforms` には `linux-x86_64-deb` と `linux-x86_64-appimage`（と、古い形の `linux-x86_64`）、`darwin-aarch64` と `darwin-x86_64`（と `-app` 付き。どちらも universal の `.app.tar.gz`）、`windows-x86_64`（Inno Setup の `zoo2_<version>_x64-setup.exe`）を書く。署名がない形は書かない。プラグインは、ビルドしたときの形（deb なら `dpkg -i` を `pkexec` で、AppImage ならファイルの置き換え、Windows Inno Setup 版は上記インストーラー起動）で入れる。リリース済みの版でも、`latest.json` がその版を指していなければ、workflow は既存のリリースの署名から作り直して公開する（公開が途中で失敗しても、再実行で直る）。
 - **署名の鍵**: 秘密鍵は Secrets の `TAURI_SIGNING_PRIVATE_KEY` と `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、公開鍵は Variables の `TAURI_UPDATER_PUBKEY` に置く。公開鍵はリリースのビルドのときだけ `--config` で `plugins.updater.pubkey` に入れる。リポジトリの `tauri.conf.json` は空のままにして、ローカルや CI のビルド、`cargo tauri dev` では更新を確かめない（Linux / macOS で `bundle_type()` が取れないときや、Windows の非インストール版でも確かめない）。鍵がなければ、workflow はリリースを作らずに終わる。
 - **鍵の作り方と保管**: 管理者が手元で作る。秘密鍵とパスワードは、zoo2-infra の `github/zoo2-desktop-tauri/updater-signing-key.sops.yaml` に sops で暗号化して置き、これを正本にする（GitHub Secrets の値は後から読み出せないため）。GitHub Secrets へは、そこから `sops decrypt --extract` の出力を `gh secret set` に渡して登録する。手順は zoo2-infra の `github/README.md` にある。秘密鍵をなくすと、配った版はそれ以降の更新を受け付けない。
@@ -185,7 +185,7 @@ PR の検証用 CI（`ci-desktop-tauri.yaml`）は、署名用 Secrets を渡さ
 
 ```sh
 cd desktop-tauri/src-tauri
-cargo tauri dev                    # 同梱の画面（ui/）は埋め込まれる。ビルドの前処理はない
+cargo tauri dev --no-dev-server    # 同梱の画面（ui/public/）は埋め込まれる。devUrl がないので、内蔵の開発サーバーを使わない
 cargo tauri build --bundles deb    # NixOS では AppImage を作れないので deb だけ。AppImage は CI で作る
 ```
 

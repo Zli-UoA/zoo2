@@ -88,7 +88,7 @@
           gst_all_1.gst-plugins-good
           gst_all_1.gst-plugins-bad
         ];
-        # デスクトップ版（desktop-tauri）。同梱の画面（desktop-tauri/ui の静的な HTML と JS）は、tauri::generate_context! が Rust 側に埋め込む。
+        # デスクトップ版（desktop-tauri）。同梱の画面（desktop-tauri/ui/public の静的な HTML と JS）は、tauri::generate_context! が Rust 側に埋め込む。
         # Nix で入れた版は自分では更新しない（ストアは書き換えられず、bundle_type() も取れないため）。
         # 更新は flake の入力を上げて行う（desktop-tauri/README.md）。
         desktopTauriVersion = (builtins.fromTOML (builtins.readFile ./desktop-tauri/src-tauri/Cargo.toml)).package.version;
