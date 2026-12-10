@@ -243,11 +243,14 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     private func isRoot(_ row: [String: JSONValue]) -> Bool { row["parent_id"]?.text == nil }
 
     /// 表示する行。履歴が最新と離れている間は、履歴の範囲より新しい本流の行を含めない。
-    var displayRows: [String: [String: JSONValue]] {
+    var displayRows: [String: [String: JSONValue]] { visibleRows(keeping: nil) }
+
+    /// `parentID` は表示中のスレッドの親。履歴の範囲より新しくても、移動先のスレッドは親と返信を表示する。
+    func visibleRows(keeping parentID: String?) -> [String: [String: JSONValue]] {
         guard let history else { return shape.rows }
         let roots = shape.rows.filter { _, row in
             guard isRoot(row), let date = row["created_at"]?.text, let id = row["id"]?.text else { return false }
-            return !Self.isBefore(history.newestDate, history.newestID, date, id)
+            return id == parentID || !Self.isBefore(history.newestDate, history.newestID, date, id)
         }
         let rootIDs = Set(roots.values.compactMap { $0["id"]?.text })
         // 表示しない親（最新の窓の投稿）への返信は、履歴の本流に混ぜない。
@@ -548,10 +551,13 @@ struct MessageSync {
             await acquirePublish()
             defer { releasePublish() }
             let value = fromCache ? given : (box.value.shape.isLive ? box.value : given)
-            let messages = try await rowCache.decode(value.displayRows)
+            // 履歴の表示が取り消された・開き直された場合は、その履歴の行を通知しない（最新側の一覧を置き換えない）。
+            let historyGeneration = demand.historyGeneration
+            let messages = try await rowCache.decode(value.visibleRows(keeping: demand.activeParentID))
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
             let saved = fromCache || request.encrypted || savedState == value.persistable
+            if value.history != nil, demand.historyTarget == nil || historyGeneration != demand.historyGeneration { return }
             let next = snapshot(value, messages: messages, fromCache: fromCache, settled: true, persisted: saved)
             committedState = value
             visibleSnapshot = next
@@ -559,7 +565,7 @@ struct MessageSync {
         }
         // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
         @MainActor func publishEarly(_ value: MessageSyncState) async throws {
-            let messages = try await rowCache.decode(value.displayRows)
+            let messages = try await rowCache.decode(value.visibleRows(keeping: demand.activeParentID))
             try sync.check(channelID: channelID, channelVersion: version)
             let next = snapshot(value, messages: messages, fromCache: false, settled: false, persisted: true)
             visibleSnapshot = next

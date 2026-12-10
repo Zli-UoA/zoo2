@@ -2225,6 +2225,8 @@ struct PersistentSyncIntegrationTests {
                                        newestDate: "2026-11-19 10:00:00", newestID: syncRow(75)["id"]!.text!)
         let keys = Set(state.displayRows.keys)
         #expect(keys == ["k75", "k901"])
+        // 移動先のスレッド（最新の窓の投稿）は、履歴の範囲より新しくても親と返信を表示する。
+        #expect(Set(state.visibleRows(keeping: hiddenParent).keys) == ["k75", "k901", "k501", "k900"])
     }
 
     @Test("境界の投稿がないとき、取得中に届いた最新の窓の追加を、捨てた取得の同期境界で落とさない")
