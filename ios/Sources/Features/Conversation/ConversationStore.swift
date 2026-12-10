@@ -23,6 +23,8 @@ final class ConversationStore {
     private(set) var blocked = false
     private(set) var syncRequest = UUID()
     private(set) var showingCachedMessages = false
+    /// 最初の窓だけを表示している間は false。live に追いつくまで既読化しない。
+    private(set) var feedSettled = true
     private(set) var loadingOlder = false
     private(set) var historyRevision = 0
     private var pendingHistoryKey: String?
@@ -337,6 +339,7 @@ final class ConversationStore {
                 try await client.observeMessageFeed(channelID: channel.id, request: request) { update in
                     guard self.active, !Task.isCancelled, self.streamGeneration == epoch else { return }
                     self.showingCachedMessages = update.fromCache
+                    self.feedSettled = update.settled
                     self.morePages[request.key] = update.hasMore
                     self.pageLimits[request.key] = max(self.pageLimits[request.key] ?? 50, update.loadedLimit)
                     if !update.fromCache, update.messages != nil, self.pendingHistoryKey == request.key,
@@ -776,7 +779,7 @@ final class ConversationStore {
         feedMemory.reset()
         feedRequest = MessageFeedRequest()
         pageLimits = [:]; morePages = [:]; pendingHistoryKey = nil
-        loadingOlder = false; showingCachedMessages = false; loading = true
+        loadingOlder = false; showingCachedMessages = false; feedSettled = true; loading = true
         syncError = nil; focusedMessageID = nil
         messages = []; remoteMessages = []
         clearAttachments()

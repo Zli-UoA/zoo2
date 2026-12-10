@@ -1,53 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { expect, screen, userEvent, waitFor } from "storybook/test";
 
+import { avatarDataUrl, type Paint, usePaintedTiles } from "../../../.storybook/call-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../.storybook/shell";
 import { CallStage, type StageTile } from "./CallStage";
 
-type Paint = [label: string, hue: number, width?: number, height?: number];
-
-/**
- * A live video track drawn on a canvas, so the stories need no camera or screen permission. Returns
- * a function that stops the drawing and the track.
- */
-function paintedTrack([label, hue, width = 640, height = 360]: Paint): {
-  track: MediaStreamTrack | null;
-  stop: () => void;
-} {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx || typeof canvas.captureStream !== "function") return { track: null, stop: () => {} };
-  const draw = () => {
-    ctx.fillStyle = `hsl(${hue} 45% 35%)`;
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = "white";
-    ctx.font = `${Math.round(height / 8)}px sans-serif`;
-    ctx.fillText(label, width / 12, height / 2);
-  };
-  draw();
-  const track = canvas.captureStream(5).getVideoTracks()[0] ?? null;
-  // captureStream sends a frame only after a draw; keep drawing so the track stays live.
-  const timer = window.setInterval(draw, 200);
-  return {
-    track,
-    stop: () => {
-      window.clearInterval(timer);
-      track?.stop();
-    },
-  };
-}
-
 /** A tile whose track is painted while the story is shown (`paint`), instead of a real track. */
 type StoryTile = StageTile & { paint?: Paint };
-
-/** ぼかした背景の確認用のアバター（外部の画像を読まない）。 */
-const avatarDataUrl = `data:image/svg+xml,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f59e0b"/><circle cx="32" cy="26" r="12" fill="#fff7ed"/><rect x="14" y="42" width="36" height="22" rx="11" fill="#fff7ed"/></svg>',
-)}`;
 
 const alice: Omit<StageTile, "key" | "kind" | "track"> = { name: "Alice" };
 const bob: Omit<StageTile, "key" | "kind" | "track"> = { name: "Bob", isSpeaking: true };
@@ -55,20 +16,7 @@ const carol: Omit<StageTile, "key" | "kind" | "track"> = { name: "Carol", isMute
 
 function StatefulStage({ tiles }: { tiles: StoryTile[] }) {
   const [collapsed, setCollapsed] = useState(false);
-  // Paint the tracks only while this story is mounted, and stop them when it goes away.
-  const [painted, setPainted] = useState<Map<string, MediaStreamTrack | null>>(new Map());
-  useEffect(() => {
-    const made = tiles
-      .filter((tile) => tile.paint)
-      .map((tile) => ({ key: tile.key, ...paintedTrack(tile.paint!) }));
-    setPainted(new Map(made.map(({ key, track }) => [key, track])));
-    return () => {
-      for (const { stop } of made) stop();
-    };
-  }, [tiles]);
-  const shown = tiles.map(({ paint, ...tile }) =>
-    paint ? { ...tile, track: painted.get(tile.key) ?? null } : tile,
-  );
+  const shown = usePaintedTiles<StageTile>(tiles);
   return <CallStage tiles={shown} collapsed={collapsed} onCollapsedChange={setCollapsed} />;
 }
 

@@ -42,6 +42,121 @@ struct ChannelReadTests {
         WorkspaceStore(client: harness.client, user: Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた"), recentEmojiDefaults: nil)
     }
 
+    @Test("未読の非暗号化チャンネルだけを開く前に先読みし、同じチャンネルを繰り返さない")
+    func prefetchesUnreadChannels() async throws {
+        let encrypted = Channel(id: "66666666-6666-4666-8666-666666666666", channel_name: "秘密", is_private: true, is_dm: false, encrypted: true)
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let prefetched = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/channels": return (200, [:], try JSONEncoder().encode([readChannel, readOtherChannel, encrypted]))
+            case "/api/channel-read-states":
+                return (200, [:], try JSONEncoder().encode([readChannel, readOtherChannel, encrypted].map {
+                    ChannelReadState(channel_id: $0.id, has_unread: true, last_read_at: nil)
+                }))
+            case "/api/shapes/messages":
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                if let id = query.first(where: { $0.name == "channel_id" })?.value { prefetched.withLock { $0[id, default: 0] += 1 } }
+                throw URLError(.notConnectedToInternet)
+            default: return try readWorkspaceResponse(request)
+            }
+        }
+        let store = workspace(harness)
+        defer { store.shutdown() }
+        await store.refresh()
+        for _ in 0..<50 where prefetched.withLock({ $0.count }) < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        let seen = prefetched.withLock { $0 }
+        #expect(Set(seen.keys) == [readChannel.id, readOtherChannel.id])
+        #expect(seen[encrypted.id] == nil)
+        // 再取得しても、先読み済みのチャンネルは試行しない。
+        let counts = seen
+        await store.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(prefetched.withLock { $0 } == counts)
+    }
+
+    @Test("先に始めた共有ユーザーの古い応答が、後から取得した全件名簿を戻さない")
+    func staleSharedPeopleDoNotOverwriteDirectory() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let target = Person(id: "77777777-7777-4777-8777-777777777777", user_name: "target", display_name: "対象")
+        var deactivated = target
+        deactivated.is_deactivated = true
+        func rows(_ person: Person) throws -> Data {
+            let value = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(person))
+            return try JSONEncoder().encode([JSONValue.object(["key": .string(person.id), "headers": .object(["operation": .string("insert")]), "value": value]),
+                                             JSONValue.object(["headers": .object(["control": .string("up-to-date")])])])
+        }
+        let sharedStarted = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { sharedStarted.continuation.finish(); release.continuation.finish() }
+        let sharedData = try rows(target), directoryData = try rows(deactivated)
+        let offline = Mutex(false)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/channels": return (200, [:], Data("[]".utf8))
+            case "/api/channel-read-states": return (200, [:], Data("[]".utf8))
+            case "/api/shapes/users":
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let headers = ["electric-handle": "users", "electric-offset": "1_0", "electric-up-to-date": "true"]
+                if query.contains(where: { $0.name == "scope" }) {
+                    sharedStarted.continuation.yield(())
+                    for await _ in release.stream { break }
+                    return (200, headers, sharedData)
+                }
+                if offline.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
+                return (200, headers, directoryData)
+            default: Issue.record("想定外の通信です：\(request.url?.path ?? "")"); return (500, [:], Data())
+            }
+        }
+        let store = workspace(harness)
+        defer { store.shutdown() }
+        let refresh = Task { await store.refresh() }
+        defer { refresh.cancel() }
+        var iterator = sharedStarted.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        // 共有ユーザーの取得が終わる前に、より新しい全件名簿を取得する。
+        await store.loadDirectory()
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+        release.continuation.finish()
+        await refresh.value
+        for _ in 0..<50 where store.people[target.id] == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(store.people[target.id]?.is_deactivated == false)
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+        // オフラインで開き直しても、無効化を確認した相手が古い共有行で候補に戻らない。
+        offline.withLock { $0 = true }
+        await store.loadDirectory()
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+    }
+
+    @Test("閲覧を拒否された未読チャンネルの先読みは、再試行せず1回で終了する")
+    func prefetchStopsWhenAccessIsDenied() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/channels": return (200, [:], try JSONEncoder().encode([readChannel]))
+            case "/api/channel-read-states":
+                return (200, [:], try JSONEncoder().encode([ChannelReadState(channel_id: readChannel.id, has_unread: true, last_read_at: nil)]))
+            case "/api/shapes/messages":
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                if let id = query.first(where: { $0.name == "channel_id" })?.value { requests.withLock { $0[id, default: 0] += 1 } }
+                return (403, [:], Data())
+            default: return try readWorkspaceResponse(request)
+            }
+        }
+        let store = workspace(harness)
+        defer { store.shutdown() }
+        await store.refresh()
+        // 先読みの最初の要求を待つ（0 回で通らないようにする）。
+        for _ in 0..<100 where requests.withLock({ $0[readChannel.id] ?? 0 }) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(requests.withLock { $0[readChannel.id] ?? 0 } == 1)
+        // 403 を受けた後に 1 秒ごとの再試行をしない（20 秒の上限まで接続を繰り返さない）。
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(requests.withLock { $0[readChannel.id] ?? 0 } == 1)
+    }
+
     @Test("最新の親投稿を1件取得し、そのIDを既読APIへ送る")
     func latestMessageRequest() async throws {
         let harness = try ChatHarness()

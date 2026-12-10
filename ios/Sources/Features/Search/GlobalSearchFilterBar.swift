@@ -61,6 +61,7 @@ struct SearchFilterBar: View {
                 SearchSelectionSheet(title: "送信者", prompt: "名前で探す", items: senderItems, selection: filters.senders) { ids in
                     update { $0.senders = ids }
                 }
+                .task { await workspace.loadDirectory() }
             case .channels:
                 SearchSelectionSheet(title: "チャンネル", prompt: "チャンネル名で探す", items: channelItems, selection: filters.channels) { ids in
                     update { $0.channels = ids }
@@ -146,7 +147,7 @@ struct SearchFilterBar: View {
     }
 
     private var senderItems: [SearchSelectionItem] {
-        workspace.people.values.filter { !$0.is_deactivated || search.filters.senders.contains($0.id) }
+        workspace.directoryPeople.filter { !$0.is_deactivated || search.filters.senders.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { person in
                 SearchSelectionItem(id: person.id, title: person.id == workspace.user.id ? "\(person.name)（自分）" : person.name,

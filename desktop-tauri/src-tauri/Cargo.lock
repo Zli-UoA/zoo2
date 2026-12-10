@@ -5916,7 +5916,7 @@ dependencies = [
 
 [[package]]
 name = "zoo2-desktop-tauri"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "jiff",

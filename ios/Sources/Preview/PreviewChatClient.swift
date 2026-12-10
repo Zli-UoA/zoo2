@@ -9,6 +9,9 @@ final class PreviewTestControl {
     var incomingDelivered = false
     var waitingForHistory = false
     var openedURL: String?
+    /// アプリの部品の操作で送った本文（`PreviewAppInvoke.swift`）。
+    var invocations: [String] = []
+    var surfaces: [AppSurface] = []
     static var typingVisible = true
     private static var historyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -279,6 +282,25 @@ final class PreviewChatClient: ChatClient {
             allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","components":{"flags":32768,"components":[{"type":10,"content":"展開の部品"}]}}]"#)
             allMessages.append(Message(id: "66666666-6666-4666-8666-666666666667", user_id: colleague.id, channel_id: Self.channelID,
                                        content: "読めない部品の本文", created_at: "2026-11-18T09:02:00Z", components: .string("{}")))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-actions") {
+            // 操作先のアプリ（app_origin_id）がある部品。押す・確認・選ぶ・入力して送信・モーダル・失敗・展開の詳細を試す。
+            let app = "99999999-9999-4999-8999-999999999999"
+            allMessages[0].content = ""
+            allMessages[0].app_origin_id = app
+            allMessages[0].components = .string(#"""
+            {"flags":32768,"components":[
+              {"type":1,"components":[
+                {"type":2,"style":1,"label":"実行","custom_id":"run","value":"v1"},
+                {"type":2,"style":4,"label":"削除","custom_id":"remove","confirm":{"title":"削除しますか？","text":"元に戻せません","confirm":"削除する","deny":"やめる","style":"danger"}},
+                {"type":2,"style":2,"label":"モーダル","custom_id":"modal"},
+                {"type":2,"style":2,"label":"失敗","custom_id":"fail"}]},
+              {"type":18,"label":"お名前","component":{"type":4,"custom_id":"name","placeholder":"名前を入力"}},
+              {"type":18,"label":"種類","component":{"type":3,"custom_id":"pick","placeholder":"種類を選ぶ","options":[{"label":"Aさん","value":"a"},{"label":"Bさん","value":"b"}]}}
+            ]}
+            """#)
+            allMessages[1].app_origin_id = app
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"\#(app)","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-thread-directory") {
             allMessages.append(Message(id: "77777777-7777-4777-8777-777777777777", user_id: currentUser.id,

@@ -1,6 +1,9 @@
 import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { useCallScreen } from "../call/call-screen-context";
+import { nextJumpNonce } from "../layout/navigation";
+
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { requestAcceptCallInvite } from "../../lib/call/call-invites";
 import {
@@ -32,6 +35,7 @@ export function DesktopBridge({ channelId }: { channelId: string | null }) {
 
 function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
   const router = useRouter();
+  const { setChatOpen } = useCallScreen();
   const collections = useCollections();
   const { currentUserId } = useCurrentUser();
 
@@ -95,10 +99,25 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
     let stop: (() => void) | null = null;
     let cancelled = false;
     void desktopListen<DesktopOpenTarget>("zoo://open", (target) => {
-      void router.navigate({
+      // 通話の画面がチャットを格納していても、通知を押したら本文を出す。同じ URL（表示中の
+      // メッセージ）への移動では、移動したことが画面に伝わらないので、ここで開く
+      setChatOpen(true);
+      const messageId = target.message_id ?? undefined;
+      const destination = {
         to: "/channels/$channelId",
         params: { channelId: target.channel_id },
-        search: { message: target.message_id ?? undefined },
+        search: { message: messageId },
+      } as const;
+      // 表示中と同じ URL なら、履歴を積まずに置き換える（「戻る」1回で元の画面へ戻れるように）
+      const sameHref = router.state.location.href === router.buildLocation(destination).href;
+      void router.navigate({
+        ...destination,
+        replace: sameHref,
+        // 押すたびに、そのメッセージへ移り直す（一覧は一度移ったメッセージへの移動を省くので、
+        // 同じ URL でも、チャットを開いた後に移るよう、履歴の状態に移動先を残す）
+        state: messageId
+          ? (prev) => ({ ...prev, zooMessageJump: { messageId, nonce: nextJumpNonce() } })
+          : undefined,
       });
     }).then((unlisten) => {
       if (cancelled) unlisten();
@@ -108,7 +127,7 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
       cancelled = true;
       stop?.();
     };
-  }, [router]);
+  }, [router, setChatOpen]);
 
   // 着信のトーストの「応答」。イベントは「印を取りに来て」の合図にすぎず、応答するのは、Rust 側の
   // 印（`zoo_take_call_accept`）を一度だけ取れたときだけ。起動の直後にも、押されたまま残った印を取る。

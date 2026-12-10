@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// 部品の描画で共有する情報。MFM と絵文字の参照元の投稿、画像のプロクシ、`attachment://` の結び付け先を持つ。
+/// 部品の描画で共有する情報。MFM と絵文字の参照元の投稿、画像のプロクシ、`attachment://` の結び付け先、
+/// 操作の状態（`interaction`。送り先のアプリがない描画では `nil`）を持つ。
 struct ComponentContext {
     let message: Message
     let workspace: WorkspaceStore
     let isVisible: Bool
     let files: [AppFile]
+    var interaction: ComponentInteraction?
 
     /// MFM の本文として描くための、本文だけを差し替えた投稿。絵文字は元の投稿の表示用データを使う。
     func text(_ content: String, path: String) -> Message {
@@ -25,8 +27,9 @@ extension EnvironmentValues {
     }
 }
 
-/// メッセージ部品の木。Web の `ComponentTree` と同じ構成で、操作部品（ボタン・選択・入力）は押せない状態で出す（操作は #877）。
-/// リンクボタン（`url`）だけが開ける。
+/// メッセージ部品の木。Web の `ComponentTree` と同じ構成で、操作部品（ボタン・選択・入力）は、送り先のアプリ（`target.appID`）が
+/// あるときに押せる。入力値と送信の状態は、この木ごとに持つ（行がスクロールで消えると、入力途中の値は失われる）。
+/// Label のある文書（メッセージ）とモーダルは、末尾の「送信」でまとめて送る。
 struct ComponentTreeView: View {
     let document: ComponentDocument
     let message: Message
@@ -34,45 +37,45 @@ struct ComponentTreeView: View {
     let isVisible: Bool
     var files: [AppFile] = []
     var identifier = "message-components"
+    @State private var interaction: ComponentInteraction
+
+    /// `target` に `appID` がなければ、操作部品は押せない状態で出す（Webhook・Slack の取り込み・転送カード）。
+    init(document: ComponentDocument, message: Message, workspace: WorkspaceStore, isVisible: Bool, files: [AppFile] = [],
+         identifier: String = "message-components", target: ComponentInteraction.Target = .init(), onDone: @escaping () -> Void = {}) {
+        self.document = document
+        self.message = message
+        self.workspace = workspace
+        self.isVisible = isVisible
+        self.files = files
+        self.identifier = identifier
+        let interaction = ComponentInteraction(document: document, target: target, client: workspace.client)
+        interaction.onInvoked = { [weak workspace] in workspace?.appSurfaces.watch() }
+        interaction.onDone = onDone
+        interaction.onExpiredSession = { [weak workspace] in workspace?.onExpiredSession?() }
+        _interaction = State(initialValue: interaction)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(document.components.enumerated()), id: \.offset) { index, component in
                 ComponentNodeView(component: component, path: String(index))
             }
-            if Self.hasDisabledControl(document.components) {
-                Text("この操作は Web 版で行えます").font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier(identifier + "-web-only")
+            if interaction.isForm {
+                Button("送信") { Task { await interaction.submit() } }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(interaction.busy || !interaction.uploading.isEmpty)
+                    .accessibilityIdentifier(identifier + "-submit")
+            }
+            if let error = interaction.error {
+                Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier(identifier + "-error")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.componentContext, ComponentContext(message: message, workspace: workspace, isVisible: isVisible, files: files))
+        .environment(\.componentContext, ComponentContext(message: message, workspace: workspace, isVisible: isVisible, files: files,
+                                                          interaction: interaction))
+        // アプリが文書を更新したら（操作の後の再取得など）、入力値を新しい文書の初期値から作り直す。
+        .onChange(of: document) { _, new in interaction.reset(to: new) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
-    }
-
-    /// 押せない状態で出す操作部品があるか（リンクボタンは除く）。
-    static func hasDisabledControl(_ components: [Component]) -> Bool {
-        components.contains { component in
-            if isControl(component) { return true }
-            var children = component.components + component.actions + component.cards
-            if let accessory = component.accessory { children.append(accessory) }
-            if let inner = component.inner { children.append(inner) }
-            children += component.gridRows.flatMap { $0.map(\.component) }
-            children += component.tableRows.flatMap { $0.compactMap(\.button) }
-            return hasDisabledControl(children)
-        }
-    }
-
-    private static func isControl(_ c: Component) -> Bool {
-        switch c.type {
-        case ComponentType.button: return c.int("style") != 5
-        case ComponentType.stringSelect, ComponentType.textInput, ComponentType.userSelect, ComponentType.roleSelect,
-             ComponentType.mentionableSelect, ComponentType.channelSelect, ComponentType.fileUpload, ComponentType.radioGroup,
-             ComponentType.checkboxGroup, ComponentType.checkbox, ComponentType.externalSelect, ComponentType.overflow,
-             ComponentType.datePicker, ComponentType.timePicker, ComponentType.dateTimePicker: return true
-        default: return false
-        }
     }
 }
 
@@ -688,13 +691,13 @@ private struct ComponentLabelView: View {
         }
         if checkbox {
             HStack(spacing: 8) {
-                if let inner = c.inner { ComponentControlView(component: inner) }
+                if let inner = c.inner { ComponentControlView(component: inner, labelled: true) }
                 texts
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 texts
-                if let inner = c.inner { ComponentControlView(component: inner) }
+                if let inner = c.inner { ComponentControlView(component: inner, labelled: true) }
             }
         }
     }

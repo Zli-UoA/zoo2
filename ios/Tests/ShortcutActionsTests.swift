@@ -28,7 +28,11 @@ struct ShortcutActionsTests {
         let people = [Person(id: "person-a", user_name: "member", display_name: "Team"),
                       Person(id: "person-b", user_name: "MEMBER", display_name: "TEAM"),
                       Person(id: "person-c", user_name: "member-extra", display_name: "Team追加")]
-        harness.stub { _ in
+        harness.stub { request in
+            if request.url?.path.hasPrefix("/api/users/") == true,
+               let person = people.first(where: { request.url?.path.hasSuffix("/" + $0.id) == true }) {
+                return (200, [:], try Self.envelope(person))
+            }
             var events = try people.map { person in
                 JSONValue.object(["key": .string(person.id), "headers": .object(["operation": .string("insert")]),
                                   "value": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(person))])
@@ -47,6 +51,8 @@ struct ShortcutActionsTests {
         #expect(SiriMessageHandler.matchingRecipients(identifier: nil, name: query, handle: nil, in: recipients) == recipients)
         #expect(SiriMessageHandler.matchingRecipients(identifier: nil, name: "", handle: query, in: recipients) == recipients)
         let saved = try #require(candidates.first)
+        // 宛先 ID は取得済みの名簿で照合する（読み込み済みの全件名簿を使う）。
+        await workspace.loadDirectory()
         #expect(try await ZooRecipientQuery { workspace }.entities(for: [saved.id]).map(\.id) == [saved.id])
         #expect(try await recipientQuery.entities(for: [saved.id.uppercased()]).isEmpty)
         #expect(SiriMessageHandler.matchingRecipients(identifier: saved.id.uppercased(), name: query, handle: nil, in: recipients).isEmpty)
@@ -98,6 +104,46 @@ struct ShortcutActionsTests {
         #expect(recipients.allSatisfy { !$0.matches(" ") })
     }
 
+    @Test("全件名簿の保存後に共有ユーザーへ加わった同名の別人も、Siriの宛先に含める")
+    func includesNewerSharedPeople() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let twin = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "twin", display_name: peer.display_name)
+        try await sync.store([user, peer], key: "workspace:directory")
+        try await sync.store([user, peer, twin], key: "workspace:people")
+        harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
+        let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let candidates = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
+        #expect(Set(candidates.map(\.personID)) == [peer.id, twin.id])
+    }
+
+    @Test("共有名簿の保存より新しい改名があっても、同名の宛先を1人に絞らない")
+    func keepsBothNamesWhenCachesDisagree() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let twin = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "twin", display_name: peer.display_name)
+        var stale = peer
+        stale.display_name = "旧名"
+        try await sync.store([user, peer, twin], key: "workspace:directory")
+        try await sync.store([user, stale], key: "workspace:people")
+        harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
+        let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let candidates = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
+        // 全件名簿で同名の2人は、古い共有名簿の旧名で1人に絞られない。
+        #expect(candidates.filter { $0.matches(peer.name) }.count == 2)
+        // 旧名でも検索できるが、宛先は人物ごとに 1 件のまま（IDでの指定が曖昧にならない）。
+        #expect(candidates.filter { $0.personID == peer.id }.count == 1)
+        #expect(candidates.filter { $0.matches("旧名") }.map(\.personID) == [peer.id])
+    }
+
     @Test("参加状態の欠損・破損によらずSiriは保存済み宛先を使い、送信前に相手を再検証する",
           arguments: [false, true], [false, true])
     func usesSyncedRecipients(loadWorkspace: Bool, corruptMemberships: Bool) async throws {
@@ -107,6 +153,8 @@ struct ShortcutActionsTests {
         let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
         let sync = SyncSession(cache: cache, lease: lease)
         try await sync.store([user, peer], key: "workspace:people")
+        // 通信を省けるのは、全件名簿を保存済みのときだけ。
+        try await sync.store([user, peer], key: "workspace:directory")
         if corruptMemberships { try await sync.store("旧形式", key: "rest:api/channel-read-states") }
         let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
@@ -131,7 +179,7 @@ struct ShortcutActionsTests {
         }
         harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
         let actions = ShortcutActions(workspace: workspace)
-        let candidates = try await actions.recipients()
+        let candidates = try await actions.recipients(requiresCurrent: false)
         #expect(candidates == [recipient(workspace)])
         let target = try #require(candidates.first)
         var inactive = peer

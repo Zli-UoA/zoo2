@@ -64,6 +64,10 @@ struct MessageList: View {
     @State private var followingLatest = false
     @State private var showsLatestButton = false
     @State private var positionedInitialMessages = false
+    /// 取得済みの未読境界へ位置決めした（または未読がないと確定した）。キャッシュ表示では判定しない。
+    @State private var positionedUnread = false
+    /// 直近のレイアウト通知が対象にした投稿数。`contentFits` が現在の投稿のものかを判定する。
+    @State private var layoutMessageCount = -1
     @State private var pressingMessageID: String?
     @State private var initialReadState: ChannelReadState?
     @State private var readStateLoaded = false
@@ -76,13 +80,19 @@ struct MessageList: View {
     @State private var followsLatestIntent = true
     @State private var preservesFocusedPosition = false
     @State private var userScrolling = false
+    /// フィードの確定前にユーザーが操作したか。操作済みなら、確定時に未読位置へ移動して読んでいた位置を失わない。
+    @State private var scrolledBeforeSettled = false
     @State private var viewport = MessageViewport()
     @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
     @State private var hasAppeared = false
 
+    private var firstUnreadID: String? {
+        parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
+    }
+
     private var positionKey: String {
-        "\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
+        "\(messages.last?.id ?? "")|\(readStateLoaded)|\(store.loading)|\(store.showingCachedMessages)|\(store.feedSettled)|\(positionedUnread)|\(layoutMessageCount)|\(firstUnreadID ?? "")|\(scrollTarget.map { id in messages.contains { $0.id == id } } ?? false)"
     }
 
     private var messages: [Message] {
@@ -100,6 +110,7 @@ struct MessageList: View {
         preservesFocusedPosition = !followsLatest
         followsLatestIntent = followsLatest
         positionedInitialMessages = true
+        positionedUnread = true
         scrollPosition.scrollTo(id: id, anchor: followsLatest ? .bottom : .center)
         targetHighlight = followsLatest ? nil : MessageTargetHighlight(messageID: id)
         startTargetHighlightIfVisible()
@@ -119,14 +130,14 @@ struct MessageList: View {
     }
 
     private var readID: String? {
-        guard isVisible, !store.isPublicPreview, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
+        guard isVisible, !store.isPublicPreview, !userScrolling, parentID == nil, !store.showingCachedMessages, store.feedSettled, readStateLoaded, initialReadState != nil, positionedInitialMessages, positionedUnread, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
     }
 
     private var canReadNotices: Bool {
         isActiveViewport && !store.isPublicPreview && !noticesCovered && positionedInitialMessages && !userScrolling && !store.loading &&
-            !store.showingCachedMessages && store.focusedMessageID == nil && workspace.presentedSheet == nil &&
+            !store.showingCachedMessages && store.feedSettled && store.focusedMessageID == nil && workspace.presentedSheet == nil &&
             !workspace.calls.showingCall && !workspace.showingFiles && !workspace.showingPhotos
     }
 
@@ -185,8 +196,7 @@ struct MessageList: View {
                                       blocked: store.blocked, preview: store.isPublicPreview)
         let messages = self.messages
         let messageIDs = messages.map(\.id)
-        let firstUnreadID = parentID == nil
-            ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
+        let firstUnreadID = self.firstUnreadID
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if store.showingCachedMessages {
@@ -204,7 +214,7 @@ struct MessageList: View {
                 if readStateError {
                     HStack {
                         Text("未読の位置を取得できませんでした。").font(.caption)
-                        Button("再読み込み") { readStateLoaded = false; positionedInitialMessages = false; readRetry += 1 }
+                        Button("再読み込み") { readStateLoaded = false; positionedInitialMessages = false; positionedUnread = false; readRetry += 1 }
                     }.padding().accessibilityIdentifier("read-state-error")
                 }
                 if let error = store.actionError {
@@ -213,7 +223,7 @@ struct MessageList: View {
                 ForEach(timeline(messages, firstUnreadID: firstUnreadID)) { item in
                     switch item {
                     case .divider(let id, let title, let unread):
-                        timelineDivider(title, color: unread ? .red : .primary).accessibilityIdentifier(id)
+                        timelineDivider(title, color: unread ? .red : .primary).id(id).accessibilityIdentifier(id)
                     case .encryptionDivider:
                         timelineDivider(E2eeText.encryptionStarts, color: .secondary, symbol: "lock.fill")
                             .accessibilityIdentifier("encryption-divider")
@@ -256,6 +266,8 @@ struct MessageList: View {
         }
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
+                // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
+                if phase == .interacting, !store.feedSettled { scrolledBeforeSettled = true }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
@@ -273,6 +285,7 @@ struct MessageList: View {
                                       topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
         } action: { previous, layout in
             contentFits = layout.fits
+            layoutMessageCount = messages.count
             guard isVisible, !store.loading, !userScrolling, !preservesFocusedPosition,
                   previous.contentHeight != layout.contentHeight || previous.viewportHeight != layout.viewportHeight ||
                   previous.topInset != layout.topInset || previous.bottomInset != layout.bottomInset else { return }
@@ -340,6 +353,14 @@ struct MessageList: View {
             guard isVisible, !messages.isEmpty, !store.loading, parentID != nil || readStateLoaded else { return }
             if let focused = scrollTarget, messages.contains(where: { $0.id == focused }) {
                 positionFocusedMessage(focused)
+            } else if parentID == nil, !positionedUnread, !store.showingCachedMessages, !preservesFocusedPosition,
+                      !scrolledBeforeSettled, firstUnreadID != nil, store.feedSettled, layoutMessageCount == messages.count, !contentFits {
+                // 末尾ではなく未読の先頭を表示し、末尾まで読み進めるまで既読化しない（followingLatest が偽のままになる）。
+                positionedUnread = true
+                preservesFocusedPosition = true
+                followsLatestIntent = false
+                positionedInitialMessages = true
+                scrollPosition.scrollTo(id: "unread-divider", anchor: .top)
             } else if !preservesFocusedPosition && (!positionedInitialMessages || followingLatest) {
                 followsLatestIntent = true
                 let openingReplyComposer = !positionedInitialMessages && focusComposerOnAppear
@@ -354,6 +375,8 @@ struct MessageList: View {
                     scrollPosition.scrollTo(id: last.id, anchor: .bottom)
                 }
             }
+            // 今回の投稿のレイアウトが確定するまで判断せず、その間は既読にしない。
+            if parentID == nil, !store.showingCachedMessages, store.feedSettled, layoutMessageCount == messages.count { positionedUnread = true }
         }
         .onChange(of: scrollTarget, initial: true) { _, id in
             if id != nil { viewport.pendingRevision = nil; viewport.pendingAnchor = nil }
@@ -436,6 +459,7 @@ struct MessageList: View {
             initialReadState = nil
             readStateLoaded = false
             positionedInitialMessages = false
+            positionedUnread = false
             readStateError = false
             guard !store.blocked else { return }
             if readRequest.preview {
@@ -524,7 +548,7 @@ struct MessageList: View {
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
         }
-        let person = workspace.people[message.user_id]
+        let person = workspace.people[message.user_id] ?? message.display_data?.author
         let name = person?.name ?? "ユーザー"
         let showActions = {
             guard hasActions(for: message) else { return }

@@ -161,12 +161,21 @@ final class FakeCallMedia: CallMedia {
     var video = false
     var cameraCalls: [(on: Bool, front: Bool)] = []
     var cameraFailure: Error?
+    /// この向きのカメラだけ開けない。
+    var failingFront: Bool?
+    /// 背面のカメラしかない（前面を求めても背面で始める）。
+    var onlyBack = false
+    var openedCameraFront: Bool?
+    /// 開けない向きのカメラで失敗する直前に呼ぶ（切り替えの途中の操作を挟む）。
+    var beforeFailure: (() -> Void)?
     var videoAvailable: Bool { video }
     var switchable = true
     var cameraSwitchable: Bool { switchable }
     func setCamera(_ on: Bool, front: Bool) async throws {
         cameraCalls.append((on, front))
         if on, let cameraFailure { throw cameraFailure }
+        if on, front == failingFront { beforeFailure?(); throw CallCameraError.notFound }
+        if on { openedCameraFront = onlyBack ? false : front }
     }
 }
 
@@ -270,6 +279,78 @@ struct CallStoreTests {
         while videoStates().count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(videoStates() == [.bool(true), .bool(false)])
         #expect(media.cameraCalls.last?.on == false)
+    }
+
+    @Test("要求した向きのカメラを開けなければ前のカメラへ戻し、その通話の間は切り替えを出さない")
+    func cameraSwitchFailure() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.failingFront = false
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.cameraSwitchable)
+        store.switchCamera()
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.cameraOn && store.cameraFront)
+        #expect(store.cameraError == "カメラを切り替えられませんでした")
+        // 背面を試してから、前面に戻す。
+        #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-false", "true-true"])
+        #expect(!store.cameraSwitchable)
+    }
+
+    @Test("開始で要求と違う向きのカメラを開いたら、その向きを基準に切り替える")
+    func cameraStartFallback() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.onlyBack = true
+        media.failingFront = true
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        // 開始は前面を求めるが、背面で始まる（前面の失敗は切り替えのときだけ）。
+        media.failingFront = nil
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!store.cameraFront)
+        media.failingFront = true
+        // 最初の切り替えで前面を求め、開けないので背面へ戻して切り替えを出さない。
+        store.switchCamera()
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-true", "true-false"])
+        #expect(!store.cameraFront && store.cameraOn)
+        #expect(store.cameraError == "カメラを切り替えられませんでした")
+        #expect(!store.cameraSwitchable)
+    }
+
+    @Test("切り替えの途中でカメラをオフにしたら、切り替えに失敗しても前のカメラへ戻さない")
+    func cameraSwitchFailureAfterStop() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.failingFront = false
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        media.beforeFailure = { [weak store] in store?.toggleCamera() }
+        store.switchCamera()
+        while !media.cameraCalls.contains(where: { !$0.on }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!store.cameraOn && !store.changingCamera)
+        // 背面を試したあとは、止めるだけで前面を開き直さない。
+        #expect(media.cameraCalls.dropFirst().map { "\($0.on)-\($0.front)" } == ["true-false", "false-true"])
     }
 
     @Test("カメラを使えない・SFU の部屋では映像を送らない")

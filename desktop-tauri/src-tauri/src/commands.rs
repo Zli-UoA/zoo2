@@ -11,9 +11,8 @@ use zoo2_client_types::{
     ipc::{
         AccessToken, ChannelNotificationSettingsRequest, DOWNLOAD_ID_HEADER,
         DOWNLOAD_OFFSET_HEADER, DownloadBegin, DownloadSettings, DownloadSettingsUpdate,
-        DownloadStart, ErrorCode, FocusState, InvokeAppAction, IpcError, LoginMethod, LoginPrompt,
-        NotificationSettings, ObservedNotifications, OpenChannel, SendMessage, SendResult,
-        SessionInfo, SetChannelNotificationLevel, UiMode, WatchLinks,
+        DownloadStart, ErrorCode, FocusState, IpcError, LoginMethod, LoginPrompt,
+        NotificationSettings, ObservedNotifications, SessionInfo, SetChannelNotificationLevel,
     },
     shape::ShapeId,
 };
@@ -44,7 +43,6 @@ fn require(webview: &Webview, core: &Core, allowed: &[Origin]) -> Result<(), Ipc
 
 /// 同梱の画面と、(b) のリモートの画面の両方から呼べるもの。
 const ANY: &[Origin] = &[Origin::Bundled, Origin::Remote];
-const BUNDLED: &[Origin] = &[Origin::Bundled];
 const REMOTE: &[Origin] = &[Origin::Remote];
 
 #[tauri::command]
@@ -146,77 +144,6 @@ pub async fn zoo_set_channel_notification_level(
 }
 
 #[tauri::command]
-pub async fn zoo_open_channel(
-    webview: Webview,
-    core: Core_<'_>,
-    open: OpenChannel,
-) -> Result<(), IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    core.open_channel(open.channel_id).await
-}
-
-#[tauri::command]
-pub async fn zoo_resync(webview: Webview, core: Core_<'_>) -> Result<(), IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    core.resync().await
-}
-
-#[tauri::command]
-pub async fn zoo_send_message(
-    webview: Webview,
-    core: Core_<'_>,
-    message: SendMessage,
-) -> Result<SendResult, IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    let api = core.api().await?;
-    let txid = api
-        .send_message(
-            &message.id,
-            &message.channel_id,
-            &message.content,
-            message.parent_id.as_deref(),
-        )
-        .await
-        .map_err(to_ipc)?;
-    Ok(SendResult { txid })
-}
-
-#[tauri::command]
-pub async fn zoo_invoke_app_action(
-    webview: Webview,
-    core: Core_<'_>,
-    action: InvokeAppAction,
-) -> Result<(), IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    let api = core.api().await?;
-    api.invoke_app_action(
-        &action.app_id,
-        &action.channel_id,
-        &action.message_id,
-        &action.custom_id,
-        action.value,
-    )
-    .await
-    .map_err(to_ipc)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn zoo_watch_links(
-    webview: Webview,
-    core: Core_<'_>,
-    links: WatchLinks,
-) -> Result<(), IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    core.watch_links(links).await
-}
-
-#[tauri::command]
 pub async fn zoo_access_token(webview: Webview, core: Core_<'_>) -> Result<AccessToken, IpcError> {
     require(&webview, &core, REMOTE)?;
     let (access_token, expires_at) = core.access_token().await?;
@@ -257,27 +184,6 @@ pub async fn zoo_take_call_accept(
 ) -> Result<Option<String>, IpcError> {
     require(&webview, &core, REMOTE)?;
     Ok(core.take_call_accept().await)
-}
-
-fn leptos_only(core: &Core) -> Result<(), IpcError> {
-    if core.ui() == UiMode::Leptos {
-        Ok(())
-    } else {
-        Err(IpcError::new(
-            ErrorCode::WrongMode,
-            "(b) React の画面では使えないコマンドです",
-        ))
-    }
-}
-
-#[tauri::command]
-pub async fn zoo_account_profiles(
-    webview: Webview,
-    core: Core_<'_>,
-) -> Result<zoo2_client_types::accounts::AccountProfiles, IpcError> {
-    require(&webview, &core, BUNDLED)?;
-    leptos_only(&core)?;
-    core.api().await?.account_profiles().await.map_err(to_ipc)
 }
 
 /// 添付の保存先の設定。古い版のアプリにはない。

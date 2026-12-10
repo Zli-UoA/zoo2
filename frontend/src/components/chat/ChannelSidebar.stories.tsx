@@ -31,8 +31,8 @@ const meta = {
     error: false,
   },
   decorators: [
-    (Story) => (
-      <StoryShell>
+    (Story, { parameters }) => (
+      <StoryShell selectedChannelId={parameters.selectedChannelId}>
         <div className="flex h-[640px] bg-background">
           <Story />
         </div>
@@ -272,6 +272,30 @@ export const UnreadThemeFolders: Story = {
 export const MobileThemeFolders: Story = {
   ...UnreadThemeFolders,
   globals: { viewport: { value: "mobile" } },
+};
+
+export const SelectedThemeFolder: Story = {
+  ...UnreadThemeFolders,
+  parameters: { ...UnreadThemeFolders.parameters, selectedChannelId: themedChannels[1].id },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const folder = await canvas.findByRole("button", { name: themeFolderUnreadName });
+    const region = canvas.getByRole("region", { name: themeFolderUnreadName });
+    const selected = within(region).getByRole("link", { name: "design-system" });
+    const selectedBounds = selected.getBoundingClientRect();
+    await userEvent.click(folder);
+    await expect(folder).toHaveAttribute("aria-expanded", "false");
+    await expect(selected).toBeVisible();
+    await expect(selected).toHaveAttribute("aria-current", "page");
+    await expect(selected.getBoundingClientRect().left).toBe(selectedBounds.left);
+    await expect(
+      within(region)
+        .getAllByRole("link", { name: /^design-/ })
+        .map((link) => link.textContent),
+    ).toEqual(["design-research", "design-system", "design-project"]);
+    await expect(region.querySelectorAll('[data-slot="theme-topic-connector"]')).toHaveLength(3);
+    folder.blur();
+  }),
 };
 
 export const Empty: Story = {
