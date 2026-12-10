@@ -22,6 +22,8 @@ App・Botの開発、認証、イベント配信、既存Webhookの移行は [Ap
 
 GitHub のコメント・状態変更を Zoo に通知する外部 Bot は [GitHub 通知 Bot](apps/github-bot/README.md) を参照してください。
 
+MCP クライアントから Zoo を読み書きするには [Zoo2 MCP サーバー](apps/mcp/README.md) を参照してください。
+
 ターミナルから使うチャットクライアントは [zoo2 TUI](tui/README.md) を参照してください。
 
 iPhone・iPad・Apple Watch向けのアプリは [iOS版](ios/README.md) を参照してください。

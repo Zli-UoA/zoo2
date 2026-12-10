@@ -1,0 +1,206 @@
+import { z } from "zod";
+import { ZooApp, ZooError } from "../../../sdk/src/index.ts";
+
+export const MAX_PAGE = 50;
+export const MAX_CONTENT = 2_048;
+export const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+export const id = z.string().length(36).regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+// Zoo stores the supplied message ID as text, including the alternate forms accepted by Rust's Uuid.
+export const existingMessageId = z.string().regex(
+  /^(?:[0-9a-f]{32}|(?:urn:uuid:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\})(?![\s\S])/i,
+);
+const timestamp = z.string().regex(
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/,
+);
+export const messageCursor = z.strictObject({ created_at: timestamp, id: existingMessageId });
+
+export class ToolError extends Error {}
+
+export function isAccessToken(value: string | undefined): value is string {
+  return value?.length === 71 && /^zoo_at_[a-f0-9]{64}$/.test(value);
+}
+
+export function readConfig(env: NodeJS.ProcessEnv) {
+  const accessToken = env.ZOO_ACCESS_TOKEN;
+  if (!isAccessToken(accessToken)) {
+    throw new ToolError("Set ZOO_ACCESS_TOKEN to a Zoo App access token.");
+  }
+
+  let url: URL;
+  try {
+    url = new URL(env.ZOO_URL ?? "");
+  } catch {
+    throw new ToolError("Set ZOO_URL to a Zoo origin.");
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    !(url.protocol === "https:" || (loopback && url.protocol === "http:")) ||
+    url.href !== `${url.origin}/`
+  ) {
+    throw new ToolError("ZOO_URL must be an HTTPS origin or an HTTP loopback origin.");
+  }
+  return { baseUrl: url.origin, accessToken };
+}
+
+// Both the SDK's JSON parser and the Shape reader receive a bounded response.
+const fetchZoo: typeof fetch = async (url, init) => {
+  const response = await fetch(url, { ...init, redirect: "error", cache: "no-store" });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new ZooError(response.status, "Zoo App API request failed.");
+  }
+  if (!response.body) return response;
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new ToolError("Zoo response exceeded 2 MiB. Try a smaller page.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new Response(Buffer.concat(chunks, bytes), {
+    status: response.status,
+    headers: response.headers,
+  });
+};
+
+const shapeBoolean = z.union([z.boolean(), z.enum(["t", "f", "true", "false"])]).transform(
+  (value) => value === true || value === "t" || value === "true",
+);
+const channelRow = z.object({
+  id,
+  channel_name: z.string().max(255),
+  is_dm: shapeBoolean,
+  is_private: shapeBoolean,
+  archive_at: timestamp.nullable(),
+  deleted_at: z.null(),
+  encrypted: shapeBoolean.pipe(z.literal(false)),
+});
+const messageRow = z.object({
+  ...messageCursor.shape,
+  channel_id: id,
+  user_id: z.string().max(255),
+  parent_id: existingMessageId.nullable(),
+  deleted_at: z.null(),
+  content: z.string(),
+});
+
+function page<Row, Cursor>(rows: Row[], limit: number, cursor: (row: Row) => Cursor) {
+  return {
+    entries: rows.slice(0, limit),
+    next_cursor: rows.length > limit ? cursor(rows[limit - 1]) : null,
+  };
+}
+
+const botAuth = z.object({
+  delegated: z.boolean(),
+  installation_id: z.string().min(1).max(128),
+  scopes: z.array(z.string()).max(128),
+});
+
+export function createZoo(config: ReturnType<typeof readConfig>) {
+  const app = new ZooApp({ ...config, fetch: fetchZoo });
+  let botCheck: Promise<z.infer<typeof botAuth>> | undefined;
+
+  function verifyBotToken(signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)) {
+    // HTTP creates a Zoo client per request. Only stdio reuses the client across calls.
+    botCheck ??= app.request("GET", "/auth", undefined, signal)
+      .then((result) => {
+        const auth = botAuth.parse(result);
+        if (auth.delegated) throw new ZooError(403, "Use a Bot App token. Delegated user tokens are unsupported.");
+        return auth;
+      }).catch((error: unknown) => {
+        botCheck = undefined;
+        throw error;
+      });
+    return botCheck;
+  }
+
+  async function snapshot<Row>(
+    name: "channels" | "messages",
+    params: Record<string, string>,
+    row: z.ZodType<Row>,
+    limit: number,
+    signal: AbortSignal,
+  ) {
+    await verifyBotToken();
+    const { channel_id, ...subset } = params;
+    const shapeParams: Record<string, string> = { log: "changes_only", replica: "full" };
+    if (channel_id) shapeParams.channel_id = channel_id;
+
+    const initial = await app.shape(name, { ...shapeParams, offset: "now" }, signal);
+    const handle = initial.headers.get("electric-handle");
+    const offset = initial.headers.get("electric-offset");
+    if (!handle || !offset || offset === "now" || offset === "-1") {
+      throw new ToolError("Zoo did not provide a Shape position.");
+    }
+    const response = await app.shape(name, {
+      ...shapeParams, ...subset, handle, offset, subset__limit: String(limit + 1),
+    }, signal);
+    if (response.headers.get("electric-handle") !== handle) {
+      throw new ToolError("Zoo changed the Shape position. Run the read again.");
+    }
+    const message = z.object({ headers: z.object({ operation: z.literal("insert") }), value: row });
+    const { data } = z.object({ data: z.array(message).max(limit + 1) }).parse(await response.json());
+    return data.map(({ value }) => value);
+  }
+
+  return {
+    verifyBotToken,
+    async channels(limit: number, after: string | undefined, signal: AbortSignal) {
+      const params: Record<string, string> = { subset__order_by: "id ASC" };
+      if (after) {
+        params.subset__where = "id > $1";
+        params.subset__params = JSON.stringify({ "1": after });
+      }
+      const rows = await snapshot("channels", params, channelRow, limit, signal);
+      return page(rows.map(({ id, channel_name, is_dm, is_private, archive_at }) => ({
+        id, channel_name, is_dm, is_private, archived: archive_at !== null,
+      })), limit, (channel) => channel.id);
+    },
+    async messages(channelId: string, limit: number, before: z.infer<typeof messageCursor> | undefined, signal: AbortSignal) {
+      const params: Record<string, string> = {
+        channel_id: channelId,
+        subset__order_by: "created_at DESC, id DESC",
+        subset__where: "deleted_at IS NULL",
+      };
+      if (before) {
+        params.subset__where += " AND (created_at < $1 OR (created_at = $1 AND id < $2))";
+        params.subset__params = JSON.stringify({ "1": before.created_at, "2": before.id });
+      }
+      const rows = await snapshot("messages", params, messageRow, limit, signal);
+      if (rows.some((row) => row.channel_id !== channelId)) {
+        throw new ToolError("Zoo returned a message outside the requested channel.");
+      }
+      return page(rows.map(({ deleted_at: _deletedAt, content, ...message }) => {
+        const safeContent = content.replaceAll(config.accessToken, "[redacted]");
+        return {
+          ...message,
+          content: safeContent.slice(0, MAX_CONTENT).replace(/[\uD800-\uDBFF]$/u, ""),
+          content_truncated: safeContent.length > MAX_CONTENT,
+        };
+      }), limit, ({ created_at, id }) => ({ created_at, id }));
+    },
+    async post(input: { channel_id: string; id: string; content: string; parent_id?: string }, signal: AbortSignal) {
+      if (input.content.includes(config.accessToken)) throw new ToolError("Message content contains the App token.");
+      await verifyBotToken();
+      const result = await app.postMessage(input, signal);
+      if (result?.id !== input.id) {
+        throw new ToolError("Zoo returned an unexpected result.");
+      }
+      return { id: input.id, channel_id: input.channel_id, parent_id: input.parent_id ?? null };
+    },
+  };
+}

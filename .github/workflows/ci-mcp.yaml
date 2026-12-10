@@ -1,0 +1,102 @@
+name: CI MCP
+
+on:
+  pull_request:
+    paths:
+      - "apps/mcp/**"
+      - "sdk/**"
+      - ".github/workflows/ci-mcp.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/mcp/**"
+      - "sdk/**"
+      - ".github/workflows/ci-mcp.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/mcp/package-lock.json
+      - run: npm ci --prefix apps/mcp --ignore-scripts
+      - run: npm --prefix apps/mcp run check
+      - run: npm --prefix apps/mcp test
+      - run: make sdk-test
+      - name: Build and smoke-test image
+        run: |
+          docker build --file apps/mcp/Dockerfile --tag zoo2-mcp:test .
+          docker run --rm -d --name zoo2-mcp-test zoo2-mcp:test
+          trap 'docker stop zoo2-mcp-test' EXIT
+          docker exec zoo2-mcp-test node -e 'if (process.getuid() === 0) process.exit(1)'
+          for attempt in {1..10}; do
+            if docker exec zoo2-mcp-test node -e 'fetch("http://127.0.0.1:3002/healthz").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: zoo2-mcp-publish
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check release tag
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=$(node -p '"v" + require("./apps/mcp/package.json").version')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if out=$(docker buildx imagetools inspect "ghcr.io/zli-uoa/zoo2-mcp:$tag" 2>&1); then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          elif grep -qi 'not found' <<< "$out" || gh api orgs/Zli-UoA/packages/container/zoo2-mcp --silent 2>&1 | grep -q 'HTTP 404'; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+      - name: Publish immutable MCP release
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: apps/mcp/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ghcr.io/zli-uoa/zoo2-mcp:${{ steps.version.outputs.tag }}
+            ghcr.io/zli-uoa/zoo2-mcp:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Zli-UoA/zoo2
+            org.opencontainers.image.revision=${{ github.sha }}
