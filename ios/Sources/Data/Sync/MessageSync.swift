@@ -43,6 +43,8 @@ struct MessageFeedRequest: Equatable, Sendable {
 struct MessageFeedSnapshot: Sendable {
     let messages: [Message]?
     var fromCache = false
+    /// false: オフセットから取り直した直後の最初の窓。まだ live に追いついておらず、既読化はしない。
+    var settled = true
     var hasMore = false
     var loadedLimit = 0
 }
@@ -242,6 +244,16 @@ struct MessageSync {
             visibleSnapshot = snapshot
             receive(snapshot)
         }
+        // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
+        @MainActor func publishEarly(_ value: MessageSyncState) async throws {
+            let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
+            try sync.check(channelID: channelID, channelVersion: version)
+            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: false, settled: false,
+                                               hasMore: value.windows[request.key]?.hasMore ?? true,
+                                               loadedLimit: value.windows[request.key]?.limit ?? 0)
+            visibleSnapshot = snapshot
+            receive(snapshot)
+        }
         @MainActor func refetch(_ reset: MessageSyncState) async throws {
             if !request.encrypted, var committedState, var snapshot = visibleSnapshot {
                 if !snapshot.fromCache {
@@ -265,6 +277,7 @@ struct MessageSync {
         var catchingUp = true
         var lookedUpMessages: Set<String> = []
         var lookupHandle = state.shape.handle
+        var publishesEarly = false
         do {
             while !Task.isCancelled {
                 try sync.check(channelID: channelID, channelVersion: version)
@@ -272,6 +285,7 @@ struct MessageSync {
                     let request = try await api.request("api/shapes/messages", query: state.query.merging(["channel_id": channelID]) { _, new in new })
                     let (data, response) = try await api.transport.send(request)
                     state = try await updateMessageState(state, data: data, response: response)
+                    publishesEarly = true
                     if state.shape.handle == nil || state.shape.offset == "now" {
                         try await Task.sleep(for: .milliseconds(500))
                         continue
@@ -287,10 +301,15 @@ struct MessageSync {
                         try await loadMessage(id, state: &state)
                         lookedUpMessages.insert(id)
                     }
+                    if publishesEarly, !state.shape.isLive, state.shape.handle != nil {
+                        publishesEarly = false
+                        try await publishEarly(state)
+                    }
                 } catch MessageSyncError.reset {
                     state = MessageSyncState()
                     catchingUp = true
                     lookedUpMessages.removeAll()
+                    publishesEarly = false
                     try await refetch(state)
                     try await Task.sleep(for: .milliseconds(500))
                     continue

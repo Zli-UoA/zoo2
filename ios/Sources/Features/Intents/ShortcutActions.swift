@@ -39,12 +39,13 @@ struct ShortcutActions {
         // Siriの宛先照合は同期済み一覧で行い、短時間のバックグラウンド実行で全件通信を始めない。
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
         if workspace.hasLoaded {
-            return try recipients(in: Array(workspace.people.values))
+            await workspace.loadDirectory()
+            return try recipients(in: workspace.directoryPeople)
         }
         if let people = try await workspace.client.cachedPeople() {
             return try recipients(in: people)
         }
-        let people = try await workspace.client.people()
+        let people = try await workspace.client.allPeople()
         return try recipients(in: people)
     }
 

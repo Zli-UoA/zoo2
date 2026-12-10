@@ -10,7 +10,7 @@ struct AddChannelMemberView: View {
 
     private var candidates: [Person] {
         let members = Set((workspace.channelMembers[channel.id] ?? []).map(\.id))
-        return workspace.people.values.filter {
+        return workspace.directoryPeople.filter {
             !members.contains($0.id) && !$0.is_bot && !$0.is_deactivated &&
             (search.isEmpty || $0.name.localizedStandardContains(search) || $0.user_name.localizedStandardContains(search))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -31,6 +31,7 @@ struct AddChannelMemberView: View {
                     if candidates.isEmpty { Text("追加できるメンバーが見つかりません。").foregroundStyle(.secondary) }
                 }
             }
+            .task { await workspace.loadDirectory() }
             .searchable(text: $search, prompt: "名前で検索")
             .disabled(selected != nil || workspace.updatingChannels.contains(channel.id) || !workspace.active)
             .navigationTitle("メンバーを追加").navigationBarTitleDisplayMode(.inline)

@@ -41,7 +41,8 @@ struct VerificationSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .background(AppDesign.background.ignoresSafeArea())
-            .navigationTitle("ユーザーの検証")
+            .task { await workspace.loadDirectory() }
+        .navigationTitle("ユーザーの検証")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
         }
@@ -227,7 +228,7 @@ struct VerifyUsersView: View {
     @State private var stateRequests: [String: UUID] = [:]
 
     private var people: [Person] {
-        workspace.people.values.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }
+        workspace.directoryPeople.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

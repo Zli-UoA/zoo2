@@ -101,9 +101,13 @@ struct NativeChatClient: ChatClient {
     }
     func people() async throws -> [Person] {
         // REST のユーザー応答には avatar_url がないため、Web と同じ shape を使う。
-        let people = try await shapes.snapshot("api/shapes/users", as: Person.self)
+        // 通常は同じチャンネルに参加している人だけを同期する。全件は DM 作成などで allPeople() が取得する。
+        let people = try await shapes.snapshot("api/shapes/users", query: ["scope": "shared"], as: Person.self)
         try await sync?.storeRecovery(people, key: "workspace:people")
         return people
+    }
+    func allPeople() async throws -> [Person] {
+        try await shapes.snapshot("api/shapes/users", as: Person.self)
     }
     func person(id: String) async throws -> Person { try await api.get("api/users/\(try segment(id))") }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {

@@ -16,7 +16,9 @@ enum SiriVocabulary {
     static func update(_ workspace: WorkspaceStore?) {
         let recipients: [ShortcutRecipient]
         if INPreferences.siriAuthorizationStatus() == .authorized, let workspace {
-            recipients = (try? ShortcutActions(workspace: workspace).recipients(in: Array(workspace.people.values))) ?? []
+            // 宛先は全ユーザーから作るため、未取得なら遅延取得し、完了時の通知で再登録する。
+            if workspace.directory == nil { Task { await workspace.loadDirectory() } }
+            recipients = (try? ShortcutActions(workspace: workspace).recipients(in: workspace.directoryPeople)) ?? []
         } else {
             recipients = []
         }

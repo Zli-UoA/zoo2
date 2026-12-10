@@ -71,6 +71,9 @@ final class WorkspaceStore {
     let recentEmojis: RecentEmojiStore
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
+    /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
+    private(set) var directory: [String: Person]?
+    private var directoryTask: Task<Void, Never>?
     /// サーバーが平文だと返したが、暗号化チャンネルだったはずのチャンネル（格下げ。送信を止める）。
     private(set) var downgradedChannelIDs = Set<String>()
     @ObservationIgnored var onPeopleChanged: (() -> Void)?
@@ -245,10 +248,12 @@ final class WorkspaceStore {
                 Task { await refresh() }
             }
         }
+        // 共有ユーザーの同期は一覧・未読の反映を待たせない。完了後に別の世代ガードで反映する。
+        let peopleTask = Task { try await client.people() }
+        var peopleHandedOff = false
+        defer { if !peopleHandedOff { peopleTask.cancel() } }
         do {
-            async let channelResult = client.channels()
-            async let peopleResult = client.people()
-            let (channels, people) = try await (channelResult, peopleResult)
+            let channels = try await client.channels()
             // 一覧のキャッシュ除外が終わった世代で既読状態を取得する。
             var states = try await client.readStates()
             try Task.checkCancellation()
@@ -266,10 +271,8 @@ final class WorkspaceStore {
             self.channels = channels.filter { $0.deleted_at == nil }.map { reconcileChannel($0, confirmsWrite: true) }.sorted {
                 $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending
             }
-            let previousPeople = self.people
-            self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            self.people.merge(resolvedAuthors) { current, _ in current }
-            if self.people != previousPeople { onPeopleChanged?() }
+            peopleHandedOff = true
+            Task { await applyPeople(peopleTask, epoch: epoch) }
             unread = Set(states.filter(\.has_unread).map(\.channel_id))
             readStateRevision = UUID()
             applyListedMemberships(states)
@@ -297,6 +300,31 @@ final class WorkspaceStore {
                     .mapValues { $0.map(\.user_id) }
             } else { groupMembers = [:] }
         } catch { report(error) }
+    }
+
+    /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
+    var directoryPeople: [Person] { Array((directory ?? people).values) }
+
+    func loadDirectory() async {
+        guard directory == nil, active else { return }
+        if let directoryTask { await directoryTask.value; return }
+        let epoch = channelGeneration
+        let task = Task { [weak self] in
+            guard let self, let all = try? await client.allPeople(), active, channelGeneration == epoch else { return }
+            directory = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            onPeopleChanged?()
+        }
+        directoryTask = task
+        await task.value
+        if directoryTask == task { directoryTask = nil }
+    }
+
+    private func applyPeople(_ task: Task<[Person], Error>, epoch: UUID) async {
+        guard let people = try? await task.value, active, channelGeneration == epoch else { return }
+        let previousPeople = self.people
+        self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        self.people.merge(resolvedAuthors) { current, _ in current }
+        if self.people != previousPeople { onPeopleChanged?() }
     }
 
     func run() async {
@@ -1130,6 +1158,8 @@ final class WorkspaceStore {
         channels = []
         channelWrites = [:]
         people = [:]
+        directory = nil
+        directoryTask?.cancel(); directoryTask = nil
         resolvedAuthors = [:]
         unread = []
         markingReadChannelIDs = []

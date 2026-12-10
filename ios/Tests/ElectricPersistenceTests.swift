@@ -806,6 +806,54 @@ struct PersistentSyncIntegrationTests {
         #expect(saved.offset == "100_0")
     }
 
+    @Test("未取得の会話は最初の窓を追いつきの前に表示し、非liveの状態は保存しない")
+    func publishesFirstWindowBeforeCatchUp() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let calls = Mutex((subsets: 0, others: 0))
+        harness.stub { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if query.contains(where: { $0.name == "subset__limit" }) {
+                calls.withLock { $0.subsets += 1 }
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData([1]))
+            }
+            let count = calls.withLock { $0.others += 1; return $0.others }
+            if count == 1 { return (200, ["electric-handle": "h", "electric-offset": "100_0"], Data("[]".utf8)) }
+            throw URLError(.notConnectedToInternet)
+        }
+        var snapshots: [MessageFeedSnapshot] = []
+        await #expect(throws: URLError.self) {
+            try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) {
+                snapshots.append($0)
+            }
+        }
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.settled == false)
+        #expect(snapshots.first?.fromCache == false)
+        #expect(snapshots.first?.messages?.count == 1)
+        // 追いつきの1往復目より前に表示し、その状態は保存しない。
+        #expect(calls.withLock { $0.subsets } == 1)
+        #expect(try await sync.load("messages-v1:" + syncChannel, as: MessageSyncState.self) == nil)
+    }
+
+    @Test("people は同じチャンネルの人だけを scope=shared で取得し、allPeople は全件を取得する")
+    func peopleUsesSharedScope() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let scopes = Mutex<[String?]>([])
+        harness.stub { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            scopes.withLock { $0.append(query.first { $0.name == "scope" }?.value) }
+            return (200, ["electric-handle": "h", "electric-offset": "1_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        _ = try await client.people()
+        _ = try await client.allPeople()
+        #expect(scopes.withLock { $0 } == ["shared", nil])
+    }
+
     @Test("オフラインで会話を繰り返し開いても通常文とMFMの履歴が残る", arguments: ["投稿1", "**太字** $[spin 回転] \\(x^2\\) :smile:"])
     func preservesOfflineMessages(content: String) async throws {
         let harness = try ChatHarness()
