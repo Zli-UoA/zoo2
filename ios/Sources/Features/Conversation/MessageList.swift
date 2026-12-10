@@ -80,6 +80,8 @@ struct MessageList: View {
     @State private var followsLatestIntent = true
     @State private var preservesFocusedPosition = false
     @State private var userScrolling = false
+    /// フィードの確定前にユーザーが操作したか。操作済みなら、確定時に未読位置へ移動して読んでいた位置を失わない。
+    @State private var scrolledBeforeSettled = false
     @State private var viewport = MessageViewport()
     @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
@@ -264,6 +266,7 @@ struct MessageList: View {
         }
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
+                if !store.feedSettled { scrolledBeforeSettled = true }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
@@ -350,7 +353,7 @@ struct MessageList: View {
             if let focused = scrollTarget, messages.contains(where: { $0.id == focused }) {
                 positionFocusedMessage(focused)
             } else if parentID == nil, !positionedUnread, !store.showingCachedMessages, !preservesFocusedPosition,
-                      firstUnreadID != nil, store.feedSettled, layoutMessageCount == messages.count, !contentFits {
+                      !scrolledBeforeSettled, firstUnreadID != nil, store.feedSettled, layoutMessageCount == messages.count, !contentFits {
                 // 末尾ではなく未読の先頭を表示し、末尾まで読み進めるまで既読化しない（followingLatest が偽のままになる）。
                 positionedUnread = true
                 preservesFocusedPosition = true
