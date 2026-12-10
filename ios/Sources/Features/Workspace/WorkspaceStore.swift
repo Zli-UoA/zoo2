@@ -404,15 +404,18 @@ final class WorkspaceStore {
                 // 閲覧の拒否など、取得できなかったときは再試行せず終了する。
                 while retry, !Task.isCancelled {
                     var unsaved = false
+                    // 保存できたら購読全体を止める（読み取りの子タスクだけでなく、購読を持つこのタスクを止める）。
+                    var attemptTask: Task<Void, Never>?
                     let attempt = Task { @MainActor in
                         do {
                             try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
                                 guard update.messages != nil, !update.fromCache, update.settled else { return }
                                 unsaved = !update.persisted
-                                withUnsafeCurrentTask { $0?.cancel() }
+                                attemptTask?.cancel()
                             }
                         } catch {}
                     }
+                    attemptTask = attempt
                     await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
                     retry = unsaved
                     if retry { try? await Task.sleep(for: .seconds(1)) }

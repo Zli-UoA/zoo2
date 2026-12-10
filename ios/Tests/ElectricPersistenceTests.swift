@@ -1935,7 +1935,7 @@ struct PersistentSyncIntegrationTests {
     func demandResubscribesAfterFinish() async {
         let demand = MessageFeedDemand()
         _ = demand.subscribe()
-        demand.finish()
+        demand.finish(demand.subscriptionID)
         var iterator = demand.subscribe().makeAsyncIterator()
         demand.want(parentID: nil, limit: 100)
         #expect(await iterator.next() != nil)
@@ -1944,6 +1944,17 @@ struct PersistentSyncIntegrationTests {
         demand.activate(parentID: nil, limit: 50, focusID: nil)
         demand.prune()
         #expect(demand.focusIDs.isEmpty)
+    }
+
+    @Test("終了する購読は、後から始まった購読の通知の列を閉じない")
+    func staleSubscriptionDoesNotFinishNewStream() async {
+        let demand = MessageFeedDemand()
+        _ = demand.subscribe()
+        let old = demand.subscriptionID
+        var iterator = demand.subscribe().makeAsyncIterator()
+        demand.finish(old)
+        demand.want(parentID: nil, limit: 100)
+        #expect(await iterator.next() != nil)
     }
 
     @Test("リンク先の購読は replica=full を保ち、会話フィードは使わない")

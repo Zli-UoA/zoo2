@@ -31,6 +31,8 @@ struct MessageFeedRequest: Equatable, Sendable {
 
     /// 変更の通知は購読ごとに作り直す（終了済みのストリームを次の購読へ持ち越さない）。窓の件数と指定は保持する。
     private var continuation: AsyncStream<Void>.Continuation?
+    /// 現在の通知の列の持ち主。終了する購読は、自分が作った列だけを閉じる。
+    private(set) var subscriptionID = UUID()
 
     nonisolated static func == (lhs: MessageFeedDemand, rhs: MessageFeedDemand) -> Bool { lhs === rhs }
 
@@ -54,6 +56,7 @@ struct MessageFeedRequest: Equatable, Sendable {
         continuation?.finish()
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.continuation = continuation
+        subscriptionID = UUID()
         return stream
     }
 
@@ -108,7 +111,11 @@ struct MessageFeedRequest: Equatable, Sendable {
     /// 読み取りの開始直前に、届いていた需要を取りこぼさないよう起こす。
     func nudge() { continuation?.yield() }
     private func changed() { revision += 1; continuation?.yield() }
-    func finish() { continuation?.finish(); continuation = nil }
+    /// 自分の購読（`subscribe` の直後の `subscriptionID`）の列だけを閉じる。後から始まった購読の列は閉じない。
+    func finish(_ id: UUID) {
+        guard id == subscriptionID else { return }
+        continuation?.finish(); continuation = nil
+    }
 }
 
 /// 表示中の暗号化履歴だけを保持し、追加取得で既読のページを取り直さない。
@@ -488,7 +495,19 @@ struct MessageSync {
                                        hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows,
                                        history: history, historyGeneration: box.historyGeneration)
         }
-        @MainActor func publish(_ value: MessageSyncState, fromCache: Bool) async throws {
+        // 表示・保存の通知は 1 つずつ行い、待たされた通知は最新の状態を出す（古い状態が新しい状態を上書きしない）。
+        var publishing = false
+        var publishWaiters: [CheckedContinuation<Void, Never>] = []
+        @MainActor func acquirePublish() async {
+            if publishing { await withCheckedContinuation { publishWaiters.append($0) } } else { publishing = true }
+        }
+        @MainActor func releasePublish() {
+            if publishWaiters.isEmpty { publishing = false } else { publishWaiters.removeFirst().resume() }
+        }
+        @MainActor func publish(_ given: MessageSyncState, fromCache: Bool) async throws {
+            await acquirePublish()
+            defer { releasePublish() }
+            let value = fromCache ? given : (box.value.shape.isLive ? box.value : given)
             let messages = try await rowCache.decode(value.displayRows)
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
@@ -619,12 +638,13 @@ struct MessageSync {
             try await publish(restored, fromCache: true)
         }
         let changes = demand.subscribe()
+        let subscription = demand.subscriptionID
         let demandListener = Task { @MainActor in
             for await _ in changes where !Task.isCancelled { await serveDemand() }
         }
         // 通知（非エスケープの receive）を呼ぶタスクは、ここを抜ける前にすべて終わらせる。
         @MainActor func cleanup() async {
-            demandListener.cancel(); demand.finish()
+            demandListener.cancel(); demand.finish(subscription)
             box.job?.cancel(); box.readTask?.cancel()
             await demandListener.value
             await box.job?.value
@@ -690,9 +710,13 @@ struct MessageSync {
                         transportResult = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
                     } catch {
                         box.reading = false
-                        if Task.isCancelled { box.job?.cancel() }
+                        // 閲覧の拒否（403・404）は、追加取得の結果を待たずに優先して伝える（権限の失効を遅らせない）。
+                        var denied = false
+                        if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 { denied = true }
+                        if Task.isCancelled || denied { box.job?.cancel() }
                         await box.job?.value
-                        if let failure = box.demandFailure { box.demandFailure = nil; throw failure }
+                        if !denied, let failure = box.demandFailure { box.demandFailure = nil; throw failure }
+                        box.demandFailure = nil
                         throw error
                     }
                     box.reading = false
