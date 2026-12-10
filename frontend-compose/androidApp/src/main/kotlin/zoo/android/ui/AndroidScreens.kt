@@ -219,6 +219,8 @@ internal sealed interface AndroidScreen {
         /** 参加中のスレッドを取得中（「再試行」「さらに表示」を押せなくする）。 */
         val threadsLoading: Boolean = false,
         val themeTopics: List<ThemeTopic> = emptyList(),
+        /** 会話・スレッドと一覧を並べているときの親チャンネル。 */
+        val openChannelId: String? = null,
     ) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
     data class Bubble(val entries: List<TimelineItem>, val input: InputState, val participants: List<String> = emptyList()) : AndroidScreen
@@ -1042,12 +1044,13 @@ internal fun ColumnScope.ChannelPage(
                         is ChannelListEntry.Folder -> {
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
-                            val unreadChannels = entry.channels.filter(ChannelItem::unread)
-                            val visibleChannels = if (folderOpen) entry.channels else unreadChannels
+                            val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
+                                it.unread || it.id == screen.openChannelId
+                            }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
                                     modifier = if (visibleChannels.isNotEmpty()) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
-                                    icon = UiIcon.Folder, unread = unreadChannels.isNotEmpty(),
+                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
                                 ) {
                                     if (themeTopicFolderState != null) {
                                         themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)

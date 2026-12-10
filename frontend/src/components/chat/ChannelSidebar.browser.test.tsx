@@ -28,7 +28,7 @@ const fixture = vi.hoisted(() => ({
   del: vi.fn(),
   patch: vi.fn(),
   selectedId: null as string | null,
-  activeChannelId: "general",
+  activeChannelId: null as string | null,
   userId: "me",
   users: [] as Array<Record<string, unknown>>,
   pins: [] as Array<{
@@ -174,7 +174,7 @@ beforeEach(() => {
   fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
-  fixture.activeChannelId = "general";
+  fixture.activeChannelId = null;
   fixture.navigate.mockClear();
   fixture.config = {};
   fixture.users = [];
@@ -675,7 +675,7 @@ it("copies the row's link without navigating and reports a denied clipboard writ
   }
 });
 
-it.each([true, false])("keeps focus when the last unread row disappears (%s)", async (inside) => {
+it.each([true, false])("keeps focus when a read channel is left (%s)", async (inside) => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
     { user_id: "me", channel_id: "design" },
@@ -723,6 +723,13 @@ it.each([true, false])("keeps focus when the last unread row disappears (%s)", a
   fixture.activeChannelId = "design";
   rerender(view());
   expect(child).toHaveAttribute("aria-current", "page");
+  expect(within(region).getAllByRole("link")).toEqual([child]);
+  fixture.activeChannelId = "general";
+  rerender(view());
+  expect(child).toBeVisible();
+  expect(child).not.toHaveAttribute("aria-current");
+  fixture.activeChannelId = "design";
+  rerender(view());
   const outsideButton = screen.getByRole("button", { name: "チャンネルを探す" });
   if (!inside) outsideButton.focus();
   expect(inside ? child : outsideButton).toHaveFocus();
@@ -730,16 +737,20 @@ it.each([true, false])("keeps focus when the last unread row disappears (%s)", a
   rerender(view());
   expect(screen.getByRole("button", { name: "開発" })).toBe(folder);
   expect(folder).toHaveAttribute("aria-expanded", "false");
+  expect(within(region).getByRole("link", { name: "dev-api" })).toBe(child);
+  expect(within(region).getAllByRole("link")).toHaveLength(1);
+  expect(child).toHaveAttribute("aria-current", "page");
+  expect(inside ? child : outsideButton).toHaveFocus();
+  expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
+
+  fixture.activeChannelId = inside ? "general" : null;
+  rerender(view());
   expect(child).not.toBeInTheDocument();
   expect(region.querySelector('[data-slot="theme-topic-connector"]')).toBeNull();
   expect(fixture.navigate).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(inside ? folder : outsideButton).toHaveFocus());
-  expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
   await userEvent.click(folder);
-  expect(within(region).getByRole("link", { name: "dev-api" })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  expect(within(region).getByRole("link", { name: "dev-api" })).not.toHaveAttribute("aria-current");
 });
 
 it("opens the row context menu on touch hold and cancels it on a scroll gesture", async () => {
