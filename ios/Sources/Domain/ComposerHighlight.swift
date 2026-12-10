@@ -209,13 +209,21 @@ enum ComposerHighlight {
 
         mutating func link() {
             var at = 0
+            var knownClose: (index: Int, found: Bool)?
             while at < units.count {
                 if linkBudget < 0 { return }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
-                var close = at + 1
-                while close < units.count, units[close] != 93, units[close] != 91, units[close] != Self.newline, !masked[close] { close += 1 }
-                // ラベルに `[` は含められない。`]` が同じ行になければ、次の `[`（または行末）から調べ直す。
-                if close >= units.count || units[close] != 93 { at = max(at + 1, close); continue }
+                // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。途中の `[` や単独の `]` は表示名に含める。
+                // 同じ行で見つけた `](`（または見つからなかった位置）は使い回し、`[` が並んでも走査は線形に保つ。
+                if let known = knownClose, at < known.index {
+                    if !known.found { at = known.index; continue }
+                } else {
+                    var scan = at + 1
+                    while scan < units.count, units[scan] != Self.newline, !masked[scan], !has("](", at: scan) { scan += 1 }
+                    knownClose = (scan, scan < units.count && !masked[scan] && units[scan] == 93)
+                }
+                let close = knownClose!.index
+                if !knownClose!.found { at = max(at + 1, close); continue }
                 guard close > at + 1, has("](", at: close),
                       has("http://", at: close + 2) || has("https://", at: close + 2),
                       let end = destinationEnd(from: close + 2),

@@ -99,6 +99,13 @@ struct ComposerHighlightTests {
         #expect(pieces("[docs](https://a b)").isEmpty)
     }
 
+    @Test("リンクの表示名に [ や ] があっても、最初の [ から最初の ]( までを表示名にする")
+    func linkLabelWithBrackets() {
+        #expect(styles("[記号 [ の説明](https://example.com)", of: "記号 [ の説明") == .link)
+        #expect(styles("[a] b](https://example.com)", of: "a] b") == .link)
+        #expect(pieces("[[[[[[ a ](x").isEmpty)
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)
