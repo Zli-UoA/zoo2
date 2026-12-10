@@ -459,6 +459,8 @@ struct ComponentInteractionTests {
         #expect(ComponentInteractionModel.problem(field, .text("2e30")) != nil)
         let small = try #require(try doc([input("n", ["format": .string("number"), "max_value": .number(5)])]).components.first)
         #expect(ComponentInteractionModel.problem(small, .text("9")) == "5 以下で入力してください")
+        let fine = try #require(try doc([input("n", ["format": .string("number"), "decimal": .bool(true), "min_value": .number(0.0000001)])]).components.first)
+        #expect(ComponentInteractionModel.problem(fine, .text("0")) == "1e-07 以上で入力してください")
     }
 
     @Test("ExternalSelect の名前は値ごとに持つ")

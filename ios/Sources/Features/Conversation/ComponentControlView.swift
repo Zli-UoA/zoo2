@@ -104,9 +104,9 @@ struct ComponentControlView: View {
     }
 
     private func holdsUntilValid(_ list: [String]) -> Bool {
-        let c = component
-        if list.isEmpty { return (c.int("min_values") ?? 0) > 0 }
-        return ComponentInteractionModel.problem(c, .list(list)) != nil
+        // 1 件以上選んでいて下限に届かないときだけ保留する。すべて外した（空）ときは、解除をアプリへ送る（サーバーは空配列を受理する）。
+        guard !list.isEmpty else { return false }
+        return ComponentInteractionModel.problem(component, .list(list)) != nil
     }
 
     /// 選んだ値。まとめて送る欄は値を持つだけ。ほかは、確認のあとで値を持ち、送る（「いいえ」なら値を残さない）。

@@ -313,7 +313,9 @@ private struct ExternalSelectSheet: View {
                 if maximum == 1, !selection.isEmpty {
                     Button("選択を外す") { apply([]); dismiss() }
                 }
-                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                // 選んだ項目は、今の検索結果になくても出して、外せるようにする。
+                let hidden = selection.filter { chosen in !options.contains { $0.value == chosen.value } }
+                ForEach(Array((hidden + options).enumerated()), id: \.offset) { _, option in
                     let on = selection.contains { $0.value == option.value }
                     Button {
                         if maximum == 1 {
