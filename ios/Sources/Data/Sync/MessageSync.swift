@@ -556,6 +556,8 @@ struct MessageSync {
                     try await publish(next, fromCache: false)
                 } else if next.shape.offset == "now" {
                     box.lookedUp.removeAll()
+                    // 同期位置が失効したときは、閲覧中の履歴も現在の需要から取り直す。
+                    box.historyGeneration = 0
                     try await refetch(next)
                 }
                 return
@@ -796,13 +798,18 @@ struct MessageSync {
         guard MessageLinks.validID(target.id) else { throw ZooError.invalidResponse }
         let base = "parent_id IS NULL AND deleted_at IS NULL AND "
         let parameters = ["1": target.createdAt, "2": target.id]
+        let held = Set(box.value.shape.rows.keys)
         // 対象の前後を 25 件ずつ取る（Android の履歴ジャンプと同じ）。対象は新しい側に含める。
         let older = try await subset(where: base + "(created_at < $1 OR (created_at = $1 AND id < $2))",
                                      parameters: parameters, limit: 25, box: box)
         let newer = try await subset(where: base + "(created_at > $1 OR (created_at = $1 AND id >= $2))",
                                      parameters: parameters, limit: 25, ascending: true, box: box)
         // 対象が見つからない（削除済みなど）ときは履歴にせず、最新の窓だけで続ける。
-        guard newer.contains(where: { $0["id"]?.text == target.id }) else { return }
+        guard newer.contains(where: { $0["id"]?.text == target.id }) else {
+            // 取得した前後の行は、離れた履歴として扱えないので捨てる（最新の一覧に混ぜない）。
+            for key in Set(box.value.shape.rows.keys).subtracting(held) { box.value.shape.removeRow(key) }
+            return
+        }
         let rows = older + newer
         func key(_ row: [String: JSONValue]) -> (String, String)? {
             guard let date = row["created_at"]?.text, let id = row["id"]?.text else { return nil }

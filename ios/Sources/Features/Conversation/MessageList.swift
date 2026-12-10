@@ -91,12 +91,16 @@ struct MessageList: View {
     @State private var boundaryRequested = false
 
     private var firstUnreadID: String? {
-        parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
+        // 最初の未読が読み込んだ範囲より古い可能性があり、境界を確定できなかったときは、途中を「ここから未読」にしない。
+        if boundaryResolved, mayHaveOlderUnread { return nil }
+        return parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
     }
 
     /// 読み込んだ範囲に既読の投稿がなく、最初の未読がさらに古い可能性がある。位置は確認の結果を待つ。
     private var mayHaveOlderUnread: Bool {
-        guard parentID == nil, isVisible, !store.isPublicPreview, !store.blocked, readStateLoaded, let state = initialReadState,
+        // 通知やリンクで移動先が指定されている間は、そちらを優先して自動の移動をしない。
+        guard parentID == nil, isVisible, store.focusedMessageID == nil, !preservesFocusedPosition,
+              !store.isPublicPreview, !store.blocked, readStateLoaded, let state = initialReadState,
               state.has_unread, !store.loading, !store.showingCachedMessages, store.feedSettled, !store.viewingHistory,
               store.hasOlder(parentID: nil), let oldest = messages.first(where: { $0.parent_id == nil }) else { return false }
         let cursor = state.last_read_at.flatMap(ZooDate.parse) ?? .distantPast
@@ -287,7 +291,7 @@ struct MessageList: View {
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
                 // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
-                if phase == .interacting, !store.feedSettled { scrolledBeforeSettled = true }
+                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved { scrolledBeforeSettled = true }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
@@ -539,7 +543,7 @@ struct MessageList: View {
             try Task.checkCancellation()
             // 取得の間にユーザーが動かした・会話の権限が変わった場合は移動しない。
             if epoch == store.accessGeneration, !scrolledBeforeSettled, !userScrolling, !store.viewingHistory,
-               let boundary = state.unread_boundary {
+               store.focusedMessageID == nil, !preservesFocusedPosition, let boundary = state.unread_boundary {
                 store.openHistory(around: boundary.id, createdAt: boundary.created_at)
             }
         } catch {

@@ -2147,6 +2147,54 @@ struct PersistentSyncIntegrationTests {
         await observer.value
     }
 
+    @Test("境界の投稿が削除されていたら、取得した前後の行を最新の一覧へ混ぜない")
+    func historyWithMissingTargetKeepsLatestOnly() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData(Array(501...550)), response: syncResponse())
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: true,
+                                              oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(501)["id"]?.text)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
+        let subsets = Mutex(0)
+        let liveStarted = AsyncStream<Void>.makeStream()
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            if let predicate = query["subset__where"] {
+                subsets.withLock { $0 += 1 }
+                // 対象（100）は削除済みで、前後の行だけが返る。
+                let numbers = predicate.contains("created_at <") ? Array((75..<100).reversed()) : Array(101...125)
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData(numbers))
+            }
+            if query["live"] == "true" {
+                liveStarted.continuation.yield(())
+                try await Task.sleep(for: .seconds(60))
+            }
+            return (200, ["electric-handle": "h", "electric-offset": "100_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let log = FeedLog()
+        let demand = MessageFeedDemand()
+        var request = MessageFeedRequest()
+        request.demand = demand
+        let observer = Task { @MainActor in
+            try? await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(request) { log.snapshots.append($0) }
+        }
+        defer { observer.cancel() }
+        var started = liveStarted.stream.makeAsyncIterator()
+        try #require(await started.next() != nil)
+        demand.openHistory(id: syncRow(100)["id"]!.text!, createdAt: "2026-11-19 10:00:00")
+        for _ in 0..<100 where subsets.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(25)) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(subsets.withLock { $0 } == 2)
+        let last = log.snapshots.last
+        #expect(last?.history == nil)
+        #expect((last?.messages ?? []).allSatisfy { ($0.content).hasPrefix("投稿5") })
+        observer.cancel()
+        await observer.value
+    }
+
     @Test("履歴を閉じると本流の最新の窓だけに戻り、履歴の行は保存しない")
     func historyWindowClosesAndIsNotPersisted() async throws {
         var state = MessageSyncState()
