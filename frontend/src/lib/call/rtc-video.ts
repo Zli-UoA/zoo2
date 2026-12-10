@@ -259,8 +259,14 @@ export async function acquireCamera(
   return { track, fellBack };
 }
 
-export async function acquireScreen(): Promise<MediaStreamTrack> {
-  const stream = await navigator.mediaDevices.getDisplayMedia({
+/**
+ * `devices`: the `mediaDevices` of the window the user clicked in. A popup window's click does not
+ * activate the opener, so the call window (docs/calls.md「通話の画面」) captures with its own.
+ */
+export async function acquireScreen(
+  devices: MediaDevices = navigator.mediaDevices,
+): Promise<MediaStreamTrack> {
+  const stream = await devices.getDisplayMedia({
     video: {
       width: { max: SCREEN_CAPTURE.width },
       height: { max: SCREEN_CAPTURE.height },
