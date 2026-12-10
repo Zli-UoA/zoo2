@@ -2163,10 +2163,11 @@ struct PersistentSyncIntegrationTests {
         try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
         func id(_ number: Int) -> String { syncRow(number)["id"]?.text ?? "" }
         let liveStarted = AsyncStream<Void>.makeStream()
-        let subsets = Mutex(0), threadSubsets = Mutex(0)
+        let subsets = Mutex(0), threadSubsets = Mutex(0), requests = Mutex(0)
         let parent = id(525)
         harness.stub { request in
             let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            requests.withLock { $0 += 1 }
             if let predicate = query["subset__where"] {
                 subsets.withLock { $0 += 1 }
                 if predicate.contains("parent_id = ") {
@@ -2198,27 +2199,31 @@ struct PersistentSyncIntegrationTests {
         defer { observer.cancel() }
         var started = liveStarted.stream.makeAsyncIterator()
         try #require(await started.next() != nil)
+        // 条件を満たすまで待つ。時間切れなら失敗にする。
         func wait(_ condition: @MainActor () -> Bool) async throws {
             for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+            try #require(condition())
         }
+        func ids() -> Set<String> { Set(log.snapshots.last?.messages?.map(\.id) ?? []) }
+        let thread: Set<String> = [parent, id(901), id(902)]
         demand.openHistory(id: id(100), createdAt: "2026-11-19 10:00:00")
         try await wait { log.snapshots.last?.history != nil }
-        #expect(!(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true))
-        // 最新の窓の投稿のスレッドを開くと、親と返信を出す（初回は返信を取得する）。
+        #expect(ids().isDisjoint(with: thread) && ids().contains(id(100)))
+        // 最新の窓の投稿のスレッドを開くと、親と返信 2 件を出す（初回は返信を取得する）。
         demand.activate(parentID: parent, limit: 50, focusID: nil)
-        try await wait { log.snapshots.last?.messages?.contains { $0.id == parent } ?? false }
+        try await wait { thread.isSubset(of: ids()) }
         #expect(threadSubsets.withLock { $0 } == 1)
-        // 本流へ戻ると、通信せず、親を一覧から外す。
-        let before = subsets.withLock { $0 }
+        // 以降の全リクエスト（取得・購読）が増えないことを確かめる。
+        let subsetsBefore = subsets.withLock { $0 }, requestsBefore = requests.withLock { $0 }
+        // 本流へ戻ると、通信せず、履歴は残り、親と返信は一覧から外れる。
         demand.activate(parentID: nil, limit: 50, focusID: nil)
-        try await wait { !(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true) }
-        #expect(!(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true))
-        // 取得済みのスレッドを開き直すと、通信せず、保持した親と返信を出す。
+        try await wait { ids().isDisjoint(with: thread) }
+        #expect(ids().contains(id(100)) && log.snapshots.last?.history != nil)
+        // 取得済みのスレッドを開き直すと、通信せず、保持した親と返信 2 件を出す。
         demand.activate(parentID: parent, limit: 50, focusID: nil)
-        try await wait { log.snapshots.last?.messages?.contains { $0.id == parent } ?? false }
-        let reopened = try #require(log.snapshots.last?.messages)
-        #expect(reopened.contains { $0.id == parent })
-        #expect(subsets.withLock { $0 } == before)
+        try await wait { thread.isSubset(of: ids()) }
+        #expect(subsets.withLock { $0 } == subsetsBefore)
+        #expect(requests.withLock { $0 } == requestsBefore)
         observer.cancel()
         await observer.value
     }
