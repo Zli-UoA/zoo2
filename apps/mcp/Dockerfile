@@ -4,7 +4,7 @@ COPY apps/mcp/package*.json ./apps/mcp/
 RUN npm ci --prefix apps/mcp --omit=dev --ignore-scripts
 COPY apps/mcp/src ./apps/mcp/src
 COPY sdk/package.json ./sdk/package.json
-COPY sdk/src/index.ts sdk/src/components.ts sdk/src/events.ts ./sdk/src/
+COPY sdk/src/abort.ts sdk/src/index.ts sdk/src/components.ts sdk/src/events.ts ./sdk/src/
 ENV NODE_ENV=production
 USER node
 EXPOSE 3002
