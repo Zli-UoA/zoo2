@@ -89,8 +89,11 @@ struct MessageList: View {
     /// 50 件より古い最初の未読の位置を確認した（取得中は位置決めを待つ）。
     @State private var boundaryResolved = false
     @State private var boundaryRequested = false
+    /// サーバーが確定した最初の未読。一覧にあれば、区切りと位置決めはこの投稿を使う。
+    @State private var boundaryMessageID: String?
 
     private var firstUnreadID: String? {
+        if parentID == nil, let id = boundaryMessageID, messages.contains(where: { $0.id == id }) { return id }
         // 最初の未読が読み込んだ範囲より古い可能性があり、境界を確定できなかったときは、途中を「ここから未読」にしない。
         if boundaryResolved, mayHaveOlderUnread { return nil }
         return parentID == nil ? MessageTimeline.firstUnread(in: messages, state: initialReadState, userID: store.userID) : nil
@@ -291,7 +294,7 @@ struct MessageList: View {
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
                 // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
-                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved { scrolledBeforeSettled = true }
+                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved || store.openingHistory { scrolledBeforeSettled = true }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
@@ -484,6 +487,7 @@ struct MessageList: View {
             appliedReadRequest = readRequest
             boundaryResolved = false
             boundaryRequested = false
+            boundaryMessageID = nil
             initialReadState = nil
             readStateLoaded = false
             positionedInitialMessages = false
@@ -509,6 +513,8 @@ struct MessageList: View {
         .task(id: mayHaveOlderUnread) { await resolveUnreadBoundary() }
         // 最初の未読へ移った（履歴を開いた）ときは未読の位置へ、最新へ戻ったときは末尾へ、位置決めをやり直す。
         .onChange(of: store.historyOpenEpoch) { _, _ in
+            // 履歴の取得中にユーザーが動かしたときは、自動の移動をしない。
+            guard !scrolledBeforeSettled else { return }
             preservesFocusedPosition = false; followsLatestIntent = false
             positionedInitialMessages = false; positionedUnread = false; scrolledBeforeSettled = false
         }
@@ -546,6 +552,7 @@ struct MessageList: View {
                store.focusedMessageID == nil, !preservesFocusedPosition, let boundary = state.unread_boundary {
                 // 履歴と未読の区切りは、同じ既読状態（境界の応答）から決める。
                 initialReadState = state
+                boundaryMessageID = boundary.id
                 store.openHistory(around: boundary.id, createdAt: boundary.created_at)
             }
         } catch {

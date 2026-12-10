@@ -2187,12 +2187,12 @@ struct PersistentSyncIntegrationTests {
         var started = liveStarted.stream.makeAsyncIterator()
         try #require(await started.next() != nil)
         demand.openHistory(id: syncRow(100)["id"]!.text!, createdAt: "2026-11-19 10:00:00")
-        for _ in 0..<100 where subsets.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(25)) }
-        try await Task.sleep(for: .milliseconds(300))
+        // 要求した履歴の取得を終えた通知を待つ。
+        for _ in 0..<200 where (log.snapshots.last?.historyGeneration ?? 0) < 1 { try await Task.sleep(for: .milliseconds(25)) }
         #expect(subsets.withLock { $0 } == 2)
-        let last = log.snapshots.last
-        #expect(last?.history == nil)
-        #expect((last?.messages ?? []).allSatisfy { ($0.content).hasPrefix("投稿5") })
+        let last = try #require(log.snapshots.last)
+        #expect(last.historyGeneration == 1 && last.history == nil)
+        #expect(Set(last.messages?.map(\.id) ?? []) == Set((501...550).map { syncRow($0)["id"]?.text ?? "" }))
         observer.cancel()
         await observer.value
     }
