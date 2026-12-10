@@ -6,10 +6,14 @@ import {
   formatKbps,
   formatMs,
   formatPercent,
+  formatVideoSize,
   type CallDiagnostics,
   type QualityLevel,
+  type SendDiagnostics,
+  type SentVideoDiagnostics,
 } from "../../lib/call/call-diagnostics";
 import { useCall } from "../../lib/call/call-context";
+import type { SendReason } from "../../lib/call/media-quality";
 
 const qualityClass: Record<QualityLevel, string> = {
   good: "bg-emerald-500",
@@ -24,6 +28,92 @@ function Row({ label, value }: { label: string; value: string }) {
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
     </div>
+  );
+}
+
+/**
+ * 送信の値と、その下に、下げている様子（複数あれば行を分ける）。様子は行の幅いっぱいに出し、
+ * 「（帯域）」のような短い語の途中で折り返さないようにする。
+ */
+function SendRow({ label, value, notes }: { label: string; value: string; notes: string[] }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
+      <dd className="basis-full text-right text-pretty text-muted-foreground">
+        {notes.map((note) => (
+          <span key={note} className="block">
+            {note}
+          </span>
+        ))}
+      </dd>
+    </div>
+  );
+}
+
+/** 自分からこの相手への送信を、回線・人数・CPU に合わせてどれだけ下げているか。 */
+function SendRows({ sending }: { sending: SendDiagnostics }) {
+  const { t } = useTranslation();
+  // 翻訳キーは x18n が確かめられるよう、すべて直書きする
+  const reasonLabel = (r: SendReason) =>
+    r === "link"
+      ? t("call.diagReasonLink")
+      : r === "crowd"
+        ? t("call.diagReasonCrowd")
+        : t("call.diagReasonCpu");
+  const limitationLabel = (l: NonNullable<SentVideoDiagnostics["limitation"]>) =>
+    l === "bandwidth"
+      ? t("call.diagReasonBandwidth")
+      : l === "cpu"
+        ? t("call.diagReasonCpu")
+        : t("call.diagReasonOther");
+  const slotLabel = (slot: SentVideoDiagnostics["slot"]) =>
+    slot === "camera"
+      ? t("call.diagSendCamera")
+      : slot === "screen"
+        ? t("call.diagSendScreen")
+        : t("call.diagSendVideo");
+  const notesOf = (v: SentVideoDiagnostics): string[] => {
+    // 受信側の依頼（表示していない・受信の不調）で止めている。理由は依頼からは分からない
+    if (v.pausedByReceiver) return [t("call.diagSendRequested")];
+    const notes: string[] = [];
+    if (v.level !== null && v.level !== "high") {
+      const note =
+        v.level === "audio"
+          ? t("call.diagSendAudioOnly")
+          : v.level === "paused"
+            ? t(v.slot === "screen" ? "call.diagSendScreenPaused" : "call.diagSendPaused")
+            : t(v.level === "low" ? "call.diagSendLow" : "call.diagSendMedium");
+      const reasons = v.reasons.map((r) => reasonLabel(r)).join(t("call.diagReasonJoin"));
+      notes.push(reasons ? t("call.diagSendBecause", { note, reasons }) : note);
+    }
+    // アプリの上限に加えて、ブラウザー自身も下げていれば並べて出す
+    if (v.limitation)
+      notes.push(t("call.diagSendBrowser", { reason: limitationLabel(v.limitation) }));
+    return notes.length > 0 ? notes : [t("call.diagSendNormal")];
+  };
+  return (
+    <>
+      {/* 音声の上限は、相手ごとに調整するメッシュでだけ（映像の有無にかかわらず）出す */}
+      {sending.mode === "mesh" ? (
+        <Row
+          label={t("call.diagSendAudio")}
+          value={
+            sending.audioCapBps === null
+              ? t("call.diagSendNormal")
+              : t("call.diagSendAudioCapped", { kbps: Math.round(sending.audioCapBps / 1000) })
+          }
+        />
+      ) : null}
+      {sending.video.map((v, i) => (
+        <SendRow
+          key={v.slot ?? i}
+          label={slotLabel(v.slot)}
+          value={formatVideoSize(v)}
+          notes={notesOf(v)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -120,6 +210,7 @@ export function CallStatusPanel() {
                   <Row label={t("call.diagJitter")} value={formatMs(p.jitterMs)} />
                   <Row label={t("call.diagInbound")} value={formatKbps(p.inboundKbps)} />
                   <Row label={t("call.diagOutbound")} value={formatKbps(p.outboundKbps)} />
+                  {p.sending ? <SendRows sending={p.sending} /> : null}
                 </dl>
               </div>
             );

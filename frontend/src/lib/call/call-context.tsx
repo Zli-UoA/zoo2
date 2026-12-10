@@ -36,9 +36,10 @@ import {
   type VideoSlot,
 } from "./rtc-video";
 import {
-  effectiveLevel,
   audioBitrateFor,
   encodingFor,
+  explainSendLevel,
+  type SendReason,
   LinkQuality,
   QUALITY_POLL_MS,
   sampleLink,
@@ -103,7 +104,9 @@ import {
 } from "./call-devices";
 import {
   kindsOfIceServers,
+  summarizeOutboundVideo,
   summarizeStats,
+  type SendDiagnostics,
   type CallDiagnostics,
   type PeerStatsSample,
 } from "./call-diagnostics";
@@ -434,6 +437,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
      * 表示はこれで決める。
      */
     appliedLevel?: Partial<Record<VideoSlot, QualityLevel>>;
+    /** 通信状況の表示用: `appliedLevel` を設定したときの理由と、受信側の依頼で止めたか。 */
+    appliedSend?: Partial<Record<VideoSlot, { reasons: SendReason[]; requested: boolean }>>;
+    /** 音声の送信側に実際に設定できた Opus の上限（bps）。上限なし・未設定は null。 */
+    appliedAudioCapBps?: number | null;
     /** ICE が切れたときのつなぎ直し（ice-recovery.ts）。 */
     recovery?: IceRecovery;
     /** 相手（受信側）が止めるよう頼んだ映像（video-demand.ts）。止めた種類は `active = false` で送らない。 */
@@ -1000,29 +1007,43 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const level = entry.quality?.sendLevel ?? "high";
       let failed = false;
       const audioSender = entry.pc.getSenders().find((s) => s.track?.kind === "audio");
+      const audioCap = audioBitrateFor(level);
       const applyAudio = audioSender
-        ? applyAudioEncoding(audioSender, audioBitrateFor(level)).catch(() => {
-            failed = true;
-          })
+        ? applyAudioEncoding(audioSender, audioCap).then(
+            (applied) => {
+              // encodings がまだなく設定できなかったときは、前の値のまま、次のポーリングでかけ直す
+              if (applied) entry.appliedAudioCapBps = audioCap;
+              else failed = true;
+            },
+            () => {
+              failed = true;
+            },
+          )
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
-      const effective = effectiveLevel(level, count, cpuLimitedRef.current);
+      const { level: effective, reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
           const sender = video![slot].sender;
           if (!sender.track) return;
+          // 設定と表示の記録で、同じ時点の依頼を使う（設定中に届いた依頼は、次の設定で反映する）
+          const requested = entry.remotePause?.[slot] ?? false;
           try {
             const encoding = encodingFor(slot, level, count, cpuLimitedRef.current);
             // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
             await applyVideoEncoding(
               sender,
               slot,
-              entry.remotePause?.[slot] ? { ...encoding, active: false } : encoding,
+              requested ? { ...encoding, active: false } : encoding,
             );
             // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
             entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
+            entry.appliedSend = {
+              ...entry.appliedSend,
+              [slot]: { reasons, requested },
+            };
           } catch {
             // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
             failed = true;
@@ -1999,15 +2020,71 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     const sfuPeers: [string, { pc: RTCPeerConnection; userId: string }][] = (
       sfuAdapterRef.current?.peerConnections() ?? []
     ).map((pc, i) => [`sfu-${sfuAdapterRef.current?.kind}-${i}`, { pc, userId: "sfu" }]);
+    /**
+     * この相手への送信をどれだけ下げているか。メッシュでは回線ごとの段階（media-quality.ts）と、
+     * 人数・CPU の上限、受信側の停止の依頼を、映像の実際の値（outbound-rtp）と合わせて出す。
+     */
+    const sendingOf = (
+      entry: PeerEntry | { pc: RTCPeerConnection; userId: string },
+      items: Record<string, unknown>[],
+    ): SendDiagnostics => {
+      const outbound = summarizeOutboundVideo(items);
+      if (!("pendingCandidates" in entry)) {
+        // SFU: 回線ごとの調整はないので、映像の実際の値とブラウザーの制限だけ
+        return {
+          mode: "sfu",
+          audioCapBps: null,
+          video: outbound
+            .filter((v) => v.width !== null || v.fps !== null)
+            .map(({ mid: _mid, trackId: _trackId, ...v }) => ({
+              ...v,
+              slot: null,
+              level: null,
+              reasons: [],
+              pausedByReceiver: false,
+            })),
+        };
+      }
+      // メッシュ: 送信側に実際に設定できた値（設定に失敗したら、前に設定できた値のまま）
+      const video = entry.video;
+      const sent = video
+        ? VIDEO_SLOTS.flatMap((slot) => {
+            const transceiver = video[slot];
+            const track = transceiver.sender.track;
+            if (!track) return [];
+            const stats = outbound.find(
+              (v) =>
+                (v.mid !== null && v.mid === transceiver.mid) ||
+                (v.trackId !== null && v.trackId === track.id),
+            );
+            const applied = entry.appliedSend?.[slot];
+            return [
+              {
+                slot,
+                level: entry.appliedLevel?.[slot] ?? "high",
+                reasons: applied?.reasons ?? [],
+                pausedByReceiver: applied?.requested ?? false,
+                width: stats?.width ?? null,
+                height: stats?.height ?? null,
+                fps: stats?.fps ?? null,
+                limitation: stats?.limitation ?? null,
+              },
+            ];
+          })
+        : [];
+      return { mode: "mesh", audioCapBps: entry.appliedAudioCapBps ?? null, video: sent };
+    };
     const peers = await Promise.all(
       [...peersRef.current.entries(), ...sfuPeers].map(async ([sessionId, entry]) => {
         let summary: ReturnType<typeof summarizeStats> | null = null;
+        let sending: SendDiagnostics | undefined;
         try {
           const report = await entry.pc.getStats();
           const items: Record<string, unknown>[] = [];
           report.forEach((v) => items.push(v as Record<string, unknown>));
           summary = summarizeStats(items, now, statsPrevRef.current.get(sessionId));
           statsPrevRef.current.set(sessionId, summary.sample);
+          sending = sendingOf(entry, items);
         } catch {}
         return {
           sessionId,
@@ -2021,6 +2098,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           outboundKbps: summary?.outboundKbps ?? null,
           candidateType: summary?.candidateType ?? null,
           sample: summary?.sample ?? { at: now, bytesReceived: 0, bytesSent: 0 },
+          sending,
         };
       }),
     );
