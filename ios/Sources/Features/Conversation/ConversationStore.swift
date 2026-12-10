@@ -29,6 +29,19 @@ final class ConversationStore {
     private(set) var historyRevision = 0
     private var pendingHistoryKey: String?
     private var pendingHistoryLimit = 0
+    /// 最新の窓と離れた履歴（50 件より古い最初の未読の前後）を表示している間は true。この間は既読にしない。
+    private(set) var viewingHistory = false
+    private var historyHasOlder = false
+    private(set) var historyHasNewer = false
+    private(set) var loadingNewer = false
+    /// 履歴を開いた（最初の未読の位置を取得し終えた）・閉じた（最新へ戻った）ときに増える。画面は位置決めをやり直す。
+    private(set) var historyOpenEpoch = 0
+    private(set) var historyCloseEpoch = 0
+    private(set) var openingHistory = false
+    private var closingHistory = false
+    private var historyRequested = 0
+    private var historyOlderRequested = 0
+    private var historyNewerRequested = 0
     /// 取得する窓と指定の投稿。ページ送り・スレッドの開閉は、購読を張り直さずにこの需要だけを変える。
     @ObservationIgnored private var feedDemand = MessageFeedDemand()
     @ObservationIgnored private let feedMemory = MessageFeedMemory()
@@ -355,6 +368,7 @@ final class ConversationStore {
                         self.historyRevision += 1
                         self.pendingHistoryKey = nil
                     }
+                    if !update.fromCache, update.messages != nil { self.applyHistory(update) }
                     if !update.fromCache, self.pendingHistoryKey == nil { self.loadingOlder = false }
                     if let snapshot = update.messages {
                         self.apply(snapshot)
@@ -391,12 +405,70 @@ final class ConversationStore {
         feedDemand.activate(parentID: parentID, limit: pageLimits[parentID ?? "root"] ?? 50, focusID: focusedMessageID)
     }
 
-    func hasOlder(parentID: String?) -> Bool { morePages[parentID ?? "root"] ?? false }
+    func hasOlder(parentID: String?) -> Bool {
+        if parentID == nil, viewingHistory { return historyHasOlder }
+        return morePages[parentID ?? "root"] ?? false
+    }
+
+    /// 履歴の表示の状態を、取得した結果から更新する。
+    private func applyHistory(_ update: MessageFeedSnapshot) {
+        let info = update.history
+        viewingHistory = info != nil
+        historyHasOlder = info?.hasOlder ?? false
+        historyHasNewer = info?.hasNewer ?? false
+        if openingHistory, update.historyGeneration >= historyRequested {
+            openingHistory = false
+            historyOpenEpoch += 1
+        }
+        if closingHistory, info == nil, update.historyGeneration == 0 {
+            closingHistory = false
+            historyCloseEpoch += 1
+        }
+        if pendingHistoryKey == "history" {
+            // 続きの取得を終えた、または履歴が最新の窓へ連結された。
+            if let info, info.olderDone < historyOlderRequested, info.hasOlder { return }
+            historyRevision += 1
+            pendingHistoryKey = nil
+            loadingOlder = false
+        }
+        if loadingNewer, info == nil || info!.newerDone >= historyNewerRequested || !info!.hasNewer { loadingNewer = false }
+    }
+
+    /// 50 件より古い最初の未読へ移る。最新の窓とは別に、その前後を取得して表示する。
+    func openHistory(around messageID: String, createdAt: String) {
+        guard active, !blocked, !loading, !showingCachedMessages, !viewingHistory, !openingHistory else { return }
+        feedDemand.openHistory(id: messageID, createdAt: createdAt)
+        historyRequested = feedDemand.historyGeneration
+        openingHistory = true
+    }
+
+    /// 履歴を閉じて最新へ戻る。
+    func closeHistory() {
+        guard viewingHistory || openingHistory else { return }
+        openingHistory = false
+        closingHistory = true
+        loadingOlder = false; loadingNewer = false; pendingHistoryKey = nil
+        feedDemand.closeHistory()
+    }
+
+    /// 履歴の新しい側の続きを取得する（最新の窓に届くと連結される）。
+    func loadNewer() {
+        guard active, !blocked, !loading, viewingHistory, historyHasNewer, !loadingNewer else { return }
+        loadingNewer = true
+        historyNewerRequested = feedDemand.historyNewerRequests + 1
+        feedDemand.requestHistoryPage(older: false)
+    }
 
     func loadOlder(parentID: String?) {
         guard active, !blocked, !loading, !loadingOlder, !showingCachedMessages, syncError == nil,
               feedDemand.activeParentID == parentID, hasOlder(parentID: parentID) else { return }
         loadingOlder = true
+        if parentID == nil, viewingHistory {
+            pendingHistoryKey = "history"
+            historyOlderRequested = feedDemand.historyOlderRequests + 1
+            feedDemand.requestHistoryPage(older: true)
+            return
+        }
         let key = parentID ?? "root"
         pendingHistoryKey = key
         pageLimits[key] = (pageLimits[key] ?? 50) + 50
@@ -704,6 +776,8 @@ final class ConversationStore {
     }
 
     func markRead(through messageID: String) async {
+        // 最新の窓と離れた履歴を読んでいる間は、最新の投稿を既読にしない。
+        guard !viewingHistory, !openingHistory else { return }
         let epoch = accessGeneration
         var delay = 2
         while active, !blocked, !isPublicPreview, epoch == accessGeneration, !Task.isCancelled,
@@ -786,6 +860,8 @@ final class ConversationStore {
         feedMemory.reset()
         feedDemand = MessageFeedDemand()
         pageLimits = [:]; morePages = [:]; pendingHistoryKey = nil
+        viewingHistory = false; historyHasOlder = false; historyHasNewer = false; loadingNewer = false
+        openingHistory = false; closingHistory = false
         loadingOlder = false; showingCachedMessages = false; feedSettled = true; loading = true
         syncError = nil; focusedMessageID = nil
         messages = []; remoteMessages = []

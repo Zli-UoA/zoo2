@@ -71,6 +71,13 @@ struct ChannelReadState: Codable, Sendable {
     let channel_id: String
     var has_unread: Bool
     let last_read_at: String?
+    /// `read-state?boundary=1` のときだけ入る。最初の未読（他の人の親投稿）。なし・作者が多すぎて確定できないときは `nil`。
+    var unread_boundary: UnreadBoundary? = nil
+}
+
+struct UnreadBoundary: Codable, Sendable, Equatable {
+    let id: String
+    let created_at: String
 }
 
 extension Channel {

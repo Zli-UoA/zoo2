@@ -489,7 +489,7 @@ final class PreviewChatClient: ChatClient {
         }
         throw CancellationError()
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-read-retry"), !failedReadOnce {
             failedReadOnce = true
             throw URLError(.notConnectedToInternet)

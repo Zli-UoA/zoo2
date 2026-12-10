@@ -2050,6 +2050,133 @@ struct PersistentSyncIntegrationTests {
         await observer.value
     }
 
+    @Test("50件より古い未読の前後を別の窓で取り、続きの取得・編集と削除の反映・最新の窓への連結を購読を保ったまま行う")
+    func historyWindowOpensPagesAndJoinsWithoutReconnecting() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData(Array(501...550)), response: syncResponse())
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: true,
+                                              oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(501)["id"]?.text)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
+        func id(_ number: Int) -> String { syncRow(number)["id"]?.text ?? "" }
+        let live = Mutex(0), subsets = Mutex<[String]>([])
+        let liveStarted = AsyncStream<Void>.makeStream(), releaseLive = AsyncStream<Void>.makeStream()
+        defer { releaseLive.continuation.finish() }
+        let edits = try JSONEncoder().encode([
+            JSONValue.object(["key": .string("k110"), "headers": .object(["operation": .string("update")]),
+                              "value": .object(["id": .string(id(110)), "content": .string("編集後")])]),
+            .object(["key": .string("k111"), "headers": .object(["operation": .string("delete")])]),
+            .object(["headers": .object(["control": .string("up-to-date")])])
+        ])
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            if let predicate = query["subset__where"] {
+                subsets.withLock { $0.append(predicate) }
+                let parameters = try JSONDecoder().decode([String: String].self, from: Data((query["subset__params"] ?? "{}").utf8))
+                let anchor = parameters["2"].flatMap { Int($0.suffix(12)) } ?? 0
+                let limit = Int(query["subset__limit"] ?? "") ?? 50
+                let numbers: [Int]
+                if predicate.contains("created_at <") { numbers = Array(max(1, anchor - limit)..<anchor).reversed() }
+                else if predicate.contains("id >= ") { numbers = Array(anchor..<(anchor + limit)) }
+                else { numbers = Array((anchor + 1)...(anchor + limit)) }
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData(numbers.filter { $0 <= 550 }))
+            }
+            if query["live"] == "true" {
+                let count = live.withLock { $0 += 1; return $0 }
+                if count == 1 {
+                    liveStarted.continuation.yield(())
+                    for await _ in releaseLive.stream { break }
+                    return (200, ["electric-handle": "h", "electric-offset": "101_0", "electric-up-to-date": "true"], edits)
+                }
+                try await Task.sleep(for: .seconds(60))
+            }
+            return (200, ["electric-handle": "h", "electric-offset": "100_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let log = FeedLog()
+        let demand = MessageFeedDemand()
+        var request = MessageFeedRequest()
+        request.demand = demand
+        let observer = Task { @MainActor in
+            try? await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(request) { log.snapshots.append($0) }
+        }
+        defer { observer.cancel() }
+        var started = liveStarted.stream.makeAsyncIterator()
+        try #require(await started.next() != nil)
+        func wait(_ condition: @MainActor () -> Bool) async throws {
+            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        // 最初の未読（100）の前後を取る。最新の窓の行は混ぜない。
+        demand.openHistory(id: id(100), createdAt: "2026-11-19 10:00:00")
+        try await wait { log.snapshots.last?.history != nil }
+        let opened = try #require(log.snapshots.last)
+        #expect(opened.history?.hasOlder == true && opened.history?.hasNewer == true)
+        #expect(Set(opened.messages?.map(\.id) ?? []) == Set((75...124).map(id)))
+        #expect(subsets.withLock { $0.count } == 2)
+        // 履歴の行への編集と削除は、購読で届いた更新から反映する。
+        releaseLive.continuation.yield(())
+        try await wait { log.snapshots.last?.messages?.contains { $0.content == "編集後" } ?? false }
+        let edited = try #require(log.snapshots.last?.messages)
+        #expect(edited.contains { $0.id == id(110) && $0.content == "編集後" })
+        #expect(!edited.contains { $0.id == id(111) })
+        // 新しい側へ最新の窓に届くまで進めると、1 つの窓へ連結される。
+        for _ in 0..<8 { demand.requestHistoryPage(older: false) }
+        try await wait { log.snapshots.last?.history == nil && (log.snapshots.last?.messages?.count ?? 0) > 400 }
+        let joined = try #require(log.snapshots.last)
+        #expect(joined.history == nil)
+        let ids = Set(joined.messages?.map(\.id) ?? [])
+        #expect(ids.isSuperset(of: (75...110).map(id) + (112...550).map(id)) && !ids.contains(id(111)))
+        #expect(joined.windows["root"]?.hasMore == true)
+        #expect(subsets.withLock { $0.count } == 10)
+        // 履歴の取得は購読を増やさない（最初の 1 本が編集を返したあとの 1 本だけ）。
+        #expect(live.withLock { $0 } == 2)
+        observer.cancel()
+        await observer.value
+    }
+
+    @Test("履歴を閉じると本流の最新の窓だけに戻り、履歴の行は保存しない")
+    func historyWindowClosesAndIsNotPersisted() async throws {
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData(Array(501...550)), response: syncResponse())
+        _ = try state.addSnapshot(subsetData(Array(75...124)), response: syncResponse())
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: true,
+                                              oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(501)["id"]?.text)
+        state.history = MessageHistory(oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(75)["id"]!.text!,
+                                       newestDate: "2026-11-19 10:00:00", newestID: syncRow(124)["id"]!.text!)
+        #expect(state.displayRows.count == 50)
+        let stored = state.persistable
+        #expect(stored.history == nil && stored.shape.rows.count == 50 && stored.shape.rows["k501"] != nil)
+        var closed = state
+        closed.dropHistory()
+        #expect(closed.history == nil && closed.shape.rows.count == 50)
+        // 履歴は保存の対象外（復元しても離れた履歴を出さない）。
+        let decoded = try JSONDecoder().decode(MessageSyncState.self, from: JSONEncoder().encode(state))
+        #expect(decoded.history == nil)
+    }
+
+    @Test("read-state の境界は boundary=1 で取り、保存済みの値は使わない")
+    func readStateBoundaryQuery() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let queries = Mutex<[String]>([])
+        harness.stub { request in
+            queries.withLock { $0.append(request.url?.query ?? "") }
+            let body = #"{"channel_id":"\#(syncChannel)","has_unread":true,"last_read_at":"2026-11-19T09:00:00","unread_boundary":{"id":"22222222-2222-4222-8222-000000000100","created_at":"2026-11-19T10:00:00.123456"}}"#
+            return (200, [:], Data(body.utf8))
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let plain = try await client.readState(channelID: syncChannel)
+        #expect(plain.unread_boundary != nil)  // サーバーが返した値はそのまま読める
+        let state = try await client.readState(channelID: syncChannel, allowCached: false, boundary: true)
+        #expect(state.unread_boundary == UnreadBoundary(id: "22222222-2222-4222-8222-000000000100", created_at: "2026-11-19T10:00:00.123456"))
+        #expect(queries.withLock { $0 }.last?.contains("boundary=1") == true)
+        #expect(queries.withLock { $0 }.first?.contains("boundary") != true)
+    }
+
     @Test("保存済みの100件に続く50件を要求し、オフライン・重複・別スレッドの追加取得を止める")
     func storePaginationResumesLoadedWindow() async throws {
         let harness = try ChatHarness()

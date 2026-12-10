@@ -22,6 +22,13 @@ struct MessageFeedRequest: Equatable, Sendable {
     private(set) var revision = 0
     /// 現在のフォーカス先（取り直しの対象はこれと表示中の親だけ）。
     private var currentFocusID: String?
+    struct HistoryTarget: Equatable { var id: String; var createdAt: String }
+    /// 最新の窓とは別に保持する、50 件より古い位置（最初の未読）の前後。nil は最新の窓だけ。
+    private(set) var historyTarget: HistoryTarget?
+    private(set) var historyGeneration = 0
+    private(set) var historyOlderRequests = 0
+    private(set) var historyNewerRequests = 0
+
     /// 変更の通知は購読ごとに作り直す（終了済みのストリームを次の購読へ持ち越さない）。窓の件数と指定は保持する。
     private var continuation: AsyncStream<Void>.Continuation?
 
@@ -69,6 +76,27 @@ struct MessageFeedRequest: Equatable, Sendable {
         ids.formUnion(focusIDs)
         if ids != focusIDs { focusIDs = ids; touched = true }
         if touched { changed() }
+    }
+
+    /// 指定の投稿の前後を、最新の窓とは別に取得する。取得は読み取り中の購読を張り直さず、需要として行う。
+    func openHistory(id: String, createdAt: String) {
+        historyGeneration += 1
+        historyTarget = HistoryTarget(id: id, createdAt: createdAt)
+        historyOlderRequests = 0; historyNewerRequests = 0
+        changed()
+    }
+
+    func closeHistory() {
+        guard historyTarget != nil else { return }
+        historyTarget = nil
+        changed()
+    }
+
+    /// 履歴の端へ 1 ページ進める（過去側・最新側）。
+    func requestHistoryPage(older: Bool) {
+        guard historyTarget != nil else { return }
+        if older { historyOlderRequests += 1 } else { historyNewerRequests += 1 }
+        changed()
     }
 
     /// 同期の取り直し後は、本流と表示中のスレッドの窓だけを取り直す。
@@ -124,6 +152,27 @@ struct MessageFeedSnapshot: Sendable {
     var loadedLimit = 0
     /// 親投稿ごとの窓の状態（本流は "root"）。
     var windows: [String: MessageWindow] = [:]
+    /// 最新の窓と離れた履歴を表示している間だけ入る。このとき `messages` は履歴の範囲だけ。
+    var history: MessageHistoryInfo?
+    /// 取得を終えた履歴の要求の番号（`MessageFeedDemand.historyGeneration`）。取得できなかった場合も進む。
+    var historyGeneration = 0
+}
+
+struct MessageHistoryInfo: Sendable, Equatable {
+    var hasOlder: Bool
+    var hasNewer: Bool
+    var olderDone: Int
+    var newerDone: Int
+}
+
+/// 最新の窓と離れて保持する履歴の範囲（両端を含む）。端の先に続きがあるかを持つ。
+struct MessageHistory: Sendable, Equatable {
+    var oldestDate: String
+    var oldestID: String
+    var newestDate: String
+    var newestID: String
+    var hasOlder = true
+    var hasNewer = true
 }
 
 struct MessageWindow: Codable, Sendable, Equatable {
@@ -171,6 +220,60 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     var boundaries: [SnapshotBoundary] = []
     /// 最後に確認できた行は表示に使い、失効した同期位置は再開に使わない。
     var needsRefetch: Bool?
+    /// 最新の窓と離れた履歴。保存せず、取り直しの後は需要から取得し直す。
+    var history: MessageHistory?
+
+    private enum CodingKeys: String, CodingKey { case shape, windows, boundaries, needsRefetch }
+
+    private static func isBefore(_ date: String, _ id: String, _ otherDate: String, _ otherID: String) -> Bool {
+        date < otherDate || (date == otherDate && id < otherID)
+    }
+
+    private func isRoot(_ row: [String: JSONValue]) -> Bool { row["parent_id"]?.text == nil }
+
+    /// 表示する行。履歴が最新と離れている間は、履歴の範囲より新しい本流の行を含めない。
+    var displayRows: [String: [String: JSONValue]] {
+        guard let history else { return shape.rows }
+        return shape.rows.filter { _, row in
+            guard isRoot(row), let date = row["created_at"]?.text, let id = row["id"]?.text else { return true }
+            return !Self.isBefore(history.newestDate, history.newestID, date, id)
+        }
+    }
+
+    /// 履歴の行を手放す（最新の窓より古い本流の行を消す）。
+    mutating func dropHistory() {
+        guard history != nil else { return }
+        history = nil
+        guard let date = windows["root"]?.oldestDate, let id = windows["root"]?.oldestID else { return }
+        for (key, row) in shape.rows where isRoot(row) {
+            if let rowDate = row["created_at"]?.text, let rowID = row["id"]?.text, Self.isBefore(rowDate, rowID, date, id) {
+                shape.removeRow(key)
+            }
+        }
+    }
+
+    /// 保存する状態。離れた履歴の行は、最新の窓の続きではないので含めない。
+    var persistable: MessageSyncState {
+        guard history != nil else { return self }
+        var copy = self
+        copy.dropHistory()
+        return copy
+    }
+
+    /// 履歴の最新側が最新の窓に届いたら、1 つの窓へ連結する（以降は通常のページ送り）。
+    mutating func joinHistoryIfContiguous() {
+        guard let history else { return }
+        var window = windows["root"] ?? MessageWindow(parentID: nil)
+        if history.hasNewer, let date = window.oldestDate, let id = window.oldestID,
+           Self.isBefore(history.newestDate, history.newestID, date, id) { return }
+        window.oldestDate = history.oldestDate
+        window.oldestID = history.oldestID
+        window.hasMore = history.hasOlder
+        let held = shape.rows.values.filter { isRoot($0) }.count
+        window.limit = max(window.limit, (held + 49) / 50 * 50)
+        windows["root"] = window
+        self.history = nil
+    }
 
     var query: [String: String] {
         shape.query.merging(["log": "changes_only"]) { _, value in value }
@@ -310,6 +413,10 @@ extension JSONValue {
     var demandFailure: Error?
     var lookedUp: Set<String> = []
     var lookupHandle: String?
+    /// 取得を終えた履歴の要求の番号と、取得したページ数。
+    var historyGeneration = 0
+    var olderDone = 0
+    var newerDone = 0
     init(_ value: MessageSyncState) { self.value = value; lookupHandle = value.shape.handle }
 }
 
@@ -355,7 +462,8 @@ struct MessageSync {
         let box = MessageStateBox(restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState())
         var savedState = restored
         var retrySaveAfter = ContinuousClock.now
-        @MainActor func persist(_ value: MessageSyncState) async throws {
+        @MainActor func persist(_ stored: MessageSyncState) async throws {
+            let value = stored.persistable
             try sync.check(channelID: channelID, channelVersion: version)
             if request.encrypted {
                 try memory?.store(value, reader: reader)
@@ -373,14 +481,18 @@ struct MessageSync {
         var visibleSnapshot: MessageFeedSnapshot?
         @MainActor func snapshot(_ value: MessageSyncState, messages: [Message]?, fromCache: Bool, settled: Bool, persisted: Bool) -> MessageFeedSnapshot {
             let active = value.windows[demand.activeKey]
+            let history = value.history.map {
+                MessageHistoryInfo(hasOlder: $0.hasOlder, hasNewer: $0.hasNewer, olderDone: box.olderDone, newerDone: box.newerDone)
+            }
             return MessageFeedSnapshot(messages: messages, fromCache: fromCache, settled: settled, persisted: persisted,
-                                       hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows)
+                                       hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows,
+                                       history: history, historyGeneration: box.historyGeneration)
         }
         @MainActor func publish(_ value: MessageSyncState, fromCache: Bool) async throws {
-            let messages = try await rowCache.decode(value.shape.rows)
+            let messages = try await rowCache.decode(value.displayRows)
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
-            let saved = fromCache || request.encrypted || savedState == value
+            let saved = fromCache || request.encrypted || savedState == value.persistable
             let next = snapshot(value, messages: messages, fromCache: fromCache, settled: true, persisted: saved)
             committedState = value
             visibleSnapshot = next
@@ -388,7 +500,7 @@ struct MessageSync {
         }
         // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
         @MainActor func publishEarly(_ value: MessageSyncState) async throws {
-            let messages = try await rowCache.decode(value.shape.rows)
+            let messages = try await rowCache.decode(value.displayRows)
             try sync.check(channelID: channelID, channelVersion: version)
             let next = snapshot(value, messages: messages, fromCache: false, settled: false, persisted: true)
             visibleSnapshot = next
@@ -437,6 +549,7 @@ struct MessageSync {
                 for window in demand.windows.values.sorted(by: { $0.parentID == nil && $1.parentID != nil }) {
                     try await loadWindow(window.parentID, limit: window.limit, box: box)
                 }
+                try await fulfillHistory()
                 if box.lookupHandle != box.value.shape.handle {
                     box.lookedUp.removeAll()
                     box.lookupHandle = box.value.shape.handle
@@ -446,6 +559,28 @@ struct MessageSync {
                     box.lookedUp.insert(id)
                 }
                 if revision == demand.revision { return }
+            }
+        }
+        /// 最新の窓とは別の履歴（最初の未読の前後）を、需要に合わせて取得・破棄する。
+        @MainActor func fulfillHistory() async throws {
+            if let target = demand.historyTarget {
+                if box.historyGeneration != demand.historyGeneration {
+                    box.value.dropHistory()
+                    box.historyGeneration = demand.historyGeneration
+                    box.olderDone = 0; box.newerDone = 0
+                    try await openHistory(target, box: box)
+                }
+                while box.value.history?.hasOlder == true, box.olderDone < demand.historyOlderRequests {
+                    box.olderDone += 1
+                    try await loadHistoryPage(older: true, box: box)
+                }
+                while box.value.history?.hasNewer == true, box.newerDone < demand.historyNewerRequests {
+                    box.newerDone += 1
+                    try await loadHistoryPage(older: false, box: box)
+                }
+            } else if box.historyGeneration != 0 || box.value.history != nil {
+                box.historyGeneration = 0
+                box.value.dropHistory()
             }
         }
         /// 読み取り中に需要が増えたとき、購読を保ったまま追加の窓を取得し、貯めたライブ更新を窓の更新後に反映する。
@@ -501,6 +636,7 @@ struct MessageSync {
         var publishesEarly = false
         func resetAll() async throws {
             box.value = MessageSyncState()
+            box.historyGeneration = 0
             catchingUp = true
             box.lookedUp.removeAll()
             publishesEarly = false
@@ -632,14 +768,62 @@ struct MessageSync {
         }
     }
 
-    private func subset(where predicate: String, parameters: [String: String], limit: Int,
+    private func openHistory(_ target: MessageFeedDemand.HistoryTarget, box: MessageStateBox) async throws {
+        guard MessageLinks.validID(target.id) else { throw ZooError.invalidResponse }
+        let base = "parent_id IS NULL AND deleted_at IS NULL AND "
+        let parameters = ["1": target.createdAt, "2": target.id]
+        // 対象の前後を 25 件ずつ取る（Android の履歴ジャンプと同じ）。対象は新しい側に含める。
+        let older = try await subset(where: base + "(created_at < $1 OR (created_at = $1 AND id < $2))",
+                                     parameters: parameters, limit: 25, box: box)
+        let newer = try await subset(where: base + "(created_at > $1 OR (created_at = $1 AND id >= $2))",
+                                     parameters: parameters, limit: 25, ascending: true, box: box)
+        // 対象が見つからない（削除済みなど）ときは履歴にせず、最新の窓だけで続ける。
+        guard newer.contains(where: { $0["id"]?.text == target.id }) else { return }
+        let rows = older + newer
+        func key(_ row: [String: JSONValue]) -> (String, String)? {
+            guard let date = row["created_at"]?.text, let id = row["id"]?.text else { return nil }
+            return (date, id)
+        }
+        let keys = rows.compactMap(key).sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
+        guard let first = keys.first, let last = keys.last else { return }
+        box.value.history = MessageHistory(oldestDate: first.0, oldestID: first.1, newestDate: last.0, newestID: last.1,
+                                           hasOlder: older.count == 25, hasNewer: newer.count == 25)
+        box.value.joinHistoryIfContiguous()
+    }
+
+    /// 履歴の端から 50 件を取る。取得中に履歴が閉じられたら捨てる。
+    private func loadHistoryPage(older: Bool, box: MessageStateBox) async throws {
+        guard let history = box.value.history else { return }
+        let date = older ? history.oldestDate : history.newestDate
+        let id = older ? history.oldestID : history.newestID
+        let comparison = older ? "<" : ">"
+        let rows = try await subset(
+            where: "parent_id IS NULL AND deleted_at IS NULL AND (created_at \(comparison) $1 OR (created_at = $1 AND id \(comparison) $2))",
+            parameters: ["1": date, "2": id], limit: 50, ascending: !older, box: box)
+        guard var current = box.value.history, current == history else { return }
+        let keys = rows.compactMap { row -> (String, String)? in
+            guard let date = row["created_at"]?.text, let id = row["id"]?.text else { return nil }
+            return (date, id)
+        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
+        if older {
+            if let first = keys.first { current.oldestDate = first.0; current.oldestID = first.1 }
+            current.hasOlder = rows.count == 50
+        } else {
+            if let last = keys.last { current.newestDate = last.0; current.newestID = last.1 }
+            current.hasNewer = rows.count == 50
+        }
+        box.value.history = current
+        box.value.joinHistoryIfContiguous()
+    }
+
+    private func subset(where predicate: String, parameters: [String: String], limit: Int, ascending: Bool = false,
                         box: MessageStateBox) async throws -> [[String: JSONValue]] {
         var query = box.value.query
         query["live"] = nil; query["cursor"] = nil
         query["channel_id"] = channelID
         query["subset__where"] = predicate
         query["subset__params"] = String(decoding: try JSONEncoder().encode(parameters), as: UTF8.self)
-        query["subset__order_by"] = "created_at DESC, id DESC"
+        query["subset__order_by"] = ascending ? "created_at, id" : "created_at DESC, id DESC"
         query["subset__limit"] = String(limit)
         let request = try await api.request("api/shapes/messages", query: query)
         let (data, response) = try await api.transport.send(request)

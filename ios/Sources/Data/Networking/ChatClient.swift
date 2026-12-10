@@ -26,7 +26,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings
     func setChannelNotificationSettings(id: String, level: ChannelNotificationLevel) async throws -> Envelope<ChannelNotificationSettings>
     func observeChannelNotificationSettings(receive: @MainActor (ChannelNotificationSnapshot) -> Void) async throws
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState
+    /// `boundary` が真のときは最初の未読の位置も返す（50 件より古い未読へ移動するときだけ使う。保存済みの値は使わない）。
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState
     func attachmentURL(id: String) async throws -> URL
     /// アプリが付けたファイル（`app_attachments`）の、署名つきの取得 URL。押したときだけ呼ぶ。
     func appFileURL(id: String) async throws -> URL
@@ -87,7 +88,10 @@ extension ChatClient {
     }
     func channelPins() async throws -> ChannelPins { try await channelPins(allowOfflineFallback: true) }
     func readState(channelID: String) async throws -> ChannelReadState {
-        try await readState(channelID: channelID, allowCached: true)
+        try await readState(channelID: channelID, allowCached: true, boundary: false)
+    }
+    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+        try await readState(channelID: channelID, allowCached: allowCached, boundary: false)
     }
     func readStates() async throws -> [ChannelReadState] {
         try await readStates(allowCached: true)

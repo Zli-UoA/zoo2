@@ -220,10 +220,14 @@ struct NativeChatClient: ChatClient {
             receive(ChannelNotificationSnapshot(rows: rows, transactionIDs: transactionIDs, freshSnapshot: freshSnapshot))
         }
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         let id = try segment(channelID)
         if sync?.isRevoked(id) == true { _ = try await channel(id: id) }
         let path = "api/channels/\(id)/read-state"
+        // 境界は保存せず、オフラインでも保存済みの値を信用しない。
+        if boundary {
+            return try await cachedGet(path, query: ["boundary": "1"], channelID: id, allowCached: false, allowOfflineFallback: false)
+        }
         return try await cachedGet(path, channelID: id, allowCached: allowCached)
     }
     func attachmentURL(id: String) async throws -> URL {
