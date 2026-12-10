@@ -121,103 +121,278 @@ struct CallView: View {
     @Bindable var store: CallStore
     let workspace: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
-    @State private var invitingChannel: Channel?
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var sheet: CallSheet?
+
+    /// 招待・通信状況・参加者は、Android と同じくメニューから開くシートにする。
+    private enum CallSheet: Identifiable {
+        case invite(Channel), connection, participants
+        var id: String {
+            switch self {
+            case .invite(let channel): "invite-\(channel.id)"
+            case .connection: "connection"
+            case .participants: "participants"
+            }
+        }
+    }
+
+    private var status: String {
+        // 音声が通じているときだけ人数を出す。接続中・再接続中・失敗は、その状態を残す（人数は併記）。
+        let state = store.connectionStatus
+        guard store.ready, store.participants.count > 1 else { return state }
+        return state == "通話中" ? "\(store.participants.count)人が参加中" : "\(state)（\(store.participants.count)人）"
+    }
 
     var body: some View {
         NavigationStack {
-            AppForm {
-                if let channel = store.channel {
-                    let tiles = store.videoTiles
-                    if !tiles.isEmpty {
-                        // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
-                        Section {
+            ScrollView {
+                VStack(spacing: 24) {
+                    if let channel = store.channel {
+                        let tiles = store.videoTiles
+                        if tiles.isEmpty {
+                            CallPortrait()
+                        } else {
+                            // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
                             CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront)
-                                .containerRelativeFrame(.vertical) { length, _ in length * 0.5 }
-                                .listRowInsets(EdgeInsets())
+                                .containerRelativeFrame(.vertical) { length, _ in length * 0.45 }
+                                .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
                         }
+                        header(channel)
+                        outgoingInvitations
+                        controls
+                        Button { store.finish(); dismiss() } label: {
+                            Label("通話を終了", systemImage: "phone.down.fill")
+                                .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
+                        }
+                        .buttonStyle(.glassProminent).tint(.red)
+                        .accessibilityIdentifier("call-end")
+                    } else if store.error == nil {
+                        Text("通話は終了しました。").foregroundStyle(.secondary)
                     }
-                    Section {
-                        Label(workspace.name(for: channel), systemImage: "headphones").font(.headline)
-                        Text(store.connectionStatus).accessibilityIdentifier("call-connection-status")
-                        if !store.ready { ProgressView() }
-                        else if store.participants.count <= 1 { Text("ほかのメンバーの参加を待っています。") }
-                        Text("ほかのアプリを開いても通話を続けられます。").font(.caption).foregroundStyle(.secondary)
+                    if let error = store.error {
+                        Text(error).foregroundStyle(.red).multilineTextAlignment(.center)
+                            .accessibilityIdentifier("call-error")
                     }
-                    Section("参加者（\(store.participants.count)人）") {
-                        ForEach(store.participants) { person in
-                            HStack(spacing: AppDesign.spacing) {
-                                AvatarView(name: person.name, url: workspace.people[person.user_id]?.avatarURL)
-                                Text(person.name)
-                                if let state = store.peerStates[person.id], state != .connected {
-                                    Text(state.label).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if person.is_muted { Image(systemName: "mic.slash.fill").accessibilityLabel("ミュート中") }
-                            }
-                        }
+                    if store.retryChannel != nil {
+                        Button("再接続", systemImage: "arrow.clockwise") { store.retry() }
+                            .buttonStyle(.glass).accessibilityIdentifier("call-retry")
                     }
-                    if !channel.is_dm {
-                        Section("招待") {
-                            Button("メンバーを招待", systemImage: "person.badge.plus") { invitingChannel = channel }
-                                .disabled(!store.ready).accessibilityIdentifier("call-invite")
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                ForEach(store.pendingOutgoing(at: context.date)) { invitation in
-                                    HStack(spacing: AppDesign.spacing) {
-                                        Text("\(workspace.people[invitation.invitee_id]?.name ?? "メンバー")さんを呼び出し中…")
-                                        Spacer()
-                                        Button("取り消す") { Task { await store.cancelInvitation(invitation) } }
-                                            .disabled(!store.ready || store.cancellingInvitations.contains(invitation.id))
-                                            .accessibilityIdentifier("call-cancel-\(invitation.invitee_id)")
-                                    }
-                                }
-                            }
-                            if let notice = store.invitationNotice { Text(notice).foregroundStyle(.secondary) }
-                            if let error = store.invitationError { Text(error).foregroundStyle(.red) }
-                        }
-                    }
-                    Section {
-                        // 並びは Android と同じく 切り替え・スピーカー・カメラ・ミュート（ミュートは最後）。
-                        let showsCamera = store.channel != nil && store.ready && (store.roomMode == "sfu" || store.videoAvailable)
-                        if showsCamera, store.cameraSwitchable {
-                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
-                                .disabled(store.changingCamera)
-                                .accessibilityIdentifier("call-camera-switch")
-                        }
-                        Button(store.speakerEnabled ? "スピーカーをオフ" : "スピーカーをオン", systemImage: "speaker.wave.2") { store.toggleSpeaker() }
-                            .disabled(!store.ready)
-                        if showsCamera {
-                            Button(store.cameraOn || store.changingCamera ? "カメラをオフにする" : "カメラをオンにする",
-                                   systemImage: store.cameraOn ? "video.slash" : "video") { store.toggleCamera() }
-                                .disabled(!store.videoAvailable).accessibilityIdentifier("call-camera")
-                        }
-                        Button(store.muted ? "ミュートを解除" : "ミュート", systemImage: store.muted ? "mic.slash" : "mic") { store.toggleMute() }
-                            .disabled(!store.ready || store.changingMute).accessibilityIdentifier("call-mute")
-                        if showsCamera {
-                            if store.roomMode == "sfu" {
-                                Text("大人数の通話では映像を使えません").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let error = store.cameraError {
-                                Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("call-camera-error")
-                            }
-                        }
-                        Button("通話を終了", systemImage: "phone.down.fill", role: .destructive) { store.finish(); dismiss() }
-                            .accessibilityIdentifier("call-end")
-                    }
-                    CallDiagnosticsSection(store: store)
-                } else if store.error == nil { Text("通話は終了しました。") }
-                if let error = store.error { Text(error).foregroundStyle(.red).accessibilityIdentifier("call-error") }
-                if store.retryChannel != nil {
-                    Button("再接続", systemImage: "arrow.clockwise") { store.retry() }
-                        .accessibilityIdentifier("call-retry")
+                }
+                .padding(.horizontal, 20).padding(.vertical, 16)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+            }
+            .background((colorScheme == .dark ? AppDesign.background : Color(.systemGroupedBackground)).ignoresSafeArea())
+            .navigationTitle("音声通話").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } }
+                if let channel = store.channel {
+                    ToolbarItem(placement: .primaryAction) { menu(channel) }
                 }
             }
-            .navigationTitle("音声通話").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
-            .sheet(item: $invitingChannel) { channel in
-                CallInviteView(store: store, workspace: workspace, channel: channel)
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .invite(let channel): CallInviteView(store: store, workspace: workspace, channel: channel)
+                case .connection: CallConnectionSheet(store: store)
+                case .participants: CallParticipantsSheet(store: store, workspace: workspace)
+                }
             }
-            .onChange(of: store.ready) { _, ready in if !ready { invitingChannel = nil } }
+            .onChange(of: store.ready) { _, ready in
+                if !ready { sheet = nil }
+            }
+            .onChange(of: store.channel == nil) { _, ended in
+                if ended { sheet = nil }
+            }
         }
+    }
+
+    private func header(_ channel: Channel) -> some View {
+        VStack(spacing: 6) {
+            Text(workspace.name(for: channel)).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+            Text(status).font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("call-connection-status")
+            if !store.ready { ProgressView() }
+            else if store.participants.count <= 1 {
+                Text("ほかのメンバーの参加を待っています。").font(.callout).foregroundStyle(.secondary)
+            }
+            Text("ほかのアプリを開いても通話を続けられます。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var outgoingInvitations: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let pending = store.pendingOutgoing(at: context.date)
+            if !pending.isEmpty || store.invitationNotice != nil || store.invitationError != nil {
+                VStack(spacing: AppDesign.spacing) {
+                    ForEach(pending) { invitation in
+                        HStack(spacing: AppDesign.spacing) {
+                            Text("\(workspace.people[invitation.invitee_id]?.name ?? "メンバー")さんを呼び出し中…")
+                            Spacer()
+                            Button("取り消す") { Task { await store.cancelInvitation(invitation) } }
+                                .disabled(!store.ready || store.cancellingInvitations.contains(invitation.id))
+                                .accessibilityIdentifier("call-cancel-\(invitation.invitee_id)")
+                        }
+                    }
+                    if let notice = store.invitationNotice { Text(notice).foregroundStyle(.secondary) }
+                    if let error = store.invitationError { Text(error).foregroundStyle(.red) }
+                }
+                .font(.callout)
+                .padding(AppDesign.horizontalInset)
+                .callSurface(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+            }
+        }
+    }
+
+    /// 並びは Android と同じく 切り替え・スピーカー・カメラ・ミュート（ミュートは最後）。
+    private var controls: some View {
+        let showsCamera = store.channel != nil && store.ready && (store.roomMode == "sfu" || store.videoAvailable)
+        return VStack(spacing: 12) {
+            CallControlsLayout(spacing: 16) {
+                if let channel = store.channel, !channel.is_dm {
+                    CallToggle(title: "招待", systemImage: "person.badge.plus") { sheet = .invite(channel) }
+                        .disabled(!store.ready)
+                        .accessibilityLabel("メンバーを招待")
+                        .accessibilityIdentifier("call-invite")
+                }
+                if showsCamera, store.cameraSwitchable {
+                    CallToggle(title: "切り替え", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
+                        .disabled(store.changingCamera)
+                        .accessibilityLabel("前面と背面のカメラを切り替える")
+                        .accessibilityIdentifier("call-camera-switch")
+                }
+                CallToggle(title: "スピーカー", systemImage: store.speakerEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+                           active: store.speakerEnabled) { store.toggleSpeaker() }
+                    .disabled(!store.ready)
+                    .accessibilityLabel(store.speakerEnabled ? "スピーカーをオフ" : "スピーカーをオン")
+                if showsCamera {
+                    let on = store.cameraOn || store.changingCamera
+                    CallToggle(title: "カメラ", systemImage: store.cameraOn ? "video.fill" : "video.slash", active: on) { store.toggleCamera() }
+                        .disabled(!store.videoAvailable)
+                        .accessibilityLabel(on ? "カメラをオフにする" : "カメラをオンにする")
+                        .accessibilityIdentifier("call-camera")
+                }
+                CallToggle(title: "ミュート", systemImage: store.muted ? "mic.slash.fill" : "mic", active: store.muted) { store.toggleMute() }
+                    .disabled(!store.ready || store.changingMute)
+                    .accessibilityLabel(store.muted ? "ミュートを解除" : "ミュート")
+                    .accessibilityIdentifier("call-mute")
+            }
+            if showsCamera {
+                if store.roomMode == "sfu" {
+                    Text("大人数の通話では映像を使えません").font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = store.cameraError {
+                    Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("call-camera-error")
+                }
+            }
+        }
+    }
+
+    private func menu(_ channel: Channel) -> some View {
+        Menu {
+            Button("参加者", systemImage: "person.2") { sheet = .participants }
+                .accessibilityIdentifier("call-participants")
+            Button("通信状況", systemImage: "waveform.path.ecg") { sheet = .connection }
+                .accessibilityIdentifier("call-diagnostics")
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("その他の操作")
+        .accessibilityIdentifier("call-menu")
+    }
+}
+
+/// 操作の円形ボタンを中央寄せで並べ、幅に収まらないときは次の行へ折り返す（狭い画面で見切れない）。
+private struct CallControlsLayout: Layout {
+    var spacing: CGFloat
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[Int]] {
+        var rows: [[Int]] = [[]]
+        var used: CGFloat = 0
+        for index in subviews.indices {
+            let w = subviews[index].sizeThatFits(.unspecified).width
+            let next = rows[rows.count - 1].isEmpty ? w : used + spacing + w
+            if next > width, !rows[rows.count - 1].isEmpty {
+                rows.append([index]); used = w
+            } else {
+                rows[rows.count - 1].append(index); used = next
+            }
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let rows = rows(subviews, width: width)
+        let heights = rows.map { $0.map { subviews[$0].sizeThatFits(.unspecified).height }.max() ?? 0 }
+        let widths = rows.map { row in row.reduce(CGFloat(0)) { $0 + subviews[$1].sizeThatFits(.unspecified).width } + spacing * CGFloat(max(0, row.count - 1)) }
+        return CGSize(width: min(width, widths.max() ?? 0), height: heights.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let sizes = row.map { subviews[$0].sizeThatFits(.unspecified) }
+            let total = sizes.reduce(CGFloat(0)) { $0 + $1.width } + spacing * CGFloat(max(0, row.count - 1))
+            var x = bounds.midX - total / 2
+            for (offset, index) in row.enumerated() {
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: .unspecified)
+                x += sizes[offset].width + spacing
+            }
+            y += (sizes.map(\.height).max() ?? 0) + spacing
+        }
+    }
+}
+
+private extension View {
+    /// 通話画面の面。ライトでは、グレーの背景の上で白く浮かせる（Android の inputSurface と同じ役割）。
+    func callSurface<S: Shape>(_ shape: S, active: Bool = false) -> some View {
+        modifier(CallSurface(shape: shape, active: active))
+    }
+}
+
+private struct CallSurface<S: Shape>: ViewModifier {
+    let shape: S
+    let active: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.background(active ? AppDesign.primary : (colorScheme == .dark ? AppDesign.surface : Color(.systemBackground)), in: shape)
+    }
+}
+
+/// 映像がないときの、通話の中央の表示（Android の CallAvatar と同じ位置と大きさ）。
+private struct CallPortrait: View {
+    var body: some View {
+        Image(systemName: "headphones")
+            .font(.system(size: 40))
+            .frame(width: 88, height: 88)
+            .callSurface(Circle())
+            .padding(.vertical, 12)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 丸いボタンと、その下の短い名前。入っている間は黄色（Android の CallToggle と同じ）。
+private struct CallToggle: View {
+    let title: String
+    let systemImage: String
+    var active = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .foregroundStyle(active ? AppDesign.primaryForeground : Color.primary)
+                    .frame(width: 56, height: 56)
+                    .callSurface(Circle(), active: active)
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+            }
+            .frame(minWidth: 72)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -309,60 +484,91 @@ private struct CallVideoRenderer: UIViewRepresentable {
     }
 }
 
-private struct CallDiagnosticsSection: View {
+/// 通信状況。開いている間だけ統計を取得し、閉じたら止める。
+private struct CallConnectionSheet: View {
     let store: CallStore
-    @State private var expanded = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Section {
-            DisclosureGroup("通話の通信状況", isExpanded: $expanded) {
-                if expanded {
-                    VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("自分").bold()
-                            CallDiagnosticsRow(label: "接続状態", value: store.connectionStatus, id: "call-diagnostics-state")
-                            CallDiagnosticsRow(label: "ミュート", value: store.muted ? "あり" : "なし", id: "call-diagnostics-muted")
-                            // マイクのデバイス名は表示しない。トラックの状態だけを出す。
-                            CallDiagnosticsRow(label: "マイク", value: store.microphoneState ?? "-", id: "call-diagnostics-mic")
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("自分").bold()
+                        CallDiagnosticsRow(label: "接続状態", value: store.connectionStatus, id: "call-diagnostics-state")
+                        CallDiagnosticsRow(label: "ミュート", value: store.muted ? "あり" : "なし", id: "call-diagnostics-muted")
+                        // マイクのデバイス名は表示しない。トラックの状態だけを出す。
+                        CallDiagnosticsRow(label: "マイク", value: store.microphoneState ?? "-", id: "call-diagnostics-mic")
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("サーバー").bold()
+                        CallDiagnosticsRow(label: "通話サーバー", value: store.ready ? "接続済み" : "未接続", id: "call-diagnostics-server")
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            CallDiagnosticsRow(label: "最終 heartbeat",
+                                               value: CallDiagnosticsFormat.heartbeat(lastSuccess: store.lastHeartbeatAt, now: context.date),
+                                               id: "call-diagnostics-heartbeat")
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("サーバー").bold()
-                            CallDiagnosticsRow(label: "通話サーバー", value: store.ready ? "接続済み" : "未接続", id: "call-diagnostics-server")
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                CallDiagnosticsRow(label: "最終 heartbeat",
-                                                   value: CallDiagnosticsFormat.heartbeat(lastSuccess: store.lastHeartbeatAt, now: context.date),
-                                                   id: "call-diagnostics-heartbeat")
-                            }
-                            CallDiagnosticsRow(label: "失敗回数", value: "\(store.heartbeatFailures)", id: "call-diagnostics-heartbeat-failures")
-                            CallDiagnosticsRow(label: "ICE サーバー",
-                                               value: store.iceServerKinds.isEmpty ? "-" : store.iceServerKinds.joined(separator: ", "),
-                                               id: "call-diagnostics-ice")
+                        CallDiagnosticsRow(label: "失敗回数", value: "\(store.heartbeatFailures)", id: "call-diagnostics-heartbeat-failures")
+                        CallDiagnosticsRow(label: "ICE サーバー",
+                                           value: store.iceServerKinds.isEmpty ? "-" : store.iceServerKinds.joined(separator: ", "),
+                                           id: "call-diagnostics-ice")
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("参加者との通信").bold()
+                        if store.diagnostics.isEmpty {
+                            Text("接続中の参加者はいません").foregroundStyle(.secondary)
+                                .accessibilityIdentifier("call-diagnostics-no-peers")
                         }
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("参加者との通信").bold()
-                            if store.diagnostics.isEmpty {
-                                Text("接続中の参加者はいません").foregroundStyle(.secondary)
-                                    .accessibilityIdentifier("call-diagnostics-no-peers")
-                            }
-                            ForEach(store.diagnostics) { peer in
-                                CallPeerDiagnosticsView(
-                                    name: store.participants.first { $0.id == peer.id }?.name ?? "参加者", peer: peer)
-                            }
+                        ForEach(store.diagnostics) { peer in
+                            CallPeerDiagnosticsView(
+                                name: store.participants.first { $0.id == peer.id }?.name ?? "参加者", peer: peer)
                         }
                     }
-                    .accessibilityElement(children: .contain)
-                    .font(.caption)
-                    .task {
-                        // 通信状況を開いている間だけ統計を取得し、閉じたら停止する。
-                        while !Task.isCancelled {
-                            await store.refreshDiagnostics()
-                            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                }
+                .font(.callout)
+                .padding(20)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("call-diagnostics-sheet")
+            }
+            .navigationTitle("通信状況").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
+            .task {
+                while !Task.isCancelled {
+                    await store.refreshDiagnostics()
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct CallParticipantsSheet: View {
+    let store: CallStore
+    let workspace: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            AppForm {
+                Section("参加者（\(store.participants.count)人）") {
+                    ForEach(store.participants) { person in
+                        HStack(spacing: AppDesign.spacing) {
+                            AvatarView(name: person.name, url: workspace.people[person.user_id]?.avatarURL)
+                            Text(person.name)
+                            if let state = store.peerStates[person.id], state != .connected {
+                                Text(state.label).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if person.is_muted { Image(systemName: "mic.slash.fill").accessibilityLabel("ミュート中") }
                         }
                     }
                 }
             }
-            .accessibilityIdentifier("call-diagnostics")
+            .navigationTitle("参加者").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
         }
+        .presentationDetents([.medium, .large])
     }
 }
 

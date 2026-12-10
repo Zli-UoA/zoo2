@@ -14,11 +14,10 @@ final class CallBannerLayoutUITests: XCTestCase {
         let state = app.staticTexts["call-connection-status"]
         XCTAssertTrue(state.waitForExistence(timeout: 5))
         XCTAssertTrue(state.wait(for: \.label, toEqual: "参加者を待機中", timeout: 5))
-        let diagnostics = app.buttons["call-diagnostics"]
-        if !diagnostics.isHittable { app.swipeUp() }
-        diagnostics.tap()
+        // 通信状況は、メニューから開くシートにある（Android と同じ）。
+        app.buttons["call-menu"].tap()
+        app.buttons["call-diagnostics"].tap()
         let server = app.staticTexts["call-diagnostics-server"]
-        for _ in 0..<3 where !server.isHittable { app.swipeUp() }
         XCTAssertTrue(server.waitForExistence(timeout: 5))
         XCTAssertTrue(server.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -36,8 +35,7 @@ final class CallBannerLayoutUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["call-diagnostics-heartbeat-failures"].label, "0")
         XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "-")
         XCTAssertTrue(app.staticTexts["call-diagnostics-no-peers"].exists)
-        if !diagnostics.isHittable { app.swipeDown() }
-        diagnostics.tap()
+        app.buttons["閉じる"].tap()
         app.buttons["call-end"].tap()
         XCTAssertTrue(app.buttons["active-call"].waitForNonExistence(timeout: 5))
     }
