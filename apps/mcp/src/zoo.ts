@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { waitForShared } from "../../../sdk/src/abort.ts";
 import { ZooApp, ZooError } from "../../../sdk/src/index.ts";
 
 export const MAX_PAGE = 50;
@@ -115,13 +116,21 @@ const botAuth = z.object({
   scopes: z.array(z.string()).max(128),
 });
 
-export function createZoo(config: ReturnType<typeof readConfig>) {
+export function createZoo(
+  config: ReturnType<typeof readConfig>,
+  postUrl = config.baseUrl,
+  requestSignal?: AbortSignal,
+) {
   const app = new ZooApp({ ...config, fetch: fetchZoo });
+  const writer = postUrl === config.baseUrl ? app : new ZooApp({
+    baseUrl: postUrl, accessToken: config.accessToken, fetch: fetchZoo,
+  });
   let botCheck: Promise<z.infer<typeof botAuth>> | undefined;
 
-  function verifyBotToken(signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)) {
+  async function verifyBotToken(signal: AbortSignal) {
+    signal.throwIfAborted();
     // HTTP creates a Zoo client per request. Only stdio reuses the client across calls.
-    botCheck ??= app.request("GET", "/auth", undefined, signal)
+    botCheck ??= app.request("GET", "/auth", undefined, requestSignal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS))
       .then((result) => {
         const auth = botAuth.parse(result);
         if (auth.delegated) throw new ZooError(403, "Use a Bot App token. Delegated user tokens are unsupported.");
@@ -130,7 +139,7 @@ export function createZoo(config: ReturnType<typeof readConfig>) {
         botCheck = undefined;
         throw error;
       });
-    return botCheck;
+    return waitForShared(botCheck, signal);
   }
 
   async function snapshot<Row>(
@@ -140,7 +149,7 @@ export function createZoo(config: ReturnType<typeof readConfig>) {
     limit: number,
     signal: AbortSignal,
   ) {
-    await verifyBotToken();
+    await verifyBotToken(signal);
     const { channel_id, ...subset } = params;
     const shapeParams: Record<string, string> = { log: "changes_only", replica: "full" };
     if (channel_id) shapeParams.channel_id = channel_id;
@@ -200,8 +209,8 @@ export function createZoo(config: ReturnType<typeof readConfig>) {
     },
     async post(input: { channel_id: string; id: string; content: string; parent_id?: string }, signal: AbortSignal) {
       if (input.content.includes(config.accessToken)) throw new ToolError("Message content contains the App token.");
-      await verifyBotToken();
-      const result = postedMessage.safeParse(await app.postMessage(input, signal));
+      await verifyBotToken(signal);
+      const result = postedMessage.safeParse(await writer.postMessage(input, signal));
       if (!result.success || result.data.id !== input.id || result.data.channel_id !== input.channel_id) {
         throw new ToolError("Zoo returned an unexpected result.");
       }

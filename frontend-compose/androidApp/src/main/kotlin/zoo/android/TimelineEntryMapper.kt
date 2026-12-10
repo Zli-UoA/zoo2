@@ -128,6 +128,9 @@ internal class TimelineEntryMapper(
                 authorEmojis = timelineActorEmojis(base, data.array("actor_emojis").rows()))
         } else null
         return TimelineItem(id, name, body, time,
+            mcpAppName = data.text("mcp_app_name").takeIf {
+                it.isNotBlank() && !isPost && !data.present("deleted_at")
+            },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),

@@ -36,6 +36,31 @@ pub fn router() -> Router<AppState> {
         .route("/api/apps/v1/shapes/{shape}", get(shape))
         .layer(axum::middleware::map_response(super::no_store))
 }
+
+/// This route belongs solely to the dedicated listener reachable from the Zoo MCP workload.
+pub fn mcp_write_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::map_response(super::no_store))
+        .with_state(state)
+}
+
+async fn create_mcp_message(
+    State(state): State<AppState>,
+    p: Principal,
+    Json(mut body): Json<m::CreateMessageRequest>,
+) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
+    if p.delegated {
+        return Err(AppError::Forbidden("A Bot App token is required".into()));
+    }
+    if body.ciphertext.is_some() || body.epoch.is_some() {
+        return Err(AppError::BadRequest(
+            "MCP supports plain messages only".into(),
+        ));
+    }
+    body.mcp_app_name = Some(p.app_name.clone());
+    create_message(State(state), p, Json(body)).await
+}
 async fn auth(p: Principal) -> Json<Value> {
     Json(
         json!({"app_id":p.app_id,"installation_id":p.installation_id,"user_id":p.user_id,"bot_user_id":p.bot_user_id,"scopes":p.scopes,"delegated":p.delegated}),

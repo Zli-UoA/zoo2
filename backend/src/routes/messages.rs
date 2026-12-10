@@ -23,6 +23,9 @@ use crate::{
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMessageRequest {
+    // Set exclusively by the private MCP listener after authenticating the App.
+    #[serde(skip)]
+    pub(crate) mcp_app_name: Option<String>,
     pub id: Option<String>,
     pub channel_id: String,
     pub content: String,
@@ -103,6 +106,8 @@ pub struct MessageResponse {
     pub updated_at: Option<String>,
     pub deleted_at: Option<String>,
     pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_app_name: Option<String>,
     /// 暗号化チャンネルの暗号文（平文チャンネルと削除済みの行は null）。
     #[serde(default)]
     pub ciphertext: Option<serde_json::Value>,
@@ -130,6 +135,7 @@ impl From<Message> for MessageResponse {
             updated_at: m.updated_at.map(|t| t.to_string()),
             deleted_at: m.deleted_at.map(|t| t.to_string()),
             parent_id: m.parent_id,
+            mcp_app_name: m.mcp_app_name,
             // toasty のモデルに含めない列。fill_e2ee_fields で埋める。
             ciphertext: None,
             epoch: None,
@@ -1133,6 +1139,7 @@ pub(crate) async fn create_message_impl(
             updated_at: None,
             deleted_at: None,
             parent_id: payload.parent_id.clone(),
+            mcp_app_name: payload.mcp_app_name.clone(),
         })
         .exec(&mut tx)
         .await

@@ -629,6 +629,7 @@ END $$;
 CREATE TRIGGER app_lifecycle AFTER UPDATE ON apps FOR EACH ROW EXECUTE FUNCTION enqueue_app_lifecycle();
 
 ALTER TABLE messages ADD COLUMN app_origin_id text REFERENCES apps(id);
+ALTER TABLE messages ADD COLUMN mcp_app_name varchar(80);
 
 -- Extended event sources, resource state and delivery authorization.
 CREATE TABLE app_event_types(name text PRIMARY KEY, required_scope text, audience text NOT NULL);

@@ -490,6 +490,8 @@
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
+        "McpAttribution",
+        "McpAttributionDark",
         "CopyOriginalMenu",
         "Edited",
         "WithAttachments",

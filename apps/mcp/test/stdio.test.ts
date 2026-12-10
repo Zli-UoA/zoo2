@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { Client, type CallToolResult } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { createZoo } from "../src/zoo.ts";
 
 const entrypoint = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -35,7 +36,9 @@ async function readPost(request: IncomingMessage): Promise<Post> {
 async function mockZoo(t: TestContext) {
   const requests: RequestLog[] = [];
   const posts = new Map<string, Post>();
-  const behavior = { nextSnapshot: "normal" };
+  const behavior = { nextSnapshot: "normal", holdAuth: false };
+  const authStarted = Promise.withResolvers<void>();
+  const finishAuth = Promise.withResolvers<void>();
   const slowSnapshot = Promise.withResolvers<void>();
   const slowSnapshotClosed = Promise.withResolvers<void>();
   const server = createServer(async (request, response) => {
@@ -52,6 +55,10 @@ async function mockZoo(t: TestContext) {
     if (token === EXPIRED_TOKEN) return reject(401);
     if (![READ_TOKEN, WRITE_TOKEN, DELEGATED_TOKEN].includes(token ?? "")) return reject(401);
     if (url.pathname === `${base}/auth` && request.method === "GET") {
+      if (behavior.holdAuth) {
+        authStarted.resolve();
+        await finishAuth.promise;
+      }
       return send(200, {
         delegated: token === DELEGATED_TOKEN,
         installation_id: uuid(100),
@@ -131,6 +138,7 @@ async function mockZoo(t: TestContext) {
   return {
     url: `http://127.0.0.1:${address.port}`, requests, posts, behavior,
     slowSnapshot: slowSnapshot.promise, slowSnapshotClosed: slowSnapshotClosed.promise,
+    authStarted: authStarted.promise, finishAuth: finishAuth.resolve,
   };
 }
 
@@ -312,6 +320,23 @@ test("expired and delegated tokens cannot access Shapes or refresh", async (t) =
     checkedError(await client.callTool({ name: "zoo_list_channels", arguments: {} }), error);
   }
   assert.deepEqual(zoo.requests.map(({ path }) => path), [`${base}/auth`, `${base}/auth`]);
+});
+
+test("a stdio call can stop waiting for initial authentication without aborting other calls", { timeout: 5_000 }, async (t) => {
+  const zoo = await mockZoo(t);
+  zoo.behavior.holdAuth = true;
+  const client = createZoo({ baseUrl: zoo.url, accessToken: READ_TOKEN });
+  const cancelled = new AbortController();
+  const waiting = new AbortController();
+  const first = client.channels(1, undefined, cancelled.signal);
+  const rejected = assert.rejects(first, { name: "AbortError" });
+  await zoo.authStarted;
+  const second = client.channels(1, undefined, waiting.signal);
+  cancelled.abort();
+  await rejected;
+  zoo.finishAuth();
+  assert.equal((await second).entries.length, 1);
+  assert.equal(zoo.requests.filter(({ path }) => path === `${base}/auth`).length, 1);
 });
 
 test("MCP cancellation closes a pending Shape request and allows a fresh read", { timeout: 5_000 }, async (t) => {

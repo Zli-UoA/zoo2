@@ -36,7 +36,7 @@ async function setup(t: TestContext) {
   const posts: unknown[] = [];
   const blockedTokens = new Set<string>();
   let authError = 0;
-  const backend = await listen(t, createServer(async (request, response) => {
+  const mockBackend = (privateWriter: boolean) => createServer(async (request, response) => {
     const url = new URL(request.url!, "http://127.0.0.1");
     const token = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
     requests.push({
@@ -50,6 +50,9 @@ async function setup(t: TestContext) {
       response.end(JSON.stringify(value));
     };
     const details = { error: `private upstream details ${token}` };
+    if (privateWriter !== (url.pathname === `${base}/messages` && request.method === "POST")) {
+      return send(404, details);
+    }
     if (blockedTokens.has(token) || ![reader, writer, delegated].includes(token)) return send(401, details);
     const readOnly = token === reader;
     const channel = readOnly ? channelA : channelB;
@@ -87,8 +90,10 @@ async function setup(t: TestContext) {
       }
       default: return send(500, details);
     }
-  }));
-  const local = await listen(t, createHttpServer({ baseUrl: backend, origin: PUBLIC_ORIGIN }));
+  });
+  const backend = await listen(t, mockBackend(false));
+  const postUrl = await listen(t, mockBackend(true));
+  const local = await listen(t, createHttpServer({ baseUrl: backend, postUrl, origin: PUBLIC_ORIGIN }));
   // Native fetch supplies its own Host. A loopback proxy sends the public Host
   // downstream just as Traefik does, and streams the MCP response back.
   const edge = await listen(t, createServer((request, response) => {

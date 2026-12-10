@@ -327,6 +327,77 @@ async fn fixture() -> anyhow::Result<(AppState, Router, String, String, String, 
     ))
 }
 #[tokio::test]
+async fn mcp_attribution_is_server_owned_and_synced() -> anyhow::Result<()> {
+    let (state, public, owner, _, _, token, channel) = fixture().await?;
+    let private = backend::apps::api::mcp_write_router(state);
+    let path = "/api/apps/v1/messages";
+    let message = |id: &str| {
+        json!({
+            "id": id,
+            "channel_id": channel,
+            "content": "Local attribution test",
+            "mcp_app_name": "Forged",
+        })
+    };
+    let ordinary = Uuid::new_v4().to_string();
+    let (status, result) = req(&public, "POST", path, &token, message(&ordinary)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(result["data"]["mcp_app_name"].is_null());
+    let human = Uuid::new_v4().to_string();
+    let (status, result) = req(&public, "POST", "/api/messages", &owner, message(&human)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(result["data"]["mcp_app_name"].is_null());
+
+    let root = Uuid::new_v4().to_string();
+    assert_eq!(
+        req(&private, "POST", path, &owner, message(&root)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, result) = req(&private, "POST", path, &token, message(&root)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["data"]["mcp_app_name"], "Fixture");
+    // A retry through another transport must preserve the original write.
+    let (status, result) = req(&private, "POST", path, &token, message(&ordinary)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(result["data"]["mcp_app_name"].is_null());
+
+    let shape = |query: String| {
+        let public = public.clone();
+        let request = Request::builder()
+            .uri(format!("/api/shapes/messages?channel_id={channel}&{query}"))
+            .header("x-dev-user", &owner)
+            .body(Body::empty())
+            .unwrap();
+        async move {
+            let response = public.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let header = |name| response.headers()[name].to_str().unwrap().to_owned();
+            let (handle, offset) = (header("electric-handle"), header("electric-offset"));
+            let data = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let rows: Vec<Value> = serde_json::from_slice(&data).unwrap();
+            (handle, offset, rows)
+        }
+    };
+    let (handle, offset, history) = shape("offset=-1".into()).await;
+    let input = |id: &str| history.iter().find(|row| row["value"]["id"] == id).unwrap();
+    assert_eq!(input(&root)["value"]["mcp_app_name"], "Fixture");
+    assert!(input(&ordinary)["value"]["mcp_app_name"].is_null());
+    assert!(input(&human)["value"]["mcp_app_name"].is_null());
+
+    let reply = Uuid::new_v4().to_string();
+    let mut body = message(&reply);
+    body["parent_id"] = json!(root);
+    let (status, result) = req(&private, "POST", path, &token, body).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["data"]["mcp_app_name"], "Fixture");
+    let (_, _, live) = shape(format!("handle={handle}&offset={offset}&live=true")).await;
+    let row = live.iter().find(|row| row["value"]["id"] == reply).unwrap();
+    assert_eq!(row["value"]["parent_id"], root);
+    assert_eq!(row["value"]["mcp_app_name"], "Fixture");
+    Ok(())
+}
+
+#[tokio::test]
 async fn oauth_pkce_replay_and_user_consent() -> anyhow::Result<()> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};

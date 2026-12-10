@@ -27,6 +27,8 @@ Streamable HTTP と、各リクエストへの `Authorization: Bearer <App ア�
 
 アクセストークンは発行から1時間有効です。期限が切れたら、クライアントに渡すトークンを更新して接続し直してください。[Zoo App の権限・認証](../../docs/apps.md#権限認証)
 
+本番の MCP 経由で投稿・返信すると、Zoo のチャンネルやスレッドに「{アプリ名}から投稿されました」と表示されます。Zoo が認証した App の表示名を投稿時に保存するため、後から App の名前を変えても過去の注記は変わりません。通常の Zoo クライアント、App API、ローカルの stdio 経由の投稿にはこの注記が付きません。
+
 ## ローカルでの起動
 
 Node.js 24 以降を使い、リポジトリのルートで依存をインストールします。
@@ -84,7 +86,7 @@ npm ci --prefix apps/mcp --ignore-scripts
 
 App API は同じ内容の再送に対して既存の投稿を返し、異なる内容に同じ ID を指定すると 409 を返します。
 
-読み取りには App API の Electric Shape を使います。各ページで `offset=now` と `log=changes_only` で位置を取り、要求件数に1件を足した subset を取得して次ページの有無を判定します。各ページの取得は独立しており、ページをまたぐ同一スナップショットや、自動更新は提供しません。投稿・返信は SDK の `postMessage` で `POST /api/apps/v1/messages` を呼びます。HTTP は各 POST、stdio は最初のツール呼び出しで `GET /api/apps/v1/auth` を使って Bot のトークンか確認します。ツール呼び出しの通信待ちは15秒、Zoo から受け取る各応答は2 MiBが上限です。App API の上限はインストール単位で毎分120リクエストです。
+読み取りには App API の Electric Shape を使います。各ページで `offset=now` と `log=changes_only` で位置を取り、要求件数に1件を足した subset を取得して次ページの有無を判定します。各ページの取得は独立しており、ページをまたぐ同一スナップショットや、自動更新は提供しません。投稿・返信は SDK の `postMessage` で `POST /api/apps/v1/messages` を呼びます。本番 HTTP の書き込み先は、読み取りの API とは別のクラスタ内 Service `backend-mcp:9465` に固定しています。バックエンドは `MCP_INTERNAL_PORT` を設定した環境でだけ専用ポートを開き、本番の NetworkPolicy は MCP の Pod からの TCP 接続を許可します。専用ポートでも Bot トークンを検証し、既存のスコープと参加条件を適用します。HTTP は各 POST、stdio は最初のツール呼び出しで `GET /api/apps/v1/auth` を使って Bot のトークンか確認します。ツール呼び出しの通信待ちは15秒、Zoo から受け取る各応答は2 MiBが上限です。App API の上限はインストール単位で毎分120リクエストです。
 
 暗号化チャンネルは対象外です。App API のチャンネル Shape は暗号化チャンネルを除き、メッセージ Shape もその本文へのアクセスを拒否します。この MCP サーバーは E2EE 端末の登録や暗号化・復号を行わないため、暗号化チャンネルへの投稿・返信もできません。
 

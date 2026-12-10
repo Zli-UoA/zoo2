@@ -95,6 +95,47 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+const appName = "Zooリリースアシスタント".repeat(4);
+
+export const McpAttribution: Story = {
+  render: (args) => (
+    <div className="w-72 max-w-full">
+      <MessageRow
+        {...args}
+        item={{ ...item, message: { ...item.message, mcp_app_name: appName } }}
+      />
+      <MessageRow
+        {...args}
+        item={{
+          ...item,
+          message: {
+            ...item.message,
+            id: "reply",
+            parent_id: item.message.id,
+            mcp_app_name: appName,
+          },
+        }}
+      />
+      <MessageRow {...args} item={{ ...item, message: { ...item.message, id: "ordinary" } }} />
+    </div>
+  ),
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const label =
+      globals.locale === "en" ? `Posted from ${appName}` : `${appName}から投稿されました`;
+    const notes = await canvas.findAllByText(label);
+    await expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      await expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth);
+    }
+  }),
+};
+
+export const McpAttributionDark: Story = {
+  ...McpAttribution,
+  globals: { theme: "dark", locale: "en" },
+};
+
 export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },
 };

@@ -1,6 +1,7 @@
 export { EVENT_TYPES, type EventType } from "./events.ts";
 export * from "./components.ts";
 import type { ComponentDocument, SelectOption } from "./components.ts";
+import { waitForShared } from "./abort.ts";
 export interface Credentials { access_token: string; refresh_token: string; expires_in?: number }
 export interface AppEvent { id: string; version: 1; type: string; actor_id: string | null; channel_id?: string | null; subject_user_id?: string | null; data: Record<string, unknown> }
 export interface Delivery { delivery_id: string; ack_token: string; event: AppEvent; attempt: number }
@@ -30,7 +31,8 @@ export class ZooApp {
     this.credentials = "accessToken" in options ? { access_token: options.accessToken } : options.credentials;
     this.fetcher = options.fetch ?? fetch;
   }
-  private async refresh() {
+  private async refresh(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     this.refreshPromise ??= (async () => {
       const response = await this.fetcher(`${this.base}/api/apps/oauth/token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: this.credentials.refresh_token }) });
       if (!response.ok) throw new ZooError(response.status, "Could not refresh app credentials");
@@ -38,14 +40,14 @@ export class ZooApp {
       this.credentials = credentials;
       if ("credentials" in this.options) await this.options.saveCredentials?.(credentials);
     })().finally(() => { this.refreshPromise = undefined; });
-    await this.refreshPromise;
+    await waitForShared(this.refreshPromise, signal);
   }
   async request<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//")) throw new Error("An API path is required");
     for (let attempt = 0; attempt < 3; attempt++) {
       const access = this.credentials.access_token;
       const response = await this.fetcher(`${this.base}/api/apps/v1${path}`, { method, signal, headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-      if (response.status === 401 && attempt < 2 && "credentials" in this.options) { if (this.credentials.access_token === access) await this.refresh(); continue; }
+      if (response.status === 401 && attempt < 2 && "credentials" in this.options) { if (this.credentials.access_token === access) await this.refresh(signal); continue; }
       if (response.status === 429 && attempt < 2) { await delay(Math.min(60, Number(response.headers.get("retry-after")) || 1) * 1000, signal); continue; }
       const value: unknown = await response.json();
       if (!response.ok) throw new ZooError(response.status, typeof value === "object" && value && "error" in value ? String(value.error) : "Zoo API request failed", value);
@@ -112,7 +114,7 @@ export class ZooApp {
     for(let attempt=0;attempt<2;attempt++) {
       const access=this.credentials.access_token;
       const response = await this.fetcher(`${this.base}/api/apps/v1${path}`, { headers: { authorization: `Bearer ${access}` }, signal });
-      if (response.status === 401 && attempt===0 && "credentials" in this.options) { if(this.credentials.access_token===access) await this.refresh(); continue; }
+      if (response.status === 401 && attempt===0 && "credentials" in this.options) { if(this.credentials.access_token===access) await this.refresh(signal); continue; }
       if (!response.ok) throw new ZooError(response.status, "Shape request failed");
       return response;
     }

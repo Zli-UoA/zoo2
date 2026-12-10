@@ -318,6 +318,7 @@
     "description": "Select a channel from the list to view the conversation."
   },
   "messages": {
+    "mcpPostedBy": "Posted from {{app}}",
     "loadingOlder": "Loading older messages…",
     "typing": "{{names}} typing…",
     "typingSeparator": ", ",

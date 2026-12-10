@@ -97,7 +97,32 @@ async fn main() -> anyhow::Result<()> {
     let emoji_worker = tokio::spawn(backend::emoji_service::worker(state.clone()));
     let thread_archive_worker = tokio::spawn(backend::routes::threads::worker(state.clone()));
     let e2ee_worker = tokio::spawn(backend::routes::e2ee::worker(state.clone()));
-    let app = create_router(state);
+    let app = create_router(state.clone());
+    let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
+    let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        let addr: SocketAddr = format!("{}:{port}", config.host).parse()?;
+        anyhow::ensure!(
+            addr.port() != 0 && addr.port() != config.port,
+            "MCP_INTERNAL_PORT must be separate from the public API port"
+        );
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let router = backend::apps::api::mcp_write_router(state);
+        Some(tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = mcp_stopped.wait_for(|stopped| *stopped).await;
+                })
+                .await
+            {
+                tracing::error!(%error, "MCP internal listener stopped");
+            }
+        }))
+    } else {
+        None
+    };
 
     let (metrics_stop_tx, mut metrics_stop_rx) = tokio::sync::watch::channel(false);
     let metrics_server =
@@ -130,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_signal().await;
         // 接続の終了を待つ間も、取り込みは先に手放す (待つ間に強制終了されると、attempts を消費する)
         let _ = slack_import_stop.send(true);
+        let _ = mcp_stop.send(true);
     })
     .await?;
 
@@ -153,6 +179,9 @@ async fn main() -> anyhow::Result<()> {
         worker.abort();
     }
     thread_archive_worker.abort();
+    if let Some(handle) = mcp_server {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
     if let Some(handle) = metrics_server
         && tokio::time::timeout(std::time::Duration::from_secs(5), handle)
             .await

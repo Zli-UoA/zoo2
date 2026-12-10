@@ -7,13 +7,18 @@ import { createZoo, isAccessToken, REQUEST_TIMEOUT_MS } from "./zoo.ts";
 
 export const PUBLIC_ORIGIN = "https://api.zli.chat";
 // The Zoo API and MCP endpoint are the same first-party resource. The only
-// destination for a Zoo App token is the production backend's ClusterIP service.
+// destinations for a Zoo App token are the production backend's ClusterIP services.
 export const ZOO_BACKEND = "http://backend.zoo2.svc.cluster.local:8000";
+export const ZOO_MCP_BACKEND = "http://backend-mcp.zoo2.svc.cluster.local:9465";
 const MAX_BODY_BYTES = 128 * 1024;
 const PRIVATE_RESPONSE = "private, no-store, no-transform";
 const logError = () => console.error("Zoo MCP HTTP transport error.");
 
-export function createHttpServer({ baseUrl = ZOO_BACKEND, origin = PUBLIC_ORIGIN } = {}) {
+export function createHttpServer({
+  baseUrl = ZOO_BACKEND,
+  postUrl = baseUrl,
+  origin = PUBLIC_ORIGIN,
+}: { baseUrl?: string; postUrl?: string; origin?: string } = {}) {
   const host = new URL(origin).host;
   const handle = toNodeHandler({
     async fetch(request) {
@@ -27,7 +32,7 @@ export function createHttpServer({ baseUrl = ZOO_BACKEND, origin = PUBLIC_ORIGIN
 
       const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const signal = AbortSignal.any([request.signal, deadline]);
-      const zoo = createZoo({ baseUrl, accessToken: token });
+      const zoo = createZoo({ baseUrl, accessToken: token }, postUrl, signal);
       let auth;
       try {
         auth = await zoo.verifyBotToken(signal);

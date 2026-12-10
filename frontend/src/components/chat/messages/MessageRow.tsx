@@ -647,6 +647,11 @@ export function MessageRow({
                       ) : null
                     }
                   />
+                  {message.mcp_app_name && !message.deleted_at ? (
+                    <p className="text-xs text-muted-foreground wrap-anywhere">
+                      {t("messages.mcpPostedBy", { app: message.mcp_app_name })}
+                    </p>
+                  ) : null}
                 </>
               )}
               {/* 暗号化チャンネルでは、サーバーの添付の行（encrypted.bin）ではなく、復号した本文の

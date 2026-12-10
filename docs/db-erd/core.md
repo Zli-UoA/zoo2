@@ -346,6 +346,7 @@ erDiagram
       text app_attachments
       text app_unfurls
       text app_origin_id FK
+      character_varying(80) mcp_app_name
       text message_kind
       boolean broadcast
       text metadata

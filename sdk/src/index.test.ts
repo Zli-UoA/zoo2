@@ -36,6 +36,38 @@ test("refreshes credentials and retains the message id across a retry",async()=>
  assert.equal(messages[0].id,messages[1].id);assert.equal(message.id,messages[0].id);assert.equal(saved,true);
 });
 
+test("a cancelled write stops waiting for the shared refresh", { timeout: 5_000 }, async () => {
+  const refreshStarted = Promise.withResolvers<void>();
+  const finishRefresh = Promise.withResolvers<Response>();
+  let refreshes = 0;
+  const client = new ZooApp({
+    baseUrl: "https://zoo.example",
+    credentials: { access_token: "old", refresh_token: "refresh" },
+    fetch: async (url, init) => {
+      if (String(url).endsWith("/oauth/token")) {
+        refreshes++;
+        refreshStarted.resolve();
+        return finishRefresh.promise;
+      }
+      if (new Headers(init?.headers).get("authorization") === "Bearer old") {
+        return Response.json({ error: "expired" }, { status: 401 });
+      }
+      return Response.json({ data: { id: JSON.parse(String(init?.body)).id }, txid: "42" });
+    },
+  });
+  const controller = new AbortController();
+  const input = { channel_id: "channel", content: "test" };
+  const first = client.postMessage({ ...input, id: "first" }, controller.signal);
+  const rejected = assert.rejects(first, { name: "AbortError" });
+  await refreshStarted.promise;
+  const second = client.postMessage({ ...input, id: "second" });
+  controller.abort();
+  await rejected;
+  finishRefresh.resolve(Response.json({ access_token: "new", refresh_token: "rotated" }));
+  assert.deepEqual(await second, { id: "second" });
+  assert.equal(refreshes, 1);
+});
+
 test("does not refresh a static access token on REST or Shape errors", async () => {
   const requests: string[] = [];
   const client = new ZooApp({
