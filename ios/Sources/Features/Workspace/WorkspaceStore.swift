@@ -352,7 +352,8 @@ final class WorkspaceStore {
                 return
             }
             guard active, sessionToken == token else { return }
-            directoryFailed = false
+            // 保存済みの名簿を復元しただけのときは、古い一覧の案内と再読み込みを出す。
+            directoryFailed = !fresh
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             directoryLastFresh = fresh
             if !fresh {

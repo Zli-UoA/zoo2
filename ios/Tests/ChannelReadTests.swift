@@ -149,9 +149,12 @@ struct ChannelReadTests {
         let store = workspace(harness)
         defer { store.shutdown() }
         await store.refresh()
-        try await Task.sleep(for: .milliseconds(2500))
+        // 先読みの最初の要求を待つ（0 回で通らないようにする）。
+        for _ in 0..<100 where requests.withLock({ $0[readChannel.id] ?? 0 }) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(requests.withLock { $0[readChannel.id] ?? 0 } == 1)
         // 403 を受けた後に 1 秒ごとの再試行をしない（20 秒の上限まで接続を繰り返さない）。
-        #expect(requests.withLock { $0[readChannel.id] ?? 0 } <= 1)
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(requests.withLock { $0[readChannel.id] ?? 0 } == 1)
     }
 
     @Test("最新の親投稿を1件取得し、そのIDを既読APIへ送る")
