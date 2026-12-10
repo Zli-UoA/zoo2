@@ -7,7 +7,67 @@ struct MessageFeedRequest: Equatable, Sendable {
     /// 暗号化チャンネル。復号した本文は保存しない。暗号文の行もオフラインの記録に残さない（#685）。
     var encrypted = false
     var memory: MessageFeedMemory? = nil
+    /// 購読を保ったまま、取得する窓（親投稿ごと）と指定の投稿を変える。ないときは上の値から作る。
+    var demand: MessageFeedDemand? = nil
     var key: String { parentID ?? "root" }
+}
+
+/// 取得したい窓と、取得しておきたい投稿。ページ送り・スレッドの開閉では購読を張り直さず、この需要だけを変える。
+@MainActor final class MessageFeedDemand: Equatable {
+    struct Window: Equatable { var parentID: String?; var limit: Int }
+    private(set) var windows: [String: Window] = [:]
+    private(set) var focusIDs: Set<String> = []
+    /// 表示中のスレッド（親投稿）。nil は本流。
+    private(set) var activeParentID: String?
+    private(set) var revision = 0
+    let changes: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    nonisolated static func == (lhs: MessageFeedDemand, rhs: MessageFeedDemand) -> Bool { lhs === rhs }
+
+    init(limit: Int = 50, parentID: String? = nil, focusID: String? = nil) {
+        (changes, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        activeParentID = parentID
+        windows[parentID ?? "root"] = Window(parentID: parentID, limit: limit)
+        if parentID != nil { windows["root"] = Window(parentID: nil, limit: limit) }
+        if let focusID { focusIDs.insert(focusID) }
+        if let parentID { focusIDs.insert(parentID) }
+    }
+
+    convenience init(_ request: MessageFeedRequest) {
+        self.init(limit: request.limit, parentID: request.parentID, focusID: request.focusID)
+    }
+
+    var activeKey: String { activeParentID ?? "root" }
+
+    /// 窓の件数を増やす（減らさない）。
+    func want(parentID: String?, limit: Int) {
+        let key = parentID ?? "root"
+        if let current = windows[key], current.limit >= limit { return }
+        windows[key] = Window(parentID: parentID, limit: limit)
+        changed()
+    }
+
+    func activate(parentID: String?, limit: Int, focusID: String?) {
+        var touched = false
+        if activeParentID != parentID { activeParentID = parentID; touched = true }
+        let key = parentID ?? "root"
+        if (windows[key]?.limit ?? 0) < limit { windows[key] = Window(parentID: parentID, limit: limit); touched = true }
+        var ids = Set([focusID, parentID].compactMap { $0 })
+        ids.formUnion(focusIDs)
+        if ids != focusIDs { focusIDs = ids; touched = true }
+        if touched { changed() }
+    }
+
+    /// 同期の取り直し後は、本流と表示中のスレッドの窓だけを取り直す。
+    func prune() {
+        windows = windows.filter { $0.key == "root" || $0.key == activeKey }
+    }
+
+    /// 読み取りの開始直前に、届いていた需要を取りこぼさないよう起こす。
+    func nudge() { continuation.yield() }
+    private func changed() { revision += 1; continuation.yield() }
+    func finish() { continuation.finish() }
 }
 
 /// 表示中の暗号化履歴だけを保持し、追加取得で既読のページを取り直さない。
@@ -49,6 +109,8 @@ struct MessageFeedSnapshot: Sendable {
     var persisted = true
     var hasMore = false
     var loadedLimit = 0
+    /// 親投稿ごとの窓の状態（本流は "root"）。
+    var windows: [String: MessageWindow] = [:]
 }
 
 struct MessageWindow: Codable, Sendable, Equatable {
@@ -194,6 +256,23 @@ extension JSONValue {
     var text: String? { if case .string(let value) = self { value } else { nil } }
 }
 
+/// 同期状態を参照型で持つ。取得の往復（await）をまたいで書き込み権を持たず、ライブ更新と窓の取得を交互に進める。
+@MainActor final class MessageStateBox {
+    var value: MessageSyncState { didSet { revision += 1 } }
+    private(set) var revision = 0
+    /// 窓の取得中は、届いたライブ更新を貯めて、窓の更新後に適用する。
+    var busy = 0
+    var buffered: [(Data, HTTPURLResponse)] = []
+    /// ライブの読み取り中。窓の追加取得はこの間だけ、読み取りと並行して行う。
+    var reading = false
+    var job: Task<Void, Never>?
+    var readTask: Task<ElectricReadResult, Error>?
+    var demandFailure: Error?
+    var lookedUp: Set<String> = []
+    var lookupHandle: String?
+    init(_ value: MessageSyncState) { self.value = value; lookupHandle = value.shape.handle }
+}
+
 @MainActor
 struct MessageSync {
     let api: APIClient
@@ -202,6 +281,11 @@ struct MessageSync {
     var key: String { "messages-v1:" + channelID }
 
     func observe(_ request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws {
+        // 窓の追加取得を並行して進めるため、表示への通知を別のタスクからも呼べるようにする（呼び出しの間だけ有効）。
+        try await withoutActuallyEscaping(receive) { receive in try await observeFeed(request, receive: receive) }
+    }
+
+    private func observeFeed(_ request: MessageFeedRequest, receive: @escaping @MainActor (MessageFeedSnapshot) -> Void) async throws {
         let version = sync.channelVersion(channelID)
         try sync.check(channelID: channelID, channelVersion: version)
         let memory = request.encrypted ? request.memory : nil
@@ -215,9 +299,10 @@ struct MessageSync {
                 if error is CancellationError || error is SyncInvalidation { throw error }
             }
         }
-        var state = restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState()
-        var windowRequest = request
-        windowRequest.limit = max(request.limit, restored?.windows[request.key]?.limit ?? 0)
+        let demand = request.demand ?? MessageFeedDemand(request)
+        // 保存済みの窓の件数までは、取り直さずに維持する。
+        for (key, window) in demand.windows { demand.want(parentID: window.parentID, limit: restored?.windows[key]?.limit ?? 0) }
+        let box = MessageStateBox(restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState())
         var savedState = restored
         var retrySaveAfter = ContinuousClock.now
         @MainActor func persist(_ value: MessageSyncState) async throws {
@@ -235,36 +320,40 @@ struct MessageSync {
         }
         var committedState: MessageSyncState?
         var visibleSnapshot: MessageFeedSnapshot?
+        @MainActor func snapshot(_ value: MessageSyncState, messages: [Message]?, fromCache: Bool, settled: Bool, persisted: Bool) -> MessageFeedSnapshot {
+            let active = value.windows[demand.activeKey]
+            return MessageFeedSnapshot(messages: messages, fromCache: fromCache, settled: settled, persisted: persisted,
+                                       hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows)
+        }
         @MainActor func publish(_ value: MessageSyncState, fromCache: Bool) async throws {
             let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
             let saved = fromCache || request.encrypted || savedState == value
-            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: fromCache, persisted: saved,
-                                               hasMore: value.windows[request.key]?.hasMore ?? true,
-                                               loadedLimit: value.windows[request.key]?.limit ?? 0)
+            let next = snapshot(value, messages: messages, fromCache: fromCache, settled: true, persisted: saved)
             committedState = value
-            visibleSnapshot = snapshot
-            receive(snapshot)
+            visibleSnapshot = next
+            receive(next)
         }
         // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
         @MainActor func publishEarly(_ value: MessageSyncState) async throws {
             let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
             try sync.check(channelID: channelID, channelVersion: version)
-            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: false, settled: false,
-                                               hasMore: value.windows[request.key]?.hasMore ?? true,
-                                               loadedLimit: value.windows[request.key]?.limit ?? 0)
-            visibleSnapshot = snapshot
-            receive(snapshot)
+            let next = snapshot(value, messages: messages, fromCache: false, settled: false, persisted: true)
+            visibleSnapshot = next
+            receive(next)
         }
         @MainActor func refetch(_ reset: MessageSyncState) async throws {
-            if !request.encrypted, var committedState, var snapshot = visibleSnapshot {
-                if !snapshot.fromCache {
-                    snapshot.fromCache = true
-                    visibleSnapshot = snapshot
-                    receive(snapshot)
+            demand.prune()
+            if !request.encrypted, var committedState, var visible = visibleSnapshot {
+                if !visible.fromCache {
+                    visible.fromCache = true
+                    visibleSnapshot = visible
+                    receive(visible)
                 }
-                windowRequest.limit = max(windowRequest.limit, snapshot.loadedLimit)
+                for window in visible.windows.values where demand.windows[window.parentID ?? "root"] != nil {
+                    demand.want(parentID: window.parentID, limit: window.limit)
+                }
                 committedState.needsRefetch = true
                 try await persist(committedState)
             } else {
@@ -272,94 +361,178 @@ struct MessageSync {
                 receive(MessageFeedSnapshot(messages: nil))
             }
         }
+        /// ライブの 1 回分を反映して表示する。反映の間に窓の取得が状態を変えたら、最新の状態から計算し直す。
+        @MainActor func commitLive(_ data: Data, _ response: HTTPURLResponse, buffering: Bool) async throws {
+            while true {
+                let revision = box.revision
+                let next = try await updateMessageState(box.value, data: data, response: response)
+                try sync.check(channelID: channelID, channelVersion: version)
+                if buffering, box.busy > 0 { box.buffered.append((data, response)); return }
+                guard revision == box.revision else { continue }
+                box.value = next
+                if next.shape.isLive {
+                    try await publish(next, fromCache: false)
+                } else if next.shape.offset == "now" {
+                    box.lookedUp.removeAll()
+                    try await refetch(next)
+                }
+                return
+            }
+        }
+        /// 需要のある窓と投稿を取得する（取得済みは何もしない）。ライブの読み取りとは並行しない（または更新を貯めた上で行う）。
+        @MainActor func fulfill() async throws {
+            while true {
+                let revision = demand.revision
+                for window in demand.windows.values.sorted(by: { $0.parentID == nil && $1.parentID != nil }) {
+                    try await loadWindow(window.parentID, limit: window.limit, box: box)
+                }
+                if box.lookupHandle != box.value.shape.handle {
+                    box.lookedUp.removeAll()
+                    box.lookupHandle = box.value.shape.handle
+                }
+                for id in demand.focusIDs.sorted() where !box.lookedUp.contains(id) {
+                    try await loadMessage(id, box: box)
+                    box.lookedUp.insert(id)
+                }
+                if revision == demand.revision { return }
+            }
+        }
+        /// 読み取り中に需要が増えたとき、購読を保ったまま追加の窓を取得し、貯めたライブ更新を窓の更新後に反映する。
+        @MainActor func serveDemand() async {
+            guard box.reading, box.job == nil, box.value.shape.handle != nil, box.value.shape.offset != "now" else { return }
+            let job = Task { @MainActor in
+                box.busy += 1
+                do {
+                    let before = box.revision
+                    try await fulfill()
+                    let fetched = box.revision != before
+                    try sync.check(channelID: channelID, channelVersion: version)
+                    // 貯めた更新を順に反映する（反映中に届いた更新も、順序を守るため貯める）。
+                    while !box.buffered.isEmpty {
+                        let (data, response) = box.buffered.removeFirst()
+                        try await commitLive(data, response, buffering: false)
+                    }
+                    // 取得した窓があるときだけ、新しい窓を表示へ反映する（需要が満たされていれば通知しない）。
+                    if fetched, box.value.shape.isLive { try await publish(box.value, fromCache: false) }
+                } catch {
+                    if !(error is CancellationError) { box.demandFailure = error; box.readTask?.cancel() }
+                }
+                box.buffered.removeAll()
+                box.busy -= 1
+                box.job = nil
+            }
+            box.job = job
+            await job.value
+        }
         if let restored, restored.shape.isLive {
             try await publish(restored, fromCache: true)
         }
-        state.shape.isLive = false
+        let demandListener = Task { @MainActor in
+            for await _ in demand.changes where !Task.isCancelled { await serveDemand() }
+        }
+        // 通知（非エスケープの receive）を呼ぶタスクは、ここを抜ける前にすべて終わらせる。
+        @MainActor func cleanup() async {
+            demandListener.cancel(); demand.finish()
+            box.job?.cancel(); box.readTask?.cancel()
+            await demandListener.value
+            await box.job?.value
+            _ = try? await box.readTask?.value
+        }
+        box.value.shape.isLive = false
         var sseFailures = 0
         var catchingUp = true
-        var lookedUpMessages: Set<String> = []
-        var lookupHandle = state.shape.handle
         var publishesEarly = false
+        func resetAll() async throws {
+            box.value = MessageSyncState()
+            catchingUp = true
+            box.lookedUp.removeAll()
+            publishesEarly = false
+            try await refetch(box.value)
+            try await Task.sleep(for: .milliseconds(500))
+        }
         do {
             while !Task.isCancelled {
                 try sync.check(channelID: channelID, channelVersion: version)
-                if state.shape.handle == nil || state.shape.offset == "now" {
-                    let request = try await api.request("api/shapes/messages", query: state.query.merging(["channel_id": channelID]) { _, new in new })
+                if box.value.shape.handle == nil || box.value.shape.offset == "now" {
+                    let request = try await api.request("api/shapes/messages", query: box.value.query.merging(["channel_id": channelID]) { _, new in new })
                     let (data, response) = try await api.transport.send(request)
-                    state = try await updateMessageState(state, data: data, response: response)
+                    box.value = try await updateMessageState(box.value, data: data, response: response)
                     publishesEarly = true
-                    if state.shape.handle == nil || state.shape.offset == "now" {
+                    if box.value.shape.handle == nil || box.value.shape.offset == "now" {
                         try await Task.sleep(for: .milliseconds(500))
                         continue
                     }
                 }
                 do {
-                    try await loadWindow(windowRequest, state: &state)
-                    if lookupHandle != state.shape.handle {
-                        lookedUpMessages.removeAll()
-                        lookupHandle = state.shape.handle
-                    }
-                    for id in [request.focusID, request.parentID].compactMap({ $0 }) where !lookedUpMessages.contains(id) {
-                        try await loadMessage(id, state: &state)
-                        lookedUpMessages.insert(id)
-                    }
-                    if publishesEarly, state.shape.handle != nil {
+                    try await fulfill()
+                    if publishesEarly, box.value.shape.handle != nil {
                         publishesEarly = false
-                        try await publishEarly(state)
+                        try await publishEarly(box.value)
                     }
                 } catch MessageSyncError.reset {
-                    state = MessageSyncState()
-                    catchingUp = true
-                    lookedUpMessages.removeAll()
-                    publishesEarly = false
-                    try await refetch(state)
-                    try await Task.sleep(for: .milliseconds(500))
+                    try await resetAll()
                     continue
                 }
-                var query = state.query
+                var query = box.value.query
                 query["channel_id"] = channelID
                 if catchingUp { query["live"] = nil; query["cursor"] = nil }
-                let useSSE = !catchingUp && state.shape.isLive && sseFailures < 3
+                let useSSE = !catchingUp && box.value.shape.isLive && sseFailures < 3
                 let started = ContinuousClock.now
                 do {
-                    let transportResult = try await ElectricTransport(api: api).read("api/shapes/messages", query: query, sse: useSSE) { data, response in
-                        let next = try await updateMessageState(state, data: data, response: response)
-                        try sync.check(channelID: channelID, channelVersion: version)
-                        if next.shape.isLive {
-                            try await publish(next, fromCache: false)
-                        } else if next.shape.offset == "now" {
-                            lookedUpMessages.removeAll()
-                            try await refetch(next)
+                    let reading = Task { @MainActor in
+                        try await ElectricTransport(api: api).read("api/shapes/messages", query: query, sse: useSSE) { data, response in
+                            try await commitLive(data, response, buffering: true)
                         }
-                        state = next
                     }
+                    box.readTask = reading
+                    box.reading = true
+                    // 読み取りの前に届いた需要は fulfill が取得済み。ここから先に届く需要は serveDemand が受ける。
+                    demand.nudge()
+                    let transportResult: ElectricReadResult
+                    do {
+                        transportResult = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
+                    } catch {
+                        box.reading = false
+                        await box.job?.value
+                        if let failure = box.demandFailure { box.demandFailure = nil; throw failure }
+                        throw error
+                    }
+                    box.reading = false
+                    await box.job?.value
+                    if let failure = box.demandFailure { box.demandFailure = nil; throw failure }
                     if case .longPolling = transportResult { sseFailures = 3 }
+                } catch MessageSyncError.reset {
+                    try await resetAll()
+                    continue
                 } catch where useSSE && isSSETransportFailure(error) && !Task.isCancelled {
                     sseFailures += 1
                     try await Task.sleep(for: .seconds(1))
                     continue
                 }
-                catchingUp = !state.shape.isLive
+                catchingUp = !box.value.shape.isLive
                 if useSSE && sseFailures < 3 { sseFailures = started.duration(to: .now) < .seconds(1) ? sseFailures + 1 : 0 }
                 try await Task.sleep(for: .milliseconds(250))
             }
         } catch {
+            await cleanup()
             try sync.check(channelID: channelID, channelVersion: version)
             if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 {
                 try await sync.revokeChannel(channelID)
             }
             throw error
         }
+        await cleanup()
         throw CancellationError()
     }
 
-    private func loadWindow(_ request: MessageFeedRequest, state: inout MessageSyncState) async throws {
-        var window = state.windows[request.key] ?? MessageWindow(parentID: request.parentID)
-        while window.limit < request.limit && window.hasMore {
+    private func loadWindow(_ parentID: String?, limit: Int, box: MessageStateBox) async throws {
+        let key = parentID ?? "root"
+        while true {
+            var window = box.value.windows[key] ?? MessageWindow(parentID: parentID)
+            guard window.limit < limit && window.hasMore else { return }
             var parameters: [String: String] = [:]
             var predicates = ["deleted_at IS NULL"]
-            if let parent = request.parentID {
+            if let parent = parentID {
                 guard MessageLinks.validID(parent) else { throw ZooError.invalidResponse }
                 parameters["1"] = parent
                 predicates.append("parent_id = $1")
@@ -371,7 +544,7 @@ struct MessageSync {
                 parameters[String(idIndex)] = id
                 predicates.append("(created_at < $\(dateIndex) OR (created_at = $\(dateIndex) AND id < $\(idIndex)))")
             }
-            let values = try await subset(where: predicates.joined(separator: " AND "), parameters: parameters, limit: 50, state: &state)
+            let values = try await subset(where: predicates.joined(separator: " AND "), parameters: parameters, limit: 50, box: box)
             let sorted = values.sorted {
                 let left = $0["created_at"]?.text ?? "", right = $1["created_at"]?.text ?? ""
                 return left == right ? ($0["id"]?.text ?? "") > ($1["id"]?.text ?? "") : left > right
@@ -383,23 +556,23 @@ struct MessageSync {
             }
             window.limit += 50
             window.hasMore = values.count == 50
-            state.windows[request.key] = window
+            box.value.windows[key] = window
         }
     }
 
-    private func loadMessage(_ id: String, state: inout MessageSyncState) async throws {
+    private func loadMessage(_ id: String, box: MessageStateBox) async throws {
         guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
-        if state.shape.rows.values.contains(where: { $0["id"]?.text == id }) { return }
-        let rows = try await subset(where: "id = $1", parameters: ["1": id], limit: 1, state: &state)
+        if box.value.shape.rows.values.contains(where: { $0["id"]?.text == id }) { return }
+        let rows = try await subset(where: "id = $1", parameters: ["1": id], limit: 1, box: box)
         if let parent = rows.first?["parent_id"]?.text, parent != id,
-           !state.shape.rows.values.contains(where: { $0["id"]?.text == parent }) {
-            _ = try await subset(where: "id = $1", parameters: ["1": parent], limit: 1, state: &state)
+           !box.value.shape.rows.values.contains(where: { $0["id"]?.text == parent }) {
+            _ = try await subset(where: "id = $1", parameters: ["1": parent], limit: 1, box: box)
         }
     }
 
     private func subset(where predicate: String, parameters: [String: String], limit: Int,
-                        state: inout MessageSyncState) async throws -> [[String: JSONValue]] {
-        var query = state.query
+                        box: MessageStateBox) async throws -> [[String: JSONValue]] {
+        var query = box.value.query
         query["live"] = nil; query["cursor"] = nil
         query["channel_id"] = channelID
         query["subset__where"] = predicate
@@ -410,7 +583,8 @@ struct MessageSync {
         let (data, response) = try await api.transport.send(request)
         try sync.check(channelID: channelID)
         if response.statusCode == 409 { throw MessageSyncError.reset }
-        return try state.addSnapshot(data, response: response)
+        // 応答を受けた後の同期処理で状態へ反映する（往復の間は状態を借りない）。
+        return try box.value.addSnapshot(data, response: response)
     }
 }
 

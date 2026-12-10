@@ -28,7 +28,9 @@ final class ConversationStore {
     private(set) var loadingOlder = false
     private(set) var historyRevision = 0
     private var pendingHistoryKey: String?
-    private var feedRequest = MessageFeedRequest()
+    private var pendingHistoryLimit = 0
+    /// 取得する窓と指定の投稿。ページ送り・スレッドの開閉は、購読を張り直さずにこの需要だけを変える。
+    @ObservationIgnored private var feedDemand = MessageFeedDemand()
     @ObservationIgnored private let feedMemory = MessageFeedMemory()
     private var pageLimits: [String: Int] = [:]
     private var morePages: [String: Bool] = [:]
@@ -45,7 +47,10 @@ final class ConversationStore {
     var sendErrors: [String: String] = [:]
     var actionError: String?
     var focusedMessageID: String? {
-        didSet { followsFocusedMessageToLatest = false }
+        didSet {
+            followsFocusedMessageToLatest = false
+            feedDemand.activate(parentID: feedDemand.activeParentID, limit: pageLimits[feedDemand.activeKey] ?? 50, focusID: focusedMessageID)
+        }
     }
     private(set) var followsFocusedMessageToLatest = false
     /// 暗号化チャンネルの復号と送信（#685）。ないとき（プレビューなど）は、暗号化チャンネルを開けない。
@@ -318,9 +323,10 @@ final class ConversationStore {
 
     /// 今の購読の要求（`run` が `encrypted` を足して渡すので、同じ条件で比べる）。
     private var currentFeedRequest: MessageFeedRequest {
-        var request = feedRequest
+        var request = MessageFeedRequest()
         request.encrypted = channel.encrypted == true
         request.memory = feedMemory
+        request.demand = feedDemand
         return request
     }
 
@@ -340,14 +346,16 @@ final class ConversationStore {
                     guard self.active, !Task.isCancelled, self.streamGeneration == epoch else { return }
                     self.showingCachedMessages = update.fromCache
                     self.feedSettled = update.settled
-                    self.morePages[request.key] = update.hasMore
-                    self.pageLimits[request.key] = max(self.pageLimits[request.key] ?? 50, update.loadedLimit)
-                    if !update.fromCache, update.messages != nil, self.pendingHistoryKey == request.key,
-                       request == self.currentFeedRequest {
+                    for (key, window) in update.windows {
+                        self.morePages[key] = window.hasMore
+                        self.pageLimits[key] = max(self.pageLimits[key] ?? 50, window.limit)
+                    }
+                    if !update.fromCache, update.messages != nil, let key = self.pendingHistoryKey,
+                       (update.windows[key]?.limit ?? 0) >= self.pendingHistoryLimit {
                         self.historyRevision += 1
                         self.pendingHistoryKey = nil
                     }
-                    if !update.fromCache { self.loadingOlder = false }
+                    if !update.fromCache, self.pendingHistoryKey == nil { self.loadingOlder = false }
                     if let snapshot = update.messages {
                         self.apply(snapshot)
                         if !update.fromCache { self.acceptFreshSnapshot(&writesAtStart, isFallback: false) }
@@ -379,23 +387,22 @@ final class ConversationStore {
     }
 
     func selectFeed(parentID: String?) {
-        let request = MessageFeedRequest(parentID: parentID, limit: pageLimits[parentID ?? "root"] ?? 50, focusID: focusedMessageID)
-        guard request != feedRequest else { return }
-        if request.parentID != feedRequest.parentID { loadingOlder = false; pendingHistoryKey = nil }
-        feedRequest = request
+        if parentID != feedDemand.activeParentID { loadingOlder = false; pendingHistoryKey = nil }
+        feedDemand.activate(parentID: parentID, limit: pageLimits[parentID ?? "root"] ?? 50, focusID: focusedMessageID)
     }
 
     func hasOlder(parentID: String?) -> Bool { morePages[parentID ?? "root"] ?? false }
 
     func loadOlder(parentID: String?) {
         guard active, !blocked, !loading, !loadingOlder, !showingCachedMessages, syncError == nil,
-              feedRequest.parentID == parentID, hasOlder(parentID: parentID) else { return }
+              feedDemand.activeParentID == parentID, hasOlder(parentID: parentID) else { return }
         loadingOlder = true
         let key = parentID ?? "root"
         pendingHistoryKey = key
         pageLimits[key] = (pageLimits[key] ?? 50) + 50
-        feedRequest = MessageFeedRequest(parentID: parentID, limit: pageLimits[key]!, focusID: focusedMessageID)
-        syncRequest = UUID()
+        pendingHistoryLimit = pageLimits[key]!
+        // 購読は張り直さず、窓の需要だけを増やす。
+        feedDemand.want(parentID: parentID, limit: pageLimits[key]!)
     }
 
     func retryAccess() {
@@ -777,7 +784,7 @@ final class ConversationStore {
         // 閉じた暗号化会話に取得済みの履歴を蓄積させず、送信中の処理と下書きは維持する。
         streamGeneration = UUID()
         feedMemory.reset()
-        feedRequest = MessageFeedRequest()
+        feedDemand = MessageFeedDemand()
         pageLimits = [:]; morePages = [:]; pendingHistoryKey = nil
         loadingOlder = false; showingCachedMessages = false; feedSettled = true; loading = true
         syncError = nil; focusedMessageID = nil

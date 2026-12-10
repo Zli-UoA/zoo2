@@ -17,8 +17,6 @@ struct ConversationSync: ViewModifier {
     private struct MessageScope: Equatable {
         let channelID: String
         let requestID: UUID
-        let parentID: String?
-        let focusID: String?
     }
 
     private var typingScope: TypingScope? {
@@ -32,10 +30,19 @@ struct ConversationSync: ViewModifier {
     }
 
     private var activeConversation: ConversationStore? {
-        guard scenePhase == .active, let id = workspace.path.last?.channelID,
+        guard scenePhase == .active else { return nil }
+        return openConversation
+    }
+
+    private var openConversation: ConversationStore? {
+        guard let id = workspace.path.last?.channelID,
               let channel = workspace.channels.first(where: { $0.id == id }) else { return nil }
         return workspace.conversation(for: channel)
     }
+
+    /// メッセージ・添付・リアクションの購読は、`.inactive`（通知センターや Siri の割り込みなど）では止めず、
+    /// バックグラウンドへ移ったときだけ止める。入力中の表示や絵文字などは `.active` のときだけ動かす。
+    private var feedConversation: ConversationStore? { scenePhase == .background ? nil : openConversation }
 
     private var feedParentID: String? {
         if case .thread(_, let parent, _) = workspace.path.last { return parent }
@@ -44,23 +51,24 @@ struct ConversationSync: ViewModifier {
 
     func body(content: Content) -> some View {
         let store = activeConversation
-        let readable = store.flatMap { !$0.blocked && ($0.channel.encrypted != true || $0.supportsEncryption) ? $0 : nil }
+        let readable = feedConversation.flatMap { !$0.blocked && ($0.channel.encrypted != true || $0.supportsEncryption) ? $0 : nil }
         let attachments = readable.flatMap { $0.needsAttachmentStream ? $0 : nil }
         let reactions = readable.flatMap { $0.needsReactionStream ? $0 : nil }
-        let authors = readable.map { Authors(channelID: $0.channel.id, ids: Set($0.messages.map(\.user_id))) }
+        let authors = (scenePhase == .active ? readable : nil).map { Authors(channelID: $0.channel.id, ids: Set($0.messages.map(\.user_id))) }
         let needsEmojiCatalog = scenePhase == .active && (store != nil || workspace.selectedTab == .notifications || workspace.selectedTab == .search)
         let typing = typingScope
-        let messageScope = readable.map { MessageScope(channelID: $0.channel.id, requestID: $0.syncRequest,
-                                                       parentID: feedParentID, focusID: $0.focusedMessageID) }
+        let messageScope = readable.map { MessageScope(channelID: $0.channel.id, requestID: $0.syncRequest) }
         content
             .task(id: typing) {
                 if let typing, let store { await store.typing.run(parentID: typing.parentID) }
             }
             .task(id: messageScope) {
                 guard let readable, let messageScope else { return }
-                readable.selectFeed(parentID: messageScope.parentID)
+                readable.selectFeed(parentID: feedParentID)
                 await readable.run()
             }
+            // スレッドの開閉は、購読を張り直さずに取得する窓だけを変える。
+            .onChange(of: feedParentID) { _, parentID in feedConversation?.selectFeed(parentID: parentID) }
             .task(id: readable?.channel.id) { if let readable { await workspace.loadMembers(channelID: readable.channel.id) } }
             // 鍵が届いた、解錠した：読めなかったメッセージを読み直す。
             .task(id: readable?.decryptionRevision) { readable?.redecrypt() }

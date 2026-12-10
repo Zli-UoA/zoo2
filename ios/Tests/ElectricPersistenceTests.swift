@@ -1889,6 +1889,77 @@ struct PersistentSyncIntegrationTests {
         #expect(subsets.withLock { $0 } == 11)
     }
 
+    @MainActor private final class FeedLog { var snapshots: [MessageFeedSnapshot] = [] }
+
+    @Test("スレッドの窓を追加しても購読を張り直さず、取得中に届いた新着は窓の更新後に反映する")
+    func demandAddsWindowWithoutReconnecting() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        state.shape.rows = ["k1": syncRow(1)]
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
+        try await sync.store(state, key: "messages-v1:" + syncChannel, channelID: syncChannel)
+        let parentID = try #require(syncRow(1)["id"]?.text)
+        let live = Mutex(0), subsets = Mutex(0)
+        let liveStarted = AsyncStream<Void>.makeStream(), releaseLive = AsyncStream<Void>.makeStream()
+        let subsetStarted = AsyncStream<Void>.makeStream(), releaseSubset = AsyncStream<Void>.makeStream()
+        defer { releaseLive.continuation.finish(); releaseSubset.continuation.finish() }
+        let reply = try JSONEncoder().encode([JSONValue.object([
+            "key": .string("k601"), "headers": .object(["operation": .string("insert")]),
+            "value": .object(syncRow(601, parent: parentID))
+        ])])
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            if query["subset__where"] != nil {
+                subsets.withLock { $0 += 1 }
+                subsetStarted.continuation.yield(())
+                for await _ in releaseSubset.stream { break }
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData([2, 3], parent: parentID))
+            }
+            if query["live"] == "true" {
+                let count = live.withLock { $0 += 1; return $0 }
+                if count == 1 {
+                    liveStarted.continuation.yield(())
+                    for await _ in releaseLive.stream { break }
+                    return (200, ["electric-handle": "h", "electric-offset": "101_0", "electric-up-to-date": "true"], reply)
+                }
+                try await Task.sleep(for: .seconds(60))
+            }
+            return (200, ["electric-handle": "h", "electric-offset": "100_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let log = FeedLog()
+        let demand = MessageFeedDemand()
+        var request = MessageFeedRequest()
+        request.demand = demand
+        let observer = Task { @MainActor in
+            try? await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(request) { log.snapshots.append($0) }
+        }
+        defer { observer.cancel() }
+        var started = liveStarted.stream.makeAsyncIterator()
+        try #require(await started.next() != nil)
+        // スレッドを開く：追加の窓だけを取得する。
+        demand.activate(parentID: parentID, limit: 50, focusID: nil)
+        var subsetStart = subsetStarted.stream.makeAsyncIterator()
+        try #require(await subsetStart.next() != nil)
+        // 窓の取得中に届いた返信は、窓の更新後に反映する（先に反映して取りこぼさない）。
+        releaseLive.continuation.yield(())
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(log.snapshots.allSatisfy { ($0.messages ?? []).allSatisfy { $0.id != syncRow(601)["id"]?.text } })
+        releaseSubset.continuation.yield(())
+        for _ in 0..<100 where !(log.snapshots.last?.messages?.contains { $0.id == syncRow(601)["id"]?.text } ?? false) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let ids = Set(log.snapshots.last?.messages?.map(\.id) ?? [])
+        #expect(ids.isSuperset(of: [2, 3, 601].compactMap { syncRow($0)["id"]?.text }))
+        #expect(subsets.withLock { $0 } == 1)
+        // 追加の窓の取得中は、ライブの接続を増やさない（最初の 1 本が応答を返すまで）。
+        #expect(live.withLock { $0 } >= 1)
+        observer.cancel()
+        await observer.value
+    }
+
     @Test("保存済みの100件に続く50件を要求し、オフライン・重複・別スレッドの追加取得を止める")
     func storePaginationResumesLoadedWindow() async throws {
         let harness = try ChatHarness()
@@ -1905,6 +1976,7 @@ struct PersistentSyncIntegrationTests {
         let ready = AsyncStream<Bool>.makeStream()
         let firstRequest = Mutex(true)
         let subsets = Mutex(0)
+        let liveConnections = Mutex(0)
         harness.stub { request in
             let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
             if firstRequest.withLock({ value in defer { value = false }; return value }) {
@@ -1916,6 +1988,7 @@ struct PersistentSyncIntegrationTests {
                 return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData(Array(1...50)))
             }
             if query["live"] == "true" {
+                liveConnections.withLock { $0 += 1 }
                 ready.continuation.yield(true)
                 try await Task.sleep(for: .seconds(60))
             }
@@ -1956,21 +2029,16 @@ struct PersistentSyncIntegrationTests {
         store.loadOlder(parentID: "別スレッド")
         #expect(store.syncRequest == initialRequest)
         store.loadOlder(parentID: nil)
-        #expect(store.loadingOlder && store.syncRequest != initialRequest)
-        let nextRequest = store.syncRequest
+        // 購読は張り直さず、窓の需要だけを増やす。
+        #expect(store.loadingOlder && store.syncRequest == initialRequest)
         store.loadOlder(parentID: nil)
-        #expect(store.syncRequest == nextRequest)
-        run.cancel()
-        await run.value
-        #expect(await iterator.next() == false)
-        run = Task {
-            defer { started.continuation.finish(); ready.continuation.yield(false) }
-            await store.run()
-        }
-        try #require(await iterator.next() == true)
+        #expect(store.syncRequest == initialRequest)
+        for _ in 0..<100 where store.messages.count < 150 { try await Task.sleep(for: .milliseconds(50)) }
         #expect(store.messages.count == 150)
         #expect(store.historyRevision == 1)
         #expect(!store.loadingOlder)
+        // ライブの接続は、追加取得の間も 1 本のまま。
+        #expect(liveConnections.withLock { $0 } == 1)
         #expect(subsets.withLock { $0 } == 1)
     }
 
