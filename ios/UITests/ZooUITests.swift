@@ -272,6 +272,7 @@ final class ZooUITests: XCTestCase {
         let app = launchWorkspace(call: true, callInviteFailure: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
         app.buttons["start-call"].tap()
+        // 招待は操作の並びにある円形ボタン。
         let invite = app.buttons["call-invite"]
         XCTAssertTrue(invite.waitForExistence(timeout: 5))
         XCTAssertTrue(invite.wait(for: \.isEnabled, toEqual: true, timeout: 5))
