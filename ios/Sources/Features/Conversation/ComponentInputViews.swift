@@ -258,40 +258,50 @@ struct ComponentExternalSelectView: View {
 
     var body: some View {
         let c = component
-        let chosen: String? = { if case .list(let list)? = interaction?.value(c.customID) { list.first } else { nil } }()
+        let chosen: [String] = { if case .list(let list)? = interaction?.value(c.customID) { list } else { [] } }()
+        let names = chosen.map { label($0) }
         VStack(alignment: .leading, spacing: 2) {
             Button { presenting = true } label: {
-                ComponentFieldBox(text: chosen.map { value in interaction?.optionLabels[c.customID ?? ""] ?? c.initialOptions.first { $0.value == value }?.label ?? value }
-                                  ?? c.string("placeholder") ?? "検索", symbol: "magnifyingglass", enabled: enabled)
+                ComponentFieldBox(text: names.isEmpty ? c.string("placeholder") ?? "検索" : names.joined(separator: "、"),
+                                  symbol: "magnifyingglass", enabled: enabled)
             }
             .buttonStyle(.plain).disabled(!enabled)
             if let message = interaction?.fieldErrors[id] { ComponentFieldError(message: message) }
         }
         .sheet(isPresented: $presenting) {
-            ExternalSelectSheet(component: c, interaction: interaction, chosen: chosen) { option in
-                interaction?.setOptionLabel(id, option.label)
-                choose(.list([option.value]))
+            ExternalSelectSheet(component: c, interaction: interaction, chosen: chosen.map { SelectOption(label: label($0), value: $0, description: nil, emoji: nil) },
+                                maximum: max(1, c.int("max_values") ?? 1)) { options in
+                // 名前は値ごとに控える。確認を「やめる」にしても、値と名前は食い違わない。
+                for option in options { interaction?.setOptionLabel(id, value: option.value, label: option.label) }
+                choose(.list(options.map(\.value)))
             }
         }
         .accessibilityIdentifier("component-" + id)
+    }
+
+    private func label(_ value: String) -> String {
+        interaction?.optionLabel(id, value: value) ?? component.initialOptions.first { $0.value == value }?.label ?? value
     }
 }
 
 private struct ExternalSelectSheet: View {
     let component: Component
     let interaction: ComponentInteraction?
-    let chosen: String?
-    let apply: (SelectOption) -> Void
+    let maximum: Int
+    let apply: ([SelectOption]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var options: [SelectOption]
+    /// 選んだ候補。検索語が変わって候補が入れ替わっても残す。
+    @State private var selection: [SelectOption]
 
-    init(component: Component, interaction: ComponentInteraction?, chosen: String?, apply: @escaping (SelectOption) -> Void) {
+    init(component: Component, interaction: ComponentInteraction?, chosen: [SelectOption], maximum: Int, apply: @escaping ([SelectOption]) -> Void) {
         self.component = component
         self.interaction = interaction
-        self.chosen = chosen
+        self.maximum = maximum
         self.apply = apply
         _options = State(initialValue: component.initialOptions)
+        _selection = State(initialValue: chosen)
     }
 
     /// サーバーが受け付ける検索語の長さ（`backend/src/apps/ui.rs`）。
@@ -299,28 +309,46 @@ private struct ExternalSelectSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(Array(options.enumerated()), id: \.offset) { _, option in
-                Button {
-                    apply(option)
-                    dismiss()
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(option.label)
-                            if let description = option.description, !description.isEmpty {
-                                Text(description).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if option.value == chosen { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-                    }
-                    .contentShape(Rectangle())
+            List {
+                if maximum == 1, !selection.isEmpty {
+                    Button("選択を外す") { apply([]); dismiss() }
                 }
-                .buttonStyle(.plain)
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    let on = selection.contains { $0.value == option.value }
+                    Button {
+                        if maximum == 1 {
+                            apply([option])
+                            dismiss()
+                        } else if on {
+                            selection.removeAll { $0.value == option.value }
+                        } else if selection.count < maximum {
+                            selection.append(option)
+                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(option.label)
+                                if let description = option.description, !description.isEmpty {
+                                    Text(description).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "検索")
             .navigationTitle(component.string("placeholder") ?? "検索").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
+                if maximum > 1 {
+                    ToolbarItem(placement: .confirmationAction) { Button("完了") { apply(selection); dismiss() } }
+                }
+            }
             // 検索語が変わるたびに前の待ちと問い合わせを取り消し、最後の語だけを問い合わせる。シートが閉じれば取り消される。
             .task(id: query) {
                 let term = ComponentTextInputView.truncated(query, to: Self.maximumQueryLength)

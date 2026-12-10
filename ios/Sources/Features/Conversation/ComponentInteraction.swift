@@ -80,6 +80,11 @@ final class ComponentInteraction {
     /// 送信ボタン。入力を確かめ、通ったときだけ送る。
     func submit() async {
         guard canInvoke, !busy else { return }
+        // アップロード中の値は確定していない。古い添付 ID を送らないよう、終わるまで送らない。
+        guard uploading.isEmpty else {
+            error = "ファイルをアップロード中です。終わってから送信してください。"
+            return
+        }
         let problems = ComponentInteractionModel.errors(in: document, values: values, labelsOnly: !target.submit)
         fieldErrors = problems
         guard problems.isEmpty else {
@@ -116,7 +121,9 @@ final class ComponentInteraction {
 
     // MARK: - ExternalSelect
 
-    func setOptionLabel(_ id: String, _ label: String) { optionLabels[id] = label }
+    /// 値ごとに名前を持つ。確認で取り消されても、値と名前の組は食い違わない。
+    func setOptionLabel(_ id: String, value: String, label: String) { optionLabels[id + "\u{1F}" + value] = label }
+    func optionLabel(_ id: String, value: String) -> String? { optionLabels[id + "\u{1F}" + value] }
 
     /// 検索語に合う候補（`kind: "options"`）。共有の `busy`・`error` には触れず、失敗は握りつぶす（Web と同じ）。
     /// 返ってくるのは、アプリが答えたあとの候補。`nil` は、まだ・なし。
@@ -149,9 +156,12 @@ final class ComponentInteraction {
         let epoch = generation
         uploading.insert(id)
         uploadErrors[id] = nil
+        // 選び直したら、前の添付はすぐ外す（置き換えに失敗しても、古い ID を送らない）。
+        set(id, .list([]))
+        uploadNames[id] = nil
         defer { if epoch == generation { uploading.remove(id) } }
         do {
-            let drafts = try await DraftAttachment.importing(Array(urls.prefix(max(1, maximum))))
+            let drafts = try await DraftAttachment.importing(Array(urls.prefix(max(1, maximum))), convertsHEIC: false)
             var ids: [String] = []
             for draft in drafts {
                 try Task.checkCancellation()

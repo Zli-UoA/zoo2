@@ -47,7 +47,7 @@ struct LegacyBlocksView: View {
             }
             if interaction.target.submit {
                 Button("送信") { Task { await interaction.submit() } }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(interaction.busy)
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(interaction.busy || !interaction.uploading.isEmpty)
                     .accessibilityIdentifier(identifier + "-submit")
             }
             if let error = interaction.error {

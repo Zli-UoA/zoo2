@@ -60,9 +60,22 @@ final class AppSurfaces {
         surfaces = []
     }
 
-    /// 画面を閉じる。閉じる操作の間は出さず、サーバーで消せたら一覧から外す。消せなかったときは、また出す。
+    private var closing: Set<String> = []
+
+    /// 画面を閉じる。呼んだ時点で出さなくし（同期）、サーバーで消せたら一覧から外す。消せなかったときは、また出す。
+    func close(_ id: String) {
+        dismissing.insert(id)
+        Task { await finishDismiss(id) }
+    }
+
     func dismiss(_ id: String) async {
-        guard dismissing.insert(id).inserted else { return }
+        dismissing.insert(id)
+        await finishDismiss(id)
+    }
+
+    private func finishDismiss(_ id: String) async {
+        guard closing.insert(id).inserted else { return }
+        defer { closing.remove(id) }
         do {
             try await client.dismissAppSurface(id: id)
             remove(id)

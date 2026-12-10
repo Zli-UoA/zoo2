@@ -103,10 +103,18 @@ struct ComponentControlView: View {
         pending = PendingConfirm(confirm: confirm, generation: interaction.generation, action: action)
     }
 
+    private func holdsUntilValid(_ list: [String]) -> Bool {
+        let c = component
+        if list.isEmpty { return (c.int("min_values") ?? 0) > 0 }
+        return ComponentInteractionModel.problem(c, .list(list)) != nil
+    }
+
     /// 選んだ値。まとめて送る欄は値を持つだけ。ほかは、確認のあとで値を持ち、送る（「いいえ」なら値を残さない）。
     private func choose(_ value: ComponentValue) {
         guard let interaction else { return }
         if deferred { return interaction.set(id, value) }
+        // 複数選択の途中（下限に足りない）は、端末に持つだけで送らない。条件を満たしたときに送る（サーバーは下限未満を拒否する）。
+        if case .list(let list) = value, holdsUntilValid(list) { return interaction.set(id, value) }
         run {
             interaction.set(id, value)
             Task { await interaction.invoke(actionID: id, value: value) }

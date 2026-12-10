@@ -243,6 +243,8 @@ enum ComponentInteractionModel {
     }
 
     private static func format(_ number: Double) -> String {
-        number.rounded() == number ? String(Int(number)) : String(number)
+        // `Int` に収まらない値（サーバーが許す大きな境界）は変換でトラップするので、`Double` のまま整形する。
+        if let whole = Int(exactly: number) { return String(whole) }
+        return number.formatted(.number.grouping(.never).precision(.fractionLength(0...6)))
     }
 }

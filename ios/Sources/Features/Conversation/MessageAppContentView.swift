@@ -33,11 +33,11 @@ struct MessageAppContentView: View {
                 ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: isVisible,
                                   files: content.files, identifier: "message-components-\(message.id)", target: target)
             }
-            // 旧形式のブロックは、送り先のアプリ（`app_origin_id`、なければ投稿者のアプリ）があるときだけ出す（Web の `AppBlocks`）。
-            if !content.blocks.isEmpty, let appID = message.app_origin_id ?? message.display_data?.author?.app_id {
+            // 旧形式のブロックは、送り先のアプリがなくても内容を出す（本文はブロックが代わりに見せる）。押せるのは、
+            // サーバーが認可する `app_origin_id` があるときだけ（投稿者のアプリだけでは、操作は拒否される）。
+            if !content.blocks.isEmpty {
                 LegacyBlocksView(blocks: content.blocks, message: message, workspace: workspace, isVisible: isVisible,
-                                 identifier: "message-block-\(message.id)",
-                                 target: ComponentInteraction.Target(appID: appID, messageID: message.id, surfaceID: nil, channelID: message.channel_id))
+                                 identifier: "message-block-\(message.id)", target: target)
             }
             // 展開は並びが変わりうるので、位置ではなくアプリと URL で見分ける（同じ組は出現順で区別する）。
             ForEach(Self.keyedUnfurls(content.unfurls), id: \.key) { index, key, unfurl in
@@ -112,6 +112,8 @@ struct AppEntityButtons: View {
         do {
             try await workspace.client.requestAppEntity(appID: unfurl.appID, kind: kind, url: url,
                                                         messageID: message.id, channelID: message.channel_id)
+            // アプリが画面（モーダル・一時返信）で答えたときに、取りに行く。
+            workspace.appSurfaces.watch()
         } catch ZooError.expiredSession {
             workspace.onExpiredSession?()
         } catch { failed = true }

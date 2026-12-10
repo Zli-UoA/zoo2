@@ -420,6 +420,80 @@ struct ComponentInteractionTests {
         #expect(ComponentTextInputView.truncated(family + "abc", to: 5) == family)
     }
 
+    @Test("アップロード中は送信しない。選び直した時点で古い添付を外し、失敗しても残さない")
+    func uploadBlocksSubmit() async throws {
+        let sent = Mutex(0)
+        let gate = AsyncStream<Void>.makeStream()
+        let harness = try makeHarness { request in
+            if request.url?.path.hasSuffix("/invoke") == true {
+                sent.withLock { $0 += 1 }
+                return (200, [:], Data(#"{"event_id":"e","request_id":null}"#.utf8))
+            }
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            return (500, [:], Data("{}".utf8))
+        }
+        defer { harness.close() }
+        let document = try doc([label(.object(["type": .number(Double(ComponentType.fileUpload)), "custom_id": .string("f")]))])
+        let model = interaction(document, target: .init(appID: "app-1", messageID: "m", channelID: "c"), client: harness.client)
+        model.set("f", .list(["old-attachment"]))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let uploading = Task { await model.upload(id: "f", urls: [file], maximum: 1) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(model.uploading.contains("f"))
+        #expect(model.value("f") == .list([]), "選び直した時点で、古い添付は外す")
+        await model.submit()
+        #expect(sent.withLock { $0 } == 0, "アップロード中は送らない")
+        #expect(model.error != nil)
+        gate.continuation.yield(())
+        await uploading.value
+        #expect(model.uploadErrors["f"] != nil)
+        #expect(model.value("f") == .list([]), "失敗しても古い ID は戻らない")
+    }
+
+    @Test("Int に収まらない数値の境界でも落ちずに、範囲のエラーを返す")
+    func hugeNumberBoundary() throws {
+        let field = try #require(try doc([input("n", ["format": .string("number"), "decimal": .bool(true), "max_value": .number(1e30)])]).components.first)
+        #expect(ComponentInteractionModel.problem(field, .text("2e30")) != nil)
+        let small = try #require(try doc([input("n", ["format": .string("number"), "max_value": .number(5)])]).components.first)
+        #expect(ComponentInteractionModel.problem(small, .text("9")) == "5 以下で入力してください")
+    }
+
+    @Test("ExternalSelect の名前は値ごとに持つ")
+    func optionLabelsPerValue() throws {
+        let model = interaction(try doc([input("x")]), target: .init(appID: "app-1"), client: PreviewChatClient())
+        model.setOptionLabel("x", value: "a", label: "A")
+        model.setOptionLabel("x", value: "b", label: "B")
+        #expect(model.optionLabel("x", value: "a") == "A" && model.optionLabel("x", value: "b") == "B")
+        #expect(model.optionLabel("x", value: "c") == nil)
+    }
+
+    @Test("close は呼んだ時点でモーダルを外し、消せなければ、また出す")
+    func closeIsImmediate() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let harness = try makeHarness { request in
+            if request.httpMethod == "DELETE" {
+                var iterator = gate.stream.makeAsyncIterator()
+                _ = await iterator.next()
+                return (500, [:], Data("{}".utf8))
+            }
+            return (200, [:], Data(#"[{"id":"m1","kind":"modal","app_id":"app-1","name":"フォーム","channel_id":null,"document":{}}]"#.utf8))
+        }
+        defer { harness.close() }
+        let surfaces = AppSurfaces(client: harness.client)
+        surfaces.resume()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(surfaces.modal?.id == "m1")
+        surfaces.close("m1")
+        #expect(surfaces.modal == nil, "同期的に外れる。次のモーダルを選ぶときに、同じものを選ばない")
+        gate.continuation.yield(())
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(surfaces.modal?.id == "m1", "消せなかったので、また出す")
+        surfaces.shutdown()
+    }
+
     @Test("閉じる途中のモーダルは出し直さず、消せなかったら、また出す")
     func dismissingModal() async throws {
         let fail = Mutex(true)

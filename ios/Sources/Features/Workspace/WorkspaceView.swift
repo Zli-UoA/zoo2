@@ -44,7 +44,7 @@ struct WorkspaceView: View {
             // 開いていたモーダルを、送信以外（閉じる・スワイプ）で閉じたときは、すぐ「閉じる途中」にして出し直さず、サーバーの画面も消す。
             if let shown = shownModalID, id != "app-modal-\(shown)" {
                 shownModalID = nil
-                Task { await workspace.appSurfaces.dismiss(shown) }
+                workspace.appSurfaces.close(shown)
             }
             if id == nil { presentPendingModal() }
         }

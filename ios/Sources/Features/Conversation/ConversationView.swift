@@ -162,8 +162,8 @@ struct ConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                // アプリの一時の返信（あなただけに表示）。チャンネルの画面にだけ出す。
-                if parentID == nil, isVisible { AppEphemeralView(channelID: store.channel.id, workspace: workspace) }
+                // アプリの一時の返信（あなただけに表示）。前面の会話（チャンネルとスレッド）に、同じチャンネル宛てのものを出す。
+                if isVisible { AppEphemeralView(channelID: store.channel.id, workspace: workspace) }
                 ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
             }
         }
