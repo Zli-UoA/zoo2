@@ -2149,6 +2149,79 @@ struct PersistentSyncIntegrationTests {
         await observer.value
     }
 
+    @Test("履歴の表示中にスレッドを切り替えても、取得済みなら通信せず保持した行から一覧を作り直す")
+    func historyThreadSwitchRepublishesWithoutFetching() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData(Array(501...550)), response: syncResponse())
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: true,
+                                              oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(501)["id"]?.text)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
+        func id(_ number: Int) -> String { syncRow(number)["id"]?.text ?? "" }
+        let liveStarted = AsyncStream<Void>.makeStream()
+        let subsets = Mutex(0), threadSubsets = Mutex(0)
+        let parent = id(525)
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            if let predicate = query["subset__where"] {
+                subsets.withLock { $0 += 1 }
+                if predicate.contains("parent_id = ") {
+                    threadSubsets.withLock { $0 += 1 }
+                    return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData([901, 902], parent: parent))
+                }
+                let parameters = try JSONDecoder().decode([String: String].self, from: Data((query["subset__params"] ?? "{}").utf8))
+                let anchor = parameters["2"].flatMap { Int($0.suffix(12)) } ?? 0
+                let limit = Int(query["subset__limit"] ?? "") ?? 50
+                let numbers: [Int]
+                if predicate.contains("created_at <") { numbers = Array(max(1, anchor - limit)..<anchor).reversed() }
+                else if predicate.contains("id >= ") { numbers = Array(anchor..<(anchor + limit)) }
+                else { numbers = Array((anchor + 1)...(anchor + limit)) }
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData(numbers.filter { $0 <= 550 }))
+            }
+            if query["live"] == "true" {
+                liveStarted.continuation.yield(())
+                try await Task.sleep(for: .seconds(60))
+            }
+            return (200, ["electric-handle": "h", "electric-offset": "100_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let log = FeedLog()
+        let demand = MessageFeedDemand()
+        var request = MessageFeedRequest()
+        request.demand = demand
+        let observer = Task { @MainActor in
+            try? await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(request) { log.snapshots.append($0) }
+        }
+        defer { observer.cancel() }
+        var started = liveStarted.stream.makeAsyncIterator()
+        try #require(await started.next() != nil)
+        func wait(_ condition: @MainActor () -> Bool) async throws {
+            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        demand.openHistory(id: id(100), createdAt: "2026-11-19 10:00:00")
+        try await wait { log.snapshots.last?.history != nil }
+        #expect(!(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true))
+        // 最新の窓の投稿のスレッドを開くと、親と返信を出す（初回は返信を取得する）。
+        demand.activate(parentID: parent, limit: 50, focusID: nil)
+        try await wait { log.snapshots.last?.messages?.contains { $0.id == parent } ?? false }
+        #expect(threadSubsets.withLock { $0 } == 1)
+        // 本流へ戻ると、通信せず、親を一覧から外す。
+        let before = subsets.withLock { $0 }
+        demand.activate(parentID: nil, limit: 50, focusID: nil)
+        try await wait { !(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true) }
+        #expect(!(log.snapshots.last?.messages?.contains { $0.id == parent } ?? true))
+        // 取得済みのスレッドを開き直すと、通信せず、保持した親と返信を出す。
+        demand.activate(parentID: parent, limit: 50, focusID: nil)
+        try await wait { log.snapshots.last?.messages?.contains { $0.id == parent } ?? false }
+        let reopened = try #require(log.snapshots.last?.messages)
+        #expect(reopened.contains { $0.id == parent })
+        #expect(subsets.withLock { $0 } == before)
+        observer.cancel()
+        await observer.value
+    }
+
     @Test("境界の投稿が削除されていたら、取得した前後の行を最新の一覧へ混ぜない")
     func historyWithMissingTargetKeepsLatestOnly() async throws {
         let harness = try ChatHarness()
