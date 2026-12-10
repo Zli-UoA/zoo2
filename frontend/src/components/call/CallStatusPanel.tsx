@@ -31,23 +31,6 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-const reasonKey = {
-  link: "call.diagReasonLink",
-  crowd: "call.diagReasonCrowd",
-  cpu: "call.diagReasonCpu",
-} as const satisfies Record<SendReason, string>;
-
-const slotKey = {
-  camera: "call.diagSendCamera",
-  screen: "call.diagSendScreen",
-} as const;
-
-const limitationKey = {
-  bandwidth: "call.diagReasonBandwidth",
-  cpu: "call.diagReasonCpu",
-  other: "call.diagReasonOther",
-} as const;
-
 /**
  * 送信の値と、その下に、下げている様子（複数あれば行を分ける）。様子は行の幅いっぱいに出し、
  * 「（帯域）」のような短い語の途中で折り返さないようにする。
@@ -71,6 +54,25 @@ function SendRow({ label, value, notes }: { label: string; value: string; notes:
 /** 自分からこの相手への送信を、回線・人数・CPU に合わせてどれだけ下げているか。 */
 function SendRows({ sending }: { sending: SendDiagnostics }) {
   const { t } = useTranslation();
+  // 翻訳キーは x18n が確かめられるよう、すべて直書きする
+  const reasonLabel = (r: SendReason) =>
+    r === "link"
+      ? t("call.diagReasonLink")
+      : r === "crowd"
+        ? t("call.diagReasonCrowd")
+        : t("call.diagReasonCpu");
+  const limitationLabel = (l: NonNullable<SentVideoDiagnostics["limitation"]>) =>
+    l === "bandwidth"
+      ? t("call.diagReasonBandwidth")
+      : l === "cpu"
+        ? t("call.diagReasonCpu")
+        : t("call.diagReasonOther");
+  const slotLabel = (slot: SentVideoDiagnostics["slot"]) =>
+    slot === "camera"
+      ? t("call.diagSendCamera")
+      : slot === "screen"
+        ? t("call.diagSendScreen")
+        : t("call.diagSendVideo");
   const notesOf = (v: SentVideoDiagnostics): string[] => {
     // 受信側の依頼（表示していない・受信の不調）で止めている。理由は依頼からは分からない
     if (v.pausedByReceiver) return [t("call.diagSendRequested")];
@@ -82,12 +84,12 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
           : v.level === "paused"
             ? t(v.slot === "screen" ? "call.diagSendScreenPaused" : "call.diagSendPaused")
             : t(v.level === "low" ? "call.diagSendLow" : "call.diagSendMedium");
-      const reasons = v.reasons.map((r) => t(reasonKey[r])).join(t("call.diagReasonJoin"));
+      const reasons = v.reasons.map((r) => reasonLabel(r)).join(t("call.diagReasonJoin"));
       notes.push(reasons ? t("call.diagSendBecause", { note, reasons }) : note);
     }
     // アプリの上限に加えて、ブラウザー自身も下げていれば並べて出す
     if (v.limitation)
-      notes.push(t("call.diagSendBrowser", { reason: t(limitationKey[v.limitation]) }));
+      notes.push(t("call.diagSendBrowser", { reason: limitationLabel(v.limitation) }));
     return notes.length > 0 ? notes : [t("call.diagSendNormal")];
   };
   return (
@@ -106,7 +108,7 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
       {sending.video.map((v, i) => (
         <SendRow
           key={v.slot ?? i}
-          label={t(v.slot ? slotKey[v.slot] : "call.diagSendVideo")}
+          label={slotLabel(v.slot)}
           value={formatVideoSize(v)}
           notes={notesOf(v)}
         />
