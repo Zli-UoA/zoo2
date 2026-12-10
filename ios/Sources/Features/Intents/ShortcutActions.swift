@@ -88,7 +88,8 @@ struct ShortcutActions {
     /// 選択済みの宛先 ID で引く。名簿にいない ID は、現在のアカウントのものであれば相手を個別に取得して候補に加える
     /// （全件名簿を取得できなくても、共有チャンネルのない相手へ送れるようにする）。
     func recipients(including identifiers: [String]) async throws -> [ShortcutRecipient] {
-        var result = try await recipients(requiresCurrent: false)
+        // 名簿を取得できなくても、選択済みの ID は個別取得で解決できるため、ここでは失敗させない。
+        var result = (try? await recipients(requiresCurrent: false)) ?? []
         let prefix = identifier("")
         for id in Set(identifiers) where id.hasPrefix(prefix) && !result.contains(where: { $0.id == id }) {
             let personID = String(id.dropFirst(prefix.count))
