@@ -115,6 +115,26 @@ struct ShortcutActionsTests {
         #expect(Set(candidates.map(\.personID)) == [peer.id, twin.id])
     }
 
+    @Test("共有名簿の保存より新しい改名があっても、同名の宛先を1人に絞らない")
+    func keepsBothNamesWhenCachesDisagree() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: user)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let twin = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "twin", display_name: peer.display_name)
+        var stale = peer
+        stale.display_name = "旧名"
+        try await sync.store([user, peer, twin], key: "workspace:directory")
+        try await sync.store([user, stale], key: "workspace:people")
+        harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
+        let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let candidates = try await ShortcutActions(workspace: workspace).recipients()
+        // 全件名簿で同名の2人は、古い共有名簿の旧名で1人に絞られない。
+        #expect(candidates.filter { $0.matches(peer.name) }.count == 2)
+    }
+
     @Test("参加状態の欠損・破損によらずSiriは保存済み宛先を使い、送信前に相手を再検証する",
           arguments: [false, true], [false, true])
     func usesSyncedRecipients(loadWorkspace: Bool, corruptMemberships: Bool) async throws {

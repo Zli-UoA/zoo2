@@ -325,8 +325,8 @@ final class WorkspaceStore {
         let token = sessionToken
         let task = Task { [weak self] in
             guard let self else { return }
-            let all: [Person]
-            do { all = try await client.allPeople() }
+            let all: [Person], fresh: Bool
+            do { (all, fresh) = try await client.directorySnapshot() }
             catch {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }
@@ -335,7 +335,12 @@ final class WorkspaceStore {
             }
             guard active, sessionToken == token else { return }
             directoryFailed = false
-            let next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            if !fresh {
+                // オフラインで保存済みの名簿を復元したときは、後から確認した共有ユーザーの更新（無効化・改名）を保つ。
+                if let directory { next = directory }
+                for person in people.values { next[person.id] = person }
+            }
             guard next != directory else { return }
             directory = next
             onPeopleChanged?()

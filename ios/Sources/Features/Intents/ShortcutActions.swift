@@ -50,9 +50,15 @@ struct ShortcutActions {
         }
         if let directory = try await workspace.client.cachedDirectory() {
             // 全件名簿の保存後に共有ユーザーへ加わった同名の別人を見落とさないよう、新しい共有ユーザーの保存分を重ねる。
-            var merged = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            for person in try await workspace.client.cachedPeople() ?? [] { merged[person.id] = person }
-            return try recipients(in: Array(merged.values))
+            // どちらが新しいか分からないため上書きせず、名前が食い違う行は両方を候補に残す（一意と断定せず選択を求める）。
+            var merged = directory
+            for person in try await workspace.client.cachedPeople() ?? [] {
+                let known = directory.filter { $0.id == person.id }
+                if known.isEmpty || !known.contains(where: { $0.name == person.name && $0.user_name == person.user_name }) {
+                    merged.append(person)
+                }
+            }
+            return try recipients(in: merged)
         }
         let people = try await workspace.client.allPeople()
         return try recipients(in: people)

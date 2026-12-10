@@ -106,10 +106,11 @@ struct NativeChatClient: ChatClient {
         try await sync?.storeRecovery(people, key: "workspace:people")
         return people
     }
-    func allPeople() async throws -> [Person] {
-        let people = try await shapes.snapshot("api/shapes/users", as: Person.self)
-        try await sync?.storeRecovery(people, key: "workspace:directory")
-        return people
+    func allPeople() async throws -> [Person] { try await directorySnapshot().people }
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let result = try await shapes.snapshotResult("api/shapes/users", as: Person.self)
+        if result.fresh { try await sync?.storeRecovery(result.values, key: "workspace:directory") }
+        return (result.values, result.fresh)
     }
     func cachedDirectory() async throws -> [Person]? {
         try await sync?.load("workspace:directory", as: [Person].self)
