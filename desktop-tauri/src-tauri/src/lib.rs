@@ -55,7 +55,7 @@ pub fn run() {
             if config.is_ok() {
                 config = Err(err);
             }
-            UiMode::Leptos
+            UiMode::Bundled
         }
     };
     tauri::Builder::default()

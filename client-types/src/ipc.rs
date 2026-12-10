@@ -3,7 +3,7 @@
 //! 画面は、`https://zli.chat` の Web 版 (React) をリモートで読み込む。同期 (Electric の Shape の
 //! 購読) は WebView 側が持ち、書き込みの REST も WebView 側が直接呼ぶ。トークンは Rust 側が持ち、
 //! [`command::ACCESS_TOKEN`] で渡す。通知の判定は Rust 側 ([`crate::notify`]) で、行は
-//! [`command::NOTIFICATIONS_OBSERVED`] で受け取る。同梱の画面（Leptos）はログインと設定の
+//! [`command::NOTIFICATIONS_OBSERVED`] で受け取る。同梱の画面（静的な HTML と JS）はログインと設定の
 //! エラーの表示だけを持つ（メッセージ画面は廃止した）。詳しくは `docs/desktop-tauri.md` の
 //! 「同期の境界」を参照。
 //!
@@ -116,7 +116,7 @@ pub mod event {
 #[serde(rename_all = "snake_case")]
 pub enum UiMode {
     /// 同梱の画面だけ（ログインと、設定のエラーの表示）。設定を読めないときに使う。
-    Leptos,
+    Bundled,
     /// `https://zli.chat` などをリモートで読み込む。
     Remote,
 }

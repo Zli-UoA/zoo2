@@ -26,7 +26,7 @@ const DEV_REMOTE_ORIGINS: &[&str] = &[];
 /// 呼び出し元や移動先の URL がどこか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// 同梱の画面 (Leptos のログイン画面)。
+    /// 同梱の画面 (ログイン画面)。
     Bundled,
     /// (b) で読み込む Web (`api_base_url` のオリジン)。
     Remote,
@@ -37,16 +37,13 @@ pub enum Origin {
 ///
 /// macOS と Linux は `tauri://localhost`、Windows は `http(s)://tauri.localhost` (ポートなし)。
 /// ほかのプラットフォームのオリジンや、ポート付きのループバックは同梱として扱わない。
-/// 開発中は trunk の dev サーバー (tauri.conf.json の devUrl)。
 fn is_bundled_url(url: &Url, windows: bool) -> bool {
     let exact_host = |host: &str| url.host_str() == Some(host) && url.port().is_none();
-    let platform = if windows {
+    if windows {
         matches!(url.scheme(), "http" | "https") && exact_host("tauri.localhost")
     } else {
         url.scheme() == "tauri" && exact_host("localhost")
-    };
-    platform
-        || (cfg!(debug_assertions) && url.origin().ascii_serialization() == "http://localhost:1420")
+    }
 }
 
 pub fn classify(url: &Url, core: &Core) -> Origin {
@@ -148,12 +145,9 @@ pub fn open_external(app: &AppHandle, core: &Core, url: &Url) {
     });
 }
 
-/// 同梱の画面の URL。release では macOS・Linux が tauri://localhost、Windows が http://tauri.localhost。
-/// 開発中は trunk の dev サーバー。
+/// 同梱の画面の URL。macOS・Linux が tauri://localhost、Windows が http://tauri.localhost。
 fn bundled_url() -> Url {
-    let url = if cfg!(debug_assertions) {
-        "http://localhost:1420/"
-    } else if cfg!(target_os = "windows") {
+    let url = if cfg!(target_os = "windows") {
         "http://tauri.localhost/"
     } else {
         "tauri://localhost/"
@@ -577,11 +571,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_url_matches_platform_and_build_profile() {
+    fn bundled_url_matches_platform() {
         let url = bundled_url();
-        if cfg!(debug_assertions) {
-            assert_eq!(url.as_str(), "http://localhost:1420/");
-        } else if cfg!(target_os = "windows") {
+        if cfg!(target_os = "windows") {
             assert_eq!(url.as_str(), "http://tauri.localhost/");
         } else {
             assert_eq!(url.as_str(), "tauri://localhost/");
@@ -618,7 +610,7 @@ mod tests {
         assert_eq!(
             classify_url(
                 &Url::parse("https://zli.chat/channels/1").unwrap(),
-                UiMode::Leptos,
+                UiMode::Bundled,
                 &remote
             ),
             Origin::Other

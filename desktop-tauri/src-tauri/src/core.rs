@@ -625,7 +625,7 @@ impl Core {
             focused_channel: None,
         }
         .in_dnd();
-        // 着信のダイアログがあるのは React の画面だけ。Leptos では、前面でもトーストを出す。
+        // 着信のダイアログがあるのは React の画面だけ。同梱の画面では、前面でもトーストを出す。
         let in_front = self.ui == UiMode::Remote && self.window_in_front(inner);
         let api = session.api.clone();
         for toast in candidates {
@@ -1196,7 +1196,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         inner.window_focused = focused;
         // 前面に来たら、着信は React のダイアログに任せて、トーストを閉じる。
-        // Leptos の画面には着信のダイアログがないので、閉じない（「拒否」を押せなくなる）。
+        // 同梱の画面には着信のダイアログがないので、閉じない（「拒否」を押せなくなる）。
         if focused && self.ui == UiMode::Remote {
             Self::close_all_call_toasts(&mut inner);
         }
