@@ -39,6 +39,7 @@ import {
   effectiveLevel,
   audioBitrateFor,
   encodingFor,
+  explainSendLevel,
   LinkQuality,
   QUALITY_POLL_MS,
   sampleLink,
@@ -103,7 +104,9 @@ import {
 } from "./call-devices";
 import {
   kindsOfIceServers,
+  summarizeOutboundVideo,
   summarizeStats,
+  type SendDiagnostics,
   type CallDiagnostics,
   type PeerStatsSample,
 } from "./call-diagnostics";
@@ -1999,15 +2002,69 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     const sfuPeers: [string, { pc: RTCPeerConnection; userId: string }][] = (
       sfuAdapterRef.current?.peerConnections() ?? []
     ).map((pc, i) => [`sfu-${sfuAdapterRef.current?.kind}-${i}`, { pc, userId: "sfu" }]);
+    const count = videoPeerCount();
+    const cpuLimited = cpuLimitedRef.current;
+    /**
+     * この相手への送信をどれだけ下げているか。メッシュでは回線ごとの段階（media-quality.ts）と、
+     * 人数・CPU の上限、受信側の停止の依頼を、映像の実際の値（outbound-rtp）と合わせて出す。
+     */
+    const sendingOf = (
+      entry: PeerEntry | { pc: RTCPeerConnection; userId: string },
+      items: Record<string, unknown>[],
+    ): SendDiagnostics => {
+      const outbound = summarizeOutboundVideo(items);
+      const mesh = "pendingCandidates" in entry ? entry : null;
+      if (!mesh?.video) {
+        return {
+          audioCapBps: null,
+          video: outbound
+            .filter((v) => v.width !== null || v.fps !== null)
+            .map(({ mid: _mid, trackId: _trackId, ...v }) => ({
+              ...v,
+              slot: null,
+              level: null,
+              reasons: [],
+              pausedByReceiver: false,
+            })),
+        };
+      }
+      const link = mesh.quality?.sendLevel ?? "high";
+      const { level, reasons } = explainSendLevel(link, count, cpuLimited);
+      const video = VIDEO_SLOTS.flatMap((slot) => {
+        const transceiver = mesh.video![slot];
+        const track = transceiver.sender.track;
+        if (!track) return [];
+        const stats = outbound.find(
+          (v) =>
+            (v.mid !== null && v.mid === transceiver.mid) ||
+            (v.trackId !== null && v.trackId === track.id),
+        );
+        return [
+          {
+            slot,
+            level,
+            reasons,
+            pausedByReceiver: mesh.remotePause?.[slot] ?? false,
+            width: stats?.width ?? null,
+            height: stats?.height ?? null,
+            fps: stats?.fps ?? null,
+            limitation: stats?.limitation ?? null,
+          },
+        ];
+      });
+      return { audioCapBps: audioBitrateFor(link), video };
+    };
     const peers = await Promise.all(
       [...peersRef.current.entries(), ...sfuPeers].map(async ([sessionId, entry]) => {
         let summary: ReturnType<typeof summarizeStats> | null = null;
+        let sending: SendDiagnostics | undefined;
         try {
           const report = await entry.pc.getStats();
           const items: Record<string, unknown>[] = [];
           report.forEach((v) => items.push(v as Record<string, unknown>));
           summary = summarizeStats(items, now, statsPrevRef.current.get(sessionId));
           statsPrevRef.current.set(sessionId, summary.sample);
+          sending = sendingOf(entry, items);
         } catch {}
         return {
           sessionId,
@@ -2021,6 +2078,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           outboundKbps: summary?.outboundKbps ?? null,
           candidateType: summary?.candidateType ?? null,
           sample: summary?.sample ?? { at: now, bytesReceived: 0, bytesSent: 0 },
+          sending,
         };
       }),
     );
