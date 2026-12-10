@@ -84,7 +84,7 @@ npm ci --prefix apps/mcp --ignore-scripts
 
 App API は同じ内容の再送に対して既存の投稿を返し、異なる内容に同じ ID を指定すると 409 を返します。
 
-読み取りには App API の Electric Shape を使います。各ページで `offset=now` と `log=changes_only` で位置を取り、要求件数に1件を足した subset を取得して次ページの有無を判定します。各ページの取得は独立しており、ページをまたぐ同一スナップショットや、自動更新は提供しません。投稿・返信は SDK の `postMessage` で `POST /api/apps/v1/messages` を呼びます。最初のツール呼び出しでは `GET /api/apps/v1/auth` で Bot のトークンか確認します。ツール呼び出しの通信待ちは15秒、Zoo から受け取る各応答は2 MiBが上限です。App API の上限はインストール単位で毎分120リクエストです。
+読み取りには App API の Electric Shape を使います。各ページで `offset=now` と `log=changes_only` で位置を取り、要求件数に1件を足した subset を取得して次ページの有無を判定します。各ページの取得は独立しており、ページをまたぐ同一スナップショットや、自動更新は提供しません。投稿・返信は SDK の `postMessage` で `POST /api/apps/v1/messages` を呼びます。HTTP は各 POST、stdio は最初のツール呼び出しで `GET /api/apps/v1/auth` を使って Bot のトークンか確認します。ツール呼び出しの通信待ちは15秒、Zoo から受け取る各応答は2 MiBが上限です。App API の上限はインストール単位で毎分120リクエストです。
 
 暗号化チャンネルは対象外です。App API のチャンネル Shape は暗号化チャンネルを除き、メッセージ Shape もその本文へのアクセスを拒否します。この MCP サーバーは E2EE 端末の登録や暗号化・復号を行わないため、暗号化チャンネルへの投稿・返信もできません。
 

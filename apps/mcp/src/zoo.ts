@@ -8,9 +8,12 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export const id = z.string().length(36).regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
 // Zoo can store client-supplied DM and message IDs in any form accepted by Rust's Uuid.
-export const existingId = z.string().regex(
-  /^(?:[0-9a-f]{32}|(?:urn:uuid:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\})(?![\s\S])/i,
-);
+// MCP clients validate the advertised JSON Schema, which does not carry regex flags.
+const hex = "[0-9A-Fa-f]";
+const hyphenated = `${hex}{8}(?:-${hex}{4}){3}-${hex}{12}`;
+export const existingId = z.string().regex(new RegExp(
+  `^(?:${hex}{32}|(?:urn:uuid:)?${hyphenated}|\\{${hyphenated}\\})(?![\\s\\S])`,
+));
 const timestamp = z.string().regex(
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/,
 );

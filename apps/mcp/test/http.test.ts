@@ -145,9 +145,16 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
   const [a, b] = await Promise.all([makeClient(reader, "legacy"), makeClient(writer, "auto")]);
   assert.equal(a.getProtocolEra(), "legacy");
   assert.equal(b.getProtocolEra(), "modern");
-  assert.deepEqual((await b.listTools()).tools.map(({ name }) => name).sort(), [
+  const { tools } = await b.listTools();
+  assert.deepEqual(tools.map(({ name }) => name).sort(), [
     "zoo_get_messages", "zoo_list_channels", "zoo_post_message", "zoo_reply_to_message",
   ]);
+  for (const tool of tools) {
+    const field = tool.name === "zoo_list_channels" ? "after" : "channel_id";
+    const property = tool.inputSchema.properties?.[field] as { pattern?: string } | undefined;
+    assert.ok(property?.pattern, `${tool.name}.${field} should publish a UUID pattern`);
+    assert.match(channelB, new RegExp(property.pattern), `${tool.name}.${field}`);
+  }
 
   const [channelsA, channelsB] = await Promise.all([
     a.callTool({ name: "zoo_list_channels", arguments: {} }),
