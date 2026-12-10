@@ -350,7 +350,7 @@ struct MessageList: View {
             if let focused = scrollTarget, messages.contains(where: { $0.id == focused }) {
                 positionFocusedMessage(focused)
             } else if parentID == nil, !positionedUnread, !store.showingCachedMessages, !preservesFocusedPosition,
-                      firstUnreadID != nil, layoutMessageCount == messages.count, !contentFits {
+                      firstUnreadID != nil, store.feedSettled, layoutMessageCount == messages.count, !contentFits {
                 // 末尾ではなく未読の先頭を表示し、末尾まで読み進めるまで既読化しない（followingLatest が偽のままになる）。
                 positionedUnread = true
                 preservesFocusedPosition = true

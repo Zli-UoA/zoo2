@@ -5,17 +5,19 @@ struct ShortcutRecipient: Identifiable, Hashable, Sendable {
     let personID: String
     let name: String
     let username: String
+    /// 名簿どうしで表示名が食い違うときの、もう一方の名前。名前での検索にだけ使い、宛先は人物ごとに 1 件のまま保つ。
+    var aliases: [String] = []
 
     func matches(_ text: String) -> Bool {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !query.isEmpty && [name, username].contains {
+        return !query.isEmpty && ([name, username] + aliases).contains {
             $0.range(of: query, options: [.caseInsensitive, .widthInsensitive], locale: .current) != nil
         }
     }
 
     func exactlyMatches(_ text: String) -> Bool {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !query.isEmpty && [name, username].contains {
+        return !query.isEmpty && ([name, username] + aliases).contains {
             $0.compare(query, options: [.caseInsensitive, .widthInsensitive], locale: .current) == .orderedSame
         }
     }
@@ -43,26 +45,30 @@ struct ShortcutActions {
             // 名前の一意性は最新の全件名簿で確認する。更新が短時間で終わらないときは、取得済みの名簿を使う。
             await refreshDirectory()
             if let directory = workspace.directory {
-                return try recipients(in: mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values)))
+                let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
+                return try recipients(in: merged.people, aliases: merged.aliases)
             }
         }
         if let directory = try await workspace.client.cachedDirectory() {
-            return try recipients(in: mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? []))
+            let merged = mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? [])
+            return try recipients(in: merged.people, aliases: merged.aliases)
         }
         let people = try await workspace.client.allPeople()
         return try recipients(in: people)
     }
 
     /// どちらが新しいか分からないため上書きせず、名前が食い違う行は両方を候補に残す（一意と断定せず選択を求める）。
-    private func mergedCandidates(directory: [Person], shared: [Person]) -> [Person] {
+    private func mergedCandidates(directory: [Person], shared: [Person]) -> (people: [Person], aliases: [String: [String]]) {
         var merged = directory
+        var aliases: [String: [String]] = [:]
+        let known = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for person in shared {
-            let known = directory.filter { $0.id == person.id }
-            if known.isEmpty || !known.contains(where: { $0.name == person.name && $0.user_name == person.user_name }) {
-                merged.append(person)
-            }
+            guard let other = known[person.id] else { merged.append(person); continue }
+            // 人物 ID は 1 件に保ち、食い違う名前は検索用の別名にだけ残す。
+            if other.name != person.name { aliases[person.id, default: []].append(person.name) }
+            if other.user_name != person.user_name { aliases[person.id, default: []].append(person.user_name) }
         }
-        return merged
+        return (merged, aliases)
     }
 
     /// 全件名簿の更新を最大 2 秒だけ待つ。
@@ -76,10 +82,11 @@ struct ShortcutActions {
         _ = load
     }
 
-    func recipients(in people: [Person]) throws -> [ShortcutRecipient] {
+    func recipients(in people: [Person], aliases: [String: [String]] = [:]) throws -> [ShortcutRecipient] {
         try check()
         return people.filter { !$0.is_bot && !$0.is_deactivated && $0.id != workspace.user.id }.map {
-            ShortcutRecipient(id: identifier($0.id), personID: $0.id, name: $0.name, username: $0.user_name)
+            ShortcutRecipient(id: identifier($0.id), personID: $0.id, name: $0.name, username: $0.user_name,
+                              aliases: aliases[$0.id] ?? [])
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

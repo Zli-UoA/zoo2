@@ -133,6 +133,9 @@ struct ShortcutActionsTests {
         let candidates = try await ShortcutActions(workspace: workspace).recipients()
         // 全件名簿で同名の2人は、古い共有名簿の旧名で1人に絞られない。
         #expect(candidates.filter { $0.matches(peer.name) }.count == 2)
+        // 旧名でも検索できるが、宛先は人物ごとに 1 件のまま（IDでの指定が曖昧にならない）。
+        #expect(candidates.filter { $0.personID == peer.id }.count == 1)
+        #expect(candidates.filter { $0.matches("旧名") }.map(\.personID) == [peer.id])
     }
 
     @Test("参加状態の欠損・破損によらずSiriは保存済み宛先を使い、送信前に相手を再検証する",

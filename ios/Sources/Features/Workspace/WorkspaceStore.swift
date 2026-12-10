@@ -350,8 +350,13 @@ final class WorkspaceStore {
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             if !fresh {
                 // オフラインで保存済みの名簿を復元したときは、後から確認した共有ユーザーの更新（無効化・改名）を保つ。
-                if let directory { next = directory }
-                for person in people.values { next[person.id] = person }
+                // 既存の名簿は、共有ユーザーの結果がその取得より後に始めたものだけを重ねる（古い共有行で戻さない）。
+                if let directory {
+                    next = directory
+                    if peopleAppliedStamp > directoryStamp { for person in people.values { next[person.id] = person } }
+                } else {
+                    for person in people.values { next[person.id] = person }
+                }
             } else if peopleAppliedStamp > stamp {
                 // この取得より後に始めた共有ユーザーの結果が、先に届いていた場合も保つ。
                 for person in people.values { next[person.id] = person }
