@@ -136,6 +136,7 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
   });
   assert.equal(stream.status, 200);
   assert.match(stream.headers.get("content-type")!, /^text\/event-stream/);
+  assert.equal(stream.headers.get("cache-control"), "private, no-store, no-transform");
   assert.equal(stream.headers.get("mcp-session-id"), null);
   assert.equal(stream.headers.get("access-control-allow-origin"), null);
   assert.match(await stream.text(), /"name":"zoo2"/);

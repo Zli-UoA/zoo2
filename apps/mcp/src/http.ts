@@ -10,6 +10,7 @@ export const PUBLIC_ORIGIN = "https://api.zli.chat";
 // destination for a Zoo App token is the production backend's ClusterIP service.
 export const ZOO_BACKEND = "http://backend.zoo2.svc.cluster.local:8000";
 const MAX_BODY_BYTES = 128 * 1024;
+const PRIVATE_RESPONSE = "private, no-store, no-transform";
 const logError = () => console.error("Zoo MCP HTTP transport error.");
 
 export function createHttpServer({ baseUrl = ZOO_BACKEND, origin = PUBLIC_ORIGIN } = {}) {
@@ -54,7 +55,10 @@ export function createHttpServer({ baseUrl = ZOO_BACKEND, origin = PUBLIC_ORIGIN
         // SDK diagnostics may include user-controlled request data.
         logger: { warn: logError },
       });
-      return mcp.fetch(request, { authInfo: { token, clientId: auth.installation_id, scopes: auth.scopes } });
+      const response = await mcp.fetch(request, { authInfo: { token, clientId: auth.installation_id, scopes: auth.scopes } });
+      // The SDK supplies its own Cache-Control for SSE. Keep no-store and no-transform on the wire.
+      response.headers.set("cache-control", PRIVATE_RESPONSE);
+      return response;
     },
   }, { maxRequestBodySize: MAX_BODY_BYTES, onerror: logError });
 
@@ -64,7 +68,7 @@ export function createHttpServer({ baseUrl = ZOO_BACKEND, origin = PUBLIC_ORIGIN
     requestTimeout: 10_000,
     connectionsCheckingInterval: 1_000,
   }, (request, response) => {
-    response.setHeader("cache-control", "private, no-store");
+    response.setHeader("cache-control", PRIVATE_RESPONSE);
     if (request.method === "GET" && request.url === "/healthz") {
       response.writeHead(200).end("ok");
     } else if (request.headers.host !== host || request.url !== "/mcp") {
