@@ -94,7 +94,8 @@ final class SiriMessageHandler: NSObject, Sendable, INSendMessageIntentHandling 
 
     @MainActor private func candidates(for input: SiriMessageRequest.Recipient) async throws -> [ShortcutRecipient] {
         let workspace = try await prepare()
-        let recipients = try await ShortcutActions(workspace: workspace).recipients()
+        // 選択済みの ID があるときは名簿の更新を待たない（送信前に resolve が相手を再確認する）。
+        let recipients = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: input.identifier == nil)
         return Self.matchingRecipients(identifier: input.identifier, name: input.name, handle: input.handle,
                                        siriMatches: input.matches, in: recipients)
     }

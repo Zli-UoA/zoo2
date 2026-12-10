@@ -50,7 +50,9 @@ struct ShortcutActions {
                 guard await refreshDirectory() else { throw URLError(.timedOut) }
             }
             // 全件名簿がまだないときは、保存済みの名簿で選択済み ID を照合する（共有ユーザーだけに絞らない）。
-            let stored = workspace.directory == nil ? try await workspace.client.cachedDirectory() : nil
+            var stored = workspace.directory == nil ? try await workspace.client.cachedDirectory() : nil
+            // 旧版で保存したショートカットなど、全件名簿がまだ保存されていないときは、取得を試みる（失敗したら共有ユーザーで続ける）。
+            if workspace.directory == nil, stored == nil { stored = try? await workspace.client.directorySnapshot().people }
             let directory = workspace.directory ?? stored.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) } ?? workspace.people
             let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
             return try recipients(in: merged.people, aliases: merged.aliases)
