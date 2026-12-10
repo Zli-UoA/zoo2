@@ -258,6 +258,21 @@ POSTGRES_PASSWORD=staging-test-password \
   DROP INDEX CONCURRENTLY public.slack_channel_syncs_team_due_order;
   ```
 
+  `20261210000001_display_scope_user_messages_index.sql` の `CREATE INDEX CONCURRENTLY`
+  （`messages_user_id_id` と `message_reactions_user_message`）が失敗した場合も同じ流れで復旧します。
+  この migration は `-- atlas:txmode none` のため、再実行は失敗した `CREATE INDEX` から始まり、
+  中断・キャンセル時は `indisvalid = false` の INVALID インデックス、`CREATE` 完了後の停止時は
+  有効なインデックスが同名で残り、どちらも同名エラーで止まって後続の関数の更新に進みません。
+  `migrate status` とログで、停止箇所がこの2文のどちらかであることを確認し、他の apply が動いていない状態で、
+  停止した文のインデックスだけを次で削除してから Atlas を再実行します（先に完了した方は削除しません）。
+  `IF NOT EXISTS` は INVALID インデックスを残したまま成功するため使わないでください。
+  対象は上と同じ照会（`idx.relname` を対象の名前に変える）で確認します。
+
+  ```sql
+  DROP INDEX CONCURRENTLY public.messages_user_id_id;          -- 停止した文が1本目のとき
+  DROP INDEX CONCURRENTLY public.message_reactions_user_message; -- 停止した文が2本目のとき
+  ```
+
   `55P03` は `NOWAIT` のテーブルロックが取れなかった一時競合（`lock_not_available`）です。`20261204000003_e2ee_channel_notes.sql` はファイル単位のトランザクションなので失敗時にロックと migration 内の変更はロールバックされます。writer がトランザクションを終えたことを確認し、上記の Compose 再実行で再適用してください。自動再試行は設定していません。
 
 ### Slack ゲスト所属トリガーの適用順序
