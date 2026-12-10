@@ -85,6 +85,19 @@ struct ShortcutActions {
         return (merged, aliases)
     }
 
+    /// 選択済みの宛先 ID で引く。名簿にいない ID は、現在のアカウントのものであれば相手を個別に取得して候補に加える
+    /// （全件名簿を取得できなくても、共有チャンネルのない相手へ送れるようにする）。
+    func recipients(including identifiers: [String]) async throws -> [ShortcutRecipient] {
+        var result = try await recipients(requiresCurrent: false)
+        let prefix = identifier("")
+        for id in Set(identifiers) where id.hasPrefix(prefix) && !result.contains(where: { $0.id == id }) {
+            let personID = String(id.dropFirst(prefix.count))
+            guard !personID.isEmpty, let person = try? await workspace.client.person(id: personID), person.id == personID else { continue }
+            result += try recipients(in: [person])
+        }
+        return result
+    }
+
     /// 全件名簿の更新を最大 2 秒だけ待つ。
     private func refreshDirectory() async -> Bool {
         let workspace = workspace

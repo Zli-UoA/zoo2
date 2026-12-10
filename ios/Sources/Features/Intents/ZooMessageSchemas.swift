@@ -100,7 +100,7 @@ struct ZooMessagePersonQuery: EntityStringQuery, EnumerableEntityQuery, IntentVa
         let ids = Set(identifiers)
         var people = ids.contains(author.id) ? [author] : []
         if ids.contains(where: { $0 != author.id }) {
-            people += try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
+            people += try await ShortcutActions(workspace: workspace).recipients(including: identifiers)
                 .filter { ids.contains($0.id) }.map(ZooMessagePerson.init)
         }
         return people
@@ -126,7 +126,12 @@ enum ZooMessageDestination {
     case members([ZooMessagePerson])
 
     @MainActor func resolve(in workspace: WorkspaceStore) async throws -> ShortcutRecipient {
-        let recipients = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
+        let ids: [String]
+        switch self {
+        case .member(let member): ids = [member.id]
+        case .members(let values): ids = values.map(\.id)
+        }
+        let recipients = try await ShortcutActions(workspace: workspace).recipients(including: ids)
         return try resolve(in: recipients)
     }
 

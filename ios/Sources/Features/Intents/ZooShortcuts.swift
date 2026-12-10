@@ -31,7 +31,9 @@ struct ZooRecipientQuery: EntityStringQuery, EnumerableEntityQuery {
 
     func entities(for identifiers: [String]) async throws -> [ZooRecipientEntity] {
         let ids = Set(identifiers)
-        return try await recipients(requiresCurrent: false).filter { ids.contains($0.id) }
+        let workspace = try await prepare()
+        return try await ShortcutActions(workspace: workspace).recipients(including: identifiers)
+            .filter { ids.contains($0.id) }.map(ZooRecipientEntity.init)
     }
 
     func entities(matching string: String) async throws -> [ZooRecipientEntity] {
