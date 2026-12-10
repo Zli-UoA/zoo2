@@ -262,10 +262,7 @@ export function ChannelSidebar({
             ) : (
               entries.map((entry, index) => {
                 if ("channel" in entry) return renderChannel(entry.channel);
-                const unreadChannels = entry.channels.filter((channel) =>
-                  unreadChannelIds.has(channel.id),
-                );
-                const unread = unreadChannels.length > 0;
+                const unread = entry.channels.some((channel) => unreadChannelIds.has(channel.id));
                 const folderKey = themeTopicFolderStorageKey(
                   config.apiBaseUrl,
                   currentUserId,
@@ -293,7 +290,13 @@ export function ChannelSidebar({
                     }
                   >
                     {(open) => {
-                      const visibleChannels = open ? entry.channels : unreadChannels;
+                      const visibleChannels = open
+                        ? entry.channels
+                        : entry.channels.filter(
+                            (channel) =>
+                              unreadChannelIds.has(channel.id) ||
+                              channel.id === shell.selectedChannelId,
+                          );
                       return (
                         <div className="flex flex-col gap-0.5">
                           {visibleChannels.map((channel, index) =>

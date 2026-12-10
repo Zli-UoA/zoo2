@@ -1,15 +1,14 @@
 # デスクトップ版（Tauri）の設計
 
-Linux・macOS・Windows 向けのデスクトップ版を Tauri v2 で作る。PR の CI（`ci-desktop-tauri.yaml`）は、Linux に加えて macOS（macos-15）と Windows（windows-latest）でもビルドを確かめる。画面は 2 案を作って比べる検証の段階にある。
+Linux・macOS・Windows 向けのデスクトップ版を Tauri v2 で作る。PR の CI（`ci-desktop-tauri.yaml`）は、Linux に加えて macOS（macos-15）と Windows（windows-latest）でもビルドを確かめる。
+
+画面は `https://zli.chat` の React（Web 版）をリモートで読み込む。同梱の画面（`desktop-tauri/ui/public` の静的な HTML と JS）は、ログインと、起動・設定のエラーの表示だけを持つ。以前は Leptos（Rust の wasm）で書いたメッセージ画面とログイン画面を同梱していたが、動作の確認用だったので廃止し、ビルド（trunk、wasm-bindgen）も外した。
 
 利用者向けの説明（インストール、ログイン、更新、困ったとき）は [desktop-tauri/README.md](../desktop-tauri/README.md) にある。
 
-- (a) Leptos（CSR）で書いた画面を同梱する
-- (b) `https://zli.chat` の React をリモートで読み込む
-
 | 項目 | 値 |
 |---|---|
-| ディレクトリ | `desktop-tauri/`（Rust 側は `desktop-tauri/src-tauri`、Leptos は `desktop-tauri/ui`） |
+| ディレクトリ | `desktop-tauri/`（Rust 側は `desktop-tauri/src-tauri`、同梱の画面は `desktop-tauri/ui/public`） |
 | crate 名 | `zoo2-desktop-tauri` |
 | 更新タグ | `desktop-tauri-v*` |
 | 設定ディレクトリ | `config_dir_for("zoo2-desktop-tauri")`（TUI の `zoo2-tui` とは別） |
@@ -20,7 +19,7 @@ Linux・macOS・Windows 向けのデスクトップ版を Tauri v2 で作る。P
 Cargo workspace にはまとめず、path 依存でつなぐ。
 
 ```
-client-types/   zoo2-client-types   型と純粋関数。wasm32 でもビルドできる（通信・ファイル・時計に触れない）
+client-types/   zoo2-client-types   型と純粋関数（通信・ファイル・時計に触れない）
                   rows    Shape の行の型（Channel、User、Message、Notification など）
                   shape   Row、Batch、Change、ShapeId、Replica
                   store   行を保持して画面に出す形を作る
@@ -31,49 +30,26 @@ client-types/   zoo2-client-types   型と純粋関数。wasm32 でもビルド�
 client-core/    zoo2-client-core    ネイティブ専用。通信（ShapeStream、ApiClient）、認証（認可コード + PKCE、デバイスコード、TokenManager）、設定、更新の確認
                                     types のモジュールを同じパスで再公開しているので、TUI の import は変わらない
 desktop-tauri/src-tauri             Tauri のコマンドとイベントの層
-desktop-tauri/ui                    (a) Leptos の画面（wasm32）。client-types だけに依存する
+desktop-tauri/ui/public             同梱の画面（静的な HTML と JS。ログインとエラーの表示だけ。ビルドなし）
 ```
 
 ## 同期の境界
 
-Electric の Shape を購読する側は、(a) と (b) で異なる。**どちらの案でも、同じ Shape を Rust 側と WebView 側の両方で購読しない。**
+Electric の Shape は、WebView 側（React。既存の TanStack DB / Electric）が購読する。**同じ Shape を Rust 側と WebView 側の両方で購読しない。**
 
-| | (a) Leptos | (b) React |
-|---|---|---|
-| Shape の購読 | Rust 側（`client-core::electric::spawn`） | WebView 側（既存の TanStack DB / Electric） |
-| 行の保持 | Rust 側が `Replica`（生の行）と `Store` を持つ。WebView 側も `Store` の写しを持つ | WebView 側だけ |
-| 書き込み（REST） | `zoo_send_message` で Rust 側が呼ぶ | WebView 側が直接呼ぶ |
-| アクセストークン | Rust 側だけが持つ | `zoo_access_token` で WebView に渡す |
-| 通知の Shape | Rust 側が購読する | React が購読している（通知の画面で使う）。React は変化を `zoo_notifications_observed` で Rust 側に渡す |
-| 通話の招待の Shape | Rust 側が購読する（着信のトースト用） | Rust 側が購読する（着信のトースト用。画面の表示用には、WebView 側も別に購読する）。詳しくは [音声通話と呼び出し](calls.md) |
-| 通知の判定と表示 | Rust 側（`client_types::notify`、Unix は `notify-rust`、Windows は WinRT `ToastNotificationManager`） | 同じ |
-| ログイン画面 | Leptos | Leptos の同じ画面（下記） |
+| | 担当 |
+|---|---|
+| Shape の購読 | WebView 側 |
+| 書き込み（REST） | WebView 側が直接呼ぶ |
+| アクセストークン | Rust 側が持ち、`zoo_access_token` で WebView に渡す |
+| 通知の Shape | React が購読している（通知の画面で使う）。React は変化を `zoo_notifications_observed` で Rust 側に渡す |
+| 通話の招待の Shape | Rust 側が購読する（着信のトースト用。画面の表示用には、WebView 側も別に購読する）。詳しくは [音声通話と呼び出し](calls.md) |
+| 通知の判定と表示 | Rust 側（`client_types::notify`、Unix は `notify-rust`、Windows は WinRT `ToastNotificationManager`） |
+| ログイン画面 | 同梱の画面（`ui/public/login.js`） |
 
-### (a) Leptos
+### React（リモート）
 
-```
-Rust 側                                                  WebView 側 (Leptos)
-TokenManager ─ Credentials ─┐
-                            ├ spawn(Channels / Users / ChannelUsers / Notifications)  常に購読
-                            └ spawn(Messages(開いているチャンネル))                    zoo_open_channel で切り替え
-ShapeEvent ─▶ 1 本のループ
-   1. Notifications なら notify::notifications_to_show(&store, &batch, &ctx)  ← 適用より前に判定する
-   2. replica.apply / store.apply
-   3. emit("zoo://shape", ShapeBatch)  ───────────────────────────────▶  store.apply（写し）
-                                                                          起動・再読み込みの直後:
-                                       ◀──────────────── invoke("zoo_session") → invoke("zoo_resync")
-   replica.snapshot() を reset 付きで emit  ──────────────────────────▶  store を作り直す
-```
-
-- イベントは 1 本のループから順に送るので、WebView 側に届く順番は Shape に届いた順と同じになる。
-- `zoo_resync` で送る各バッチは `reset: true` なので、何度受け取っても WebView 側の状態は同じになる。読み込み直しで行が抜けたり二重になったりしない。
-- チャンネルを切り替えると、WebView 側は前のチャンネルの行を `Store::forget` で捨ててから `zoo_open_channel` を呼ぶ。Rust 側は前のチャンネルの購読タスクを止め、`Replica::forget` する。
-- 本文のチャンネル・メッセージのリンクの埋め込み（[mfm.md](mfm.md) の「チャンネル・メッセージのリンクの表示」）では、開いているチャンネル以外のリンク先を Rust 側が取る。WebView 側は画面の近くのリンク先を `zoo_watch_links` で伝え、Rust 側は `client-core` の `electric::LinkedCache` でチャンネルごとの購読を持って、分かったことを `zoo://linked` で返す（[request-design.md](request-design.md) の「メッセージリンクの埋め込み」）。どちらも (a) の同梱の画面だけが使う。
-- 書き込みの結果は Shape で届くので、検証の段階では楽観的な表示はしない。`SendResult::txid` は、後で楽観的な表示を入れるときに使う。
-
-### (b) React（リモート）
-
-- 起動したとき、有効なトークンがなければ、同梱の Leptos のログイン画面（(a) と同じもの）を表示する。`Ready` になったら、ウィンドウを `https://zli.chat` に移す。
+- 起動したとき、有効なトークンがなければ、同梱のログイン画面を表示する。`Ready` になったら、ウィンドウを `https://zli.chat` に移す。
 - React からログアウトしたら、Rust 側がトークンを消し、ウィンドウを同梱のログイン画面に戻す。
 - React 側に足す差し替え口は次のとおり。
   - `frontend/src/components/auth/AuthGate.tsx`：Tauri の中では OIDC を通さず、`setTokenProvider` に `zoo_access_token` を渡す（`frontend/src/lib/desktop.ts`）。`expires_at` の 60 秒前まではキャッシュする。401 とログアウトでは `zoo_logout` を呼ぶ。
@@ -84,9 +60,10 @@ ShapeEvent ─▶ 1 本のループ
   - `main-remote`：リモートの URL（`remote.urls`）は `Config.api_base_url` のオリジンだけにする。stg と `http://localhost:5173` は debug ビルドのときだけ足す。呼べるコマンドは `zoo_session`、`zoo_start_login`、`zoo_cancel_login`、`zoo_logout`、`zoo_set_focus`、`zoo_set_badge`、`zoo_access_token`、`zoo_notifications_observed`、`zoo_take_call_accept`、`zoo_reauthenticate`、`zoo_download_settings`、`zoo_set_download_settings`、`zoo_pick_download_directory`、`zoo_download_begin`、`zoo_download_write`、`zoo_download_finish`、`zoo_download_cancel` と、`zoo://session`、`zoo://open`、`zoo://call-accept` を受け取るための `core:event:allow-listen`、`core:event:allow-unlisten` に限る。
   - コマンドの中でも、呼び出し元のウィンドウの `UiMode` と URL のオリジンを確かめ、合わなければ `ErrorCode::WrongMode` を返す。
   - 許可したオリジン以外への移動は `on_navigation` で止め、既定のブラウザーで開く。
-- E2EE の再認証：Web の `startReauth` は、Tauri の中では別のウィンドウを開かず、`zoo_reauthenticate` を呼ぶ。Rust 側は `client-core` の `auth/reauth.rs` で、既定のブラウザーで `max_age=0` の認可リクエストを開き、ループバックのリダイレクト（`http://127.0.0.1:<空いているポート>/callback`）で受け取った ID トークンを返す。wry は新しいウィンドウのハンドラーがないとウィンドウを作らず、アプリの WebView ではパスキー（AuthZ が再認証として認める唯一のログイン）も使えないため（`docs/e2ee.md` のクロス署名の API の【決定】）。受け取ったらメインのウィンドウを前に出す。新しく始めたら、待っている前の再認証は取り消す（`ErrorCode::Cancelled`）。時間切れは `ErrorCode::Timeout`、AuthZ の拒否と ID トークンの不一致は `ErrorCode::Rejected` で返し、Web は `ReauthError` に変える。
+- E2EE の再認証：Web の `startReauth` は、Tauri の中では別のウィンドウを開かず、`zoo_reauthenticate` を呼ぶ。Rust 側は `client-core` の `auth/reauth.rs` で、既定のブラウザーで `max_age=0` の認可リクエストを開き、ループバックのリダイレクト（`http://127.0.0.1:<空いているポート>/callback`）で受け取った ID トークンを返す。wry は新しいウィンドウのハンドラーが許したもの（通話の画面を出す `about:blank` だけ。下の「通話の画面のウィンドウ」）のほかはウィンドウを作らず、アプリの WebView ではパスキー（AuthZ が再認証として認める唯一のログイン）も使えないため（`docs/e2ee.md` のクロス署名の API の【決定】）。受け取ったらメインのウィンドウを前に出す。新しく始めたら、待っている前の再認証は取り消す（`ErrorCode::Cancelled`）。時間切れは `ErrorCode::Timeout`、AuthZ の拒否と ID トークンの不一致は `ErrorCode::Rejected` で返し、Web は `ReauthError` に変える。
+- 通話の画面のウィンドウ：`window.open` と `target="_blank"` は、`on_new_window` で既定のブラウザーへ回して、新しいウィンドウを作らない。例外は、(b) の Web の画面が通話の画面を出すために開く `about:blank` で、`create_call_window` が、開いた画面と同じ WebView の環境（`window_features`）で、常に手前の別のウィンドウ（ラベル `call-window`）を作る。Web はこのウィンドウの文書へ React のポータルで描き、通話の接続はメインの画面に置いたまま（docs/calls.md「通話の画面」）。このウィンドウは `about:blank` からほかへ移らず、新しいウィンドウも開けず、capability もない。権限の要求は、メインの画面が (b) のときの画面共有（WebKitGTK の `DisplayCapture`）だけを許す。メインの画面が同梱の画面のときは作らない。
 - Tauri の中では Web Push を使わない（`supportsPush()` が false を返す）。使うと、Rust 側の通知と二重に出る。Service Worker はオフライン保存に使うので止めない。
-- (a) の同梱の画面からは、`zoo_access_token` と `zoo_notifications_observed` を呼べなくする。トークンを WebView に出さないため。
+- 同梱の画面からは、`zoo_access_token` と `zoo_notifications_observed` を呼べなくする。トークンを WebView に出さないため。
 
 ## 通知
 
@@ -130,10 +107,10 @@ React 側（`frontend/src/lib/desktopDownloads.ts`）は、署名付き URL を 
 ## 配布と更新
 
 - **配布**: `cd-desktop-tauri-release.yaml` が、`desktop-tauri/src-tauri/Cargo.toml` の `version` を上げて `main` に入れたときに、`desktop-tauri-v<version>` の GitHub Release を作る（TUI の `cd-tui-release.yaml` と同じ流れ）。Linux は deb と AppImage を、glibc と WebKitGTK を古めに合わせるため ubuntu-22.04 で作る。macOS は Apple シリコンと Intel の両方で動く universal の `.app`（自動更新用の `.app.tar.gz`）と `.dmg` を macos-15 で作る。Windows は `windows-latest` 上で `cargo tauri build --no-bundle` と Inno Setup（`desktop-tauri/installer/zoo2.iss`）を組み合わせて `zoo2_<version>_x64-setup.exe` を作る（ユーザー権限・WebView2 未導入時はブートストラッパーから導入・アンインストール時に設定とログインデータの削除有無を確認）。自動更新に使うものには、それぞれの署名（`.sig`。Inno Setup 版は `cargo tauri signer sign` で作成）を置く。リポジトリの「Latest」は TUI のままにする（`--latest=false`）。
-- **Nix**: flake の `packages.<system>.zoo2-desktop-tauri`（Linux のみ）。同梱の画面を `trunk build --offline` で先に作り（`zoo2-desktop-tauri-ui`）、`tauri/custom-protocol` の feature で Rust 側に埋め込む。`wrapGAppsHook3` で GIO のモジュールと schema を渡し、dlopen で読まれる `libayatana-appindicator` は `LD_LIBRARY_PATH` に足す。Nix のストアは書き換えられず、`bundle_type()` も取れないので、アプリの中からは更新しない。更新は flake の入力を上げて行う。
+- **Nix**: flake の `packages.<system>.zoo2-desktop-tauri`（Linux のみ）。同梱の画面（`ui/public/`）は、`tauri/custom-protocol` の feature で Rust 側に埋め込む。`wrapGAppsHook3` で GIO のモジュールと schema を渡し、dlopen で読まれる `libayatana-appindicator` は `LD_LIBRARY_PATH` に足す。Nix のストアは書き換えられず、`bundle_type()` も取れないので、アプリの中からは更新しない。更新は flake の入力を上げて行う。
 - **更新の確認**: `tauri-plugin-updater` を Rust 側だけで使う（WebView には許可を出さない）。起動の 30 秒後と 6 時間ごとに `latest.json` を読み、新しい版があれば裏で取得して署名を確かめる。Windows の `--no-bundle` + Inno Setup 版は `bundle_type()` が `None` になるため、レジストリの Inno Setup アンインストール情報（`InstallLocation`・`UninstallString`）が実行ファイル配置先の `uninsNNN.exe` の実在ファイルと一致すること（`is_inno_installed`）でインストール済みを判定する。自動更新時は `Update::verify` で Minisign 署名を検証したうえで `<app_local_data_dir>/updates/` 配下に試行ごと一意の `zoo2-updater-*.exe.part` を書き出し、システム PowerShell の隠し監視プロセスが `.lock` への排他ロック確立（`LOCKED` 通知）後の `.exe` 配置確認（`ARMED` 通知）を返したタイミングで `zoo2` 側が `app.exit(0)` により自プロセスの終了を要求する。監視プロセスはまず旧 `zoo2` プロセスの終了を `WaitForExit(15000)` で待機し、15 秒以内に終了を確認できた場合のみ Inno Setup（`/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="..." /WAITPID=<pid> /RELAUNCH=1`）を起動してセットアップ自身の終了を `$p.WaitForExit()` で待って終了コードを取得する（旧プロセス待機がタイムアウトした場合はセットアップを起動せず一時ファイルを削除し、`--update-failed -2` を通知して再試行可能に戻す）。セットアップ正常終了時は Inno Setup 側で再起動し、非 0 終了時は一時インストーラー削除後に、配置先の実行ファイル（`zoo2-desktop-tauri.exe` など）が存在する場合のみ `--update-failed <code>` 付きで再起動して `updater_window` にエラーを出す（取り消しや中断で実行ファイルが失われた場合は再起動・エラー表示を行わず、インストーラーからの再導入が必要になる）。入れ替えと再起動は、通知かトレイのメニューを利用者が押したときだけ行う（書きかけの下書きを勝手に失わないため）。`check_updates = false`（`ZOO_CHECK_UPDATES=false`、TUI と同じ設定）なら自動では確かめない。
 - **メニューバーとトレイからの手動確認**: macOS はアプリメニュー（`window::create_app_menu`）、Linux と Windows はトレイメニュー（`window::create_tray`）に「アップデートを確認…」を足す。押すと `updater_window` を開き、準備済みの更新があればすぐ入れて再起動し、なければ「更新を確かめています」を出してその場で確かめ、新しい版があれば取得して入れて再起動する。新しい版がないときと失敗したときは OS 通知ではなく `updater_window` に結果を出し、少し後に閉じる。自動の確認と重ならないよう、確かめている間は「更新を確かめています」を出したまま進行中の確認へ結果表示を予約し、確認が終わったときに同じ `updater_window` へ結果を出す。利用者が自分で押したときだけ確かめるので、`check_updates = false` でも使える。確認とダウンロードの通信には、受信が 30 秒止まったら諦める `read_timeout` と、接続の `connect_timeout`（15 秒）を付ける（`configure_client`）。応答が止まっても、確かめている最中のまま残らないように。全体の時間には上限を付けない（遅い回線でも、受信が進んでいれば数十 MB の取得を終えられるように）。
-- **更新のウィンドウ**: 利用者が更新を始めたとき（メニューの「アップデートを確認…」、トレイや通知の「更新して再起動」）は、アイコン、状態の文言、進捗バーだけの小さなウィンドウ（`updater_window`、画面は `ui/updater/`）に、確認、ダウンロードの進み具合（1% ごと）、インストールを順に出す。最新のときと失敗したときは結果を出して、少し後に閉じる。画面には IPC を許さず、状態は Rust 側から `window.zooUpdater.set()` を `eval` で渡す（読み込みの前に渡した状態は `on_page_load` で渡し直す）。自動の確認は裏で静かに行い、自動の取得の最中にメニューから押されたら、取得が終わり次第そのまま入れる。
+- **更新のウィンドウ**: 利用者が更新を始めたとき（メニューの「アップデートを確認…」、トレイや通知の「更新して再起動」）は、アイコン、状態の文言、進捗バーだけの小さなウィンドウ（`updater_window`、画面は `ui/public/updater/`）に、確認、ダウンロードの進み具合（1% ごと）、インストールを順に出す。最新のときと失敗したときは結果を出して、少し後に閉じる。画面には IPC を許さず、状態は Rust 側から `window.zooUpdater.set()` を `eval` で渡す（読み込みの前に渡した状態は `on_page_load` で渡し直す）。自動の確認は裏で静かに行い、自動の取得の最中にメニューから押されたら、取得が終わり次第そのまま入れる。
 - **`latest.json` の置き場所**: 「Latest」が TUI なので `releases/latest/download/` は使えない。決まったタグ `desktop-tauri-updater` のリリース（prerelease）を 1 つ作り、リリースのたびに `latest.json` だけを置き直す。`platforms` には `linux-x86_64-deb` と `linux-x86_64-appimage`（と、古い形の `linux-x86_64`）、`darwin-aarch64` と `darwin-x86_64`（と `-app` 付き。どちらも universal の `.app.tar.gz`）、`windows-x86_64`（Inno Setup の `zoo2_<version>_x64-setup.exe`）を書く。署名がない形は書かない。プラグインは、ビルドしたときの形（deb なら `dpkg -i` を `pkexec` で、AppImage ならファイルの置き換え、Windows Inno Setup 版は上記インストーラー起動）で入れる。リリース済みの版でも、`latest.json` がその版を指していなければ、workflow は既存のリリースの署名から作り直して公開する（公開が途中で失敗しても、再実行で直る）。
 - **署名の鍵**: 秘密鍵は Secrets の `TAURI_SIGNING_PRIVATE_KEY` と `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、公開鍵は Variables の `TAURI_UPDATER_PUBKEY` に置く。公開鍵はリリースのビルドのときだけ `--config` で `plugins.updater.pubkey` に入れる。リポジトリの `tauri.conf.json` は空のままにして、ローカルや CI のビルド、`cargo tauri dev` では更新を確かめない（Linux / macOS で `bundle_type()` が取れないときや、Windows の非インストール版でも確かめない）。鍵がなければ、workflow はリリースを作らずに終わる。
 - **鍵の作り方と保管**: 管理者が手元で作る。秘密鍵とパスワードは、zoo2-infra の `github/zoo2-desktop-tauri/updater-signing-key.sops.yaml` に sops で暗号化して置き、これを正本にする（GitHub Secrets の値は後から読み出せないため）。GitHub Secrets へは、そこから `sops decrypt --extract` の出力を `gh secret set` に渡して登録する。手順は zoo2-infra の `github/README.md` にある。秘密鍵をなくすと、配った版はそれ以降の更新を受け付けない。
@@ -204,22 +181,21 @@ PR の検証用 CI（`ci-desktop-tauri.yaml`）は、署名用 Secrets を渡さ
 
 ## 開発
 
-`nix develop` の中で動かす。Tauri の CLI、trunk、wasm-bindgen、WebKitGTK が入っている。
+`nix develop` の中で動かす。Tauri の CLI と WebKitGTK が入っている。
 
 ```sh
 cd desktop-tauri/src-tauri
-cargo tauri dev                    # trunk serve (localhost:1420) と一緒に起動する
+cargo tauri dev --no-dev-server    # 同梱の画面（ui/public/）は埋め込まれる。devUrl がないので、内蔵の開発サーバーを使わない
 cargo tauri build --bundles deb    # NixOS では AppImage を作れないので deb だけ。AppImage は CI で作る
 ```
 
-- 画面の案は `desktop_ui`（`ZOO_DESKTOP_UI`）の `remote|leptos` で選ぶ。既定は `remote`（Web 版の画面。通話もこちらでだけ使える）。ただし `ZOO_DEV_USER` を付けたとき（dev 認証）は `leptos` にする。ローカルの backend は Web の画面を配信しないため。`desktop_ui` は `client-core` の `desktop_ui_for` で Tauri 版だけが読み、`Config` には入れない（値を誤っても TUI の起動を止めないように）。知らない値は設定のエラーとして同梱の画面に出す（打ち間違いに気づけるように）。TUI は読まないので影響しない。
+- `desktop_ui`（`ZOO_DESKTOP_UI`）は `remote` だけを受け付ける（省略も `remote`）。`leptos`（メッセージ画面）は廃止したので、設定のエラーとして同梱の画面に出す。dev 認証（`ZOO_DEV_USER`、`dev_user`）もデスクトップ版は対応しない（ローカルの backend の確認は TUI か、ブラウザーの Web 版で行う）。`desktop_ui` は `client-core` の `desktop_ui_for` で Tauri 版だけが読み、`Config` には入れない（値を誤っても TUI の起動を止めないように）。
 - macOS の署名は ad-hoc でも Hardened Runtime になるので、マイクとカメラの entitlement（`src-tauri/Entitlements.plist`、`bundle.macOS.entitlements`）が要る。CI の macOS のジョブで、署名したアプリに入っていることを `codesign` で確かめる。
-- 通話と、他のユーザーの検証の QR コードの読み取り（`docs/e2ee.md` の「QR コードによる検証」）: (b) の画面にだけ、マイクとカメラの許可を与える（`on_permission_request`）。macOS は `src-tauri/Info.plist` の `NSMicrophoneUsageDescription` と `NSCameraUsageDescription` で OS が使用を尋ねる（カメラの説明文は、通話と QR の読み取りの両方を書く）。Linux は WebKitGTK の WebRTC と media stream を既定で無効にしているので、ウィンドウを作ったあとに有効にする。
+- 通話と、他のユーザーの検証の QR コードの読み取り（`docs/e2ee.md` の「QR コードによる検証」）: リモートの画面にだけ、マイクとカメラの許可を与える（`on_permission_request`）。macOS は `src-tauri/Info.plist` の `NSMicrophoneUsageDescription` と `NSCameraUsageDescription` で OS が使用を尋ねる（カメラの説明文は、通話と QR の読み取りの両方を書く）。Linux は WebKitGTK の WebRTC と media stream を既定で無効にしているので、ウィンドウを作ったあとに有効にする。
 - 通知のオン・オフ: Web 版の設定画面の「通知」から `zoo_notification_settings` / `zoo_set_notifications` で読み書きし、Rust 側が `notifications.json` に保存する。オフのときは投稿の通知を出さない（更新の知らせは出す）。古い版のアプリにはこのコマンドがないので、Web 側は呼べなかったら説明だけを出す（`PROTOCOL_VERSION` は上げない）。デスクトップ版では Web Push を使わないので、設定画面のプッシュ通知の行は出さない。
 - macOS の通知は、notify-rust の `preview-macos-un` で UNUserNotificationCenter から出し、起動時に許可を求める（古い NSUserNotification は許可を求められず、Finder として出そうとして表示されないことがある）。
-- (b) で読み込む先は `api_base_url` の起点。debug ビルドだけ、`ZOO_DESKTOP_REMOTE_URL=http://localhost:5173` で Vite の dev サーバーに差し替えられる（React 側の変更をデプロイ前に試すため）。
+- リモートで読み込む先は `api_base_url` の起点。debug ビルドだけ、`ZOO_DESKTOP_REMOTE_URL=http://localhost:5173` で Vite の dev サーバーに差し替えられる（React 側の変更をデプロイ前に試すため）。
 - 接続先とログインは TUI と同じ環境変数（`ZOO_API_BASE_URL`、`ZOO_OIDC_CLIENT_ID`、`ZOO_OIDC_RESOURCE` など）か、`~/.config/zoo2-desktop-tauri/config.toml`（Windows では `%APPDATA%\zoo2-desktop-tauri\config\config.toml`）で変える。
-- Windows のリリース構成をローカルで作るときは、Rust の `wasm32-unknown-unknown` ターゲット、`trunk`、`wasm-bindgen-cli`、`tauri-cli`（版は `ci-desktop-tauri.yaml` と合わせる）、Inno Setup 6.5.2 以降、WebView2 Runtime、Windows C++ ビルドツールを用意する。`desktop-tauri/src-tauri` で `cargo tauri build --no-bundle -- --locked` を実行したあと、リポジトリルートで `iscc /DAppVersion=<版> desktop-tauri\installer\zoo2.iss` を実行する（Windows の Authenticode コード署名は未導入のため、初回実行時に SmartScreen の確認が出る）。
-- ローカルの backend（`DEV_AUTH_ENABLED=true`）に向けるときは `ZOO_DEV_USER=<UUID>` を付ける。ログイン（認可コード + PKCE、デバイスコード）を通らずに `X-Dev-User` で接続する。画面は同梱の `leptos` になる。Web の画面を試すときは、frontend の dev サーバー（`pnpm dev`）を立てて、debug ビルドで `ZOO_DESKTOP_UI=remote ZOO_DESKTOP_REMOTE_URL=http://localhost:5173` を付ける。
+- Windows のリリース構成をローカルで作るときは、`tauri-cli`（版は `ci-desktop-tauri.yaml` と合わせる）、Inno Setup 6.5.2 以降、WebView2 Runtime、Windows C++ ビルドツールを用意する。`desktop-tauri/src-tauri` で `cargo tauri build --no-bundle -- --locked` を実行したあと、リポジトリルートで `iscc /DAppVersion=<版> desktop-tauri\installer\zoo2.iss` を実行する（Windows の Authenticode コード署名は未導入のため、初回実行時に SmartScreen の確認が出る）。
+- React の変更をデプロイ前に試すときは、frontend の dev サーバー（`pnpm dev`）を立てて、debug ビルドで `ZOO_DESKTOP_REMOTE_URL=http://localhost:5173` を付ける。
 - NVIDIA と Wayland の組み合わせで画面が出ないときは、`WEBKIT_DISABLE_DMABUF_RENDERER=1` を付ける。
-- `wasm-bindgen` は `desktop-tauri/ui/Cargo.toml` で、nixpkgs の `wasm-bindgen-cli` と同じ版に固定している。flake.lock を更新して版が変わったら、両方をそろえる。

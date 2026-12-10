@@ -16,9 +16,14 @@ struct ThreadReplyLink: View {
         replies.last?.date.map { "最終返信 \($0.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "ja_JP"))))" }
     }
 
+    /// 共有ユーザーにいない返信者は、返信に含まれる作者情報（display_data.author）で表示する。
+    private func person(_ id: String) -> Person? {
+        workspace.people[id] ?? replies.first { $0.user_id == id }?.display_data?.author
+    }
+
     var body: some View {
         let participants = participantIDs
-        let participantNames = participants.map { workspace.people[$0]?.name ?? "ユーザー" }.joined(separator: "、")
+        let participantNames = participants.map { person($0)?.name ?? "ユーザー" }.joined(separator: "、")
         let details = ["返信したメンバー: \(participantNames)", latestReply].compactMap { $0 }.joined(separator: "。")
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -28,7 +33,7 @@ struct ThreadReplyLink: View {
                 layout {
                     HStack(spacing: 3) {
                         ForEach(participants.prefix(3), id: \.self) { id in
-                            let person = workspace.people[id]
+                            let person = person(id)
                             AvatarView(name: person?.name ?? "ユーザー", url: person?.avatarURL, dimension: 24)
                         }
                     }

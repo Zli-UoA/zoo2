@@ -4,7 +4,8 @@
  * Each peer connection carries two video transceivers next to the audio one: `camera` and `screen`. They are
  * negotiated once, with no track, and turned on and off with `replaceTrack` only, because the mesh
  * negotiates each pair exactly once. Video m-lines are offered only when both sides declared `video_capable`,
- * so iOS, Android and older web clients keep negotiating audio only.
+ * so iOS and older clients keep negotiating audio only. The Android call engine uses the same helpers
+ * (audio-media.ts).
  */
 
 export type VideoSlot = "camera" | "screen";
@@ -258,8 +259,14 @@ export async function acquireCamera(
   return { track, fellBack };
 }
 
-export async function acquireScreen(): Promise<MediaStreamTrack> {
-  const stream = await navigator.mediaDevices.getDisplayMedia({
+/**
+ * `devices`: the `mediaDevices` of the window the user clicked in. A popup window's click does not
+ * activate the opener, so the call window (docs/calls.md「通話の画面」) captures with its own.
+ */
+export async function acquireScreen(
+  devices: MediaDevices = navigator.mediaDevices,
+): Promise<MediaStreamTrack> {
+  const stream = await devices.getDisplayMedia({
     video: {
       width: { max: SCREEN_CAPTURE.width },
       height: { max: SCREEN_CAPTURE.height },

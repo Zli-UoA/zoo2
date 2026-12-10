@@ -161,7 +161,11 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
+            VStack(spacing: 0) {
+                // アプリの一時の返信（あなただけに表示）。前面の会話（チャンネルとスレッド）に、同じチャンネル宛てのものを出す。
+                if isVisible { AppEphemeralView(channelID: store.channel.id, workspace: workspace) }
+                ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
+            }
         }
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
         .sheet(isPresented: $showingThreadDetails) {
