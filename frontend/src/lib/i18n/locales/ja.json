@@ -541,6 +541,7 @@
     "tabKitchen": "Emoji Kitchen",
     "emojiLoading": "絵文字を読み込み中…",
     "recent": "最近使った絵文字",
+    "frequent": "よく使う絵文字",
     "accountEmojiCategory": "アカウント",
     "skinTone": "肌の色"
   },
@@ -854,6 +855,7 @@
     "cameraFailed": "カメラを開始できませんでした。",
     "cameraSwitchFailed": "カメラを切り替えられませんでした",
     "cameraFellBack": "選んだカメラが見つからないため、既定のカメラを使っています",
+    "cameraSwitchDescription": "前面と背面のカメラを切り替える",
     "screenShareStart": "画面を共有する",
     "screenShareStop": "画面の共有を止める",
     "screenShareFailed": "画面を共有できませんでした。",

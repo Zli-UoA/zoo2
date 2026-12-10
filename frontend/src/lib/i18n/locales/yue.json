@@ -541,6 +541,7 @@
     "tabKitchen": "Emoji Kitchen",
     "emojiLoading": "載入緊表情符號…",
     "recent": "最近用過嘅表情符號",
+    "frequent": "常用嘅表情符號",
     "accountEmojiCategory": "帳戶",
     "skinTone": "膚色"
   },
@@ -854,6 +855,7 @@
     "cameraFailed": "開唔到鏡頭。",
     "cameraSwitchFailed": "轉唔到鏡頭",
     "cameraFellBack": "搵唔到揀咗嘅攝影機，而家用緊預設攝影機",
+    "cameraSwitchDescription": "切換前後鏡頭",
     "screenShareStart": "分享畫面",
     "screenShareStop": "停止分享畫面",
     "screenShareFailed": "分享唔到畫面。",
