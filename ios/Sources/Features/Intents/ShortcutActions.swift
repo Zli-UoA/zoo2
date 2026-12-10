@@ -42,12 +42,11 @@ struct ShortcutActions {
         // 実際に送信する直前にはresolveで相手の有効性をサーバーへ再確認する。
         // 共有ユーザーだけの一覧では同名の別人を見落とすため、名前の一意性は全件の名簿で判定する。
         if workspace.hasLoaded {
-            // 名前の一意性は最新の全件名簿で確認する。更新が短時間で終わらないときは、取得済みの名簿を使う。
-            await refreshDirectory()
-            if let directory = workspace.directory {
-                let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
-                return try recipients(in: merged.people, aliases: merged.aliases)
-            }
+            // 名前の一意性は最新の全件名簿で確認する（更新は最大 2 秒待つ）。
+            // 最新を確認できないまま名前だけで宛先を確定しない（同名の別人への誤送信を防ぐ）。
+            guard await refreshDirectory(), let directory = workspace.directory else { throw URLError(.timedOut) }
+            let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
+            return try recipients(in: merged.people, aliases: merged.aliases)
         }
         if let directory = try await workspace.client.cachedDirectory() {
             let merged = mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? [])
@@ -72,7 +71,7 @@ struct ShortcutActions {
     }
 
     /// 全件名簿の更新を最大 2 秒だけ待つ。
-    private func refreshDirectory() async {
+    private func refreshDirectory() async -> Bool {
         let workspace = workspace
         let finished = AsyncStream<Void>.makeStream()
         let load = Task { await workspace.loadDirectory(); finished.continuation.yield() }
@@ -80,6 +79,7 @@ struct ShortcutActions {
         for await _ in finished.stream { break }
         timer.cancel()
         _ = load
+        return workspace.directoryLastFresh
     }
 
     func recipients(in people: [Person], aliases: [String: [String]] = [:]) throws -> [ShortcutRecipient] {

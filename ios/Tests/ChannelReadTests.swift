@@ -91,6 +91,7 @@ struct ChannelReadTests {
         let sharedStarted = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
         defer { sharedStarted.continuation.finish(); release.continuation.finish() }
         let sharedData = try rows(target), directoryData = try rows(deactivated)
+        let offline = Mutex(false)
         harness.stub { request in
             switch request.url?.path {
             case "/api/channels": return (200, [:], Data("[]".utf8))
@@ -103,6 +104,7 @@ struct ChannelReadTests {
                     for await _ in release.stream { break }
                     return (200, headers, sharedData)
                 }
+                if offline.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
                 return (200, headers, directoryData)
             default: Issue.record("想定外の通信です：\(request.url?.path ?? "")"); return (500, [:], Data())
             }
@@ -120,6 +122,10 @@ struct ChannelReadTests {
         await refresh.value
         for _ in 0..<50 where store.people[target.id] == nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(store.people[target.id]?.is_deactivated != true)
+        #expect(store.directory?[target.id]?.is_deactivated == true)
+        // オフラインで開き直しても、無効化を確認した相手が古い共有行で候補に戻らない。
+        offline.withLock { $0 = true }
+        await store.loadDirectory()
         #expect(store.directory?[target.id]?.is_deactivated == true)
     }
 

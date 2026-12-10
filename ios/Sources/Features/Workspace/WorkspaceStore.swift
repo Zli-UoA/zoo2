@@ -84,6 +84,10 @@ final class WorkspaceStore {
     private var peopleAppliedStamp = 0
     private var directoryStamp = 0
     private(set) var peopleDirectoryLoading = false
+    /// 直近の全件名簿の取得が、サーバーから最新を確認できたか（保存済みの復元や失敗では偽）。
+    private(set) var directoryLastFresh = false
+    /// 直近の共有ユーザーの応答で実際に受け取った行（過去に個別取得した作者は含まない）。
+    private var lastSharedPeople: [Person] = []
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var prefetchedChannelIDs: Set<String> = []
     /// 開く前に先読みする未読チャンネルの上限（同時実行と、セッション中の試行の両方）。
@@ -343,23 +347,21 @@ final class WorkspaceStore {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }
                 directoryFailed = true
+                directoryLastFresh = false
                 return
             }
             guard active, sessionToken == token else { return }
             directoryFailed = false
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            directoryLastFresh = fresh
             if !fresh {
-                // オフラインで保存済みの名簿を復元したときは、後から確認した共有ユーザーの更新（無効化・改名）を保つ。
-                // 既存の名簿は、共有ユーザーの結果がその取得より後に始めたものだけを重ねる（古い共有行で戻さない）。
-                if let directory {
-                    next = directory
-                    if peopleAppliedStamp > directoryStamp { for person in people.values { next[person.id] = person } }
-                } else {
-                    for person in people.values { next[person.id] = person }
-                }
+                // オフラインで保存済みの名簿を復元したときは、保持中の名簿を維持する（共有ユーザーの更新は applyPeople が重ねている）。
+                // 名簿がまだないときだけ、このセッションで受け取った共有ユーザーの行を重ねる。
+                if let directory { next = directory }
+                else { for person in lastSharedPeople { next[person.id] = person } }
             } else if peopleAppliedStamp > stamp {
-                // この取得より後に始めた共有ユーザーの結果が、先に届いていた場合も保つ。
-                for person in people.values { next[person.id] = person }
+                // この取得より後に始めた共有ユーザーの結果が先に届いていたときは、その応答の行だけを保つ。
+                for person in lastSharedPeople { next[person.id] = person }
             }
             if fresh { directoryStamp = stamp }
             guard next != directory else { return }
@@ -435,6 +437,7 @@ final class WorkspaceStore {
         self.people.merge(resolvedAuthors) { current, _ in current }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
         // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
+        if stamp >= peopleAppliedStamp { lastSharedPeople = people }
         peopleAppliedStamp = max(peopleAppliedStamp, stamp)
         if directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
         if self.people != previousPeople { onPeopleChanged?() }
@@ -1278,6 +1281,7 @@ final class WorkspaceStore {
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0
+        directoryLastFresh = false; lastSharedPeople = []
         sessionToken = UUID()
         directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
