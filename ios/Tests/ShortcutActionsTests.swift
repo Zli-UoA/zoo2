@@ -28,7 +28,11 @@ struct ShortcutActionsTests {
         let people = [Person(id: "person-a", user_name: "member", display_name: "Team"),
                       Person(id: "person-b", user_name: "MEMBER", display_name: "TEAM"),
                       Person(id: "person-c", user_name: "member-extra", display_name: "Team追加")]
-        harness.stub { _ in
+        harness.stub { request in
+            if request.url?.path.hasPrefix("/api/users/") == true,
+               let person = people.first(where: { request.url?.path.hasSuffix("/" + $0.id) == true }) {
+                return (200, [:], try Self.envelope(person))
+            }
             var events = try people.map { person in
                 JSONValue.object(["key": .string(person.id), "headers": .object(["operation": .string("insert")]),
                                   "value": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(person))])
@@ -47,6 +51,8 @@ struct ShortcutActionsTests {
         #expect(SiriMessageHandler.matchingRecipients(identifier: nil, name: query, handle: nil, in: recipients) == recipients)
         #expect(SiriMessageHandler.matchingRecipients(identifier: nil, name: "", handle: query, in: recipients) == recipients)
         let saved = try #require(candidates.first)
+        // 宛先 ID は取得済みの名簿で照合する（読み込み済みの全件名簿を使う）。
+        await workspace.loadDirectory()
         #expect(try await ZooRecipientQuery { workspace }.entities(for: [saved.id]).map(\.id) == [saved.id])
         #expect(try await recipientQuery.entities(for: [saved.id.uppercased()]).isEmpty)
         #expect(SiriMessageHandler.matchingRecipients(identifier: saved.id.uppercased(), name: query, handle: nil, in: recipients).isEmpty)

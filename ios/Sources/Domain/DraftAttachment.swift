@@ -24,7 +24,8 @@ struct DraftAttachment: Identifiable, Sendable, Transferable {
     }
 
     @concurrent
-    static func importing(_ urls: [URL]) async throws -> [DraftAttachment] {
+    /// `convertsHEIC` が偽なら、HEIC・HEIF も形式と内容を変えずに取り込む（アプリの FileUpload 用）。
+    static func importing(_ urls: [URL], convertsHEIC: Bool = true) async throws -> [DraftAttachment] {
         try urls.map { url in
             try Task.checkCancellation()
             let accessed = url.startAccessingSecurityScopedResource()
@@ -47,7 +48,7 @@ struct DraftAttachment: Identifiable, Sendable, Transferable {
                     let imageSource = CGImageSourceCreateWithURL(file.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
                     let imageType = imageSource.flatMap { CGImageSourceGetType($0) }.flatMap { UTType($0 as String) }
                     let type = imageType ?? declaredType
-                    if type?.conforms(to: .heic) == true || type?.conforms(to: .heif) == true {
+                    if convertsHEIC, type?.conforms(to: .heic) == true || type?.conforms(to: .heif) == true {
                         // ImageIOの遅延読み込みが終わるまで、一時ファイルを保持する。
                         return try withExtendedLifetime(file) {
                             try jpegAttachment(from: imageSource, name: name)

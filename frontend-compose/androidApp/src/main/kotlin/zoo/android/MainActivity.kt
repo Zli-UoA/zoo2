@@ -98,6 +98,15 @@ class MainActivity : ComponentActivity() {
         phonePermissionRequest.await { phonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }
     }
 
+    private val cameraPermissionRequest = PhonePermissionRequest()
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> cameraPermissionRequest.complete(granted) }
+    /** 通話のカメラ（docs/calls.md「ビデオと画面共有」）。拒否されたら例外にする。 */
+    private suspend fun prepareCamera() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        check(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        withContext(Dispatchers.Main) { cameraPermissionRequest.await { cameraPermission.launch(android.Manifest.permission.CAMERA) } }
+    }
+
     private val recentPhotos by lazy { RecentPhotos(this) }
     private var photoPermissionResult: CompletableDeferred<Unit>? = null
     private val photoPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -684,6 +693,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val unbindLifecycle = networkLifecycle.bind(current.networkRevisionAtStart) { visible, returning, resumed ->
                     platform.visible(visible)
+                    // バックグラウンドではカメラを止める（docs/calls.md「止まる条件」）。復帰しても自動では再開しない
+                    if (!visible) current.phone.controller.stopCameraInBackground()
                     updateNetworkStatus(returning)
                     if (resumed) {
                         notificationSettingsVersion++
@@ -748,6 +759,7 @@ class MainActivity : ComponentActivity() {
                 callPresentation = callPresentation,
                 notificationNavigation = notificationNavigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
+                callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
                 )) { id -> PhonePictureInPictureActivity.open(this, current.phone, id) } else null,
@@ -895,6 +907,7 @@ class MainActivity : ComponentActivity() {
                 override suspend fun headers() = auth.headersWithoutRefresh()
             }, http)
             val phone = AndroidPhoneHost(applicationContext, session, http, ::preparePhone)
+            phone.prepareCamera = ::prepareCamera
             val push = AndroidPushRegistration(this, session, logoutApi, phone.telecomAvailable)
             return RunningSession(session, platform, lifetime, http, transport, networkRevisionAtStart, shapeReconnects, auth, e2ee, AndroidNotifications(this, session), push, phone).also {
                 try {

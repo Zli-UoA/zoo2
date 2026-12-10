@@ -24,7 +24,8 @@ type TauriInternals = {
 
 type DesktopSessionInfo = {
   protocol: number;
-  ui: "leptos" | "remote";
+  // "leptos" は、同梱の Leptos 画面があった古い版のアプリ。
+  ui: "bundled" | "leptos" | "remote";
   api_base_url: string;
   state: { state: string; me?: { id: string } };
 };
