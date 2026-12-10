@@ -219,6 +219,8 @@ CREATE INDEX idx_messages_thread_idle ON messages (thread_activity_at, id)
   WHERE deleted_at IS NULL AND thread_archive_at IS NULL AND thread_activity_at IS NOT NULL;
 CREATE INDEX idx_message_reactions_message_id ON message_reactions (message_id);
 CREATE INDEX idx_message_reactions_user_id ON message_reactions (user_id);
+-- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引。
+CREATE INDEX message_reactions_user_message ON message_reactions (user_id, message_id);
 
 CREATE TABLE notifications (
   id text NOT NULL,
@@ -2568,6 +2570,8 @@ CREATE TABLE slack_user_links (
 -- Slack アカウント連携の付け替え (slack::link::move_content) は、プレースホルダの投稿・添付を
 -- 投稿者で引き、Home の返信先も付け替える。連携済みユーザーごとに投稿テーブルを全件走査しないよう、インデックスを足す。
 CREATE INDEX idx_messages_user_id ON messages (user_id);
+-- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引。
+CREATE INDEX messages_user_id_id ON messages (user_id, id);
 CREATE INDEX idx_slack_files_uploader_id ON slack_files (uploader_id);
 CREATE INDEX idx_home_posts_reply_user_id ON home_posts (reply_user_id) WHERE reply_user_id IS NOT NULL;
 -- Display read models, atomically cached for Electric replication.
@@ -2918,17 +2922,31 @@ CREATE FUNCTION enqueue_emoji_display_scopes(changes jsonb) RETURNS void LANGUAG
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text)
+CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
 RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
-  SELECT 'message'::text,m.id FROM messages m WHERE
-    (scope_kind='user_messages' AND (m.user_id=scope_target OR EXISTS (
-      SELECT 1 FROM message_reactions r WHERE r.message_id=m.id AND r.user_id=scope_target))) OR
-    (scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
-      SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))) OR
-    (scope_kind='emoji_image' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)) OR
-    (scope_kind='actor' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target))
+  -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
+  -- リアクション側は投稿IDごとに索引を引き直すため、同じ投稿に絵文字が多くても読む行数は batch 行で済む。
+  SELECT 'message'::text,t.id FROM (
+    (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
+      ORDER BY m.id LIMIT batch)
+    UNION
+    (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>after_id
+         ORDER BY x.message_id LIMIT 1),1 WHERE scope_kind='user_messages'
+       UNION ALL
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>r.id
+         ORDER BY x.message_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL)
+  ) t
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
+      SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji_image' AND EXISTS (
+      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='actor' AND EXISTS (
+      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target)
   UNION ALL
   SELECT 'notification',n.id FROM notification_events n WHERE n.source='channel' AND (
     (scope_kind='user_notifications' AND n.actor_id=scope_target) OR
@@ -2942,7 +2960,7 @@ BEGIN
     WHERE kind NOT IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
-  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target)
+  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target,job.cursor_id,128)
     WHERE row_id>job.cursor_id ORDER BY row_id LIMIT 128 LOOP
     INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
     last_id := item.row_id;
