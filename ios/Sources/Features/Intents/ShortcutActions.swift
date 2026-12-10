@@ -60,7 +60,9 @@ struct ShortcutActions {
         if requiresCurrent {
             // 名前で照合するときは、読み込み前も最新の全件名簿を確認できた場合だけ宛先を確定する。
             // 進行中の取得（Siri の語彙更新など）と共有し、同じ全件名簿を重ねて取得しない。
-            guard await refreshDirectory(), let directory = workspace.directory else { throw URLError(.notConnectedToInternet) }
+            // 読み込み前は時間で打ち切らず、取得の完了を待ってから鮮度を判定する。
+            await workspace.loadDirectory()
+            guard workspace.directoryLastFresh, let directory = workspace.directory else { throw URLError(.notConnectedToInternet) }
             return try recipients(in: Array(directory.values))
         }
         if let directory = try await workspace.client.cachedDirectory() {

@@ -266,7 +266,8 @@ struct MessageList: View {
         }
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
-                if !store.feedSettled { scrolledBeforeSettled = true }
+                // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
+                if phase == .interacting, !store.feedSettled { scrolledBeforeSettled = true }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {
