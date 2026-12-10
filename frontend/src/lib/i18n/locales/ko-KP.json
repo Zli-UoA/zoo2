@@ -318,7 +318,7 @@
     "description": "왼쪽 목록에서 통로를 선택하면 통보문 교환내용이 표시됩니다."
   },
   "messages": {
-    "mcpPostedBy": "{{app}} 앱에서 게시했습니다",
+    "mcpPostedBy": "{{app}}에서 게시했습니다",
     "loadingOlder": "이전 통보문을 불러오는 중…",
     "typing": "{{names}} 님이 입력하는 중…",
     "typingSeparator": ", ",
