@@ -2201,13 +2201,15 @@ struct PersistentSyncIntegrationTests {
     func bufferedBatchesAreBounded() throws {
         let box = MessageStateBox(MessageSyncState())
         let response = try syncResponse()
-        let events = Array(repeating: ShapeEvent(headers: .init(operation: nil, control: "up-to-date"), key: nil, value: nil), count: 9_000)
-        #expect(box.buffer(.events(events), response))
-        #expect(box.buffer(.events(events), response))
-        #expect(!box.buffer(.events(events), response))
+        // 件数が少なくても、大きな本文を含む更新はバイト数で数える（約 1 MB を 16 MiB まで）。
+        let big = ShapeEvent(headers: .init(operation: "insert", control: nil), key: "k",
+                             value: ["content": .string(String(repeating: "あ", count: 350_000))])
+        var accepted = 0
+        while box.buffer(.events([big]), response), accepted < 100 { accepted += 1 }
+        #expect(accepted >= 10 && accepted < 20)
         var taken = 0
         while box.takeBuffered() != nil { taken += 1 }
-        #expect(taken == 2 && !box.hasBuffered && box.bufferedCost == 0)
+        #expect(taken == accepted && !box.hasBuffered && box.bufferedCost == 0)
     }
 
     @Test("履歴の本流には、表示しない親への返信を含めない")

@@ -426,18 +426,27 @@ extension JSONValue {
     private var bufferedHead = 0
     private(set) var bufferedCost = 0
     var hasBuffered: Bool { bufferedHead < bufferedItems.count }
-    /// 貯めた更新の大きさの目安の上限。超えたら貯めず、確定済みの位置から取り直す。
-    static let bufferLimit = 20_000
+    /// 貯めた更新の大きさ（バイト数の目安）の上限。超えたら貯めず、確定済みの位置から取り直す。
+    static let bufferLimit = 16 * 1024 * 1024
     func buffer(_ batch: ElectricBatch, _ response: HTTPURLResponse) -> Bool {
         let cost: Int
         switch batch {
-        case .events(let events): cost = events.count + 1
-        case .raw(let data): cost = data.count / 256 + 1
+        case .events(let events):
+            cost = events.reduce(0) { $0 + 256 + ($1.value?.values.reduce(0) { $0 + Self.approximateSize($1) } ?? 0) }
+        case .raw(let data): cost = data.count + 1
         }
         guard bufferedCost + cost <= Self.bufferLimit else { return false }
         bufferedCost += cost
         bufferedItems.append((batch, response))
         return true
+    }
+    private static func approximateSize(_ value: JSONValue) -> Int {
+        switch value {
+        case .string(let text): return text.utf8.count + 16
+        case .array(let items): return items.reduce(16) { $0 + approximateSize($1) }
+        case .object(let fields): return fields.reduce(16) { $0 + $1.key.utf8.count + approximateSize($1.value) }
+        default: return 16
+        }
     }
     func takeBuffered() -> (ElectricBatch, HTTPURLResponse)? {
         guard hasBuffered else { return nil }
@@ -833,6 +842,7 @@ struct MessageSync {
         let base = "parent_id IS NULL AND deleted_at IS NULL AND "
         let parameters = ["1": target.createdAt, "2": target.id]
         let held = Set(box.value.shape.rows.keys)
+        let heldBoundaries = box.value.boundaries
         // 対象の前後を 25 件ずつ取る（Android の履歴ジャンプと同じ）。対象は新しい側に含める。
         let older = try await subset(where: base + "(created_at < $1 OR (created_at = $1 AND id < $2))",
                                      parameters: parameters, limit: 25, box: box)
@@ -842,6 +852,8 @@ struct MessageSync {
         guard newer.contains(where: { $0["id"]?.text == target.id }) else {
             // 取得した前後の行は、離れた履歴として扱えないので捨てる（最新の一覧に混ぜない）。
             for key in Set(box.value.shape.rows.keys).subtracting(held) { box.value.shape.removeRow(key) }
+            // 取得で加えた同期の境界も捨てる（残すと、同じ行のライブの追加を重複と見なして落とす）。
+            box.value.boundaries = box.value.boundaries.filter { heldBoundaries.contains($0) }
             return
         }
         let rows = older + newer

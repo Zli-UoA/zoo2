@@ -248,7 +248,10 @@ final class SyncSession {
     func removeLegacy(_ key: String) async {
         guard !removedLegacyKeys.contains(key) else { return }
         // 記録があるときだけ消す（毎回の保存を避ける）。消せなかったときは、次の保存で再試行する。
-        guard let existing = try? await cache.load(key, lease: lease), existing != nil else { removedLegacyKeys.insert(key); return }
+        // 読み出しに失敗したときは、記録がないと決めつけず、次の保存で再試行する。
+        let existing: Data?
+        do { existing = try await cache.load(key, lease: lease) } catch { return }
+        guard existing != nil else { removedLegacyKeys.insert(key); return }
         do { try await cache.remove(key, lease: lease); removedLegacyKeys.insert(key) } catch {}
     }
 
