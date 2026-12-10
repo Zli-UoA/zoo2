@@ -26,7 +26,7 @@ const DEV_REMOTE_ORIGINS: &[&str] = &[];
 /// 呼び出し元や移動先の URL がどこか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// 同梱の画面 (Leptos とログイン画面)。
+    /// 同梱の画面 (Leptos のログイン画面)。
     Bundled,
     /// (b) で読み込む Web (`api_base_url` のオリジン)。
     Remote,

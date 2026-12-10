@@ -58,11 +58,3 @@ pub async fn listen<T: DeserializeOwned + 'static>(
     tauri_listen(event, &closure).await;
     closure.forget();
 }
-
-/// ウィンドウが前面にあるか。
-pub fn has_focus() -> bool {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.has_focus().ok())
-        .unwrap_or(true)
-}
