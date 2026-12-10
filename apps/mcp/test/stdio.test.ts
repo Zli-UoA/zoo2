@@ -67,7 +67,7 @@ async function mockZoo(t: TestContext) {
       const previous = posts.get(post.id);
       if (previous && JSON.stringify(previous) !== JSON.stringify(post)) return reject(409);
       posts.set(post.id, post);
-      return send(200, { data: { ...post, ignored: token }, txid: "42" });
+      return send(200, { data: { ...post, parent_id: post.parent_id ? olderMessage : null, ignored: token }, txid: "42" });
     }
 
     const path = url.pathname;
@@ -247,7 +247,7 @@ test("write tools keep explicit destinations and reuse the provided idempotency 
   checkedError(await call("zoo_post_message", { ...post, content: "different" }), /409/);
   const reply = { ...post, id: uuid(21), parent_id: message };
   assert.deepEqual(JSON.parse(resultText(await call("zoo_reply_to_message", reply))), {
-    id: reply.id, channel_id: channel, parent_id: message,
+    id: reply.id, channel_id: channel, parent_id: olderMessage,
   });
   checkedError(await call("zoo_reply_to_message", { ...reply, id: uuid(22), parent_id: uuid(99) }), /404/);
   checkedError(await call("zoo_post_message", { ...post, channel_id: encryptedChannel }), /403/);

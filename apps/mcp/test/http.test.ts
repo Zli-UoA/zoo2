@@ -11,8 +11,9 @@ const writer = `zoo_at_${"b".repeat(64)}`;
 const delegated = `zoo_at_${"c".repeat(64)}`;
 const unknown = `zoo_at_${"d".repeat(64)}`;
 const channelA = uuid(1);
-const channelB = uuid(2);
+const channelB = "00000000-0000-4000-8000-00000000000B";
 const parent = uuid(3);
+const threadRoot = uuid(5);
 const installA = uuid(51);
 const installB = uuid(52);
 const base = "/api/apps/v1";
@@ -67,7 +68,7 @@ async function setup(t: TestContext) {
       const post = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (post.channel_id !== channel) return send(404, details);
       posts.push(post);
-      return send(200, { data: post, txid: null });
+      return send(200, { data: { ...post, parent_id: post.parent_id ? threadRoot : null }, txid: null });
     }
     if (url.pathname === `${base}/shapes/messages` && url.searchParams.get("channel_id") !== channel) {
       return send(404, details);
@@ -79,7 +80,7 @@ async function setup(t: TestContext) {
         if (url.searchParams.get("offset") === "now") return send(200, [], position);
         assert.equal(url.searchParams.get("handle"), channel);
         const value = url.pathname.endsWith("/channels")
-          ? { id: channel, is_private: "f", is_dm: "f", archive_at: null, encrypted: "f", deleted_at: null, channel_name: channel }
+          ? { id: channel, is_private: "f", is_dm: readOnly ? "f" : "t", archive_at: null, encrypted: "f", deleted_at: null, channel_name: channel }
           : { id: parent, channel_id: channel, user_id: uuid(4), parent_id: null, created_at: "2026-12-10 12:00:00", deleted_at: null, content: token };
         return send(200, { data: [{ value, headers: { operation: "insert" } }] }, position);
       }
@@ -172,6 +173,10 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
     const result = await b.callTool({ name, arguments: args });
     assert.notEqual(result.isError, true);
     assert.match(JSON.stringify(result), new RegExp(args.id));
+    if (name === "zoo_reply_to_message") {
+      assert.match(JSON.stringify(result), new RegExp(threadRoot));
+      assert.doesNotMatch(JSON.stringify(result), new RegExp(parent));
+    }
   }
   assert.deepEqual(posts, [post, reply]);
   assert.ok(requests.every(({ path, origin, forwarded }) => path.startsWith(base) && !origin && !forwarded));

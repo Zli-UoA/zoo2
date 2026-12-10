@@ -80,7 +80,9 @@ npm ci --prefix apps/mcp --ignore-scripts
 
 メッセージ一覧は削除済みの行を除き、作成日時と ID の降順で `id`、`channel_id`、`user_id`、`created_at`、`parent_id`、`content`、`content_truncated` を返します。本文が UTF-16 で2,048コード単位を超える場合は先頭だけを返し、`content_truncated` が `true` になります。
 
-投稿と返信の `id` には、呼び出し側で生成した新しい UUID を小文字・ハイフン付きで指定します。本文の上限は UTF-16 で8,192コード単位です。成功時には `id`、`channel_id`、`parent_id` が返り、通常の投稿では `parent_id` が `null` になります。通信エラーなどで結果が分からない場合は、同じ ID・宛先・本文で再試行してください。App API は同じ内容の再送に対して既存の投稿を返し、異なる内容に同じ ID を指定すると 409 を返します。
+投稿と返信の `id` には、呼び出し側で生成した新しい UUID を小文字・ハイフン付きで指定します。本文の上限は UTF-16 で8,192コード単位です。成功時には Zoo が保存した `id`、`channel_id`、`parent_id` が返ります。通常の投稿の `parent_id` は `null` です。返信への返信では、Zoo のスレッド正規化により元のスレッド投稿の ID が返ることがあります。通信エラーなどで結果が分からない場合は、同じ ID・宛先・本文で再試行してください。
+
+App API は同じ内容の再送に対して既存の投稿を返し、異なる内容に同じ ID を指定すると 409 を返します。
 
 読み取りには App API の Electric Shape を使います。各ページで `offset=now` と `log=changes_only` で位置を取り、要求件数に1件を足した subset を取得して次ページの有無を判定します。各ページの取得は独立しており、ページをまたぐ同一スナップショットや、自動更新は提供しません。投稿・返信は SDK の `postMessage` で `POST /api/apps/v1/messages` を呼びます。最初のツール呼び出しでは `GET /api/apps/v1/auth` で Bot のトークンか確認します。ツール呼び出しの通信待ちは15秒、Zoo から受け取る各応答は2 MiBが上限です。App API の上限はインストール単位で毎分120リクエストです。
 
@@ -97,5 +99,9 @@ make sdk-test
 stdio と HTTP のテストでは、旧プロトコルの `initialize`、現行プロトコルの `server/discover`、`tools/list`、4ツールの呼び出しを検証します。Zoo API と投稿先にはループバック上のモックを使います。
 
 HTTP の検証には、別トークン同士の分離、失効後の拒否、Origin・ホスト・パスの制限、POST の SSE 応答、認証のタイムアウトを含みます。
+
+## 配布イメージの更新
+
+MCP 本体や同梱する App SDK の変更を配布するときは、`package.json` と `package-lock.json` のバージョンを上げます。main の `CI MCP` は未公開のバージョンを `ghcr.io/zli-uoa/zoo2-mcp:v<version>` に公開します。公開後に zoo2-infra の Deployment で参照するタグを更新します。
 
 [MCP TypeScript SDK の stdio](https://ts.sdk.modelcontextprotocol.io/v2/serving/stdio) · [MCP HTTP の認証仕様](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) · [Electric HTTP API](https://electric.ax/openapi.html)

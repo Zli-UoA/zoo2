@@ -7,14 +7,14 @@ export const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export const id = z.string().length(36).regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
-// Zoo stores the supplied message ID as text, including the alternate forms accepted by Rust's Uuid.
-export const existingMessageId = z.string().regex(
+// Zoo can store client-supplied DM and message IDs in any form accepted by Rust's Uuid.
+export const existingId = z.string().regex(
   /^(?:[0-9a-f]{32}|(?:urn:uuid:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\})(?![\s\S])/i,
 );
 const timestamp = z.string().regex(
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/,
 );
-export const messageCursor = z.strictObject({ created_at: timestamp, id: existingMessageId });
+export const messageCursor = z.strictObject({ created_at: timestamp, id: existingId });
 
 export class ToolError extends Error {}
 
@@ -80,7 +80,7 @@ const shapeBoolean = z.union([z.boolean(), z.enum(["t", "f", "true", "false"])])
   (value) => value === true || value === "t" || value === "true",
 );
 const channelRow = z.object({
-  id,
+  id: existingId,
   channel_name: z.string().max(255),
   is_dm: shapeBoolean,
   is_private: shapeBoolean,
@@ -90,12 +90,13 @@ const channelRow = z.object({
 });
 const messageRow = z.object({
   ...messageCursor.shape,
-  channel_id: id,
+  channel_id: existingId,
   user_id: z.string().max(255),
-  parent_id: existingMessageId.nullable(),
+  parent_id: existingId.nullable(),
   deleted_at: z.null(),
   content: z.string(),
 });
+const postedMessage = messageRow.pick({ id: true, channel_id: true, parent_id: true });
 
 function page<Row, Cursor>(rows: Row[], limit: number, cursor: (row: Row) => Cursor) {
   return {
@@ -196,11 +197,11 @@ export function createZoo(config: ReturnType<typeof readConfig>) {
     async post(input: { channel_id: string; id: string; content: string; parent_id?: string }, signal: AbortSignal) {
       if (input.content.includes(config.accessToken)) throw new ToolError("Message content contains the App token.");
       await verifyBotToken();
-      const result = await app.postMessage(input, signal);
-      if (result?.id !== input.id) {
+      const result = postedMessage.safeParse(await app.postMessage(input, signal));
+      if (!result.success || result.data.id !== input.id || result.data.channel_id !== input.channel_id) {
         throw new ToolError("Zoo returned an unexpected result.");
       }
-      return { id: input.id, channel_id: input.channel_id, parent_id: input.parent_id ?? null };
+      return result.data;
     },
   };
 }

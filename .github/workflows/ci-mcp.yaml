@@ -1,6 +1,7 @@
 name: CI MCP
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - "apps/mcp/**"
@@ -25,7 +26,7 @@ jobs:
 
   test:
     needs: runner
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -55,9 +56,9 @@ jobs:
           exit 1
 
   publish:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [runner, test]
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -86,12 +87,16 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if out=$(docker buildx imagetools inspect "ghcr.io/zli-uoa/zoo2-mcp:$tag" 2>&1); then
             echo 'publish=false' >> "$GITHUB_OUTPUT"
-          elif grep -qi 'not found' <<< "$out" || gh api orgs/Zli-UoA/packages/container/zoo2-mcp --silent 2>&1 | grep -q 'HTTP 404'; then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-          else
-            echo "$out" >&2
-            exit 1
+            exit 0
           fi
+          if ! grep -qi 'not found' <<< "$out"; then
+            if package_out=$(gh api orgs/Zli-UoA/packages/container/zoo2-mcp --silent 2>&1) ||
+                ! grep -q 'HTTP 404' <<< "$package_out"; then
+              echo "$out" >&2
+              exit 1
+            fi
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
       - name: Publish immutable MCP release
         if: steps.version.outputs.publish == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

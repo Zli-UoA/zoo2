@@ -35,6 +35,7 @@ jobs:
       ci-crypto: ${{ steps.match.outputs.ci-crypto }}
       ci-ios: ${{ steps.match.outputs.ci-ios }}
       ci-github-bot: ${{ steps.match.outputs.ci-github-bot }}
+      ci-mcp: ${{ steps.match.outputs.ci-mcp }}
       ci-flux-status: ${{ steps.match.outputs.ci-flux-status }}
       ci-db-erd: ${{ steps.match.outputs.ci-db-erd }}
       terraform-r2: ${{ steps.match.outputs.terraform-r2 }}
@@ -129,6 +130,16 @@ jobs:
     if: needs.changes.outputs.ci-ios == 'true'
     uses: ./.github/workflows/ci-ios.yaml
 
+  ci-mcp:
+    needs: changes
+    if: needs.changes.outputs.ci-mcp == 'true'
+    uses: ./.github/workflows/ci-mcp.yaml
+    secrets: inherit
+    # main 以外で publish は動かないが、再利用 workflow の宣言にはこの権限が必要。
+    permissions:
+      contents: read
+      packages: write
+
   ci-flux-status:
     needs: changes
     if: needs.changes.outputs.ci-flux-status == 'true'
@@ -173,6 +184,7 @@ jobs:
       - ci-crypto
       - ci-ios
       - ci-github-bot
+      - ci-mcp
       - ci-flux-status
       - ci-db-erd
       - terraform-r2

@@ -128,7 +128,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['infra/db/erd.sh', ['ci-db-erd']],
     ['infra/db/compare-phone-work.py', ['ci-phone-query-budget']],
     ['infra/db/compare-search-work.py', ['ci-search-query-budget']],
-    ['sdk/src/e2ee.ts', ['ci-github-bot']],
+    ['sdk/src/e2ee.ts', ['ci-github-bot', 'ci-mcp']],
+    ['apps/mcp/src/http.ts', ['ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {
     const actual = Object.entries(selectWorkflows([path], readWorkflow)).filter(([, selected]) => selected).map(([name]) => name);
@@ -140,6 +141,17 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
   assert.equal(selected['ci-frontend'], true);
   assert.equal(selected['ci-android'], false);
   assert.equal(selectWorkflows(['infra/db/schema.sql'], readWorkflow)['ci-components-query-budget'], true);
+});
+
+test('MCP validation is required in the merge queue when MCP or its SDK changes', () => {
+  const workflow = readFileSync(new URL('../workflows/ci-mcp.yaml', import.meta.url), 'utf8');
+  const queue = readFileSync(new URL('../workflows/merge-queue.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /^  workflow_call:$/m);
+  assert.match(queue, /ci-mcp: \$\{\{ steps\.match\.outputs\.ci-mcp \}\}/);
+  const call = queue.split('  ci-mcp:\n')[1].split(/^  [\w-]+:\s*$/m)[0];
+  assert.match(call, /if: needs\.changes\.outputs\.ci-mcp == 'true'/);
+  assert.match(call, /uses: \.\/\.github\/workflows\/ci-mcp.yaml/);
+  assert.match(queue.split('  all-passed:\n')[1], /^      - ci-mcp$/m);
 });
 
 test('a mixed platform diff retains only relevant files for per-workflow selection', () => {
