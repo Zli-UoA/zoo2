@@ -2227,6 +2227,71 @@ struct PersistentSyncIntegrationTests {
         #expect(keys == ["k75", "k901"])
     }
 
+    @Test("境界の投稿がないとき、取得中に届いた最新の窓の追加を、捨てた取得の同期境界で落とさない")
+    func missingTargetDoesNotSwallowConcurrentInsert() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData(Array(501...550)), response: syncResponse())
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: true,
+                                              oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(501)["id"]?.text)
+        try await sync.store(state, key: "messages-v2:" + syncChannel, channelID: syncChannel)
+        let liveStarted = AsyncStream<Void>.makeStream(), releaseLive = AsyncStream<Void>.makeStream()
+        let subsetStarted = AsyncStream<Void>.makeStream(), releaseSubset = AsyncStream<Void>.makeStream()
+        defer { releaseLive.continuation.finish(); releaseSubset.continuation.finish() }
+        let live = Mutex(0)
+        // 取得に含まれていた新着（551）が、取得の最中に購読へも届く。
+        let insert = try JSONEncoder().encode([
+            JSONValue.object(["key": .string("k551"), "headers": .object(["operation": .string("insert"), "txids": .array([.number(50)])]),
+                              "value": .object(syncRow(551))]),
+            .object(["headers": .object(["control": .string("up-to-date")])])
+        ])
+        harness.stub { request in
+            let query = Dictionary((URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })
+            if let predicate = query["subset__where"] {
+                if predicate.contains("created_at <") { return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData([])) }
+                subsetStarted.continuation.yield(())
+                for await _ in releaseSubset.stream { break }
+                return (200, ["electric-handle": "h", "electric-offset": "100_0"], try subsetData([551]))
+            }
+            if query["live"] == "true" {
+                let count = live.withLock { $0 += 1; return $0 }
+                if count == 1 {
+                    liveStarted.continuation.yield(())
+                    for await _ in releaseLive.stream { break }
+                    return (200, ["electric-handle": "h", "electric-offset": "101_0", "electric-up-to-date": "true"], insert)
+                }
+                try await Task.sleep(for: .seconds(60))
+            }
+            return (200, ["electric-handle": "h", "electric-offset": "100_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let log = FeedLog()
+        let demand = MessageFeedDemand()
+        var request = MessageFeedRequest()
+        request.demand = demand
+        let observer = Task { @MainActor in
+            try? await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(request) { log.snapshots.append($0) }
+        }
+        defer { observer.cancel() }
+        var liveIterator = liveStarted.stream.makeAsyncIterator(), subsetIterator = subsetStarted.stream.makeAsyncIterator()
+        try #require(await liveIterator.next() != nil)
+        demand.openHistory(id: syncRow(100)["id"]!.text!, createdAt: "2026-11-19 10:00:00")
+        try #require(await subsetIterator.next() != nil)
+        // 取得の最中に届いた追加は貯められ、取得（対象なし）を捨てたあとに反映される。
+        releaseLive.continuation.yield(())
+        try await Task.sleep(for: .milliseconds(100))
+        releaseSubset.continuation.yield(())
+        let newID = syncRow(551)["id"]?.text
+        for _ in 0..<200 where !(log.snapshots.last?.messages?.contains { $0.id == newID } ?? false) { try await Task.sleep(for: .milliseconds(25)) }
+        let last = try #require(log.snapshots.last)
+        #expect(last.history == nil)
+        #expect(last.messages?.contains { $0.id == newID } == true)
+        observer.cancel()
+        await observer.value
+    }
+
     @Test("履歴を閉じると本流の最新の窓だけに戻り、履歴の行は保存しない")
     func historyWindowClosesAndIsNotPersisted() async throws {
         var state = MessageSyncState()
