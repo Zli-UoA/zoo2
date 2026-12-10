@@ -2143,7 +2143,8 @@ struct PersistentSyncIntegrationTests {
         #expect(ids.isSuperset(of: (75...110).map(id) + (112...550).map(id)) && !ids.contains(id(111)))
         #expect(joined.windows["root"]?.hasMore == true)
         #expect(subsets.withLock { $0.count } == 10)
-        // 履歴の取得は購読を増やさない（最初の 1 本が編集を返したあとの 1 本だけ）。
+        // 履歴の取得は購読を増やさない（最初の 1 本が編集を返したあとの 1 本だけ）。2 本目は非同期に始まるので待つ。
+        try await wait { live.withLock { $0 } >= 2 }
         #expect(live.withLock { $0 } == 2)
         observer.cancel()
         await observer.value
