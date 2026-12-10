@@ -49,9 +49,17 @@ struct ShortcutActions {
             if requiresCurrent {
                 guard await refreshDirectory() else { throw URLError(.timedOut) }
             }
-            let directory = workspace.directory ?? workspace.people
+            // 全件名簿がまだないときは、保存済みの名簿で選択済み ID を照合する（共有ユーザーだけに絞らない）。
+            let stored = workspace.directory == nil ? try await workspace.client.cachedDirectory() : nil
+            let directory = workspace.directory ?? stored.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) } ?? workspace.people
             let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
             return try recipients(in: merged.people, aliases: merged.aliases)
+        }
+        if requiresCurrent {
+            // 名前で照合するときは、読み込み前も最新の全件名簿を確認できた場合だけ宛先を確定する。
+            let snapshot = try await workspace.client.directorySnapshot()
+            guard snapshot.fresh else { throw URLError(.notConnectedToInternet) }
+            return try recipients(in: snapshot.people)
         }
         if let directory = try await workspace.client.cachedDirectory() {
             let merged = mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? [])

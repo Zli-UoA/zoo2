@@ -111,7 +111,7 @@ struct ShortcutActionsTests {
         harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
         let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
-        let candidates = try await ShortcutActions(workspace: workspace).recipients()
+        let candidates = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
         #expect(Set(candidates.map(\.personID)) == [peer.id, twin.id])
     }
 
@@ -130,7 +130,7 @@ struct ShortcutActionsTests {
         harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
         let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: user, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
-        let candidates = try await ShortcutActions(workspace: workspace).recipients()
+        let candidates = try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: false)
         // 全件名簿で同名の2人は、古い共有名簿の旧名で1人に絞られない。
         #expect(candidates.filter { $0.matches(peer.name) }.count == 2)
         // 旧名でも検索できるが、宛先は人物ごとに 1 件のまま（IDでの指定が曖昧にならない）。
@@ -173,7 +173,7 @@ struct ShortcutActionsTests {
         }
         harness.stub { _ in Issue.record("保存済みの宛先照合で通信を開始してはいけません"); throw URLError(.cancelled) }
         let actions = ShortcutActions(workspace: workspace)
-        let candidates = try await actions.recipients()
+        let candidates = try await actions.recipients(requiresCurrent: false)
         #expect(candidates == [recipient(workspace)])
         let target = try #require(candidates.first)
         var inactive = peer

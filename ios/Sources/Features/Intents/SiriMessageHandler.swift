@@ -129,7 +129,7 @@ final class SiriMessageHandler: NSObject, Sendable, INSendMessageIntentHandling 
             let workspace = try await prepare()
             let actions = ShortcutActions(workspace: workspace)
             // 解決時のアカウント付き識別子を使い、確認後のアカウント切替でも別人へ送らない。
-            guard let recipient = try await actions.recipients().first(where: { $0.id == identifier }) else { return .failure }
+            guard let recipient = try await actions.recipients(requiresCurrent: false).first(where: { $0.id == identifier }) else { return .failure }
             if send { try await actions.send(content, to: recipient) }
             else { _ = try await actions.resolve(recipient) }
             return send ? .success : .ready
