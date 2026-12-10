@@ -294,7 +294,11 @@ struct MessageList: View {
         .onScrollPhaseChange { _, phase in
             if phase == .tracking || phase == .interacting {
                 // 実際にドラッグが始まったときだけ記録する（触れただけでは未読位置への移動を取り消さない）。
-                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved || store.openingHistory { scrolledBeforeSettled = true }
+                if phase == .interacting, !store.feedSettled || boundaryRequested && !boundaryResolved || store.openingHistory {
+                    scrolledBeforeSettled = true
+                    // 取得中の履歴は表示に切り替えず、読んでいる最新側の一覧を保つ。
+                    store.cancelHistoryOpening()
+                }
                 userScrolling = true
                 followsLatestIntent = false
             } else if phase == .idle, userScrolling {

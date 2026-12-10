@@ -442,6 +442,13 @@ final class ConversationStore {
         openingHistory = true
     }
 
+    /// 履歴の取得中にユーザーが最新側を操作したとき、保留中の履歴表示を取り消す（最新側の一覧と位置を保つ）。
+    func cancelHistoryOpening() {
+        guard openingHistory else { return }
+        openingHistory = false
+        feedDemand.closeHistory()
+    }
+
     /// 履歴を閉じて最新へ戻る。
     func closeHistory() {
         guard viewingHistory || openingHistory else { return }
