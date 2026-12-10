@@ -391,20 +391,23 @@ final class WorkspaceStore {
             let id = channel.id
             let task = Task { [weak self] in
                 guard let self else { return }
-                var saved = false
-                // 保存に失敗したときは、次の応答を待たず 1 秒後に取り直して保存を再試行する（20 秒の上限まで）。
-                while !saved, !Task.isCancelled {
+                var retry = true
+                // 最新の窓を取得できたのに保存に失敗したときだけ、次の応答を待たず 1 秒後に取り直す（20 秒の上限まで）。
+                // 閲覧の拒否など、取得できなかったときは再試行せず終了する。
+                while retry, !Task.isCancelled {
+                    var unsaved = false
                     let attempt = Task { @MainActor in
                         do {
                             try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
                                 guard update.messages != nil, !update.fromCache, update.settled else { return }
-                                saved = update.persisted
+                                unsaved = !update.persisted
                                 withUnsafeCurrentTask { $0?.cancel() }
                             }
                         } catch {}
                     }
                     await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
-                    if !saved { try? await Task.sleep(for: .seconds(1)) }
+                    retry = unsaved
+                    if retry { try? await Task.sleep(for: .seconds(1)) }
                 }
                 prefetchTasks[id] = nil
             }
