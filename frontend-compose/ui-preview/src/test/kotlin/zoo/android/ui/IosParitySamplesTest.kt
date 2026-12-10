@@ -270,6 +270,106 @@ class IosParitySamplesTest {
         ui.onNodeWithText("展示-運営").assertDoesNotExist()
     }
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w900dp-h760dp-xhdpi")
+    fun collapsedThemeFolderKeepsOpenConversationAndThread() {
+        val primary = ChannelItem("planning", "展示-準備", threads = listOf(ChannelThreadItem("t1", "展示の日程", 1)))
+        val otherUnread = ChannelItem("ops", "展示-運営", unread = true)
+        val outside = ChannelItem("general", "雑談")
+        val hidden = ChannelItem("archive", "展示-資料")
+        var openChannel by mutableStateOf<ChannelItem?>(null)
+        var threadOpen by mutableStateOf(false)
+        var home by mutableStateOf(false)
+        var unread by mutableStateOf(setOf(primary.id, otherUnread.id))
+        var dark by mutableStateOf(false)
+        val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+        var folderState by mutableStateOf(ThemeTopicFolderState(preferences, "split-theme-topic-folder"))
+        ui.setContent {
+            val current = openChannel
+            val list = AndroidScreen.Channels(
+                listOf(ChannelSection("参加中", listOf(primary, otherUnread, hidden, outside).map { it.copy(unread = it.id in unread) })),
+                selected = if (threadOpen) "t1" else current?.id,
+                themeTopics = listOf(ThemeTopic("展示-", "展示企画")),
+                openChannelId = current?.id,
+            )
+            val screen = when {
+                home -> AndroidScreen.Home(emptyList())
+                current == null -> list
+                threadOpen -> AndroidScreen.Thread(current.title, messages.first(), messages.drop(1), InputState())
+                else -> AndroidScreen.Conversation(current.id, current.title, "", messages, InputState())
+            }
+            AndroidScreens(screen, dark, true, dispatch = { action ->
+                when (action) {
+                    is AndroidUiAction.OpenChannel -> {
+                        openChannel = listOf(primary, outside).first { it.id == action.id }
+                        threadOpen = false
+                    }
+                    is AndroidUiAction.OpenChannelThread -> threadOpen = true
+                    AndroidUiAction.Back -> if (threadOpen) threadOpen = false else openChannel = null
+                    AndroidUiAction.Navigate(TopPage.Home) -> {
+                        home = true
+                        openChannel = null
+                    }
+                    AndroidUiAction.Navigate(TopPage.Channels) -> home = false
+                    else -> Unit
+                }
+            }, language = "ja", sidebar = list.takeUnless { home }, themeTopicFolderState = folderState) { _, _ -> }
+        }
+        val pane = hasAnyAncestor(hasTestTag("channel-list-pane"))
+        fun row(title: String) = ui.onNode(pane and hasText(title))
+        val folder = row("展示企画")
+        val selected = row(primary.title)
+        val unreadSibling = row(otherUnread.title)
+        val thread = row("展示の日程")
+        val back = ui.onNodeWithContentDescription("戻る")
+        val status = SemanticsProperties.StateDescription
+        folder.performSemanticsAction(SemanticsActions.Collapse)
+        selected.performClick()
+        selected.assertIsSelected().assert(SemanticsMatcher.expectValue(status, "未読"))
+        ui.runOnIdle { unread = setOf(otherUnread.id) }
+
+        selected.assertIsSelected().assert(SemanticsMatcher.keyNotDefined(status))
+        unreadSibling.assert(SemanticsMatcher.expectValue(status, "未読"))
+        folder.assert(SemanticsMatcher.expectValue(status, "未読"))
+        folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        row(hidden.title).assertDoesNotExist()
+        assertEquals(folder.getUnclippedBoundsInRoot().bottom, selected.getUnclippedBoundsInRoot().top)
+        assertEquals(selected.getUnclippedBoundsInRoot().bottom, thread.getUnclippedBoundsInRoot().top)
+        assertEquals(thread.getUnclippedBoundsInRoot().bottom, unreadSibling.getUnclippedBoundsInRoot().top)
+        capture("channels-folder-current-collapsed-light")
+        ui.runOnIdle { dark = true }
+        capture("channels-folder-current-collapsed-dark")
+
+        thread.performClick().assertIsSelected()
+        selected.assertIsNotSelected()
+        ui.runOnIdle { unread = emptySet() }
+        folder.assert(SemanticsMatcher.keyNotDefined(status))
+        selected.assertIsDisplayed()
+        back.performClick()
+        selected.assertIsSelected()
+        back.performClick()
+        selected.assertDoesNotExist()
+        folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+
+        ui.runOnIdle { unread = setOf(primary.id) }
+        selected.performClick()
+        row(outside.title).performClick().assertIsSelected()
+        selected.assertIsNotSelected().assertIsDisplayed()
+        selected.performClick()
+        ui.runOnIdle { unread = emptySet() }
+        selected.assertIsSelected().assert(SemanticsMatcher.keyNotDefined(status))
+
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("ホーム")).performClick()
+        ui.onNodeWithTag("channel-list-pane").assertDoesNotExist()
+        ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, "split-theme-topic-folder") }
+        ui.onNode(rail and hasText("チャンネル")).performClick()
+        folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        selected.assertDoesNotExist()
+        folder.performSemanticsAction(SemanticsActions.Expand)
+        selected.assertIsDisplayed().assertIsNotSelected()
+    }
+
     private fun checkThemeFolder(captureSamples: Boolean) {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)

@@ -1046,6 +1046,7 @@ internal fun ConnectedScreens(
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
         threadsLoading = state.joinedThreads.loading,
         themeTopics = state.themeTopics,
+        openChannelId = channelId.takeIf { listBeside },
     ) else null
     // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null

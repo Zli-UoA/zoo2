@@ -59,7 +59,11 @@ vi.mock("../../hooks/useRealtime", () => ({
 vi.mock("../chat/AppSurfaceHost", () => ({ AppSurfaceHost: () => null }));
 vi.mock("../chat/ChannelSidebar", () => ({
   ChannelSidebar: ({ className }: { className?: string }) => (
-    <aside aria-label="Channels" className={className}>
+    <aside
+      aria-label="Channels"
+      className={className}
+      data-channel-id={useShell().selectedChannelId ?? ""}
+    >
       Channel navigation
     </aside>
   ),
@@ -211,12 +215,16 @@ describe("shell navigation", () => {
 
   it("restores channel and thread views with Back and Forward", async () => {
     const router = setup(["/"]);
+    const sidebar = await screen.findByRole("complementary", { name: "Channels" });
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
     await userEvent.click(await screen.findByRole("link", { name: "General" }));
     await userEvent.click(await screen.findByRole("button", { name: "Open thread" }));
     await screen.findByText("thread:root");
     expect(router.state.location.search).toMatchObject({ thread: "root" });
+    expect(sidebar).toHaveAttribute("data-channel-id", "123e4567-e89b-12d3-a456-426614174000");
     await userEvent.click(screen.getByRole("link", { name: "Settings" }));
     await screen.findByText("Settings page");
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
     router.history.back();
     await screen.findByText("thread:root");
     router.history.back();
@@ -229,6 +237,7 @@ describe("shell navigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByRole("link", { name: "General" });
     expect(router.state.location.pathname).toBe("/");
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
   });
 
   it("closes a deep-linked thread without leaving its channel", async () => {
