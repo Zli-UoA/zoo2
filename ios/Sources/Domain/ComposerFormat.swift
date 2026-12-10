@@ -13,11 +13,15 @@ enum ComposerFormat: CaseIterable, Sendable {
         var insertedPlaceholder = false
         /// 雛形の後ろに区切りの空白を足したか。
         var addedSeparator = false
+        /// 選択したテキストからリンクを作ったとき、挿入した `[` の位置。続けて URL だけを選んで押したときに、元の本文へ戻すのに使う。
+        var createdLinkOpen: Int?
     }
 
     /// 直前の操作で入れた雛形の状態。これを渡したときだけ、雛形を選んだまま押すと雛形を取り除く。
     struct Placeholder: Equatable, Sendable {
         let separator: Bool
+        /// 直前に作ったリンクの `[` の位置（雛形ではなくリンクの状態のとき）。
+        var linkOpen: Int?
     }
 
     private typealias Pair = (open: String, close: String)
@@ -236,21 +240,11 @@ enum ComposerFormat: CaseIterable, Sendable {
             return Result(value: text.replacing(start, end, with: label), selectionStart: start, selectionEnd: start + count(label))
         }
         // URL欄だけを選んでいる（リンクを作った直後）場合はリンクを外す。
-        if start >= 2, end < text.length, text.slice(start - 2, start) == "](", text.char(at: end) == UniChar(UInt8(ascii: ")")) {
-            // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。同じ行を後ろ向きにたどり、直前のリンクの `](` で止める。
-            var open: Int?
-            var index = start - 3
-            while index >= 0 {
-                let unit = text.char(at: index)
-                if unit == newline { break }
-                if unit == UniChar(UInt8(ascii: "[")) { open = index }
-                if unit == UniChar(UInt8(ascii: "]")), index + 1 < start - 2, text.char(at: index + 1) == UniChar(UInt8(ascii: "(")) { break }
-                index -= 1
-            }
-            if let open, start - 2 > open + 1, selected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
-                let label = text.slice(open + 1, start - 2)
-                return Result(value: text.replacing(open, end + 1, with: label), selectionStart: open, selectionEnd: open + count(label))
-            }
+        if start >= 2, end < text.length, text.slice(start - 2, start) == "](", text.char(at: end) == UniChar(UInt8(ascii: ")")),
+           selected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+           let open = linkOpen(text, urlStart: start, remembered: placeholder?.linkOpen) {
+            let label = text.slice(open + 1, start - 2)
+            return Result(value: text.replacing(open, end + 1, with: label), selectionStart: open, selectionEnd: open + count(label))
         }
         let rest = text.slice(from: end)
         if start > 0, text.char(at: start - 1) == UniChar(UInt8(ascii: "[")),
@@ -260,7 +254,7 @@ enum ComposerFormat: CaseIterable, Sendable {
                           selectionStart: start - 1, selectionEnd: start - 1 + count(selected))
         }
         // 直前に入れた雛形を選んだまま、もう一度押したときは雛形（と足した区切りの空白）を取り除く。
-        if let placeholder, selected == "https://" {
+        if let placeholder, placeholder.linkOpen == nil, selected == "https://" {
             let removeEnd = placeholder.separator && end < text.length && text.char(at: end) == 32 ? end + 1 : end
             return Result(value: text.replacing(start, removeEnd, with: ""), selectionStart: start, selectionEnd: start)
         }
@@ -276,6 +270,41 @@ enum ComposerFormat: CaseIterable, Sendable {
         }
         let urlStart = start + count(selected) + 3
         return Result(value: text.replacing(start, end, with: "[\(selected)](\(url))"),
-                      selectionStart: urlStart, selectionEnd: urlStart + count(url))
+                      selectionStart: urlStart, selectionEnd: urlStart + count(url), createdLinkOpen: start)
+    }
+
+    /// URL 欄（`urlStart` は `](` の直後）を持つリンクの `[` の位置。
+    /// 直前に作ったリンクなら、そのとき挿入した位置を使う。そうでなければ、投稿側の解析と同じく行頭から前向きに読み、
+    /// 最初の `[` から最初の `](` までを表示名とするリンクのうち、この `](` で終わるものを探す。
+    private static func linkOpen(_ text: Text, urlStart: Int, remembered: Int?) -> Int? {
+        let close = urlStart - 2
+        if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")),
+           !text.slice(remembered + 1, close).utf16.contains(newline) { return remembered }
+        var lineStart = close
+        while lineStart > 0, text.char(at: lineStart - 1) != newline { lineStart -= 1 }
+        var at = lineStart
+        var nextClose = -1 // `at` 以降で最初の `](` の位置（キャッシュ）。
+        while at < close {
+            let unit = text.char(at: at)
+            // `$[` は MFM 関数の開始で、リンクの `[` ではない。
+            if unit == UniChar(UInt8(ascii: "$")), at + 1 < text.length, text.char(at: at + 1) == UniChar(UInt8(ascii: "[")) { at += 2; continue }
+            guard unit == UniChar(UInt8(ascii: "[")) else { at += 1; continue }
+            if nextClose <= at { nextClose = firstLinkClose(text, from: at + 1, limit: close) ?? Int.max }
+            if nextClose == close { return at }
+            if nextClose > close { return nil }
+            if let length = destinationLength(text.slice(nextClose + 2, text.length)) { at = nextClose + 2 + length } else { at += 1 }
+        }
+        return nil
+    }
+
+    /// `from` 以降（`limit` を含めて）、同じ行で最初の `](` の位置。
+    private static func firstLinkClose(_ text: Text, from: Int, limit: Int) -> Int? {
+        var at = from
+        while at <= limit, at + 1 < text.length {
+            if text.char(at: at) == newline { return nil }
+            if text.char(at: at) == UniChar(UInt8(ascii: "]")), text.char(at: at + 1) == UniChar(UInt8(ascii: "(")) { return at }
+            at += 1
+        }
+        return nil
     }
 }

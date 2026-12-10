@@ -16,7 +16,7 @@ struct ComposerView: View {
     @State private var mfmSelectedIndex = 0
     @State private var dismissedMfmText: String?
     @State private var submission: UUID?
-    @State private var linkPlaceholder: (text: [UInt16], start: Int, separator: Bool)?
+    @State private var linkPlaceholder: (text: [UInt16], start: Int, separator: Bool, linkOpen: Int?)?
     @State private var showingEmoji = false
     @State private var emojiInsertionRange: Range<String.Index>?
     @State private var emojiInsertionText = ""
@@ -221,11 +221,12 @@ struct ComposerView: View {
         let selectionStart = text[..<range.lowerBound].utf16.count
         let units = Array(text.utf16)
         let placeholder = linkPlaceholder.flatMap {
-            $0.text == units && $0.start == selectionStart ? ComposerFormat.Placeholder(separator: $0.separator) : nil
+            $0.text == units && $0.start == selectionStart ? ComposerFormat.Placeholder(separator: $0.separator, linkOpen: $0.linkOpen) : nil
         }
         let result = ComposerFormat.apply(format, to: text, selectionStart: selectionStart,
                                           selectionEnd: text[..<range.upperBound].utf16.count, placeholder: placeholder)
-        linkPlaceholder = result.insertedPlaceholder ? (Array(result.value.utf16), result.selectionStart, result.addedSeparator) : nil
+        linkPlaceholder = result.insertedPlaceholder || result.createdLinkOpen != nil
+            ? (Array(result.value.utf16), result.selectionStart, result.addedSeparator, result.createdLinkOpen) : nil
         draft.wrappedValue = result.value
         let start = String.Index(utf16Offset: result.selectionStart, in: result.value)
         let end = String.Index(utf16Offset: result.selectionEnd, in: result.value)

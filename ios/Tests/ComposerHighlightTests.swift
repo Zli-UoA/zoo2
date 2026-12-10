@@ -106,6 +106,12 @@ struct ComposerHighlightTests {
         #expect(pieces("[[[[[[ a ](x").isEmpty)
     }
 
+    @Test("MFM関数の [ をリンクの開始にしない")
+    func linkAfterFunction() {
+        #expect(styles("$[tada 注目] [資料](https://example.com)", of: "資料") == .link)
+        #expect(styles("$[tada 注目] [資料](https://example.com)", of: "tada 注目] [資料") == nil)
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

@@ -213,6 +213,8 @@ enum ComposerHighlight {
             while at < units.count {
                 if linkBudget < 0 { return }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
+                // `$[関数名 ` は MFM 関数の開始で、リンクの `[` ではない（投稿側は関数を先に判定する）。
+                if at > 0, units[at - 1] == 36, isFunctionHeader(at + 1) { at += 1; continue }
                 // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。途中の `[` や単独の `]` は表示名に含める。
                 // 同じ行で見つけた `](`（または見つからなかった位置）は使い回し、`[` が並んでも走査は線形に保つ。
                 if let known = knownClose, at < known.index {
@@ -232,6 +234,19 @@ enum ComposerHighlight {
                 mark(close..<(end + 1), .marker)
                 at = end + 1
             }
+        }
+
+        /// `from` が MFM 関数の `名前[.引数]` と、その後の空白で始まるか（`MfmDocument` の関数の判定と同じ形）。
+        func isFunctionHeader(_ from: Int) -> Bool {
+            func word(_ unit: UInt16) -> Bool { (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 }
+            var at = from
+            while at < units.count, word(units[at]) { at += 1 }
+            guard at > from else { return false }
+            if at < units.count, units[at] == 46 {
+                at += 1
+                while at < units.count, word(units[at]) || [61, 44, 43, 46, 45].contains(units[at]) { at += 1 }
+            }
+            return at < units.count && [32, 9, Self.newline].contains(units[at])
         }
 
         /// `(` の直後から、対応する `)` の位置。空白があれば nil。

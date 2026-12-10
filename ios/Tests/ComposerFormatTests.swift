@@ -314,4 +314,24 @@ struct ComposerFormatTests {
         #expect(result.value == "a")
         #expect(result.end <= result.value.utf16.count)
     }
+
+    @Test("リンクの解除は、手前の MFM 関数や [ を壊さず、空の表示名も外せる")
+    func unlinkKeepsSurroundings() {
+        // 作成直後は、作ったときに挿入した位置を使って元に戻す。
+        for original in ["$[tada 注目] 資料", "[note] text"] {
+            let target = (original as NSString).range(of: original.hasPrefix("$") ? "資料" : "text")
+            let created = ComposerFormat.apply(.link, to: original, selectionStart: target.location, selectionEnd: target.location + target.length)
+            #expect(created.createdLinkOpen == target.location)
+            let restored = ComposerFormat.apply(.link, to: created.value, selectionStart: created.selectionStart, selectionEnd: created.selectionEnd,
+                                                placeholder: .init(separator: false, linkOpen: created.createdLinkOpen))
+            #expect(restored.value == original)
+        }
+        // 状態がなくても、関数の後のリンクは正しい開始位置を見つける。
+        let pasted = "$[tada 注目] [資料](https://)"
+        let url = (pasted as NSString).range(of: "https://")
+        #expect(run(pasted, url.location, url.location + url.length, .link).value == "$[tada 注目] 資料")
+        // 表示名が空のリンク。
+        let empty = "[](https://)"
+        #expect(run(empty, 3, 11, .link).value == "")
+    }
 }
