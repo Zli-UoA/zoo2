@@ -21,3 +21,6 @@ playwright-report
 # Storybook static build
 storybook-static
 /public/denoise/dfn/
+
+# TypeScript build cache
+*.tsbuildinfo
