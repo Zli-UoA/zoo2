@@ -229,6 +229,10 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     var needsRefetch: Bool?
     /// 最新の窓と離れた履歴。保存せず、取り直しの後は需要から取得し直す。
     var history: MessageHistory?
+    /// 取得を終えた履歴の要求の番号とページ数。行と同じ状態に持ち、表示する行と一緒に通知する（保存しない）。
+    var historyGeneration = 0
+    var historyOlderDone = 0
+    var historyNewerDone = 0
 
     private enum CodingKeys: String, CodingKey { case shape, windows, boundaries, needsRefetch }
 
@@ -241,9 +245,15 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     /// 表示する行。履歴が最新と離れている間は、履歴の範囲より新しい本流の行を含めない。
     var displayRows: [String: [String: JSONValue]] {
         guard let history else { return shape.rows }
-        return shape.rows.filter { _, row in
-            guard isRoot(row), let date = row["created_at"]?.text, let id = row["id"]?.text else { return true }
+        let roots = shape.rows.filter { _, row in
+            guard isRoot(row), let date = row["created_at"]?.text, let id = row["id"]?.text else { return false }
             return !Self.isBefore(history.newestDate, history.newestID, date, id)
+        }
+        let rootIDs = Set(roots.values.compactMap { $0["id"]?.text })
+        // 表示しない親（最新の窓の投稿）への返信は、履歴の本流に混ぜない。
+        return shape.rows.filter { key, row in
+            if isRoot(row) { return roots[key] != nil }
+            return row["parent_id"]?.text.map(rootIDs.contains) ?? false
         }
     }
 
@@ -261,9 +271,9 @@ struct MessageSyncState: Codable, Sendable, Equatable {
 
     /// 保存する状態。離れた履歴の行は、最新の窓の続きではないので含めない。
     var persistable: MessageSyncState {
-        guard history != nil else { return self }
         var copy = self
         copy.dropHistory()
+        copy.historyGeneration = 0; copy.historyOlderDone = 0; copy.historyNewerDone = 0
         return copy
     }
 
@@ -412,7 +422,32 @@ extension JSONValue {
     private(set) var revision = 0
     /// 窓の取得中は、届いたライブ更新を貯めて、窓の更新後に適用する。
     var busy = 0
-    var buffered: [(ElectricBatch, HTTPURLResponse)] = []
+    private var bufferedItems: [(ElectricBatch, HTTPURLResponse)] = []
+    private var bufferedHead = 0
+    private(set) var bufferedCost = 0
+    var hasBuffered: Bool { bufferedHead < bufferedItems.count }
+    /// 貯めた更新の大きさの目安の上限。超えたら貯めず、確定済みの位置から取り直す。
+    static let bufferLimit = 20_000
+    func buffer(_ batch: ElectricBatch, _ response: HTTPURLResponse) -> Bool {
+        let cost: Int
+        switch batch {
+        case .events(let events): cost = events.count + 1
+        case .raw(let data): cost = data.count / 256 + 1
+        }
+        guard bufferedCost + cost <= Self.bufferLimit else { return false }
+        bufferedCost += cost
+        bufferedItems.append((batch, response))
+        return true
+    }
+    func takeBuffered() -> (ElectricBatch, HTTPURLResponse)? {
+        guard hasBuffered else { return nil }
+        defer {
+            bufferedHead += 1
+            if bufferedHead == bufferedItems.count { clearBuffered() }
+        }
+        return bufferedItems[bufferedHead]
+    }
+    func clearBuffered() { bufferedItems.removeAll(); bufferedHead = 0; bufferedCost = 0 }
     /// ライブの読み取り中。窓の追加取得はこの間だけ、読み取りと並行して行う。
     var reading = false
     var job: Task<Void, Never>?
@@ -420,10 +455,6 @@ extension JSONValue {
     var demandFailure: Error?
     var lookedUp: Set<String> = []
     var lookupHandle: String?
-    /// 取得を終えた履歴の要求の番号と、取得したページ数。
-    var historyGeneration = 0
-    var olderDone = 0
-    var newerDone = 0
     init(_ value: MessageSyncState) { self.value = value; lookupHandle = value.shape.handle }
 }
 
@@ -489,11 +520,11 @@ struct MessageSync {
         @MainActor func snapshot(_ value: MessageSyncState, messages: [Message]?, fromCache: Bool, settled: Bool, persisted: Bool) -> MessageFeedSnapshot {
             let active = value.windows[demand.activeKey]
             let history = value.history.map {
-                MessageHistoryInfo(hasOlder: $0.hasOlder, hasNewer: $0.hasNewer, olderDone: box.olderDone, newerDone: box.newerDone)
+                MessageHistoryInfo(hasOlder: $0.hasOlder, hasNewer: $0.hasNewer, olderDone: value.historyOlderDone, newerDone: value.historyNewerDone)
             }
             return MessageFeedSnapshot(messages: messages, fromCache: fromCache, settled: settled, persisted: persisted,
                                        hasMore: active?.hasMore ?? true, loadedLimit: active?.limit ?? 0, windows: value.windows,
-                                       history: history, historyGeneration: box.historyGeneration)
+                                       history: history, historyGeneration: value.historyGeneration)
         }
         // 表示・保存の通知は 1 つずつ行い、待たされた通知は最新の状態を出す（古い状態が新しい状態を上書きしない）。
         var publishing = false
@@ -549,15 +580,18 @@ struct MessageSync {
                 let revision = box.revision
                 let next = try await updateMessageState(box.value, batch: batch, response: response)
                 try sync.check(channelID: channelID, channelVersion: version)
-                if buffering, box.busy > 0 { box.buffered.append((batch, response)); return }
+                if buffering, box.busy > 0 {
+                    // 追加取得が遅くても貯める量に上限を設け、超えたら確定済みの位置から取り直す。
+                    guard box.buffer(batch, response) else { throw MessageSyncError.reset }
+                    return
+                }
                 guard revision == box.revision else { continue }
                 box.value = next
                 if next.shape.isLive {
                     try await publish(next, fromCache: false)
                 } else if next.shape.offset == "now" {
                     box.lookedUp.removeAll()
-                    // 同期位置が失効したときは、閲覧中の履歴も現在の需要から取り直す。
-                    box.historyGeneration = 0
+                    // 同期位置が失効したときは、閲覧中の履歴も現在の需要から取り直す（取得済みの番号は状態と一緒に消える）。
                     try await refetch(next)
                 }
                 return
@@ -585,22 +619,22 @@ struct MessageSync {
         /// 最新の窓とは別の履歴（最初の未読の前後）を、需要に合わせて取得・破棄する。
         @MainActor func fulfillHistory() async throws {
             if let target = demand.historyTarget {
-                if box.historyGeneration != demand.historyGeneration {
+                if box.value.historyGeneration != demand.historyGeneration {
                     box.value.dropHistory()
-                    box.historyGeneration = demand.historyGeneration
-                    box.olderDone = 0; box.newerDone = 0
+                    box.value.historyGeneration = demand.historyGeneration
+                    box.value.historyOlderDone = 0; box.value.historyNewerDone = 0
                     try await openHistory(target, box: box)
                 }
-                while box.value.history?.hasOlder == true, box.olderDone < demand.historyOlderRequests {
-                    box.olderDone += 1
+                while box.value.history?.hasOlder == true, box.value.historyOlderDone < demand.historyOlderRequests {
+                    box.value.historyOlderDone += 1
                     try await loadHistoryPage(older: true, box: box)
                 }
-                while box.value.history?.hasNewer == true, box.newerDone < demand.historyNewerRequests {
-                    box.newerDone += 1
+                while box.value.history?.hasNewer == true, box.value.historyNewerDone < demand.historyNewerRequests {
+                    box.value.historyNewerDone += 1
                     try await loadHistoryPage(older: false, box: box)
                 }
-            } else if box.historyGeneration != 0 || box.value.history != nil {
-                box.historyGeneration = 0
+            } else if box.value.historyGeneration != 0 || box.value.history != nil {
+                box.value.historyGeneration = 0
                 box.value.dropHistory()
             }
         }
@@ -618,17 +652,16 @@ struct MessageSync {
                     // 貯めた更新を順に反映する。反映・表示・保存の待機中に届いた更新も貯まるので、空になるまで繰り返す。
                     // 空の確認と busy の解除の間には待機を挟まない（挟むと届いた更新が失われる）。
                     repeat {
-                        while !box.buffered.isEmpty {
-                            let (batch, response) = box.buffered.removeFirst()
+                        while let (batch, response) = box.takeBuffered() {
                             try await commitLive(batch, response, buffering: false)
                             needsPublish = false
                         }
                         // 取得した窓があるときだけ、新しい窓を表示へ反映する（需要が満たされていれば通知しない）。
                         if needsPublish, box.value.shape.isLive { needsPublish = false; try await publish(box.value, fromCache: false) }
-                    } while !box.buffered.isEmpty
+                    } while box.hasBuffered
                 } catch {
                     if !(error is CancellationError) { box.demandFailure = error; box.readTask?.cancel() }
-                    box.buffered.removeAll()
+                    box.clearBuffered()
                 }
                 box.busy -= 1
                 box.job = nil
@@ -658,7 +691,6 @@ struct MessageSync {
         var publishesEarly = false
         func resetAll() async throws {
             box.value = MessageSyncState()
-            box.historyGeneration = 0
             catchingUp = true
             box.lookedUp.removeAll()
             publishesEarly = false
@@ -715,7 +747,9 @@ struct MessageSync {
                         // 閲覧の拒否（403・404）は、追加取得の結果を待たずに優先して伝える（権限の失効を遅らせない）。
                         var denied = false
                         if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 { denied = true }
-                        if Task.isCancelled || denied { box.job?.cancel() }
+                        var resetting = false
+                        if case MessageSyncError.reset = error { resetting = true }
+                        if Task.isCancelled || denied || resetting { box.job?.cancel() }
                         await box.job?.value
                         if !denied, let failure = box.demandFailure { box.demandFailure = nil; throw failure }
                         box.demandFailure = nil

@@ -544,6 +544,8 @@ struct MessageList: View {
             // 取得の間にユーザーが動かした・会話の権限が変わった場合は移動しない。
             if epoch == store.accessGeneration, !scrolledBeforeSettled, !userScrolling, !store.viewingHistory,
                store.focusedMessageID == nil, !preservesFocusedPosition, let boundary = state.unread_boundary {
+                // 履歴と未読の区切りは、同じ既読状態（境界の応答）から決める。
+                initialReadState = state
                 store.openHistory(around: boundary.id, createdAt: boundary.created_at)
             }
         } catch {

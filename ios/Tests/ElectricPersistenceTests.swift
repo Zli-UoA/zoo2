@@ -2044,6 +2044,8 @@ struct PersistentSyncIntegrationTests {
         demand.activate(parentID: parentID, limit: 50, focusID: nil)
         var subsetStart = subsetStarted.stream.makeAsyncIterator()
         try #require(await subsetStart.next() != nil)
+        // 最初のライブ応答と追加の窓の取得を保留している間は、接続は 1 本のまま。
+        #expect(live.withLock { $0 } == 1)
         // 窓の取得中に届いた返信は、窓の更新後に反映する（先に反映して取りこぼさない）。
         releaseLive.continuation.yield(())
         try await Task.sleep(for: .milliseconds(200))
@@ -2193,6 +2195,34 @@ struct PersistentSyncIntegrationTests {
         #expect((last?.messages ?? []).allSatisfy { ($0.content).hasPrefix("投稿5") })
         observer.cancel()
         await observer.value
+    }
+
+    @Test("追加取得中に貯める更新には上限があり、超えたら貯めない")
+    func bufferedBatchesAreBounded() throws {
+        let box = MessageStateBox(MessageSyncState())
+        let response = try syncResponse()
+        let events = Array(repeating: ShapeEvent(headers: .init(operation: nil, control: "up-to-date"), key: nil, value: nil), count: 9_000)
+        #expect(box.buffer(.events(events), response))
+        #expect(box.buffer(.events(events), response))
+        #expect(!box.buffer(.events(events), response))
+        var taken = 0
+        while box.takeBuffered() != nil { taken += 1 }
+        #expect(taken == 2 && !box.hasBuffered && box.bufferedCost == 0)
+    }
+
+    @Test("履歴の本流には、表示しない親への返信を含めない")
+    func historyDisplayExcludesRepliesToHiddenParents() throws {
+        var state = MessageSyncState()
+        state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
+        _ = try state.addSnapshot(subsetData([501]), response: syncResponse())
+        _ = try state.addSnapshot(subsetData([75]), response: syncResponse())
+        let hiddenParent = try #require(syncRow(501)["id"]?.text)
+        _ = try state.addSnapshot(subsetData([900], parent: hiddenParent), response: syncResponse())
+        _ = try state.addSnapshot(subsetData([901], parent: syncRow(75)["id"]?.text), response: syncResponse())
+        state.history = MessageHistory(oldestDate: "2026-11-19 10:00:00", oldestID: syncRow(75)["id"]!.text!,
+                                       newestDate: "2026-11-19 10:00:00", newestID: syncRow(75)["id"]!.text!)
+        let keys = Set(state.displayRows.keys)
+        #expect(keys == ["k75", "k901"])
     }
 
     @Test("履歴を閉じると本流の最新の窓だけに戻り、履歴の行は保存しない")
