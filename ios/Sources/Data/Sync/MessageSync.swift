@@ -529,6 +529,8 @@ struct MessageSync {
         }
         var committedState: MessageSyncState?
         var visibleSnapshot: MessageFeedSnapshot?
+        /// 直近に通知した一覧が前提にした、表示中のスレッドの親。履歴の表示中に変わったら、保持した行から作り直す。
+        var publishedParentID: String?
         @MainActor func snapshot(_ value: MessageSyncState, messages: [Message]?, fromCache: Bool, settled: Bool, persisted: Bool) -> MessageFeedSnapshot {
             let active = value.windows[demand.activeKey]
             let history = value.history.map {
@@ -553,7 +555,8 @@ struct MessageSync {
             let value = fromCache ? given : (box.value.shape.isLive ? box.value : given)
             // 履歴の表示が取り消された・開き直された場合は、その履歴の行を通知しない（最新側の一覧を置き換えない）。
             let historyGeneration = demand.historyGeneration
-            let messages = try await rowCache.decode(value.visibleRows(keeping: demand.activeParentID))
+            let parentID = demand.activeParentID
+            let messages = try await rowCache.decode(value.visibleRows(keeping: parentID))
             try sync.check(channelID: channelID, channelVersion: version)
             if !fromCache { try await persist(value) }
             let saved = fromCache || request.encrypted || savedState == value.persistable
@@ -561,14 +564,20 @@ struct MessageSync {
             let next = snapshot(value, messages: messages, fromCache: fromCache, settled: true, persisted: saved)
             committedState = value
             visibleSnapshot = next
+            publishedParentID = parentID
             receive(next)
         }
         // 取り直した直後の窓を、追いつきの往復を待たずに表示する。非 live のため保存はしない。
         @MainActor func publishEarly(_ value: MessageSyncState) async throws {
-            let messages = try await rowCache.decode(value.visibleRows(keeping: demand.activeParentID))
+            let historyGeneration = demand.historyGeneration
+            let parentID = demand.activeParentID
+            let messages = try await rowCache.decode(value.visibleRows(keeping: parentID))
             try sync.check(channelID: channelID, channelVersion: version)
+            // 取り消された・開き直された履歴は通知しない（最新側の一覧を置き換えない）。
+            if value.history != nil, demand.historyTarget == nil || historyGeneration != demand.historyGeneration { return }
             let next = snapshot(value, messages: messages, fromCache: false, settled: false, persisted: true)
             visibleSnapshot = next
+            publishedParentID = parentID
             receive(next)
         }
         @MainActor func refetch(_ reset: MessageSyncState) async throws {
@@ -663,7 +672,8 @@ struct MessageSync {
                     try await fulfill()
                     let fetched = box.revision != before
                     try sync.check(channelID: channelID, channelVersion: version)
-                    var needsPublish = fetched
+                    // 履歴の表示中にスレッドが切り替わったときも、通信せずに保持した行から一覧を作り直す。
+                    var needsPublish = fetched || (box.value.history != nil && publishedParentID != demand.activeParentID)
                     // 貯めた更新を順に反映する。反映・表示・保存の待機中に届いた更新も貯まるので、空になるまで繰り返す。
                     // 空の確認と busy の解除の間には待機を挟まない（挟むと届いた更新が失われる）。
                     repeat {
