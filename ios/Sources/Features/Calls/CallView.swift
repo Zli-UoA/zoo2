@@ -137,7 +137,10 @@ struct CallView: View {
     }
 
     private var status: String {
-        store.ready && store.participants.count > 1 ? "\(store.participants.count)人が参加中" : store.connectionStatus
+        // 音声が通じているときだけ人数を出す。接続中・再接続中・失敗は、その状態を残す（人数は併記）。
+        let state = store.connectionStatus
+        guard store.ready, store.participants.count > 1 else { return state }
+        return state == "通話中" ? "\(store.participants.count)人が参加中" : "\(state)（\(store.participants.count)人）"
     }
 
     var body: some View {
@@ -195,7 +198,10 @@ struct CallView: View {
                 }
             }
             .onChange(of: store.ready) { _, ready in
-                if !ready, case .invite = sheet { sheet = nil }
+                if !ready { sheet = nil }
+            }
+            .onChange(of: store.channel == nil) { _, ended in
+                if ended { sheet = nil }
             }
         }
     }
