@@ -331,7 +331,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
     let (state, public, owner, stranger, _, bot, channel) = fixture().await?;
-    let private = backend::apps::api::mcp_router(state);
+    let private = backend::apps::api::mcp_router(state.clone());
     let (status, metadata) = req(
         &private,
         "GET",
@@ -362,6 +362,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
             "redirect_uris": ["http://127.0.0.1:4545/callback"],
             "client_name": "Trusted imposter",
             "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
         }),
     )
     .await;
@@ -370,7 +371,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     let client = reg["client_id"].as_str().unwrap();
     let verifier = "a".repeat(64);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let redirect = "http://127.0.0.1:4545/callback";
+    let redirect = "http://127.0.0.1:4546/callback";
     let mut authorization = json!({
         "client_id": client, "redirect_uri": redirect, "response_type":"code", "resource":resource,
         "scope":"channels:read messages:read messages:write", "state":"client-state",
@@ -484,6 +485,9 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         })
     };
     let mut wrong = request(&code);
+    wrong["redirect_uri"] = json!("http://127.0.0.1:4545/callback");
+    assert_eq!(exchange(wrong).await.1["error"], "invalid_grant");
+    let mut wrong = request(&code);
     wrong["resource"] = json!("https://else.example/mcp");
     assert_eq!(exchange(wrong).await.1["error"], "invalid_target");
     let mut wrong = request(&code);
@@ -582,6 +586,46 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     let row = live.iter().find(|row| row["value"]["id"] == reply).unwrap();
     assert_eq!(row["value"]["parent_id"], root);
     assert_eq!(row["value"]["mcp_app_name"], "MCP");
+    let public_channel = Uuid::new_v4().to_string();
+    let (status, result) = req(&public, "POST", "/api/channels", &owner, json!({
+        "id": public_channel, "channel_name": format!("mcprace_{}", Uuid::new_v4().simple()), "is_private": false,
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let mut db = state.db.clone();
+    let mut exit = db.transaction().await?;
+    let pid = backend::apps::one(&mut exit,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING to_json(pg_backend_pid()::text)::text",
+        &[&public_channel, &owner]).await?;
+    let pending = req(
+        &private,
+        "POST",
+        path,
+        token,
+        json!({
+            "id": Uuid::new_v4(), "channel_id": public_channel, "content": "Concurrent membership removal",
+        }),
+    );
+    tokio::pin!(pending);
+    let mut observer = state.db.clone();
+    tokio::select! {
+        result = &mut pending => panic!("MCP posting should wait for membership removal: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let mut observer = observer.transaction().await?;
+                let result = backend::apps::one(&mut observer,
+                    "SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1::text::integer = ANY(pg_blocking_pids(pid))))::text",
+                    &[pid.as_str().unwrap()]).await;
+                drop(observer);
+                match result {
+                    Ok(value) if value == true => return Ok(()),
+                    Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                    Err(error) => return Err(error),
+                }
+            }
+        }) => result??,
+    }
+    exit.commit().await?;
+    assert_eq!(pending.await.0, StatusCode::NOT_FOUND);
     let rotation = json!({"grant_type":"refresh_token","resource":resource,"client_id":client,"refresh_token":refresh,"scope":"messages:read"});
     let (status, next) = exchange(rotation.clone()).await;
     assert_eq!(status, StatusCode::OK, "{next}");
@@ -611,6 +655,31 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         .0,
         StatusCode::UNAUTHORIZED
     );
+    let mut db = state.db.clone();
+    toasty::sql::statement(
+        "UPDATE mcp_oauth_grants g SET rotations=4096 FROM mcp_oauth_credentials t
+         WHERE g.code_hash=t.grant_hash AND t.access_hash=$1",
+    )
+    .bind(backend::apps::hash(peer_token))
+    .exec(&mut db)
+    .await?;
+    let refresh_at_limit = json!({
+        "grant_type": "refresh_token", "resource": resource, "client_id": client,
+        "refresh_token": peer["refresh_token"],
+    });
+    assert_eq!(exchange(refresh_at_limit).await.1["error"], "invalid_grant");
+    assert_eq!(
+        req(
+            &private,
+            "GET",
+            "/api/apps/v1/auth",
+            peer_token,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     let form = as_query(&json!({"token":peer_token, "client_id":client}));
     let revoked = private
         .clone()
@@ -636,6 +705,52 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         .0,
         StatusCode::UNAUTHORIZED
     );
+    let registration_body =
+        json!({"redirect_uris":[redirect], "grant_types":["authorization_code"]});
+    let (status, code_only) = req(
+        &private,
+        "POST",
+        registration,
+        "",
+        registration_body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{code_only}");
+    assert_eq!(code_only["grant_types"], json!(["authorization_code"]));
+    let mut code_only_authorization = authorization;
+    code_only_authorization["client_id"] = code_only["client_id"].clone();
+    let (status, callback) = req(
+        &public,
+        "POST",
+        consent_path,
+        &owner,
+        code_only_authorization,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{callback}");
+    let mut code_only_exchange = request(&code_for(callback));
+    code_only_exchange["client_id"] = code_only["client_id"].clone();
+    let (status, tokens) = exchange(code_only_exchange).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    assert!(tokens.get("refresh_token").is_none());
+    let mut tx = db.transaction().await?;
+    let usage = backend::apps::one(
+        &mut tx,
+        "SELECT json_build_object('used',used)::text FROM mcp_oauth_registration_capacity WHERE singleton",
+        &[],
+    ).await?["used"].as_i64().unwrap();
+    toasty::sql::statement(
+        "UPDATE mcp_oauth_registration_capacity SET used=100000 WHERE singleton",
+    )
+    .exec(&mut tx)
+    .await?;
+    tx.commit().await?;
+    let rejected = req(&private, "POST", registration, "", registration_body).await;
+    toasty::sql::statement("UPDATE mcp_oauth_registration_capacity SET used=$1 WHERE singleton")
+        .bind(i32::try_from(usage)?)
+        .exec(&mut db)
+        .await?;
+    assert_eq!(rejected.0, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
 

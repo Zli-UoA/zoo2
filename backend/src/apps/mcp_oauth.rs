@@ -22,6 +22,7 @@ const RESOURCE: &str = "https://api.zli.chat/mcp";
 // Dynamic registration establishes a callback, not a verified product identity.
 const CLIENT_LABEL: &str = "MCP";
 const SCOPES: [&str; 3] = ["channels:read", "messages:read", "messages:write"];
+const MAX_REFRESH_ROTATIONS: i64 = 4096;
 
 pub fn public_routes() -> Router<AppState> {
     Router::new()
@@ -88,6 +89,8 @@ impl IntoResponse for OAuthError {
     fn into_response(self) -> Response {
         let status = if self.0 == "server_error" {
             StatusCode::INTERNAL_SERVER_ERROR
+        } else if self.0 == "temporarily_unavailable" {
+            StatusCode::SERVICE_UNAVAILABLE
         } else {
             StatusCode::BAD_REQUEST
         };
@@ -124,6 +127,24 @@ fn valid_redirect(value: &str) -> bool {
         && !url
             .query_pairs()
             .any(|(name, _)| matches!(name.as_ref(), "code" | "state" | "iss" | "error"))
+}
+
+fn registered_redirect(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    fn without_port<'a>(uri: &'a str, origin: &str) -> Option<&'a str> {
+        let rest = uri.strip_prefix(origin)?;
+        let suffix = match rest.strip_prefix(':') {
+            Some(port_and_path) => port_and_path.trim_start_matches(|c: char| c.is_ascii_digit()),
+            None => rest,
+        };
+        (suffix.is_empty() || suffix.starts_with(['/', '?'])).then_some(suffix)
+    }
+    ["http://127.0.0.1", "http://[::1]"].iter().any(|origin| {
+        without_port(registered, origin)
+            .is_some_and(|suffix| without_port(requested, origin) == Some(suffix))
+    })
 }
 
 #[derive(Deserialize)]
@@ -164,16 +185,33 @@ async fn register(
     {
         return Err(OAuthError("invalid_client_metadata"));
     }
+    let allows_refresh = input
+        .grant_types
+        .as_ref()
+        .is_some_and(|types| types.iter().any(|value| value == "refresh_token"));
     let id = secret("zoo_mcp_client_");
     let mut db = state.db.clone();
-    toasty::sql::statement("INSERT INTO mcp_oauth_clients(id,redirect_uris,expires_at) VALUES($1,$2,now()+interval '90 days')")
-        .bind(&id).bind(json!(input.redirect_uris).to_string()).exec(&mut db).await.map_err(database_error)?;
+    let mut tx = db.transaction().await.map_err(database_error)?;
+    if query(&mut tx,
+        "UPDATE mcp_oauth_registration_capacity SET used=used+1 WHERE singleton AND used<100000 RETURNING '{}'::text",
+        &[],
+    ).await.map_err(database_error)?.is_empty() {
+        return Err(OAuthError("temporarily_unavailable"));
+    }
+    toasty::sql::statement("INSERT INTO mcp_oauth_clients(id,redirect_uris,allows_refresh,expires_at) VALUES($1,$2,$3,now()+interval '90 days')")
+        .bind(&id).bind(json!(input.redirect_uris).to_string()).bind(allows_refresh).exec(&mut tx).await.map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    let grant_types = if allows_refresh {
+        vec!["authorization_code", "refresh_token"]
+    } else {
+        vec!["authorization_code"]
+    };
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "client_id": id, "client_name": CLIENT_LABEL, "redirect_uris": input.redirect_uris,
             "token_endpoint_auth_method": "none",
-            "grant_types": ["authorization_code", "refresh_token"],
+            "grant_types": grant_types,
             "response_types": ["code"]
         })),
     ))
@@ -233,9 +271,10 @@ impl Authorization {
         let client = one(tx, "SELECT json_build_object('redirects',redirect_uris::jsonb,'name',display_name)::text FROM mcp_oauth_clients WHERE id=$1 AND expires_at>now()", &[&self.client_id])
             .await.map_err(|e| if matches!(e, AppError::NotFound(_)) { OAuthError("invalid_client") } else { database_error(e) })?;
         if !client["redirects"].as_array().is_some_and(|values| {
-            values
-                .iter()
-                .any(|v| v.as_str() == Some(&self.redirect_uri))
+            values.iter().any(|v| {
+                v.as_str()
+                    .is_some_and(|value| registered_redirect(value, &self.redirect_uri))
+            })
         }) {
             return Err(OAuthError("invalid_request"));
         }
@@ -377,8 +416,8 @@ async fn token(
             one(&mut tx, "UPDATE mcp_oauth_grants g SET used_at=now() FROM mcp_oauth_clients c, users u
                 WHERE c.id=g.client_id AND c.expires_at>now() AND u.id=g.user_id AND NOT u.is_deactivated AND NOT u.is_bot
                 AND g.code_hash=$1 AND g.client_id=$2 AND g.redirect_uri=$3 AND g.code_challenge=$4 AND g.resource=$5
-                AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.code_expires_at>now()
-                RETURNING json_build_object('id',g.code_hash,'scopes',g.scopes::jsonb)::text",
+                AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.code_expires_at>now() AND g.expires_at>now()
+                RETURNING json_build_object('id',g.code_hash,'scopes',g.scopes::jsonb,'allows_refresh',c.allows_refresh)::text",
                 &[&hash(code), &input.client_id, redirect, &challenge, RESOURCE]).await.map_err(grant_error)?
         }
         "refresh_token" => {
@@ -388,11 +427,11 @@ async fn token(
                     .as_deref()
                     .ok_or(OAuthError("invalid_request"))?,
             );
-            let grant = one(&mut tx, "SELECT json_build_object('id',g.code_hash,'scopes',g.scopes::jsonb,'rotations',g.rotations)::text
+            let grant = one(&mut tx, "SELECT json_build_object('id',g.code_hash,'scopes',g.scopes::jsonb,'rotations',g.rotations,'allows_refresh',c.allows_refresh)::text
                 FROM mcp_oauth_credentials t JOIN mcp_oauth_grants g ON g.code_hash=t.grant_hash
                 JOIN mcp_oauth_clients c ON c.id=g.client_id JOIN users u ON u.id=g.user_id
                 WHERE t.refresh_hash=$1 AND g.client_id=$2 AND g.resource=$3 AND g.revoked_at IS NULL
-                AND g.expires_at>now() AND c.expires_at>now() AND NOT u.is_deactivated AND NOT u.is_bot
+                AND g.expires_at>now() AND c.expires_at>now() AND c.allows_refresh AND NOT u.is_deactivated AND NOT u.is_bot
                 FOR UPDATE OF g", &[&refresh, &input.client_id, RESOURCE]).await.map_err(grant_error)?;
             let id = grant["id"].as_str().ok_or(OAuthError("server_error"))?;
             let rotated = query(&mut tx, "UPDATE mcp_oauth_credentials SET rotated_at=now() WHERE refresh_hash=$1 AND rotated_at IS NULL RETURNING '{}'::text", &[&refresh]).await.map_err(database_error)?;
@@ -405,6 +444,12 @@ async fn token(
                 .await
                 .map_err(database_error)?;
                 tx.commit().await.map_err(database_error)?;
+                return Err(OAuthError("invalid_grant"));
+            }
+            let rotations = grant["rotations"]
+                .as_i64()
+                .ok_or(OAuthError("server_error"))?;
+            if rotations >= MAX_REFRESH_ROTATIONS {
                 return Err(OAuthError("invalid_grant"));
             }
             toasty::sql::statement(
@@ -438,9 +483,13 @@ async fn token(
     }
     let id = grant["id"].as_str().ok_or(OAuthError("server_error"))?;
     let access = secret("zoo_mcp_at_");
-    let refresh = secret("zoo_mcp_rt_");
-    toasty::sql::statement("INSERT INTO mcp_oauth_credentials(access_hash,refresh_hash,grant_hash,expires_at,retain_until) SELECT $1,$2,code_hash,now()+interval '15 minutes',expires_at FROM mcp_oauth_grants WHERE code_hash=$3")
-        .bind(hash(&access)).bind(hash(&refresh)).bind(id).exec(&mut tx).await.map_err(database_error)?;
+    let refresh = (grant["allows_refresh"] == true).then(|| secret("zoo_mcp_rt_"));
+    let refresh_hash = refresh.as_deref().map(hash).unwrap_or_default();
+    toasty::sql::statement("INSERT INTO mcp_oauth_credentials(access_hash,refresh_hash,grant_hash,expires_at,retain_until)
+        SELECT $1,NULLIF($2::text,''),code_hash,least(expires_at,now()+interval '15 minutes'),
+          CASE WHEN $2='' THEN least(expires_at,now()+interval '15 minutes') ELSE expires_at END
+        FROM mcp_oauth_grants WHERE code_hash=$3")
+        .bind(hash(&access)).bind(refresh_hash).bind(id).exec(&mut tx).await.map_err(database_error)?;
     // Scope can only narrow over the lifetime of a refresh family.
     toasty::sql::statement("UPDATE mcp_oauth_grants SET scopes=$2 WHERE code_hash=$1")
         .bind(id)
@@ -449,9 +498,11 @@ async fn token(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(
-        json!({"access_token":access,"refresh_token":refresh,"token_type":"Bearer","expires_in":900,"scope":scopes.join(" ")}),
-    ))
+    let mut response = json!({"access_token":access,"token_type":"Bearer","expires_in":900,"scope":scopes.join(" ")});
+    if let Some(refresh) = refresh {
+        response["refresh_token"] = json!(refresh);
+    }
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -561,8 +612,12 @@ pub async fn cleanup(state: AppState) {
             "WITH batch AS MATERIALIZED (
              SELECT id FROM mcp_oauth_clients WHERE expires_at < now()
              ORDER BY expires_at, id LIMIT 2048 FOR UPDATE SKIP LOCKED)
+             , deleted AS (
              DELETE FROM mcp_oauth_clients c USING batch WHERE c.id=batch.id
-             AND NOT EXISTS(SELECT 1 FROM mcp_oauth_grants g WHERE g.client_id=c.id)",
+             AND NOT EXISTS(SELECT 1 FROM mcp_oauth_grants g WHERE g.client_id=c.id)
+             RETURNING c.id)
+             UPDATE mcp_oauth_registration_capacity SET used=used-(SELECT count(*) FROM deleted)
+             WHERE singleton AND EXISTS(SELECT 1 FROM deleted)",
         ] {
             if toasty::sql::statement(sql).exec(&mut db).await.is_err() {
                 tracing::warn!("MCP OAuth expiry cleanup failed");

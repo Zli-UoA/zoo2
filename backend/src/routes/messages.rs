@@ -910,6 +910,20 @@ pub(crate) async fn create_message_impl(
         // FOR KEY SHARE で読むので、切り替え（FOR UPDATE）の前か後のどちらかに並ぶ。
         return Err(e2ee_channels::plaintext_forbidden());
     }
+    if payload.mcp_app_name.is_some()
+        && crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM channel_user WHERE channel_id=$1 AND user_id=$2 FOR KEY SHARE",
+            &[&payload.channel_id, &auth_user.id],
+        )
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::NotFound(format!(
+            "Channel not found: {}",
+            payload.channel_id
+        )));
+    }
     // スレッド親メッセージ検証
     let mut parent_author_id: Option<String> = None;
     let mut thread_root_id: Option<String> = None;

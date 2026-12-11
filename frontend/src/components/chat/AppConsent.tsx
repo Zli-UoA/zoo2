@@ -13,9 +13,9 @@ export function AppConsent() {
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
-  const people = useAllUsers().data ?? [];
   const id = params.get("app_id");
   const isMcp = params.get("mcp") === "1";
+  const people = useAllUsers(!isMcp).data ?? [];
   const mcpRoute = "/api/mcp/oauth/consent";
   const requested = useMemo(() => (params.get("scope") ?? "").split(" ").filter(Boolean), [params]);
   const [app, setApp] = useState<{

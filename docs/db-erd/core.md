@@ -325,6 +325,7 @@ erDiagram
       text redirect_uris
       timestamptz expires_at
       character_varying(80) display_name
+      boolean allows_refresh
     }
     mcp_oauth_credentials {
       text access_hash PK
@@ -351,6 +352,10 @@ erDiagram
     }
     mcp_oauth_grants }o--o| mcp_oauth_clients : mcp_oauth_grants_client_id_fkey
     mcp_oauth_grants }o--o| users : mcp_oauth_grants_user_id_fkey
+    mcp_oauth_registration_capacity {
+      boolean singleton PK
+      integer used
+    }
     message_reactions {
       text id PK
       text message_id FK

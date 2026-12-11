@@ -5334,3 +5334,9 @@ ALTER TABLE mcp_oauth_credentials ADD COLUMN retain_until timestamptz NOT NULL D
 CREATE INDEX mcp_oauth_credentials_expiry ON mcp_oauth_credentials(retain_until, access_hash);
 CREATE INDEX mcp_oauth_grants_expiry ON mcp_oauth_grants(expires_at, code_hash);
 CREATE INDEX mcp_oauth_clients_expiry ON mcp_oauth_clients(expires_at, id);
+ALTER TABLE mcp_oauth_clients ADD COLUMN allows_refresh boolean NOT NULL DEFAULT false;
+ALTER TABLE mcp_oauth_credentials ALTER COLUMN refresh_hash DROP NOT NULL;
+CREATE TABLE mcp_oauth_registration_capacity (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
+);

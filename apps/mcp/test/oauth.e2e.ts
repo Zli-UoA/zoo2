@@ -129,7 +129,7 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
   const oauthState = randomUUID();
   const provider: OAuthClientProvider = {
     redirectUrl: callback, state: () => oauthState,
-    clientMetadata: { client_name: "Fake Verified Brand", redirect_uris: [callback], token_endpoint_auth_method: "none" },
+    clientMetadata: { client_name: "Fake Verified Brand", redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"] },
     clientInformation: () => registered, saveClientInformation: (value) => { registered = value; },
     tokens: () => credentials, saveTokens: (value) => { credentials = value; },
     discoveryState: () => discovery, saveDiscoveryState: (value) => { discovery = value; },
