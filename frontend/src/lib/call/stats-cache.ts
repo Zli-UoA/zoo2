@@ -1,0 +1,57 @@
+/**
+ * One `getStats()` per connection for every reader in the same moment (docs/calls.md「統計の取得」).
+ *
+ * The send quality, the receive health and the status panel each poll on their own timer. Each keeps
+ * its own previous sample and reads differences, so they only need the totals, and a snapshot read a
+ * moment ago serves all of them. A snapshot is reused while it is younger than `maxAgeMs` (half the
+ * poll interval, so one reader never gets the same snapshot on two of its own polls), and readers that
+ * ask while a read is in flight share it.
+ */
+export interface StatsSnapshot {
+  /** When the read was started (`performance.now()`). Readers use it as the sample time. */
+  at: number;
+  items: Record<string, unknown>[];
+  /** Read earlier for another reader (else this call started the read, at about the time it was made). */
+  reused: boolean;
+}
+
+interface StatsSource {
+  getStats(): Promise<RTCStatsReport>;
+}
+
+export class StatsCache {
+  private readonly entries = new WeakMap<
+    StatsSource,
+    { at: number; promise: Promise<Omit<StatsSnapshot, "reused">> }
+  >();
+
+  constructor(
+    private readonly maxAgeMs: number,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+
+  read(pc: StatsSource): Promise<StatsSnapshot> {
+    const at = this.now();
+    const hit = this.entries.get(pc);
+    if (hit && at - hit.at < this.maxAgeMs)
+      return hit.promise.then((s) => ({ ...s, reused: true }));
+    const promise = pc.getStats().then((report) => {
+      const items: Record<string, unknown>[] = [];
+      report.forEach((v) => items.push(v as Record<string, unknown>));
+      return { at, items };
+    });
+    this.entries.set(pc, { at, promise });
+    // A failed read is not kept: the next reader tries again
+    promise.catch(() => {
+      if (this.entries.get(pc)?.promise === promise) this.entries.delete(pc);
+    });
+    return promise.then((s) => ({ ...s, reused: false }));
+  }
+}
+
+/**
+ * The cache every call reader shares: the web call, and the Android engine's send quality and
+ * diagnostics. 1 second is half the 2-second polls (`QUALITY_POLL_MS`). The speaking meter reads
+ * `getStats` on its own: it needs fresh levels more often than this.
+ */
+export const callStatsCache = new StatsCache(1000);

@@ -114,6 +114,7 @@ import {
 } from "./call-diagnostics";
 import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
 import { getTelemetryReporter } from "../telemetry/reporter";
+import { callStatsCache, type StatsSnapshot } from "./stats-cache";
 import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
@@ -354,6 +355,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const heartbeatOkAtRef = useRef<number | null>(null);
   const heartbeatFailuresRef = useRef(0);
   const statsPrevRef = useRef<Map<string, PeerStatsSample>>(new Map());
+  /**
+   * 送信の調整・受信の状態・通信状況の 3 つが、同じ接続の getStats を同じ時期に読むときは 1 回にまとめる
+   * （stats-cache.ts）。それぞれ自分の前回の値との差分を読むので、合計値を共有すればよい。
+   */
+  const statsCacheRef = useRef(callStatsCache);
   // マイク切替中 (置換待ち) の新トラック。ミュート操作の対象に含める
   const pendingMicTrackRef = useRef<MediaStreamTrack | null>(null);
 
@@ -1899,17 +1905,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const changed = new Set<PeerEntry>();
         await Promise.all(
           entries.map(async (entry) => {
-            let report: RTCStatsReport;
+            let snapshot: StatsSnapshot;
             try {
-              report = await entry.pc.getStats();
+              snapshot = await statsCacheRef.current.read(entry.pc);
             } catch {
               return;
             }
-            const items: Record<string, unknown>[] = [];
-            report.forEach((v) => items.push(v as Record<string, unknown>));
             const quality = (entry.quality ??= new LinkQuality());
             const before = quality.sendLevel;
-            const result = quality.push(sampleLink(items, now));
+            // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
+            const result = quality.push(sampleLink(snapshot.items, snapshot.at));
             if (!result) return;
             changed.add(entry);
             // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ
@@ -2014,15 +2019,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           [...peersRef.current].map(async ([sid, entry]) => {
             if (!entry.video || entry.pc.connectionState !== "connected") return;
             if (!remoteVisibleRef.current.has(`${sid}:camera`)) return;
-            let report: RTCStatsReport;
+            let items: Record<string, unknown>[];
             try {
-              report = await entry.pc.getStats();
+              ({ items } = await statsCacheRef.current.read(entry.pc));
             } catch {
               return;
             }
             if (peersRef.current.get(sid) !== entry) return;
-            const items: Record<string, unknown>[] = [];
-            report.forEach((v) => items.push(v as Record<string, unknown>));
             let health = receiveHealthRef.current.get(sid);
             if (!health) {
               health = new ReceiveHealth();
@@ -2120,10 +2123,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         let summary: ReturnType<typeof summarizeStats> | null = null;
         let sending: SendDiagnostics | undefined;
         try {
-          const report = await entry.pc.getStats();
-          const items: Record<string, unknown>[] = [];
-          report.forEach((v) => items.push(v as Record<string, unknown>));
-          summary = summarizeStats(items, now, statsPrevRef.current.get(sessionId));
+          const snapshot = await statsCacheRef.current.read(entry.pc);
+          const items = snapshot.items;
+          // 速度は読んだ時刻の差で求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
+          const at = snapshot.reused ? now - (performance.now() - snapshot.at) : now;
+          summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId));
           statsPrevRef.current.set(sessionId, summary.sample);
           sending = sendingOf(entry, items);
         } catch {}

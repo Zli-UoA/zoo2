@@ -1,4 +1,5 @@
 import { summarizeStats, type PeerStatsSample } from "../lib/call/call-diagnostics";
+import { callStatsCache } from "../lib/call/stats-cache";
 
 /** Kotlin の通信状況（docs/android.md）に送る、相手ごとの値。IP・mDNS 名・URL・SDP は入れない。 */
 export interface AndroidPeerStats {
@@ -37,9 +38,11 @@ export async function collectPeerStats(
     peers.map(async ([id, pc]) => {
       let summary: ReturnType<typeof summarizeStats> | null = null;
       try {
-        const items: Record<string, unknown>[] = [];
-        (await pc.getStats()).forEach((value) => items.push(value as Record<string, unknown>));
-        summary = summarizeStats(items, now, previous.get(id));
+        // 送信の調整と同じ時期に読むときは 1 回にまとめる（stats-cache.ts）。速度は読んだ時刻の差で
+        // 求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
+        const snapshot = await callStatsCache.read(pc);
+        const at = snapshot.reused ? now - (performance.now() - snapshot.at) : now;
+        summary = summarizeStats(snapshot.items, at, previous.get(id));
         previous.set(id, summary.sample);
       } catch {}
       return {
