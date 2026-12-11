@@ -450,4 +450,11 @@ struct ComposerFormatTests {
         #expect(Date().timeIntervalSince(begin) < 2)
         #expect(result.value.hasSuffix("\n末尾"))
     }
+
+    @Test("引用内でエスケープした [ は、引用の外で閉じる数式と見なさず、解除で消さない")
+    func unlinkKeepsEscapedBracketInQuote() {
+        let text = "> \\[注記] [資料](https://x)\n\\]"
+        let url = (text as NSString).range(of: "https://x")
+        #expect(run(text, url.location, url.location + url.length, .link).value == "> \\[注記] 資料\n\\]")
+    }
 }

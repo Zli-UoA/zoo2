@@ -300,7 +300,13 @@ enum ComposerHighlight {
             var knownClose: (index: Int, found: Bool, kind: UInt8)?
             while at < units.count {
                 // 数式 `\[…\]`・`\(…\)` は文字どおりに扱う。バックスラッシュの直後の `[` はエスケープで、リンクの開始ではない。
-                if units[at] == 92, !masked[at] { at = mathEnd(at) ?? at + 2; continue }
+                if units[at] == 92, !masked[at] {
+                    // 数式は本文（引用・見出し）の終端を越えない。越えるものは、バックスラッシュと直後の1文字をエスケープとして読み飛ばす。
+                    let kind = lineKind(at)
+                    if let after = mathEnd(at), kind == 0 || after <= blockEnd(from: at, kind: kind) { at = after; continue }
+                    at += at + 1 < units.count && units[at + 1] != Self.newline ? 2 : 1
+                    continue
+                }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 // `$[関数名 ` は MFM 関数の開始で、リンクの `[` ではない（投稿側は関数を先に判定する）。
                 if at > 0, units[at - 1] == 36, isFunctionHeader(at + 1) { at += 1; continue }

@@ -362,7 +362,11 @@ enum ComposerFormat: CaseIterable, Sendable {
             // 引用・見出しの本文の終端。ここを越えるコード・数式は、その本文の外のものとして扱う。
             let bound = blockEnds[at]
             while scan <= close {
-                if let after = skipCode(scan), after <= bound { scan = after; continue }
+                if let after = skipCode(scan) {
+                    if after <= bound { scan = after; continue }
+                    scan += text.char(at: scan) == UniChar(UInt8(ascii: "\\")) && scan + 1 < length && text.char(at: scan + 1) != newline ? 2 : 1
+                    continue
+                }
                 let unit = text.char(at: scan)
                 if kind != 0, unit == newline, kind == 2 || scan + 1 >= length || kinds[scan + 1] != 1 { return Cache(index: scan, found: false, kind: kind) }
                 if unit == UniChar(UInt8(ascii: "]")), scan + 1 < length, text.char(at: scan + 1) == UniChar(UInt8(ascii: "(")) {
@@ -377,7 +381,9 @@ enum ComposerFormat: CaseIterable, Sendable {
         while at < close {
             if let after = skipCode(at) {
                 // 引用・見出しの中で始まるコードは、その本文の中で閉じるものだけを読み飛ばす。
-                at = after <= blockEnds[at] ? after : at + 1
+                if after <= blockEnds[at] { at = after; continue }
+                // 本文の外で閉じる数式は成立しない。`\[` のバックスラッシュと直後の1文字はエスケープとして読み飛ばす。
+                at += text.char(at: at) == UniChar(UInt8(ascii: "\\")) && at + 1 < length && text.char(at: at + 1) != newline ? 2 : 1
                 continue
             }
             let unit = text.char(at: at)

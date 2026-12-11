@@ -168,6 +168,12 @@ struct ComposerHighlightTests {
         #expect(result.contains { $0.0 == "資料" && $0.1.contains(.link) })
     }
 
+    @Test("引用内でエスケープした [ は、引用の外で閉じる数式と見なさない")
+    func escapedBracketInQuote() {
+        let text = "> \\[注記] [資料](https://x)\n\\]"
+        #expect(pieces(text).contains { $0.0 == "資料" && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)
