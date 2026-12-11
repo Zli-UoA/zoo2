@@ -22,6 +22,14 @@ enum ComposerHighlight {
         let style: Style
     }
 
+    /// 正規表現の `\s` と同じ空白（全角空白や改行を含む）。見出しの `#` の後に文字があるかの判定に使う。
+    static func isWhitespace(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 9...13, 32, 0x85, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000: return true
+        default: return false
+        }
+    }
+
     /// 各位置が属する行の種類。0=通常、1=引用（行頭が `>`）、2=見出し（`#` が1〜6個と空白の後に文字がある）。
     /// 引用と見出しは、投稿側でその行（引用なら連続する引用行）が独立した本文として解析されるので、表示名の探索の境界に使う。
     static func lineKinds(_ units: [UInt16], masked: [Bool]? = nil) -> [UInt8] {
@@ -39,7 +47,7 @@ enum ComposerHighlight {
                 while at < end, units[at] == 35 { at += 1 }
                 if at > hashes, at - hashes <= 6, at < end, units[at] == 32 || units[at] == 9 {
                     while at < end, units[at] == 32 || units[at] == 9 { at += 1 }
-                    if at < end { kind = 2 }
+                    if at < end, !isWhitespace(units[at]) { kind = 2 }
                 }
             }
             for index in start..<end { kinds[index] = kind }
@@ -240,6 +248,16 @@ enum ComposerHighlight {
             return kinds![index]
         }
 
+        /// 引用（連続する引用行）または見出し（その行）の本文の終端。ここを越える数式などは、その本文の外のものとして扱う。
+        mutating func blockEnd(from index: Int, kind: UInt8) -> Int {
+            var at = index
+            while at < units.count {
+                if units[at] == Self.newline, kind == 2 || at + 1 >= units.count || lineKind(at + 1) != 1 { return at }
+                at += 1
+            }
+            return units.count
+        }
+
         var unclosedMath = [false, false]
         /// `\[…\]` / `\(…\)` の数式は文字どおりに扱う。`at` が数式の開始なら、閉じ記号の直後の位置。閉じ記号がなければ nil。
         mutating func mathEnd(_ at: Int) -> Int? {
@@ -275,8 +293,14 @@ enum ComposerHighlight {
                     // 表示名は改行やインラインコード（マスク済みの範囲）をまたげる。`](` はマスクの外のものだけを対象にする。
                     // 引用と見出しは独立した本文なので、引用の行から始めた探索は引用の末尾、見出しの行からは行末で止める。通常の行から始めた探索は投稿側と同じく、空行や引用の行も越える。
                     var found = false
+                    let bound = kind == 0 ? Int.max : blockEnd(from: at, kind: kind)
                     while scan < units.count {
-                        if units[scan] == 92, !masked[scan] { scan = mathEnd(scan) ?? scan + 2; continue }
+                        if units[scan] == 92, !masked[scan] {
+                            // 数式は本文の終端を越えない。バックスラッシュと改行の組はエスケープではない。
+                            if let after = mathEnd(scan), after <= bound { scan = after; continue }
+                            scan += scan + 1 < units.count && units[scan + 1] != Self.newline ? 2 : 1
+                            continue
+                        }
                         if units[scan] == 93, !masked[scan], has("](", at: scan), !masked[scan + 1] { found = true; break }
                         if kind != 0, units[scan] == Self.newline, kind == 2 || scan + 1 >= units.count || lineKind(scan + 1) != 1 { break }
                         scan += 1

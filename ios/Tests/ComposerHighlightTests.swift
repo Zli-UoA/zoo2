@@ -151,6 +151,14 @@ struct ComposerHighlightTests {
         #expect(pieces("[a\n> b](https://x)").contains { $0.0.hasPrefix("a") && $0.1.contains(.link) })
     }
 
+    @Test("引用末尾のバックスラッシュは境界を越えず、全角空白の通常行は見出しではない")
+    func linkLabelEdgeCases() {
+        let quote = "> [告知]\\\n[資料](https://x)"
+        #expect(styles(quote, of: "資料") == .link)
+        #expect(!pieces(quote).contains { $0.0.contains("告知") && $0.1.contains(.link) })
+        #expect(pieces("# \u{3000}[前半\n後半](https://x)").contains { $0.0 == "前半\n後半" && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

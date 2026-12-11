@@ -335,24 +335,14 @@ enum ComposerFormat: CaseIterable, Sendable {
                     if let close = find(which == 0 ? "\\]" : "\\)", from: at + 2) { return close + 2 }
                     unclosedMath[which] = true
                 }
-                // バックスラッシュの直後の文字はエスケープで、リンクの記号ではない。
-                return at + 2
+                // バックスラッシュの直後の文字はエスケープで、リンクの記号ではない（改行はエスケープしない）。
+                return next == newline ? at + 1 : at + 2
             }
             guard first == backtick else { return nil }
-            let atLineStart = at == 0 || text.char(at: at - 1) == newline
-            if atLineStart, at + 2 < length, text.char(at: at + 1) == backtick, text.char(at: at + 2) == backtick {
+            // コードブロック。投稿側は、開始の ``` から最初の ``` までを（行頭や行末に関係なく）コードとして扱う。
+            if at + 2 < length, text.char(at: at + 1) == backtick, text.char(at: at + 2) == backtick {
                 if unclosedFence { return nil }
-                var lineStart = at
-                while lineStart < length, text.char(at: lineStart) != newline { lineStart += 1 }
-                lineStart += 1
-                while lineStart < length {
-                    var lineEnd = lineStart
-                    while lineEnd < length, text.char(at: lineEnd) != newline { lineEnd += 1 }
-                    if lineEnd - lineStart == 3, text.char(at: lineStart) == backtick, text.char(at: lineStart + 1) == backtick, text.char(at: lineStart + 2) == backtick {
-                        return lineEnd
-                    }
-                    lineStart = lineEnd + 1
-                }
+                if let close = find("```", from: at + 3) { return close + 3 }
                 unclosedFence = true
                 return nil
             }
@@ -367,8 +357,18 @@ enum ComposerFormat: CaseIterable, Sendable {
         /// `at` の `[` から最初の `](` を `close` までの範囲で探す。引用の `[` なら引用の末尾、見出しの `[` なら行末で止める。見つからなければ index は止めた位置（範囲を越えたら Int.max）。
         func search(_ at: Int, _ kind: UInt8) -> Cache {
             var scan = at + 1
+            // 引用・見出しの本文の終端。ここを越えるコード・数式は、その本文の外のものとして扱う。
+            var bound = Int.max
+            if kind != 0 {
+                var index = at
+                while index < length {
+                    if text.char(at: index) == newline, kind == 2 || index + 1 >= length || kinds[index + 1] != 1 { break }
+                    index += 1
+                }
+                bound = index
+            }
             while scan <= close {
-                if let after = skipCode(scan) { scan = after; continue }
+                if let after = skipCode(scan), after <= bound { scan = after; continue }
                 let unit = text.char(at: scan)
                 if kind != 0, unit == newline, kind == 2 || scan + 1 >= length || kinds[scan + 1] != 1 { return Cache(index: scan, found: false, kind: kind) }
                 if unit == UniChar(UInt8(ascii: "]")), scan + 1 < length, text.char(at: scan + 1) == UniChar(UInt8(ascii: "(")) {

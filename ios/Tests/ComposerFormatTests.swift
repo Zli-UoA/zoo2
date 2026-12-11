@@ -421,4 +421,19 @@ struct ComposerFormatTests {
         let plainURL = (plain as NSString).range(of: "https://x")
         #expect(run(plain, plainURL.location, plainURL.location + plainURL.length, .link).value == "<plain>[x</plain>\n資料")
     }
+
+    @Test("引用末尾のバックスラッシュ、全角空白の通常行、末尾に空白のあるフェンスでも解除の開始位置を誤らない")
+    func unlinkEdgeCases() {
+        let quote = "> [告知]\\\n[資料](https://x)"
+        let quoteURL = (quote as NSString).range(of: "https://x")
+        #expect(run(quote, quoteURL.location, quoteURL.location + quoteURL.length, .link).value == "> [告知]\\\n資料")
+
+        let wide = "# \u{3000}[前半\n後半](https://x)"
+        let wideURL = (wide as NSString).range(of: "https://x")
+        #expect(run(wide, wideURL.location, wideURL.location + wideURL.length, .link).value == "# \u{3000}前半\n後半")
+
+        let fence = "```\n[note]\n``` \n[docs](https://x)"
+        let fenceURL = (fence as NSString).range(of: "https://x")
+        #expect(run(fence, fenceURL.location, fenceURL.location + fenceURL.length, .link).value == "```\n[note]\n``` \ndocs")
+    }
 }
