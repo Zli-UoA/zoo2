@@ -129,9 +129,9 @@ export const UpdateAvailable: Story = {
       name: "新しい版の画面があります - 再読み込み",
     });
     await expect(update).toBeVisible();
-    // 「ツアー」の直前に並ぶ。
-    const tour = within(canvasElement).getByRole("button", { name: /ツアー/ });
-    await expect(update.nextElementSibling).toBe(tour);
+    // 下側のグループで、設定リンクの上に並ぶ (ツアーのあるアプリ内ではツアーの上)。
+    const settings = within(canvasElement).getByRole("link", { name: "Zoo設定" });
+    await expect(update.compareDocumentPosition(settings)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   }),
 };
 
