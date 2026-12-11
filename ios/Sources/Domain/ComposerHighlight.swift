@@ -221,8 +221,9 @@ enum ComposerHighlight {
                     if !known.found { at = known.index; continue }
                 } else {
                     var scan = at + 1
-                    while scan < units.count, units[scan] != Self.newline, !masked[scan], !has("](", at: scan) { scan += 1 }
-                    knownClose = (scan, scan < units.count && !masked[scan] && units[scan] == 93)
+                    // 表示名は改行やインラインコード（マスク済みの範囲）をまたげる。`](` はマスクの外のものだけを対象にする。
+                    while scan < units.count, !(units[scan] == 93 && !masked[scan] && has("](", at: scan) && !masked[scan + 1]) { scan += 1 }
+                    knownClose = (scan, scan < units.count)
                 }
                 let close = knownClose!.index
                 if !knownClose!.found { at = max(at + 1, close); continue }

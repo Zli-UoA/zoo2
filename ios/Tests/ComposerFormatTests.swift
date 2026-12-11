@@ -364,4 +364,13 @@ struct ComposerFormatTests {
         _ = run(text, target.location, target.location + 9, .link)
         #expect(Date().timeIntervalSince(begin) < 2)
     }
+
+    @Test("未完了の括弧が続く大量のリンク断片でも、リンク解除は二乗にならない")
+    func unlinkStaysLinearOnUnbalancedParens() {
+        let text = String(repeating: "[a](https://(", count: 4_000) + "[z](https://x)"
+        let target = (text as NSString).range(of: "https://x)", options: .backwards)
+        let begin = Date()
+        _ = run(text, target.location, target.location + 9, .link)
+        #expect(Date().timeIntervalSince(begin) < 2)
+    }
 }

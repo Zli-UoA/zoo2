@@ -216,6 +216,25 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([\s\S]*?)\]\("#)
     private static let linkTail = try! NSRegularExpression(pattern: #"^\]\("#)
 
+    /// `text` の `from`（`(` の直後）から、対応する `)` の次の位置までの長さ。走査した文字数を `budget` から引き、尽きたら nil。
+    private static func destinationLength(_ text: Text, from: Int, budget: inout Int) -> Int? {
+        var nesting = 0
+        var at = from
+        while at < text.length {
+            budget -= 1
+            if budget < 0 { return nil }
+            let unit = text.char(at: at)
+            if unit == 32 || unit == 10 || unit == 9 { return nil }
+            if unit == 40 { nesting += 1 }
+            if unit == 41 {
+                if nesting == 0 { return at - from + 1 }
+                nesting -= 1
+            }
+            at += 1
+        }
+        return nil
+    }
+
     /// `(` の直後から、対応する `)` の次の位置までのUTF-16長。括弧は深さを数え、空白があれば nil（MfmDocument の解析と同じ）。
     private static func destinationLength(_ text: String) -> Int? {
         var nesting = 0
@@ -283,6 +302,8 @@ enum ComposerFormat: CaseIterable, Sendable {
         while lineStart > 0, text.char(at: lineStart - 1) != newline { lineStart -= 1 }
         var at = lineStart
         var nextClose = -1 // `at` 以降で最初の `](` の位置（キャッシュ）。
+        // 未完了の括弧が続く入力で、異なる `](` ごとに同じ末尾を読み直さないよう、URL の走査量全体に上限を置く。
+        var budget = 4 * text.length + 1024
         while at < close {
             let unit = text.char(at: at)
             // `$[` は MFM 関数の開始で、リンクの `[` ではない。
@@ -293,7 +314,8 @@ enum ComposerFormat: CaseIterable, Sendable {
             if nextClose == close { return at }
             if nextClose > close { return nil }
             // 途中の `[` はどれも同じ `](` に対応するので、URL が無効ならその `](` の後ろまで読み飛ばす（`[` ごとの再走査を避ける）。
-            if let length = destinationLength(text.slice(nextClose + 2, text.length)) { at = nextClose + 2 + length } else { at = nextClose + 2 }
+            if let length = destinationLength(text, from: nextClose + 2, budget: &budget) { at = nextClose + 2 + length } else { at = nextClose + 2 }
+            if budget < 0 { return nil }
         }
         return nil
     }

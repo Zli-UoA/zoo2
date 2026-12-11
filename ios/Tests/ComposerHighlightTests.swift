@@ -113,6 +113,15 @@ struct ComposerHighlightTests {
         #expect(styles("$[No. 1](https://example.com)", of: "No. 1") == .link)
     }
 
+    @Test("リンクの表示名は、インラインコードや改行をまたいでも装飾する")
+    func linkLabelAcrossCodeAndNewline() {
+        let withCode = pieces("[a `b` c](https://example.com)")
+        #expect(withCode.contains { $0.0 == "a " && $0.1 == .link })
+        #expect(withCode.contains { $0.0 == " c" && $0.1 == .link })
+        #expect(withCode.contains { $0.0 == "b" && $0.1.contains(.code) })
+        #expect(styles("[一行目\n二行目](https://example.com)", of: "一行目\n二行目") == .link)
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)
