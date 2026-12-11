@@ -45,9 +45,21 @@ function cacheStorage(): CacheStorage | null {
   }
 }
 
-/** 覚えている添付画像を全部消す。消せなかったときは失敗を返す（ログアウトの再試行に使う）。 */
+/**
+ * このタブでログインしているアカウント（オフライン DB と同じ名前空間）。タブごとのモジュール状態で、
+ * 別のタブが別のアカウントに切り替えても変わらない。共有のキャッシュの所有者と一致するときだけ、
+ * このタブが得た URL を発行の印として記録する。
+ */
+let tabOwner: string | null = null;
+
+/**
+ * 覚えている添付画像を全部消す。消せなかったときは失敗を返す（ログアウトの再試行に使う）。
+ * `caches` を読めない（SecurityError など）ときも失敗を返し、削除待ちの印を残させる。
+ */
 export async function clearAttachmentImageCache(): Promise<void> {
-  await cacheStorage()?.delete(ATTACHMENT_IMAGE_CACHE);
+  tabOwner = null;
+  if (typeof caches === "undefined") return;
+  await caches.delete(ATTACHMENT_IMAGE_CACHE);
 }
 
 /** 1 件の添付の画像（原本とサムネイル）を消す。失敗しても投げない。 */
@@ -96,6 +108,8 @@ export async function forgetAttachmentImagesOfOtherAccount(namespace: string): P
       await clearAttachmentImageCache();
       localStorage.setItem(OWNER_KEY, namespace);
     }
+    // 消したあとに、このタブのアカウントを覚える（clearAttachmentImageCache は忘れる）。
+    tabOwner = namespace;
     const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
     const owner = await cache.match(OWNER_MARK);
     if ((await owner?.text()) !== namespace) await cache.put(OWNER_MARK, mark(namespace));
@@ -127,8 +141,8 @@ async function pruneExpiredAttachmentImages(cache: Cache) {
 export type AttachmentImageSession = { cache: Cache; owner: string };
 
 /**
- * `/url` を要求する前に呼び、その時点のキャッシュと所有者を控える。ログイン中（所有者の印がある）
- * でなければ null。失敗しても投げない。
+ * `/url` を要求する前に呼び、その時点のキャッシュと所有者を控える。所有者の印が、このタブで
+ * ログインしているアカウントと一致しなければ null。失敗しても投げない。
  */
 export async function openAttachmentImageSession(): Promise<AttachmentImageSession | null> {
   try {
@@ -136,7 +150,8 @@ export async function openAttachmentImageSession(): Promise<AttachmentImageSessi
     if (!storage || !(await storage.has(ATTACHMENT_IMAGE_CACHE))) return null;
     const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
     const owner = await (await cache.match(OWNER_MARK))?.text();
-    return owner ? { cache, owner } : null;
+    // 別のタブが別のアカウントに切り替えたあとは、このタブ（前のアカウント）の URL を記録しない。
+    return owner && owner === tabOwner ? { cache, owner } : null;
   } catch {
     return null;
   }

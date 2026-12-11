@@ -391,6 +391,23 @@ try {
     "a URL whose response arrived after an account switch is not kept",
   );
   await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
+  // 別のタブが別のアカウントに切り替えたあと、前のアカウントのままのこのタブが得た URL は記録しない。
+  const otherTab = await context.newPage();
+  await otherTab.goto(`http://127.0.0.1:${appServer.address().port}/`);
+  await otherTab.evaluate(async () => {
+    const module = await import("/attachment-image-cache.js");
+    await module.forgetAttachmentImagesOfOtherAccount("bob");
+  });
+  const staleTabUrl = signed(otherPath, "stale-tab");
+  assert.equal(await loadIssued(staleTabUrl), 96);
+  await settle();
+  assert.equal(
+    await cachedAttachments(),
+    0,
+    "a URL issued to another tab's account is not kept for the current owner",
+  );
+  await otherTab.close();
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
   // アカウント切替では全部消す。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
   assert.equal(await cachedAttachments(), 0);
@@ -406,7 +423,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
   );
 } finally {
   await browser.close();
