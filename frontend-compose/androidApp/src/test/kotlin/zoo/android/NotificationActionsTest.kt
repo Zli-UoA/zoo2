@@ -16,13 +16,15 @@ class NotificationActionsTest {
         var canReply = true
         /** 認証ヘッダーを待つ間に起きることを、`beforeSend` の前に差し込む。 */
         var beforeHeaders: () -> Unit = {}
+        var requirePlaintext: suspend (String) -> Unit = {}
         val actions = NotificationActions(shown,
             request = { path, method, body, beforeSend ->
                 beforeHeaders()
                 beforeSend?.invoke()
                 calls += Triple(path, method, body); response(path, method, body)
             },
-            uuid = { "reply-${++sequence}" }, canReply = { canReply }, replyParent = { "root" },
+            uuid = { "reply-${++sequence}" }, canReply = { canReply },
+            requirePlaintext = { requirePlaintext(it) }, replyParent = { "root" },
             showError = { _, key -> errors += key }, dismiss = { shown.remove(it) })
     }
 
@@ -138,6 +140,17 @@ class NotificationActionsTest {
         f.canReply = false
         f.actions.receive("notice", "reply", "secret text")
         assertTrue(f.calls.isEmpty())
+        assertEquals(listOf("e2ee.sendUnavailable"), f.errors)
+    }
+
+    @Test fun replyIsNotSentWhenTheSavedEncryptionHistoryCannotBeRead() = runTest {
+        val f = Fixture()
+        val checked = mutableListOf<String>()
+        f.requirePlaintext = { checked += it; error("history unreadable") }
+        f.actions.receive("notice", "reply", "secret text")
+        assertEquals(listOf("channel"), checked)
+        assertTrue(f.calls.isEmpty(), "No request may carry the plaintext body: ${f.calls}")
+        assertFalse(f.actions.hasReplied("notice"))
         assertEquals(listOf("e2ee.sendUnavailable"), f.errors)
     }
 }

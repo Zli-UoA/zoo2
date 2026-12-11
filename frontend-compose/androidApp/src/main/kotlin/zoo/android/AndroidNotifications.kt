@@ -40,6 +40,7 @@ internal class AndroidNotifications(
         request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
         canReply = ::canReply,
+        requirePlaintext = app::requirePlaintextChannel,
         replyParent = ::replyParent,
         showError = { row, key ->
             errors[row.text("id")] = app.t(key)

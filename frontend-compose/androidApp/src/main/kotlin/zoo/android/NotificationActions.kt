@@ -10,6 +10,8 @@ internal class NotificationActions(
     private val request: suspend (String, String, Row, (suspend () -> Unit)?) -> Unit,
     private val uuid: () -> String,
     private val canReply: (Row) -> Boolean,
+    /** 端末に保存した暗号化の記録を読んでから、平文で送ってよいチャンネルかを確かめる。読めない・暗号化なら投げる。 */
+    private val requirePlaintext: suspend (String) -> Unit,
     private val replyParent: (Row) -> String?,
     private val showError: (Row, String) -> Unit,
     private val dismiss: (String) -> Unit,
@@ -51,13 +53,19 @@ internal class NotificationActions(
                     val text = reply?.trim()?.takeIf { it.isNotEmpty() } ?: return
                     errorKey = "common.writeError"
                     val parent = replyParent(row) ?: run { error(id, errorKey); return }
-                    // 認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。
+                    // 認証ヘッダーを得たあと送る直前に、保存した暗号化の記録を読み込んでから確かめる。
+                    // 暗号化と分かったときも、記録を読めないときも、平文の本文を送らない。
                     request("/api/messages", "POST", obj(
                         "id" to replyIds.getOrPut(id to text, uuid),
                         "channel_id" to row.text("channel_id"),
                         "parent_id" to parent,
                         "content" to text,
-                    )) { if (!canReply(row)) throw ReplyUnavailable() }
+                    )) {
+                        try { requirePlaintext(row.text("channel_id")) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { throw ReplyUnavailable() }
+                        if (!canReply(row)) throw ReplyUnavailable()
+                    }
                     replied += id
                     errorKey = "notifications.readError"
                 }
