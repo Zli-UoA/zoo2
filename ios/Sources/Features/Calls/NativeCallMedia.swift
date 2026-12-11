@@ -725,10 +725,12 @@ final class NativeCallMedia: NSObject, CallMedia {
 
     /// カメラをエンコードしている相手の数（Web の `videoPeerCount`）。まだつながっていない・切れた相手は数えない。
     /// 一時的な disconnected は数える（数が揺れると、ほかの相手の段階も揺れる）。
+    /// 回線の悪化でカメラを止めている相手（`paused`・`audio`）もエンコードしていないので数えない。
     private var videoPeerCount: Int {
-        peers.values.filter {
-            $0.video != nil && !$0.cameraPaused
-                && ($0.connection.connectionState == .connected || $0.connection.connectionState == .disconnected)
+        peers.filter { id, peer in
+            peer.video != nil && !peer.cameraPaused
+                && CallVideoQuality.encodings[.camera]![linkQuality[id]?.sendLevel ?? .high]!.active
+                && (peer.connection.connectionState == .connected || peer.connection.connectionState == .disconnected)
         }.count
     }
 

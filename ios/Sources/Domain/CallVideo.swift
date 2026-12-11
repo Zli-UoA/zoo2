@@ -177,6 +177,8 @@ struct CallLinkSample: Equatable, Sendable {
         var pairSeq: Double?
         var rtts: [String: Rtt] = [:]
         var bandwidthLimited = false
+        // 使っているペア: transport の選択、なければ `selected` のペア、なければ最後の nominated のペア
+        var transportPairId: String?
         var selectedPairId: String?
         var nominatedPairId: String?
         for (id, entry) in report.sorted(by: { $0.key < $1.key }) {
@@ -206,17 +208,21 @@ struct CallLinkSample: Equatable, Sendable {
                 else if reason == "bandwidth", sample.limitation != .cpu { sample.limitation = .bandwidth }
                 else if sample.limitation == nil, let reason { sample.limitation = reason == "none" ? Limitation.none : .other }
             case "transport":
-                if selectedPairId == nil, let pair = v["selectedCandidatePairId"] as? String { selectedPairId = pair }
+                if transportPairId == nil, let pair = v["selectedCandidatePairId"] as? String { transportPairId = pair }
             case "candidate-pair":
                 if selectedPairId == nil, flag(v["selected"]) { selectedPairId = id }
-                guard flag(v["nominated"]) && v["state"] as? String == "succeeded" else { continue }
-                nominatedPairId = id
-                if let available = number(v["availableOutgoingBitrate"]) { sample.availableOutgoingBitrate = available }
-                if let rtt = number(v["currentRoundTripTime"]) {
-                    pairRtt = rtt * 1000
-                    pairSeq = number(v["responsesReceived"])
-                }
+                if flag(v["nominated"]) && v["state"] as? String == "succeeded" { nominatedPairId = id }
             default: break
+            }
+        }
+        // 走査の順（キーの昇順）にかかわらず先にペアを 1 つに決め、推定・RTT はそのペアからまとめて読む。
+        // 経路が変わったあとも、古いペアが nominated・succeeded のまま残ることがある
+        let pathId = transportPairId ?? selectedPairId ?? nominatedPairId
+        if let pathId, let pair = report[pathId]?.values {
+            if let available = number(pair["availableOutgoingBitrate"]) { sample.availableOutgoingBitrate = available }
+            if let rtt = number(pair["currentRoundTripTime"]) {
+                pairRtt = rtt * 1000
+                pairSeq = number(pair["responsesReceived"])
             }
         }
         // 受信報告の RTT がないときだけ、候補ペアの RTT を使う（STUN の応答が増えたときだけ新しい測定）。
@@ -226,7 +232,7 @@ struct CallLinkSample: Equatable, Sendable {
         sample.rttMs = remoteRtt ?? pairRtt
         sample.rtts = rtts.isEmpty ? nil : rtts
         sample.bandwidthLimited = bandwidthLimited
-        sample.pathId = selectedPairId ?? nominatedPairId
+        sample.pathId = pathId
         return sample
     }
 
@@ -357,11 +363,17 @@ struct CallLinkQuality: Sendable {
     mutating func push(_ sample: CallLinkSample) -> CallQualityLevel? {
         let prev = self.prev
         self.prev = sample
+        // 新しい経路には、その経路の普段の RTT がある。切り替わりを見た回の RTT は、切り替え前に旧経路で
+        // 測ったものかもしれないので基準に入れず、次の測定から新しい基準を作る（報告番号の基準は `prev` に残る）
+        var switched = false
         if let path = sample.pathId {
-            if let old = pathId, old != path { rttWindow.removeAll() }
+            if let old = pathId, old != path {
+                rttWindow.removeAll()
+                switched = true
+            }
             pathId = path
         }
-        if let rtt = CallLinkGrading.freshRtt(prev, sample) { rttWindow.append((at: sample.at, rttMs: rtt)) }
+        if !switched, let rtt = CallLinkGrading.freshRtt(prev, sample) { rttWindow.append((at: sample.at, rttMs: rtt)) }
         rttWindow.removeAll { $0.at < sample.at - Self.minRttWindowMs }
         let minRttMs = rttWindow.map { $0.rttMs }.min()
         guard let prev else { return nil }

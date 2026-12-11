@@ -11,6 +11,7 @@ import {
   encodingFor,
   LinkQuality,
   QUALITY_POLL_MS,
+  sendsVideo,
   type QualityLevel,
   summarizeSendLevels,
   type TileQuality,
@@ -355,7 +356,13 @@ export class AndroidVideo {
       const state = pc.connectionState;
       return (
         (state === "connected" || state === "disconnected") &&
-        VIDEO_SLOTS.some((slot) => video[slot].sender.track && !this.media.videoPausedBy(id, slot))
+        VIDEO_SLOTS.some(
+          (slot) =>
+            video[slot].sender.track &&
+            !this.media.videoPausedBy(id, slot) &&
+            // 回線の悪化で止めている種類（カメラの paused・audio）もエンコードしていない（Web と同じ）
+            sendsVideo(slot, this.quality.get(pc)?.sendLevel ?? "high"),
+        )
       );
     }).length;
   }

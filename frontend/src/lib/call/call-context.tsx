@@ -39,6 +39,7 @@ import {
   audioBitrateFor,
   encodingFor,
   explainSendLevel,
+  sendsVideo,
   type SendReason,
   LinkQuality,
   QUALITY_POLL_MS,
@@ -1000,7 +1001,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       if (
         video &&
         (state === "connected" || state === "disconnected") &&
-        VIDEO_SLOTS.some((slot) => video[slot].sender.track && !entry.remotePause?.[slot])
+        VIDEO_SLOTS.some(
+          (slot) =>
+            video[slot].sender.track &&
+            !entry.remotePause?.[slot] &&
+            // 回線の悪化で止めている種類（カメラの paused・audio、画面の audio）もエンコードしていない
+            sendsVideo(slot, entry.quality?.sendLevel ?? "high"),
+        )
       )
         n++;
     }
@@ -1574,13 +1581,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const video = entry.video;
           if (!video) return;
           try {
-            if (await replaceSenderTrack(entry.pc, video[slot].sender, track))
-              await applyPeerEncodings(entry);
+            await replaceSenderTrack(entry.pc, video[slot].sender, track);
           } catch {
             if (entry.pc.signalingState !== "closed") rejected = true;
           }
         }),
       );
+      // 送信の設定は、全ピアの差し替えが終わってからまとめてかける。人数の上限は全ピアの送る track で
+      // 決まるので、途中でかけると、まだ差し替えていないピアの分を数え違える（Android の setLocalVideo と同じ）
+      const applyAll = () =>
+        Promise.all(
+          [...peersRef.current.values()]
+            .filter((entry) => entry.video)
+            .map((entry) => applyPeerEncodings(entry)),
+        );
       if (rejected && track) {
         // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
         // 元の track も戻さずに止める
@@ -1608,9 +1622,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         // 巻き戻しを待つ間に退出していたら、元の track は退出の処理が止めている（表示中だったため）
         track.stop();
-        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) prev?.stop();
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) {
+          prev?.stop();
+          return false;
+        }
+        // 戻した track の数で、全ピアの設定をかけ直す（失敗の前に差し替えたピアの数え違いを残さない）
+        await applyAll();
         return false;
       }
+      await applyAll();
       if (prev && prev !== track) prev.stop();
       const channelId = currentChannelIdRef.current;
       // 応答は待たない。待つと、次の操作（特に停止）が応答の遅れの分だけ遅れる。送信は直列で、送る時点の状態を読む
@@ -1875,7 +1895,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
-        const count = videoPeerCount();
         await Promise.all(
           entries.map(async (entry) => {
             let report: RTCStatsReport;
@@ -1908,6 +1927,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         if (entries.some((e) => e.quality?.reading?.cpuLimited)) cpuHoldUntil = now + 30_000;
         const cpu = now < cpuHoldUntil;
         cpuLimitedRef.current = cpu;
+        // 数えるのは段階を更新したあと（回線の悪化で映像を止めた相手は数えない）
+        const count = videoPeerCount();
         const all = cpu !== lastCpu || count !== lastCount;
         lastCpu = cpu;
         lastCount = count;

@@ -9,6 +9,7 @@ import {
   LinkQuality,
   REDUCED_AUDIO_BITRATE,
   sampleLink,
+  sendsVideo,
   summarizeSendLevels,
   type LinkSample,
 } from "./media-quality";
@@ -764,6 +765,32 @@ describe("min RTT window", () => {
     push("b", 170);
     expect(q.reading?.rttRiseMs).toBe(0);
   });
+  it("does not take the old path's last RTT, seen with the switch, as the new minimum", () => {
+    const q = new LinkQuality();
+    let at = 0;
+    const push = (pathId: string, rttMs: number) => {
+      at += 2000;
+      q.push(
+        sample({
+          at,
+          pathId,
+          packetsSent: at / 20,
+          reports: { rv: { seq: at, fractionLost: 0 } },
+          rtts: { rv: { seq: at, rttMs } },
+        }),
+      );
+    };
+    push("a", 10);
+    push("a", 10);
+    // The switch is seen with a report measured on the old path just before it
+    push("b", 10);
+    expect(q.reading?.rttRiseMs).toBeNull();
+    // The next measurements are the new path's: 170 ms is its normal, not a 160 ms rise
+    push("b", 170);
+    expect(q.reading?.rttRiseMs).toBe(0);
+    push("b", 170);
+    expect(q.reading?.grade).toBe("good");
+  });
 });
 
 describe("CPU limitation", () => {
@@ -805,6 +832,32 @@ describe("sampleLink path id", () => {
   it("falls back to the last nominated pair", () => {
     expect(sampleLink([pair("p1"), pair("p2")], 0).pathId).toBe("p2");
   });
+  it("prefers the transport's pair to a pair marked selected, whatever the order", () => {
+    const t = { id: "t", type: "transport", selectedCandidatePairId: "p2" };
+    expect(sampleLink([pair("p1", { selected: true }), pair("p2"), t], 0).pathId).toBe("p2");
+    expect(sampleLink([t, pair("p1", { selected: true }), pair("p2")], 0).pathId).toBe("p2");
+  });
+  it("reads the estimate and the RTT from the pair in use, not an old nominated one", () => {
+    const s = sampleLink(
+      [
+        { id: "t", type: "transport", selectedCandidatePairId: "b" },
+        pair("b", {
+          availableOutgoingBitrate: 300_000,
+          currentRoundTripTime: 0.17,
+          responsesReceived: 4,
+        }),
+        // The old pair stays nominated and succeeded after the switch, listed last
+        pair("a", {
+          availableOutgoingBitrate: 2_000_000,
+          currentRoundTripTime: 0.01,
+          responsesReceived: 90,
+        }),
+      ],
+      0,
+    );
+    expect(s).toMatchObject({ pathId: "b", availableOutgoingBitrate: 300_000, rttMs: 170 });
+    expect(s.rtts?.["candidate-pair"]).toEqual({ seq: 4, rttMs: 170 });
+  });
 });
 
 describe("mixed limitation", () => {
@@ -822,5 +875,15 @@ describe("mixed limitation", () => {
     const reading = gradeLink(prev, { ...s, rttMs: 50 }, 50);
     expect(reading.grade).toBe("bad");
     expect(reading.cpuLimited).toBe(true);
+  });
+});
+
+describe("sendsVideo", () => {
+  it("stops the camera at paused and audio, the screen only at audio", () => {
+    expect(sendsVideo("camera", "low")).toBe(true);
+    expect(sendsVideo("camera", "paused")).toBe(false);
+    expect(sendsVideo("camera", "audio")).toBe(false);
+    expect(sendsVideo("screen", "paused")).toBe(true);
+    expect(sendsVideo("screen", "audio")).toBe(false);
   });
 });

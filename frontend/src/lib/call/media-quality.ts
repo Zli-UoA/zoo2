@@ -104,8 +104,11 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   // The STUN responses received on the pair, which grow with each new RTT measurement on it
   let pairSeq: number | null = null;
   let available: number | null = null;
-  let nominatedPairId: string | null = null;
+  // The pair in use: the transport's selected pair, else a pair marked `selected` (Firefox), else the
+  // last nominated pair that succeeded
+  let transportPairId: string | null = null;
   let selectedPairId: string | null = null;
+  let nominatedPairId: string | null = null;
   let limitation: LinkSample["limitation"] = null;
   let bandwidthLimited = false;
   const reports: LinkSample["reports"] = {};
@@ -148,18 +151,23 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       else if (limitation === null && typeof reason === "string")
         limitation = reason === "none" ? "none" : "other";
     } else if (s.type === "transport" && typeof s.selectedCandidatePairId === "string") {
-      selectedPairId ??= s.selectedCandidatePairId;
-      continue;
+      transportPairId ??= s.selectedCandidatePairId;
+    } else if (s.type === "candidate-pair" && typeof s.id === "string") {
+      if (s.selected === true) selectedPairId ??= s.id;
+      if (s.nominated && s.state === "succeeded") nominatedPairId = s.id;
     }
-    if (s.type === "candidate-pair" && s.selected === true && typeof s.id === "string")
-      selectedPairId ??= s.id;
-    if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
-      if (typeof s.id === "string") nominatedPairId = s.id;
-      if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
-      if (typeof s.currentRoundTripTime === "number") {
-        pairRttMs = s.currentRoundTripTime * 1000;
-        if (typeof s.responsesReceived === "number") pairSeq = s.responsesReceived;
-      }
+  }
+  // Decide the pair first, whatever the order of the stats, then read everything from that one pair:
+  // after a path change the old pair can stay nominated and succeeded, and its estimate and RTT are
+  // not the new path's
+  const pathId = transportPairId ?? selectedPairId ?? nominatedPairId;
+  const pair = pathId !== null ? byId.get(pathId) : undefined;
+  if (pair) {
+    if (typeof pair.availableOutgoingBitrate === "number")
+      available = pair.availableOutgoingBitrate;
+    if (typeof pair.currentRoundTripTime === "number") {
+      pairRttMs = pair.currentRoundTripTime * 1000;
+      if (typeof pair.responsesReceived === "number") pairSeq = pair.responsesReceived;
     }
   }
   // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in.
@@ -175,7 +183,7 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     packetsSent,
     rttMs: remoteRttMs ?? pairRttMs,
     availableOutgoingBitrate: available,
-    pathId: selectedPairId ?? nominatedPairId,
+    pathId,
     bytesSent,
     reports,
     // Absent only when there is no RTT at all (and in hand-made samples, which use `rttMs`)
@@ -346,13 +354,17 @@ export class LinkQuality {
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
     const prev = this.prev;
     this.prev = sample;
-    // A new path has its own normal RTT: forget the old minimum
+    // A new path has its own normal RTT: forget the old minimum. The RTT of the poll that sees the
+    // change may still be the old path's (a report measured before the switch), so the new minimum
+    // starts from the next measurement; this poll only sets the report baseline (`prev`)
+    let switched = false;
     if (sample.pathId != null) {
-      if (this.pathId !== null && this.pathId !== sample.pathId) this.rttWindow = [];
+      switched = this.pathId !== null && this.pathId !== sample.pathId;
+      if (switched) this.rttWindow = [];
       this.pathId = sample.pathId;
     }
     const rtt = freshRtt(prev, sample);
-    if (rtt !== null) this.rttWindow.push({ at: sample.at, rttMs: rtt });
+    if (rtt !== null && !switched) this.rttWindow.push({ at: sample.at, rttMs: rtt });
     while (this.rttWindow.length > 0 && this.rttWindow[0].at < sample.at - MIN_RTT_WINDOW_MS)
       this.rttWindow.shift();
     const minRttMs = this.rttWindow.length ? Math.min(...this.rttWindow.map((r) => r.rttMs)) : null;
@@ -468,6 +480,15 @@ const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
     audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
   },
 };
+
+/**
+ * Whether the slot is encoded at this send level (the camera stops at `paused` and `audio`, the screen
+ * only at `audio`). The caps for the number of peers and the CPU never change it, so counting the peers
+ * by it does not loop.
+ */
+export function sendsVideo(slot: VideoSlot, level: QualityLevel): boolean {
+  return ENCODINGS[slot][level].active;
+}
 
 /**
  * The encoding for a slot. `peerCount` caps the level at `medium` with three or more peers, and
