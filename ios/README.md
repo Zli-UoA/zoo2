@@ -343,6 +343,7 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 選別は `.github/scripts/ios-test-selection.mjs` が行い、従来の検証（`check`）も同じ選別で従来の入力の変更時だけ実行します。
 撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で
 チャンネル一覧・会話（ライト・ダーク）・チャンネル詳細・DM一覧・通知・プロフィール・設定を表示し、PNGを書き出します。
+アプリはiOS 27 SDKのAPIを使うため、撮影はGitHubの `xcode-27` イメージでXcode 27.2を選んで実行します（`macos-26` の既定のXcode 26.6ではビルドできません）。
 画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
 ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、
 端末は `IOS_CAPTURE_DESTINATION`（`xcodebuild -destination` の形式で `id=` か `name=`、任意で `OS=`。既定は最新のiOSランタイムのiPhone）で指定できます。

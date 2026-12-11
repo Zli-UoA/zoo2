@@ -75,7 +75,8 @@ jobs:
   capture:
     if: fromJSON(needs.test-selection.outputs.ios).capture
     needs: test-selection
-    runs-on: macos-26
+    # アプリは iOS 27 SDK の API（AssistantSchemas など）を使うため、Xcode 27 のイメージで実行する。
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       ZOO_IOS_CAPTURE_DIR: ${{ github.workspace }}/ios/.build/screenshots
@@ -85,6 +86,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Xcodeの版を固定
+        # ios/README.md で確認済みの Xcode 27.2 を使う。イメージの既定の版は変わることがある。
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
       - name: Nixを準備
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: 暗号ライブラリとXcodeプロジェクトを生成

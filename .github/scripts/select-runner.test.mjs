@@ -376,7 +376,7 @@ test('every workload uses the right output and protects fork PRs', () => {
       const mac = (macJobs[file] || []).includes(id);
       if (mac) {
         // macOS は GitHub ホストにしかないので、fork の PR でも同じ実行先にする。
-        assert.match(block, /^    runs-on: macos-\d+$/m, `${file}/${id}: hosted macOS`);
+        assert.match(block, /^    runs-on: (?:macos|xcode)-\d+$/m, `${file}/${id}: hosted macOS`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
         checked++;
         continue;
