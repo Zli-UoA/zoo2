@@ -124,13 +124,20 @@ class DecryptedAttachmentCache(
 ) {
     private val entries = LinkedHashMap<String, ByteArray>()
     private var bytes = 0L
-    /** 平文を消した回数（どの添付でも数える）。取得中に消された結果を戻さないために使う。 */
-    var revision = 0
+    /** 平文を消すたびに進む番号。取得の開始時に読み、取得中に消された結果を戻さないために使う。 */
+    var revision = 0L
         private set
+    private var clearedAt = 0L
+    /** 添付ごとの、最後に [remove] した時の [revision]。[clear] で捨てる。 */
+    private val removedAt = HashMap<String, Long>()
 
-    /** [revision] を読んでから今までに [remove]・[clear] されていなければ、平文を置く。 */
-    fun put(revision: Int, key: String, value: ByteArray) {
-        if (this.revision == revision) put(key, value)
+    /**
+     * [revision] を読んでから今までに、その添付が [remove] されず、全体も [clear] されていなければ、
+     * 平文を置く。ほかの添付の [remove] には左右されない。
+     */
+    fun put(revision: Long, key: String, value: ByteArray) {
+        val removed = removedAt[key.substringBefore('\n')] ?: 0L
+        if (clearedAt <= revision && removed <= revision) put(key, value)
     }
 
     val size: Int get() = entries.size
@@ -154,13 +161,14 @@ class DecryptedAttachmentCache(
 
     /** 1 つの添付（どの鍵の版も）の平文を消す。 */
     fun remove(attachmentId: String) {
-        revision++
+        removedAt[attachmentId] = ++revision
         val prefix = "$attachmentId\n"
         entries.keys.filter { it.startsWith(prefix) }.forEach { bytes -= entries.remove(it)!!.size }
     }
 
     fun clear() {
-        revision++
+        clearedAt = ++revision
+        removedAt.clear()
         entries.clear()
         bytes = 0
     }
@@ -195,7 +203,7 @@ suspend fun fetchEncryptedAttachment(
     cache: DecryptedAttachmentCache? = null,
 ): ByteArray {
     val id = info.text("attachment_id")
-    val revision = cache?.revision ?: 0
+    val revision = cache?.revision ?: 0L
     val url =
         try {
             attachmentPayload(api.request("/api/attachments/${id.encodeURLParameter()}/url"))

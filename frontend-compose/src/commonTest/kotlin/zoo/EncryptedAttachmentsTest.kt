@@ -197,5 +197,15 @@ class EncryptedAttachmentsTest {
         assertNull(cache.get("a\n1"))
         cache.put(cache.revision, "a\n1", ByteArray(1))
         assertNotNull(cache.get("a\n1"))
+        // ほかの添付が拒否されても、取得中だった添付の結果は置く。
+        val before = cache.revision
+        cache.remove("b")
+        cache.put(before, "c\n1", ByteArray(1))
+        assertNotNull(cache.get("c\n1"))
+        // 全体を消したら（ログアウトなど）、取得中だったどの添付の結果も置かない。
+        val beforeClear = cache.revision
+        cache.clear()
+        cache.put(beforeClear, "d\n1", ByteArray(1))
+        assertNull(cache.get("d\n1"))
     }
 }
