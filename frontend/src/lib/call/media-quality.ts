@@ -27,7 +27,9 @@ export const QUALITY_POLL_MS = 2000;
  * sample after a long gap, a throttled tab say, is one observation, not a long run). The thresholds are
  * fixed times, written as `n` 2-second polls less half of one (`polls`), so timer jitter neither adds nor
  * drops a sample at the 2-second poll. They do not follow `QUALITY_POLL_MS`: a shorter poll only
- * samples the same times more finely.
+ * samples the same times more finely. What is fixed is the threshold, not the wall time it takes: each
+ * sample counts for at most one poll, so when the intervals wobble (1.5 s, 2.5 s, ...) the time cut off
+ * the long ones is not counted, and it can take one more sample to cross a threshold.
  */
 const MAX_SAMPLE_MS = QUALITY_POLL_MS;
 /** The poll the thresholds are written in. A fixed unit, not the timer's interval. */
