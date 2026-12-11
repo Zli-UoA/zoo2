@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  allocateBudget,
   audioBitrateFor,
+  FrameRate,
+  pickScreenFps,
   planEncoding,
   ScreenMotion,
   screenInputFps,
@@ -166,6 +167,28 @@ describe("gradeLink", () => {
       limitation: "none",
     });
     expect(gradeLink(prev, idle, 50).grade).not.toBe("bad");
+  });
+  it("counts congestion only on loss, an RTT rise or an estimate below the send rate", () => {
+    // A screen with motion at its 1.5 Mbps cap: the encoder says bandwidth, the estimate is 3 Mbps
+    const atCap = sample({
+      at: 2000,
+      packetsSent: 200,
+      bytesSent: 375_000,
+      availableOutgoingBitrate: 3_000_000,
+      limitation: "bandwidth",
+    });
+    expect(gradeLink(prev, atCap, 50)).toMatchObject({ grade: "bad", congested: false });
+    expect(gradeLink(prev, reported(0.03), 50)).toMatchObject({ grade: "bad", congested: true });
+    const starved = sample({
+      at: 2000,
+      packetsSent: 200,
+      bytesSent: 100_000,
+      availableOutgoingBitrate: 200_000,
+      limitation: "bandwidth",
+    });
+    expect(gradeLink(prev, starved, 50).congested).toBe(true);
+    const rising = sample({ at: 2000, packetsSent: 200, rttMs: 300 });
+    expect(gradeLink(prev, rising, 50).congested).toBe(true);
   });
   it("reads loss from each new report's own interval, with the first report as a baseline", () => {
     const first = sample({
@@ -998,35 +1021,42 @@ describe("time-based hysteresis", () => {
 });
 
 describe("encodingFor with a budget", () => {
-  it("is the level's own encoding without a budget or when it fits", () => {
+  it("is the level's own encoding without a budget", () => {
     expect(encodingFor("camera", "high", 1)).toEqual(encodingFor("camera", "high", 1, false, {}));
-    expect(encodingFor("camera", "high", 1, false, { budgetBps: 400_000 }).maxBitrate).toBe(
-      400_000,
-    );
+    expect(encodingFor("camera", "high", 1, false, { budgetScale: null }).maxBitrate).toBe(400_000);
   });
-  it("takes the highest rung that fits, keeping the level's resolution first", () => {
-    const e = encodingFor("camera", "high", 1, false, { budgetBps: 300_000 });
+  it("takes the highest rung under the scaled cap, keeping the level's resolution first", () => {
+    // 400 kbps * 0.75 = 300 kbps
+    const e = encodingFor("camera", "high", 1, false, { budgetScale: 0.75 });
     expect(e).toEqual({
       active: true,
       scaleResolutionDownBy: 1,
       maxFramerate: 12,
       maxBitrate: 260_000,
     });
-    const m = encodingFor("camera", "high", 1, false, { budgetBps: 180_000 });
+    // 180 kbps
+    const m = encodingFor("camera", "high", 1, false, { budgetScale: 0.45 });
     expect(m.scaleResolutionDownBy).toBe(2);
     expect(m.maxBitrate).toBe(150_000);
   });
+  it("scales each slot's own cap, so a screen keeps more than a camera", () => {
+    // 1.5 Mbps * 0.85: the screen keeps full resolution at 1.2 Mbps
+    expect(encodingFor("screen", "high", 1, false, { budgetScale: 0.85 })).toMatchObject({
+      scaleResolutionDownBy: 1,
+      maxBitrate: 1_200_000,
+    });
+  });
   it("never goes above the level, nor below low", () => {
-    const e = encodingFor("camera", "medium", 1, false, { budgetBps: 10_000 });
+    const e = encodingFor("camera", "medium", 1, false, { budgetScale: 0.05 });
     expect(e).toEqual({
       active: true,
       scaleResolutionDownBy: 4,
       maxFramerate: 6,
       maxBitrate: 70_000,
     });
-    expect(encodingFor("camera", "paused", 1, false, { budgetBps: 10_000 }).active).toBe(false);
+    expect(encodingFor("camera", "paused", 1, false, { budgetScale: 0.05 }).active).toBe(false);
     // The screen at paused keeps its own 1 fps encoding
-    expect(encodingFor("screen", "paused", 1, false, { budgetBps: 10_000 }).maxFramerate).toBe(1);
+    expect(encodingFor("screen", "paused", 1, false, { budgetScale: 0.05 }).maxFramerate).toBe(1);
   });
 });
 
@@ -1044,60 +1074,78 @@ describe("screen motion encoding", () => {
     );
   });
   it("uses the motion rungs under a budget", () => {
-    const e = encodingFor("screen", "high", 1, false, { motion: true, budgetBps: 700_000 });
+    // 1.5 Mbps * 0.45 = 675 kbps
+    const e = encodingFor("screen", "high", 1, false, { motion: true, budgetScale: 0.45 });
     expect(e.maxFramerate).toBe(12);
     expect(e.maxBitrate).toBe(600_000);
   });
 });
 
-describe("allocateBudget", () => {
-  it("keeps audio for every peer, then splits evenly, 7:3 for screen and camera", () => {
-    const shares = allocateBudget(1_000_000, [
-      { id: "a", slots: ["camera", "screen"] },
-      { id: "b", slots: ["camera"] },
-      { id: "c", slots: [] },
-    ])!;
-    // 1,000,000 - 3 * 48,000 = 856,000, 428,000 each
-    expect(shares.get("a")!.screen).toBeCloseTo(299_600);
-    expect(shares.get("a")!.camera).toBeCloseTo(128_400);
-    expect(shares.get("b")!.camera).toBe(428_000);
-    expect(shares.has("c")).toBe(false);
-  });
-  it("is null without a budget", () => {
-    expect(allocateBudget(null, [{ id: "a", slots: ["camera"] }])).toBeNull();
-  });
-});
-
 describe("UplinkBudget", () => {
-  const bad = { grade: "bad" as const, pending: false, sendingBps: 500_000 };
-  const good = { grade: "good" as const, pending: false, sendingBps: 500_000 };
-  it("sets a budget below what is sent when most links are bad at once", () => {
+  const congested = { congested: true, pending: false };
+  const clear = { congested: false, pending: false };
+  const pending = { congested: false, pending: true };
+  /** Pushes the same readings every 2 seconds from `from` up to and including `to`. */
+  const run = (
+    b: UplinkBudget,
+    from: number,
+    to: number,
+    readings: { congested: boolean; pending: boolean }[],
+  ) => {
+    for (let at = from; at <= to; at += 2000) b.push(at, readings);
+  };
+  it("scales the caps down when every link, or every link but one, is congested", () => {
     const b = new UplinkBudget();
-    expect(b.push(0, [bad, bad, good], 3_000_000)).toBe(false);
-    expect(b.push(2000, [bad, bad, good], 3_000_000)).toBe(false);
-    expect(b.push(4000, [bad, bad, good], 3_000_000)).toBe(true);
-    expect(b.budgetBps).toBe(Math.round(1_500_000 * 0.85));
+    expect(b.push(0, [congested, congested, clear])).toBe(false);
+    expect(b.push(2000, [congested, congested, clear])).toBe(false);
+    expect(b.push(4000, [congested, congested, clear])).toBe(true);
+    expect(b.scale).toBeCloseTo(0.85);
   });
-  it("leaves one bad link to its own ladder", () => {
-    const b = new UplinkBudget();
-    for (let at = 0; at <= 20_000; at += 2000) b.push(at, [bad, good, good], 3_000_000);
-    expect(b.budgetBps).toBeNull();
+  it("leaves a link congested alone, or half of them, to their own ladders", () => {
+    const one = new UplinkBudget();
+    run(one, 0, 20_000, [congested, clear]);
+    expect(one.scale).toBeNull();
+    const half = new UplinkBudget();
+    run(half, 0, 20_000, [congested, congested, clear, clear]);
+    expect(half.scale).toBeNull();
   });
-  it("grows back after a calm while and is lifted once it covers what is wanted", () => {
+  it("does not count an encoder at its cap (bad, but not congested)", () => {
     const b = new UplinkBudget();
-    let at = 0;
-    for (; at <= 4000; at += 2000) b.push(at, [bad, bad], 1_300_000);
-    expect(b.budgetBps).toBe(850_000);
-    for (; at <= 14_000; at += 2000) b.push(at, [good, good], 1_300_000);
-    expect(b.budgetBps).toBe(935_000);
-    for (let i = 0; i < 40; i++, at += 2000) b.push(at, [good, good], 1_300_000);
-    expect(b.budgetBps).toBeNull();
+    run(b, 0, 20_000, [clear, clear]);
+    expect(b.scale).toBeNull();
   });
-  it("never goes below the floor", () => {
+  it("steps further down only after a longer run, and not below its floor", () => {
     const b = new UplinkBudget();
-    const tiny = { grade: "severe" as const, pending: false, sendingBps: 10_000 };
-    for (let at = 0; at <= 40_000; at += 2000) b.push(at, [tiny, tiny], 1_000_000);
-    expect(b.budgetBps).toBe(2 * (48_000 + 70_000));
+    run(b, 0, 4000, [congested, congested]);
+    expect(b.scale).toBeCloseTo(0.85);
+    // The next step needs about 10 seconds more, not 4
+    run(b, 6000, 12_000, [congested, congested]);
+    expect(b.scale).toBeCloseTo(0.85);
+    b.push(14_000, [congested, congested]);
+    expect(b.scale).toBeCloseTo(0.85 * 0.85);
+    run(b, 16_000, 400_000, [congested, congested]);
+    expect(b.scale).toBe(0.25);
+  });
+  it("leaves out pending readings, and keeps its runs on a poll of nothing but those", () => {
+    const b = new UplinkBudget();
+    // An audio-only peer whose reports come every few seconds does not block the budget
+    run(b, 0, 4000, [congested, congested, pending]);
+    expect(b.scale).toBeCloseTo(0.85);
+    // ...nor its recovery
+    run(b, 6000, 14_000, [clear, pending]);
+    expect(b.scale).toBeCloseTo(0.935);
+    // Only pending: the calm run is kept, so the next clear poll completes it
+    run(b, 16_000, 30_000, [pending, pending]);
+    expect(b.scale).toBeCloseTo(0.935);
+    run(b, 32_000, 40_000, [clear, clear]);
+    expect(b.scale).toBeNull();
+  });
+  it("grows back while a single link stays congested", () => {
+    const b = new UplinkBudget();
+    run(b, 0, 4000, [congested, congested, congested]);
+    expect(b.scale).toBeCloseTo(0.85);
+    run(b, 6000, 30_000, [congested, clear, clear]);
+    expect(b.scale).toBeNull();
   });
 });
 
@@ -1109,6 +1157,33 @@ describe("ScreenMotion", () => {
     ];
     expect(screenInputFps(items, "scr")).toBe(3);
     expect(screenInputFps(items, "none")).toBeNull();
+  });
+  it("takes the highest rate of the connections not capped below the motion threshold", () => {
+    expect(
+      pickScreenFps([
+        { fps: 2, maxFramerate: 2 },
+        { fps: 5, maxFramerate: 5 },
+        { fps: 10, maxFramerate: 15 },
+        { fps: 9 },
+      ]),
+    ).toBe(10);
+    // Every connection capped: unknown, not still
+    expect(
+      pickScreenFps([
+        { fps: 5, maxFramerate: 5 },
+        { fps: 2, maxFramerate: 2 },
+      ]),
+    ).toBeNull();
+    expect(pickScreenFps([{ fps: null, maxFramerate: 15 }])).toBeNull();
+  });
+  it("reads a frame rate from a track's frame counter", () => {
+    const f = new FrameRate();
+    expect(f.push(0, 100)).toBeNull();
+    expect(f.push(2000, 124)).toBe(12);
+    // A missing counter forgets the last value
+    expect(f.push(4000, undefined)).toBeNull();
+    expect(f.push(6000, 200)).toBeNull();
+    expect(f.push(8000, 210)).toBe(5);
   });
   it("turns to motion after about 6 seconds and back after about 10", () => {
     const m = new ScreenMotion();
@@ -1132,13 +1207,18 @@ describe("ScreenMotion", () => {
 describe("planEncoding", () => {
   it("reports the level whose resolution is sent and whether the budget lowered it", () => {
     expect(planEncoding("camera", "high", 1)).toMatchObject({ level: "high", budgeted: false });
-    expect(planEncoding("camera", "high", 1, false, { budgetBps: 300_000 })).toMatchObject({
+    expect(planEncoding("camera", "high", 1, false, { budgetScale: 0.75 })).toMatchObject({
       level: "high",
       budgeted: true,
     });
-    expect(planEncoding("camera", "high", 1, false, { budgetBps: 120_000 })).toMatchObject({
+    expect(planEncoding("camera", "high", 1, false, { budgetScale: 0.3 })).toMatchObject({
       level: "low",
       budgeted: true,
+    });
+    // A level without rungs (the screen at paused) keeps its own encoding
+    expect(planEncoding("screen", "paused", 1, false, { budgetScale: 0.5 })).toMatchObject({
+      level: "paused",
+      budgeted: false,
     });
   });
 });

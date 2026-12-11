@@ -828,6 +828,7 @@
     "diagSendNormal": "未降低",
     "diagSendAudioCapped": "限制為 {{kbps}} kbps（優先音訊）",
     "diagSendMedium": "已降低畫質",
+    "diagSendTrimmed": "已略微降低位元率",
     "diagSendLow": "已大幅降低畫質",
     "diagSendPaused": "已停止",
     "diagSendScreenPaused": "已大幅降低影格率",

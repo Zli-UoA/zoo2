@@ -8,9 +8,6 @@
 import { callStatsCache, type StatsSnapshot } from "../lib/call/stats-cache";
 import type { AudioCallMedia } from "../lib/call/audio-media";
 import {
-  allocateBudget,
-  AUDIO_RESERVE_BPS,
-  encodingFor,
   planEncoding,
   UplinkBudget,
   LinkQuality,
@@ -238,9 +235,10 @@ export class AndroidVideo {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
     const level = this.qualityOf(id)?.sendLevel ?? "high";
     const count = this.encodingPeerCount();
-    // 予算があれば、この相手の取り分の中で、段階の中の細かい刻みを選ぶ（Web と同じ）
-    const share = allocateBudget(this.budget.budgetBps, this.budgetPeers())?.get(id)?.[slot];
-    const plan = planEncoding(slot, level, count, this.cpuLimited, { budgetBps: share ?? null });
+    // 予算があれば、上限に予算の割合を掛けた中で、段階の中の細かい刻みを選ぶ（Web と同じ）
+    const plan = planEncoding(slot, level, count, this.cpuLimited, {
+      budgetScale: this.budget.scale,
+    });
     const encoding = plan.encoding;
     // 待つ間にカメラを止めて開き直した・接続を作り直したら、古い結果を記録しない
     const camera = this.camera;
@@ -321,21 +319,13 @@ export class AndroidVideo {
         this.cpuHoldUntil = now + CPU_HOLD_MS;
       const cpu = now < this.cpuHoldUntil;
       const count = this.encodingPeerCount();
-      // 複数の相手で同時に悪いときは、自分の上りが詰まっているとみて、全員に均等に配る（Web と同じ）
+      // 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
+      // 全員の送信の上限を同じ割合で下げる（Web と同じ）
       const readings = peers.flatMap(({ id }) => {
         const reading = this.qualityOf(id)?.reading;
         return reading ? [reading] : [];
       });
-      let wanted = 0;
-      for (const { id, slots } of this.budgetPeers()) {
-        wanted += AUDIO_RESERVE_BPS;
-        const level = this.qualityOf(id)?.sendLevel ?? "high";
-        for (const slot of slots) {
-          const e = encodingFor(slot, level, count, cpu);
-          if (e.active) wanted += e.maxBitrate;
-        }
-      }
-      const budgetChanged = this.budget.push(now, readings, wanted);
+      const budgetChanged = this.budget.push(now, readings);
       const all = cpu !== this.cpuLimited || count !== this.lastCount || budgetChanged;
       this.cpuLimited = cpu;
       this.lastCount = count;
@@ -385,18 +375,6 @@ export class AndroidVideo {
    * エンコードする相手の数（人数による上限に使う）。カメラも画面も止めるよう頼まれた相手には送らないので、
    * 数えない（Web と同じ）。
    */
-  /** 予算を配る相手と、その相手に送っている種類（`encodingPeerCount` と同じ条件）。 */
-  private budgetPeers() {
-    return this.media.videoPeers().flatMap(({ id, pc, video }) => {
-      const state = pc.connectionState;
-      if (state !== "connected" && state !== "disconnected") return [];
-      const slots = VIDEO_SLOTS.filter(
-        (slot) => video[slot].sender.track && !this.media.videoPausedBy(id, slot),
-      );
-      return [{ id, slots }];
-    });
-  }
-
   private encodingPeerCount(): number {
     // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は数えない。
     // 一時的な disconnected は数える（Web の videoPeerCount と同じ）

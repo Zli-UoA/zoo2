@@ -828,6 +828,7 @@
     "diagSendNormal": "낮추지 않음",
     "diagSendAudioCapped": "{{kbps}} kbps로 제한(음성 우선)",
     "diagSendMedium": "화질을 낮춤",
+    "diagSendTrimmed": "비트률을 조금 낮춤",
     "diagSendLow": "화질을 크게 낮춤",
     "diagSendPaused": "중지함",
     "diagSendScreenPaused": "프레임 수를 크게 낮춤",
