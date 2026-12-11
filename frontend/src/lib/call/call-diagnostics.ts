@@ -9,6 +9,13 @@ export interface PeerStatsSample {
   at: number;
   bytesReceived: number;
   bytesSent: number;
+  /**
+   * 集計した統計そのもの（stats-cache.ts が共有する結果）と、そのときの速度。同じ統計をもう一度集計する
+   * とき（通信状況をすぐ取り直したときなど）は差分が 0 になるので、前の速度をそのまま使う。
+   */
+  source?: unknown;
+  inboundKbps?: number | null;
+  outboundKbps?: number | null;
 }
 
 export interface PeerDiagnostics {
@@ -146,16 +153,21 @@ export function summarizeStats(
     }
   }
 
-  const sample = { at, bytesReceived, bytesSent };
-  return {
-    rttMs,
-    lossRatio,
-    jitterMs,
-    inboundKbps: prev ? kbps(prev.bytesReceived, bytesReceived, prev.at, at) : null,
-    outboundKbps: prev ? kbps(prev.bytesSent, bytesSent, prev.at, at) : null,
-    candidateType,
-    sample,
-  };
+  // 前回と同じ統計: 速度は前回のまま、前回の計測を次の差分の基準に残す
+  if (prev && prev.source !== undefined && prev.source === report)
+    return {
+      rttMs,
+      lossRatio,
+      jitterMs,
+      inboundKbps: prev.inboundKbps ?? null,
+      outboundKbps: prev.outboundKbps ?? null,
+      candidateType,
+      sample: prev,
+    };
+  const inboundKbps = prev ? kbps(prev.bytesReceived, bytesReceived, prev.at, at) : null;
+  const outboundKbps = prev ? kbps(prev.bytesSent, bytesSent, prev.at, at) : null;
+  const sample = { at, bytesReceived, bytesSent, source: report, inboundKbps, outboundKbps };
+  return { rttMs, lossRatio, jitterMs, inboundKbps, outboundKbps, candidateType, sample };
 }
 
 /** 送っている映像（outbound-rtp の video）の解像度・コマ数・ブラウザーの制限を取り出す。 */
