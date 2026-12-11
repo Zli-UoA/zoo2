@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {deflateRawSync} from 'node:zlib';
+import {
+  MARKER, cleanup, composeComment, diffImages, extractImages, imageName, loadConfig, noteSection,
+  planCleanup, planImages, publish, readZip, updateBranch, validateConfig,
+} from './pr-images.mjs';
+
+const config = loadConfig();
+const android = config.sources.find(s => s.key === 'android');
+const repo = {owner: 'Zli-UoA', repo: 'zoo2'};
+const png = text => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(text)]);
+const shot = name => `ui-preview/build/reports/android-ui/${name}`;
+
+// 最小の zip を作る。size を偽ると、central directory の大きさと中身が食い違う zip になる。
+function zip(files, {store = false} = {}) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const {name, data, size = data.length} of files) {
+    const body = store ? data : deflateRawSync(data);
+    const nameBuf = Buffer.from(name);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(store ? 0 : 8, 8);
+    local.writeUInt32LE(body.length, 18); local.writeUInt32LE(size, 22); local.writeUInt16LE(nameBuf.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(store ? 0 : 8, 10);
+    central.writeUInt32LE(body.length, 20); central.writeUInt32LE(size, 24); central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBuf, body);
+    centrals.push(central, nameBuf);
+    offset += local.length + nameBuf.length + body.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(files.length, 8); eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+test('config lists the workflow_run subscriptions and stays valid', () => {
+  assert.equal(android.artifact, 'zoo-android-test-reports');
+  const workflow = readFileSync(new URL('../workflows/pr-images.yaml', import.meta.url), 'utf8');
+  const subscribed = workflow.split('  workflow_run:\n')[1].split('    types:')[0]
+    .split('\n').flatMap(line => line.match(/^\s+- "(.+)"$/)?.[1] ?? []);
+  assert.deepEqual(subscribed.sort(), [...new Set(config.sources.map(s => s.workflow))].sort());
+  assert.throws(() => validateConfig({...config, branch: 'main'}), /branch/);
+  assert.throws(() => validateConfig({...config, sources: [{...android, paths: ['../x/']}]}), /paths/);
+  assert.throws(() => validateConfig({...config, sources: [android, android]}), /key/);
+});
+
+test('privileged jobs run only default-branch code and keep the token minimal', () => {
+  const workflow = readFileSync(new URL('../workflows/pr-images.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /^permissions: \{\}$/m);
+  const jobs = workflow.split(/^  (?=[\w-]+:\n)/m);
+  for (const name of ['publish', 'cleanup']) {
+    const job = jobs.find(j => j.startsWith(`${name}:`));
+    assert.match(job, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/, name);
+    assert.match(job, /persist-credentials: false/, name);
+    assert.match(job, /group: pr-images-branch\n\s+queue: max/, name);
+    assert.doesNotMatch(job, /head_sha|head\.sha|head_ref|pull_request\.head\.ref|run:/, name);
+  }
+  const publishJob = jobs.find(j => j.startsWith('publish:'));
+  assert.match(publishJob, /head_repository\.full_name == github\.repository/);
+  assert.match(publishJob, /workflow_run\.event == 'pull_request'/);
+});
+
+test('zip reader extracts only safe PNG names and enforces limits', () => {
+  const archive = zip([
+    {name: shot('home-light.png'), data: png('home')},
+    {name: shot('stored.png'), data: png('stored')},
+    {name: shot('../escape.png'), data: png('x')},
+    {name: shot('bad name.png'), data: png('x')},
+    {name: shot('not-png.png'), data: Buffer.from('<svg/>')},
+    {name: 'build/reports/tests/index.html', data: Buffer.from('<html>')},
+  ]);
+  const {images, skipped} = extractImages(archive, android, config);
+  assert.deepEqual([...images.keys()].sort(), ['home-light.png', 'stored.png']);
+  assert.deepEqual(skipped, [shot('not-png.png')]);
+  assert.equal(imageName(shot('nested/dir/a.png'), android), 'nested/dir/a.png');
+  assert.equal(imageName(shot('.hidden.png'), android), null);
+  assert.equal(imageName('other/a.png', android), null);
+
+  const stored = readZip(zip([{name: 'a.png', data: png('a')}], {store: true}), {accept: () => true, maxEntryBytes: 100, maxTotalBytes: 100});
+  assert.deepEqual(stored.entries[0].data, png('a'));
+  const big = readZip(zip([{name: 'a.png', data: png('a'.repeat(200))}]), {accept: () => true, maxEntryBytes: 100, maxTotalBytes: 1000});
+  assert.deepEqual(big.skipped, ['a.png']);
+  assert.throws(() => readZip(zip([{name: 'a.png', data: png('a'), size: 9}, {name: 'b.png', data: png('b'), size: 9}]), {accept: () => true, maxEntryBytes: 100, maxTotalBytes: 10}), /size limit/);
+  // 宣言より大きく展開される zip bomb は inflate の上限で止める。
+  assert.throws(() => readZip(zip([{name: 'a.png', data: Buffer.alloc(1 << 20), size: 10}]), {accept: () => true, maxEntryBytes: 100, maxTotalBytes: 100}));
+  assert.throws(() => readZip(Buffer.from('not a zip'), {accept: () => true, maxEntryBytes: 1, maxTotalBytes: 1}), /central directory/);
+});
+
+const images = entries => new Map(Object.entries(entries).map(([name, text]) => [name, {data: png(text), hash: createHash('sha256').update(png(text)).digest('hex')}]));
+
+test('diff and plan prefer changed images and respect the image limit', () => {
+  const diff = diffImages(images({a: '1', b: '2', c: 'new', d: 'new'}), images({a: '1', b: 'old', e: 'gone'}));
+  assert.deepEqual(diff, {changed: ['b'], added: ['c', 'd'], removed: ['e'], unchanged: 1});
+  assert.deepEqual(planImages(diff, 2), {changed: ['b'], added: ['c'], omitted: 1});
+  assert.deepEqual(diffImages(images({a: '1'}), null), {changed: [], added: ['a'], removed: [], unchanged: 0});
+});
+
+test('comment sections are replaced in place and other sources are kept', () => {
+  const ios = {key: 'ios', label: 'iOS'};
+  const first = composeComment(null, 'android', noteSection(android, 'one'), config, repo);
+  assert.ok(first.startsWith(MARKER));
+  const both = composeComment(first, 'ios', noteSection(ios, 'ios'), config, repo);
+  const updated = composeComment(both, 'android', noteSection(android, 'two'), config, repo);
+  assert.match(updated, /two/);
+  assert.doesNotMatch(updated, /one/);
+  assert.match(updated, /ios/);
+  assert.equal(updated.match(/pr-images:android:start/g).length, 1);
+});
+
+// GitHub API の最小の偽物。ブランチは path → blob SHA の Map で持つ。
+function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips = {}, baselineRuns = [{id: 900, run_number: 9, html_url: 'https://github.com/x/actions/runs/900'}], failUpdate = 0, forbid = false} = {}) {
+  const state = {branch, commits: [], comments: [...comments], blobs: new Map(), trees: new Map(), calls: []};
+  let next = 0;
+  const id = prefix => `${prefix}${++next}`;
+  const pull = {number: 7, state: 'open', head: {sha: 'a'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}, ...pr};
+  const github = {
+    paginate: async (fn, params) => (await fn(params)).data,
+    rest: {
+      pulls: {
+        get: async ({pull_number}) => ({data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
+        list: async () => ({data: [pull]}),
+      },
+      actions: {
+        listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
+        downloadArtifact: async ({artifact_id}) => ({data: zips[artifact_id]}),
+        listWorkflowRuns: async () => ({data: {workflow_runs: baselineRuns}}),
+      },
+      issues: {
+        listComments: async () => ({data: state.comments}),
+        createComment: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); state.comments.push({id: 1, body, user: {login: 'github-actions[bot]'}}); },
+        updateComment: async ({comment_id, body}) => { state.comments.find(c => c.id === comment_id).body = body; },
+      },
+      git: {
+        getRef: async () => { if (!state.branch) throw Object.assign(new Error('Not Found'), {status: 404}); return {data: {object: {sha: state.branch.sha}}}; },
+        getCommit: async () => ({data: {tree: {sha: state.branch.tree}, parents: state.branch.parents}}),
+        getTree: async () => ({data: {truncated: false, tree: [...state.branch.files].map(([path, sha]) => ({path, sha, type: 'blob'}))}}),
+        createBlob: async ({content}) => {
+          if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403});
+          const sha = id('blob'); state.blobs.set(sha, Buffer.from(content, 'base64')); return {data: {sha}};
+        },
+        createTree: async ({tree}) => { const sha = id('tree'); state.trees.set(sha, new Map(tree.map(e => [e.path, e.sha]))); return {data: {sha}}; },
+        createCommit: async ({tree, parents, message}) => { const sha = id('commit'); state.commits.push({sha, tree, parents, message}); return {data: {sha}}; },
+        createRef: async ({sha}) => { const c = state.commits.find(x => x.sha === sha); state.branch = {sha, tree: c.tree, parents: [], files: state.trees.get(c.tree)}; },
+        updateRef: async ({sha, force}) => {
+          state.calls.push({force});
+          if (failUpdate-- > 0) throw Object.assign(new Error('Update is not a fast forward'), {status: 422});
+          const c = state.commits.find(x => x.sha === sha);
+          state.branch = {sha, tree: c.tree, parents: c.parents, files: state.trees.get(c.tree)};
+        },
+      },
+    },
+  };
+  return {github, state};
+}
+
+const core = () => { const log = []; return {log, notice: m => log.push(m), info: m => log.push(m), warning: m => log.push(`warning: ${m}`)}; };
+const runPayload = (extra = {}) => ({
+  id: 100, run_attempt: 1, run_number: 12, name: 'CI Android', event: 'pull_request', conclusion: 'success',
+  workflow_id: 55, head_sha: 'a'.repeat(40), head_branch: 'feature', html_url: 'https://github.com/Zli-UoA/zoo2/actions/runs/100',
+  head_repository: {full_name: 'Zli-UoA/zoo2'}, pull_requests: [{number: 7}], ...extra,
+});
+const context = run => ({repo, eventName: 'workflow_run', payload: {workflow_run: run, repository: {default_branch: 'main'}}});
+const artifact = (id, name = 'zoo-android-test-reports') => ({id, name, expired: false, size_in_bytes: 1000});
+const androidZip = files => zip(Object.entries(files).map(([name, text]) => ({name: shot(name), data: png(text)})));
+
+test('publish uploads changed images to the branch and posts one comment', async () => {
+  const {github, state} = fakeGitHub({
+    artifacts: {100: [artifact(1)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new', 'same.png': 's', 'added.png': 'x'}), 2: androidZip({'home.png': 'old', 'same.png': 's', 'gone.png': 'g'})},
+  });
+  const result = await publish({github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  assert.equal(result.posted, 7);
+  const files = [...state.branch.files.keys()].sort();
+  assert.deepEqual(files, [
+    'README.md',
+    'pr/7/android/2026-12-12-100-1/after/added.png',
+    'pr/7/android/2026-12-12-100-1/after/home.png',
+    'pr/7/android/2026-12-12-100-1/before/home.png',
+  ]);
+  assert.deepEqual(state.blobs.get(state.branch.files.get('pr/7/android/2026-12-12-100-1/before/home.png')), png('old'));
+  assert.equal(state.comments.length, 1);
+  const body = state.comments[0].body;
+  assert.match(body, /変更 1・追加 1・削除 1・変更なし 1/);
+  assert.match(body, /https:\/\/github\.com\/Zli-UoA\/zoo2\/blob\/ci-pr-images\/pr\/7\/android\/2026-12-12-100-1\/after\/home\.png\?raw=true/);
+  assert.match(body, /`gone\.png`/);
+
+});
+
+test('a later run replaces the earlier images and updates the same comment', async () => {
+  const zips = {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'}), 3: androidZip({'home.png': 'old'})};
+  const {github, state} = fakeGitHub({artifacts: {100: [artifact(1)], 101: [artifact(3)], 900: [artifact(2)]}, zips});
+  await publish({github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  await publish({github, context: context(runPayload({id: 101})), core: core(), config, now: new Date('2026-12-13T00:00:00Z')});
+  assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /main との差分はありません/);
+  assert.deepEqual([...state.branch.files.keys()], ['README.md']);
+});
+
+test('publish does nothing for forks, stale heads, missing artifacts or no differences', async () => {
+  for (const [run, options, reason] of [
+    [runPayload({head_repository: {full_name: 'someone/zoo2'}}), {}, /fork/],
+    [runPayload({event: 'push'}), {}, /not a pull_request/],
+    [runPayload({conclusion: 'cancelled'}), {}, /cancelled/],
+    [runPayload({name: 'CI Frontend'}), {}, /no source/],
+    [runPayload(), {pr: {head: {sha: 'b'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}}}, /no open pull request/],
+    [runPayload(), {pr: {state: 'closed'}}, /no open pull request/],
+    [runPayload(), {artifacts: {}}, /no zoo-android-test-reports artifact/],
+    [runPayload(), {artifacts: {100: [artifact(1)], 900: [artifact(2)]}, zips: {1: androidZip({'a.png': '1'}), 2: androidZip({'a.png': '1'})}}, /no image differences/],
+  ]) {
+    const {github, state} = fakeGitHub(options);
+    const result = await publish({github, context: context(run), core: core(), config});
+    assert.match(result.skipped, reason);
+    assert.equal(state.branch, null);
+    assert.equal(state.comments.length, 0);
+  }
+});
+
+test('publish without write permission warns and does not fail', async () => {
+  const {github, state} = fakeGitHub({forbid: true, artifacts: {100: [artifact(1)]}, zips: {1: androidZip({'a.png': '1'})}, baselineRuns: []});
+  const log = core();
+  const result = await publish({github, context: context(runPayload()), core: log, config});
+  assert.equal(result.skipped, 'no permission');
+  assert.equal(state.comments.length, 0);
+  assert.ok(log.log.some(m => m.startsWith('warning:')));
+});
+
+test('without a baseline, images are shown as added up to the limit', async () => {
+  const many = Object.fromEntries(Array.from({length: config.maxImages + 3}, (_, i) => [`s${String(i).padStart(2, '0')}.png`, String(i)]));
+  const {github, state} = fakeGitHub({artifacts: {100: [artifact(1)]}, zips: {1: androidZip(many)}, baselineRuns: []});
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.equal([...state.branch.files.keys()].filter(p => p.endsWith('.png')).length, config.maxImages);
+  assert.match(state.comments[0].body, /比較元の成果物が見つからない/);
+  assert.match(state.comments[0].body, /省きました/);
+});
+
+test('branch updates retry fast-forward conflicts', async () => {
+  const {github, state} = fakeGitHub({branch: {sha: 'c0', tree: 't0', parents: [], files: new Map([['README.md', 'r']])}, failUpdate: 1});
+  const sha = await updateBranch({github, repo, branch: 'ci-pr-images', message: 'm', change: files => files.set('x.png', {content: png('x')})});
+  assert.ok(sha);
+  assert.equal(state.calls.length, 2);
+  assert.ok(state.calls.every(c => c.force === false));
+  assert.equal(await updateBranch({github, repo, branch: 'ci-pr-images', message: 'm', change: files => files}), null);
+});
+
+test('cleanup plan removes closed pull requests and expired images', () => {
+  const paths = ['README.md', 'pr/1/android/2026-12-01-1-1/after/a.png', 'pr/2/android/2026-12-11-2-1/after/a.png', 'pr/3/android/2026-11-01-3-1/after/a.png'];
+  const openState = new Map([[1, false], [2, true], [3, true]]);
+  const now = new Date('2026-12-12T00:00:00Z');
+  assert.deepEqual(planCleanup(paths, {openState, retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'closed'], [3, 'expired']]);
+  assert.deepEqual(planCleanup(paths, {openState, closedNumber: 3, retentionDays: 14, now}), []);
+  assert.deepEqual(planCleanup(paths, {openState, closedNumber: 1, retentionDays: 14, now}).map(r => r.number), [1]);
+});
+
+test('cleanup squashes the branch and notes removed images in the comment', async () => {
+  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-12-1-1/after/a.png', 'b1'], ['pr/8/android/2026-12-12-1-1/after/a.png', 'b2']]);
+  const section = noteSection(android, '<img src="x">');
+  const comments = [{id: 5, body: composeComment(null, 'android', section, config, repo), user: {login: 'github-actions[bot]'}}];
+  const {github, state} = fakeGitHub({pr: {number: 8}, branch: {sha: 'c0', tree: 't0', parents: [{sha: 'p'}], files}, comments});
+  const event = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 7}}};
+  const dry = await cleanup({github, context: event, core: core(), config, dryRun: true});
+  assert.deepEqual(dry.removals.map(r => r.prefix), ['pr/7/android/']);
+  assert.equal(state.branch.sha, 'c0');
+  await cleanup({github, context: event, core: core(), config});
+  assert.deepEqual([...state.branch.files.keys()].sort(), ['README.md', 'pr/8/android/2026-12-12-1-1/after/a.png']);
+  assert.deepEqual(state.branch.parents, []);
+  assert.deepEqual(state.calls.at(-1), {force: true});
+  assert.match(state.comments[0].body, /PR を閉じたため/);
+  assert.doesNotMatch(state.comments[0].body, /<img/);
+});

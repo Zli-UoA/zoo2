@@ -1,0 +1,57 @@
+# CI の画像を PR に貼る
+
+CI が撮った画像の成果物から、main と違う画像を PR のコメントに貼ります。手元で撮って PR 本文に手で貼る代わりに使います。実装は `.github/workflows/pr-images.yaml` と `.github/scripts/pr-images.mjs`、設定は `.github/pr-images.json` です。
+
+## 動き
+
+1. 対象の workflow（今は `CI Android`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
+2. その実行の成果物（`zoo-android-test-reports`）を zip のまま読み、設定の `paths`（`ui-preview/build/reports/android-ui/`）の下の PNG を取り出します。
+3. 既定ブランチへの push で成功した同じ workflow の実行のうち、PR の実行より前に始まった最新のものの成果物を比較元にします。PR の実行は main とのマージ結果を撮るためです。画像の SHA-256 を比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。
+4. 変更と追加の画像を、上限（`maxImages`、40 枚）まで `ci-pr-images` ブランチの `pr/<PR番号>/<source>/<日付>-<実行ID>-<試行>/` に置きます。変更は main の画像（`before/`）も置きます。同じ PR・同じ source の前の画像は、このとき消します。
+5. PR に1つのコメント（`<!-- pr-images -->` の付いた `github-actions[bot]` のコメント）を作り、以後の実行はそのコメントを更新します。コメントは source ごとの区切り（`<!-- pr-images:<key>:start -->` 〜 `end`）を持ち、実行した source の部分だけを置き換えます。
+
+差分がなく、まだコメントがない PR には、何もしません。前に貼った PR で差分がなくなったら、その部分を「差分はありません」に更新します。
+
+`ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
+
+## 掃除
+
+`cleanup` が画像を消し、ブランチを親のない1つのコミットに作り直します（強制更新）。古いコミットから消した画像を参照しなくなるので、ブランチの容量は、今置いている画像の分に収まります。
+
+- PR を閉じたとき（`pull_request_target` の `closed`）: その PR の画像を消し、コメントの画像を「PR を閉じたため、画像を消しました」に置き換えます。再び開いた PR は消しません。
+- 毎日（`schedule`）: 閉じた PR の画像と、最後に貼ってから `retentionDays`（14 日）を過ぎた画像を消します。期限切れのコメントには、CI の再実行でもう一度貼ることを書きます。
+- 手動（`workflow_dispatch`）: 既定は `dry_run` で、消す対象をログに出すだけです。
+
+`publish` と `cleanup` は同じ concurrency group（`pr-images-branch`、`queue: max`）で直列にし、取り消しません。強制更新の掃除と画像の追加が競合して、画像を失わないようにするためです。
+
+## 安全のための設計
+
+`workflow_run` と `pull_request_target` は、PR からの実行でも書き込みのできるトークンで、既定ブランチの workflow を実行します。そこで次のようにしています。
+
+- 既定ブランチの `.github` だけを `persist-credentials: false` で checkout し、そのスクリプトだけを実行します。PR のコードは checkout も実行もしません。依存のインストールやビルドもしません。
+- 成果物は PR のコードが作ったデータとして扱います。zip は自前の読み取り（`readZip`）で、設定の `paths` の下の、英数字・`._-` だけの名前の PNG（先頭のバイトを確認）だけを取り出します。暗号化・ZIP64・未知の圧縮方式は拒否し、1 枚の大きさ（`maxImageBytes`）、合計（`maxTotalImageBytes`）、成果物の大きさ（`maxArtifactBytes`）に上限を置きます。展開は central directory の大きさを上限にして、zip bomb を止めます。
+- fork の PR（`head_repository` が別のリポジトリ）と、PR 以外の実行、取り消し・スキップされた実行では、何もしません。Dependabot の実行のように書き込めないトークンでは、403 を警告に出して何もしません。
+- 実行の head と PR の今の head が違う（あとから push された）とき、PR が閉じているときは貼りません。新しい実行が貼ります。
+- 権限は job ごとに最小にします。`publish` は `actions: read`（成果物の読み取り）、`contents: write`（画像のブランチ）、`pull-requests: write`（コメント）、`cleanup` は `contents: write` と `pull-requests: write` です。
+
+PR のコードを変えた `pull_request` の job（`test`）は、権限 `contents: read` だけで、スクリプトのテストを実行します。
+
+## 対象を増やす
+
+`.github/pr-images.json` の `sources` に足し、`pr-images.yaml` の `workflow_run.workflows` にも同じ workflow 名を足します（`pr-images.test.mjs` が一致を検査します）。
+
+```json
+{
+  "key": "ios",
+  "label": "iOS",
+  "workflow": "<workflow の name>",
+  "artifact": "<成果物の名前>",
+  "paths": ["<成果物の中の PNG のディレクトリ>/"]
+}
+```
+
+比較元を作るため、その workflow は既定ブランチへの push でも同じ成果物を出す必要があります。`paths` は成果物の zip の中のパスです。`actions/upload-artifact` は、指定したパスに共通する親ディレクトリを取り除いて保存します。
+
+## 検証
+
+`node --test .github/scripts/pr-images.test.mjs` で、zip の読み取り、差分、コメントの更新、ブランチの更新と掃除を、偽の GitHub API で確かめます。
