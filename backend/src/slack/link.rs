@@ -729,7 +729,7 @@ async fn prepare_move(
 
 /// プレースホルダ `from` の投稿を、最大 `MOVE_BATCH` 件だけ `to` へ移し、移した件数を返す。
 /// `move_content` と同じロックを同じ順で取る (全体の付け替えのロック → users 行 → メンバー単位 → チャンネルの行)。
-/// 探索は `idx_messages_user_id` で `from` の行を `MOVE_BATCH` 件までたどるだけで、全履歴は読まない
+/// 探索は `messages_user_id_id` で `from` の行を `MOVE_BATCH` 件までたどるだけで、全履歴は読まない
 async fn move_messages_batch(
     tx: &mut toasty::Transaction<'_>,
     from: &str,

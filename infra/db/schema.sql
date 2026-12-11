@@ -218,8 +218,7 @@ CREATE INDEX idx_messages_thread_channel_archived ON messages (channel_id, threa
 CREATE INDEX idx_messages_thread_idle ON messages (thread_activity_at, id)
   WHERE deleted_at IS NULL AND thread_archive_at IS NULL AND thread_activity_at IS NOT NULL;
 CREATE INDEX idx_message_reactions_message_id ON message_reactions (message_id);
-CREATE INDEX idx_message_reactions_user_id ON message_reactions (user_id);
--- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引。
+-- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
 CREATE INDEX message_reactions_user_message ON message_reactions (user_id, message_id);
 
 CREATE TABLE notifications (
@@ -2574,8 +2573,7 @@ CREATE TABLE slack_user_links (
 
 -- Slack アカウント連携の付け替え (slack::link::move_content) は、プレースホルダの投稿・添付を
 -- 投稿者で引き、Home の返信先も付け替える。連携済みユーザーごとに投稿テーブルを全件走査しないよう、インデックスを足す。
-CREATE INDEX idx_messages_user_id ON messages (user_id);
--- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引。
+-- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
 CREATE INDEX messages_user_id_id ON messages (user_id, id);
 CREATE INDEX idx_slack_files_uploader_id ON slack_files (uploader_id);
 CREATE INDEX idx_home_posts_reply_user_id ON home_posts (reply_user_id) WHERE reply_user_id IS NOT NULL;
