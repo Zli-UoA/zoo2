@@ -93,6 +93,7 @@ async function mockZoo(t: TestContext) {
     switch (behavior.nextSnapshot) {
       case "stale handle": return reject(409);
       case "rate limit": return reject(429);
+      case "page size": return reject(413);
       case "upstream error": return reject(500);
       case "redirect": return send(302, {}, { location: "/unexpected-target" });
       case "wrong handle": return send(200, { data: [] }, { "electric-handle": "different" });
@@ -285,6 +286,7 @@ test("access boundaries and malformed upstream responses return safe tool errors
   for (const [behavior, error] of [
     ["upstream error", /500/],
     ["rate limit", /429/],
+    ["page size", /Try a smaller page/],
     ["redirect", /Could not complete/],
     ["stale handle", /reset the Shape \(409\)/],
     ["wrong handle", /changed the Shape position/],

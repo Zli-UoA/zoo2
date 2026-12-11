@@ -14,7 +14,7 @@ MCP クライアントに `https://api.zli.chat/mcp` を Streamable HTTP の URL
 }
 ```
 
-HTTP では OAuth Authorization Code と PKCE（S256）を使います。リソースのメタデータから Zoo の認可サーバーを検出でき、標準の OAuth 動的クライアント登録を使える MCP クライアントが対象です。動的登録は現行仕様では互換用の方式です。Client ID Metadata Documents だけに対応するクライアントには接続できません。動的登録は10万件まで保存でき、登録から90日で期限切れになります。 本番の公開前に、zoo2-infra の `kubernetes/apps/zoo2/mcp/workload.yaml` で `POST /mcp/oauth/register` に `zoo-mcp-registration-rate` が適用され、公開ホスト全体で毎秒2件・バースト8件に制限されることを確認します。期限切れの場合は MCP クライアントの OAuth 登録を削除して接続し直してください。リダイレクト URI は HTTPS または HTTP のループバックを受け付けます。HTTP のループバック IP（127.0.0.1・[::1]）では、認可時に登録値と異なるポートを使えます。コード交換には実際の認可で使った URI が必要です。本番の OAuth エンドポイントは HTTPS です。
+HTTP では OAuth Authorization Code と PKCE（S256）を使います。リソースのメタデータから Zoo の認可サーバーを検出でき、標準の OAuth 動的クライアント登録を使える MCP クライアントが対象です。動的登録は現行仕様では互換用の方式です。Client ID Metadata Documents だけに対応するクライアントには接続できません。動的登録は10万件まで保存でき、登録から90日で期限切れになります。 本番の公開前に、zoo2-infra の `kubernetes/apps/zoo2/mcp/workload.yaml` で `POST /mcp/oauth/register` に `zoo-mcp-registration-rate` が適用され、公開ホスト全体で毎秒2件・バースト8件に制限されることを確認します。同じパスの `zoo-mcp-registration-source-rate` は、Cloudflare Tunnel が付ける `CF-Connecting-IP` ごとに2分に1件・バースト5件で受け付けます。公開経路は Cloudflare Tunnel に限定します。期限切れの場合は MCP クライアントの OAuth 登録を削除して接続し直してください。リダイレクト URI は HTTPS または HTTP のループバックを受け付けます。HTTP のループバック IP（127.0.0.1・[::1]）では、認可時に登録値と異なるポートを使えます。コード交換には実際の認可で使った URI が必要です。本番の OAuth エンドポイントは HTTPS です。
 
 OAuth トークンは Zoo の利用者と MCP リソース `https://api.zli.chat/mcp` に紐づきます。アクセストークンは最長15分です。1回の同意で更新できる期間は最長30日、更新回数は最大4096回です。登録で `refresh_token` を許可したクライアントだけが更新できます。更新で古いトークンを失効させ、使い終わった更新トークンが再利用されたときは、その同意で発行したトークンを失効させます。クライアントから OAuth 失効エンドポイントも使えます。既存の Zoo App トークンで HTTP MCP にログインすることはできません。
 

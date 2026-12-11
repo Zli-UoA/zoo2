@@ -86,9 +86,23 @@ async fn mcp_shape(
                         shapes::messages_shape(State(state.clone()), user.actor, Query(params))
                             .await?;
                     let (parts, body) = response.into_parts();
-                    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
-                        .await
-                        .map_err(|_| AppError::BadGateway("Invalid MCP history response".into()))?;
+                    use futures_util::StreamExt;
+                    let mut body = body.into_data_stream();
+                    let mut bytes = Vec::new();
+                    while let Some(chunk) = body.next().await {
+                        let chunk = chunk.map_err(|_| {
+                            AppError::BadGateway("Invalid MCP history response".into())
+                        })?;
+                        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                            return Err(AppError::Coded {
+                                status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                code: "mcp_history_page_too_large",
+                                message: "MCP history response exceeds 2 MiB".into(),
+                                extra: serde_json::Map::new(),
+                            });
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
                     require_mcp_message_channel(&state, &id, &actor_id).await?;
                     Ok(axum::response::Response::from_parts(
                         parts,

@@ -26,6 +26,9 @@ function errorText(error: unknown, writing: boolean): string {
       case 409: return writing
         ? "Zoo reported a write conflict (409)."
         : "Zoo reset the Shape (409). Run the read again.";
+      case 413: return writing
+        ? "Zoo request exceeded the size limit (413)."
+        : "Zoo response exceeded 2 MiB. Try a smaller page.";
       case 429: return "Zoo rate limit reached (429). Wait before trying again.";
       default: return `Zoo App API failed (HTTP ${error.status}).`;
     }
