@@ -182,6 +182,12 @@ struct ComposerHighlightTests {
         #expect(Date().timeIntervalSince(start) < 2)
     }
 
+    @Test("先読みで探索位置が戻っても、引用内のリンクを数式の外として装飾する")
+    func mathCloserAfterLookahead() {
+        let text = "[メモ] \\(a\\)\n> \\( [資料](https://x)\n\\) [下書き]("
+        #expect(pieces(text).contains { $0.0 == "資料" && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

@@ -279,23 +279,26 @@ enum ComposerHighlight {
             return blockEndsCache![index]
         }
 
-        var unclosedMath = [false, false]
-        /// 直近に見つけた閉じ記号の位置。それより前から探し直しても同じ位置になるので、`\[` が並んでも同じ区間を読み直さない。
-        var mathCloser = [-1, -1]
+        /// 各位置以降で最初の閉じ記号（`\]` / `\)`）の位置。逆向きの走査で1回だけ求めるので、探索位置が戻っても正しく、走査量は本文の長さに比例する。
+        var mathClosers: [[Int]]?
         /// `\[…\]` / `\(…\)` の数式は文字どおりに扱う。`at` が数式の開始なら、閉じ記号の直後の位置。閉じ記号がなければ nil。
         mutating func mathEnd(_ at: Int) -> Int? {
             guard units[at] == 92, at + 1 < units.count else { return nil }
             let which = units[at + 1] == 91 ? 0 : units[at + 1] == 40 ? 1 : -1
-            guard which >= 0, !unclosedMath[which] else { return nil }
-            if mathCloser[which] >= at + 2 { return mathCloser[which] + 2 }
-            let closer: UInt16 = which == 0 ? 93 : 41
-            var scan = at + 2
-            while scan + 1 < units.count {
-                if units[scan] == 92, units[scan + 1] == closer, !masked[scan] { mathCloser[which] = scan; return scan + 2 }
-                scan += 1
+            guard which >= 0 else { return nil }
+            if mathClosers == nil {
+                mathClosers = [UInt16(93), UInt16(41)].map { closer in
+                    var next = Array(repeating: -1, count: units.count + 2)
+                    var index = units.count - 1
+                    while index >= 0 {
+                        next[index] = index + 1 < units.count && units[index] == 92 && units[index + 1] == closer && !masked[index] ? index : next[index + 1]
+                        index -= 1
+                    }
+                    return next
+                }
             }
-            unclosedMath[which] = true
-            return nil
+            let close = mathClosers![which][at + 2]
+            return close >= 0 ? close + 2 : nil
         }
 
         mutating func link() {

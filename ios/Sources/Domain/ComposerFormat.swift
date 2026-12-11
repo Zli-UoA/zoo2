@@ -304,8 +304,16 @@ enum ComposerFormat: CaseIterable, Sendable {
         let units16 = Array(text.value.utf16)
         let kinds = ComposerHighlight.lineKinds(units16)
         let blockEnds = ComposerHighlight.blockEnds(units16, kinds: kinds)
-        var unclosedMath = [false, false]
-        var mathCloser = [-1, -1]
+        // 各位置以降で最初の閉じ記号（`\]` / `\)`）の位置。逆向きの走査で1回だけ求める。
+        let mathClosers: [[Int]] = [UniChar(UInt8(ascii: "]")), UniChar(UInt8(ascii: ")"))].map { closer in
+            var next = Array(repeating: -1, count: length + 2)
+            var index = length - 1
+            while index >= 0 {
+                next[index] = index + 1 < length && text.char(at: index) == UniChar(UInt8(ascii: "\\")) && text.char(at: index + 1) == closer ? index : next[index + 1]
+                index -= 1
+            }
+            return next
+        }
         var unclosedPlain = false
         func has(_ token: String, at index: Int) -> Bool {
             let units = Array(token.utf16)
@@ -334,11 +342,9 @@ enum ComposerFormat: CaseIterable, Sendable {
             if first == UniChar(UInt8(ascii: "\\")), at + 1 < length {
                 let next = text.char(at: at + 1)
                 let which = next == bracket ? 0 : next == UniChar(UInt8(ascii: "(")) ? 1 : -1
-                if which >= 0, !unclosedMath[which] {
-                    // 直近に見つけた閉じ記号がこれより後ろなら、それが最初の閉じ記号（`\[` が並んでも同じ区間を読み直さない）。
-                    if mathCloser[which] >= at + 2 { return mathCloser[which] + 2 }
-                    if let close = find(which == 0 ? "\\]" : "\\)", from: at + 2) { mathCloser[which] = close; return close + 2 }
-                    unclosedMath[which] = true
+                if which >= 0 {
+                    let close = mathClosers[which][at + 2]
+                    if close >= 0 { return close + 2 }
                 }
                 // バックスラッシュの直後の文字はエスケープで、リンクの記号ではない（改行はエスケープしない）。
                 return next == newline ? at + 1 : at + 2
