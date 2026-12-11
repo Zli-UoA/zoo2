@@ -20,7 +20,6 @@ out="$(cd "$out" && pwd)"
 work="$(cd "$work" && pwd)"
 derived="$work/DerivedData"
 result="$work/ScreenCapture.xcresult"
-stage="$work/screenshots"
 # ScreenCaptureUITests が書き出す画像。
 names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
   06-notifications 07-profile 08-settings)
@@ -37,8 +36,10 @@ trap '/usr/bin/xcrun simctl status_bar "$udid" clear || true' EXIT
 /usr/bin/xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
   --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 
-rm -rf "$result" "$stage"
-mkdir -p "$stage"
+rm -rf "$result"
+# 実行ごとの一時保存先。出力先や既存のファイルと重ならないように、作業先の下に新しく作る。
+# 撮影に失敗したときは調査のために残す（CI は失敗時の成果物に含める）。
+stage="$(mktemp -d "$work/screenshots.XXXXXX")"
 status=0
 (
   cd "$ios"
@@ -66,6 +67,12 @@ if [[ "${#missing[@]}" -ne 0 || "$count" -ne "${#names[@]}" ]]; then
   exit 1
 fi
 for name in "${names[@]}"; do
-  cp "$stage/$name.png" "$out/$name.png"
+  # 同じディレクトリーの一時ファイルにコピーしてから名前を置き換える。
+  # 出力先の同名ファイルがシンボリックリンクでも、リンク先は書き換えない。
+  tmp="$(mktemp "$out/.$name.XXXXXX")"
+  cp "$stage/$name.png" "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$out/$name.png"
 done
+rm -rf "$stage"
 echo "撮影した画像: ${#names[@]} 枚（$out）"

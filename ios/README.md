@@ -347,8 +347,8 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
 ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、
 端末は `IOS_CAPTURE_DESTINATION`（`xcodebuild -destination` の形式で `id=` か `name=`、任意で `OS=`。既定は最新のiOSランタイムのiPhone）で指定できます。
-画像は作業用ディレクトリー（`IOS_CAPTURE_WORK_DIR`、既定は `ios/.build/capture`）に書き出し、8枚そろったときだけ、
-同じ名前の画像を出力先で置き換えます。出力先のほかの画像は消さず、撮影に失敗したときは出力先を変えません。
+画像は作業用ディレクトリー（`IOS_CAPTURE_WORK_DIR`、既定は `ios/.build/capture`）の下に実行ごとに作る一時ディレクトリーに書き出し、8枚そろったときだけ、
+同じ名前の画像を出力先で置き換えます（一時ファイルからの名前の置き換えなので、同名のシンボリックリンクのリンク先は書き換えません）。出力先のほかの画像は消さず、撮影に失敗したときは出力先を変えません。
 撮影中は時計と電池の表示を固定し、終了時に元へ戻します。
 
 ```sh

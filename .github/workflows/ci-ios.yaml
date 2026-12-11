@@ -117,5 +117,5 @@ jobs:
           name: zoo-ios-screen-capture-failure
           path: |
             ios/.build/capture/ScreenCapture.xcresult
-            ios/.build/capture/screenshots/
+            ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
