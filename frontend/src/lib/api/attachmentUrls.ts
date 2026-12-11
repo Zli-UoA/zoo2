@@ -2,6 +2,7 @@ import { attachmentUrlExpiresAt, shouldRefreshAttachmentUrl } from "../attachmen
 import type { ApiClient } from "./client";
 import {
   forgetAttachmentImages,
+  openAttachmentImageSession,
   rememberIssuedAttachmentUrls,
 } from "../pwa/attachment-image-cache";
 import type { AttachmentUrlResponse } from "./types";
@@ -42,10 +43,14 @@ export function requestAttachmentUrl(
   const requests = scoped(urlRequests, scope);
   let pending = requests.get(attachmentId);
   if (!pending) {
-    pending = client
-      .requestWithTx<AttachmentUrlResponse>(
-        `/api/attachments/${encodeURIComponent(attachmentId)}/url`,
-        { method: "GET" },
+    // 要求の前に、今のログイン中のキャッシュを控える（応答を待つ間のアカウント切替に備える。#945）。
+    const session = openAttachmentImageSession();
+    pending = session
+      .then(() =>
+        client.requestWithTx<AttachmentUrlResponse>(
+          `/api/attachments/${encodeURIComponent(attachmentId)}/url`,
+          { method: "GET" },
+        ),
       )
       .then(async ({ data }) => {
         const value = {
@@ -54,7 +59,11 @@ export function requestAttachmentUrl(
           expiresAt: attachmentUrlExpiresAt(data.download_url),
         };
         // 画像を読み込む前に、Service Worker がこの URL にだけ覚えた画像を返せるよう記録する（#945）。
-        await rememberIssuedAttachmentUrls([value.url, value.thumbnailUrl], value.expiresAt);
+        await rememberIssuedAttachmentUrls(
+          await session,
+          [value.url, value.thumbnailUrl],
+          value.expiresAt,
+        );
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
       })

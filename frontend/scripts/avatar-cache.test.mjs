@@ -233,8 +233,10 @@ try {
   const issue = (url, ttlMs = 300_000) =>
     page.evaluate(
       async ([value, ttl]) => {
-        const { rememberIssuedAttachmentUrls } = await import("/attachment-image-cache.js");
-        await rememberIssuedAttachmentUrls([value], Date.now() + ttl);
+        const { openAttachmentImageSession, rememberIssuedAttachmentUrls } =
+          await import("/attachment-image-cache.js");
+        const session = await openAttachmentImageSession();
+        await rememberIssuedAttachmentUrls(session, [value], Date.now() + ttl);
       },
       [url, ttlMs],
     );
@@ -329,8 +331,9 @@ try {
   assert.equal(await cachedAttachments(), 1);
   // 取得中に削除の印が付いた添付は、届いても書き込まない。
   const forgottenPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.forget}`;
-  await issue(signed(forgottenPath, "slow"));
-  const forgottenLoad = loadImage(signed(forgottenPath, "slow"));
+  const forgottenUrl = signed(forgottenPath, "slow");
+  await issue(forgottenUrl);
+  const forgottenLoad = loadImage(forgottenUrl);
   await waitForRequest(forgottenPath);
   await pageCall("forgetAttachmentImages", slowIds.forget);
   releaseSlow(slowIds.forget);
@@ -343,8 +346,9 @@ try {
   );
   // 取得中にログアウト（キャッシュの削除）が終わったら、届いた画像を書き込まない。
   const slowPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.logout}`;
-  await issue(signed(slowPath, "slow"));
-  const slowLoad = loadImage(signed(slowPath, "slow"));
+  const slowUrl = signed(slowPath, "slow");
+  await issue(slowUrl);
+  const slowLoad = loadImage(slowUrl);
   await waitForRequest(slowPath);
   await pageCall("clearAttachmentImageCache");
   releaseSlow(slowIds.logout);
@@ -371,6 +375,22 @@ try {
   assert.equal(await cachedAttachments(), 0, "a URL issued before logout is not kept after login");
   assert.equal(await loadIssued(signed(otherPath, "again")), 96);
   await waitForCached(1);
+  // `/url` の応答を待つ間に別のアカウントへ切り替わったら、届いた URL は新しいアカウントに記録しない。
+  const raceUrl = signed(otherPath, "race");
+  await page.evaluate(async (value) => {
+    const module = await import("/attachment-image-cache.js");
+    const session = await module.openAttachmentImageSession();
+    await module.forgetAttachmentImagesOfOtherAccount("mallory");
+    await module.rememberIssuedAttachmentUrls(session, [value], Date.now() + 300_000);
+  }, raceUrl);
+  assert.equal(await loadImage(raceUrl), 96);
+  await settle();
+  assert.equal(
+    await cachedAttachments(),
+    0,
+    "a URL whose response arrived after an account switch is not kept",
+  );
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
   // アカウント切替では全部消す。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
   assert.equal(await cachedAttachments(), 0);
@@ -386,7 +406,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
   );
 } finally {
   await browser.close();

@@ -37,7 +37,12 @@ function issuedKey(url: string) {
 }
 
 function cacheStorage(): CacheStorage | null {
-  return typeof caches === "undefined" ? null : caches;
+  // ストレージの制限で `caches` を読むだけで SecurityError になる環境がある。
+  try {
+    return typeof caches === "undefined" ? null : caches;
+  } catch {
+    return null;
+  }
 }
 
 /** 覚えている添付画像を全部消す。消せなかったときは失敗を返す（ログアウトの再試行に使う）。 */
@@ -118,20 +123,40 @@ async function pruneExpiredAttachmentImages(cache: Cache) {
   }
 }
 
+/** `/url` を要求した時点のログイン中のキャッシュ（[openAttachmentImageSession]）。 */
+export type AttachmentImageSession = { cache: Cache; owner: string };
+
 /**
- * `/url` が返した署名付き URL を、SW が覚えた画像を返してよい URL として記録する。ログイン中
- * （所有者の印がある）だけ記録する。失敗しても投げない（SW はその URL ではキャッシュを使わない）。
+ * `/url` を要求する前に呼び、その時点のキャッシュと所有者を控える。ログイン中（所有者の印がある）
+ * でなければ null。失敗しても投げない。
+ */
+export async function openAttachmentImageSession(): Promise<AttachmentImageSession | null> {
+  try {
+    const storage = cacheStorage();
+    if (!storage || !(await storage.has(ATTACHMENT_IMAGE_CACHE))) return null;
+    const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
+    const owner = await (await cache.match(OWNER_MARK))?.text();
+    return owner ? { cache, owner } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `/url` が返した署名付き URL を、SW が覚えた画像を返してよい URL として記録する。要求の前に控えた
+ * キャッシュに、所有者が変わっていないときだけ書く。応答を待つ間にログアウト・アカウント切替で
+ * キャッシュが消されていれば、書き込み先は消したキャッシュになり、新しいアカウントのキャッシュには
+ * 残らない。失敗しても投げない（SW はその URL ではキャッシュを使わない）。
  */
 export async function rememberIssuedAttachmentUrls(
+  session: AttachmentImageSession | null,
   urls: readonly (string | undefined)[],
   expiresAt: number,
 ): Promise<void> {
-  const storage = cacheStorage();
-  if (!storage || !(expiresAt > Date.now())) return;
+  if (!session || !(expiresAt > Date.now())) return;
   try {
-    if (!(await storage.has(ATTACHMENT_IMAGE_CACHE))) return;
-    const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
-    if (!(await cache.match(OWNER_MARK))) return;
+    const { cache, owner } = session;
+    if ((await (await cache.match(OWNER_MARK))?.text()) !== owner) return;
     for (const url of urls)
       if (url) await cache.put(issuedKey(url), mark("", { "x-zoo-expires-at": String(expiresAt) }));
   } catch {
