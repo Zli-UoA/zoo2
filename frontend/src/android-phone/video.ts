@@ -319,6 +319,14 @@ export class AndroidVideo {
       if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       if (!current()) return;
+      // 止めた・再開した設定が通って、エンコードしている相手の数が変わったら、新しい数で全員にかけ直す（Web と同じ）
+      const after = this.encodingPeerCount();
+      if (after !== count) {
+        this.lastCount = after;
+        this.failed.clear();
+        await this.media.refreshVideoEncodings();
+        if (!current()) return;
+      }
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
       // 受信側の依頼で止めている相手は、回線の段階の表示に含めない（Web と同じ）
       const worst = summarizeSendLevels(
@@ -360,8 +368,9 @@ export class AndroidVideo {
           (slot) =>
             video[slot].sender.track &&
             !this.media.videoPausedBy(id, slot) &&
-            // 回線の悪化で止めている種類（カメラの paused・audio）もエンコードしていない（Web と同じ）
-            sendsVideo(slot, this.quality.get(pc)?.sendLevel ?? "high"),
+            // 回線の悪化で止めている種類（カメラの paused・audio）もエンコードしていない。送信側に最後に
+            // 設定できた段階で見る（止める設定が拒まれたら、送り続けている。Web と同じ）
+            sendsVideo(slot, this.applied.get(`${id}:${slot}`) ?? "high"),
         )
       );
     }).length;

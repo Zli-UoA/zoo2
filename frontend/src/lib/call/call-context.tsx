@@ -1005,8 +1005,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           (slot) =>
             video[slot].sender.track &&
             !entry.remotePause?.[slot] &&
-            // 回線の悪化で止めている種類（カメラの paused・audio、画面の audio）もエンコードしていない
-            sendsVideo(slot, entry.quality?.sendLevel ?? "high"),
+            // 回線の悪化で止めている種類（カメラの paused・audio、画面の audio）もエンコードしていない。
+            // 求めた段階ではなく、送信側に最後に設定できた段階で見る（止める設定が拒まれたら、送り続けている）
+            sendsVideo(slot, entry.appliedLevel?.[slot] ?? "high"),
         )
       )
         n++;
@@ -1927,7 +1928,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         if (entries.some((e) => e.quality?.reading?.cpuLimited)) cpuHoldUntil = now + 30_000;
         const cpu = now < cpuHoldUntil;
         cpuLimitedRef.current = cpu;
-        // 数えるのは段階を更新したあと（回線の悪化で映像を止めた相手は数えない）
         const count = videoPeerCount();
         const all = cpu !== lastCpu || count !== lastCount;
         lastCpu = cpu;
@@ -1939,6 +1939,14 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           ),
         );
         if (disposed) return;
+        // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。3 人の境目をまたいだら、
+        // 新しい数で全員にかけ直す（止める・再開するかは人数の上限で変わらないので、2 回目で落ち着く）
+        const after = videoPeerCount();
+        if (after !== count) {
+          lastCount = after;
+          await Promise.all(entries.map((e) => applyPeerEncodings(e)));
+          if (disposed) return;
+        }
         // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。
         // 音声の保護が一部の相手だけなら、ほかの相手には映像が届いているので、そのことが分かる表示にする
         const shown: SendQuality = { camera: null, screen: null };

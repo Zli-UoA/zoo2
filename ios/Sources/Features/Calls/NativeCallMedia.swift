@@ -192,6 +192,8 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var linkQuality: [String: CallLinkQuality] = [:]
     /// 相手ごとに、カメラの送信に実際に設定できた段階。
     private var appliedLevels: [String: CallQualityLevel] = [:]
+    /// 設定を拒まれた相手。成功するまで、次のポーリングでかけ直す（Web の `encodingFailed`）。
+    private var encodingFailed: Set<String> = []
     private var cpuLimited = false
     private var cpuHoldUntil: TimeInterval = 0
     private var lastVideoPeerCount = -1
@@ -329,6 +331,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         statsSamples[id] = nil
         linkQuality[id] = nil
         appliedLevels[id] = nil
+        encodingFailed.remove(id)
         if removed.video != nil { videoChanged() }
     }
 
@@ -726,10 +729,11 @@ final class NativeCallMedia: NSObject, CallMedia {
     /// カメラをエンコードしている相手の数（Web の `videoPeerCount`）。まだつながっていない・切れた相手は数えない。
     /// 一時的な disconnected は数える（数が揺れると、ほかの相手の段階も揺れる）。
     /// 回線の悪化でカメラを止めている相手（`paused`・`audio`）もエンコードしていないので数えない。
+    /// 求めた段階ではなく、最後に設定できた段階で見る（止める設定が拒まれたら、送り続けている）。
     private var videoPeerCount: Int {
         peers.filter { id, peer in
             peer.video != nil && !peer.cameraPaused
-                && CallVideoQuality.encodings[.camera]![linkQuality[id]?.sendLevel ?? .high]!.active
+                && CallVideoQuality.encodings[.camera]![appliedLevels[id] ?? .high]!.active
                 && (peer.connection.connectionState == .connected || peer.connection.connectionState == .disconnected)
         }.count
     }
@@ -754,6 +758,9 @@ final class NativeCallMedia: NSObject, CallMedia {
         let applied = sender.parameters.encodings.first
         if applied?.isActive == active, applied?.maxBitrateBps?.intValue == encoding.maxBitrate {
             appliedLevels[id] = level
+            encodingFailed.remove(id)
+        } else {
+            encodingFailed.insert(id)
         }
     }
 
@@ -826,7 +833,7 @@ final class NativeCallMedia: NSObject, CallMedia {
     private func stopCamera(notify: Bool = true) {
         cameraRequest += 1
         qualityTask?.cancel(); qualityTask = nil
-        linkQuality = [:]; appliedLevels = [:]
+        linkQuality = [:]; appliedLevels = [:]; encodingFailed = []
         cpuLimited = false; cpuHoldUntil = 0; lastVideoPeerCount = -1
         cameraTileQuality = nil
         capturer?.stopCapture()
@@ -877,8 +884,14 @@ final class NativeCallMedia: NSObject, CallMedia {
         let all = cpu != cpuLimited || count != lastVideoPeerCount
         cpuLimited = cpu
         lastVideoPeerCount = count
-        for (id, peer) in peers where peer.video != nil && (all || changed.contains(id)) {
+        for (id, peer) in peers where peer.video != nil && (all || changed.contains(id) || encodingFailed.contains(id)) {
             applyVideoEncoding(id, peer: peer)
+        }
+        // 止めた・再開した設定が通って、エンコードしている相手の数が変わったら、新しい数で全員にかけ直す
+        let after = videoPeerCount
+        if after != count {
+            lastVideoPeerCount = after
+            for (id, peer) in peers where peer.video != nil { applyVideoEncoding(id, peer: peer) }
         }
         let quality = CallVideoQuality.summarize(.camera, levels: connected.filter { !$0.value.cameraPaused }.keys.map { appliedLevels[$0] ?? .high })
         if quality != cameraTileQuality {
