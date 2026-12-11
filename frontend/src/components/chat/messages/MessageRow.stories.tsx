@@ -150,12 +150,13 @@ export const GroupedPastDay: Story = {
       message: { ...item.message, created_at: "2025-01-02T00:04:00.000Z" },
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
+  play: playForImplementation(async ({ canvasElement, globals }) => {
     const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
     const time = await canvas.findByText(/^\d{2}:\d{2}$/);
     // 日付は付けず、ホバー・フォーカスのときだけ出す。
     await expect(getComputedStyle(time).opacity).toBe("0");
-    canvas.getByRole("button", { name: "その他の操作" }).focus();
+    canvas.getByRole("button", { name: i18n.t("messages.more") }).focus();
     await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
   }),
 };

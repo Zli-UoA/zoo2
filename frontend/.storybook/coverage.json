@@ -507,6 +507,7 @@
         "ActivityPubUnlisted",
         "ActivityPubGrouped",
         "Grouped",
+        "GroupedPastDay",
         "GroupedToday",
         "SensitiveAttachments",
         "EncryptedDecrypted",

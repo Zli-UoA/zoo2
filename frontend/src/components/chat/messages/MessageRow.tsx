@@ -993,6 +993,10 @@ export function MessageRow({
           className="inset-x-0 bottom-0 top-auto max-w-none translate-x-0 translate-y-0 rounded-t-2xl rounded-b-none pb-6 sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-w-sm sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
         >
           <DialogTitle>{t("messages.actions")}</DialogTitle>
+          {/* ホバーのない端末では連投の続きの時刻を行内に出せないので、操作シートで確かめられるようにする。 */}
+          <time className="text-xs text-muted-foreground tabular-nums" dateTime={dateTime}>
+            {title}
+          </time>
           {canReact ? (
             <RecentReactions
               values={recentEmojis}
