@@ -44,6 +44,7 @@ export function RailNavigation({
   notifications,
   catchUp,
   apps,
+  update,
   onboarding,
   account,
 }: {
@@ -52,6 +53,8 @@ export function RailNavigation({
   notifications: ReactNode;
   catchUp: ReactNode;
   apps: ReactNode;
+  /** 新しい版があるときだけ出すアイコン。ツアーの上に置く。 */
+  update?: ReactNode;
   onboarding: ReactNode;
   account: ReactNode;
 }) {
@@ -62,7 +65,7 @@ export function RailNavigation({
   return (
     <nav
       aria-label={t("nav.main")}
-      className="flex w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar pb-3 md:w-16"
+      className="flex w-14 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r bg-sidebar pb-3 md:w-16"
     >
       <PaneHeader className="mb-1 w-full justify-center px-0">
         {renderLogo ? renderLogo(logo) : logo}
@@ -80,6 +83,7 @@ export function RailNavigation({
       ) : null}
 
       <div className="mt-auto flex flex-col items-center gap-2">
+        {update}
         {onboarding}
         <Link
           to="/settings"

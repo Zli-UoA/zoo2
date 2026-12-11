@@ -6,6 +6,7 @@ import { expect, screen, userEvent, within, waitFor } from "storybook/test";
 import { http, HttpResponse } from "msw";
 
 import { StoryShell } from "../../../.storybook/shell";
+import { setAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { LeftRail } from "./LeftRail";
 
 const meta = {
@@ -116,4 +117,25 @@ export const AboutZooUnknownVersion: Story = {
       await expect(within(dialog).getByText("バージョン: 不明", { exact: true })).toBeVisible();
     });
   }),
+};
+
+export const UpdateAvailable: Story = {
+  beforeEach: () => {
+    setAppUpdateAvailable(true);
+    return () => setAppUpdateAvailable(false);
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const update = within(canvasElement).getByRole("button", {
+      name: "新しい版の画面があります - 再読み込み",
+    });
+    await expect(update).toBeVisible();
+    // 下側のグループで、設定リンクの上に並ぶ (ツアーのあるアプリ内ではツアーの上)。
+    const settings = within(canvasElement).getByRole("link", { name: "Zoo設定" });
+    await expect(update.compareDocumentPosition(settings)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  }),
+};
+
+export const UpdateAvailableMobile: Story = {
+  ...UpdateAvailable,
+  globals: { viewport: { value: "mobile" } },
 };

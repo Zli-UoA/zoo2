@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } 
 import { AppDialogHost } from "../chat/AppDialogHost";
 import { NotificationsButton } from "../chat/NotificationsButton";
 import { CatchUpButton } from "../chat/CatchUpButton";
+import { AppUpdateButton } from "../pwa/AppUpdateNotice";
 import { RailNavigation } from "./RailNavigation";
 
 /**
@@ -56,6 +57,7 @@ export function LeftRail() {
       notifications={<NotificationsButton />}
       catchUp={<CatchUpButton />}
       apps={<AppDialogHost />}
+      update={<AppUpdateButton />}
       onboarding={<OnboardingButton />}
       account={
         profileUrl ? (
