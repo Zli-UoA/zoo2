@@ -411,17 +411,22 @@ async fn get_attachment_url(
     )
     .await?;
 
-    use super::home_images::{THUMBNAIL_EDGE, THUMBNAIL_MIME, stored_thumbnail_key};
+    use super::home_images::{THUMBNAIL_EDGE, THUMBNAIL_MIME, cached_stored_thumbnail_key};
     let thumbnail = if attachment
         .width
         .unwrap_or_default()
         .max(attachment.height.unwrap_or_default())
         > THUMBNAIL_EDGE as i32
     {
-        stored_thumbnail_key(
+        cached_stored_thumbnail_key(
             &state.s3_client,
             &state.config.s3.bucket,
             &attachment.storage_key,
+            original_is_immutable(
+                &attachment,
+                now_utc_millis(),
+                state.config.s3.presigned_put_expiry_secs,
+            ),
         )
         .await
     } else {
@@ -459,9 +464,74 @@ async fn get_attachment_url(
     )))
 }
 
+/// Whether the attachment's original object can no longer be replaced. Uploads go through a
+/// presigned PUT URL issued together with the row, so once that URL has expired only the server
+/// writes the object. Objects under `home-images/` are written by the server itself.
+fn original_is_immutable(
+    attachment: &Attachment,
+    now: jiff::civil::DateTime,
+    presigned_put_expiry_secs: u64,
+) -> bool {
+    if attachment.storage_key.starts_with("home-images/") {
+        return true;
+    }
+    // One extra minute absorbs clock differences between the backend and the database.
+    let Ok(window) = jiff::Span::new()
+        .seconds(presigned_put_expiry_secs as i64)
+        .checked_add(jiff::Span::new().minutes(1))
+    else {
+        return false;
+    };
+    attachment
+        .created_at
+        .checked_add(window)
+        .is_ok_and(|closed_at| closed_at < now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attachment(storage_key: &str, created_at: jiff::civil::DateTime) -> Attachment {
+        Attachment {
+            id: Uuid::new_v4().to_string(),
+            message_id: Some(Uuid::new_v4().to_string()),
+            uploader_id: "user".into(),
+            channel_id: Uuid::new_v4().to_string(),
+            file_name: "photo.png".into(),
+            file_size: 1,
+            content_type: "image/png".into(),
+            storage_key: storage_key.into(),
+            is_sensitive: false,
+            width: Some(2000),
+            height: Some(1000),
+            blurhash: None,
+            created_at,
+        }
+    }
+
+    #[test]
+    fn original_is_immutable_only_after_the_upload_url_expires() {
+        let created = jiff::civil::date(2026, 12, 1).at(12, 0, 0, 0);
+        let uploaded = attachment("attachments/c/a", created);
+        let expiry = 900;
+        assert!(!original_is_immutable(&uploaded, created, expiry));
+        assert!(!original_is_immutable(
+            &uploaded,
+            created.checked_add(jiff::Span::new().seconds(900)).unwrap(),
+            expiry
+        ));
+        assert!(original_is_immutable(
+            &uploaded,
+            created.checked_add(jiff::Span::new().seconds(961)).unwrap(),
+            expiry
+        ));
+        assert!(original_is_immutable(
+            &attachment("home-images/x", created),
+            created,
+            expiry
+        ));
+    }
 
     #[test]
     fn test_validate_upload_mime_valid() {
