@@ -80,15 +80,21 @@ make tui-dev
 
 ## 停止と DB・マイグレーション操作
 
-### コンテナの停止・再起動
+### コンテナの停止・再開・再起動
 
-PostgreSQL・ElectricSQL・RustFS のコンテナを停止します。データボリュームは保持されます。
+PostgreSQL・ElectricSQL・RustFS のコンテナを停止・削除します。データボリュームは保持されます。
 
 ```bash
 make db-down
 ```
 
-コンテナを再起動する場合は次を実行します。
+`make db-down` で停止した後にローカル開発を再開する場合は、保持されたデータボリュームを使ってコンテナを再作成する `make db-up` を実行します。
+
+```bash
+make db-up
+```
+
+起動中のコンテナをそのまま再起動する場合は次を実行します（`make db-down` で削除したコンテナは再作成しません）。
 
 ```bash
 make db-restart
