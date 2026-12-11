@@ -118,6 +118,36 @@ struct CallVideoQualityTests {
         #expect(quality.push(sample(3, loss: 0.05)) == .medium)
     }
 
+    @Test("最小 RTT は直近 3 分の値から取る。経路が変わったら捨てる")
+    func minRttWindow() {
+        var quality = CallLinkQuality()
+        for index in 0..<3 { _ = quality.push(sample(index, loss: 0, rtt: 10)) }
+        // 3 分（90 回）より古い 10 ms は使わない
+        for index in 3..<103 { _ = quality.push(sample(index, loss: 0, rtt: 170)) }
+        #expect(quality.reading?.grade == .good)
+        #expect(quality.level == .high)
+
+        var moved = CallLinkQuality()
+        var a = sample(0, loss: 0, rtt: 10); a.pathId = "a"
+        var b = sample(1, loss: 0, rtt: 10); b.pathId = "a"
+        var c = sample(2, loss: 0, rtt: 170); c.pathId = "b"
+        _ = moved.push(a); _ = moved.push(b); _ = moved.push(c)
+        #expect(moved.reading?.rttRiseMs == 0)
+    }
+
+    @Test("CPU の制限は回線の悪化と数えない。帯域の制限が混ざっていれば悪い")
+    func cpuLimitation() {
+        var prev = sample(0, loss: 0)
+        prev.bytesSent = 0
+        var next = sample(1, loss: 0)
+        next.bytesSent = 500_000
+        next.availableOutgoingBitrate = 500_000
+        next.limitation = .cpu
+        #expect(CallLinkGrading.grade(prev, next, minRttMs: 50).grade != .bad)
+        next.bandwidthLimited = true
+        #expect(CallLinkGrading.grade(prev, next, minRttMs: 50).grade == .bad)
+    }
+
     @Test("相手の数と CPU で段階を抑え、Web と同じ表で設定する")
     func encodings() {
         #expect(CallVideoQuality.effectiveLevel(.high, peerCount: 2) == .high)

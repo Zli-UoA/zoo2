@@ -992,8 +992,18 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    */
   const videoPeerCount = () => {
     let n = 0;
-    for (const entry of peersRef.current.values())
-      if (entry.video && !(entry.remotePause?.camera && entry.remotePause.screen)) n++;
+    for (const entry of peersRef.current.values()) {
+      const video = entry.video;
+      // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は、
+      // エンコードしていないので数えない。一時的な disconnected は数える（数が揺れると、ほかの相手の段も揺れる）
+      const state = entry.pc.connectionState;
+      if (
+        video &&
+        (state === "connected" || state === "disconnected") &&
+        VIDEO_SLOTS.some((slot) => video[slot].sender.track && !entry.remotePause?.[slot])
+      )
+        n++;
+    }
     return n;
   };
 

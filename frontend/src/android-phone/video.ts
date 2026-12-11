@@ -16,7 +16,12 @@ import {
   type TileQuality,
   sampleLink,
 } from "../lib/call/media-quality";
-import { applyVideoEncoding, CAMERA_CAPTURE, type VideoSlot } from "../lib/call/rtc-video";
+import {
+  applyVideoEncoding,
+  CAMERA_CAPTURE,
+  VIDEO_SLOTS,
+  type VideoSlot,
+} from "../lib/call/rtc-video";
 
 export type CameraFacing = "user" | "environment";
 
@@ -344,12 +349,15 @@ export class AndroidVideo {
    * 数えない（Web と同じ）。
    */
   private encodingPeerCount(): number {
-    return this.media
-      .videoPeers()
-      .filter(
-        ({ id }) =>
-          !(this.media.videoPausedBy(id, "camera") && this.media.videoPausedBy(id, "screen")),
-      ).length;
+    // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は数えない。
+    // 一時的な disconnected は数える（Web の videoPeerCount と同じ）
+    return this.media.videoPeers().filter(({ id, pc, video }) => {
+      const state = pc.connectionState;
+      return (
+        (state === "connected" || state === "disconnected") &&
+        VIDEO_SLOTS.some((slot) => video[slot].sender.track && !this.media.videoPausedBy(id, slot))
+      );
+    }).length;
   }
 
   /**

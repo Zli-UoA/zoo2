@@ -725,3 +725,102 @@ describe("explainSendLevel", () => {
     expect(explainSendLevel("audio", 3, true)).toEqual({ level: "audio", reasons: ["link"] });
   });
 });
+
+describe("min RTT window", () => {
+  it("forgets an old low RTT, so a link that moved is not bad for ever", () => {
+    const q = new LinkQuality();
+    // 10 ms for a while, then the path becomes 170 ms with no loss (a relay, say)
+    let r = feed(
+      q,
+      Array.from({ length: 3 }, () => ({ lost: 0, rttMs: 10 })),
+    );
+    r = feed(
+      q,
+      Array.from({ length: 100 }, () => ({ lost: 0, rttMs: 170 })),
+      r.end,
+    );
+    // After the 3-minute window only 170 ms is left, so the rise is 0 and the link is good again
+    expect(q.reading?.grade).toBe("good");
+    expect(q.level).toBe("high");
+  });
+  it("resets on a new candidate pair at once", () => {
+    const q = new LinkQuality();
+    let at = 0;
+    const push = (pathId: string, rttMs: number) => {
+      at += 2000;
+      q.push(
+        sample({
+          at,
+          pathId,
+          packetsSent: at / 20,
+          reports: { rv: { seq: at, fractionLost: 0 } },
+          rtts: { rv: { seq: at, rttMs } },
+        }),
+      );
+    };
+    push("a", 10);
+    push("a", 10);
+    push("b", 170);
+    push("b", 170);
+    expect(q.reading?.rttRiseMs).toBe(0);
+  });
+});
+
+describe("CPU limitation", () => {
+  it("is not counted as a starved link", () => {
+    const prev = sample({ at: 0, packetsSent: 0, bytesSent: 0 });
+    const next = (limitation: LinkSample["limitation"]) =>
+      sample({
+        at: 2000,
+        packetsSent: 100,
+        bytesSent: 500_000, // 2 Mbps
+        availableOutgoingBitrate: 500_000,
+        limitation,
+        reports: {},
+      });
+    expect(gradeLink(prev, next("cpu"), 50).grade).not.toBe("bad");
+    expect(gradeLink(prev, next("other"), 50).grade).toBe("bad");
+  });
+});
+
+describe("sampleLink path id", () => {
+  const pair = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: "candidate-pair",
+    nominated: true,
+    state: "succeeded",
+    ...extra,
+  });
+  it("takes the transport's selected pair over the last nominated one", () => {
+    const s = sampleLink(
+      [pair("p1"), pair("p2"), { id: "t", type: "transport", selectedCandidatePairId: "p1" }],
+      0,
+    );
+    expect(s.pathId).toBe("p1");
+  });
+  it("takes a pair marked selected (Firefox) when there is no transport", () => {
+    const s = sampleLink([pair("p1", { selected: true }), pair("p2")], 0);
+    expect(s.pathId).toBe("p1");
+  });
+  it("falls back to the last nominated pair", () => {
+    expect(sampleLink([pair("p1"), pair("p2")], 0).pathId).toBe("p2");
+  });
+});
+
+describe("mixed limitation", () => {
+  it("grades bad when one stream is bandwidth-limited and another CPU-limited", () => {
+    const s = sampleLink(
+      [
+        { id: "c", type: "outbound-rtp", kind: "video", qualityLimitationReason: "cpu" },
+        { id: "v", type: "outbound-rtp", kind: "video", qualityLimitationReason: "bandwidth" },
+      ],
+      2000,
+    );
+    expect(s.limitation).toBe("cpu");
+    expect(s.bandwidthLimited).toBe(true);
+    const prev = sample({ at: 0 });
+    const reading = gradeLink(prev, { ...s, rttMs: 50 }, 50);
+    expect(reading.grade).toBe("bad");
+    expect(reading.cpuLimited).toBe(true);
+  });
+});

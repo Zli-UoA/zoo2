@@ -723,7 +723,14 @@ final class NativeCallMedia: NSObject, CallMedia {
         applyVideoEncoding(id, peer: peer)
     }
 
-    private var videoPeerCount: Int { peers.values.filter { $0.video != nil && !$0.cameraPaused }.count }
+    /// カメラをエンコードしている相手の数（Web の `videoPeerCount`）。まだつながっていない・切れた相手は数えない。
+    /// 一時的な disconnected は数える（数が揺れると、ほかの相手の段階も揺れる）。
+    private var videoPeerCount: Int {
+        peers.values.filter {
+            $0.video != nil && !$0.cameraPaused
+                && ($0.connection.connectionState == .connected || $0.connection.connectionState == .disconnected)
+        }.count
+    }
 
     /// 段階に合わせて、相手へのカメラの送信を設定する（docs/calls.md「通信状況に応じた調整」）。
     private func applyVideoEncoding(_ id: String, peer: Peer) {
