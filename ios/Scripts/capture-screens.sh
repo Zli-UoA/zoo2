@@ -66,13 +66,29 @@ if [[ "${#missing[@]}" -ne 0 || "$count" -ne "${#names[@]}" ]]; then
   echo "撮影した画像が想定と違います（$count 枚。不足: ${missing[*]:-なし}）。結果: $result" >&2
   exit 1
 fi
+# 置き換えを始める前に、画像の名前がディレクトリー（へのリンク）になっていないかを確かめる。
+# mv がその中へ移してしまい、画像を開けないまま成功したように見えるため。
 for name in "${names[@]}"; do
+  if [[ -d "$out/$name.png" ]]; then
+    echo "出力先の $out/$name.png がディレクトリーです。名前を変えるか削除してから撮影してください。" >&2
+    exit 1
+  fi
+done
+# 新しく作る画像の権限は、実行者の umask に従う。
+new_mode="$(printf '%o' $(( 0666 & ~$(umask) )))"
+for name in "${names[@]}"; do
+  dest="$out/$name.png"
+  # 既存の画像（リンクならリンク先）の権限を引き継ぐ。stat は GNU と BSD（macOS）で書式の指定が違う。
+  mode="$new_mode"
+  if [[ -f "$dest" ]]; then
+    mode="$(stat -L -c %a "$dest" 2>/dev/null || stat -L -f %Lp "$dest")"
+  fi
   # 同じディレクトリーの一時ファイルにコピーしてから名前を置き換える。
   # 出力先の同名ファイルがシンボリックリンクでも、リンク先は書き換えない。
   tmp="$(mktemp "$out/.$name.XXXXXX")"
   cp "$stage/$name.png" "$tmp"
-  chmod 644 "$tmp"
-  mv -f "$tmp" "$out/$name.png"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$dest"
 done
 rm -rf "$stage"
 echo "撮影した画像: ${#names[@]} 枚（$out）"
