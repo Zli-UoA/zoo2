@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(async () => {}),
   retryDeletion: vi.fn(async () => {}),
   claimAttachmentImages: vi.fn(async (_namespace: string) => {}),
+  reclaimAttachmentImages: vi.fn(async (_namespace: string) => {}),
 }));
 vi.mock("../../lib/pwa/worker-registration", () => ({
   canOpenCachedShell: mocks.canOpenCachedShell,
@@ -69,6 +70,7 @@ vi.mock("../../lib/offline/persistence", () => ({
 }));
 vi.mock("../../lib/pwa/attachment-image-cache", () => ({
   forgetAttachmentImagesOfOtherAccount: mocks.claimAttachmentImages,
+  reclaimAttachmentImages: mocks.reclaimAttachmentImages,
 }));
 vi.mock("../layout/ShellSkeleton", () => ({ ShellSkeleton: () => <p>Loading</p> }));
 
@@ -94,6 +96,8 @@ beforeEach(() => {
   mocks.retryDeletion.mockResolvedValue(undefined);
   mocks.claimAttachmentImages.mockReset();
   mocks.claimAttachmentImages.mockResolvedValue(undefined);
+  mocks.reclaimAttachmentImages.mockReset();
+  mocks.reclaimAttachmentImages.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -228,6 +232,8 @@ it("does not claim the attachment image cache again when only retrying storage",
   await screen.findByRole("button", { name: "Retry storage" });
   expect(mocks.open).toHaveBeenCalledTimes(2);
   expect(mocks.claimAttachmentImages).toHaveBeenCalledExactlyOnceWith(owner);
+  // 削除の再試行で消えていたときだけ置き直す確認は、所有者を奪わない関数に任せる。
+  expect(mocks.reclaimAttachmentImages).toHaveBeenCalledExactlyOnceWith(owner);
 });
 
 it("waits for user resolution before opening storage and mounting interactive children", async () => {

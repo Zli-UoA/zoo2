@@ -52,7 +52,10 @@ import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
 import { Button } from "../ui/button";
 import { ShellSkeleton } from "../layout/ShellSkeleton";
-import { forgetAttachmentImagesOfOtherAccount } from "../../lib/pwa/attachment-image-cache";
+import {
+  forgetAttachmentImagesOfOtherAccount,
+  reclaimAttachmentImages,
+} from "../../lib/pwa/attachment-image-cache";
 
 interface ReadyState {
   config: AppConfig;
@@ -190,9 +193,15 @@ export function OfflineProvider({
       // 今のアカウントの印を置く（#945）。逆の順だと、再試行がこの印とタブのアカウントを消してしまう。
       // 置くのは、このタブの初期化時とアカウントが変わったときだけ。同じアカウントで保存を再試行した
       // だけなら、別のタブが別のアカウントで置いた所有者を奪わない。
-      if (!cancelled && namespace !== "anonymous" && claimedImageOwner.current !== namespace) {
-        claimedImageOwner.current = namespace;
-        void forgetAttachmentImagesOfOtherAccount(namespace);
+      if (!cancelled && namespace !== "anonymous") {
+        if (claimedImageOwner.current !== namespace) {
+          claimedImageOwner.current = namespace;
+          void forgetAttachmentImagesOfOtherAccount(namespace);
+        } else {
+          // 同じアカウントでの保存の再試行。上の削除の再試行で消えていれば置き直す（別のアカウントの
+          // 所有者は奪わない）。
+          void reclaimAttachmentImages(namespace);
+        }
       }
       const initialShell = startupShell.current;
       const shell = await initialShell;
