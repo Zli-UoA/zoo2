@@ -166,12 +166,6 @@ export function OfflineProvider({
     if (canUseCollections) enableFeedCache(namespace);
   }, [canUseCollections, namespace]);
 
-  // アカウントを切り替えたら、前のアカウントで覚えた添付画像を消し、今のアカウントの印を置く（#945）。
-  useEffect(() => {
-    if (canUseCollections && namespace !== "anonymous")
-      void forgetAttachmentImagesOfOtherAccount(namespace);
-  }, [canUseCollections, namespace]);
-
   useEffect(() => {
     let cancelled = false;
     // 同じユーザーの保存再試行中は、入力を含むデータ画面をマウントしたままにする。
@@ -190,6 +184,10 @@ export function OfflineProvider({
         pendingDeletion.current = null;
       });
       await pendingDeletion.current;
+      // 前回のログアウトの削除（再試行）を済ませてから、前のアカウントで覚えた添付画像を消し、
+      // 今のアカウントの印を置く（#945）。逆の順だと、再試行がこの印とタブのアカウントを消してしまう。
+      if (!cancelled && namespace !== "anonymous")
+        void forgetAttachmentImagesOfOtherAccount(namespace);
       const initialShell = startupShell.current;
       const shell = await initialShell;
       if (shell === "reloading" || cancelled) return;

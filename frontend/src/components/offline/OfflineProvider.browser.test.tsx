@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => ({
   reload: vi.fn(async () => false),
   open: vi.fn(async () => ({ persistence: {} })),
   remove: vi.fn(async () => {}),
+  retryDeletion: vi.fn(async () => {}),
+  claimAttachmentImages: vi.fn(async (_namespace: string) => {}),
 }));
 vi.mock("../../lib/pwa/worker-registration", () => ({
   canOpenCachedShell: mocks.canOpenCachedShell,
@@ -61,9 +63,12 @@ vi.mock("../../lib/currentUser", () => ({
 vi.mock("../../lib/electric/collections", () => ({ getCollections: () => ({}) }));
 vi.mock("../../lib/offline/persistence", () => ({
   openOfflinePersistence: mocks.open,
-  retryPendingOfflineDeletion: async () => {},
+  retryPendingOfflineDeletion: mocks.retryDeletion,
   removeOfflineDatabase: mocks.remove,
   OfflinePersistenceUnavailableError: class extends Error {},
+}));
+vi.mock("../../lib/pwa/attachment-image-cache", () => ({
+  forgetAttachmentImagesOfOtherAccount: mocks.claimAttachmentImages,
 }));
 vi.mock("../layout/ShellSkeleton", () => ({ ShellSkeleton: () => <p>Loading</p> }));
 
@@ -85,6 +90,10 @@ beforeEach(() => {
   mocks.prepare.mockResolvedValue(undefined);
   mocks.reload.mockReset();
   mocks.reload.mockResolvedValue(false);
+  mocks.retryDeletion.mockReset();
+  mocks.retryDeletion.mockResolvedValue(undefined);
+  mocks.claimAttachmentImages.mockReset();
+  mocks.claimAttachmentImages.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -171,6 +180,33 @@ it("resolves the current user again after reconnecting from an offline startup",
   await screen.findByRole("button", { name: "Cached channel" });
   expect(mocks.ensureLoaded).toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("claims the attachment image cache for the account only after the pending logout deletion", async () => {
+  let finishDeletion = () => {};
+  mocks.retryDeletion.mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishDeletion = resolve;
+    }),
+  );
+  mocks.state = {
+    currentUserId: "user-a",
+    isLoading: false,
+    isAdmin: false,
+    me: null,
+    error: null,
+  };
+  render(
+    <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  await act(async () => {});
+  // 前回のログアウトの削除を再試行している間は、今のアカウントの印を置かない（再試行が消すため）。
+  expect(mocks.retryDeletion).toHaveBeenCalled();
+  expect(mocks.claimAttachmentImages).not.toHaveBeenCalled();
+  await act(async () => finishDeletion());
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledWith("user-user-a");
 });
 
 it("waits for user resolution before opening storage and mounting interactive children", async () => {

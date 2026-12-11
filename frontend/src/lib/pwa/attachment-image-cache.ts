@@ -78,10 +78,17 @@ export async function forgetAttachmentImages(attachmentId: string): Promise<void
       await storage.delete(ATTACHMENT_IMAGE_CACHE);
       return;
     }
+    // 本体と、その添付の発行の印を消す。削除の印が（期限で）なくなっても、有効な発行の印が残って
+    // いなければ SW は本体を保存し直さない（`/url` は 403/404 なので、新しい発行の印もできない）。
     const suffixes = [`/${id}`, `/${id}.thumbnail.webp`];
     for (const request of await cache.keys()) {
-      if (request.url.startsWith(ATTACHMENT_IMAGE_META)) continue;
-      const path = new URL(request.url).pathname.toLowerCase();
+      const target = request.url.startsWith(ISSUED_MARK)
+        ? new URL(request.url).searchParams.get("url")
+        : request.url.startsWith(ATTACHMENT_IMAGE_META)
+          ? null
+          : request.url;
+      if (!target) continue;
+      const path = new URL(target).pathname.toLowerCase();
       if (suffixes.some((suffix) => path.endsWith(suffix))) await cache.delete(request);
     }
   } catch {
@@ -133,7 +140,14 @@ async function pruneExpiredAttachmentImages(cache: Cache) {
       : request.url.startsWith(FORGOTTEN_MARK)
         ? !(now - savedAt < FORGOTTEN_TTL_MS)
         : !(now - savedAt < MAX_AGE_MS);
-    if (expired) await cache.delete(request);
+    if (!expired) continue;
+    // 読んでから消すまでに、削除の印が書き直されていたら（同じ添付がまた 403/404）、消さない。
+    if (request.url.startsWith(FORGOTTEN_MARK)) {
+      const latest = await cache.match(request);
+      if (latest?.headers.get("x-zoo-cached-at") !== response.headers.get("x-zoo-cached-at"))
+        continue;
+    }
+    await cache.delete(request);
   }
 }
 

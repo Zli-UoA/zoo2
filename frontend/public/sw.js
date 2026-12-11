@@ -628,7 +628,14 @@ async function pruneExpiredAttachmentImages(cache) {
       : key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)
         ? now - Number(response.headers.get("x-zoo-cached-at")) >= ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS
         : !isFreshAttachmentImage(response, now);
-    if (expired) await cache.delete(key);
+    if (!expired) continue;
+    // 読んでから消すまでに、削除の印が書き直されていたら（同じ添付がまた 403/404）、消さない。
+    if (key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)) {
+      const latest = await cache.match(key);
+      if (latest?.headers.get("x-zoo-cached-at") !== response.headers.get("x-zoo-cached-at"))
+        continue;
+    }
+    await cache.delete(key);
   }
 }
 

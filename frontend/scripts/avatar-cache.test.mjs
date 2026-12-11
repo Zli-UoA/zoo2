@@ -302,6 +302,18 @@ try {
   // `/url` が 403/404 を返した添付は、覚えた画像を消し、その後も覚えない。
   await pageCall("forgetAttachmentImages", attachmentId);
   assert.equal(await cachedAttachments(), 0);
+  // その添付の発行の印も消す（削除の印が期限でなくなっても、本体を保存し直さないように）。
+  assert.equal(
+    await page.evaluate(
+      async (id) =>
+        (await (await caches.open("zoo-attachment-images-v1")).keys()).filter(
+          (request) => request.url.includes("/issued?") && request.url.includes(id),
+        ).length,
+      attachmentId,
+    ),
+    0,
+    "issued marks of a forgotten attachment are removed",
+  );
   assert.equal(await loadAttachment("third"), 96);
   assert.equal(attachmentRequests(), 4, "a forgotten attachment is fetched again");
   // 発行の印の期限が切れた URL にも返さない（期限切れの印は記録しない）。
