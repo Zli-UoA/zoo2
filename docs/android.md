@@ -110,6 +110,7 @@ Homeのタイムライン選択には横スクロール可能なタブ、更新�
 320dpと600dpのナビゲーション、明暗テーマ、文字倍率180%での日本語入力、タッチ領域と無効状態、
 エラーからの再試行を検査します。キャプチャは `frontend-compose/build/reports/ui/` に保存し、
 CIの `zoo-android-test-reports` artifactにテストレポートと一緒に収録します。
+`ui-preview` のキャプチャのうちmainと違うものは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
 キャプチャは確認用で、自動の画像差分判定や実機のTalkBack検証ではありません。
 
 ### MFM 本文
