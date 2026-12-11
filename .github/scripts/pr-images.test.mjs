@@ -286,8 +286,9 @@ test('failed runs post changed images but do not report removals', async () => {
   });
   await publish({github, context: context(runPayload({conclusion: 'failure'})), core: core(), config});
   const body = state.comments[0].body;
-  assert.match(body, /変更 1・追加 0・削除 0/);
+  assert.match(body, /変更 1・追加 0・削除 未判定/);
   assert.match(body, /削除は判定していません/);
+  assert.doesNotMatch(body, /main との差分はありません/);
   assert.doesNotMatch(body, /later\.png/);
 });
 
@@ -316,4 +317,30 @@ test('cleanup keeps images whose comment could not be updated and fails for a re
   const event = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 7}}};
   await assert.rejects(cleanup({github, context: event, core: core(), config}), /re-run/);
   assert.ok(state.branch.sha === 'c0' || state.branch.files.has('pr/7/android/2026-12-12-1-1/after/a.png'));
+});
+
+test('a failed run with no visible changes does not claim there is no difference', async () => {
+  const {github, state} = fakeGitHub({
+    artifacts: {100: [artifact(1)], 101: [artifact(3)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old', 'b.png': 'b'}), 3: androidZip({'home.png': 'old'})},
+  });
+  await publish({github, context: context(runPayload()), core: core(), config});
+  await publish({github, context: context(runPayload({id: 101, conclusion: 'failure'})), core: core(), config});
+  const body = state.comments[0].body;
+  assert.match(body, /撮影できた画像に、main からの変更・追加はありません/);
+  assert.doesNotMatch(body, /main との差分はありません/);
+});
+
+test('images excluded on either side are reported by name, even when nothing else changed', async () => {
+  const small = {...config, maxImageBytes: 40};
+  const {github, state} = fakeGitHub({
+    artifacts: {100: [artifact(1)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'h', 'same.png': 's'}), 2: androidZip({'home.png': 'x'.repeat(64), 'same.png': 's'})},
+  });
+  const result = await publish({github, context: context(runPayload()), core: core(), config: small});
+  assert.equal(result.posted, 7);
+  const body = state.comments[0].body;
+  assert.match(body, /比較対象外（1）/);
+  assert.match(body, /`home\.png`/);
+  assert.match(body, /変更 0・追加 0・削除 0・変更なし 1/);
 });

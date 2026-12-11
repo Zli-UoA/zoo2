@@ -140,12 +140,17 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
   const lines = [start(source.key), `### ${source.label}`, ''];
   const sha = run.head_sha.slice(0, 7);
   const from = `[${run.name} #${run.run_number}](${run.html_url}) の \`${source.artifact}\`（\`${sha}\`）`;
-  const counts = `変更 ${diff.changed.length}・追加 ${diff.added.length}・削除 ${diff.removed.length}・変更なし ${diff.unchanged}`;
+  const removed = diff.removedUnknown ? '未判定' : String(diff.removed.length);
+  const counts = `変更 ${diff.changed.length}・追加 ${diff.added.length}・削除 ${removed}・変更なし ${diff.unchanged}`;
   lines.push(baseline
     ? `${from}を、main の [${run.name} #${baseline.run_number}](${baseline.html_url}) と比べました。${counts}。`
     : `${from}を貼ります。main の比較元の成果物が見つからないため、すべてを追加として扱いました。${counts}。`);
-  if (!diff.changed.length && !diff.added.length && !diff.removed.length) lines.push('', 'main との差分はありません。');
-  if (diff.removedUnknown) lines.push('', `この実行は成功していない（\`${run.conclusion}\`）ため、撮影が途中で止まった可能性があります。削除は判定していません。`);
+  if (diff.removedUnknown) {
+    lines.push('', `この実行は成功していない（\`${run.conclusion}\`）ため、撮影が途中で止まった可能性があります。判定したのは撮影できた画像だけで、削除は判定していません。`);
+    if (!diff.changed.length && !diff.added.length) lines.push('', '撮影できた画像に、main からの変更・追加はありません。');
+  } else if (!diff.changed.length && !diff.added.length && !diff.removed.length) {
+    lines.push('', 'main との差分はありません。');
+  }
   if (plan.changed.length) {
     lines.push('', `<details open><summary>変更（${diff.changed.length}）</summary>`, '', '| 画像 | main | この PR |', '| --- | --- | --- |');
     for (const name of plan.changed) lines.push(`| \`${name}\` | ${img(urls.before(name), `main: ${name}`)} | ${img(urls.after(name), name)} |`);
@@ -164,7 +169,7 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
   }
   if (plan.omitted) lines.push('', `表示の上限（${config.maxImages} 枚）を超えた ${plan.omitted} 枚は省きました。すべての画像は[成果物](${artifactUrl})にあります。`);
   if (skipped.length) {
-    lines.push('', `<details><summary>比較対象外（${skipped.length}）</summary>`, '', `PNG でないか、${Math.round(config.maxImageBytes / 1048576)} MiB を超えるため、比べていない画像です。`, '');
+    lines.push('', `<details><summary>比較対象外（${skipped.length}）</summary>`, '', `PR と main のどちらかで、PNG でないか ${Math.round(config.maxImageBytes / 1048576)} MiB を超えるため、比べていない画像です。`, '');
     for (const name of skipped.slice(0, config.maxRemovedNames)) lines.push(`- \`${name}\``);
     if (skipped.length > config.maxRemovedNames) lines.push(`- ほか ${skipped.length - config.maxRemovedNames} 件`);
     lines.push('', '</details>');
@@ -353,7 +358,8 @@ export async function publish({github, context, core, config = loadConfig(), now
     }
     const diff = diffImages(current.images, baseline, {excluded, judgeRemoved: run.conclusion === 'success'});
     const comment = await findComment(github, repo, pr.number);
-    const hasDiff = diff.changed.length + diff.added.length + diff.removed.length > 0;
+    // 比較対象外の画像も、比べられなかったことを伝えるため、差分と同じように報告する。
+    const hasDiff = diff.changed.length + diff.added.length + diff.removed.length + excluded.size > 0;
     // 差分がなく、まだ何も貼っていなければ、コメントもブランチも作らない。
     if (!hasDiff && !hasSection(comment?.body, source.key)) return skip('no image differences');
     const prefix = prPrefix(pr.number, source.key);
@@ -385,7 +391,7 @@ export async function publish({github, context, core, config = loadConfig(), now
       after: name => imageUrl(repo, config.branch, `${dir}after/${name}`),
     };
     const artifactUrl = `${run.html_url}/artifacts/${artifact.id}`;
-    const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: current.skipped, config});
+    const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: [...excluded].sort(), config});
     await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
     await updateBranch({
       github, repo, branch: config.branch,
