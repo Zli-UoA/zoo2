@@ -149,7 +149,7 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
     lines.push('', `この実行は成功していない（\`${run.conclusion}\`）ため、撮影が途中で止まった可能性があります。判定したのは撮影できた画像だけで、削除は判定していません。`);
     if (!diff.changed.length && !diff.added.length) lines.push('', '撮影できた画像に、main からの変更・追加はありません。');
   } else if (!diff.changed.length && !diff.added.length && !diff.removed.length) {
-    lines.push('', 'main との差分はありません。');
+    lines.push('', skipped.length ? '比較できた画像に、main との差分はありません。' : 'main との差分はありません。');
   }
   if (plan.changed.length) {
     lines.push('', `<details open><summary>変更（${diff.changed.length}）</summary>`, '', '| 画像 | main | この PR |', '| --- | --- | --- |');

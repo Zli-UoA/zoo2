@@ -343,4 +343,6 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.match(body, /比較対象外（1）/);
   assert.match(body, /`home\.png`/);
   assert.match(body, /変更 0・追加 0・削除 0・変更なし 1/);
+  assert.match(body, /比較できた画像に、main との差分はありません/);
+  assert.doesNotMatch(body, /\nmain との差分はありません/);
 });
