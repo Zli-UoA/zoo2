@@ -13,9 +13,16 @@ class NotificationActionsTest {
         val errors = mutableListOf<String>()
         private var sequence = 0
         var response: suspend (String, String, Row) -> Unit = { _, _, _ -> }
+        var canReply = true
+        /** 認証ヘッダーを待つ間に起きることを、`beforeSend` の前に差し込む。 */
+        var beforeHeaders: () -> Unit = {}
         val actions = NotificationActions(shown,
-            request = { path, method, body -> calls += Triple(path, method, body); response(path, method, body) },
-            uuid = { "reply-${++sequence}" }, canReply = { true }, replyParent = { "root" },
+            request = { path, method, body, beforeSend ->
+                beforeHeaders()
+                beforeSend?.invoke()
+                calls += Triple(path, method, body); response(path, method, body)
+            },
+            uuid = { "reply-${++sequence}" }, canReply = { canReply }, replyParent = { "root" },
             showError = { _, key -> errors += key }, dismiss = { shown.remove(it) })
     }
 
@@ -115,5 +122,22 @@ class NotificationActionsTest {
         f.shown.clear()
         job.join()
         assertTrue(f.errors.isEmpty())
+    }
+
+    @Test fun replyIsNotSentWhenTheChannelTurnsOutEncryptedWhileWaitingForHeaders() = runTest {
+        val f = Fixture()
+        f.beforeHeaders = { f.canReply = false }
+        f.actions.receive("notice", "reply", "secret text")
+        assertTrue(f.calls.isEmpty(), "No request may carry the plaintext body: ${f.calls}")
+        assertFalse(f.actions.hasReplied("notice"))
+        assertEquals(listOf("e2ee.sendUnavailable"), f.errors)
+    }
+
+    @Test fun replyToAChannelAlreadyKnownEncryptedIsRejectedBeforeAnyRequest() = runTest {
+        val f = Fixture()
+        f.canReply = false
+        f.actions.receive("notice", "reply", "secret text")
+        assertTrue(f.calls.isEmpty())
+        assertEquals(listOf("e2ee.sendUnavailable"), f.errors)
     }
 }

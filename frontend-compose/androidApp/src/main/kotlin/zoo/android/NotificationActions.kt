@@ -6,7 +6,8 @@ import zoo.*
 /** Session-owned action state; errors only update notifications which are still shown. */
 internal class NotificationActions(
     private val shown: Map<String, Row>,
-    private val request: suspend (String, String, Row) -> Unit,
+    /** 最後の引数は、認証ヘッダーを得たあと HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
+    private val request: suspend (String, String, Row, (suspend () -> Unit)?) -> Unit,
     private val uuid: () -> String,
     private val canReply: (Row) -> Boolean,
     private val replyParent: (Row) -> String?,
@@ -50,22 +51,27 @@ internal class NotificationActions(
                     val text = reply?.trim()?.takeIf { it.isNotEmpty() } ?: return
                     errorKey = "common.writeError"
                     val parent = replyParent(row) ?: run { error(id, errorKey); return }
+                    // 認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。
                     request("/api/messages", "POST", obj(
                         "id" to replyIds.getOrPut(id to text, uuid),
                         "channel_id" to row.text("channel_id"),
                         "parent_id" to parent,
                         "content" to text,
-                    ))
+                    )) { if (!canReply(row)) throw ReplyUnavailable() }
                     replied += id
                     errorKey = "notifications.readError"
                 }
                 "read" -> Unit
                 else -> return
             }
-            request("/api/notifications/$id/read", "PATCH", obj())
+            request("/api/notifications/$id/read", "PATCH", obj(), null)
             dismiss(id)
         } catch (e: CancellationException) { throw e }
+        catch (_: ReplyUnavailable) { error(id, "e2ee.sendUnavailable") }
         catch (_: Exception) { error(id, errorKey) }
         finally { busy.remove(id) }
     }
 }
+
+/** 返信の要求の直前に、返信できなくなった（暗号化と分かったなど）ことを示す。要求は送っていない。 */
+private class ReplyUnavailable : Exception()

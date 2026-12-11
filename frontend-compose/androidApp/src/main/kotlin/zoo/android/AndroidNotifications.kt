@@ -37,7 +37,7 @@ internal class AndroidNotifications(
     private var closed = false
     private val actions = NotificationActions(
         shown = shown,
-        request = { path, method, body -> app.api.request(path, method, body); Unit },
+        request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
         canReply = ::canReply,
         replyParent = ::replyParent,
@@ -118,8 +118,10 @@ internal class AndroidNotifications(
             if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
 
     private fun canReply(row: Row): Boolean {
-        val channel = app.repo.channels.rows.value.find { it.text("id") == row.text("channel_id") }
-        return channel != null && !channel.flag("encrypted") && !channel.present("archive_at") &&
+        val id = row.text("channel_id")
+        val channel = app.repo.channels.rows.value.find { it.text("id") == id }
+        // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
+        return channel != null && !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
             replyParent(row) != null
     }
 
