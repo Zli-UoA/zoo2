@@ -32,6 +32,9 @@ class EncryptedAttachmentsTest {
         var uploaded: ByteArray? = null
         var uploadType: String? = null
         var uploadAuth: String? = null
+        var urlRequests = 0
+        var downloads = 0
+        var urlStatus = HttpStatusCode.OK
     }
 
     private fun api(recorded: Recorded, stored: () -> ByteArray = { recorded.uploaded!! }): Pair<ZooApi, HttpClient> {
@@ -54,12 +57,18 @@ class EncryptedAttachmentsTest {
                             recorded.uploadAuth = request.headers["X-Dev-User"]
                             respond("")
                         }
-                        request.url.encodedPath == "/api/attachments/att-1/url" ->
-                            respond(
+                        request.url.encodedPath == "/api/attachments/att-1/url" -> {
+                            recorded.urlRequests++
+                            if (recorded.urlStatus != HttpStatusCode.OK) respondError(recorded.urlStatus)
+                            else respond(
                                 """{"data":{"download_url":"https://s3.test/get"}}""",
                                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
                             )
-                        request.url.host == "s3.test" -> respond(stored())
+                        }
+                        request.url.host == "s3.test" -> {
+                            recorded.downloads++
+                            respond(stored())
+                        }
                         else -> respondError(HttpStatusCode.NotFound)
                     }
                 }
@@ -129,5 +138,52 @@ class EncryptedAttachmentsTest {
         val (short, shortHttp) = api(recorded) { recorded.uploaded!!.copyOf(3) }
         assertTrue(runCatching { fetchEncryptedAttachment(short, XorCipher, info) }.isFailure)
         shortHttp.close()
+    }
+
+    @Test
+    fun reusesDecryptedPlaintextInMemoryButRechecksAccessEveryTime() = runTest {
+        val recorded = Recorded()
+        val (api, http) = api(recorded)
+        val info = uploadEncryptedAttachment(api, XorCipher, "channel-1", plaintext, "a.txt", "text/plain")
+        val cache = DecryptedAttachmentCache()
+
+        assertContentEquals(plaintext, fetchEncryptedAttachment(api, XorCipher, info, cache))
+        assertContentEquals(plaintext, fetchEncryptedAttachment(api, XorCipher, info, cache))
+        // 2 回目も閲覧権限は確かめるが、暗号文の取得と復号はしない。
+        assertEquals(2, recorded.urlRequests)
+        assertEquals(1, recorded.downloads)
+
+        // 別の鍵で同じ添付 ID を指す本文には、覚えた平文を出さない。
+        val otherKey = buildJsonObject {
+            info.forEach { (key, value) -> put(key, value) }
+            put("file", buildJsonObject { put("v", "v2"); put("iv", "other") })
+        }
+        assertNotEquals(decryptedAttachmentKey(info), decryptedAttachmentKey(otherKey))
+
+        // 拒否されたら、平文を消して失敗する。
+        recorded.urlStatus = HttpStatusCode.NotFound
+        assertFailsWith<ApiException> { fetchEncryptedAttachment(api, XorCipher, info, cache) }
+        assertEquals(0, cache.size)
+        recorded.urlStatus = HttpStatusCode.OK
+        assertContentEquals(plaintext, fetchEncryptedAttachment(api, XorCipher, info, cache))
+        assertEquals(2, recorded.downloads)
+        http.close()
+    }
+
+    @Test
+    fun decryptedCacheStaysWithinItsLimits() {
+        val cache = DecryptedAttachmentCache(maxBytes = 10, maxEntries = 2)
+        cache.put("a\n1", ByteArray(4))
+        cache.put("b\n1", ByteArray(4))
+        assertNotNull(cache.get("a\n1"))
+        cache.put("c\n1", ByteArray(4))
+        // 上限を超えたら、最近使っていないものから捨てる。
+        assertNull(cache.get("b\n1"))
+        assertNotNull(cache.get("a\n1"))
+        cache.put("big\n1", ByteArray(11))
+        assertNull(cache.get("big\n1"))
+        cache.remove("a")
+        assertNull(cache.get("a\n1"))
+        assertEquals(1, cache.size)
     }
 }
