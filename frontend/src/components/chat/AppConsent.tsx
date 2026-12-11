@@ -25,7 +25,7 @@ export function AppConsent() {
     owner_id: string;
     manifest: { scopes?: string[]; redirect_uris?: string[] };
   }>();
-  const [mcp, setMcp] = useState<{ name: string; scopes: string[] }>();
+  const [mcp, setMcp] = useState<{ name: string; scopes: string[]; redirect_uri: string }>();
   const [selected, setSelected] = useState(requested);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -63,11 +63,11 @@ export function AppConsent() {
       app.manifest.redirect_uris?.includes(params.get("redirect_uri") ?? "") &&
       requested.every((scope) => app.manifest.scopes?.includes(scope));
   const scopes = isMcp ? (mcp?.scopes ?? []) : requested;
-  const scopeLabels = {
-    "channels:read": "apps.mcpScopeChannels",
-    "messages:read": "apps.mcpScopeRead",
-    "messages:write": "apps.mcpScopeWrite",
-  } as const;
+  const scopeLabels = new Map([
+    ["channels:read", t("apps.mcpScopeChannels")],
+    ["messages:read", t("apps.mcpScopeRead")],
+    ["messages:write", t("apps.mcpScopeWrite")],
+  ]);
 
   async function consent(approved = true) {
     if (!valid || busy || (isMcp && approved && selected.length === 0)) return;
@@ -144,14 +144,14 @@ export function AppConsent() {
                       )
                     }
                   />
-                  {isMcp && scope in scopeLabels
-                    ? t(scopeLabels[scope as keyof typeof scopeLabels])
-                    : scope}
+                  {isMcp ? (scopeLabels.get(scope) ?? scope) : scope}
                 </label>
               </li>
             ))}
           </ul>
-          <p className="break-all text-xs">{params.get("redirect_uri")}</p>
+          <p className="break-all text-xs">
+            {isMcp ? mcp?.redirect_uri : params.get("redirect_uri")}
+          </p>
         </>
       ) : null}
       {error || (app && !valid) ? (

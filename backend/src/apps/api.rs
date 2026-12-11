@@ -63,37 +63,63 @@ async fn mcp_shape(
     use crate::routes::shapes;
     params
         .retain(|name, _| !matches!(name.as_str(), "live" | "live_sse" | "experimental_live_sse"));
-    match name.as_str() {
-        "channels" => {
-            user.require("channels:read")?;
-            shapes::member_channels_shape(state, &user.actor.id, params).await
-        }
-        "messages" => {
-            user.require("messages:read")?;
-            let id = params
-                .get("channel_id")
-                .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?;
-            uuid::Uuid::parse_str(id)
-                .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
-            let mut db = state.db.clone();
-            let mut tx = db.transaction().await?;
-            let row = one(
-                &mut tx,
-                "SELECT json_build_object('encrypted',c.encrypted)::text
-                FROM channels c JOIN channel_user m ON m.channel_id=c.id
-                WHERE c.id=$1 AND m.user_id=$2 AND c.deleted_at IS NULL",
-                &[id, &user.actor.id],
-            )
-            .await?;
-            if row["encrypted"] == true {
-                return Err(crate::routes::e2ee_channels::apps_forbidden());
+    let limit_key = format!("mcp:{}", user.actor.id);
+    crate::routes::shape_limit::SHAPE_LIMIT_KEY
+        .scope(limit_key, async {
+            match name.as_str() {
+                "channels" => {
+                    user.require("channels:read")?;
+                    shapes::member_channels_shape(state, &user.actor.id, params).await
+                }
+                "messages" => {
+                    user.require("messages:read")?;
+                    let id = params
+                        .get("channel_id")
+                        .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?
+                        .clone();
+                    uuid::Uuid::parse_str(&id)
+                        .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
+                    let actor_id = user.actor.id.clone();
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    params.insert("_app_metadata_allowed".into(), "false".into());
+                    let response =
+                        shapes::messages_shape(State(state.clone()), user.actor, Query(params))
+                            .await?;
+                    let (parts, body) = response.into_parts();
+                    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+                        .await
+                        .map_err(|_| AppError::BadGateway("Invalid MCP history response".into()))?;
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    Ok(axum::response::Response::from_parts(
+                        parts,
+                        axum::body::Body::from(bytes),
+                    ))
+                }
+                _ => Err(AppError::NotFound("Unknown MCP shape".into())),
             }
-            drop(tx);
-            params.insert("_app_metadata_allowed".into(), "false".into());
-            shapes::messages_shape(State(state), user.actor, Query(params)).await
-        }
-        _ => Err(AppError::NotFound("Unknown MCP shape".into())),
+        })
+        .await
+}
+
+async fn require_mcp_message_channel(
+    state: &AppState,
+    channel: &str,
+    actor: &str,
+) -> Result<(), AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = one(
+        &mut tx,
+        "SELECT json_build_object('encrypted',c.encrypted)::text
+         FROM channels c JOIN channel_user m ON m.channel_id=c.id
+         WHERE c.id=$1 AND m.user_id=$2 AND c.deleted_at IS NULL",
+        &[channel, actor],
+    )
+    .await?;
+    if row["encrypted"] == true {
+        return Err(crate::routes::e2ee_channels::apps_forbidden());
     }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -208,6 +234,7 @@ async fn create_message(
             body.metadata.as_ref(),
             &att_ids,
             &[],
+            false,
         )
         .await?
         {

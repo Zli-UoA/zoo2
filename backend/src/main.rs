@@ -97,6 +97,7 @@ async fn main() -> anyhow::Result<()> {
     let emoji_worker = tokio::spawn(backend::emoji_service::worker(state.clone()));
     let thread_archive_worker = tokio::spawn(backend::routes::threads::worker(state.clone()));
     let e2ee_worker = tokio::spawn(backend::routes::e2ee::worker(state.clone()));
+    let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(state.clone()));
     let app = create_router(state.clone());
     let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
     let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")
@@ -114,13 +115,8 @@ async fn main() -> anyhow::Result<()> {
             let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
                 let _ = mcp_stopped.wait_for(|stopped| *stopped).await;
             });
-            tokio::select! {
-                result = serve => {
-                    if let Err(error) = result {
-                        tracing::error!(%error, "MCP internal listener stopped");
-                    }
-                }
-                () = backend::apps::mcp_oauth::cleanup(state) => {}
+            if let Err(error) = serve.await {
+                tracing::error!(%error, "MCP internal listener stopped");
             }
         }))
     } else {
@@ -166,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
     display_worker.abort();
     emoji_worker.abort();
     e2ee_worker.abort();
+    mcp_cleanup.abort();
     home_image_worker.abort();
     note_cleanup_worker.abort();
     federation_worker.abort();

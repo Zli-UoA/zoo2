@@ -325,6 +325,7 @@ pub(crate) async fn check_idempotent_existing_message(
     metadata: Option<&serde_json::Value>,
     attachment_ids: &[String],
     forwarded_message_ids: &[String],
+    from_mcp: bool,
 ) -> Result<Option<MessageResponse>, AppError> {
     // 本文（モデル）、オプション、revision などの追加の列を別々の SELECT で読むので、同じスナップショットにそろえる。
     // そろえないと、間に編集がコミットしたとき、編集前の本文に編集後の revision を付けて返す（一覧と同じ）。
@@ -344,6 +345,7 @@ pub(crate) async fn check_idempotent_existing_message(
         metadata,
         attachment_ids,
         forwarded_message_ids,
+        from_mcp,
     )
     .await;
     match result {
@@ -371,6 +373,7 @@ async fn idempotent_existing_message_in_snapshot(
     metadata: Option<&serde_json::Value>,
     attachment_ids: &[String],
     forwarded_message_ids: &[String],
+    from_mcp: bool,
 ) -> Result<Option<MessageResponse>, AppError> {
     let existing = Message::filter(Message::fields().id().eq(id))
         .first()
@@ -385,6 +388,10 @@ async fn idempotent_existing_message_in_snapshot(
         return Err(AppError::NotFound(format!(
             "Channel not found: {channel_id}"
         )));
+    }
+
+    if from_mcp != existing_msg.mcp_app_name.is_some() {
+        return Err(AppError::Conflict("Idempotency key already used".into()));
     }
 
     // 暗号化チャンネルでは、同じ id、user_id、channel_id の行があれば、新しい暗号文を保存せずに既存の行を返す
@@ -699,6 +706,7 @@ pub(crate) async fn create_message_impl(
             payload.metadata.as_ref(),
             &attachment_ids,
             &forwarded_ids,
+            payload.mcp_app_name.is_some(),
         )
         .await?
     {
@@ -772,6 +780,7 @@ pub(crate) async fn create_message_impl(
                         payload.metadata.as_ref(),
                         &attachment_ids,
                         &forwarded_ids,
+                        payload.mcp_app_name.is_some(),
                     )
                     .await?
                     {
@@ -1028,6 +1037,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await
                 {
@@ -1179,6 +1189,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await?
                 {
@@ -1253,6 +1264,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await?
                 {

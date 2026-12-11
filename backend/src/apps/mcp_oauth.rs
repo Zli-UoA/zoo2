@@ -249,10 +249,7 @@ impl Authorization {
         Ok(scopes)
     }
 
-    async fn validate(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-    ) -> Result<(Vec<&str>, String), OAuthError> {
+    async fn client_label(&self, tx: &mut toasty::Transaction<'_>) -> Result<String, OAuthError> {
         if self.resource != RESOURCE {
             return Err(OAuthError("invalid_target"));
         }
@@ -278,13 +275,21 @@ impl Authorization {
         }) {
             return Err(OAuthError("invalid_request"));
         }
-        Ok((
-            self.scopes()?,
-            client["name"]
-                .as_str()
-                .ok_or(OAuthError("server_error"))?
-                .to_owned(),
-        ))
+        client["name"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(OAuthError("server_error"))
+    }
+
+    fn callback(&self, key: &str, value: &str) -> Result<Url, OAuthError> {
+        let mut uri = Url::parse(&self.redirect_uri).map_err(database_error)?;
+        uri.query_pairs_mut()
+            .append_pair(key, value)
+            .append_pair("iss", ISSUER);
+        if let Some(state) = &self.state {
+            uri.query_pairs_mut().append_pair("state", state);
+        }
+        Ok(uri)
     }
 }
 
@@ -295,7 +300,11 @@ async fn authorize(
     let Query(input) = input.map_err(|_| OAuthError("invalid_request"))?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await.map_err(database_error)?;
-    let (scopes, _) = input.validate(&mut tx).await?;
+    input.client_label(&mut tx).await?;
+    let scopes = match input.scopes() {
+        Ok(scopes) => scopes,
+        Err(error) => return Ok(Redirect::to(input.callback("error", error.0)?.as_str())),
+    };
     let mut url = Url::parse("https://zli.chat/apps-authorize").expect("constant consent URL");
     url.query_pairs_mut()
         .append_pair("mcp", "1")
@@ -323,8 +332,11 @@ async fn consent_info(
     human(&mut tx, &actor)
         .await
         .map_err(|_| OAuthError("access_denied"))?;
-    let (scopes, label) = input.validate(&mut tx).await?;
-    Ok(Json(json!({ "name": label, "scopes": scopes })))
+    let label = input.client_label(&mut tx).await?;
+    let scopes = input.scopes()?;
+    Ok(Json(
+        json!({ "name": label, "scopes": scopes, "redirect_uri": input.redirect_uri }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -346,9 +358,9 @@ async fn consent(
         .await
         .map_err(|_| OAuthError("access_denied"))?;
     let auth = &input.authorization;
-    let (requested, _) = auth.validate(&mut tx).await?;
-    let mut redirect = Url::parse(&auth.redirect_uri).map_err(database_error)?;
-    if input.approved {
+    auth.client_label(&mut tx).await?;
+    let requested = auth.scopes()?;
+    let redirect = if input.approved {
         if input.scopes.is_empty()
             || input.scopes.len() > requested.len()
             || input.scopes.iter().enumerate().any(|(i, scope)| {
@@ -358,21 +370,18 @@ async fn consent(
             return Err(OAuthError("invalid_scope"));
         }
         let code = secret("zoo_mcp_code_");
-        toasty::sql::statement("INSERT INTO mcp_oauth_grants(code_hash,client_id,user_id,redirect_uri,code_challenge,resource,scopes,code_expires_at,expires_at) SELECT $1,id,$3,$4,$5,$6,$7,now()+interval '5 minutes',least(expires_at,now()+interval '30 days') FROM mcp_oauth_clients WHERE id=$2 AND expires_at>now()")
+        let inserted = toasty::sql::statement("INSERT INTO mcp_oauth_grants(code_hash,client_id,user_id,redirect_uri,code_challenge,resource,scopes,code_expires_at,expires_at) SELECT $1,id,$3,$4,$5,$6,$7,now()+interval '5 minutes',least(expires_at,now()+interval '30 days') FROM mcp_oauth_clients WHERE id=$2 AND expires_at>now()")
             .bind(hash(&code)).bind(&auth.client_id).bind(&actor.id).bind(&auth.redirect_uri)
             .bind(&auth.code_challenge).bind(RESOURCE).bind(json!(input.scopes).to_string())
             .exec(&mut tx).await.map_err(database_error)?;
+        if inserted != 1 {
+            return Err(OAuthError("invalid_client"));
+        }
         tx.commit().await.map_err(database_error)?;
-        redirect.query_pairs_mut().append_pair("code", &code);
+        auth.callback("code", &code)?
     } else {
-        redirect
-            .query_pairs_mut()
-            .append_pair("error", "access_denied");
-    }
-    redirect.query_pairs_mut().append_pair("iss", ISSUER);
-    if let Some(state) = auth.state.as_ref() {
-        redirect.query_pairs_mut().append_pair("state", state);
-    }
+        auth.callback("error", "access_denied")?
+    };
     Ok(Json(json!({ "redirect_uri": redirect.as_str() })))
 }
 
@@ -485,11 +494,13 @@ async fn token(
     let access = secret("zoo_mcp_at_");
     let refresh = (grant["allows_refresh"] == true).then(|| secret("zoo_mcp_rt_"));
     let refresh_hash = refresh.as_deref().map(hash).unwrap_or_default();
-    toasty::sql::statement("INSERT INTO mcp_oauth_credentials(access_hash,refresh_hash,grant_hash,expires_at,retain_until)
+    let expiry = one(&mut tx, "INSERT INTO mcp_oauth_credentials(access_hash,refresh_hash,grant_hash,expires_at,retain_until)
         SELECT $1,NULLIF($2::text,''),code_hash,least(expires_at,now()+interval '15 minutes'),
           CASE WHEN $2='' THEN least(expires_at,now()+interval '15 minutes') ELSE expires_at END
-        FROM mcp_oauth_grants WHERE code_hash=$3")
-        .bind(hash(&access)).bind(refresh_hash).bind(id).exec(&mut tx).await.map_err(database_error)?;
+        FROM mcp_oauth_grants WHERE code_hash=$3
+        RETURNING to_json(floor(extract(epoch from expires_at-now()))::integer)::text",
+        &[&hash(&access), &refresh_hash, id]).await.map_err(database_error)?;
+    let expires_in = expiry.as_i64().ok_or(OAuthError("server_error"))?;
     // Scope can only narrow over the lifetime of a refresh family.
     toasty::sql::statement("UPDATE mcp_oauth_grants SET scopes=$2 WHERE code_hash=$1")
         .bind(id)
@@ -498,7 +509,7 @@ async fn token(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
-    let mut response = json!({"access_token":access,"token_type":"Bearer","expires_in":900,"scope":scopes.join(" ")});
+    let mut response = json!({"access_token":access,"token_type":"Bearer","expires_in":expires_in,"scope":scopes.join(" ")});
     if let Some(refresh) = refresh {
         response["refresh_token"] = json!(refresh);
     }

@@ -402,6 +402,22 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         "https://zli.chat"
     );
     assert_eq!(consent_url.path(), "/apps-authorize");
+    let mut invalid_scope = authorization.clone();
+    invalid_scope["scope"] = json!("not-supported");
+    let response = private
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/mcp/oauth/authorize?{}", as_query(&invalid_scope)))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let callback = reqwest::Url::parse(response.headers()["location"].to_str()?)?;
+    assert_eq!(callback.port(), Some(4546));
+    let callback_params: std::collections::HashMap<_, _> = callback.query_pairs().collect();
+    assert_eq!(callback_params["error"], "invalid_scope");
+    assert_eq!(callback_params["state"], "client-state");
     let consent_path = "/api/mcp/oauth/consent";
     let (_, info) = req(
         &public,
@@ -412,6 +428,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     )
     .await;
     assert_eq!(info["name"], "MCP");
+    assert_eq!(info["redirect_uri"], redirect);
     let mut invalid = authorization.clone();
     invalid["redirect_uri"] = json!("https://example.invalid/forged");
     invalid["approved"] = json!(true);
@@ -498,6 +515,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     assert_eq!(exchange(request(&code)).await.1["error"], "invalid_grant");
     let token = issued["access_token"].as_str().unwrap();
     let refresh = issued["refresh_token"].as_str().unwrap();
+    assert_eq!(issued["expires_in"], 900);
 
     let path = "/api/apps/v1/messages";
     let message =
@@ -510,6 +528,10 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     let (status, result) = req(&public, "POST", "/api/messages", &owner, message(&human)).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert!(result["data"]["mcp_app_name"].is_null());
+    assert_eq!(
+        req(&private, "POST", path, token, message(&human)).await.0,
+        StatusCode::CONFLICT
+    );
     let root = Uuid::new_v4().to_string();
     assert_eq!(
         req(&private, "POST", path, &bot, message(&root)).await.0,
@@ -626,9 +648,17 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     }
     exit.commit().await?;
     assert_eq!(pending.await.0, StatusCode::NOT_FOUND);
+    toasty::sql::statement(
+        "UPDATE mcp_oauth_grants g SET expires_at=now()+interval '60 seconds' FROM mcp_oauth_credentials t
+         WHERE g.code_hash=t.grant_hash AND t.access_hash=$1",
+    )
+    .bind(backend::apps::hash(token))
+    .exec(&mut db)
+    .await?;
     let rotation = json!({"grant_type":"refresh_token","resource":resource,"client_id":client,"refresh_token":refresh,"scope":"messages:read"});
     let (status, next) = exchange(rotation.clone()).await;
     assert_eq!(status, StatusCode::OK, "{next}");
+    assert!((1..=60).contains(&next["expires_in"].as_i64().unwrap()));
     let next_token = next["access_token"].as_str().unwrap();
     assert_eq!(
         req(&private, "GET", "/api/apps/v1/auth", token, Value::Null)

@@ -5340,3 +5340,4 @@ CREATE TABLE mcp_oauth_registration_capacity (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
 );
+INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;
