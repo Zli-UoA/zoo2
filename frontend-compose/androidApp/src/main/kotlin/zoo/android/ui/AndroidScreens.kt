@@ -172,6 +172,7 @@ internal data class TimelineItem(
     val createdAt: String = "",
     val edited: Boolean = false,
     val readOnlyPost: Boolean = false,
+    val mcpAppName: String? = null,
 )
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -1812,6 +1813,13 @@ private fun Timeline(
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
                                         mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                }
+                                entry.mcpAppName?.let { app ->
+                                    Text(
+                                        androidLabel("messages.mcpPostedBy", "${app}から投稿されました", "app" to app),
+                                        color = colors.secondary,
+                                        fontSize = metadataTextSize,
+                                    )
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->

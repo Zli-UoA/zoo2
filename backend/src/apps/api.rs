@@ -36,6 +36,143 @@ pub fn router() -> Router<AppState> {
         .route("/api/apps/v1/shapes/{shape}", get(shape))
         .layer(axum::middleware::map_response(super::no_store))
 }
+
+/// Only the MCP workloads can reach this listener. Browser consent uses AuthUser on the Zoo API.
+pub fn mcp_router(state: AppState) -> Router {
+    Router::new()
+        .merge(super::mcp_oauth::public_routes())
+        .route("/api/apps/v1/auth", get(mcp_auth))
+        .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
+        .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::map_response(super::no_store))
+        .with_state(state)
+}
+
+use super::mcp_oauth::McpUser;
+
+async fn mcp_auth(user: McpUser) -> Json<Value> {
+    Json(json!({"client_id": user.client, "scopes": user.scopes, "expires_at": user.expires_at}))
+}
+
+async fn mcp_shape(
+    State(state): State<AppState>,
+    user: McpUser,
+    Path(name): Path<String>,
+    Query(mut params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response, AppError> {
+    use crate::routes::shapes;
+    params
+        .retain(|name, _| !matches!(name.as_str(), "live" | "live_sse" | "experimental_live_sse"));
+    let limit_key = format!("mcp:{}", user.actor.id);
+    crate::routes::shape_limit::SHAPE_LIMIT_KEY
+        .scope(limit_key, async {
+            match name.as_str() {
+                "channels" => {
+                    user.require("channels:read")?;
+                    shapes::member_channels_shape(state, &user.actor.id, params).await
+                }
+                "messages" => {
+                    user.require("messages:read")?;
+                    let id = params
+                        .get("channel_id")
+                        .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?
+                        .clone();
+                    uuid::Uuid::parse_str(&id)
+                        .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
+                    let actor_id = user.actor.id.clone();
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    params.insert("_app_metadata_allowed".into(), "false".into());
+                    let response =
+                        shapes::messages_shape(State(state.clone()), user.actor, Query(params))
+                            .await?;
+                    let (parts, body) = response.into_parts();
+                    use futures_util::StreamExt;
+                    let mut body = body.into_data_stream();
+                    let mut bytes = Vec::new();
+                    while let Some(chunk) = body.next().await {
+                        let chunk = chunk.map_err(|_| {
+                            AppError::BadGateway("Invalid MCP history response".into())
+                        })?;
+                        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                            return Err(AppError::Coded {
+                                status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                code: "mcp_history_page_too_large",
+                                message: "MCP history response exceeds 2 MiB".into(),
+                                extra: serde_json::Map::new(),
+                            });
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    Ok(axum::response::Response::from_parts(
+                        parts,
+                        axum::body::Body::from(bytes),
+                    ))
+                }
+                _ => Err(AppError::NotFound("Unknown MCP shape".into())),
+            }
+        })
+        .await
+}
+
+async fn require_mcp_message_channel(
+    state: &AppState,
+    channel: &str,
+    actor: &str,
+) -> Result<(), AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = one(
+        &mut tx,
+        "SELECT json_build_object('encrypted',c.encrypted)::text
+         FROM channels c JOIN channel_user m ON m.channel_id=c.id
+         WHERE c.id=$1 AND m.user_id=$2 AND c.deleted_at IS NULL",
+        &[channel, actor],
+    )
+    .await?;
+    if row["encrypted"] == true {
+        return Err(crate::routes::e2ee_channels::apps_forbidden());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpPost {
+    id: String,
+    channel_id: String,
+    content: String,
+    parent_id: Option<String>,
+}
+
+async fn create_mcp_message(
+    State(state): State<AppState>,
+    user: McpUser,
+    Json(body): Json<McpPost>,
+) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
+    user.require("messages:write")?;
+    let payload = m::CreateMessageRequest {
+        mcp_app_name: Some(user.client_label),
+        id: Some(body.id),
+        channel_id: body.channel_id,
+        parent_id: body.parent_id,
+        content: body.content,
+        attachment_ids: None,
+        sensitive: false,
+        sensitive_attachment_ids: vec![],
+        kind: "message".into(),
+        broadcast: false,
+        metadata: None,
+        ciphertext: None,
+        epoch: None,
+        revision: None,
+        mentions: None,
+        forwarded_message_ids: None,
+    };
+    let (_, response) =
+        m::create_message_impl(state, user.actor, payload, true, None, None, None, None).await?;
+    Ok(response)
+}
 async fn auth(p: Principal) -> Json<Value> {
     Json(
         json!({"app_id":p.app_id,"installation_id":p.installation_id,"user_id":p.user_id,"bot_user_id":p.bot_user_id,"scopes":p.scopes,"delegated":p.delegated}),
@@ -111,6 +248,7 @@ async fn create_message(
             body.metadata.as_ref(),
             &att_ids,
             &[],
+            false,
         )
         .await?
         {
@@ -266,7 +404,7 @@ async fn shape(
                 }
                 "channels" => {
                     p.require("channels:read")?;
-                    shapes::app_channels_shape(s, &p, params).await
+                    shapes::member_channels_shape(s, &p.user_id, params).await
                 }
                 "users" => {
                     p.require("users:read")?;

@@ -108,7 +108,7 @@
     },
     {
       "file": "src/components/chat/AppConsent.stories.tsx",
-      "states": ["Default", "Loading", "LoadError", "InvalidRequest", "Mobile"]
+      "states": ["Default", "Loading", "LoadError", "InvalidRequest", "Mobile", "McpUserConsent"]
     },
     {
       "file": "src/components/chat/AppEncryptedChannelConsent.stories.tsx",
@@ -490,6 +490,8 @@
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
+        "McpAttribution",
+        "McpAttributionDark",
         "CopyOriginalMenu",
         "Edited",
         "WithAttachments",

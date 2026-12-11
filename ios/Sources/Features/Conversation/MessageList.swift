@@ -668,6 +668,9 @@ struct MessageList: View {
                         }
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }
+                    if let app = message.mcp_app_name, message.deleted_at == nil {
+                        Text("\(app)から投稿されました").font(.caption2).foregroundStyle(.secondary)
+                    }
                     ForEach(forwardIDs, id: \.self) { id in
                         ForwardedMessageCard(sourceID: id, workspace: workspace, isVisible: isVisible, canReadNotice: canReadNotices) {
                             viewport.viewedForwards[message.id, default: []].insert(id)

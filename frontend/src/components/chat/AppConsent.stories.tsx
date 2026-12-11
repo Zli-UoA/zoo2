@@ -2,6 +2,8 @@ import { playForImplementation } from "../../../.storybook/play-for-implementati
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse } from "msw";
 import { expect, screen } from "storybook/test";
+import { createI18n } from "../../lib/i18n";
+import { isLocale } from "../../lib/i18n/locale";
 import { AppShell } from "../layout/AppShell";
 import { AppConsent } from "./AppConsent";
 const app = {
@@ -96,3 +98,37 @@ export const InvalidRequest: Story = {
   }),
 };
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
+
+export const McpUserConsent: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/mcp/oauth/consent", () =>
+          HttpResponse.json({
+            name: "MCP",
+            scopes: ["messages:read", "messages:write"],
+            redirect_uri: "https://example.com/callback",
+          }),
+        ),
+      ],
+    },
+  },
+  beforeEach: () => {
+    const original = window.location.href;
+    const url = new URL(original);
+    url.searchParams.set("mcp", "1");
+    url.searchParams.set("scope", "messages:read messages:write");
+    window.history.replaceState(null, "", url);
+    return () => {
+      window.history.replaceState(null, "", original);
+    };
+  },
+  play: playForImplementation(async ({ globals }) => {
+    await expect(await screen.findByRole("heading", { name: "MCP" })).toBeVisible();
+    await expect(screen.getByText("https://example.com/callback")).toBeVisible();
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    await expect(
+      screen.getByRole("checkbox", { name: i18n.t("apps.mcpScopeWrite") }),
+    ).toBeChecked();
+  }),
+};

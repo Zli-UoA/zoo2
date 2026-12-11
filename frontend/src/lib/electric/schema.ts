@@ -138,6 +138,7 @@ export const MESSAGE_SCHEMA: ShapeSchema<MessageRow> = {
     app_attachments: "text",
     app_unfurls: "text",
     app_origin_id: "text",
+    mcp_app_name: "varchar",
     home_post_id: "text",
     apub: "bool",
     apub_visibility: "text",

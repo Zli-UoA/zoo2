@@ -318,6 +318,7 @@
     "description": "Select a channel from the list to view the conversation."
   },
   "messages": {
+    "mcpPostedBy": "Posted from {{app}}",
     "loadingOlder": "Loading older messages…",
     "typing": "{{names}} typing…",
     "typingSeparator": ", ",
@@ -1048,6 +1049,9 @@
       "disabled": "Disabled"
     },
     "consentTitle": "Authorize app",
+    "mcpScopeChannels": "List channels you have joined",
+    "mcpScopeRead": "Read messages in joined channels",
+    "mcpScopeWrite": "Post and reply as you",
     "consentDescription": "Choose what this app can do on your behalf.",
     "allow": "Allow",
     "cancel": "Cancel",

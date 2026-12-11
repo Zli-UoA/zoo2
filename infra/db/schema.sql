@@ -321,6 +321,10 @@ CREATE TABLE channel_read_states (
 CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
 
+-- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
+CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
+  WHERE deleted_at IS NULL;
+
 CREATE TABLE push_subscriptions (
   id text NOT NULL PRIMARY KEY,
   user_id text NOT NULL REFERENCES users (id) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -631,6 +635,7 @@ END $$;
 CREATE TRIGGER app_lifecycle AFTER UPDATE ON apps FOR EACH ROW EXECUTE FUNCTION enqueue_app_lifecycle();
 
 ALTER TABLE messages ADD COLUMN app_origin_id text REFERENCES apps(id);
+ALTER TABLE messages ADD COLUMN mcp_app_name varchar(80);
 
 -- Extended event sources, resource state and delivery authorization.
 CREATE TABLE app_event_types(name text PRIMARY KEY, required_scope text, audience text NOT NULL);
@@ -5293,3 +5298,46 @@ WHERE origin_verified AND deleted_at IS NULL AND audience_hidden
   AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
   AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
     OR origin_unlisted_at=updated_at AND visibility='public');
+
+CREATE TABLE mcp_oauth_clients (
+  id text PRIMARY KEY,
+  redirect_uris text NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE mcp_oauth_grants (
+  code_hash text PRIMARY KEY,
+  client_id text NOT NULL REFERENCES mcp_oauth_clients(id),
+  user_id text NOT NULL REFERENCES users(id),
+  redirect_uri text NOT NULL,
+  code_challenge text NOT NULL,
+  resource text NOT NULL,
+  scopes text NOT NULL,
+  code_expires_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  used_at timestamptz,
+  revoked_at timestamptz,
+  rotations integer NOT NULL DEFAULT 0
+);
+CREATE INDEX mcp_oauth_grants_client ON mcp_oauth_grants(client_id);
+CREATE INDEX mcp_oauth_grants_user ON mcp_oauth_grants(user_id);
+CREATE TABLE mcp_oauth_credentials (
+  access_hash text PRIMARY KEY,
+  refresh_hash text UNIQUE NOT NULL,
+  grant_hash text NOT NULL REFERENCES mcp_oauth_grants(code_hash),
+  expires_at timestamptz NOT NULL,
+  rotated_at timestamptz
+);
+CREATE INDEX mcp_oauth_credentials_grant ON mcp_oauth_credentials(grant_hash);
+
+ALTER TABLE mcp_oauth_clients ADD COLUMN display_name varchar(80) NOT NULL DEFAULT 'MCP';
+ALTER TABLE mcp_oauth_credentials ADD COLUMN retain_until timestamptz NOT NULL DEFAULT (now() + interval '30 days');
+CREATE INDEX mcp_oauth_credentials_expiry ON mcp_oauth_credentials(retain_until, access_hash);
+CREATE INDEX mcp_oauth_grants_expiry ON mcp_oauth_grants(expires_at, code_hash);
+CREATE INDEX mcp_oauth_clients_expiry ON mcp_oauth_clients(expires_at, id);
+ALTER TABLE mcp_oauth_clients ADD COLUMN allows_refresh boolean NOT NULL DEFAULT false;
+ALTER TABLE mcp_oauth_credentials ALTER COLUMN refresh_hash DROP NOT NULL;
+CREATE TABLE mcp_oauth_registration_capacity (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
+);
+INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;

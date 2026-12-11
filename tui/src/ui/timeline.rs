@@ -210,6 +210,16 @@ fn message_lines(
                 &ctx.store.account_profiles,
                 &links.inline,
             ));
+            if let Some(app) = message
+                .mcp_app_name
+                .as_deref()
+                .filter(|_| message.deleted_at.is_none())
+            {
+                lines.push(Line::from(Span::styled(
+                    format!("{}から投稿されました", sanitize_display(app)),
+                    DIM,
+                )));
+            }
             if !ctx.encrypted
                 && message
                     .forwarded_message_ids

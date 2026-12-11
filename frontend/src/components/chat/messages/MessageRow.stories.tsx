@@ -7,6 +7,8 @@ import { StoryShell } from "../../../../.storybook/shell";
 import { storyUsers } from "../../../../.storybook/fixtures";
 import encryptedAttachmentImage from "../../../../.storybook/fixtures/encrypted-attachment.png?inline";
 import { reactionUserLabel } from "../../../lib/emoji/reactions";
+import { createI18n } from "../../../lib/i18n";
+import { isLocale } from "../../../lib/i18n/locale";
 import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
 import {
   EncryptedChannelContext,
@@ -94,6 +96,47 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
+
+const appName = "Zooリリースアシスタント".repeat(4);
+
+export const McpAttribution: Story = {
+  render: (args) => (
+    <div className="w-72 max-w-full">
+      <MessageRow
+        {...args}
+        item={{ ...item, message: { ...item.message, mcp_app_name: appName } }}
+      />
+      <MessageRow
+        {...args}
+        item={{
+          ...item,
+          message: {
+            ...item.message,
+            id: "reply",
+            parent_id: item.message.id,
+            mcp_app_name: appName,
+          },
+        }}
+      />
+      <MessageRow {...args} item={{ ...item, message: { ...item.message, id: "ordinary" } }} />
+    </div>
+  ),
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    const label = i18n.t("messages.mcpPostedBy", { app: appName });
+    const notes = await canvas.findAllByText(label);
+    await expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      await expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth);
+    }
+  }),
+};
+
+export const McpAttributionDark: Story = {
+  ...McpAttribution,
+  globals: { theme: "dark", locale: "en" },
+};
 
 export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },

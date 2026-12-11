@@ -1,4 +1,4 @@
-h1:MafZx/HXynGQaXFAxxmPH0Fuda+p2RRkB6oJwHuAJkE=
+h1:zTg4d815fb4Kqol7SHCFb8uGKeb29h78uQGW889rZBU=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -145,3 +145,8 @@ h1:MafZx/HXynGQaXFAxxmPH0Fuda+p2RRkB6oJwHuAJkE=
 20261209030000_call_video.sql h1:LXBeVFKEOTUQjkv8NttPInjJQIiy+BdedZBujXXZH40=
 20261210000000_display_refresh_batch.sql h1:9TXLllpUsw1xy7krmB1WC7ZXhemdk8vxOES0k9L3wWQ=
 20261210000001_display_scope_user_messages_index.sql h1:iuOvNA1AvO8IBxdHYRVMYyOFTwW6aUdlfBAyZMrP+Bw=
+20261210113500_mcp_post_attribution.sql h1:dPUNQLjBkrknAMmyDAgA7DmYYxqFqb1oM2jQAc1QgKs=
+20261210141100_mcp_message_history_index.sql h1:0gyt0+fIjxyQiJu+ttty946rPsRAFd3a/Z71gREnqqc=
+20261211090000_mcp_oauth.sql h1:HeKtHGHDsseDNTAImT2RddEqrYAiDUti+A2RS52GCIY=
+20261211090001_mcp_oauth_expiry.sql h1:hXypGcE3mSPJSgTtFZqSEoN2Nsf4GyXIzxm1M18Ikeo=
+20261211090002_mcp_oauth_registration_bounds.sql h1:7Kq8k0Ob9n/z85JGnqWyWSBcsVEyP/a6ByiPSaFA4/Y=
