@@ -114,6 +114,8 @@ export function OfflineProvider({
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
   const pendingDeletion = useRef<Promise<void> | null>(null);
+  /** このタブで添付画像のキャッシュの所有者を置いたアカウント（#945）。 */
+  const claimedImageOwner = useRef<string | null>(null);
   const startupShell = useRef<Promise<"cached" | "ready" | "reloading"> | null>(null);
 
   // On a first visit, prepare the current worker in parallel with authentication.
@@ -186,8 +188,12 @@ export function OfflineProvider({
       await pendingDeletion.current;
       // 前回のログアウトの削除（再試行）を済ませてから、前のアカウントで覚えた添付画像を消し、
       // 今のアカウントの印を置く（#945）。逆の順だと、再試行がこの印とタブのアカウントを消してしまう。
-      if (!cancelled && namespace !== "anonymous")
+      // 置くのは、このタブの初期化時とアカウントが変わったときだけ。同じアカウントで保存を再試行した
+      // だけなら、別のタブが別のアカウントで置いた所有者を奪わない。
+      if (!cancelled && namespace !== "anonymous" && claimedImageOwner.current !== namespace) {
+        claimedImageOwner.current = namespace;
         void forgetAttachmentImagesOfOtherAccount(namespace);
+      }
       const initialShell = startupShell.current;
       const shell = await initialShell;
       if (shell === "reloading" || cancelled) return;
@@ -246,6 +252,8 @@ export function OfflineProvider({
     clearLegacyFrontendStorage(userId);
     forgetOfflineUserId(currentUserId);
     markOfflineDeletionPending(namespace);
+    // ログアウトで添付画像のキャッシュは消えるので、次のログインでは同じアカウントでも置き直す。
+    claimedImageOwner.current = null;
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。
     blockFeedCache(namespace);
     clearChannelMeasurementCache();

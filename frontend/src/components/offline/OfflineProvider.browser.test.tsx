@@ -209,6 +209,27 @@ it("claims the attachment image cache for the account only after the pending log
   expect(mocks.claimAttachmentImages).toHaveBeenCalledWith("user-user-a");
 });
 
+it("does not claim the attachment image cache again when only retrying storage", async () => {
+  function Retry() {
+    const { retryPersistence } = useOfflineStatus();
+    return <button onClick={retryPersistence}>Retry storage</button>;
+  }
+  const config = { devUserId: "dev", oidc: null } as AppConfig;
+  render(
+    <OfflineProvider config={config}>
+      <Retry />
+    </OfflineProvider>,
+  );
+  const retry = await screen.findByRole("button", { name: "Retry storage" });
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledOnce();
+  const owner = mocks.claimAttachmentImages.mock.calls[0][0];
+  // 保存の再試行では、別のタブが別のアカウントで置いた所有者を奪わない。
+  await act(async () => retry.click());
+  await screen.findByRole("button", { name: "Retry storage" });
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledExactlyOnceWith(owner);
+});
+
 it("waits for user resolution before opening storage and mounting interactive children", async () => {
   render(
     <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
