@@ -1142,6 +1142,24 @@ describe("UplinkBudget", () => {
       ]);
     expect(b.scale).toBeCloseTo(0.935);
   });
+  it("does not scale down on one burst of reports held over the next polls", () => {
+    const b = new UplinkBudget();
+    b.push(0, peers([congested, congested]));
+    // Both congested once, then nothing new: the held reports do not add up to a run
+    run(b, 2000, 20_000, [pending, pending]);
+    expect(b.scale).toBeNull();
+  });
+  it("counts the run only on polls that bring new reports", () => {
+    const b = new UplinkBudget();
+    // Both report every 4 seconds in the same poll; the polls between keep the run as it is
+    b.push(0, peers([congested, congested]));
+    b.push(2000, peers([pending, pending]));
+    b.push(4000, peers([congested, congested]));
+    b.push(6000, peers([pending, pending]));
+    expect(b.scale).toBeNull();
+    expect(b.push(8000, peers([congested, congested]))).toBe(true);
+    expect(b.scale).toBeCloseTo(0.85);
+  });
   it("drops a peer's evidence after a while, and keeps its runs with none standing", () => {
     const b = new UplinkBudget();
     // An audio-only peer that has not reported yet does not block the budget

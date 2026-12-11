@@ -673,8 +673,8 @@ export type BudgetReading = Pick<LinkReading, "congested" | "observed"> & { key:
  * budget grows back once the condition no longer holds for a while (a single bad link does not keep it
  * down) and is lifted at the full caps. Readings that observed nothing new (no new loss report or RTT,
  * and no congestion) are left out; each peer's latest reading with evidence stands for `HOLD_MS`, so
- * reports that arrive in different polls are judged together, and a poll with no evidence standing
- * keeps the runs. The runs are counted in time, as the ladder's.
+ * reports that arrive in different polls are judged together. A poll with no new evidence from any
+ * peer keeps the runs as they are. The runs are counted in time, as the ladder's.
  */
 export class UplinkBudget {
   /** The share of the caps (below 1), or `null`: no budget. */
@@ -696,13 +696,18 @@ export class UplinkBudget {
     // Only readings with evidence either way: a new loss report or RTT, or congestion (an estimate below
     // what is sent counts without a new report). A reading graded bad on the encoder's bandwidth
     // limitation alone, with no new report, says nothing about the uplink
+    let fresh = false;
     for (const r of readings)
-      if (r.observed || r.congested) this.held.set(r.key, { congested: r.congested, at });
+      if (r.observed || r.congested) {
+        this.held.set(r.key, { congested: r.congested, at });
+        fresh = true;
+      }
     // Each peer's latest evidence stands for a short while: receiver reports come every few seconds and
-    // not in step, so two links congested together rarely report in the same poll. The runs grow by
-    // time, once a poll, so a report held over several polls is not counted twice
+    // not in step, so two links congested together rarely report in the same poll. The runs grow only on
+    // a poll with new evidence from some peer: a poll that brings none keeps them as they are, so one
+    // burst of reports held over several polls does not add up to a run
     for (const [key, h] of this.held) if (at - h.at > HOLD_MS) this.held.delete(key);
-    if (dt <= 0) return false;
+    if (dt <= 0 || !fresh) return false;
     const known = [...this.held.values()];
     if (known.length === 0) return false;
     const before = this.scale;
