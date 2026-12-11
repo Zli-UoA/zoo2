@@ -995,7 +995,7 @@ export function MessageRow({
           <DialogTitle>{t("messages.actions")}</DialogTitle>
           {/* ホバーのない端末では連投の続きの時刻を行内に出せないので、操作シートで確かめられるようにする。 */}
           <time className="text-xs text-muted-foreground tabular-nums" dateTime={dateTime}>
-            {title}
+            {label}
           </time>
           {canReact ? (
             <RecentReactions
