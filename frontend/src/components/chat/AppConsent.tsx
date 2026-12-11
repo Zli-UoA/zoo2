@@ -8,6 +8,8 @@ import { useAllUsers } from "../../hooks/useRealtime";
 import { Button, buttonVariants } from "../ui/button";
 import { AppAvatar } from "./AppIdentity";
 
+const MCP_WRITE_SCOPE = "messages:write";
+
 export function AppConsent() {
   const { t } = useTranslation();
   const { config } = useCollections();
@@ -25,8 +27,15 @@ export function AppConsent() {
     owner_id: string;
     manifest: { scopes?: string[]; redirect_uris?: string[] };
   }>();
-  const [mcp, setMcp] = useState<{ name: string; scopes: string[]; redirect_uri: string }>();
-  const [selected, setSelected] = useState(requested);
+  const [mcp, setMcp] = useState<{
+    name: string;
+    self_reported_name?: string | null;
+    scopes: string[];
+    redirect_uri: string;
+  }>();
+  const [selected, setSelected] = useState(() =>
+    isMcp ? requested.filter((scope) => scope !== MCP_WRITE_SCOPE) : requested,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const authorization = useRef<AbortController | null>(null);
@@ -66,7 +75,7 @@ export function AppConsent() {
   const scopeLabels = new Map([
     ["channels:read", t("apps.mcpScopeChannels")],
     ["messages:read", t("apps.mcpScopeRead")],
-    ["messages:write", t("apps.mcpScopeWrite")],
+    [MCP_WRITE_SCOPE, t("apps.mcpScopeWrite")],
   ]);
 
   async function consent(approved = true) {
@@ -92,6 +101,8 @@ export function AppConsent() {
                 state: params.get("state"),
                 scopes: selected,
                 approved,
+                confirm_write: approved && selected.includes(MCP_WRITE_SCOPE),
+                confirm_client_name: mcp?.self_reported_name ?? undefined,
               }
             : {
                 app_id: id,
@@ -118,6 +129,15 @@ export function AppConsent() {
             <AppAvatar label={mcp?.name ?? app?.name ?? ""} isBot={!isMcp} src={app?.icon_url} />
             <h2>{mcp?.name ?? app?.name}</h2>
           </div>
+          {mcp?.self_reported_name ? (
+            <div className="space-y-1 text-sm">
+              <p>
+                {t("apps.mcpSelfReportedName")}{" "}
+                <bdi className="break-all font-medium">{mcp.self_reported_name}</bdi>
+              </p>
+              <p>{t("apps.mcpSelfReportedNameDescription")}</p>
+            </div>
+          ) : null}
           {app ? (
             <>
               <p>{app.description}</p>

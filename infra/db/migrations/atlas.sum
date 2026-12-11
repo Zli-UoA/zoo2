@@ -1,4 +1,4 @@
-h1:xLvl9txOr+0cTQjTvYMNYZPIJxI1OJ/XNJqBgET9X6Q=
+h1:ALG+KqH4h0k3uLTrwj/E41/PkotWw4vwhKfBZxWKo2Q=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -150,4 +150,5 @@ h1:xLvl9txOr+0cTQjTvYMNYZPIJxI1OJ/XNJqBgET9X6Q=
 20261211090000_mcp_oauth.sql h1:HeKtHGHDsseDNTAImT2RddEqrYAiDUti+A2RS52GCIY=
 20261211090001_mcp_oauth_expiry.sql h1:hXypGcE3mSPJSgTtFZqSEoN2Nsf4GyXIzxm1M18Ikeo=
 20261211090002_mcp_oauth_registration_bounds.sql h1:7Kq8k0Ob9n/z85JGnqWyWSBcsVEyP/a6ByiPSaFA4/Y=
-20261211100001_display_scope_apub_reaction_index.sql h1:nVM6i8V8avkSkmhf0Zw7neiKn8MV3+ZE9yedUeqpIco=
+20261211100000_drop_redundant_user_indexes.sql h1:gBpl3CHfMn+X2GBP7w5F+EkMQ1lngWi7aXETGt8xAPE=
+20261211100001_display_scope_apub_reaction_index.sql h1:zZX0HiqJoW8oYbw57iwD4QedMauga7dooOaZ1yTaHYE=

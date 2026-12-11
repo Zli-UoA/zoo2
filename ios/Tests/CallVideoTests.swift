@@ -118,6 +118,69 @@ struct CallVideoQualityTests {
         #expect(quality.push(sample(3, loss: 0.05)) == .medium)
     }
 
+    @Test("最小 RTT は直近 3 分の値から取る。経路が変わったら捨てる")
+    func minRttWindow() {
+        var quality = CallLinkQuality()
+        for index in 0..<3 { _ = quality.push(sample(index, loss: 0, rtt: 10)) }
+        // 3 分（90 回）より古い 10 ms は使わない
+        for index in 3..<103 { _ = quality.push(sample(index, loss: 0, rtt: 170)) }
+        #expect(quality.reading?.grade == .good)
+        #expect(quality.level == .high)
+
+        var moved = CallLinkQuality()
+        var a = sample(0, loss: 0, rtt: 10); a.pathId = "a"
+        var b = sample(1, loss: 0, rtt: 10); b.pathId = "a"
+        _ = moved.push(a); _ = moved.push(b)
+        // 切り替わりを見た回: 切り替え前に旧経路で測った 10 ms は、新しい基準に入れない
+        var c = sample(2, loss: 0, rtt: 10); c.pathId = "b"
+        _ = moved.push(c)
+        #expect(moved.reading?.rttRiseMs == nil)
+        // 次の回から、新しい経路の 170 ms を基準にする（160 ms の悪化とはみない）
+        var d = sample(3, loss: 0, rtt: 170); d.pathId = "b"
+        _ = moved.push(d)
+        #expect(moved.reading?.rttRiseMs == 0)
+        #expect(moved.reading?.grade == .good)
+    }
+
+    @Test("推定と RTT は、使っている候補ペアから読む。古いペアが nominated のまま残っていても使わない")
+    func readSelectedPair() {
+        func pair(_ available: Double, _ rtt: Double, _ responses: Double, selected: Bool = false) -> CallStatsEntry {
+            CallStatsEntry(type: "candidate-pair", values: [
+                "nominated": NSNumber(value: true), "state": "succeeded", "selected": NSNumber(value: selected),
+                "availableOutgoingBitrate": NSNumber(value: available),
+                "currentRoundTripTime": NSNumber(value: rtt), "responsesReceived": NSNumber(value: responses),
+            ])
+        }
+        // キーの昇順では "CP-A"・"CP-B" のあとに "T" を読むが、transport の選択を優先する
+        var report: [String: CallStatsEntry] = [
+            "CP-A": pair(300_000, 0.17, 4),
+            "CP-B": pair(2_000_000, 0.01, 90),
+            "T": CallStatsEntry(type: "transport", values: ["selectedCandidatePairId": "CP-A"]),
+        ]
+        var sample = CallLinkSample.read(report, at: 1_000)
+        #expect(sample.pathId == "CP-A")
+        #expect(sample.availableOutgoingBitrate == 300_000)
+        #expect(sample.rttMs == 170)
+        #expect(sample.rtts?["candidate-pair"] == .init(seq: 4, rttMs: 170))
+        // `selected` のペアがあっても、transport の選択を優先する（transport はキーの昇順で後に読む）
+        report["CP-B"] = pair(2_000_000, 0.01, 90, selected: true)
+        sample = CallLinkSample.read(report, at: 1_000)
+        #expect(sample.pathId == "CP-A")
+    }
+
+    @Test("CPU の制限は回線の悪化と数えない。帯域の制限が混ざっていれば悪い")
+    func cpuLimitation() {
+        var prev = sample(0, loss: 0)
+        prev.bytesSent = 0
+        var next = sample(1, loss: 0)
+        next.bytesSent = 500_000
+        next.availableOutgoingBitrate = 500_000
+        next.limitation = .cpu
+        #expect(CallLinkGrading.grade(prev, next, minRttMs: 50).grade != .bad)
+        next.bandwidthLimited = true
+        #expect(CallLinkGrading.grade(prev, next, minRttMs: 50).grade == .bad)
+    }
+
     @Test("相手の数と CPU で段階を抑え、Web と同じ表で設定する")
     func encodings() {
         #expect(CallVideoQuality.effectiveLevel(.high, peerCount: 2) == .high)

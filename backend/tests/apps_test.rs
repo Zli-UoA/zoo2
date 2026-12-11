@@ -353,6 +353,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     .await;
     assert_eq!(server["code_challenge_methods_supported"], json!(["S256"]));
     let registration = "/mcp/oauth/register";
+    let client_name = "Zoo 記録ツール <β>";
     let (status, reg) = req(
         &private,
         "POST",
@@ -360,14 +361,14 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         "",
         json!({
             "redirect_uris": ["HTTP://127.0.0.1:4545/callback"],
-            "client_name": "Trusted imposter",
+            "client_name": format!(" {client_name} "),
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
         }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{reg}");
-    assert_eq!(reg["client_name"], "MCP");
+    assert_eq!(reg["client_name"], client_name);
     let client = reg["client_id"].as_str().unwrap();
     let verifier = "a".repeat(64);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -428,6 +429,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     )
     .await;
     assert_eq!(info["name"], "MCP");
+    assert_eq!(info["self_reported_name"], client_name);
     assert_eq!(info["redirect_uri"], redirect);
     let mut invalid = authorization.clone();
     invalid["redirect_uri"] = json!("https://example.invalid/forged");
@@ -447,6 +449,23 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
             .contains("error=access_denied")
     );
     authorization["approved"] = json!(true);
+    let (status, unconfirmed) =
+        req(&public, "POST", consent_path, &owner, authorization.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(unconfirmed["error"], "invalid_scope");
+    authorization["confirm_write"] = json!(true);
+    let (status, unconfirmed) =
+        req(&public, "POST", consent_path, &owner, authorization.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(unconfirmed["error"], "invalid_request");
+    authorization["confirm_client_name"] = json!("Different client");
+    assert_eq!(
+        req(&public, "POST", consent_path, &owner, authorization.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    authorization["confirm_client_name"] = json!(info["self_reported_name"]);
     let exchange = |input: Value| {
         let private = private.clone();
         let form = as_query(&input);
@@ -552,7 +571,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     );
     let (status, result) = req(&private, "POST", path, token, message(&root)).await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(result["data"]["mcp_app_name"], "MCP");
+    assert_eq!(result["data"]["mcp_app_name"], client_name);
     assert_eq!(result["data"]["user_id"], owner);
     let (_, peer_callback) = req(
         &public,
@@ -596,7 +615,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     };
     let (handle, offset, history) = shape("offset=-1".into()).await;
     let input = |id: &str| history.iter().find(|row| row["value"]["id"] == id).unwrap();
-    assert_eq!(input(&root)["value"]["mcp_app_name"], "MCP");
+    assert_eq!(input(&root)["value"]["mcp_app_name"], client_name);
     assert!(input(&ordinary)["value"]["mcp_app_name"].is_null());
     assert!(input(&human)["value"]["mcp_app_name"].is_null());
 
@@ -605,12 +624,12 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     body["parent_id"] = json!(root);
     let (status, result) = req(&private, "POST", path, token, body).await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(result["data"]["mcp_app_name"], "MCP");
+    assert_eq!(result["data"]["mcp_app_name"], client_name);
     assert_eq!(result["data"]["user_id"], owner);
     let (_, _, live) = shape(format!("handle={handle}&offset={offset}&live=true")).await;
     let row = live.iter().find(|row| row["value"]["id"] == reply).unwrap();
     assert_eq!(row["value"]["parent_id"], root);
-    assert_eq!(row["value"]["mcp_app_name"], "MCP");
+    assert_eq!(row["value"]["mcp_app_name"], client_name);
     let public_channel = Uuid::new_v4().to_string();
     let (status, result) = req(&public, "POST", "/api/channels", &owner, json!({
         "id": public_channel, "channel_name": format!("mcprace_{}", Uuid::new_v4().simple()), "is_private": false,
@@ -750,8 +769,28 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     .await;
     assert_eq!(status, StatusCode::CREATED, "{code_only}");
     assert_eq!(code_only["grant_types"], json!(["authorization_code"]));
+    assert_eq!(code_only["client_name"], "MCP");
+    let unnamed = json!({
+        "client_id": code_only["client_id"], "redirect_uri": redirect, "response_type": "code",
+        "resource": resource, "scope": "messages:read", "code_challenge_method": "S256",
+        "code_challenge": challenge,
+    });
+    let (_, info) = req(
+        &public,
+        "GET",
+        &format!("{consent_path}?{}", as_query(&unnamed)),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(info["name"], "MCP");
+    assert!(info["self_reported_name"].is_null());
     let mut code_only_authorization = authorization;
     code_only_authorization["client_id"] = code_only["client_id"].clone();
+    code_only_authorization
+        .as_object_mut()
+        .unwrap()
+        .remove("confirm_client_name");
     let (status, callback) = req(
         &public,
         "POST",
@@ -766,6 +805,17 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     let (status, tokens) = exchange(code_only_exchange).await;
     assert_eq!(status, StatusCode::OK, "{tokens}");
     assert!(tokens.get("refresh_token").is_none());
+    let (status, result) = req(
+        &private,
+        "POST",
+        path,
+        tokens["access_token"].as_str().unwrap(),
+        message(&Uuid::new_v4().to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["data"]["mcp_app_name"], "MCP");
+    assert_eq!(result["data"]["user_id"], owner);
     let mut tx = db.transaction().await?;
     let usage = backend::apps::one(
         &mut tx,

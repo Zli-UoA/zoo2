@@ -12,15 +12,18 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use regex::Regex;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 const ISSUER: &str = "https://api.zli.chat";
 const RESOURCE: &str = "https://api.zli.chat/mcp";
-// Dynamic registration establishes a callback, not a verified product identity.
 const CLIENT_LABEL: &str = "MCP";
+const MAX_CLIENT_NAME_CHARS: usize = 80;
+const MAX_STATE_BYTES: usize = 4 * 1024;
 const SCOPES: [&str; 3] = ["channels:read", "messages:read", "messages:write"];
 const MAX_REFRESH_ROTATIONS: i64 = 4096;
 
@@ -154,9 +157,28 @@ fn registered_redirect(registered: &str, requested: &str) -> bool {
 #[derive(Deserialize)]
 struct Registration {
     redirect_uris: Vec<String>,
+    client_name: Option<Value>,
     token_endpoint_auth_method: Option<String>,
     grant_types: Option<Vec<String>>,
     response_types: Option<Vec<String>>,
+}
+
+fn self_reported_name(value: &Value) -> Option<&str> {
+    static FORBIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]")
+            .expect("forbidden characters in MCP client names")
+    });
+    static VISIBLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{P}\p{S}]").expect("visible characters"));
+    let name = value.as_str()?;
+    if FORBIDDEN.is_match(name) {
+        return None;
+    }
+    let name = name.trim();
+    (name != CLIENT_LABEL
+        && name.chars().count() <= MAX_CLIENT_NAME_CHARS
+        && VISIBLE.is_match(name))
+    .then_some(name)
 }
 
 async fn register(
@@ -193,6 +215,11 @@ async fn register(
         .grant_types
         .as_ref()
         .is_some_and(|types| types.iter().any(|value| value == "refresh_token"));
+    let label = input
+        .client_name
+        .as_ref()
+        .and_then(self_reported_name)
+        .unwrap_or(CLIENT_LABEL);
     let id = secret("zoo_mcp_client_");
     let mut db = state.db.clone();
     let mut tx = db.transaction().await.map_err(database_error)?;
@@ -202,8 +229,9 @@ async fn register(
     ).await.map_err(database_error)?.is_empty() {
         return Err(OAuthError("temporarily_unavailable"));
     }
-    toasty::sql::statement("INSERT INTO mcp_oauth_clients(id,redirect_uris,allows_refresh,expires_at) VALUES($1,$2,$3,now()+interval '90 days')")
-        .bind(&id).bind(json!(input.redirect_uris).to_string()).bind(allows_refresh).exec(&mut tx).await.map_err(database_error)?;
+    // A registration's name is immutable for the lifetime of its grants.
+    toasty::sql::statement("INSERT INTO mcp_oauth_clients(id,redirect_uris,allows_refresh,expires_at,display_name) VALUES($1,$2,$3,now()+interval '90 days',$4)")
+        .bind(&id).bind(json!(input.redirect_uris).to_string()).bind(allows_refresh).bind(label).exec(&mut tx).await.map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     let grant_types = if allows_refresh {
         vec!["authorization_code", "refresh_token"]
@@ -213,7 +241,7 @@ async fn register(
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "client_id": id, "client_name": CLIENT_LABEL, "redirect_uris": input.redirect_uris,
+            "client_id": id, "client_name": label, "redirect_uris": input.redirect_uris,
             "token_endpoint_auth_method": "none",
             "grant_types": grant_types,
             "response_types": ["code"]
@@ -253,7 +281,10 @@ impl Authorization {
         Ok(scopes)
     }
 
-    async fn client_label(&self, tx: &mut toasty::Transaction<'_>) -> Result<String, OAuthError> {
+    async fn client_name(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+    ) -> Result<Option<String>, OAuthError> {
         if self.resource != RESOURCE {
             return Err(OAuthError("invalid_target"));
         }
@@ -264,7 +295,10 @@ impl Authorization {
                 .code_challenge
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || self.state.as_ref().is_some_and(|v| v.len() > 1024)
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|v| v.len() > MAX_STATE_BYTES)
             || !valid_redirect(&self.redirect_uri)
         {
             return Err(OAuthError("invalid_request"));
@@ -279,10 +313,7 @@ impl Authorization {
         }) {
             return Err(OAuthError("invalid_request"));
         }
-        client["name"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or(OAuthError("server_error"))
+        Ok(self_reported_name(&client["name"]).map(str::to_owned))
     }
 
     fn callback(&self, key: &str, value: &str) -> Result<Url, OAuthError> {
@@ -304,7 +335,7 @@ async fn authorize(
     let Query(input) = input.map_err(|_| OAuthError("invalid_request"))?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await.map_err(database_error)?;
-    input.client_label(&mut tx).await?;
+    input.client_name(&mut tx).await?;
     let scopes = match input.scopes() {
         Ok(scopes) => scopes,
         Err(error) => return Ok(Redirect::to(input.callback("error", error.0)?.as_str())),
@@ -336,10 +367,10 @@ async fn consent_info(
     human(&mut tx, &actor)
         .await
         .map_err(|_| OAuthError("access_denied"))?;
-    let label = input.client_label(&mut tx).await?;
+    let name = input.client_name(&mut tx).await?;
     let scopes = input.scopes()?;
     Ok(Json(
-        json!({ "name": label, "scopes": scopes, "redirect_uri": input.redirect_uri }),
+        json!({ "name": CLIENT_LABEL, "self_reported_name": name, "scopes": scopes, "redirect_uri": input.redirect_uri }),
     ))
 }
 
@@ -349,6 +380,10 @@ struct Decision {
     authorization: Authorization,
     approved: bool,
     scopes: Vec<String>,
+    // Older consent screens preselected every requested scope.
+    #[serde(default)]
+    confirm_write: bool,
+    confirm_client_name: Option<String>,
 }
 
 async fn consent(
@@ -362,16 +397,25 @@ async fn consent(
         .await
         .map_err(|_| OAuthError("access_denied"))?;
     let auth = &input.authorization;
-    auth.client_label(&mut tx).await?;
+    let name = auth.client_name(&mut tx).await?;
     let requested = auth.scopes()?;
     let redirect = if input.approved {
         if input.scopes.is_empty()
             || input.scopes.len() > requested.len()
             || input.scopes.iter().enumerate().any(|(i, scope)| {
-                !requested.contains(&scope.as_str()) || input.scopes[..i].contains(scope)
+                !requested.contains(&scope.as_str())
+                    || input.scopes[..i].contains(scope)
+                    || (scope == "messages:write" && !input.confirm_write)
             })
         {
             return Err(OAuthError("invalid_scope"));
+        }
+        if input.scopes.iter().any(|scope| scope == "messages:write")
+            && name.is_some()
+            && input.confirm_client_name != name
+        {
+            // A consent screen from before name display cannot approve a named write grant.
+            return Err(OAuthError("invalid_request"));
         }
         let code = secret("zoo_mcp_code_");
         let inserted = toasty::sql::statement("INSERT INTO mcp_oauth_grants(code_hash,client_id,user_id,redirect_uri,code_challenge,resource,scopes,code_expires_at,expires_at) SELECT $1,id,$3,$4,$5,$6,$7,now()+interval '5 minutes',least(expires_at,now()+interval '30 days') FROM mcp_oauth_clients WHERE id=$2 AND expires_at>now()")
@@ -597,7 +641,9 @@ impl FromRequestParts<AppState> for McpUser {
                 .as_str()
                 .ok_or_else(unauthorized)?
                 .to_owned(),
-            client_label: value["name"].as_str().ok_or_else(unauthorized)?.to_owned(),
+            client_label: self_reported_name(&value["name"])
+                .unwrap_or(CLIENT_LABEL)
+                .to_owned(),
             expires_at: value["expires_at"].as_i64().ok_or_else(unauthorized)?,
             scopes: serde_json::from_value(value["scopes"].clone())
                 .map_err(|e| AppError::Internal(e.into()))?,
@@ -639,5 +685,40 @@ pub async fn cleanup(state: AppState) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_name_has_a_visible_bounded_single_line() {
+        for value in [
+            Value::Null,
+            json!(42),
+            json!(""),
+            json!("　 "),
+            json!("MCP"),
+            json!("記".repeat(81)),
+            json!("\tName"),
+            json!("Name\u{0000}"),
+            json!("Name\u{0085}"),
+            json!("Name\u{2028} continued"),
+            json!("Name\u{202e}"),
+            json!("\u{115f}"),
+            json!("\u{0301}"),
+        ] {
+            assert_eq!(self_reported_name(&value), None, "{value:?}");
+        }
+        let longest_name = "記".repeat(80);
+        assert_eq!(
+            self_reported_name(&json!(&longest_name)),
+            Some(longest_name.as_str())
+        );
+        assert_eq!(
+            self_reported_name(&json!("  記録 <Tool> & 🐈　")),
+            Some("記録 <Tool> & 🐈")
+        );
     }
 }

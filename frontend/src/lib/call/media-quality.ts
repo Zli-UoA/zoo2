@@ -21,13 +21,29 @@ export type QualityLevel = "high" | "medium" | "low" | "paused" | "audio";
 const LEVELS: readonly QualityLevel[] = ["high", "medium", "low", "paused", "audio"];
 
 export const QUALITY_POLL_MS = 2000;
-/** Consecutive bad samples before stepping down (about 4 seconds). */
-const DOWN_SAMPLES = 2;
-/** Good samples before stepping up (about 10 seconds), doubled after a step up that failed. */
-const UP_SAMPLES = 5;
-const MAX_UP_SAMPLES = 40;
-/** A step down this soon after a step up means the step up failed. */
-const FAILED_UP_WINDOW = 3;
+/**
+ * The hysteresis counts time, not polls, so the poll interval can change without changing how fast the
+ * level moves. Each sample counts for the time since the previous one, at most one poll interval (a
+ * sample after a long gap, a throttled tab say, is one observation, not a long run). The thresholds are
+ * fixed times, written as `n` 2-second polls less half of one (`polls`), so timer jitter neither adds nor
+ * drops a sample at the 2-second poll. They do not follow `QUALITY_POLL_MS`: a shorter poll only
+ * samples the same times more finely. What is fixed is the threshold, not the wall time it takes: each
+ * sample counts for at most one poll, so when the intervals wobble (1.5 s, 2.5 s, ...) the time cut off
+ * the long ones is not counted, and it can take one more sample to cross a threshold.
+ */
+const MAX_SAMPLE_MS = QUALITY_POLL_MS;
+/** The poll the thresholds are written in. A fixed unit, not the timer's interval. */
+const THRESHOLD_POLL_MS = 2000;
+function polls(n: number): number {
+  return n * THRESHOLD_POLL_MS - THRESHOLD_POLL_MS / 2;
+}
+/** Bad time before stepping down (about 4 seconds, two polls). */
+const DOWN_MS = polls(2);
+/** Good polls' worth of time before stepping up (about 10 seconds), doubled after a step up that failed. */
+const UP_POLLS = 5;
+const MAX_UP_POLLS = 40;
+/** A step down this soon (about 6 seconds) after a step up means the step up failed. */
+const FAILED_UP_MS = polls(3) + THRESHOLD_POLL_MS;
 
 /** Same thresholds as `assessQuality` in call-diagnostics.ts, so the panel and the adaptation agree. */
 const LOSS_BAD = 0.03;
@@ -35,6 +51,11 @@ const LOSS_SEVERE = 0.1;
 /** RTT is compared with the lowest RTT seen on the link, so a far or relayed peer is not always "bad". */
 const RTT_RISE_BAD_MS = 150;
 const RTT_RISE_SEVERE_MS = 400;
+/**
+ * The lowest RTT is taken over this window (3 minutes), not the whole call. A link that moves (Wi-Fi to
+ * mobile, or onto a TURN relay) has a new normal RTT, and a minimum kept forever would grade it `bad`.
+ */
+const MIN_RTT_WINDOW_MS = 180_000;
 /** Stepping up needs about half of the step-down thresholds. */
 const LOSS_GOOD = 0.015;
 const RTT_RISE_GOOD_MS = 75;
@@ -43,12 +64,12 @@ const RTT_RISE_GOOD_MS = 75;
  * Severe samples in a row before the video to a peer stops to keep the audio (about 6 seconds). One
  * more than the ladder's step down, so a short burst only lowers the video.
  */
-const GUARD_SAMPLES = 3;
-/** Good samples before the video comes back (about 10 seconds), doubled after a return that failed. */
-const RELEASE_SAMPLES = 5;
-const MAX_RELEASE_SAMPLES = 40;
+const GUARD_MS = polls(3);
+/** Good polls' worth of time before the video comes back (about 10 seconds), doubled after a return that failed. */
+const RELEASE_POLLS = 5;
+const MAX_RELEASE_POLLS = 40;
 /** The guard coming back this soon (about 30 seconds) after a release means the release failed. */
-const FAILED_RELEASE_WINDOW = 15;
+const FAILED_RELEASE_MS = polls(15) + THRESHOLD_POLL_MS;
 
 export interface LinkSample {
   at: number;
@@ -56,6 +77,12 @@ export interface LinkSample {
   rttMs: number | null;
   /** Chromium only. */
   availableOutgoingBitrate: number | null;
+  /**
+   * The id of the candidate pair in use; a change means the connection moved to another path (ICE
+   * restart, a relay). From the transport's `selectedCandidatePairId`, else the pair marked `selected`
+   * (Firefox), else the last nominated pair that succeeded.
+   */
+  pathId?: string | null;
   /** Bytes sent on every outbound stream, to measure the actual send rate. */
   bytesSent: number;
   /**
@@ -74,8 +101,13 @@ export interface LinkSample {
    * measured since the last poll are judged. Absent in hand-made samples, which use `rttMs`.
    */
   rtts?: Record<string, { seq: number; rttMs: number; byValue?: boolean }>;
-  /** Chromium and Safari. */
+  /** Chromium and Safari. When the streams differ, `cpu` wins (it caps every peer). */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
+  /**
+   * Some video stream is held back by bandwidth, even when another one reports `cpu` and `limitation`
+   * says `cpu`. Absent in hand-made samples, which use `limitation`.
+   */
+  bandwidthLimited?: boolean;
 }
 
 /** Reads the totals of every RTP stream this connection sends (audio included, so a paused camera still measures). */
@@ -88,7 +120,13 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   // The STUN responses received on the pair, which grow with each new RTT measurement on it
   let pairSeq: number | null = null;
   let available: number | null = null;
+  // The pair in use: the transport's selected pair, else a pair marked `selected` (Firefox), else the
+  // last nominated pair that succeeded
+  let transportPairId: string | null = null;
+  let selectedPairId: string | null = null;
+  let nominatedPairId: string | null = null;
   let limitation: LinkSample["limitation"] = null;
+  let bandwidthLimited = false;
   const reports: LinkSample["reports"] = {};
   const rtts: NonNullable<LinkSample["rtts"]> = {};
   const byId = new Map<string, Record<string, unknown>>();
@@ -124,15 +162,28 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
       if (s.kind !== "video") continue;
       const reason = s.qualityLimitationReason;
+      if (reason === "bandwidth") bandwidthLimited = true;
       if (reason === "cpu" || (reason === "bandwidth" && limitation !== "cpu")) limitation = reason;
       else if (limitation === null && typeof reason === "string")
         limitation = reason === "none" ? "none" : "other";
-    } else if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
-      if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
-      if (typeof s.currentRoundTripTime === "number") {
-        pairRttMs = s.currentRoundTripTime * 1000;
-        if (typeof s.responsesReceived === "number") pairSeq = s.responsesReceived;
-      }
+    } else if (s.type === "transport" && typeof s.selectedCandidatePairId === "string") {
+      transportPairId ??= s.selectedCandidatePairId;
+    } else if (s.type === "candidate-pair" && typeof s.id === "string") {
+      if (s.selected === true) selectedPairId ??= s.id;
+      if (s.nominated && s.state === "succeeded") nominatedPairId = s.id;
+    }
+  }
+  // Decide the pair first, whatever the order of the stats, then read everything from that one pair:
+  // after a path change the old pair can stay nominated and succeeded, and its estimate and RTT are
+  // not the new path's
+  const pathId = transportPairId ?? selectedPairId ?? nominatedPairId;
+  const pair = pathId !== null ? byId.get(pathId) : undefined;
+  if (pair) {
+    if (typeof pair.availableOutgoingBitrate === "number")
+      available = pair.availableOutgoingBitrate;
+    if (typeof pair.currentRoundTripTime === "number") {
+      pairRttMs = pair.currentRoundTripTime * 1000;
+      if (typeof pair.responsesReceived === "number") pairSeq = pair.responsesReceived;
     }
   }
   // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in.
@@ -148,11 +199,13 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     packetsSent,
     rttMs: remoteRttMs ?? pairRttMs,
     availableOutgoingBitrate: available,
+    pathId,
     bytesSent,
     reports,
     // Absent only when there is no RTT at all (and in hand-made samples, which use `rttMs`)
     ...(Object.keys(rtts).length > 0 ? { rtts } : {}),
     limitation,
+    bandwidthLimited,
   };
 }
 
@@ -235,8 +288,10 @@ export function gradeLink(
   // says it is held back (not "none").
   const seconds = (next.at - prev.at) / 1000;
   const sendingBps = seconds > 0 ? ((next.bytesSent - prev.bytesSent) * 8) / seconds : 0;
+  // A CPU-limited encoder is held back by the machine, not the network: not a reason to grade the link bad
+  const bandwidth = next.bandwidthLimited ?? next.limitation === "bandwidth";
   const starved =
-    next.limitation !== "none" &&
+    (bandwidth || (next.limitation !== "none" && next.limitation !== "cpu")) &&
     next.availableOutgoingBitrate !== null &&
     sendingBps > 0 &&
     next.availableOutgoingBitrate < sendingBps * 0.8;
@@ -244,13 +299,7 @@ export function gradeLink(
   const rise = rttRiseMs ?? 0;
   let grade: LinkGrade;
   if (loss >= LOSS_SEVERE || rise >= RTT_RISE_SEVERE_MS) grade = "severe";
-  else if (
-    loss >= LOSS_BAD ||
-    rise >= RTT_RISE_BAD_MS ||
-    next.limitation === "bandwidth" ||
-    starved
-  )
-    grade = "bad";
+  else if (loss >= LOSS_BAD || rise >= RTT_RISE_BAD_MS || bandwidth || starved) grade = "bad";
   else if (loss < LOSS_GOOD && rise < RTT_RISE_GOOD_MS) grade = "good";
   else grade = "ok";
   const lossPending = sent >= 20 && fromReports === null;
@@ -285,8 +334,8 @@ function step(level: QualityLevel, by: 1 | -1, floor: QualityLevel = "paused"): 
 }
 
 /**
- * The level of one peer's link, with hysteresis: down after two bad samples in a row, up one step after
- * a run of good samples. A step up that is followed by a step down soon after doubles the wait for the
+ * The level of one peer's link, with hysteresis: down after about 4 seconds of bad samples in a row, up
+ * one step after about 10 seconds of good ones. A step up that is followed by a step down soon after doubles the wait for the
  * next step up, so the level does not swing on a link that sits near a threshold.
  */
 export class LinkQuality {
@@ -301,15 +350,17 @@ export class LinkQuality {
   /** The latest reading, for the CPU cap that applies to every peer. */
   reading: LinkReading | null = null;
   private prev: LinkSample | null = null;
-  private minRttMs: number | null = null;
+  private rttWindow: { at: number; rttMs: number }[] = [];
+  private pathId: string | null = null;
+  /** The runs are in milliseconds (see `polls`). */
   private badRun = 0;
   private goodRun = 0;
-  private upSamples = UP_SAMPLES;
-  private sinceUp = Infinity;
+  private upPolls = UP_POLLS;
+  private upAt = -Infinity;
   private severeRun = 0;
   private calmRun = 0;
-  private releaseSamples = RELEASE_SAMPLES;
-  private sinceRelease = Infinity;
+  private releasePolls = RELEASE_POLLS;
+  private releaseAt = -Infinity;
 
   /** What is sent: `audio` while the guard is on, else the ladder's level. */
   get sendLevel(): QualityLevel {
@@ -318,64 +369,82 @@ export class LinkQuality {
 
   /** Feeds a sample. Returns the new send level when it changed. */
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
+    // The same snapshot again (stats shared with other readers, stats-cache.ts) says nothing new
+    if (this.prev && sample.at <= this.prev.at) return null;
     const prev = this.prev;
     this.prev = sample;
+    // A new path has its own normal RTT: forget the old minimum. The RTT of the poll that sees the
+    // change may still be the old path's (a report measured before the switch), so the new minimum
+    // starts from the next measurement; this poll only sets the report baseline (`prev`)
+    let switched = false;
+    if (sample.pathId != null) {
+      switched = this.pathId !== null && this.pathId !== sample.pathId;
+      if (switched) this.rttWindow = [];
+      this.pathId = sample.pathId;
+    }
     const rtt = freshRtt(prev, sample);
-    if (rtt !== null) this.minRttMs = this.minRttMs === null ? rtt : Math.min(this.minRttMs, rtt);
+    if (rtt !== null && !switched) this.rttWindow.push({ at: sample.at, rttMs: rtt });
+    while (this.rttWindow.length > 0 && this.rttWindow[0].at < sample.at - MIN_RTT_WINDOW_MS)
+      this.rttWindow.shift();
+    const minRttMs = this.rttWindow.length ? Math.min(...this.rttWindow.map((r) => r.rttMs)) : null;
     if (!prev) return null;
-    const reading = gradeLink(prev, sample, this.minRttMs);
+    const reading = gradeLink(prev, sample, minRttMs);
     this.reading = reading;
-    this.sinceUp++;
+    const dt = Math.min(sample.at - prev.at, MAX_SAMPLE_MS);
     const before = this.sendLevel;
-    this.guard(reading);
+    this.guard(reading, sample.at, dt);
     if (reading.grade === "bad" || reading.grade === "severe") {
       this.goodRun = 0;
-      this.badRun++;
-      if (this.badRun >= DOWN_SAMPLES) {
+      this.badRun += dt;
+      if (this.badRun >= DOWN_MS) {
         this.badRun = 0;
         // Plain "bad" keeps a little video; only a severe link pauses the camera.
         this.level = step(this.level, 1, reading.grade === "severe" ? "paused" : "low");
-        if (this.level !== before && this.sinceUp <= FAILED_UP_WINDOW)
-          this.upSamples = Math.min(MAX_UP_SAMPLES, this.upSamples * 2);
+        if (this.level !== before && sample.at - this.upAt <= FAILED_UP_MS) {
+          this.upPolls = Math.min(MAX_UP_POLLS, this.upPolls * 2);
+          // One failed step up is counted once, however many steps down follow it in the window
+          this.upAt = -Infinity;
+        }
       }
     } else if (reading.pending) {
       // No new loss report and nothing else is bad: neither break a bad run nor extend a good one,
       // so a link whose reports come slower than the polls still steps down on steady loss.
     } else {
       this.badRun = 0;
-      this.goodRun = reading.grade === "good" ? this.goodRun + 1 : 0;
+      this.goodRun = reading.grade === "good" ? this.goodRun + dt : 0;
       if (this.audioOnly) {
         this.goodRun = 0;
-      } else if (this.goodRun >= this.upSamples && this.level !== "high") {
+      } else if (this.goodRun >= polls(this.upPolls) && this.level !== "high") {
         this.goodRun = 0;
         this.level = step(this.level, -1);
-        this.sinceUp = 0;
-      } else if (this.goodRun >= MAX_UP_SAMPLES) {
+        this.upAt = sample.at;
+      } else if (this.goodRun >= polls(MAX_UP_POLLS)) {
         // A long stable run at the top forgets earlier failed attempts.
-        this.upSamples = UP_SAMPLES;
+        this.upPolls = UP_POLLS;
       }
     }
     return this.sendLevel === before ? null : { level: this.sendLevel, reading };
   }
 
   /** The audio guard's own hysteresis, on the same readings as the ladder. */
-  private guard(reading: LinkReading) {
-    this.sinceRelease++;
+  private guard(reading: LinkReading, at: number, dt: number) {
     if (reading.grade === "severe" && !reading.severeEvidence) {
       // Severe only on an RTT that cannot be told apart as new: not counted toward the guard (it may be
       // the same measurement as before), but not good either
       this.calmRun = 0;
     } else if (reading.grade === "severe") {
       this.calmRun = 0;
-      this.severeRun++;
-      if (!this.audioOnly && this.severeRun >= GUARD_SAMPLES) {
+      this.severeRun += dt;
+      if (!this.audioOnly && this.severeRun >= GUARD_MS) {
         this.audioOnly = true;
         this.severeRun = 0;
         // The video comes back from the bottom of the ladder
         this.level = "paused";
         this.goodRun = 0;
-        if (this.sinceRelease <= FAILED_RELEASE_WINDOW)
-          this.releaseSamples = Math.min(MAX_RELEASE_SAMPLES, this.releaseSamples * 2);
+        if (at - this.releaseAt <= FAILED_RELEASE_MS) {
+          this.releasePolls = Math.min(MAX_RELEASE_POLLS, this.releasePolls * 2);
+          this.releaseAt = -Infinity;
+        }
       }
     } else if (reading.pending) {
       // No new loss report: keep both runs, as the ladder does
@@ -383,14 +452,14 @@ export class LinkQuality {
       // A bad poll that brought no new loss or RTT (only the bandwidth estimate) says nothing about the
       // loss or delay that made the earlier polls severe: it keeps the severe run, but breaks the calm one
       if (reading.grade !== "bad" || reading.observed) this.severeRun = 0;
-      this.calmRun = reading.grade === "good" ? this.calmRun + 1 : 0;
-      if (this.audioOnly && this.calmRun >= this.releaseSamples) {
+      this.calmRun = reading.grade === "good" ? this.calmRun + dt : 0;
+      if (this.audioOnly && this.calmRun >= polls(this.releasePolls)) {
         this.audioOnly = false;
         this.calmRun = 0;
-        this.sinceRelease = 0;
-      } else if (!this.audioOnly && this.calmRun >= MAX_RELEASE_SAMPLES) {
+        this.releaseAt = at;
+      } else if (!this.audioOnly && this.calmRun >= polls(MAX_RELEASE_POLLS)) {
         // A long calm run forgets earlier failed releases.
-        this.releaseSamples = RELEASE_SAMPLES;
+        this.releasePolls = RELEASE_POLLS;
       }
     }
   }
@@ -416,6 +485,11 @@ export function summarizeSendLevels(
 /** Peers above which every sender is capped, since each peer runs its own encoder. */
 const CROWD_PEERS = 3;
 
+/** Whether this many peers puts every sender under the crowd cap (`medium`, or `low` with the CPU cap). */
+export function isCrowded(peerCount: number): boolean {
+  return peerCount >= CROWD_PEERS;
+}
+
 const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
   camera: {
     high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 400_000 },
@@ -434,6 +508,15 @@ const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
     audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
   },
 };
+
+/**
+ * Whether the slot is encoded at this send level (the camera stops at `paused` and `audio`, the screen
+ * only at `audio`). The caps for the number of peers and the CPU never change it, so counting the peers
+ * by it does not loop.
+ */
+export function sendsVideo(slot: VideoSlot, level: QualityLevel): boolean {
+  return ENCODINGS[slot][level].active;
+}
 
 /**
  * The encoding for a slot. `peerCount` caps the level at `medium` with three or more peers, and

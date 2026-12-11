@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "참가한 통로 목록 보기",
     "mcpScopeRead": "참가한 통로의 통보문 읽기",
     "mcpScopeWrite": "내 이름으로 게시하고 회답하기",
+    "mcpSelfReportedName": "의뢰기가 신고한 이름",
+    "mcpSelfReportedNameDescription": "게시와 회답을 허용하면 해당 통보문 아래에 이 이름이 표시됩니다. Zoo는 의뢰기 제공자를 확인하지 않았습니다.",
     "consentDescription": "이 App이 당신을 대신하여 실행할수 있는 조작을 선택하십시오.",
     "allow": "허가",
     "cancel": "취소",

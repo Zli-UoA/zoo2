@@ -39,6 +39,8 @@ import {
   audioBitrateFor,
   encodingFor,
   explainSendLevel,
+  isCrowded,
+  sendsVideo,
   type SendReason,
   LinkQuality,
   QUALITY_POLL_MS,
@@ -112,6 +114,7 @@ import {
 } from "./call-diagnostics";
 import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
 import { getTelemetryReporter } from "../telemetry/reporter";
+import { callStatsCache, type StatsSnapshot } from "./stats-cache";
 import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
@@ -352,6 +355,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const heartbeatOkAtRef = useRef<number | null>(null);
   const heartbeatFailuresRef = useRef(0);
   const statsPrevRef = useRef<Map<string, PeerStatsSample>>(new Map());
+  /**
+   * 送信の調整・受信の状態・通信状況の 3 つが、同じ接続の getStats を同じ時期に読むときは 1 回にまとめる
+   * （stats-cache.ts）。それぞれ自分の前回の値との差分を読むので、合計値を共有すればよい。
+   */
+  const statsCacheRef = useRef(callStatsCache);
   // マイク切替中 (置換待ち) の新トラック。ミュート操作の対象に含める
   const pendingMicTrackRef = useRef<MediaStreamTrack | null>(null);
 
@@ -451,6 +459,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const remoteVisibleRef = useRef<Map<string, boolean>>(new Map());
   // 相手ごとの、受信の回線・デコードの状態（カメラを止めてもらうかの判定）
   const receiveHealthRef = useRef<Map<string, ReceiveHealth>>(new Map());
+  // 受信判定ごとに、最後に渡した取得の識別子（同じ取得を二度渡さない）
+  const receiveStatsIdsRef = useRef(new WeakMap<ReceiveHealth, number>());
   const [receivePausedVideo, setReceivePausedVideo] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -992,8 +1002,25 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    */
   const videoPeerCount = () => {
     let n = 0;
-    for (const entry of peersRef.current.values())
-      if (entry.video && !(entry.remotePause?.camera && entry.remotePause.screen)) n++;
+    for (const entry of peersRef.current.values()) {
+      const video = entry.video;
+      // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は、
+      // エンコードしていないので数えない。一時的な disconnected は数える（数が揺れると、ほかの相手の段も揺れる）
+      const state = entry.pc.connectionState;
+      if (
+        video &&
+        (state === "connected" || state === "disconnected") &&
+        VIDEO_SLOTS.some(
+          (slot) =>
+            video[slot].sender.track &&
+            !entry.remotePause?.[slot] &&
+            // 回線の悪化で止めている種類（カメラの paused・audio、画面の audio）もエンコードしていない。
+            // 求めた段階ではなく、送信側に最後に設定できた段階で見る（止める設定が拒まれたら、送り続けている）
+            sendsVideo(slot, entry.appliedLevel?.[slot] ?? "high"),
+        )
+      )
+        n++;
+    }
     return n;
   };
 
@@ -1564,13 +1591,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const video = entry.video;
           if (!video) return;
           try {
-            if (await replaceSenderTrack(entry.pc, video[slot].sender, track))
-              await applyPeerEncodings(entry);
+            await replaceSenderTrack(entry.pc, video[slot].sender, track);
           } catch {
             if (entry.pc.signalingState !== "closed") rejected = true;
           }
         }),
       );
+      // 送信の設定は、全ピアの差し替えが終わってからまとめてかける。人数の上限は全ピアの送る track で
+      // 決まるので、途中でかけると、まだ差し替えていないピアの分を数え違える（Android の setLocalVideo と同じ）
+      const applyAll = () =>
+        Promise.all(
+          [...peersRef.current.values()]
+            .filter((entry) => entry.video)
+            .map((entry) => applyPeerEncodings(entry)),
+        );
       if (rejected && track) {
         // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
         // 元の track も戻さずに止める
@@ -1598,9 +1632,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         // 巻き戻しを待つ間に退出していたら、元の track は退出の処理が止めている（表示中だったため）
         track.stop();
-        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) prev?.stop();
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) {
+          prev?.stop();
+          return false;
+        }
+        // 戻した track の数で、全ピアの設定をかけ直す（失敗の前に差し替えたピアの数え違いを残さない）
+        await applyAll();
         return false;
       }
+      await applyAll();
       if (prev && prev !== track) prev.stop();
       const channelId = currentChannelIdRef.current;
       // 応答は待たない。待つと、次の操作（特に停止）が応答の遅れの分だけ遅れる。送信は直列で、送る時点の状態を読む
@@ -1865,20 +1905,18 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
-        const count = videoPeerCount();
         await Promise.all(
           entries.map(async (entry) => {
-            let report: RTCStatsReport;
+            let snapshot: StatsSnapshot;
             try {
-              report = await entry.pc.getStats();
+              snapshot = await statsCacheRef.current.read(entry.pc);
             } catch {
               return;
             }
-            const items: Record<string, unknown>[] = [];
-            report.forEach((v) => items.push(v as Record<string, unknown>));
             const quality = (entry.quality ??= new LinkQuality());
             const before = quality.sendLevel;
-            const result = quality.push(sampleLink(items, now));
+            // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
+            const result = quality.push(sampleLink(snapshot.items, snapshot.at));
             if (!result) return;
             changed.add(entry);
             // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ
@@ -1898,6 +1936,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         if (entries.some((e) => e.quality?.reading?.cpuLimited)) cpuHoldUntil = now + 30_000;
         const cpu = now < cpuHoldUntil;
         cpuLimitedRef.current = cpu;
+        const count = videoPeerCount();
         const all = cpu !== lastCpu || count !== lastCount;
         lastCpu = cpu;
         lastCount = count;
@@ -1908,6 +1947,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           ),
         );
         if (disposed) return;
+        // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。数は記録し、3 人の境目を
+        // またいだ（上限が変わった）ときだけ、全員にかけ直す（止める・再開するかは人数の上限で変わらないので、
+        // 2 回目で落ち着く）
+        const after = videoPeerCount();
+        lastCount = after;
+        if (isCrowded(after) !== isCrowded(count)) {
+          await Promise.all(entries.map((e) => applyPeerEncodings(e)));
+          if (disposed) return;
+        }
         // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。
         // 音声の保護が一部の相手だけなら、ほかの相手には映像が届いているので、そのことが分かる表示にする
         const shown: SendQuality = { camera: null, screen: null };
@@ -1973,22 +2021,24 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           [...peersRef.current].map(async ([sid, entry]) => {
             if (!entry.video || entry.pc.connectionState !== "connected") return;
             if (!remoteVisibleRef.current.has(`${sid}:camera`)) return;
-            let report: RTCStatsReport;
+            let snapshot: StatsSnapshot;
             try {
-              report = await entry.pc.getStats();
+              snapshot = await statsCacheRef.current.read(entry.pc);
             } catch {
               return;
             }
             if (peersRef.current.get(sid) !== entry) return;
-            const items: Record<string, unknown>[] = [];
-            report.forEach((v) => items.push(v as Record<string, unknown>));
             let health = receiveHealthRef.current.get(sid);
             if (!health) {
               health = new ReceiveHealth();
               receiveHealthRef.current.set(sid, health);
             }
+            // 同じ取得をもう一度渡すと、差分ゼロの区間を数えてしまう（再表示・online で 1 秒以内に
+            // 読み直したとき）。処理済みの取得だけを除き、ほかの読み手が取った未処理の統計は使う
+            if (receiveStatsIdsRef.current.get(health) === snapshot.id) return;
+            receiveStatsIdsRef.current.set(health, snapshot.id);
             const paused = health.push(
-              sampleReceive(items, {
+              sampleReceive(snapshot.items, {
                 mid: entry.video.camera.mid,
                 trackId: entry.video.camera.receiver.track.id,
               }),
@@ -2016,6 +2066,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();
+    // 壁時計の now と同じ時点の performance.now()。共有した統計の時刻を、待った時間を含めずに直す
+    const perfNow = performance.now();
     const track = localStreamRef.current?.getAudioTracks()[0] ?? null;
     const sfuPeers: [string, { pc: RTCPeerConnection; userId: string }][] = (
       sfuAdapterRef.current?.peerConnections() ?? []
@@ -2079,10 +2131,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         let summary: ReturnType<typeof summarizeStats> | null = null;
         let sending: SendDiagnostics | undefined;
         try {
-          const report = await entry.pc.getStats();
-          const items: Record<string, unknown>[] = [];
-          report.forEach((v) => items.push(v as Record<string, unknown>));
-          summary = summarizeStats(items, now, statsPrevRef.current.get(sessionId));
+          const snapshot = await statsCacheRef.current.read(entry.pc);
+          const items = snapshot.items;
+          // 速度は読んだ時刻の差で求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
+          const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
+          summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId), snapshot.id);
           statsPrevRef.current.set(sessionId, summary.sample);
           sending = sendingOf(entry, items);
         } catch {}
