@@ -429,6 +429,28 @@ try {
   // 同じアカウントのままなら消さない。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
   assert.equal(await cachedAttachments(), 1, "the same account keeps its images");
+  // 2 つのタブが同時に別のアカウントで所有者を置いても、端末の記録（localStorage）と印が食い違わない。
+  const tabB = await context.newPage();
+  await tabB.goto(`http://127.0.0.1:${appServer.address().port}/`);
+  for (let round = 0; round < 5; round++) {
+    await Promise.all([
+      pageCall("forgetAttachmentImagesOfOtherAccount", `carol-${round}`),
+      tabB.evaluate(async (name) => {
+        const module = await import("/attachment-image-cache.js");
+        await module.forgetAttachmentImagesOfOtherAccount(name);
+      }, `dave-${round}`),
+    ]);
+    const [recorded, owner] = await page.evaluate(async () => [
+      localStorage.getItem("zoo:attachment-images-owner"),
+      await (
+        await (
+          await caches.open("zoo-attachment-images-v1")
+        ).match("https://zoo-attachment-images.invalid/owner")
+      )?.text(),
+    ]);
+    assert.equal(owner, recorded, "concurrent claims leave a consistent owner");
+  }
+  await tabB.close();
   await pageCall("clearAttachmentImageCache");
   assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
   assert.deepEqual(errors, []);
@@ -436,7 +458,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear and concurrent claims passed.",
   );
 } finally {
   await browser.close();

@@ -56,14 +56,39 @@ let tabOwner: string | null = null;
  * 覚えている添付画像を全部消す。消せなかったときは失敗を返す（ログアウトの再試行に使う）。
  * `caches` を読めない（SecurityError など）ときも失敗を返し、削除待ちの印を残させる。
  */
-export async function clearAttachmentImageCache(): Promise<void> {
+export function clearAttachmentImageCache(): Promise<void> {
+  return withAttachmentImageLock(clearUnlocked);
+}
+
+async function clearUnlocked(): Promise<void> {
   tabOwner = null;
   if (typeof caches === "undefined") return;
   await caches.delete(ATTACHMENT_IMAGE_CACHE);
 }
 
+/**
+ * キャッシュの印（所有者・削除・発行）を読んでから書くまでを、タブ間と SW で直列にする
+ * （public/sw.js の `withAttachmentImageLock` と同じ名前の Web Lock）。使えない環境ではそのまま実行する。
+ */
+const ATTACHMENT_IMAGE_LOCK = "zoo-attachment-images";
+function withAttachmentImageLock<T>(work: () => Promise<T>): Promise<T> {
+  let locks: LockManager | undefined;
+  try {
+    locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  } catch {
+    locks = undefined;
+  }
+  return locks ? locks.request(ATTACHMENT_IMAGE_LOCK, work) : work();
+}
+
 /** 1 件の添付の画像（原本とサムネイル）を消す。失敗しても投げない。 */
-export async function forgetAttachmentImages(attachmentId: string): Promise<void> {
+export function forgetAttachmentImages(attachmentId: string): Promise<void> {
+  return withAttachmentImageLock(() => forgetAttachmentImagesUnlocked(attachmentId)).catch(
+    () => undefined,
+  );
+}
+
+async function forgetAttachmentImagesUnlocked(attachmentId: string): Promise<void> {
   const storage = cacheStorage();
   if (!storage || !/^[0-9a-f-]{36}$/i.test(attachmentId)) return;
   try {
@@ -101,7 +126,12 @@ export async function forgetAttachmentImages(attachmentId: string): Promise<void
  * そのうえで、キャッシュに所有者の印を置く（ログイン中だけ SW が画像を覚える）。
  * `namespace` はオフライン DB と同じ、アカウントごとの名前。
  */
-export async function forgetAttachmentImagesOfOtherAccount(namespace: string): Promise<void> {
+export function forgetAttachmentImagesOfOtherAccount(namespace: string): Promise<void> {
+  // 所有者の確認から、必要な全削除、印の更新までを、ほかのタブと SW の掃除・保存に割り込ませない。
+  return withAttachmentImageLock(() => claimUnlocked(namespace)).catch(() => undefined);
+}
+
+async function claimUnlocked(namespace: string): Promise<void> {
   const storage = cacheStorage();
   if (!storage) return;
   let previous: string | null = null;
@@ -112,7 +142,7 @@ export async function forgetAttachmentImagesOfOtherAccount(namespace: string): P
   }
   try {
     if (previous !== namespace) {
-      await clearAttachmentImageCache();
+      await clearUnlocked();
       localStorage.setItem(OWNER_KEY, namespace);
     }
     // 消したあとに、このタブのアカウントを覚える（clearAttachmentImageCache は忘れる）。

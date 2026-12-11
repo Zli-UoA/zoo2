@@ -669,32 +669,46 @@ async function boundedAttachmentBytes(response) {
   return bytes;
 }
 
-async function rememberAttachmentImage(cache, key, response) {
+async function rememberAttachmentImage(cache, key, url, response) {
   const bytes = await boundedAttachmentBytes(response).catch(() => null);
   if (!bytes?.byteLength) return;
-  // 取得中に削除の印が付いた添付と、取得中に所有者の印が消えたキャッシュには書かない。
-  if (
-    !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
-    (await isForgottenAttachmentImage(cache, key))
-  )
-    return;
-  await cache.put(
-    key,
-    new Response(bytes, {
-      headers: {
-        "content-type": response.headers.get("content-type"),
-        "cache-control": "no-store",
-        "x-zoo-cached-at": String(Date.now()),
-      },
-    }),
-  );
-  await capAttachmentImages(cache);
+  // 確かめてから書くまでを、ページの個別削除・所有者の更新・掃除に割り込ませない。
+  await withAttachmentImageLock(async () => {
+    // 取得中に削除の印が付いた添付、発行の印が消えた URL、所有者の印が消えたキャッシュには書かない。
+    if (
+      !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
+      !(await isIssuedAttachmentUrl(cache, url)) ||
+      (await isForgottenAttachmentImage(cache, key))
+    )
+      return;
+    await cache.put(
+      key,
+      new Response(bytes, {
+        headers: {
+          "content-type": response.headers.get("content-type"),
+          "cache-control": "no-store",
+          "x-zoo-cached-at": String(Date.now()),
+        },
+      }),
+    );
+    await capAttachmentImages(cache);
+  });
+}
+
+/**
+ * キャッシュの印を読んでから書くまでを、ページ（src/lib/pwa/attachment-image-cache.ts）と直列にする
+ * Web Lock。使えない環境ではそのまま実行する。
+ */
+const ATTACHMENT_IMAGE_LOCK = "zoo-attachment-images";
+function withAttachmentImageLock(work) {
+  const locks = self.navigator?.locks;
+  return locks ? locks.request(ATTACHMENT_IMAGE_LOCK, work) : work();
 }
 
 async function handleAttachmentImage(request, key, keepAlive) {
   // 取得を始める前に開いておく（取得中にログアウトで消されたら、消したキャッシュに書いて残さない）。
   const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
-  keepAlive(pruneExpiredAttachmentImages(cache).catch(() => {}));
+  keepAlive(withAttachmentImageLock(() => pruneExpiredAttachmentImages(cache)).catch(() => {}));
   // 次の要求は、覚えも返しもせず、ストレージへそのまま送る。
   // - 今のセッションの `/url` が発行していない URL（偽の URL・ログアウト前の URL）と、期限の切れた URL
   // - ログイン中のページが所有者の印を置いていないキャッシュ（ログアウト後）
@@ -720,7 +734,7 @@ async function handleAttachmentImage(request, key, keepAlive) {
     /^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(response.headers.get("content-type") || "")
   ) {
     // 表示には取得した応答をそのまま使い、複製だけを上限付きで覚える（大きな原本を取り直さない）。
-    keepAlive(rememberAttachmentImage(cache, key, response.clone()).catch(() => {}));
+    keepAlive(rememberAttachmentImage(cache, key, request.url, response.clone()).catch(() => {}));
   }
   return response;
 }
