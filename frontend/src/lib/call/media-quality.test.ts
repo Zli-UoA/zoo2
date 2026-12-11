@@ -9,6 +9,8 @@ import {
   LinkQuality,
   REDUCED_AUDIO_BITRATE,
   sampleLink,
+  sendsVideo,
+  isCrowded,
   summarizeSendLevels,
   type LinkSample,
 } from "./media-quality";
@@ -723,5 +725,174 @@ describe("explainSendLevel", () => {
     // 一番低い上限をかけている理由だけ（人数の medium より、CPU の low が効いている）
     expect(explainSendLevel("medium", 3, true)).toEqual({ level: "low", reasons: ["cpu"] });
     expect(explainSendLevel("audio", 3, true)).toEqual({ level: "audio", reasons: ["link"] });
+  });
+});
+
+describe("min RTT window", () => {
+  it("forgets an old low RTT, so a link that moved is not bad for ever", () => {
+    const q = new LinkQuality();
+    // 10 ms for a while, then the path becomes 170 ms with no loss (a relay, say)
+    let r = feed(
+      q,
+      Array.from({ length: 3 }, () => ({ lost: 0, rttMs: 10 })),
+    );
+    r = feed(
+      q,
+      Array.from({ length: 100 }, () => ({ lost: 0, rttMs: 170 })),
+      r.end,
+    );
+    // After the 3-minute window only 170 ms is left, so the rise is 0 and the link is good again
+    expect(q.reading?.grade).toBe("good");
+    expect(q.level).toBe("high");
+  });
+  it("resets on a new candidate pair at once", () => {
+    const q = new LinkQuality();
+    let at = 0;
+    const push = (pathId: string, rttMs: number) => {
+      at += 2000;
+      q.push(
+        sample({
+          at,
+          pathId,
+          packetsSent: at / 20,
+          reports: { rv: { seq: at, fractionLost: 0 } },
+          rtts: { rv: { seq: at, rttMs } },
+        }),
+      );
+    };
+    push("a", 10);
+    push("a", 10);
+    push("b", 170);
+    push("b", 170);
+    expect(q.reading?.rttRiseMs).toBe(0);
+  });
+  it("does not take the old path's last RTT, seen with the switch, as the new minimum", () => {
+    const q = new LinkQuality();
+    let at = 0;
+    const push = (pathId: string, rttMs: number) => {
+      at += 2000;
+      q.push(
+        sample({
+          at,
+          pathId,
+          packetsSent: at / 20,
+          reports: { rv: { seq: at, fractionLost: 0 } },
+          rtts: { rv: { seq: at, rttMs } },
+        }),
+      );
+    };
+    push("a", 10);
+    push("a", 10);
+    // The switch is seen with a report measured on the old path just before it
+    push("b", 10);
+    expect(q.reading?.rttRiseMs).toBeNull();
+    // The next measurements are the new path's: 170 ms is its normal, not a 160 ms rise
+    push("b", 170);
+    expect(q.reading?.rttRiseMs).toBe(0);
+    push("b", 170);
+    expect(q.reading?.grade).toBe("good");
+  });
+});
+
+describe("CPU limitation", () => {
+  it("is not counted as a starved link", () => {
+    const prev = sample({ at: 0, packetsSent: 0, bytesSent: 0 });
+    const next = (limitation: LinkSample["limitation"]) =>
+      sample({
+        at: 2000,
+        packetsSent: 100,
+        bytesSent: 500_000, // 2 Mbps
+        availableOutgoingBitrate: 500_000,
+        limitation,
+        reports: {},
+      });
+    expect(gradeLink(prev, next("cpu"), 50).grade).not.toBe("bad");
+    expect(gradeLink(prev, next("other"), 50).grade).toBe("bad");
+  });
+});
+
+describe("sampleLink path id", () => {
+  const pair = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: "candidate-pair",
+    nominated: true,
+    state: "succeeded",
+    ...extra,
+  });
+  it("takes the transport's selected pair over the last nominated one", () => {
+    const s = sampleLink(
+      [pair("p1"), pair("p2"), { id: "t", type: "transport", selectedCandidatePairId: "p1" }],
+      0,
+    );
+    expect(s.pathId).toBe("p1");
+  });
+  it("takes a pair marked selected (Firefox) when there is no transport", () => {
+    const s = sampleLink([pair("p1", { selected: true }), pair("p2")], 0);
+    expect(s.pathId).toBe("p1");
+  });
+  it("falls back to the last nominated pair", () => {
+    expect(sampleLink([pair("p1"), pair("p2")], 0).pathId).toBe("p2");
+  });
+  it("prefers the transport's pair to a pair marked selected, whatever the order", () => {
+    const t = { id: "t", type: "transport", selectedCandidatePairId: "p2" };
+    expect(sampleLink([pair("p1", { selected: true }), pair("p2"), t], 0).pathId).toBe("p2");
+    expect(sampleLink([t, pair("p1", { selected: true }), pair("p2")], 0).pathId).toBe("p2");
+  });
+  it("reads the estimate and the RTT from the pair in use, not an old nominated one", () => {
+    const s = sampleLink(
+      [
+        { id: "t", type: "transport", selectedCandidatePairId: "b" },
+        pair("b", {
+          availableOutgoingBitrate: 300_000,
+          currentRoundTripTime: 0.17,
+          responsesReceived: 4,
+        }),
+        // The old pair stays nominated and succeeded after the switch, listed last
+        pair("a", {
+          availableOutgoingBitrate: 2_000_000,
+          currentRoundTripTime: 0.01,
+          responsesReceived: 90,
+        }),
+      ],
+      0,
+    );
+    expect(s).toMatchObject({ pathId: "b", availableOutgoingBitrate: 300_000, rttMs: 170 });
+    expect(s.rtts?.["candidate-pair"]).toEqual({ seq: 4, rttMs: 170 });
+  });
+});
+
+describe("mixed limitation", () => {
+  it("grades bad when one stream is bandwidth-limited and another CPU-limited", () => {
+    const s = sampleLink(
+      [
+        { id: "c", type: "outbound-rtp", kind: "video", qualityLimitationReason: "cpu" },
+        { id: "v", type: "outbound-rtp", kind: "video", qualityLimitationReason: "bandwidth" },
+      ],
+      2000,
+    );
+    expect(s.limitation).toBe("cpu");
+    expect(s.bandwidthLimited).toBe(true);
+    const prev = sample({ at: 0 });
+    const reading = gradeLink(prev, { ...s, rttMs: 50 }, 50);
+    expect(reading.grade).toBe("bad");
+    expect(reading.cpuLimited).toBe(true);
+  });
+});
+
+describe("sendsVideo", () => {
+  it("stops the camera at paused and audio, the screen only at audio", () => {
+    expect(sendsVideo("camera", "low")).toBe(true);
+    expect(sendsVideo("camera", "paused")).toBe(false);
+    expect(sendsVideo("camera", "audio")).toBe(false);
+    expect(sendsVideo("screen", "paused")).toBe(true);
+    expect(sendsVideo("screen", "audio")).toBe(false);
+  });
+});
+
+describe("isCrowded", () => {
+  it("caps every sender from three peers", () => {
+    expect(isCrowded(2)).toBe(false);
+    expect(isCrowded(3)).toBe(true);
+    expect(isCrowded(4)).toBe(true);
   });
 });

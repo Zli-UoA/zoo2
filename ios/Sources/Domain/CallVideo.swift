@@ -163,6 +163,11 @@ struct CallLinkSample: Equatable, Sendable {
     /// 受信報告ごとの最新の RTT。`nil` は手で作った試験用の値（`rttMs` を使う）。
     var rtts: [String: Rtt]?
     var limitation: Limitation?
+    /// どれかの映像が帯域で抑えられている（`limitation` が cpu のときも）。`nil` は手で作った試験用の値（`limitation` を使う）。
+    var bandwidthLimited: Bool?
+    /// 使っている候補ペアの ID。変わったら経路が変わった（ICE restart・中継への切り替え）。
+    /// transport の `selectedCandidatePairId`、なければ `selected` のペア、なければ最後の nominated のペア。
+    var pathId: String?
 
     /// `RTCPeerConnection.statistics` の値から作る。統計 ID をキーにした辞書。
     static func read(_ report: [String: CallStatsEntry], at: Double) -> CallLinkSample {
@@ -171,6 +176,11 @@ struct CallLinkSample: Equatable, Sendable {
         var pairRtt: Double?
         var pairSeq: Double?
         var rtts: [String: Rtt] = [:]
+        var bandwidthLimited = false
+        // 使っているペア: transport の選択、なければ `selected` のペア、なければ最後の nominated のペア
+        var transportPairId: String?
+        var selectedPairId: String?
+        var nominatedPairId: String?
         for (id, entry) in report.sorted(by: { $0.key < $1.key }) {
             let v = entry.values
             switch entry.type {
@@ -193,16 +203,26 @@ struct CallLinkSample: Equatable, Sendable {
                 sample.bytesSent += number(v["bytesSent"]) ?? 0
                 guard v["kind"] as? String == "video" else { continue }
                 let reason = v["qualityLimitationReason"] as? String
+                if reason == "bandwidth" { bandwidthLimited = true }
                 if reason == "cpu" { sample.limitation = .cpu }
                 else if reason == "bandwidth", sample.limitation != .cpu { sample.limitation = .bandwidth }
                 else if sample.limitation == nil, let reason { sample.limitation = reason == "none" ? Limitation.none : .other }
-            case "candidate-pair" where flag(v["nominated"]) && v["state"] as? String == "succeeded":
-                if let available = number(v["availableOutgoingBitrate"]) { sample.availableOutgoingBitrate = available }
-                if let rtt = number(v["currentRoundTripTime"]) {
-                    pairRtt = rtt * 1000
-                    pairSeq = number(v["responsesReceived"])
-                }
+            case "transport":
+                if transportPairId == nil, let pair = v["selectedCandidatePairId"] as? String { transportPairId = pair }
+            case "candidate-pair":
+                if selectedPairId == nil, flag(v["selected"]) { selectedPairId = id }
+                if flag(v["nominated"]) && v["state"] as? String == "succeeded" { nominatedPairId = id }
             default: break
+            }
+        }
+        // 走査の順（キーの昇順）にかかわらず先にペアを 1 つに決め、推定・RTT はそのペアからまとめて読む。
+        // 経路が変わったあとも、古いペアが nominated・succeeded のまま残ることがある
+        let pathId = transportPairId ?? selectedPairId ?? nominatedPairId
+        if let pathId, let pair = report[pathId]?.values {
+            if let available = number(pair["availableOutgoingBitrate"]) { sample.availableOutgoingBitrate = available }
+            if let rtt = number(pair["currentRoundTripTime"]) {
+                pairRtt = rtt * 1000
+                pairSeq = number(pair["responsesReceived"])
             }
         }
         // 受信報告の RTT がないときだけ、候補ペアの RTT を使う（STUN の応答が増えたときだけ新しい測定）。
@@ -211,6 +231,8 @@ struct CallLinkSample: Equatable, Sendable {
         }
         sample.rttMs = remoteRtt ?? pairRtt
         sample.rtts = rtts.isEmpty ? nil : rtts
+        sample.bandwidthLimited = bandwidthLimited
+        sample.pathId = pathId
         return sample
     }
 
@@ -278,13 +300,16 @@ enum CallLinkGrading {
         let rttRise = rtt.flatMap { rtt in minRttMs.map { max(0, rtt - $0) } }
         let seconds = (next.at - prev.at) / 1000
         let sendingBps = seconds > 0 ? (next.bytesSent - prev.bytesSent) * 8 / seconds : 0
-        let starved = next.limitation != CallLinkSample.Limitation.none && sendingBps > 0 &&
+        // CPU で抑えられているのは端末の問題で、回線の悪化としては数えない
+        let bandwidth = next.bandwidthLimited ?? (next.limitation == .bandwidth)
+        let limitedByNetwork = bandwidth || (next.limitation != CallLinkSample.Limitation.none && next.limitation != .cpu)
+        let starved = limitedByNetwork && sendingBps > 0 &&
             (next.availableOutgoingBitrate.map { $0 < sendingBps * 0.8 } ?? false)
         let loss = lossRatio ?? 0
         let rise = rttRise ?? 0
         let grade: CallLinkGrade
         if loss >= lossSevere || rise >= rttRiseSevereMs { grade = .severe }
-        else if loss >= lossBad || rise >= rttRiseBadMs || next.limitation == .bandwidth || starved { grade = .bad }
+        else if loss >= lossBad || rise >= rttRiseBadMs || bandwidth || starved { grade = .bad }
         else if loss < lossGood && rise < rttRiseGoodMs { grade = .good }
         else { grade = .ok }
         let lossPending: Bool
@@ -319,7 +344,10 @@ struct CallLinkQuality: Sendable {
     private(set) var audioOnly = false
     private(set) var reading: CallLinkReading?
     private var prev: CallLinkSample?
-    private var minRttMs: Double?
+    /// 最小 RTT は直近 3 分の値から取る（Web の `MIN_RTT_WINDOW_MS`）。経路が変わったら捨てる。
+    private static let minRttWindowMs: Double = 180_000
+    private var rttWindow: [(at: Double, rttMs: Double)] = []
+    private var pathId: String?
     private var badRun = 0
     private var goodRun = 0
     private var upSamples = Self.upSamples
@@ -335,7 +363,19 @@ struct CallLinkQuality: Sendable {
     mutating func push(_ sample: CallLinkSample) -> CallQualityLevel? {
         let prev = self.prev
         self.prev = sample
-        if let rtt = CallLinkGrading.freshRtt(prev, sample) { minRttMs = min(minRttMs ?? rtt, rtt) }
+        // 新しい経路には、その経路の普段の RTT がある。切り替わりを見た回の RTT は、切り替え前に旧経路で
+        // 測ったものかもしれないので基準に入れず、次の測定から新しい基準を作る（報告番号の基準は `prev` に残る）
+        var switched = false
+        if let path = sample.pathId {
+            if let old = pathId, old != path {
+                rttWindow.removeAll()
+                switched = true
+            }
+            pathId = path
+        }
+        if !switched, let rtt = CallLinkGrading.freshRtt(prev, sample) { rttWindow.append((at: sample.at, rttMs: rtt)) }
+        rttWindow.removeAll { $0.at < sample.at - Self.minRttWindowMs }
+        let minRttMs = rttWindow.map { $0.rttMs }.min()
         guard let prev else { return nil }
         let reading = CallLinkGrading.grade(prev, sample, minRttMs: minRttMs)
         self.reading = reading

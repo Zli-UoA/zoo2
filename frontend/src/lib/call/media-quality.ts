@@ -35,6 +35,11 @@ const LOSS_SEVERE = 0.1;
 /** RTT is compared with the lowest RTT seen on the link, so a far or relayed peer is not always "bad". */
 const RTT_RISE_BAD_MS = 150;
 const RTT_RISE_SEVERE_MS = 400;
+/**
+ * The lowest RTT is taken over this window (3 minutes), not the whole call. A link that moves (Wi-Fi to
+ * mobile, or onto a TURN relay) has a new normal RTT, and a minimum kept forever would grade it `bad`.
+ */
+const MIN_RTT_WINDOW_MS = 180_000;
 /** Stepping up needs about half of the step-down thresholds. */
 const LOSS_GOOD = 0.015;
 const RTT_RISE_GOOD_MS = 75;
@@ -56,6 +61,12 @@ export interface LinkSample {
   rttMs: number | null;
   /** Chromium only. */
   availableOutgoingBitrate: number | null;
+  /**
+   * The id of the candidate pair in use; a change means the connection moved to another path (ICE
+   * restart, a relay). From the transport's `selectedCandidatePairId`, else the pair marked `selected`
+   * (Firefox), else the last nominated pair that succeeded.
+   */
+  pathId?: string | null;
   /** Bytes sent on every outbound stream, to measure the actual send rate. */
   bytesSent: number;
   /**
@@ -74,8 +85,13 @@ export interface LinkSample {
    * measured since the last poll are judged. Absent in hand-made samples, which use `rttMs`.
    */
   rtts?: Record<string, { seq: number; rttMs: number; byValue?: boolean }>;
-  /** Chromium and Safari. */
+  /** Chromium and Safari. When the streams differ, `cpu` wins (it caps every peer). */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
+  /**
+   * Some video stream is held back by bandwidth, even when another one reports `cpu` and `limitation`
+   * says `cpu`. Absent in hand-made samples, which use `limitation`.
+   */
+  bandwidthLimited?: boolean;
 }
 
 /** Reads the totals of every RTP stream this connection sends (audio included, so a paused camera still measures). */
@@ -88,7 +104,13 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   // The STUN responses received on the pair, which grow with each new RTT measurement on it
   let pairSeq: number | null = null;
   let available: number | null = null;
+  // The pair in use: the transport's selected pair, else a pair marked `selected` (Firefox), else the
+  // last nominated pair that succeeded
+  let transportPairId: string | null = null;
+  let selectedPairId: string | null = null;
+  let nominatedPairId: string | null = null;
   let limitation: LinkSample["limitation"] = null;
+  let bandwidthLimited = false;
   const reports: LinkSample["reports"] = {};
   const rtts: NonNullable<LinkSample["rtts"]> = {};
   const byId = new Map<string, Record<string, unknown>>();
@@ -124,15 +146,28 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
       if (s.kind !== "video") continue;
       const reason = s.qualityLimitationReason;
+      if (reason === "bandwidth") bandwidthLimited = true;
       if (reason === "cpu" || (reason === "bandwidth" && limitation !== "cpu")) limitation = reason;
       else if (limitation === null && typeof reason === "string")
         limitation = reason === "none" ? "none" : "other";
-    } else if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
-      if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
-      if (typeof s.currentRoundTripTime === "number") {
-        pairRttMs = s.currentRoundTripTime * 1000;
-        if (typeof s.responsesReceived === "number") pairSeq = s.responsesReceived;
-      }
+    } else if (s.type === "transport" && typeof s.selectedCandidatePairId === "string") {
+      transportPairId ??= s.selectedCandidatePairId;
+    } else if (s.type === "candidate-pair" && typeof s.id === "string") {
+      if (s.selected === true) selectedPairId ??= s.id;
+      if (s.nominated && s.state === "succeeded") nominatedPairId = s.id;
+    }
+  }
+  // Decide the pair first, whatever the order of the stats, then read everything from that one pair:
+  // after a path change the old pair can stay nominated and succeeded, and its estimate and RTT are
+  // not the new path's
+  const pathId = transportPairId ?? selectedPairId ?? nominatedPairId;
+  const pair = pathId !== null ? byId.get(pathId) : undefined;
+  if (pair) {
+    if (typeof pair.availableOutgoingBitrate === "number")
+      available = pair.availableOutgoingBitrate;
+    if (typeof pair.currentRoundTripTime === "number") {
+      pairRttMs = pair.currentRoundTripTime * 1000;
+      if (typeof pair.responsesReceived === "number") pairSeq = pair.responsesReceived;
     }
   }
   // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in.
@@ -148,11 +183,13 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     packetsSent,
     rttMs: remoteRttMs ?? pairRttMs,
     availableOutgoingBitrate: available,
+    pathId,
     bytesSent,
     reports,
     // Absent only when there is no RTT at all (and in hand-made samples, which use `rttMs`)
     ...(Object.keys(rtts).length > 0 ? { rtts } : {}),
     limitation,
+    bandwidthLimited,
   };
 }
 
@@ -235,8 +272,10 @@ export function gradeLink(
   // says it is held back (not "none").
   const seconds = (next.at - prev.at) / 1000;
   const sendingBps = seconds > 0 ? ((next.bytesSent - prev.bytesSent) * 8) / seconds : 0;
+  // A CPU-limited encoder is held back by the machine, not the network: not a reason to grade the link bad
+  const bandwidth = next.bandwidthLimited ?? next.limitation === "bandwidth";
   const starved =
-    next.limitation !== "none" &&
+    (bandwidth || (next.limitation !== "none" && next.limitation !== "cpu")) &&
     next.availableOutgoingBitrate !== null &&
     sendingBps > 0 &&
     next.availableOutgoingBitrate < sendingBps * 0.8;
@@ -244,13 +283,7 @@ export function gradeLink(
   const rise = rttRiseMs ?? 0;
   let grade: LinkGrade;
   if (loss >= LOSS_SEVERE || rise >= RTT_RISE_SEVERE_MS) grade = "severe";
-  else if (
-    loss >= LOSS_BAD ||
-    rise >= RTT_RISE_BAD_MS ||
-    next.limitation === "bandwidth" ||
-    starved
-  )
-    grade = "bad";
+  else if (loss >= LOSS_BAD || rise >= RTT_RISE_BAD_MS || bandwidth || starved) grade = "bad";
   else if (loss < LOSS_GOOD && rise < RTT_RISE_GOOD_MS) grade = "good";
   else grade = "ok";
   const lossPending = sent >= 20 && fromReports === null;
@@ -301,7 +334,8 @@ export class LinkQuality {
   /** The latest reading, for the CPU cap that applies to every peer. */
   reading: LinkReading | null = null;
   private prev: LinkSample | null = null;
-  private minRttMs: number | null = null;
+  private rttWindow: { at: number; rttMs: number }[] = [];
+  private pathId: string | null = null;
   private badRun = 0;
   private goodRun = 0;
   private upSamples = UP_SAMPLES;
@@ -320,10 +354,22 @@ export class LinkQuality {
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
     const prev = this.prev;
     this.prev = sample;
+    // A new path has its own normal RTT: forget the old minimum. The RTT of the poll that sees the
+    // change may still be the old path's (a report measured before the switch), so the new minimum
+    // starts from the next measurement; this poll only sets the report baseline (`prev`)
+    let switched = false;
+    if (sample.pathId != null) {
+      switched = this.pathId !== null && this.pathId !== sample.pathId;
+      if (switched) this.rttWindow = [];
+      this.pathId = sample.pathId;
+    }
     const rtt = freshRtt(prev, sample);
-    if (rtt !== null) this.minRttMs = this.minRttMs === null ? rtt : Math.min(this.minRttMs, rtt);
+    if (rtt !== null && !switched) this.rttWindow.push({ at: sample.at, rttMs: rtt });
+    while (this.rttWindow.length > 0 && this.rttWindow[0].at < sample.at - MIN_RTT_WINDOW_MS)
+      this.rttWindow.shift();
+    const minRttMs = this.rttWindow.length ? Math.min(...this.rttWindow.map((r) => r.rttMs)) : null;
     if (!prev) return null;
-    const reading = gradeLink(prev, sample, this.minRttMs);
+    const reading = gradeLink(prev, sample, minRttMs);
     this.reading = reading;
     this.sinceUp++;
     const before = this.sendLevel;
@@ -416,6 +462,11 @@ export function summarizeSendLevels(
 /** Peers above which every sender is capped, since each peer runs its own encoder. */
 const CROWD_PEERS = 3;
 
+/** Whether this many peers puts every sender under the crowd cap (`medium`, or `low` with the CPU cap). */
+export function isCrowded(peerCount: number): boolean {
+  return peerCount >= CROWD_PEERS;
+}
+
 const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
   camera: {
     high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 400_000 },
@@ -434,6 +485,15 @@ const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
     audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
   },
 };
+
+/**
+ * Whether the slot is encoded at this send level (the camera stops at `paused` and `audio`, the screen
+ * only at `audio`). The caps for the number of peers and the CPU never change it, so counting the peers
+ * by it does not loop.
+ */
+export function sendsVideo(slot: VideoSlot, level: QualityLevel): boolean {
+  return ENCODINGS[slot][level].active;
+}
 
 /**
  * The encoding for a slot. `peerCount` caps the level at `medium` with three or more peers, and

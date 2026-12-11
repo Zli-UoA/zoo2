@@ -11,12 +11,19 @@ import {
   encodingFor,
   LinkQuality,
   QUALITY_POLL_MS,
+  sendsVideo,
+  isCrowded,
   type QualityLevel,
   summarizeSendLevels,
   type TileQuality,
   sampleLink,
 } from "../lib/call/media-quality";
-import { applyVideoEncoding, CAMERA_CAPTURE, type VideoSlot } from "../lib/call/rtc-video";
+import {
+  applyVideoEncoding,
+  CAMERA_CAPTURE,
+  VIDEO_SLOTS,
+  type VideoSlot,
+} from "../lib/call/rtc-video";
 
 export type CameraFacing = "user" | "environment";
 
@@ -313,6 +320,15 @@ export class AndroidVideo {
       if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       if (!current()) return;
+      // 止めた・再開した設定が通って、エンコードしている相手の数が 3 人の境目をまたいだら、新しい数で全員に
+      // かけ直す（数は記録する。Web と同じ）
+      const after = this.encodingPeerCount();
+      this.lastCount = after;
+      if (isCrowded(after) !== isCrowded(count)) {
+        this.failed.clear();
+        await this.media.refreshVideoEncodings();
+        if (!current()) return;
+      }
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
       // 受信側の依頼で止めている相手は、回線の段階の表示に含めない（Web と同じ）
       const worst = summarizeSendLevels(
@@ -344,12 +360,22 @@ export class AndroidVideo {
    * 数えない（Web と同じ）。
    */
   private encodingPeerCount(): number {
-    return this.media
-      .videoPeers()
-      .filter(
-        ({ id }) =>
-          !(this.media.videoPausedBy(id, "camera") && this.media.videoPausedBy(id, "screen")),
-      ).length;
+    // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は数えない。
+    // 一時的な disconnected は数える（Web の videoPeerCount と同じ）
+    return this.media.videoPeers().filter(({ id, pc, video }) => {
+      const state = pc.connectionState;
+      return (
+        (state === "connected" || state === "disconnected") &&
+        VIDEO_SLOTS.some(
+          (slot) =>
+            video[slot].sender.track &&
+            !this.media.videoPausedBy(id, slot) &&
+            // 回線の悪化で止めている種類（カメラの paused・audio）もエンコードしていない。送信側に最後に
+            // 設定できた段階で見る（止める設定が拒まれたら、送り続けている。Web と同じ）
+            sendsVideo(slot, this.applied.get(`${id}:${slot}`) ?? "high"),
+        )
+      );
+    }).length;
   }
 
   /**
