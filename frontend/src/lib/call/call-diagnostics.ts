@@ -10,10 +10,11 @@ export interface PeerStatsSample {
   bytesReceived: number;
   bytesSent: number;
   /**
-   * 集計した統計そのもの（stats-cache.ts が共有する結果）と、そのときの速度。同じ統計をもう一度集計する
-   * とき（通信状況をすぐ取り直したときなど）は差分が 0 になるので、前の速度をそのまま使う。
+   * 集計した統計の取得の識別子（stats-cache.ts の `StatsSnapshot.id`）と、そのときの速度。同じ取得を
+   * もう一度集計するとき（通信状況をすぐ取り直したときなど）は差分が 0 になるので、前の速度をそのまま使う。
+   * 統計そのものは持たない（退出した相手の統計をメモリに残さない）。
    */
-  source?: unknown;
+  sourceId?: number;
   inboundKbps?: number | null;
   outboundKbps?: number | null;
 }
@@ -105,6 +106,8 @@ export function summarizeStats(
   report: Iterable<Record<string, unknown>>,
   at: number,
   prev?: PeerStatsSample,
+  /** 統計の取得の識別子（`StatsSnapshot.id`）。同じ取得の再集計を見分ける。 */
+  sourceId?: number,
 ): Pick<
   PeerDiagnostics,
   "rttMs" | "lossRatio" | "jitterMs" | "inboundKbps" | "outboundKbps" | "candidateType" | "sample"
@@ -154,7 +157,7 @@ export function summarizeStats(
   }
 
   // 前回と同じ統計: 速度は前回のまま、前回の計測を次の差分の基準に残す
-  if (prev && prev.source !== undefined && prev.source === report)
+  if (prev && sourceId !== undefined && prev.sourceId === sourceId)
     return {
       rttMs,
       lossRatio,
@@ -166,7 +169,7 @@ export function summarizeStats(
     };
   const inboundKbps = prev ? kbps(prev.bytesReceived, bytesReceived, prev.at, at) : null;
   const outboundKbps = prev ? kbps(prev.bytesSent, bytesSent, prev.at, at) : null;
-  const sample = { at, bytesReceived, bytesSent, source: report, inboundKbps, outboundKbps };
+  const sample = { at, bytesReceived, bytesSent, sourceId, inboundKbps, outboundKbps };
   return { rttMs, lossRatio, jitterMs, inboundKbps, outboundKbps, candidateType, sample };
 }
 

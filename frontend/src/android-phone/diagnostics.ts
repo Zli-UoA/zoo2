@@ -44,7 +44,7 @@ export async function collectPeerStats(
         // 求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
         const snapshot = await callStatsCache.read(pc);
         const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
-        summary = summarizeStats(snapshot.items, at, previous.get(id));
+        summary = summarizeStats(snapshot.items, at, previous.get(id), snapshot.id);
         previous.set(id, summary.sample);
       } catch {}
       return {

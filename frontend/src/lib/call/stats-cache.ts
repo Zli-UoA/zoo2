@@ -13,6 +13,8 @@ export interface StatsSnapshot {
   items: Record<string, unknown>[];
   /** Read earlier for another reader (else this call started the read, at about the time it was made). */
   reused: boolean;
+  /** Tells reads apart: every reader of the same read gets the same id. */
+  id: number;
 }
 
 interface StatsSource {
@@ -24,6 +26,7 @@ export class StatsCache {
     StatsSource,
     { at: number; done: boolean; promise: Promise<Omit<StatsSnapshot, "reused">> }
   >();
+  private nextId = 1;
 
   constructor(
     private readonly maxAgeMs: number,
@@ -38,11 +41,12 @@ export class StatsCache {
     if (hit && (!hit.done || at - hit.at < this.maxAgeMs))
       return hit.promise.then((s) => ({ ...s, reused: true }));
     const state = { at, done: false };
+    const id = this.nextId++;
     const promise = pc.getStats().then((report) => {
       state.done = true;
       const items: Record<string, unknown>[] = [];
       report.forEach((v) => items.push(v as Record<string, unknown>));
-      return { at, items };
+      return { at, items, id };
     });
     this.entries.set(pc, Object.assign(state, { promise }));
     // A failed read is not kept: the next reader tries again

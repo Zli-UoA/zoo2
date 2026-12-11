@@ -62,13 +62,15 @@ describe("summarizeStats", () => {
   it("同じ統計をもう一度集計したら、前の速度をそのまま使い、次の差分の基準も変えない", () => {
     const first = summarizeStats(report(0, 0), 0);
     const shared = report(25000, 12500);
-    const second = summarizeStats(shared, 2000, first.sample);
-    // 共有した同じ統計を、少しあとに集計し直す（ミュートを切り替えて、通信状況を取り直したなど）
-    const again = summarizeStats(shared, 2100, second.sample);
+    const second = summarizeStats(shared, 2000, first.sample, 7);
+    // 共有した同じ取得を、少しあとに集計し直す（ミュートを切り替えて、通信状況を取り直したなど）
+    const again = summarizeStats(shared, 2100, second.sample, 7);
     expect(again.inboundKbps).toBeCloseTo(100);
     expect(again.outboundKbps).toBeCloseTo(50);
     expect(again.sample).toBe(second.sample);
-    const third = summarizeStats(report(50000, 25000), 4000, again.sample);
+    // 統計そのものは持たない
+    expect(Object.values(again.sample)).not.toContain(shared);
+    const third = summarizeStats(report(50000, 25000), 4000, again.sample, 8);
     expect(third.inboundKbps).toBeCloseTo(100);
   });
   it("relay を検出する", () => {

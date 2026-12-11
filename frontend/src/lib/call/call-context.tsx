@@ -2129,7 +2129,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const items = snapshot.items;
           // 速度は読んだ時刻の差で求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
           const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
-          summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId));
+          summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId), snapshot.id);
           statsPrevRef.current.set(sessionId, summary.sample);
           sending = sendingOf(entry, items);
         } catch {}

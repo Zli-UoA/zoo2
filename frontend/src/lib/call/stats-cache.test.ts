@@ -28,6 +28,7 @@ describe("StatsCache", () => {
     expect(pc.calls).toBe(1);
     expect(b.items).toBe(a.items);
     expect(c.items).toBe(a.items);
+    expect([b.id, c.id]).toEqual([a.id, a.id]);
     expect([a.reused, b.reused, c.reused]).toEqual([false, true, true]);
     expect(a.at).toBe(0);
     expect(a.items).toEqual([{ id: "a", type: "outbound-rtp", n: 1 }]);
@@ -36,12 +37,13 @@ describe("StatsCache", () => {
     let now = 0;
     const cache = new StatsCache(1000, () => now);
     const pc = fakePc();
-    await cache.read(pc);
+    const first = await cache.read(pc);
     now = 1000;
     const next = await cache.read(pc);
     expect(pc.calls).toBe(2);
     expect(next.at).toBe(1000);
     expect(next.reused).toBe(false);
+    expect(next.id).not.toBe(first.id);
   });
   it("shares a read still in flight, however old", async () => {
     let now = 0;
