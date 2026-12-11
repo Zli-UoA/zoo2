@@ -25,8 +25,9 @@ export function createHttpServer({
 }: { baseUrl?: string; postUrl?: string; origin?: string } = {}) {
   const host = new URL(origin).host;
   const resourceMetadataUrl = origin + RESOURCE_METADATA;
+  // Initialize needs a token, but no tool scopes. Let clients discover the options in metadata.
   const challenge = (message: string) => bearerAuthChallengeResponse(new OAuthError("invalid_token", message), {
-    resourceMetadataUrl, requiredScopes: ["channels:read", "messages:read"],
+    resourceMetadataUrl,
   });
   const handle = toNodeHandler({
     async fetch(request) {

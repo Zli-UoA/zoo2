@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as makeRequest, type Server } from "node:http";
 import { test, type TestContext } from "node:test";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client, extractWWWAuthenticateParams, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createHttpServer, PUBLIC_ORIGIN, ZOO_BACKEND } from "../src/http.ts";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -237,7 +237,9 @@ test("HTTP challenges request credentials and suppresses upstream auth error bod
   for (const token of [undefined, "Basic abc", `Bearer ${reader}, Bearer ${writer}`]) {
     const response = await send(token);
     assert.equal(response.status, 401);
-    assert.match(response.headers.get("www-authenticate") ?? "", /resource_metadata=/);
+    const challenge = extractWWWAuthenticateParams(response);
+    assert.equal(challenge.resourceMetadataUrl?.href, `${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp`);
+    assert.equal(challenge.scope, undefined);
   }
   assert.equal(requests.length, 0);
   const invalid = await send(`Bearer ${unknown}`);

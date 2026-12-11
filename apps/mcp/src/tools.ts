@@ -1,6 +1,7 @@
 import { requireScopes } from "@modelcontextprotocol/server";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import packageInfo from "../package.json" with { type: "json" };
 import { ZooError } from "../../../sdk/src/index.ts";
 import { createZoo, existingId, id, MAX_PAGE, messageCursor, REQUEST_TIMEOUT_MS, ToolError } from "./zoo.ts";
 
@@ -55,7 +56,7 @@ export function createServer(accessToken: string, zoo: ReturnType<typeof createZ
     }
   }
 
-  const server = new McpServer({ name: "zoo2", version: "0.2.0" });
+  const server = new McpServer({ name: "zoo2", version: packageInfo.version });
   server.registerTool("zoo_list_channels", {
     description: "List non-encrypted channels the authorized Zoo account has joined. Use next_cursor as after for more.",
     inputSchema: z.strictObject({ limit, after: existingId.optional() }),

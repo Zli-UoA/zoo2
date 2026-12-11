@@ -447,6 +447,11 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
             .contains("error=access_denied")
     );
     authorization["approved"] = json!(true);
+    let (status, unconfirmed) =
+        req(&public, "POST", consent_path, &owner, authorization.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(unconfirmed["error"], "invalid_scope");
+    authorization["confirm_write"] = json!(true);
     let exchange = |input: Value| {
         let private = private.clone();
         let form = as_query(&input);

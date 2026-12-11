@@ -99,7 +99,7 @@ export const InvalidRequest: Story = {
 };
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
 
-export const McpUserConsent: Story = {
+export const McpOptionalWriteConsent: Story = {
   parameters: {
     msw: {
       handlers: [
@@ -123,12 +123,15 @@ export const McpUserConsent: Story = {
       window.history.replaceState(null, "", original);
     };
   },
-  play: playForImplementation(async ({ globals }) => {
+  play: playForImplementation(async ({ globals, userEvent }) => {
     await expect(await screen.findByRole("heading", { name: "MCP" })).toBeVisible();
     await expect(screen.getByText("https://example.com/callback")).toBeVisible();
     const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
-    await expect(
-      screen.getByRole("checkbox", { name: i18n.t("apps.mcpScopeWrite") }),
-    ).toBeChecked();
+    const write = screen.getByRole("checkbox", { name: i18n.t("apps.mcpScopeWrite") });
+    await expect(screen.getByRole("checkbox", { name: i18n.t("apps.mcpScopeRead") })).toBeChecked();
+    await expect(write).not.toBeChecked();
+    await expect(screen.getByRole("button", { name: i18n.t("apps.allow") })).toBeEnabled();
+    await userEvent.click(write);
+    await expect(write).toBeChecked();
   }),
 };
