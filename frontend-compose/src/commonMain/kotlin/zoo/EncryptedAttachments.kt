@@ -128,8 +128,32 @@ class DecryptedAttachmentCache(
     var revision = 0L
         private set
     private var clearedAt = 0L
-    /** 添付ごとの、最後に [remove] した時の [revision]。[clear] で捨てる。 */
+    /**
+     * 取得中の添付ごとの、最後に [remove] した時の [revision]。取得中のものがない添付は記録せず、
+     * その添付の最後の取得が終わったら（[end]）捨てる。拒否された添付 ID をセッション中に溜めない。
+     */
     private val removedAt = HashMap<String, Long>()
+    /** 取得中に拒否された記録の数（テスト用）。 */
+    val pendingRemovals: Int get() = removedAt.size
+    /** 添付ごとの、取得中の数（[begin] から [end] まで）。 */
+    private val inFlight = HashMap<String, Int>()
+
+    /** 取得を始めるときに呼び、[put] に渡す [revision] を返す。終わったら必ず [end] を呼ぶ。 */
+    fun begin(attachmentId: String): Long {
+        inFlight[attachmentId] = (inFlight[attachmentId] ?: 0) + 1
+        return revision
+    }
+
+    /** [begin] した取得が終わった（成功・失敗とも）。 */
+    fun end(attachmentId: String) {
+        val left = (inFlight[attachmentId] ?: 1) - 1
+        if (left > 0) {
+            inFlight[attachmentId] = left
+        } else {
+            inFlight.remove(attachmentId)
+            removedAt.remove(attachmentId)
+        }
+    }
 
     /**
      * [revision] を読んでから今までに、その添付が [remove] されず、全体も [clear] されていなければ、
@@ -161,7 +185,8 @@ class DecryptedAttachmentCache(
 
     /** 1 つの添付（どの鍵の版も）の平文を消す。 */
     fun remove(attachmentId: String) {
-        removedAt[attachmentId] = ++revision
+        ++revision
+        if (attachmentId in inFlight) removedAt[attachmentId] = revision
         val prefix = "$attachmentId\n"
         entries.keys.filter { it.startsWith(prefix) }.forEach { bytes -= entries.remove(it)!!.size }
     }
@@ -203,7 +228,22 @@ suspend fun fetchEncryptedAttachment(
     cache: DecryptedAttachmentCache? = null,
 ): ByteArray {
     val id = info.text("attachment_id")
-    val revision = cache?.revision ?: 0L
+    val revision = cache?.begin(id) ?: 0L
+    try {
+        return fetchEncryptedAttachment(api, cipher, info, cache, id, revision)
+    } finally {
+        cache?.end(id)
+    }
+}
+
+private suspend fun fetchEncryptedAttachment(
+    api: ZooApi,
+    cipher: AttachmentCipher,
+    info: JsonObject,
+    cache: DecryptedAttachmentCache?,
+    id: String,
+    revision: Long,
+): ByteArray {
     val url =
         try {
             attachmentPayload(api.request("/api/attachments/${id.encodeURLParameter()}/url"))

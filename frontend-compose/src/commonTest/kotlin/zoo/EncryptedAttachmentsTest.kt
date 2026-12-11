@@ -190,22 +190,32 @@ class EncryptedAttachmentsTest {
     @Test
     fun aFetchThatStartedBeforeARevocationDoesNotRefillTheCache() {
         val cache = DecryptedAttachmentCache()
-        val revision = cache.revision
+        val revision = cache.begin("a")
         // 取得中に、同じ添付の閲覧が拒否されて平文が消された。
         cache.remove("a")
         cache.put(revision, "a\n1", ByteArray(1))
         assertNull(cache.get("a\n1"))
-        cache.put(cache.revision, "a\n1", ByteArray(1))
+        cache.end("a")
+        // 取得が終わったら記録を捨てるので、あとの取得は置ける。
+        assertEquals(0, cache.pendingRemovals)
+        val again = cache.begin("a")
+        cache.put(again, "a\n1", ByteArray(1))
+        cache.end("a")
         assertNotNull(cache.get("a\n1"))
         // ほかの添付が拒否されても、取得中だった添付の結果は置く。
-        val before = cache.revision
+        val before = cache.begin("c")
         cache.remove("b")
         cache.put(before, "c\n1", ByteArray(1))
+        cache.end("c")
         assertNotNull(cache.get("c\n1"))
+        // 取得中でない添付の拒否は記録しない（拒否された添付 ID を溜めない）。
+        repeat(10) { cache.remove("gone-$it") }
+        assertEquals(0, cache.pendingRemovals)
         // 全体を消したら（ログアウトなど）、取得中だったどの添付の結果も置かない。
-        val beforeClear = cache.revision
+        val beforeClear = cache.begin("d")
         cache.clear()
         cache.put(beforeClear, "d\n1", ByteArray(1))
+        cache.end("d")
         assertNull(cache.get("d\n1"))
     }
 }
