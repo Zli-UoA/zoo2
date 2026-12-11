@@ -159,6 +159,15 @@ struct ComposerHighlightTests {
         #expect(pieces("# \u{3000}[前半\n後半](https://x)").contains { $0.0 == "前半\n後半" && $0.1.contains(.link) })
     }
 
+    @Test("リンクを多数含む長い引用でも装飾は線形で、引用内のリンクは装飾する")
+    func longQuoteWithManyLinks() {
+        let text = String(repeating: "> [資料](https://x)\n", count: 5_000)
+        let start = Date()
+        let result = pieces(text)
+        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(result.contains { $0.0 == "資料" && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

@@ -436,4 +436,18 @@ struct ComposerFormatTests {
         let fenceURL = (fence as NSString).range(of: "https://x")
         #expect(run(fence, fenceURL.location, fenceURL.location + fenceURL.length, .link).value == "```\n[note]\n``` \ndocs")
     }
+
+    @Test("引用内のフェンスは引用の外のリンクの解除を妨げず、引用が長くても線形")
+    func unlinkIgnoresFenceInsideQuote() {
+        let text = "> ```\n[資料](https://x)\n```\n例\n```"
+        let url = (text as NSString).range(of: "https://x")
+        #expect(run(text, url.location, url.location + url.length, .link).value == "> ```\n資料\n```\n例\n```")
+
+        let quote = String(repeating: "> [資料](https://x)\n", count: 3_000) + "[末尾](https://y)"
+        let target = (quote as NSString).range(of: "https://y")
+        let begin = Date()
+        let result = run(quote, target.location, target.location + target.length, .link)
+        #expect(Date().timeIntervalSince(begin) < 2)
+        #expect(result.value.hasSuffix("\n末尾"))
+    }
 }

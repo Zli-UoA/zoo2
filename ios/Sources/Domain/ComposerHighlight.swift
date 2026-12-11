@@ -57,6 +57,30 @@ enum ComposerHighlight {
         return kinds
     }
 
+    /// 各位置が属する本文の終端（引用なら連続する引用行の最後の改行の位置、見出しならその行の末尾）。通常の行は Int.max。
+    /// ブロックごとに1回の逆向き走査で求め、同じブロック内の後続リンクでも使い回す。
+    static func blockEnds(_ units: [UInt16], kinds: [UInt8]) -> [Int] {
+        var ends = Array(repeating: Int.max, count: units.count)
+        var lines: [(start: Int, end: Int)] = []
+        var start = 0
+        while start < units.count {
+            var end = start
+            while end < units.count, units[end] != 10 { end += 1 }
+            lines.append((start, end))
+            start = end + 1
+        }
+        var next: (kind: UInt8, blockEnd: Int)?
+        for line in lines.reversed() {
+            let kind = kinds[line.start]
+            var blockEnd = Int.max
+            if kind == 2 { blockEnd = line.end }
+            else if kind == 1 { blockEnd = next?.kind == 1 ? next!.blockEnd : line.end }
+            for index in line.start...min(line.end, units.count - 1) { ends[index] = blockEnd }
+            next = (kind, blockEnd)
+        }
+        return ends
+    }
+
     /// 同じ装飾が続く範囲ごとにまとめた結果。装飾のない範囲は含めない。
     static func spans(in text: String) -> [Span] {
         var scanner = Scanner(Array(text.utf16))
@@ -249,13 +273,10 @@ enum ComposerHighlight {
         }
 
         /// 引用（連続する引用行）または見出し（その行）の本文の終端。ここを越える数式などは、その本文の外のものとして扱う。
+        var blockEndsCache: [Int]?
         mutating func blockEnd(from index: Int, kind: UInt8) -> Int {
-            var at = index
-            while at < units.count {
-                if units[at] == Self.newline, kind == 2 || at + 1 >= units.count || lineKind(at + 1) != 1 { return at }
-                at += 1
-            }
-            return units.count
+            if blockEndsCache == nil { _ = lineKind(index); blockEndsCache = ComposerHighlight.blockEnds(units, kinds: kinds!) }
+            return blockEndsCache![index]
         }
 
         var unclosedMath = [false, false]

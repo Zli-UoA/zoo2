@@ -301,7 +301,9 @@ enum ComposerFormat: CaseIterable, Sendable {
         let bracket = UniChar(UInt8(ascii: "[")), backtick = UniChar(UInt8(ascii: "`"))
         let ends = destinationEnds(text)
         // 各位置が属する行の種類（0=通常、1=引用、2=見出し）。引用と見出しは独立した本文なので、そこから始めた表示名は境界で止まる。
-        let kinds = ComposerHighlight.lineKinds(Array(text.value.utf16))
+        let units16 = Array(text.value.utf16)
+        let kinds = ComposerHighlight.lineKinds(units16)
+        let blockEnds = ComposerHighlight.blockEnds(units16, kinds: kinds)
         var unclosedMath = [false, false]
         var unclosedPlain = false
         func has(_ token: String, at index: Int) -> Bool {
@@ -358,15 +360,7 @@ enum ComposerFormat: CaseIterable, Sendable {
         func search(_ at: Int, _ kind: UInt8) -> Cache {
             var scan = at + 1
             // 引用・見出しの本文の終端。ここを越えるコード・数式は、その本文の外のものとして扱う。
-            var bound = Int.max
-            if kind != 0 {
-                var index = at
-                while index < length {
-                    if text.char(at: index) == newline, kind == 2 || index + 1 >= length || kinds[index + 1] != 1 { break }
-                    index += 1
-                }
-                bound = index
-            }
+            let bound = blockEnds[at]
             while scan <= close {
                 if let after = skipCode(scan), after <= bound { scan = after; continue }
                 let unit = text.char(at: scan)
@@ -381,7 +375,11 @@ enum ComposerFormat: CaseIterable, Sendable {
         var at = 0
         var cache: Cache?
         while at < close {
-            if let after = skipCode(at) { at = after; continue }
+            if let after = skipCode(at) {
+                // 引用・見出しの中で始まるコードは、その本文の中で閉じるものだけを読み飛ばす。
+                at = after <= blockEnds[at] ? after : at + 1
+                continue
+            }
             let unit = text.char(at: at)
             // `$[` は MFM 関数の開始で、リンクの `[` ではない。
             if unit == UniChar(UInt8(ascii: "$")), at + 1 < length, text.char(at: at + 1) == bracket,
