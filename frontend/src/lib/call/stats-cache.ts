@@ -5,7 +5,7 @@
  * its own previous sample and reads differences, so they only need the totals, and a snapshot read a
  * moment ago serves all of them. A snapshot is reused while it is younger than `maxAgeMs` (half the
  * poll interval, so one reader never gets the same snapshot on two of its own polls), and readers that
- * ask while a read is in flight share it.
+ * ask while a read is in flight share it, however long it has taken.
  */
 export interface StatsSnapshot {
   /** When the read was started (`performance.now()`). Readers use it as the sample time. */
@@ -22,7 +22,7 @@ interface StatsSource {
 export class StatsCache {
   private readonly entries = new WeakMap<
     StatsSource,
-    { at: number; promise: Promise<Omit<StatsSnapshot, "reused">> }
+    { at: number; done: boolean; promise: Promise<Omit<StatsSnapshot, "reused">> }
   >();
 
   constructor(
@@ -33,14 +33,18 @@ export class StatsCache {
   read(pc: StatsSource): Promise<StatsSnapshot> {
     const at = this.now();
     const hit = this.entries.get(pc);
-    if (hit && at - hit.at < this.maxAgeMs)
+    // A read in flight is shared however long it takes (a slow `getStats()` on a busy device must not
+    // get a second one on top); the age applies only to a finished read
+    if (hit && (!hit.done || at - hit.at < this.maxAgeMs))
       return hit.promise.then((s) => ({ ...s, reused: true }));
+    const state = { at, done: false };
     const promise = pc.getStats().then((report) => {
+      state.done = true;
       const items: Record<string, unknown>[] = [];
       report.forEach((v) => items.push(v as Record<string, unknown>));
       return { at, items };
     });
-    this.entries.set(pc, { at, promise });
+    this.entries.set(pc, Object.assign(state, { promise }));
     // A failed read is not kept: the next reader tries again
     promise.catch(() => {
       if (this.entries.get(pc)?.promise === promise) this.entries.delete(pc);

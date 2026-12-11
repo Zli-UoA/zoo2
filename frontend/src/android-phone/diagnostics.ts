@@ -32,6 +32,8 @@ export async function collectPeerStats(
   previous: Map<string, PeerStatsSample>,
   now = Date.now(),
 ): Promise<AndroidPeerStats[]> {
+  // 壁時計の now と同じ時点の performance.now()。共有した統計の時刻を、待った時間を含めずに直す
+  const perfNow = performance.now();
   const ids = new Set(peers.map(([id]) => id));
   for (const id of previous.keys()) if (!ids.has(id)) previous.delete(id);
   return Promise.all(
@@ -41,7 +43,7 @@ export async function collectPeerStats(
         // 送信の調整と同じ時期に読むときは 1 回にまとめる（stats-cache.ts）。速度は読んだ時刻の差で
         // 求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
         const snapshot = await callStatsCache.read(pc);
-        const at = snapshot.reused ? now - (performance.now() - snapshot.at) : now;
+        const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
         summary = summarizeStats(snapshot.items, at, previous.get(id));
         previous.set(id, summary.sample);
       } catch {}

@@ -2060,6 +2060,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();
+    // 壁時計の now と同じ時点の performance.now()。共有した統計の時刻を、待った時間を含めずに直す
+    const perfNow = performance.now();
     const track = localStreamRef.current?.getAudioTracks()[0] ?? null;
     const sfuPeers: [string, { pc: RTCPeerConnection; userId: string }][] = (
       sfuAdapterRef.current?.peerConnections() ?? []
@@ -2126,7 +2128,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const snapshot = await statsCacheRef.current.read(entry.pc);
           const items = snapshot.items;
           // 速度は読んだ時刻の差で求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
-          const at = snapshot.reused ? now - (performance.now() - snapshot.at) : now;
+          const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
           summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId));
           statsPrevRef.current.set(sessionId, summary.sample);
           sending = sendingOf(entry, items);

@@ -43,6 +43,31 @@ describe("StatsCache", () => {
     expect(next.at).toBe(1000);
     expect(next.reused).toBe(false);
   });
+  it("shares a read still in flight, however old", async () => {
+    let now = 0;
+    const cache = new StatsCache(1000, () => now);
+    let resolve!: (r: RTCStatsReport) => void;
+    let calls = 0;
+    const pc = {
+      getStats() {
+        calls++;
+        return new Promise<RTCStatsReport>((r) => (resolve = r));
+      },
+    };
+    const first = cache.read(pc);
+    // A busy device: the read takes longer than the max age
+    now = 1500;
+    const second = cache.read(pc);
+    expect(calls).toBe(1);
+    resolve(new Map([["a", { id: "a" }]]) as unknown as RTCStatsReport);
+    const [a, b] = await Promise.all([first, second]);
+    expect(b.items).toBe(a.items);
+    expect(b.reused).toBe(true);
+    // Once done, the age counts from when it started
+    now = 1600;
+    void cache.read(pc);
+    expect(calls).toBe(2);
+  });
   it("keeps connections apart", async () => {
     const cache = new StatsCache(1000, () => 0);
     const a = fakePc();
