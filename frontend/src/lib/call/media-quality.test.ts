@@ -1149,6 +1149,27 @@ describe("UplinkBudget", () => {
     run(b, 2000, 20_000, [pending, pending]);
     expect(b.scale).toBeNull();
   });
+  it("does not count a held burst while a clear peer keeps reporting", () => {
+    const b = new UplinkBudget();
+    // A and B report loss once; only C reports after that, clear
+    b.push(0, [
+      { ...congested, key: "a" },
+      { ...congested, key: "b" },
+      { ...clear, key: "c" },
+    ]);
+    b.push(2000, [
+      { ...pending, key: "a" },
+      { ...pending, key: "b" },
+      { ...clear, key: "c" },
+    ]);
+    b.push(4000, [
+      { ...pending, key: "a" },
+      { ...pending, key: "b" },
+      { ...clear, key: "c" },
+    ]);
+    run(b, 6000, 20_000, [pending, pending, pending]);
+    expect(b.scale).toBeNull();
+  });
   it("counts the run only on polls that bring new reports", () => {
     const b = new UplinkBudget();
     // Both report every 4 seconds in the same poll; the polls between keep the run as it is

@@ -673,8 +673,9 @@ export type BudgetReading = Pick<LinkReading, "congested" | "observed"> & { key:
  * budget grows back once the condition no longer holds for a while (a single bad link does not keep it
  * down) and is lifted at the full caps. Readings that observed nothing new (no new loss report or RTT,
  * and no congestion) are left out; each peer's latest reading with evidence stands for `HOLD_MS`, so
- * reports that arrive in different polls are judged together. A poll with no new evidence from any
- * peer keeps the runs as they are. The runs are counted in time, as the ladder's.
+ * reports that arrive in different polls are judged together. The congested run grows only on a poll
+ * where some peer newly reports congestion, the calm run on a poll with any new evidence; otherwise
+ * the runs are kept as they are. The runs are counted in time, as the ladder's.
  */
 export class UplinkBudget {
   /** The share of the caps (below 1), or `null`: no budget. */
@@ -697,15 +698,19 @@ export class UplinkBudget {
     // what is sent counts without a new report). A reading graded bad on the encoder's bandwidth
     // limitation alone, with no new report, says nothing about the uplink
     let fresh = false;
+    let freshCongested = false;
     for (const r of readings)
       if (r.observed || r.congested) {
         this.held.set(r.key, { congested: r.congested, at });
         fresh = true;
+        if (r.congested) freshCongested = true;
       }
     // Each peer's latest evidence stands for a short while: receiver reports come every few seconds and
     // not in step, so two links congested together rarely report in the same poll. The runs grow only on
-    // a poll with new evidence from some peer: a poll that brings none keeps them as they are, so one
-    // burst of reports held over several polls does not add up to a run
+    // a poll with new evidence for them: the congested run on a poll where some peer newly reports
+    // congestion, the calm run on a poll with any new evidence. Otherwise they are kept as they are, so
+    // one burst of congestion held over the next polls does not add up to a run, even while a clear peer
+    // keeps reporting
     for (const [key, h] of this.held) if (at - h.at > HOLD_MS) this.held.delete(key);
     if (dt <= 0 || !fresh) return false;
     const known = [...this.held.values()];
@@ -713,6 +718,7 @@ export class UplinkBudget {
     const before = this.scale;
     const congested = known.filter((r) => r.congested).length;
     if (known.length >= 2 && congested >= 2 && congested >= known.length - 1) {
+      if (!freshCongested) return false;
       this.calmRun = 0;
       this.congestedRun += dt;
       if (this.congestedRun >= (this.scale === null ? DOWN_MS : polls(UP_POLLS))) {
