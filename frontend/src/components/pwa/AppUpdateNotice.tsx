@@ -37,7 +37,7 @@ export function AppUpdateButton({
       className="size-10"
       onClick={reload}
       aria-label={label}
-      title={`${label}\n${t("appUpdate.description")}`}
+      title={label}
     >
       <ArrowUpCircleIcon aria-hidden="true" className="size-5 text-brand-muted-foreground" />
     </Button>
