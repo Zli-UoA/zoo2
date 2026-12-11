@@ -122,6 +122,19 @@ struct ComposerHighlightTests {
         #expect(styles("[一行目\n二行目](https://example.com)", of: "一行目\n二行目") == .link)
     }
 
+    @Test("無効なURLの断片が多くても、後ろの正常なリンクを装飾する")
+    func linkAfterManyBrokenFragments() {
+        let text = String(repeating: "[a](https://(", count: 200) + "\n[z](https://x)"
+        #expect(pieces(text).contains { $0.0 == "z" && $0.1 == .link })
+    }
+
+    @Test("引用とそれ以外は独立した本文で、表示名は引用をまたがない")
+    func linkLabelDoesNotCrossQuote() {
+        let text = "> [メモ]\n[資料](https://x)"
+        #expect(styles(text, of: "資料") == .link)
+        #expect(!pieces(text).contains { $0.0.contains("メモ") && $0.1 == .link })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

@@ -216,23 +216,22 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([\s\S]*?)\]\("#)
     private static let linkTail = try! NSRegularExpression(pattern: #"^\]\("#)
 
-    /// `text` の `from`（`(` の直後）から、対応する `)` の次の位置までの長さ。走査した文字数を `budget` から引き、尽きたら nil。
-    private static func destinationLength(_ text: Text, from: Int, budget: inout Int) -> Int? {
-        var nesting = 0
-        var at = from
-        while at < text.length {
-            budget -= 1
-            if budget < 0 { return nil }
+    /// 各位置から始まる URL 欄（`(` の直後）の終わり（対応する `)` の位置）を、1回の逆向き走査でまとめて求める。
+    /// 空白で打ち切られる、または閉じる `)` がなければ -1。位置ごとに末尾を読み直さないので、未完了の括弧が続いても線形。
+    private static func destinationEnds(_ text: Text) -> [Int] {
+        var ends = Array(repeating: -1, count: text.length + 2)
+        var at = text.length - 1
+        while at >= 0 {
             let unit = text.char(at: at)
-            if unit == 32 || unit == 10 || unit == 9 { return nil }
-            if unit == 40 { nesting += 1 }
-            if unit == 41 {
-                if nesting == 0 { return at - from + 1 }
-                nesting -= 1
-            }
-            at += 1
+            if unit == 32 || unit == 10 || unit == 9 { ends[at] = -1 }
+            else if unit == 41 { ends[at] = at }
+            else if unit == 40 {
+                let inner = ends[at + 1]
+                ends[at] = inner >= 0 ? ends[inner + 1] : -1
+            } else { ends[at] = ends[at + 1] }
+            at -= 1
         }
-        return nil
+        return ends
     }
 
     /// `(` の直後から、対応する `)` の次の位置までのUTF-16長。括弧は深さを数え、空白があれば nil（MfmDocument の解析と同じ）。
@@ -298,12 +297,23 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static func linkOpen(_ text: Text, urlStart: Int, remembered: Int?) -> Int? {
         let close = urlStart - 2
         if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")) { return remembered }
-        var lineStart = close
-        while lineStart > 0, text.char(at: lineStart - 1) != newline { lineStart -= 1 }
-        var at = lineStart
+        // 投稿側と同じく、表示名は改行をまたげる。引用とそれ以外は独立した本文なので、同じ種類の連続する行から読み始める。
+        func isQuoteLine(_ lineStart: Int) -> Bool { lineStart < text.length && text.char(at: lineStart) == UniChar(UInt8(ascii: ">")) }
+        func lineStart(of index: Int) -> Int {
+            var at = index
+            while at > 0, text.char(at: at - 1) != newline { at -= 1 }
+            return at
+        }
+        var blockStart = lineStart(of: close)
+        let quote = isQuoteLine(blockStart)
+        while blockStart > 0 {
+            let previous = lineStart(of: blockStart - 1)
+            if previous == blockStart - 1 || isQuoteLine(previous) != quote { break }
+            blockStart = previous
+        }
+        let ends = destinationEnds(text)
+        var at = blockStart
         var nextClose = -1 // `at` 以降で最初の `](` の位置（キャッシュ）。
-        // 未完了の括弧が続く入力で、異なる `](` ごとに同じ末尾を読み直さないよう、URL の走査量全体に上限を置く。
-        var budget = 4 * text.length + 1024
         while at < close {
             let unit = text.char(at: at)
             // `$[` は MFM 関数の開始で、リンクの `[` ではない。
@@ -313,9 +323,9 @@ enum ComposerFormat: CaseIterable, Sendable {
             if nextClose <= at { nextClose = firstLinkClose(text, from: at + 1, limit: close) ?? Int.max }
             if nextClose == close { return at }
             if nextClose > close { return nil }
-            // 途中の `[` はどれも同じ `](` に対応するので、URL が無効ならその `](` の後ろまで読み飛ばす（`[` ごとの再走査を避ける）。
-            if let length = destinationLength(text, from: nextClose + 2, budget: &budget) { at = nextClose + 2 + length } else { at = nextClose + 2 }
-            if budget < 0 { return nil }
+            // 途中の `[` はどれも同じ `](` に対応するので、URL が無効ならその `](` の後ろまで読み飛ばす。
+            let end = ends[nextClose + 2]
+            at = end >= 0 ? end + 1 : nextClose + 2
         }
         return nil
     }
@@ -336,11 +346,10 @@ enum ComposerFormat: CaseIterable, Sendable {
         return at < text.length && [32, 9, newline].contains(text.char(at: at))
     }
 
-    /// `from` 以降（`limit` を含めて）、同じ行で最初の `](` の位置。
+    /// `from` 以降（`limit` を含めて）で最初の `](` の位置。
     private static func firstLinkClose(_ text: Text, from: Int, limit: Int) -> Int? {
         var at = from
         while at <= limit, at + 1 < text.length {
-            if text.char(at: at) == newline { return nil }
             if text.char(at: at) == UniChar(UInt8(ascii: "]")), text.char(at: at + 1) == UniChar(UInt8(ascii: "(")) { return at }
             at += 1
         }

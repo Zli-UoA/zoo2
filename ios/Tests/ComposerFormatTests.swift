@@ -373,4 +373,22 @@ struct ComposerFormatTests {
         _ = run(text, target.location, target.location + 9, .link)
         #expect(Date().timeIntervalSince(begin) < 2)
     }
+
+    @Test("未完了の括弧が続く断片の後ろのリンクも、走査を打ち切らず解除できる")
+    func unlinkAfterUnbalancedFragments() {
+        let prefix = String(repeating: "[a](https://(", count: 2_000)
+        let text = prefix + "[z](https://x)"
+        let target = (text as NSString).range(of: "https://x)", options: .backwards)
+        let begin = Date()
+        let result = run(text, target.location, target.location + 9, .link)
+        #expect(Date().timeIntervalSince(begin) < 2)
+        #expect(result.value == prefix + "z")
+    }
+
+    @Test("URL を編集した複数行のリンクも、状態なしで解除できる")
+    func unlinkMultilineWithoutState() {
+        let text = "[a\nb](https://x)"
+        let url = (text as NSString).range(of: "https://x")
+        #expect(run(text, url.location, url.location + url.length, .link).value == "a\nb")
+    }
 }

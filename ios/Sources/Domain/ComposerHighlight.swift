@@ -34,12 +34,11 @@ enum ComposerHighlight {
         var flags: [Style]
         /// 他の書式を解釈しない範囲（コード・`<plain>`）。
         var masked: [Bool]
-        /// リンクの URL の走査量の上限。上限は設けずに URL を読むが、`[` や `(` が大量にある断片で二乗にならないようにする。
-        var linkBudget: Int
+        /// 各位置から始まるリンクの URL 欄の終わり。リンクを調べるときに1回だけ求め、`[` や `(` が大量にあっても二乗にならないようにする。
+        var destinationEnds: [Int]?
 
         init(_ units: [UInt16]) {
             self.units = units
-            linkBudget = max(8192, units.count * 32)
             flags = Array(repeating: [], count: units.count)
             masked = Array(repeating: false, count: units.count)
         }
@@ -207,11 +206,25 @@ enum ComposerHighlight {
             }
         }
 
+        /// 各位置が引用の行（行頭が `>`）にあるか。リンクを調べるときに1回だけ求める。
+        var quoteLines: [Bool]?
+        mutating func isQuoteLine(_ index: Int) -> Bool {
+            if quoteLines == nil {
+                var result = Array(repeating: false, count: units.count)
+                var quote = false
+                for i in 0..<units.count {
+                    if i == 0 || units[i - 1] == Self.newline { quote = units[i] == 62 && !masked[i] }
+                    result[i] = quote
+                }
+                quoteLines = result
+            }
+            return quoteLines![index]
+        }
+
         mutating func link() {
             var at = 0
             var knownClose: (index: Int, found: Bool)?
             while at < units.count {
-                if linkBudget < 0 { return }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 // `$[関数名 ` は MFM 関数の開始で、リンクの `[` ではない（投稿側は関数を先に判定する）。
                 if at > 0, units[at - 1] == 36, isFunctionHeader(at + 1) { at += 1; continue }
@@ -222,8 +235,15 @@ enum ComposerHighlight {
                 } else {
                     var scan = at + 1
                     // 表示名は改行やインラインコード（マスク済みの範囲）をまたげる。`](` はマスクの外のものだけを対象にする。
-                    while scan < units.count, !(units[scan] == 93 && !masked[scan] && has("](", at: scan) && !masked[scan + 1]) { scan += 1 }
-                    knownClose = (scan, scan < units.count)
+                    // ただし引用とそれ以外は独立した本文なので、引用の行から始めた探索は引用の末尾、通常の行からは次の引用の手前で止める。
+                    let inQuote = isQuoteLine(at)
+                    var found = false
+                    while scan < units.count {
+                        if units[scan] == 93, !masked[scan], has("](", at: scan), !masked[scan + 1] { found = true; break }
+                        if units[scan] == Self.newline, scan + 1 < units.count, isQuoteLine(scan + 1) != inQuote { break }
+                        scan += 1
+                    }
+                    knownClose = (scan, found)
                 }
                 let close = knownClose!.index
                 if !knownClose!.found { at = max(at + 1, close); continue }
@@ -253,20 +273,23 @@ enum ComposerHighlight {
             return at < units.count && [32, 9, Self.newline].contains(units[at])
         }
 
-        /// `(` の直後から、対応する `)` の位置。空白があれば nil。
+        /// `(` の直後から、対応する `)` の位置。空白・マスク済みの範囲があれば nil。
         mutating func destinationEnd(from: Int) -> Int? {
-            var nesting = 0
-            var at = from
-            while at < units.count {
-                linkBudget -= 1
-                if linkBudget < 0 { return nil }
-                let unit = units[at]
-                if unit == 32 || unit == 9 || unit == Self.newline || masked[at] { return nil }
-                if unit == 40 { nesting += 1 }
-                if unit == 41 { if nesting == 0 { return at }; nesting -= 1 }
-                at += 1
+            if destinationEnds == nil {
+                var ends = Array(repeating: -1, count: units.count + 2)
+                var at = units.count - 1
+                while at >= 0 {
+                    let unit = units[at]
+                    if unit == 32 || unit == 9 || unit == Self.newline || masked[at] { ends[at] = -1 }
+                    else if unit == 41 { ends[at] = at }
+                    else if unit == 40 { let inner = ends[at + 1]; ends[at] = inner >= 0 ? ends[inner + 1] : -1 }
+                    else { ends[at] = ends[at + 1] }
+                    at -= 1
+                }
+                destinationEnds = ends
             }
-            return nil
+            let end = destinationEnds![from]
+            return end >= 0 ? end : nil
         }
 
         func isMarker(_ index: Int) -> Bool { flags[index].contains(.marker) }
