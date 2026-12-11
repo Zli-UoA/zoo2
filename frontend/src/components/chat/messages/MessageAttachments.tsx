@@ -89,7 +89,8 @@ function AttachmentPreview({ attachment }: { attachment: AttachmentMetadata }) {
 }
 
 function AttachmentFile({ attachment }: { attachment: AttachmentMetadata }) {
-  const state = useAttachmentUrl(attachment.id);
+  // プレビューしないファイルは、ダウンロードを押すまで URL を取得しない（#945）。
+  const state = useAttachmentUrl(attachment.id, { load: "on-demand" });
   return <AttachmentFileCard attachment={attachment} state={state} />;
 }
 

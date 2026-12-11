@@ -1,5 +1,6 @@
 import { attachmentUrlExpiresAt, shouldRefreshAttachmentUrl } from "../attachments";
 import type { ApiClient } from "./client";
+import { forgetAttachmentImages } from "../pwa/attachment-image-cache";
 import type { AttachmentUrlResponse } from "./types";
 
 /**
@@ -51,6 +52,12 @@ export function requestAttachmentUrl(
         };
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
+      })
+      .catch((error: unknown) => {
+        // 退出・削除などで見られなくなった添付は、Service Worker が覚えた画像も消す（#945）。
+        const status = (error as { status?: unknown } | null)?.status;
+        if (status === 403 || status === 404) void forgetAttachmentImages(attachmentId);
+        throw error;
       })
       .finally(() => requests.delete(attachmentId));
     requests.set(attachmentId, pending);

@@ -11,6 +11,7 @@ import {
   readPendingOfflineDeletion,
 } from "./identity";
 import { feedCacheDatabaseName } from "./feedCache";
+import { clearAttachmentImageCache } from "../pwa/attachment-image-cache";
 
 export class OfflinePersistenceUnavailableError extends Error {
   constructor(message: string) {
@@ -144,15 +145,16 @@ async function removeOpfsDatabase(namespace: string): Promise<void> {
 
 /**
  * ログアウト時に、そのユーザーの DB と関連ファイルを削除する。
- * 控え (IndexedDB) と OPFS のどちらかが失敗しても、もう一方の削除は試みたうえで失敗を返す。
+ * 控え (IndexedDB)・OPFS・添付画像のキャッシュ（Service Worker）のどれかが失敗しても、ほかの削除は試みたうえで失敗を返す。
  * 呼び出し側（OfflineProvider）は削除待ちの印を残し、次回起動時に再試行する。
  */
 export async function removeOfflineDatabase(namespace: string): Promise<void> {
-  const [cache, opfs] = await Promise.allSettled([
+  const [cache, opfs, images] = await Promise.allSettled([
     deleteFeedCacheDatabase(namespace),
     removeOpfsDatabase(namespace),
+    clearAttachmentImageCache(),
   ]);
-  const failure = [cache, opfs].find(
+  const failure = [cache, opfs, images].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );
   if (failure) throw failure.reason;

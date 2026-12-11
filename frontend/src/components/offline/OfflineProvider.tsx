@@ -52,6 +52,7 @@ import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
 import { Button } from "../ui/button";
 import { ShellSkeleton } from "../layout/ShellSkeleton";
+import { forgetAttachmentImagesOfOtherAccount } from "../../lib/pwa/attachment-image-cache";
 
 interface ReadyState {
   config: AppConfig;
@@ -163,6 +164,12 @@ export function OfflineProvider({
 
   useEffect(() => {
     if (canUseCollections) enableFeedCache(namespace);
+  }, [canUseCollections, namespace]);
+
+  // アカウントを切り替えたら、前のアカウントで覚えた添付画像を消す（#945）。
+  useEffect(() => {
+    if (canUseCollections && namespace !== "anonymous")
+      void forgetAttachmentImagesOfOtherAccount(namespace);
   }, [canUseCollections, namespace]);
 
   useEffect(() => {

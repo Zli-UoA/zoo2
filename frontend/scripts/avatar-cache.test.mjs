@@ -11,6 +11,9 @@ const pushDecryptScript = await readFile(new URL("../public/sw-push.js", import.
 const originalClient = stripTypeScriptTypes(
   await readFile(new URL("../src/lib/pwa/avatar-cache.ts", import.meta.url), "utf8"),
 );
+const attachmentClient = stripTypeScriptTypes(
+  await readFile(new URL("../src/lib/pwa/attachment-image-cache.ts", import.meta.url), "utf8"),
+);
 const pictures = [
   await readFile(new URL("../public/icons/favicon-32.png", import.meta.url)),
   await readFile(new URL("../public/icons/badge-96.png", import.meta.url)),
@@ -57,6 +60,7 @@ const appServer = http.createServer((request, response) => {
     ["/sw.js", worker],
     ["/sw-push.js", pushDecryptScript],
     ["/avatar-cache.js", client],
+    ["/attachment-image-cache.js", attachmentClient],
     ["/fixture.js", fixture],
     ["/", html],
     ["/index.html", html],
@@ -188,9 +192,64 @@ try {
   recoveryReady = true;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForFunction(() => document.getElementById("recovery-probe").naturalWidth === 96);
+  // 平文の添付画像（#945）: 署名（クエリ）が変わっても、ストレージ上のパスで同じ本体を使う。
+  const attachmentId = "22222222-2222-4222-8222-222222222222";
+  const attachmentPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${attachmentId}.thumbnail.webp`;
+  const loadAttachment = (signature) =>
+    page.evaluate(async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode().catch(() => {});
+      return image.naturalWidth;
+    }, `${imageOrigin}${attachmentPath}?X-Amz-Date=1&X-Amz-Signature=${signature}`);
+  const attachmentRequests = () =>
+    imageRequests.filter((request) => request.url.startsWith(attachmentPath)).length;
+  assert.equal(await loadAttachment("first"), 96);
+  assert.equal(attachmentRequests(), 1);
+  assert.equal(await loadAttachment("second"), 96);
+  assert.equal(attachmentRequests(), 1, "a re-signed URL reuses the cached attachment image");
+  // `/url` が 403/404 を返した添付は、覚えた画像を消して取り直す。
+  await page.evaluate(async (id) => {
+    const { forgetAttachmentImages } = await import("/attachment-image-cache.js");
+    await forgetAttachmentImages(id);
+  }, attachmentId);
+  assert.equal(await loadAttachment("third"), 96);
+  assert.equal(attachmentRequests(), 2, "a forgotten attachment is fetched again");
+  // 署名のない URL・添付のパスでない URL は覚えない。
+  await page.evaluate(async (src) => {
+    const image = new Image();
+    image.src = src;
+    await image.decode().catch(() => {});
+  }, `${imageOrigin}${attachmentPath}`);
+  assert.equal(
+    await page.evaluate(
+      async () => (await (await caches.open("zoo-attachment-images-v1")).keys()).length,
+    ),
+    1,
+  );
+  // ログアウト・アカウント切替では全部消す。
+  await page.evaluate(async () => {
+    const { forgetAttachmentImagesOfOtherAccount } = await import("/attachment-image-cache.js");
+    await forgetAttachmentImagesOfOtherAccount("alice");
+  });
+  assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
+  assert.equal(await loadAttachment("fourth"), 96);
+  await page.evaluate(async () => {
+    const { forgetAttachmentImagesOfOtherAccount, clearAttachmentImageCache } =
+      await import("/attachment-image-cache.js");
+    // 同じアカウントのままなら消さない。
+    await forgetAttachmentImagesOfOtherAccount("alice");
+    if (!(await caches.has("zoo-attachment-images-v1")))
+      throw new Error("cleared for same account");
+    await clearAttachmentImageCache();
+  });
+  assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
   assert.deepEqual(errors, []);
   console.log(
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
+  );
+  console.log(
+    "Attachment image SW: re-signed URL reuse, per-attachment forget and account-switch clear passed.",
   );
 } finally {
   await browser.close();

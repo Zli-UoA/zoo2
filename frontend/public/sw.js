@@ -535,6 +535,110 @@ async function handleAvatar(request, keepAlive) {
   }
 }
 
+// 平文のチャンネル添付の画像（#945）。署名付き URL はクエリ（X-Amz-Date・X-Amz-Signature）が
+// 発行のたびに変わり、ブラウザの HTTP キャッシュが効かない。そこで、ストレージ上のパス
+// （attachments/{channel}/{attachment} とそのサムネイル）を鍵にして本体を覚える。
+// 署名付き URL は、ページが `GET /api/attachments/{id}/url` で閲覧権限を確かめてから得るもの
+// なので、ここが返すのは、権限を確かめたばかりの添付だけになる。ページはログアウト・アカウント
+// 切替でキャッシュを消し、`/url` が 403/404 を返した添付の分も消す
+// （src/lib/pwa/attachment-image-cache.ts）。暗号化した添付はここを通らない（本文は暗号文で、
+// 画像として読み込まない）。
+const ATTACHMENT_IMAGE_CACHE = "zoo-attachment-images-v1";
+const ATTACHMENT_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+const ATTACHMENT_IMAGE_MAX_ENTRIES = 256;
+const ATTACHMENT_IMAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ATTACHMENT_IMAGE_PATH = /\/attachments\/[0-9a-f-]{36}\/[0-9a-f-]{36}(\.thumbnail\.webp)?$/i;
+const attachmentImageRequests = new Map();
+
+function attachmentImageKey(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost")
+      return null;
+    if (url.username || url.password || !url.searchParams.has("X-Amz-Signature")) return null;
+    if (!ATTACHMENT_IMAGE_PATH.test(url.pathname)) return null;
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAttachmentImage(request, key) {
+  if (attachmentImageRequests.has(key)) return attachmentImageRequests.get(key);
+  const work = (async () => {
+    const response = await fetch(request.url, {
+      mode: "cors",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+    }).catch(() => null);
+    if (
+      !response?.ok ||
+      !/^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(response.headers.get("content-type") || "")
+    )
+      return null;
+    // avatarBytes と同じく、上限を超えたら読み止める。
+    const bytes = await (async () => {
+      if (Number(response.headers.get("content-length")) > ATTACHMENT_IMAGE_MAX_BYTES) return null;
+      const reader = response.body?.getReader();
+      if (!reader) return null;
+      const chunks = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > ATTACHMENT_IMAGE_MAX_BYTES) {
+          void reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+      const joined = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        joined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return joined;
+    })().catch(() => null);
+    if (!bytes?.byteLength) return null;
+    const cached = new Response(bytes, {
+      headers: {
+        "content-type": response.headers.get("content-type"),
+        "cache-control": "no-store",
+        "x-zoo-cached-at": String(Date.now()),
+      },
+    });
+    try {
+      const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
+      await cache.put(key, cached.clone());
+      const keys = await cache.keys();
+      for (const old of keys.slice(0, Math.max(0, keys.length - ATTACHMENT_IMAGE_MAX_ENTRIES)))
+        await cache.delete(old);
+    } catch {
+      /* 保存できなくても、取得した画像は返す。 */
+    }
+    return cached;
+  })().finally(() => attachmentImageRequests.delete(key));
+  attachmentImageRequests.set(key, work);
+  return work;
+}
+
+async function handleAttachmentImage(request, key) {
+  const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
+  const previous = await cache.match(key);
+  if (
+    previous &&
+    Date.now() - Number(previous.headers.get("x-zoo-cached-at")) < ATTACHMENT_IMAGE_MAX_AGE_MS
+  )
+    return previous;
+  const response = await fetchAttachmentImage(request, key);
+  if (response) return response.clone();
+  // CORS で読めない・大きすぎる・画像でないときは、覚えずにそのまま取る。
+  return fetch(request);
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(precacheShell().then(() => self.skipWaiting()));
 });
@@ -647,6 +751,15 @@ async function handleOfflinePage(request) {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return;
+  const attachmentKey = event.request.destination === "image" ? attachmentImageKey(url.href) : null;
+  if (attachmentKey) {
+    event.respondWith(
+      handleAttachmentImage(event.request, attachmentKey).catch(() =>
+        fetch(event.request).catch(() => Response.error()),
+      ),
+    );
+    return;
+  }
   if (event.request.destination === "image" && avatarURL(url.href)) {
     let updating = Promise.resolve();
     const response = handleAvatar(event.request, (work) => {
