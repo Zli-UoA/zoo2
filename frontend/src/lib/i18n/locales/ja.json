@@ -838,6 +838,7 @@
     "diagReasonJoin": "・",
     "diagReasonLink": "回線",
     "diagReasonCrowd": "人数",
+    "diagReasonBudget": "上りの混雑",
     "diagReasonCpu": "CPU の負荷",
     "diagReasonBandwidth": "帯域",
     "diagReasonOther": "その他",

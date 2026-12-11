@@ -838,6 +838,7 @@
     "diagReasonJoin": " / ",
     "diagReasonLink": "connection",
     "diagReasonCrowd": "participants",
+    "diagReasonBudget": "uplink congestion",
     "diagReasonCpu": "CPU load",
     "diagReasonBandwidth": "bandwidth",
     "diagReasonOther": "other",

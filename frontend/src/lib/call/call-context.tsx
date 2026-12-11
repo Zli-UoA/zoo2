@@ -36,8 +36,14 @@ import {
   type VideoSlot,
 } from "./rtc-video";
 import {
+  allocateBudget,
+  AUDIO_RESERVE_BPS,
   audioBitrateFor,
   encodingFor,
+  planEncoding,
+  ScreenMotion,
+  screenInputFps,
+  UplinkBudget,
   explainSendLevel,
   isCrowded,
   sendsVideo,
@@ -422,6 +428,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const stateSyncFailedRef = useRef(false);
   // 段階の判定の CPU の上限（どの相手のエンコーダーも同じ CPU を使うので、全員にかける）
   const cpuLimitedRef = useRef(false);
+  /** 全相手への送信の合計の予算（`UplinkBudget`、docs/calls.md「上り回線の予算」）。null は予算なし。 */
+  const uplinkBudgetRef = useRef<number | null>(null);
+  /** 共有中の画面に動きが多いか（`ScreenMotion`）。多いときは解像度より、コマ数を保つ。 */
+  const screenMotionRef = useRef(false);
 
   interface PeerEntry {
     pc: RTCPeerConnection;
@@ -1000,6 +1010,18 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    * 映像を送っている相手の数。エンコーダーは相手ごとに動くので、多いときは送信を抑える。
    * カメラも画面も止めるよう頼まれた相手には送らないので、数えない。
    */
+  /** 予算を配る相手と、その相手に送っている種類（`videoPeerCount` と同じ条件）。 */
+  const budgetPeers = () =>
+    [...peersRef.current].flatMap(([id, entry]) => {
+      const state = entry.pc.connectionState;
+      if (state !== "connected" && state !== "disconnected") return [];
+      const video = entry.video;
+      const slots = video
+        ? VIDEO_SLOTS.filter((slot) => video[slot].sender.track && !entry.remotePause?.[slot])
+        : [];
+      return [{ id, entry, slots }];
+    });
+
   const videoPeerCount = () => {
     let n = 0;
     for (const entry of peersRef.current.values()) {
@@ -1050,6 +1072,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const video = entry.video;
       const count = videoPeerCount();
       const { level: effective, reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
+      // 上り回線の予算があれば、この相手のこの種類の取り分の中で、段階の中の細かい刻みを選ぶ
+      const peers = budgetPeers();
+      const shares = allocateBudget(uplinkBudgetRef.current, peers);
+      const share = shares?.get(peers.find((p) => p.entry === entry)?.id ?? "");
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -1058,7 +1084,18 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           // 設定と表示の記録で、同じ時点の依頼を使う（設定中に届いた依頼は、次の設定で反映する）
           const requested = entry.remotePause?.[slot] ?? false;
           try {
-            const encoding = encodingFor(slot, level, count, cpuLimitedRef.current);
+            const plan = planEncoding(slot, level, count, cpuLimitedRef.current, {
+              budgetBps: share?.[slot] ?? null,
+              motion: slot === "screen" && screenMotionRef.current,
+            });
+            const encoding = plan.encoding;
+            // 予算で下げたら、その分を表示に含める（下の段の解像度まで下げたら、その段とその理由だけ）
+            const shownLevel = plan.level;
+            const shownReasons: SendReason[] = !plan.budgeted
+              ? reasons
+              : shownLevel === effective
+                ? [...reasons, "budget"]
+                : ["budget"];
             // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
             await applyVideoEncoding(
               sender,
@@ -1066,10 +1103,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               requested ? { ...encoding, active: false } : encoding,
             );
             // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
-            entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
+            entry.appliedLevel = { ...entry.appliedLevel, [slot]: shownLevel };
             entry.appliedSend = {
               ...entry.appliedSend,
-              [slot]: { reasons, requested },
+              [slot]: { reasons: shownReasons, requested },
             };
           } catch {
             // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
@@ -1895,6 +1932,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     let lastCount = -1;
     let lastCpu = false;
     let cpuHoldUntil = 0;
+    const budget = new UplinkBudget();
+    uplinkBudgetRef.current = null;
+    let motion = new ScreenMotion();
+    let motionTrack: MediaStreamTrack | null = null;
+    screenMotionRef.current = false;
     const tick = async () => {
       // 前の取得が終わる前に次を始めない
       if (inFlight) return;
@@ -1905,6 +1947,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
+        const screen = localVideoRef.current.screen;
+        let screenFps: number | null = null;
         await Promise.all(
           entries.map(async (entry) => {
             let snapshot: StatsSnapshot;
@@ -1913,6 +1957,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             } catch {
               return;
             }
+            if (screen && screenFps === null) screenFps = screenInputFps(snapshot.items, screen.id);
             const quality = (entry.quality ??= new LinkQuality());
             const before = quality.sendLevel;
             // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
@@ -1937,7 +1982,33 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const cpu = now < cpuHoldUntil;
         cpuLimitedRef.current = cpu;
         const count = videoPeerCount();
-        const all = cpu !== lastCpu || count !== lastCount;
+        // 上り回線の予算: 複数の相手で同時に悪いときは、自分の上りが詰まっているとみて、全員に均等に配る
+        const readings = entries.flatMap((e) => (e.quality?.reading ? [e.quality.reading] : []));
+        let wanted = 0;
+        for (const { entry, slots } of budgetPeers()) {
+          wanted += AUDIO_RESERVE_BPS;
+          const level = entry.quality?.sendLevel ?? "high";
+          for (const slot of slots) {
+            const e = encodingFor(slot, level, count, cpu, {
+              motion: slot === "screen" && screenMotionRef.current,
+            });
+            if (e.active) wanted += e.maxBitrate;
+          }
+        }
+        const budgetChanged = budget.push(now, readings, wanted);
+        uplinkBudgetRef.current = budget.budgetBps;
+        // 画面の動き: 共有を始め直したら、文字の鮮明さを優先する状態から数え直す
+        if (screen !== motionTrack) {
+          motionTrack = screen;
+          motion = new ScreenMotion();
+          screenMotionRef.current = false;
+        }
+        const motionChanged = !!screen && motion.push(now, screenFps);
+        if (motionChanged && screen) {
+          screenMotionRef.current = motion.motion;
+          screen.contentHint = motion.motion ? "motion" : "detail";
+        }
+        const all = cpu !== lastCpu || count !== lastCount || budgetChanged || motionChanged;
         lastCpu = cpu;
         lastCount = count;
         // 段階が変わった相手と、前回の設定に失敗した相手にかけ直す

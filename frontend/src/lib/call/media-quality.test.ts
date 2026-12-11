@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  allocateBudget,
   audioBitrateFor,
+  planEncoding,
+  ScreenMotion,
+  screenInputFps,
+  UplinkBudget,
   effectiveLevel,
   explainSendLevel,
   encodingFor,
@@ -989,5 +994,151 @@ describe("time-based hysteresis", () => {
     feedEvery(q, 60_000, [6], end);
     expect(q.reading?.grade).toBe("bad");
     expect(q.level).toBe("high");
+  });
+});
+
+describe("encodingFor with a budget", () => {
+  it("is the level's own encoding without a budget or when it fits", () => {
+    expect(encodingFor("camera", "high", 1)).toEqual(encodingFor("camera", "high", 1, false, {}));
+    expect(encodingFor("camera", "high", 1, false, { budgetBps: 400_000 }).maxBitrate).toBe(
+      400_000,
+    );
+  });
+  it("takes the highest rung that fits, keeping the level's resolution first", () => {
+    const e = encodingFor("camera", "high", 1, false, { budgetBps: 300_000 });
+    expect(e).toEqual({
+      active: true,
+      scaleResolutionDownBy: 1,
+      maxFramerate: 12,
+      maxBitrate: 260_000,
+    });
+    const m = encodingFor("camera", "high", 1, false, { budgetBps: 180_000 });
+    expect(m.scaleResolutionDownBy).toBe(2);
+    expect(m.maxBitrate).toBe(150_000);
+  });
+  it("never goes above the level, nor below low", () => {
+    const e = encodingFor("camera", "medium", 1, false, { budgetBps: 10_000 });
+    expect(e).toEqual({
+      active: true,
+      scaleResolutionDownBy: 4,
+      maxFramerate: 6,
+      maxBitrate: 70_000,
+    });
+    expect(encodingFor("camera", "paused", 1, false, { budgetBps: 10_000 }).active).toBe(false);
+    // The screen at paused keeps its own 1 fps encoding
+    expect(encodingFor("screen", "paused", 1, false, { budgetBps: 10_000 }).maxFramerate).toBe(1);
+  });
+});
+
+describe("screen motion encoding", () => {
+  it("keeps the frame rate and gives up resolution while the screen moves", () => {
+    const still = encodingFor("screen", "medium", 1);
+    const moving = encodingFor("screen", "medium", 1, false, { motion: true });
+    expect(still.maxFramerate).toBe(5);
+    expect(moving.maxFramerate).toBe(12);
+    expect(moving.degradationPreference).toBe("maintain-framerate");
+    expect(still.degradationPreference).toBeUndefined();
+    // The camera ignores it
+    expect(encodingFor("camera", "high", 1, false, { motion: true })).toEqual(
+      encodingFor("camera", "high", 1),
+    );
+  });
+  it("uses the motion rungs under a budget", () => {
+    const e = encodingFor("screen", "high", 1, false, { motion: true, budgetBps: 700_000 });
+    expect(e.maxFramerate).toBe(12);
+    expect(e.maxBitrate).toBe(600_000);
+  });
+});
+
+describe("allocateBudget", () => {
+  it("keeps audio for every peer, then splits evenly, 7:3 for screen and camera", () => {
+    const shares = allocateBudget(1_000_000, [
+      { id: "a", slots: ["camera", "screen"] },
+      { id: "b", slots: ["camera"] },
+      { id: "c", slots: [] },
+    ])!;
+    // 1,000,000 - 3 * 48,000 = 856,000, 428,000 each
+    expect(shares.get("a")!.screen).toBeCloseTo(299_600);
+    expect(shares.get("a")!.camera).toBeCloseTo(128_400);
+    expect(shares.get("b")!.camera).toBe(428_000);
+    expect(shares.has("c")).toBe(false);
+  });
+  it("is null without a budget", () => {
+    expect(allocateBudget(null, [{ id: "a", slots: ["camera"] }])).toBeNull();
+  });
+});
+
+describe("UplinkBudget", () => {
+  const bad = { grade: "bad" as const, pending: false, sendingBps: 500_000 };
+  const good = { grade: "good" as const, pending: false, sendingBps: 500_000 };
+  it("sets a budget below what is sent when most links are bad at once", () => {
+    const b = new UplinkBudget();
+    expect(b.push(0, [bad, bad, good], 3_000_000)).toBe(false);
+    expect(b.push(2000, [bad, bad, good], 3_000_000)).toBe(false);
+    expect(b.push(4000, [bad, bad, good], 3_000_000)).toBe(true);
+    expect(b.budgetBps).toBe(Math.round(1_500_000 * 0.85));
+  });
+  it("leaves one bad link to its own ladder", () => {
+    const b = new UplinkBudget();
+    for (let at = 0; at <= 20_000; at += 2000) b.push(at, [bad, good, good], 3_000_000);
+    expect(b.budgetBps).toBeNull();
+  });
+  it("grows back after a calm while and is lifted once it covers what is wanted", () => {
+    const b = new UplinkBudget();
+    let at = 0;
+    for (; at <= 4000; at += 2000) b.push(at, [bad, bad], 1_300_000);
+    expect(b.budgetBps).toBe(850_000);
+    for (; at <= 14_000; at += 2000) b.push(at, [good, good], 1_300_000);
+    expect(b.budgetBps).toBe(935_000);
+    for (let i = 0; i < 40; i++, at += 2000) b.push(at, [good, good], 1_300_000);
+    expect(b.budgetBps).toBeNull();
+  });
+  it("never goes below the floor", () => {
+    const b = new UplinkBudget();
+    const tiny = { grade: "severe" as const, pending: false, sendingBps: 10_000 };
+    for (let at = 0; at <= 40_000; at += 2000) b.push(at, [tiny, tiny], 1_000_000);
+    expect(b.budgetBps).toBe(2 * (48_000 + 70_000));
+  });
+});
+
+describe("ScreenMotion", () => {
+  it("reads the input frame rate of the screen track", () => {
+    const items = [
+      { type: "media-source", kind: "video", trackIdentifier: "cam", framesPerSecond: 15 },
+      { type: "media-source", kind: "video", trackIdentifier: "scr", framesPerSecond: 3 },
+    ];
+    expect(screenInputFps(items, "scr")).toBe(3);
+    expect(screenInputFps(items, "none")).toBeNull();
+  });
+  it("turns to motion after about 6 seconds and back after about 10", () => {
+    const m = new ScreenMotion();
+    const seq = (from: number, fps: number, n: number) => {
+      const out: boolean[] = [];
+      for (let i = 0; i < n; i++) out.push(m.push(from + i * 2000, fps));
+      return out;
+    };
+    expect(seq(0, 14, 4)).toEqual([false, false, false, true]);
+    expect(m.motion).toBe(true);
+    expect(seq(8000, 2, 5)).toEqual([false, false, false, false, true]);
+    expect(m.motion).toBe(false);
+  });
+  it("keeps the state when the rate is unknown", () => {
+    const m = new ScreenMotion();
+    for (let at = 0; at <= 20_000; at += 2000) m.push(at, null);
+    expect(m.motion).toBe(false);
+  });
+});
+
+describe("planEncoding", () => {
+  it("reports the level whose resolution is sent and whether the budget lowered it", () => {
+    expect(planEncoding("camera", "high", 1)).toMatchObject({ level: "high", budgeted: false });
+    expect(planEncoding("camera", "high", 1, false, { budgetBps: 300_000 })).toMatchObject({
+      level: "high",
+      budgeted: true,
+    });
+    expect(planEncoding("camera", "high", 1, false, { budgetBps: 120_000 })).toMatchObject({
+      level: "low",
+      budgeted: true,
+    });
   });
 });

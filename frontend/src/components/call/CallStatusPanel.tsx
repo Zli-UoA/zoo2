@@ -60,7 +60,9 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
       ? t("call.diagReasonLink")
       : r === "crowd"
         ? t("call.diagReasonCrowd")
-        : t("call.diagReasonCpu");
+        : r === "cpu"
+          ? t("call.diagReasonCpu")
+          : t("call.diagReasonBudget");
   const limitationLabel = (l: NonNullable<SentVideoDiagnostics["limitation"]>) =>
     l === "bandwidth"
       ? t("call.diagReasonBandwidth")

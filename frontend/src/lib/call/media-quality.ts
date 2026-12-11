@@ -267,6 +267,8 @@ export interface LinkReading {
   severeEvidence: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
+  /** What this connection actually sent over the poll (audio and video), in bits per second. */
+  sendingBps: number;
 }
 
 /** Grades the link between two samples. `minRttMs` is the lowest RTT seen on this link so far. */
@@ -317,6 +319,7 @@ export function gradeLink(
       (lossRatio ?? 0) >= LOSS_SEVERE || (next.rtts !== undefined && rise >= RTT_RISE_SEVERE_MS),
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
+    sendingBps,
   };
 }
 
@@ -527,8 +530,254 @@ export function encodingFor(
   level: QualityLevel,
   peerCount: number,
   cpuLimited = false,
+  options: EncodingOptions = {},
 ): VideoEncoding {
-  return ENCODINGS[slot][effectiveLevel(level, peerCount, cpuLimited)];
+  return planEncoding(slot, level, peerCount, cpuLimited, options).encoding;
+}
+
+/**
+ * `encodingFor`, with the level whose resolution is actually sent (a budget can take a rung of a lower
+ * level) and whether the budget lowered it, for the tile and the status panel.
+ */
+export function planEncoding(
+  slot: VideoSlot,
+  level: QualityLevel,
+  peerCount: number,
+  cpuLimited = false,
+  options: EncodingOptions = {},
+): { encoding: VideoEncoding; level: QualityLevel; budgeted: boolean } {
+  const effective = effectiveLevel(level, peerCount, cpuLimited);
+  const motion = slot === "screen" && options.motion === true;
+  const base = motion ? MOTION_SCREEN[effective] : ENCODINGS[slot][effective];
+  const withHint = (e: VideoEncoding): VideoEncoding =>
+    motion ? { ...e, degradationPreference: "maintain-framerate" } : e;
+  const plain = { encoding: withHint(base), level: effective, budgeted: false };
+  const budget = options.budgetBps;
+  if (budget == null || !base.active || base.maxBitrate <= budget) return plain;
+  // Over the budget: the highest rung at or below this level that fits, else the lowest of this level's
+  // family and the ones below it. Rungs below `low` are never taken (pausing is the ladder's job).
+  const floor = LEVELS.indexOf(effective);
+  const rungs = (motion ? MOTION_SCREEN_RUNGS : RUNGS[slot]).filter(
+    (r) => LEVELS.indexOf(r.level) >= floor,
+  );
+  if (rungs.length === 0) return plain;
+  const fit = rungs.find((r) => r.encoding.maxBitrate <= budget) ?? rungs[rungs.length - 1];
+  return { encoding: withHint(fit.encoding), level: fit.level, budgeted: true };
+}
+
+export interface EncodingOptions {
+  /**
+   * The share of the uplink budget for this slot to this peer (`allocateBudget`), in bits per second.
+   * `null` or absent: no budget, the level's own encoding.
+   */
+  budgetBps?: number | null;
+  /** The screen shows motion (`ScreenMotion`): keep the frame rate, give up resolution. Screen only. */
+  motion?: boolean;
+}
+
+interface Rung {
+  /** The ladder level this rung belongs to; it keeps that level's resolution. */
+  level: QualityLevel;
+  encoding: VideoEncoding;
+}
+
+const rung = (
+  level: QualityLevel,
+  scaleResolutionDownBy: number,
+  maxFramerate: number,
+  maxBitrate: number,
+): Rung => ({
+  level,
+  encoding: { active: true, scaleResolutionDownBy, maxFramerate, maxBitrate },
+});
+
+/**
+ * Finer steps for the uplink budget, highest first. Each level's first rung is the level's own encoding;
+ * the ones after it keep its resolution and lower the bitrate and frame rate, so the resolution (and a
+ * key frame) changes only at the level boundaries. The budget moves slowly (`UplinkBudget`), so these
+ * boundaries are crossed at most every few seconds.
+ */
+const RUNGS: Record<VideoSlot, readonly Rung[]> = {
+  camera: [
+    rung("high", 1, 15, 400_000),
+    rung("high", 1, 15, 320_000),
+    rung("high", 1, 12, 260_000),
+    rung("medium", 2, 12, 200_000),
+    rung("medium", 2, 10, 150_000),
+    rung("low", 4, 8, 100_000),
+    rung("low", 4, 6, 70_000),
+  ],
+  screen: [
+    rung("high", 1, 15, 1_500_000),
+    rung("high", 1, 12, 1_200_000),
+    rung("high", 1, 8, 1_000_000),
+    rung("medium", 1.5, 5, 800_000),
+    rung("medium", 1.5, 4, 600_000),
+    rung("low", 1.5, 2, 400_000),
+    rung("low", 1.5, 2, 300_000),
+  ],
+};
+
+/**
+ * The screen while it shows motion (video, scrolling, a game): the frame rate is kept and the resolution
+ * gives way, the opposite of a still screen (`ENCODINGS.screen`). Only the audio guard stops it.
+ */
+const MOTION_SCREEN: Record<QualityLevel, VideoEncoding> = {
+  high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 1_500_000 },
+  medium: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 12, maxBitrate: 800_000 },
+  low: { active: true, scaleResolutionDownBy: 2, maxFramerate: 8, maxBitrate: 400_000 },
+  paused: { active: true, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+  audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+};
+
+const MOTION_SCREEN_RUNGS: readonly Rung[] = [
+  rung("high", 1, 15, 1_500_000),
+  rung("high", 1, 15, 1_200_000),
+  rung("medium", 1.5, 12, 800_000),
+  rung("medium", 1.5, 12, 600_000),
+  rung("low", 2, 8, 400_000),
+  rung("low", 2, 8, 300_000),
+];
+
+/** Audio kept out of the budget for each peer (Opus speech with headroom). */
+export const AUDIO_RESERVE_BPS = 48_000;
+/** The screen's share when the camera is sent to the same peer too (text needs the bits). */
+const SCREEN_SHARE = 0.7;
+
+/**
+ * Splits the uplink budget: the audio of every peer first, then the same video share to each peer that
+ * receives video, and within a peer 7:3 for the screen and the camera when both are sent. `null` when
+ * there is no budget.
+ */
+export function allocateBudget(
+  totalBps: number | null,
+  peers: readonly { id: string; slots: readonly VideoSlot[]; audio?: boolean }[],
+): Map<string, Partial<Record<VideoSlot, number>>> | null {
+  if (totalBps === null) return null;
+  const video = peers.filter((p) => p.slots.length > 0);
+  const out = new Map<string, Partial<Record<VideoSlot, number>>>();
+  if (video.length === 0) return out;
+  const audio = peers.filter((p) => p.audio !== false).length * AUDIO_RESERVE_BPS;
+  const each = Math.max(0, totalBps - audio) / video.length;
+  for (const p of video) {
+    const both = p.slots.includes("camera") && p.slots.includes("screen");
+    const share: Partial<Record<VideoSlot, number>> = {};
+    for (const slot of p.slots)
+      share[slot] = both ? each * (slot === "screen" ? SCREEN_SHARE : 1 - SCREEN_SHARE) : each;
+    out.set(p.id, share);
+  }
+  return out;
+}
+
+/** Shrink and growth of the budget per step. */
+const BUDGET_DOWN = 0.85;
+const BUDGET_UP = 1.1;
+/** The budget never goes below this per peer (audio plus the lowest camera rung). */
+const BUDGET_FLOOR_PER_PEER = AUDIO_RESERVE_BPS + 70_000;
+
+/**
+ * The budget for everything this client sends, across every peer (docs/calls.md「上り回線の予算」).
+ *
+ * In a mesh each peer's congestion control sizes its own connection, and they compete for the same
+ * uplink. When several links go bad at once (at least two, and half of them), the uplink itself is the
+ * bottleneck: the budget is set below what is being sent and shared evenly, so every peer gives up a
+ * little instead of the unlucky ones giving up much. One bad link alone is left to that link's ladder.
+ * The budget grows back after a calm while, and is lifted once it covers what is wanted. The runs are
+ * counted in time, as the ladder's.
+ */
+export class UplinkBudget {
+  /** `null`: no budget. */
+  budgetBps: number | null = null;
+  private congestedRun = 0;
+  private calmRun = 0;
+  private lastAt: number | null = null;
+
+  /**
+   * Feeds the readings of one poll. `wantedBps` is what every peer would get without a budget (the caps
+   * of their levels plus the audio). Returns true when the budget changed.
+   */
+  push(
+    at: number,
+    readings: readonly Pick<LinkReading, "grade" | "pending" | "sendingBps">[],
+    wantedBps: number,
+  ): boolean {
+    const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
+    this.lastAt = at;
+    if (dt <= 0) return false;
+    const before = this.budgetBps;
+    const bad = readings.filter((r) => r.grade === "bad" || r.grade === "severe").length;
+    const sending = readings.reduce((sum, r) => sum + r.sendingBps, 0);
+    const floor = readings.length * BUDGET_FLOOR_PER_PEER;
+    if (readings.length >= 2 && bad >= 2 && bad * 2 >= readings.length) {
+      this.calmRun = 0;
+      this.congestedRun += dt;
+      if (this.congestedRun >= DOWN_MS && sending > 0) {
+        this.congestedRun = 0;
+        const from = Math.min(this.budgetBps ?? Infinity, sending);
+        this.budgetBps = Math.max(floor, Math.round(from * BUDGET_DOWN));
+      }
+    } else if (bad === 0 && !readings.some((r) => r.pending)) {
+      this.congestedRun = 0;
+      this.calmRun += dt;
+      if (this.budgetBps !== null && this.calmRun >= polls(UP_POLLS)) {
+        this.calmRun = 0;
+        const next = Math.round(this.budgetBps * BUDGET_UP);
+        this.budgetBps = next >= wantedBps ? null : next;
+      }
+    } else {
+      // A mixed poll: neither a shared bottleneck nor calm
+      this.congestedRun = 0;
+      this.calmRun = 0;
+    }
+    return this.budgetBps !== before;
+  }
+}
+
+/** Screen input frame rates (the capture delivers frames only when the screen changes). */
+const MOTION_FPS = 8;
+const STILL_FPS = 4;
+
+/**
+ * The input frame rate of the screen track, from the `media-source` stats of a connection that sends it.
+ * `null` where the browser does not report it.
+ */
+export function screenInputFps(
+  items: readonly Record<string, unknown>[],
+  trackId: string,
+): number | null {
+  for (const s of items)
+    if (
+      s.type === "media-source" &&
+      s.kind === "video" &&
+      s.trackIdentifier === trackId &&
+      typeof s.framesPerSecond === "number"
+    )
+      return s.framesPerSecond;
+  return null;
+}
+
+/**
+ * Whether the shared screen shows motion. A screen capture delivers frames only when something changes,
+ * so a high input frame rate means video, scrolling or a game; a low one means slides or text. Motion
+ * after about 6 seconds (three polls) at a high rate, still after about 10 seconds at a low one.
+ */
+export class ScreenMotion {
+  motion = false;
+  private run = 0;
+  private lastAt: number | null = null;
+
+  /** Returns true when `motion` changed. An unknown frame rate keeps the state. */
+  push(at: number, fps: number | null): boolean {
+    const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
+    this.lastAt = at;
+    if (fps === null || dt <= 0) return false;
+    const toward = this.motion ? fps <= STILL_FPS : fps >= MOTION_FPS;
+    this.run = toward ? this.run + dt : 0;
+    if (this.run < (this.motion ? polls(UP_POLLS) : polls(3))) return false;
+    this.run = 0;
+    this.motion = !this.motion;
+    return true;
+  }
 }
 
 /** The level actually sent: the link's level, capped by the number of peers and by the CPU. */
@@ -544,7 +793,7 @@ export function effectiveLevel(
 }
 
 /** Why a slot is sent below `high`: the link's level, the number of peers, or the CPU. */
-export type SendReason = "link" | "crowd" | "cpu";
+export type SendReason = "link" | "crowd" | "cpu" | "budget";
 
 /**
  * The level actually sent and what lowered it, for the status panel. Each cause has its own cap (the

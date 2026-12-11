@@ -838,6 +838,7 @@
     "diagReasonJoin": "、",
     "diagReasonLink": "線路",
     "diagReasonCrowd": "人數",
+    "diagReasonBudget": "上行擠塞",
     "diagReasonCpu": "CPU 負載",
     "diagReasonBandwidth": "頻寬",
     "diagReasonOther": "其他",

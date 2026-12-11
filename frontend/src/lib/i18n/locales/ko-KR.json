@@ -838,6 +838,7 @@
     "diagReasonJoin": ", ",
     "diagReasonLink": "회선",
     "diagReasonCrowd": "인원",
+    "diagReasonBudget": "업로드 혼잡",
     "diagReasonCpu": "CPU 부하",
     "diagReasonBandwidth": "대역폭",
     "diagReasonOther": "기타",

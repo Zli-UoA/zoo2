@@ -8,8 +8,11 @@
 import { callStatsCache, type StatsSnapshot } from "../lib/call/stats-cache";
 import type { AudioCallMedia } from "../lib/call/audio-media";
 import {
-  effectiveLevel,
+  allocateBudget,
+  AUDIO_RESERVE_BPS,
   encodingFor,
+  planEncoding,
+  UplinkBudget,
   LinkQuality,
   QUALITY_POLL_MS,
   sendsVideo,
@@ -102,6 +105,8 @@ export class AndroidVideo {
   private failed = new Set<string>();
   private previewHidden = false;
   private cpuLimited = false;
+  /** 全相手へのカメラの合計の予算（Web と同じ `UplinkBudget`、docs/calls.md「上り回線の予算」）。 */
+  private budget = new UplinkBudget();
   private cpuHoldUntil = 0;
   private lastCount = -1;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -233,7 +238,10 @@ export class AndroidVideo {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
     const level = this.qualityOf(id)?.sendLevel ?? "high";
     const count = this.encodingPeerCount();
-    const encoding = encodingFor(slot, level, count, this.cpuLimited);
+    // 予算があれば、この相手の取り分の中で、段階の中の細かい刻みを選ぶ（Web と同じ）
+    const share = allocateBudget(this.budget.budgetBps, this.budgetPeers())?.get(id)?.[slot];
+    const plan = planEncoding(slot, level, count, this.cpuLimited, { budgetBps: share ?? null });
+    const encoding = plan.encoding;
     // 待つ間にカメラを止めて開き直した・接続を作り直したら、古い結果を記録しない
     const camera = this.camera;
     const pc = this.media.videoPeers().find((p) => p.id === id)?.pc;
@@ -253,7 +261,8 @@ export class AndroidVideo {
     }
     // 設定できたときだけ、表示の段階を進める
     if (!current()) return;
-    this.applied.set(`${id}:${slot}`, effectiveLevel(level, count, this.cpuLimited));
+    // 予算で下の段の解像度まで下げたら、その段を出す（Web と同じ）
+    this.applied.set(`${id}:${slot}`, plan.level);
   }
 
   /**
@@ -274,6 +283,7 @@ export class AndroidVideo {
     this.failed.clear();
     this.previewHidden = false;
     this.cpuLimited = false;
+    this.budget = new UplinkBudget();
     this.cpuHoldUntil = 0;
     this.lastCount = -1;
     this.sendLevel = null;
@@ -311,7 +321,22 @@ export class AndroidVideo {
         this.cpuHoldUntil = now + CPU_HOLD_MS;
       const cpu = now < this.cpuHoldUntil;
       const count = this.encodingPeerCount();
-      const all = cpu !== this.cpuLimited || count !== this.lastCount;
+      // 複数の相手で同時に悪いときは、自分の上りが詰まっているとみて、全員に均等に配る（Web と同じ）
+      const readings = peers.flatMap(({ id }) => {
+        const reading = this.qualityOf(id)?.reading;
+        return reading ? [reading] : [];
+      });
+      let wanted = 0;
+      for (const { id, slots } of this.budgetPeers()) {
+        wanted += AUDIO_RESERVE_BPS;
+        const level = this.qualityOf(id)?.sendLevel ?? "high";
+        for (const slot of slots) {
+          const e = encodingFor(slot, level, count, cpu);
+          if (e.active) wanted += e.maxBitrate;
+        }
+      }
+      const budgetChanged = this.budget.push(now, readings, wanted);
+      const all = cpu !== this.cpuLimited || count !== this.lastCount || budgetChanged;
       this.cpuLimited = cpu;
       this.lastCount = count;
       // 前に拒まれた相手も、成功するまでかけ直す（設定済みの相手にはかけない）
@@ -360,6 +385,18 @@ export class AndroidVideo {
    * エンコードする相手の数（人数による上限に使う）。カメラも画面も止めるよう頼まれた相手には送らないので、
    * 数えない（Web と同じ）。
    */
+  /** 予算を配る相手と、その相手に送っている種類（`encodingPeerCount` と同じ条件）。 */
+  private budgetPeers() {
+    return this.media.videoPeers().flatMap(({ id, pc, video }) => {
+      const state = pc.connectionState;
+      if (state !== "connected" && state !== "disconnected") return [];
+      const slots = VIDEO_SLOTS.filter(
+        (slot) => video[slot].sender.track && !this.media.videoPausedBy(id, slot),
+      );
+      return [{ id, slots }];
+    });
+  }
+
   private encodingPeerCount(): number {
     // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は数えない。
     // 一時的な disconnected は数える（Web の videoPeerCount と同じ）
