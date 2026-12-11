@@ -56,7 +56,11 @@ export function MessageAttachments({ attachments }: { attachments: AttachmentMet
 }
 
 function AttachmentPreview({ attachment }: { attachment: AttachmentMetadata }) {
-  const state = useAttachmentUrl(attachment.id);
+  // PDF・文書（ZIP・テキストなど）は拡大表示でだけ本体を使うので、プレビューかダウンロードを押すまで
+  // URL を取得しない（#945）。画像・動画・音声はカードに出すので、マウント時に取得する。
+  const kind = mediaPreviewKind(attachment.content_type, attachment.file_name);
+  const deferSource = kind === "pdf" || kind === "document";
+  const state = useAttachmentUrl(attachment.id, { load: deferSource ? "on-demand" : "mount" });
   const retried = useRef(false);
   return (
     <MediaPreview
@@ -77,8 +81,9 @@ function AttachmentPreview({ attachment }: { attachment: AttachmentMetadata }) {
           state.reload();
         }
       }}
+      deferSource={deferSource}
       onOpen={() => {
-        if (shouldRefreshAttachmentUrl(state.expiresAt)) {
+        if (deferSource || shouldRefreshAttachmentUrl(state.expiresAt)) {
           // 表示用の先読み。失敗してもダウンロード時に再試行する。
           void state.getFreshUrl().catch(() => undefined);
         }
