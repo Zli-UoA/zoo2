@@ -10,6 +10,7 @@ import {
   REDUCED_AUDIO_BITRATE,
   sampleLink,
   sendsVideo,
+  isCrowded,
   summarizeSendLevels,
   type LinkSample,
 } from "./media-quality";
@@ -885,5 +886,13 @@ describe("sendsVideo", () => {
     expect(sendsVideo("camera", "audio")).toBe(false);
     expect(sendsVideo("screen", "paused")).toBe(true);
     expect(sendsVideo("screen", "audio")).toBe(false);
+  });
+});
+
+describe("isCrowded", () => {
+  it("caps every sender from three peers", () => {
+    expect(isCrowded(2)).toBe(false);
+    expect(isCrowded(3)).toBe(true);
+    expect(isCrowded(4)).toBe(true);
   });
 });

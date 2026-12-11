@@ -462,6 +462,11 @@ export function summarizeSendLevels(
 /** Peers above which every sender is capped, since each peer runs its own encoder. */
 const CROWD_PEERS = 3;
 
+/** Whether this many peers puts every sender under the crowd cap (`medium`, or `low` with the CPU cap). */
+export function isCrowded(peerCount: number): boolean {
+  return peerCount >= CROWD_PEERS;
+}
+
 const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
   camera: {
     high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 400_000 },

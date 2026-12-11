@@ -12,6 +12,7 @@ import {
   LinkQuality,
   QUALITY_POLL_MS,
   sendsVideo,
+  isCrowded,
   type QualityLevel,
   summarizeSendLevels,
   type TileQuality,
@@ -319,10 +320,11 @@ export class AndroidVideo {
       if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       if (!current()) return;
-      // 止めた・再開した設定が通って、エンコードしている相手の数が変わったら、新しい数で全員にかけ直す（Web と同じ）
+      // 止めた・再開した設定が通って、エンコードしている相手の数が 3 人の境目をまたいだら、新しい数で全員に
+      // かけ直す（数は記録する。Web と同じ）
       const after = this.encodingPeerCount();
-      if (after !== count) {
-        this.lastCount = after;
+      this.lastCount = after;
+      if (isCrowded(after) !== isCrowded(count)) {
         this.failed.clear();
         await this.media.refreshVideoEncodings();
         if (!current()) return;

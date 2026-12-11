@@ -887,10 +887,11 @@ final class NativeCallMedia: NSObject, CallMedia {
         for (id, peer) in peers where peer.video != nil && (all || changed.contains(id) || encodingFailed.contains(id)) {
             applyVideoEncoding(id, peer: peer)
         }
-        // 止めた・再開した設定が通って、エンコードしている相手の数が変わったら、新しい数で全員にかけ直す
+        // 止めた・再開した設定が通って、エンコードしている相手の数が 3 人の境目をまたいだら、新しい数で全員に
+        // かけ直す（数は記録する）
         let after = videoPeerCount
-        if after != count {
-            lastVideoPeerCount = after
+        lastVideoPeerCount = after
+        if (after >= CallVideoQuality.crowdPeers) != (count >= CallVideoQuality.crowdPeers) {
             for (id, peer) in peers where peer.video != nil { applyVideoEncoding(id, peer: peer) }
         }
         let quality = CallVideoQuality.summarize(.camera, levels: connected.filter { !$0.value.cameraPaused }.keys.map { appliedLevels[$0] ?? .high })

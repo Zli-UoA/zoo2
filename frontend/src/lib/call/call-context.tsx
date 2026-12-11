@@ -39,6 +39,7 @@ import {
   audioBitrateFor,
   encodingFor,
   explainSendLevel,
+  isCrowded,
   sendsVideo,
   type SendReason,
   LinkQuality,
@@ -1939,11 +1940,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           ),
         );
         if (disposed) return;
-        // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。3 人の境目をまたいだら、
-        // 新しい数で全員にかけ直す（止める・再開するかは人数の上限で変わらないので、2 回目で落ち着く）
+        // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。数は記録し、3 人の境目を
+        // またいだ（上限が変わった）ときだけ、全員にかけ直す（止める・再開するかは人数の上限で変わらないので、
+        // 2 回目で落ち着く）
         const after = videoPeerCount();
-        if (after !== count) {
-          lastCount = after;
+        lastCount = after;
+        if (isCrowded(after) !== isCrowded(count)) {
           await Promise.all(entries.map((e) => applyPeerEncodings(e)));
           if (disposed) return;
         }
