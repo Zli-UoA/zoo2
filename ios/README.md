@@ -338,6 +338,22 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
 このCIは暗号コアとFFIクレートの変更でも実行します。
 
+同じworkflowの画面撮影ジョブ（`capture`）は、`ios/` のアプリ・テスト・プロジェクト、暗号コアとFFIクレート、
+固定Rust版、開発シェルの変更で実行します。READMEなどの説明・`ios/artifacts/`・`ios/app-store/`・Xcode Cloud用スクリプトだけの変更では実行しません。
+選別は `.github/scripts/ios-test-selection.mjs` が行い、従来の検証（`check`）も同じ選別で従来の入力の変更時だけ実行します。
+撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で
+チャンネル一覧・会話（ライト・ダーク）・チャンネル詳細・DM一覧・通知・プロフィール・設定を表示し、PNGを書き出します。
+画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
+ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、
+端末は `IOS_CAPTURE_DESTINATION`（`xcodebuild -destination` の形式。既定は最新のiOSランタイムのiPhone）で指定できます。
+
+```sh
+nix develop .#ios -c make -C ios generate
+nix develop .#ios -c bash ios/Scripts/capture-screens.sh
+```
+
+`xcodebuild` から直接実行する場合は、`TEST_RUNNER_ZOO_IOS_CAPTURE_DIR` に出力先を渡します。指定しない場合も、結果バンドルに添付として残ります。
+
 clone後のスクリプトは、配布元を検査した後、共通の準備スクリプトで `rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
 既存の `ios/Scripts/build-crypto-xcframework.sh` で `ZooCrypto` を生成します。
 Xcode Cloudは管理者権限を使えないため、Nixのインストールは行いません。

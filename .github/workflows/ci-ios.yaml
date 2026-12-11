@@ -15,6 +15,12 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - ".github/workflows/ci-ios.yaml"
+      # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
+      - "ios/**"
+      - "!ios/**/*.md"
+      - "!ios/docs/**"
+      - "!ios/artifacts/**"
+      - "!ios/app-store/**"
 
 permissions:
   contents: read
@@ -24,7 +30,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # macOS の実行時間は高いので、変更した入力に応じて check と capture を選ぶ（.github/scripts/ios-test-selection.mjs）。
+  test-selection:
+    uses: ./.github/workflows/select-tests.yaml
+    with:
+      workflow: ci-ios
+
   check:
+    if: fromJSON(needs.test-selection.outputs.ios).check
+    needs: test-selection
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -55,3 +69,44 @@ jobs:
           BASH
       - name: Xcode Cloudと共通の手順で暗号ライブラリを生成
         run: bash ios/Scripts/prepare-cloud-build.sh
+
+  # 主要画面を、テスト用の固定データでシミュレーターに表示して撮影する（ios/UITests/ScreenCaptureUITests.swift）。
+  # PR で画面を確認するための成果物で、画像の差分判定はしない（Android の zoo-android-test-reports と同じ扱い）。
+  capture:
+    if: fromJSON(needs.test-selection.outputs.ios).capture
+    needs: test-selection
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      ZOO_IOS_CAPTURE_DIR: ${{ github.workspace }}/ios/.build/screenshots
+      IOS_CAPTURE_WORK_DIR: ${{ github.workspace }}/ios/.build/capture
+    steps:
+      - name: ソースコードを取得
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Nixを準備
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: 暗号ライブラリとXcodeプロジェクトを生成
+        run: |
+          nix develop .#ios --command bash -euo pipefail <<'BASH'
+            bash ios/Scripts/build-crypto-xcframework.sh
+            cd ios
+            xcodegen generate
+          BASH
+      - name: シミュレーターで主要画面を撮影
+        run: nix develop .#ios --command bash ios/Scripts/capture-screens.sh
+      - name: 撮影した画面をアップロード
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-ios-screenshots
+          path: ios/.build/screenshots/*.png
+          if-no-files-found: warn
+      - name: 失敗時に結果バンドルをアップロード
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-ios-screen-capture-xcresult
+          path: ios/.build/capture/ScreenCapture.xcresult
+          if-no-files-found: ignore
