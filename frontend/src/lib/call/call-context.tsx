@@ -48,7 +48,7 @@ import {
   sendsVideo,
   type SendReason,
   LinkQuality,
-  type LinkReading,
+  type BudgetReading,
   QUALITY_POLL_MS,
   sampleLink,
   type QualityLevel,
@@ -1941,7 +1941,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const now = performance.now();
         const changed = new Set<PeerEntry>();
         // この回に新しく判定できた読み取り（予算に渡す）。取得に失敗した・同じ統計で無視した相手は入れない
-        const fresh: LinkReading[] = [];
+        const fresh: BudgetReading[] = [];
         const screen = localVideoRef.current.screen;
         // 画面の入力のコマ数。接続ごとの値は、その接続の送信の上限で頭打ちになるので、全接続から選ぶ
         const screenSources: { fps: number | null; maxFramerate?: number }[] = [];
@@ -1968,7 +1968,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const readingBefore = quality.reading;
             // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
             const result = quality.push(sampleLink(snapshot.items, snapshot.at));
-            if (quality.reading && quality.reading !== readingBefore) fresh.push(quality.reading);
+            if (quality.reading && quality.reading !== readingBefore)
+              fresh.push({
+                congested: quality.reading.congested,
+                observed: quality.reading.observed,
+                key: entry.pc,
+              });
             if (!result) return;
             changed.add(entry);
             // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ

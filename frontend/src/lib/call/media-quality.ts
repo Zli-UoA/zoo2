@@ -651,6 +651,11 @@ const MOTION_SCREEN_RUNGS: readonly Rung[] = [
 const BUDGET_DOWN = 0.85;
 const BUDGET_UP = 1.1;
 const BUDGET_MIN = 0.25;
+/** How long a peer's latest evidence stands for it in the budget (a little over two polls). */
+const HOLD_MS = 5000;
+
+/** A peer's reading fed to the budget, keyed by its connection. */
+export type BudgetReading = Pick<LinkReading, "congested" | "observed"> & { key: unknown };
 
 /**
  * The budget for everything this client sends, across every peer (docs/calls.md「上り回線の予算」).
@@ -667,7 +672,9 @@ const BUDGET_MIN = 0.25;
  * client's uplink (two peers behind the same weak link) does not drive the budget to its floor. The
  * budget grows back once the condition no longer holds for a while (a single bad link does not keep it
  * down) and is lifted at the full caps. Readings that observed nothing new (no new loss report or RTT,
- * and no congestion) are left out, and a poll with nothing but those keeps the runs. The runs are counted in time, as the ladder's.
+ * and no congestion) are left out; each peer's latest reading with evidence stands for `HOLD_MS`, so
+ * reports that arrive in different polls are judged together, and a poll with no evidence standing
+ * keeps the runs. The runs are counted in time, as the ladder's.
  */
 export class UplinkBudget {
   /** The share of the caps (below 1), or `null`: no budget. */
@@ -676,15 +683,27 @@ export class UplinkBudget {
   private calmRun = 0;
   private lastAt: number | null = null;
 
-  /** Feeds the readings of one poll, one per connected peer. Returns true when the budget changed. */
-  push(at: number, readings: readonly Pick<LinkReading, "congested" | "observed">[]): boolean {
+  /** The latest reading with evidence of each peer, kept for `HOLD_MS` (keyed by the connection). */
+  private held = new Map<unknown, { congested: boolean; at: number }>();
+
+  /**
+   * Feeds the readings updated in one poll, each with the key of its peer's connection. Returns true when
+   * the budget changed.
+   */
+  push(at: number, readings: readonly BudgetReading[]): boolean {
     const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
     this.lastAt = at;
-    if (dt <= 0) return false;
     // Only readings with evidence either way: a new loss report or RTT, or congestion (an estimate below
     // what is sent counts without a new report). A reading graded bad on the encoder's bandwidth
     // limitation alone, with no new report, says nothing about the uplink
-    const known = readings.filter((r) => r.observed || r.congested);
+    for (const r of readings)
+      if (r.observed || r.congested) this.held.set(r.key, { congested: r.congested, at });
+    // Each peer's latest evidence stands for a short while: receiver reports come every few seconds and
+    // not in step, so two links congested together rarely report in the same poll. The runs grow by
+    // time, once a poll, so a report held over several polls is not counted twice
+    for (const [key, h] of this.held) if (at - h.at > HOLD_MS) this.held.delete(key);
+    if (dt <= 0) return false;
+    const known = [...this.held.values()];
     if (known.length === 0) return false;
     const before = this.scale;
     const congested = known.filter((r) => r.congested).length;

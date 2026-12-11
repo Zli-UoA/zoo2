@@ -1082,24 +1082,22 @@ describe("screen motion encoding", () => {
 });
 
 describe("UplinkBudget", () => {
-  const congested = { congested: true, observed: true };
-  const clear = { congested: false, observed: true };
+  type Kind = { congested: boolean; observed: boolean };
+  const congested: Kind = { congested: true, observed: true };
+  const clear: Kind = { congested: false, observed: true };
   // Nothing new observed: a pending reading, or one graded bad on the encoder's limitation alone
-  const pending = { congested: false, observed: false };
+  const pending: Kind = { congested: false, observed: false };
+  /** One reading per peer, keyed by its position. */
+  const peers = (kinds: Kind[]) => kinds.map((k, i) => ({ ...k, key: i }));
   /** Pushes the same readings every 2 seconds from `from` up to and including `to`. */
-  const run = (
-    b: UplinkBudget,
-    from: number,
-    to: number,
-    readings: { congested: boolean; observed: boolean }[],
-  ) => {
-    for (let at = from; at <= to; at += 2000) b.push(at, readings);
+  const run = (b: UplinkBudget, from: number, to: number, kinds: Kind[]) => {
+    for (let at = from; at <= to; at += 2000) b.push(at, peers(kinds));
   };
   it("scales the caps down when every link, or every link but one, is congested", () => {
     const b = new UplinkBudget();
-    expect(b.push(0, [congested, congested, clear])).toBe(false);
-    expect(b.push(2000, [congested, congested, clear])).toBe(false);
-    expect(b.push(4000, [congested, congested, clear])).toBe(true);
+    expect(b.push(0, peers([congested, congested, clear]))).toBe(false);
+    expect(b.push(2000, peers([congested, congested, clear]))).toBe(false);
+    expect(b.push(4000, peers([congested, congested, clear]))).toBe(true);
     expect(b.scale).toBeCloseTo(0.85);
   });
   it("leaves a link congested alone, or half of them, to their own ladders", () => {
@@ -1122,36 +1120,38 @@ describe("UplinkBudget", () => {
     // The next step needs about 10 seconds more, not 4
     run(b, 6000, 12_000, [congested, congested]);
     expect(b.scale).toBeCloseTo(0.85);
-    b.push(14_000, [congested, congested]);
+    b.push(14_000, peers([congested, congested]));
     expect(b.scale).toBeCloseTo(0.85 * 0.85);
     run(b, 16_000, 400_000, [congested, congested]);
     expect(b.scale).toBe(0.25);
   });
-  it("leaves out pending readings, and keeps its runs on a poll of nothing but those", () => {
+  it("judges reports that arrive in different polls together", () => {
     const b = new UplinkBudget();
-    // An audio-only peer whose reports come every few seconds does not block the budget
+    // Two links congested, each reporting every 4 seconds, two seconds apart
+    for (let at = 0; at <= 4000; at += 2000)
+      b.push(at, [
+        { ...(at % 4000 === 0 ? congested : pending), key: "a" },
+        { ...(at % 4000 === 0 ? pending : congested), key: "b" },
+      ]);
+    expect(b.scale).toBeCloseTo(0.85);
+    // ...and grows back once both report clear, at the same offsets
+    for (let at = 6000; at <= 18_000; at += 2000)
+      b.push(at, [
+        { ...(at % 4000 === 0 ? clear : pending), key: "a" },
+        { ...(at % 4000 === 0 ? pending : clear), key: "b" },
+      ]);
+    expect(b.scale).toBeCloseTo(0.935);
+  });
+  it("drops a peer's evidence after a while, and keeps its runs with none standing", () => {
+    const b = new UplinkBudget();
+    // An audio-only peer that has not reported yet does not block the budget
     run(b, 0, 4000, [congested, congested, pending]);
     expect(b.scale).toBeCloseTo(0.85);
-    // ...nor its recovery
-    run(b, 6000, 14_000, [clear, pending]);
-    expect(b.scale).toBeCloseTo(0.935);
-    // Only pending: the calm run is kept, so the next clear poll completes it
-    run(b, 16_000, 30_000, [pending, pending]);
-    expect(b.scale).toBeCloseTo(0.935);
-    run(b, 32_000, 40_000, [clear, clear]);
-    expect(b.scale).toBeNull();
-  });
-  it("keeps the congested run over polls between two slow loss reports", () => {
-    const b = new UplinkBudget();
-    // Reports every 4 seconds, polls every 2: every other poll observes nothing new
-    b.push(0, [congested, congested]);
-    b.push(2000, [pending, pending]);
-    b.push(4000, [congested, congested]);
-    b.push(6000, [pending, pending]);
-    expect(b.scale).toBeNull();
-    // The polls with a report add up to the step down; the ones between do not reset them
-    expect(b.push(8000, [congested, congested])).toBe(true);
+    // Nothing new for long: the old reports stop counting, and the runs are kept as they are
+    run(b, 6000, 30_000, [pending, pending, pending]);
     expect(b.scale).toBeCloseTo(0.85);
+    run(b, 32_000, 40_000, [clear, clear]);
+    expect(b.scale).toBeCloseTo(0.935);
   });
   it("grows back while a single link stays congested", () => {
     const b = new UplinkBudget();

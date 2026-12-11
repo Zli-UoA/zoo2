@@ -11,7 +11,7 @@ import {
   planEncoding,
   UplinkBudget,
   LinkQuality,
-  type LinkReading,
+  type BudgetReading,
   QUALITY_POLL_MS,
   sendsVideo,
   isCrowded,
@@ -301,7 +301,7 @@ export class AndroidVideo {
       const now = performance.now();
       const changed: string[] = [];
       // この回に新しく判定できた読み取り（予算に渡す）。取得に失敗した・同じ統計で無視した相手は入れない
-      const fresh: LinkReading[] = [];
+      const fresh: BudgetReading[] = [];
       // 映像のない相手も同じ上り回線を使うので、予算の判定のために回線を測る（設定をかけるのは映像の相手だけ）
       const connected = this.media
         .peerConnections()
@@ -322,7 +322,12 @@ export class AndroidVideo {
           if (!quality) this.quality.set(pc, (quality = new LinkQuality()));
           const before = quality.reading;
           const result = quality.push(sampleLink(items, snapshot.at));
-          if (quality.reading && quality.reading !== before) fresh.push(quality.reading);
+          if (quality.reading && quality.reading !== before)
+            fresh.push({
+              congested: quality.reading.congested,
+              observed: quality.reading.observed,
+              key: pc,
+            });
           if (result && isVideoPeer(id, pc)) changed.push(id);
         }),
       );
