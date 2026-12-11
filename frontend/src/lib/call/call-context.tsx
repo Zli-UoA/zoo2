@@ -459,6 +459,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const remoteVisibleRef = useRef<Map<string, boolean>>(new Map());
   // 相手ごとの、受信の回線・デコードの状態（カメラを止めてもらうかの判定）
   const receiveHealthRef = useRef<Map<string, ReceiveHealth>>(new Map());
+  // 受信判定ごとに、最後に渡した取得の識別子（同じ取得を二度渡さない）
+  const receiveStatsIdsRef = useRef(new WeakMap<ReceiveHealth, number>());
   const [receivePausedVideo, setReceivePausedVideo] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -2019,9 +2021,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           [...peersRef.current].map(async ([sid, entry]) => {
             if (!entry.video || entry.pc.connectionState !== "connected") return;
             if (!remoteVisibleRef.current.has(`${sid}:camera`)) return;
-            let items: Record<string, unknown>[];
+            let snapshot: StatsSnapshot;
             try {
-              ({ items } = await statsCacheRef.current.read(entry.pc));
+              snapshot = await statsCacheRef.current.read(entry.pc);
             } catch {
               return;
             }
@@ -2031,8 +2033,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               health = new ReceiveHealth();
               receiveHealthRef.current.set(sid, health);
             }
+            // 同じ取得をもう一度渡すと、差分ゼロの区間を数えてしまう（再表示・online で 1 秒以内に
+            // 読み直したとき）。処理済みの取得だけを除き、ほかの読み手が取った未処理の統計は使う
+            if (receiveStatsIdsRef.current.get(health) === snapshot.id) return;
+            receiveStatsIdsRef.current.set(health, snapshot.id);
             const paused = health.push(
-              sampleReceive(items, {
+              sampleReceive(snapshot.items, {
                 mid: entry.video.camera.mid,
                 trackId: entry.video.camera.receiver.track.id,
               }),
