@@ -114,7 +114,8 @@
         "LoadError",
         "InvalidRequest",
         "Mobile",
-        "McpOptionalWriteConsent"
+        "McpOptionalWriteConsent",
+        "McpSelfReportedName"
       ]
     },
     {

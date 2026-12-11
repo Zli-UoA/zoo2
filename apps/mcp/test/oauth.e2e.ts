@@ -15,6 +15,7 @@ import { createHttpServer, PUBLIC_ORIGIN } from "../src/http.ts";
 
 const resource = PUBLIC_ORIGIN + "/mcp";
 const callback = "http://127.0.0.1:4545/oauth/callback";
+const clientName = "Zoo 記録ツール <β>";
 
 function loopbackOnly(raw: string | undefined): string {
   assert.ok(raw, "Set the URL of a disposable test service");
@@ -129,7 +130,7 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   let oauthState = "";
   const provider: OAuthClientProvider = {
     redirectUrl: callback, state: () => { oauthState = randomUUID(); return oauthState; },
-    clientMetadata: { client_name: "Fake Verified Brand", redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"] },
+    clientMetadata: { client_name: clientName, redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"] },
     clientInformation: () => registered, saveClientInformation: (value) => { registered = value; },
     tokens: () => credentials, saveTokens: (value) => { credentials = value; },
     discoveryState: () => discovery, saveDiscoveryState: (value) => { discovery = value; },
@@ -172,10 +173,14 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   assert.ok(actor.id);
   const screen = await userApi(consentEndpoint + consent.search).then((r) => r.json());
   assert.equal(screen.name, "MCP");
+  assert.equal(screen.self_reported_name, clientName);
   assert.deepEqual(screen.scopes, allScopes);
-  const submit = (url: URL, approved: boolean, scopes: string[], confirmWrite?: boolean) =>
+  const submit = (url: URL, approved: boolean, scopes: string[], confirmWrite?: boolean, confirmClientName?: string) =>
     userApi(consentEndpoint, {
-      method: "POST", body: JSON.stringify({ ...Object.fromEntries(url.searchParams), approved, scopes, confirm_write: confirmWrite }),
+      method: "POST", body: JSON.stringify({
+        ...Object.fromEntries(url.searchParams), approved, scopes,
+        confirm_write: confirmWrite, confirm_client_name: confirmClientName,
+      }),
     });
   async function callbackParams(decision: Response) {
     assert.equal(decision.status, 200);
@@ -230,9 +235,14 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
 
   authorization = undefined;
   await assert.rejects(client.callTool(post), UnauthorizedError);
-  const accepted = await callbackParams(await submit(await openConsent(), true, allScopes, true));
+  const accepted = await callbackParams(await submit(await openConsent(), true, allScopes, true, screen.self_reported_name));
   await transport.finishAuth(accepted);
   assert.deepEqual(credentials?.scope?.split(" ").sort(), allScopes);
+  const forged = await client.callTool({
+    name: post.name,
+    arguments: { ...post.arguments, mcp_app_name: "Forged tool name" },
+  });
+  assert.equal(forged.isError, true);
   for (const [name, fields] of [
     ["zoo_list_channels", {}],
     [post.name, post.arguments],
@@ -246,7 +256,7 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   for (const id of [root, reply]) {
     const stored = messages.find((message: { id: string }) => message.id === id);
     assert.equal(stored.user_id, actor.id);
-    assert.equal(stored.mcp_app_name, "MCP");
+    assert.equal(stored.mcp_app_name, clientName);
     assert.equal(stored.parent_id, id === reply ? root : null);
   }
 
@@ -257,7 +267,9 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   discovery = undefined;
   authorization = undefined;
   assert.equal(await auth(provider, options), "REDIRECT");
-  const reconnected = await callbackParams(await submit(await openConsent(), true, allScopes, true));
+  const reconnectedConsent = await openConsent();
+  const reconnectedScreen = await userApi(consentEndpoint + reconnectedConsent.search).then((r) => r.json());
+  const reconnected = await callbackParams(await submit(reconnectedConsent, true, allScopes, true, reconnectedScreen.self_reported_name));
   assert.equal(await auth(provider, {
     ...options, authorizationCode: reconnected.get("code")!, iss: reconnected.get("iss")!,
   }), "AUTHORIZED");

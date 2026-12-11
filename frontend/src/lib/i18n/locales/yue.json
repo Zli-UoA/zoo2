@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "睇已加入嘅頻道清單",
     "mcpScopeRead": "讀已加入頻道嘅訊息",
     "mcpScopeWrite": "用你嘅身份發出訊息同回覆",
+    "mcpSelfReportedName": "客戶端自行申報嘅名",
+    "mcpSelfReportedNameDescription": "如果你允許發訊息同回覆，相關訊息下面會顯示呢個名。Zoo 冇核實客戶端嘅提供者。",
     "consentDescription": "選擇呢個 App 可以代表你做啲乜。",
     "allow": "允許",
     "cancel": "取消",

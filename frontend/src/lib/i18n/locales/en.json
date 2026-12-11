@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "List channels you have joined",
     "mcpScopeRead": "Read messages in joined channels",
     "mcpScopeWrite": "Post and reply as you",
+    "mcpSelfReportedName": "Self-reported client name",
+    "mcpSelfReportedNameDescription": "If you allow posting and replying, this name appears below those messages. Zoo has not verified who provides this client.",
     "consentDescription": "Choose what this app can do on your behalf.",
     "allow": "Allow",
     "cancel": "Cancel",

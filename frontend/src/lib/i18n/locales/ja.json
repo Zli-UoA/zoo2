@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "参加チャンネルの一覧を見る",
     "mcpScopeRead": "参加チャンネルのメッセージを読む",
     "mcpScopeWrite": "あなたの名前で投稿・返信する",
+    "mcpSelfReportedName": "クライアントの自己申告名",
+    "mcpSelfReportedNameDescription": "投稿・返信を許可すると、投稿の下にこの名前が表示されます。Zoo はクライアントの提供元を確認していません。",
     "consentDescription": "このAppがあなたに代わって実行できる操作を選んでください。",
     "allow": "許可する",
     "cancel": "キャンセル",
