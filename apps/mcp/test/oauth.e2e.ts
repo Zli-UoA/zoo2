@@ -7,7 +7,7 @@ import { createServer as reservePort } from "node:net";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import {
-  auth, Client, StreamableHTTPClientTransport, type OAuthClientProvider,
+  auth, Client, extractWWWAuthenticateParams, StreamableHTTPClientTransport, UnauthorizedError, type OAuthClientProvider,
   type OAuthDiscoveryState, type StoredOAuthClientInformation, type StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { startMockIdp } from "../../../frontend/e2e/mock-idp.ts";
@@ -64,7 +64,7 @@ async function listen(server: Server): Promise<number> {
   return address.port;
 }
 
-test("independent MCP SDK discovers Zoo and posts after OIDC login and consent", { timeout: 45_000 }, async (t) => {
+test("MCP SDK discovers optional write access and steps up from read-only after Zoo consent", { timeout: 45_000 }, async (t) => {
   const database = loopbackOnly(process.env.MCP_TEST_DATABASE_URL);
   const electric = loopbackOnly(process.env.MCP_TEST_ELECTRIC_URL);
   const idp = await startMockIdp();
@@ -126,9 +126,9 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
   let discovery: OAuthDiscoveryState | undefined;
   let authorization: URL | undefined;
   let verifier = "";
-  const oauthState = randomUUID();
+  let oauthState = "";
   const provider: OAuthClientProvider = {
-    redirectUrl: callback, state: () => oauthState,
+    redirectUrl: callback, state: () => { oauthState = randomUUID(); return oauthState; },
     clientMetadata: { client_name: "Fake Verified Brand", redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"] },
     clientInformation: () => registered, saveClientInformation: (value) => { registered = value; },
     tokens: () => credentials, saveTokens: (value) => { credentials = value; },
@@ -136,22 +136,33 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
     redirectToAuthorization: (url) => { authorization = url; },
     codeVerifier: () => verifier, saveCodeVerifier: (value) => { verifier = value; },
   };
-  const response = await localFetch(resource, { method: "POST" });
+  const response = await localFetch(resource, {
+    method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" },
+    } }),
+  });
   assert.equal(response.status, 401);
-  const metadata = response.headers.get("www-authenticate")?.match(/resource_metadata="([^"]+)"/)?.[1];
-  assert.ok(metadata);
+  const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
+  assert.ok(resourceMetadataUrl);
   const options = {
-    serverUrl: resource, resourceMetadataUrl: new URL(metadata),
-    scope: "channels:read messages:read messages:write", fetchFn: localFetch,
+    serverUrl: resource, resourceMetadataUrl, scope, fetchFn: localFetch,
   };
-  assert.equal(await auth(provider, options), "REDIRECT");
-  assert.ok(authorization);
-  assert.equal(authorization.searchParams.get("resource"), resource);
-  const start = await localFetch(authorization, { redirect: "manual" });
-  assert.equal(start.status, 303);
-  const consent = new URL(start.headers.get("location")!);
-  assert.equal(consent.origin + consent.pathname, "https://zli.chat/apps-authorize");
+  const readScopes = ["channels:read", "messages:read"];
+  const allScopes = [...readScopes, "messages:write"];
   const consentEndpoint = "/api/mcp/oauth/consent";
+  async function openConsent() {
+    assert.ok(authorization);
+    assert.equal(authorization.searchParams.get("resource"), resource);
+    assert.deepEqual(authorization.searchParams.get("scope")?.split(" ").sort(), allScopes);
+    const start = await localFetch(authorization, { redirect: "manual" });
+    assert.equal(start.status, 303);
+    const consent = new URL(start.headers.get("location")!);
+    assert.equal(consent.origin + consent.pathname, "https://zli.chat/apps-authorize");
+    return consent;
+  }
+  assert.equal(await auth(provider, options), "REDIRECT");
+  const consent = await openConsent();
   assert.equal((await fetch(api + consentEndpoint + consent.search)).ok, false);
   const bearer = await login(idp);
   const userApi = (path: string, init?: RequestInit) => fetch(api + path, {
@@ -161,16 +172,34 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
   assert.ok(actor.id);
   const screen = await userApi(consentEndpoint + consent.search).then((r) => r.json());
   assert.equal(screen.name, "MCP");
-  const decision = await userApi(consentEndpoint, {
-    method: "POST", body: JSON.stringify({ ...Object.fromEntries(consent.searchParams), approved: true, scopes: screen.scopes }),
-  });
-  assert.equal(decision.status, 200);
-  const result = new URL((await decision.json()).redirect_uri);
-  assert.equal(result.origin + result.pathname, callback);
-  assert.equal(result.searchParams.get("state"), oauthState);
+  assert.deepEqual(screen.scopes, allScopes);
+  const submit = (url: URL, approved: boolean, scopes: string[], confirmWrite?: boolean) =>
+    userApi(consentEndpoint, {
+      method: "POST", body: JSON.stringify({ ...Object.fromEntries(url.searchParams), approved, scopes, confirm_write: confirmWrite }),
+    });
+  async function callbackParams(decision: Response) {
+    assert.equal(decision.status, 200);
+    const result = new URL((await decision.json()).redirect_uri);
+    assert.equal(result.origin + result.pathname, callback);
+    assert.equal(result.searchParams.get("state"), oauthState);
+    assert.equal(result.searchParams.get("iss"), PUBLIC_ORIGIN);
+    return result.searchParams;
+  }
+  const result = await callbackParams(await submit(consent, true, readScopes, false));
   assert.equal(await auth(provider, {
-    ...options, authorizationCode: result.searchParams.get("code")!, iss: result.searchParams.get("iss")!,
+    ...options, authorizationCode: result.get("code")!, iss: result.get("iss")!,
   }), "AUTHORIZED");
+  assert.deepEqual(credentials?.scope?.split(" ").sort(), readScopes);
+  const readOnly = credentials;
+  assert.ok(readOnly?.refresh_token && registered);
+  const refresh = await localFetch(`${PUBLIC_ORIGIN}/mcp/oauth/token`, {
+    method: "POST", body: new URLSearchParams({
+      grant_type: "refresh_token", resource, client_id: registered.client_id,
+      refresh_token: readOnly.refresh_token, scope: allScopes.join(" "),
+    }),
+  });
+  assert.equal(refresh.status, 400);
+  assert.equal((await refresh.json()).error, "invalid_scope");
 
   const channel = randomUUID();
   assert.equal((await userApi("/api/channels", {
@@ -178,12 +207,35 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
   })).status, 200);
   const client = new Client({ name: "zoo-independent-oauth-test", version: "1" });
   t.after(() => client.close());
-  await client.connect(new StreamableHTTPClientTransport(new URL(resource), { fetch: localFetch, authProvider: provider }));
+  const transport = new StreamableHTTPClientTransport(new URL(resource), { fetch: localFetch, authProvider: provider });
+  await client.connect(transport);
   assert.equal((await client.listTools()).tools.length, 4);
+  assert.notEqual((await client.callTool({ name: "zoo_list_channels", arguments: {} })).isError, true);
   const root = randomUUID(), reply = randomUUID();
+  const post = { name: "zoo_post_message", arguments: { channel_id: channel, id: root, content: "OAuth test root" } };
+  authorization = undefined;
+  await assert.rejects(client.callTool(post), UnauthorizedError);
+  const upgrade = await openConsent();
+  const unconfirmed = await submit(upgrade, true, allScopes);
+  assert.equal(unconfirmed.status, 400);
+  assert.equal((await unconfirmed.json()).error, "invalid_scope");
+  const refused = await callbackParams(await submit(upgrade, false, readScopes, false));
+  assert.equal(refused.get("error"), "access_denied");
+  assert.equal(refused.has("code"), false);
+  await assert.rejects(transport.finishAuth(refused), /access_denied/);
+  assert.equal(credentials, readOnly);
+  assert.notEqual((await client.callTool({ name: "zoo_get_messages", arguments: { channel_id: channel } })).isError, true);
+  const before = await userApi(`/api/messages?channel_id=${channel}`).then((r) => r.json());
+  assert.deepEqual(before, []);
+
+  authorization = undefined;
+  await assert.rejects(client.callTool(post), UnauthorizedError);
+  const accepted = await callbackParams(await submit(await openConsent(), true, allScopes, true));
+  await transport.finishAuth(accepted);
+  assert.deepEqual(credentials?.scope?.split(" ").sort(), allScopes);
   for (const [name, fields] of [
     ["zoo_list_channels", {}],
-    ["zoo_post_message", { channel_id: channel, id: root, content: "OAuth test root" }],
+    [post.name, post.arguments],
     ["zoo_reply_to_message", { channel_id: channel, id: reply, parent_id: root, content: "OAuth test reply" }],
     ["zoo_get_messages", { channel_id: channel }],
   ] as const) {
@@ -195,5 +247,19 @@ test("independent MCP SDK discovers Zoo and posts after OIDC login and consent",
     const stored = messages.find((message: { id: string }) => message.id === id);
     assert.equal(stored.user_id, actor.id);
     assert.equal(stored.mcp_app_name, "MCP");
+    assert.equal(stored.parent_id, id === reply ? root : null);
   }
+
+  // A client that cannot step up can discard its connection and opt in on the next initial consent.
+  await client.close();
+  credentials = undefined;
+  registered = undefined;
+  discovery = undefined;
+  authorization = undefined;
+  assert.equal(await auth(provider, options), "REDIRECT");
+  const reconnected = await callbackParams(await submit(await openConsent(), true, allScopes, true));
+  assert.equal(await auth(provider, {
+    ...options, authorizationCode: reconnected.get("code")!, iss: reconnected.get("iss")!,
+  }), "AUTHORIZED");
+  assert.deepEqual((await provider.tokens())?.scope?.split(" ").sort(), allScopes);
 });

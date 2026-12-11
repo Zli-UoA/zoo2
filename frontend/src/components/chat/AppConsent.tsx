@@ -8,6 +8,8 @@ import { useAllUsers } from "../../hooks/useRealtime";
 import { Button, buttonVariants } from "../ui/button";
 import { AppAvatar } from "./AppIdentity";
 
+const MCP_WRITE_SCOPE = "messages:write";
+
 export function AppConsent() {
   const { t } = useTranslation();
   const { config } = useCollections();
@@ -26,7 +28,9 @@ export function AppConsent() {
     manifest: { scopes?: string[]; redirect_uris?: string[] };
   }>();
   const [mcp, setMcp] = useState<{ name: string; scopes: string[]; redirect_uri: string }>();
-  const [selected, setSelected] = useState(requested);
+  const [selected, setSelected] = useState(() =>
+    isMcp ? requested.filter((scope) => scope !== MCP_WRITE_SCOPE) : requested,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const authorization = useRef<AbortController | null>(null);
@@ -66,7 +70,7 @@ export function AppConsent() {
   const scopeLabels = new Map([
     ["channels:read", t("apps.mcpScopeChannels")],
     ["messages:read", t("apps.mcpScopeRead")],
-    ["messages:write", t("apps.mcpScopeWrite")],
+    [MCP_WRITE_SCOPE, t("apps.mcpScopeWrite")],
   ]);
 
   async function consent(approved = true) {
@@ -92,6 +96,7 @@ export function AppConsent() {
                 state: params.get("state"),
                 scopes: selected,
                 approved,
+                confirm_write: approved && selected.includes(MCP_WRITE_SCOPE),
               }
             : {
                 app_id: id,

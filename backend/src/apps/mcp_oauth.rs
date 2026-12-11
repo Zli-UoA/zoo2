@@ -349,6 +349,9 @@ struct Decision {
     authorization: Authorization,
     approved: bool,
     scopes: Vec<String>,
+    // Older consent screens preselected every requested scope.
+    #[serde(default)]
+    confirm_write: bool,
 }
 
 async fn consent(
@@ -368,7 +371,9 @@ async fn consent(
         if input.scopes.is_empty()
             || input.scopes.len() > requested.len()
             || input.scopes.iter().enumerate().any(|(i, scope)| {
-                !requested.contains(&scope.as_str()) || input.scopes[..i].contains(scope)
+                !requested.contains(&scope.as_str())
+                    || input.scopes[..i].contains(scope)
+                    || (scope == "messages:write" && !input.confirm_write)
             })
         {
             return Err(OAuthError("invalid_scope"));

@@ -108,7 +108,14 @@
     },
     {
       "file": "src/components/chat/AppConsent.stories.tsx",
-      "states": ["Default", "Loading", "LoadError", "InvalidRequest", "Mobile", "McpUserConsent"]
+      "states": [
+        "Default",
+        "Loading",
+        "LoadError",
+        "InvalidRequest",
+        "Mobile",
+        "McpOptionalWriteConsent"
+      ]
     },
     {
       "file": "src/components/chat/AppEncryptedChannelConsent.stories.tsx",
