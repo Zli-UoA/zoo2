@@ -127,29 +127,6 @@ export async function forgetAttachmentImagesOfOtherAccount(namespace: string): P
   }
 }
 
-/**
- * 同じアカウントのまま（保存の再試行など）、このタブの所有者を確かめ直す。ログアウトの削除の再試行で
- * キャッシュが消えて所有者の印がなければ、このアカウントで置き直す（消したばかりで空なので、消すものはない）。
- * 印がこのアカウントならタブのアカウントを戻し、別のアカウント（別のタブが置いた）なら何もしない。
- */
-export async function reclaimAttachmentImages(namespace: string): Promise<void> {
-  const storage = cacheStorage();
-  if (!storage) return;
-  try {
-    const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
-    const owner = await (await cache.match(OWNER_MARK))?.text();
-    if (owner === undefined) {
-      await cache.put(OWNER_MARK, mark(namespace));
-      localStorage.setItem(OWNER_KEY, namespace);
-    } else if (owner !== namespace) {
-      return;
-    }
-    tabOwner = namespace;
-  } catch {
-    // 置けなければ SW は画像を覚えない（表示は変わらない）。
-  }
-}
-
 /** 7 日を過ぎた本体、1 時間を過ぎた削除の印、期限の切れた発行の印を消す。 */
 async function pruneExpiredAttachmentImages(cache: Cache) {
   const now = Date.now();

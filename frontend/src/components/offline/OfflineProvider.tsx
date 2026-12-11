@@ -52,10 +52,7 @@ import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
 import { Button } from "../ui/button";
 import { ShellSkeleton } from "../layout/ShellSkeleton";
-import {
-  forgetAttachmentImagesOfOtherAccount,
-  reclaimAttachmentImages,
-} from "../../lib/pwa/attachment-image-cache";
+import { forgetAttachmentImagesOfOtherAccount } from "../../lib/pwa/attachment-image-cache";
 
 interface ReadyState {
   config: AppConfig;
@@ -117,8 +114,8 @@ export function OfflineProvider({
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
   const pendingDeletion = useRef<Promise<void> | null>(null);
-  /** このタブで添付画像のキャッシュの所有者を置いたアカウント（#945）。 */
-  const claimedImageOwner = useRef<string | null>(null);
+  /** 削除の再試行と添付画像のキャッシュの所有者の設定を済ませたアカウント（#945）。 */
+  const startedNamespace = useRef<string | null>(null);
   const startupShell = useRef<Promise<"cached" | "ready" | "reloading"> | null>(null);
 
   // On a first visit, prepare the current worker in parallel with authentication.
@@ -185,23 +182,20 @@ export function OfflineProvider({
       let persistence = null;
       let persistenceStatus: OfflinePersistenceStatus = "unavailable";
       let persistenceError: string | null = null;
-      pendingDeletion.current ??= retryPendingOfflineDeletion().finally(() => {
-        pendingDeletion.current = null;
-      });
-      await pendingDeletion.current;
-      // 前回のログアウトの削除（再試行）を済ませてから、前のアカウントで覚えた添付画像を消し、
-      // 今のアカウントの印を置く（#945）。逆の順だと、再試行がこの印とタブのアカウントを消してしまう。
-      // 置くのは、このタブの初期化時とアカウントが変わったときだけ。同じアカウントで保存を再試行した
-      // だけなら、別のタブが別のアカウントで置いた所有者を奪わない。
-      if (!cancelled && namespace !== "anonymous") {
-        if (claimedImageOwner.current !== namespace) {
-          claimedImageOwner.current = namespace;
-          void forgetAttachmentImagesOfOtherAccount(namespace);
-        } else {
-          // 同じアカウントでの保存の再試行。上の削除の再試行で消えていれば置き直す（別のアカウントの
-          // 所有者は奪わない）。
-          void reclaimAttachmentImages(namespace);
-        }
+      // 前回のログアウトの削除の再試行と、添付画像のキャッシュの所有者の設定（#945）は、このタブの
+      // 初期化時とアカウントが変わったときだけ行う。同じアカウントで保存を再試行するときは、オフライン
+      // DB の接続だけをやり直す（削除の再試行が別のタブのアカウントの画像キャッシュを消し、所有者を
+      // 奪わないように）。所有者は削除の再試行を済ませてから置く（逆の順だと、再試行が印を消す）。
+      if (startedNamespace.current !== namespace) {
+        pendingDeletion.current ??= retryPendingOfflineDeletion().finally(() => {
+          pendingDeletion.current = null;
+        });
+        await pendingDeletion.current;
+        if (cancelled) return;
+        startedNamespace.current = namespace;
+        if (namespace !== "anonymous") void forgetAttachmentImagesOfOtherAccount(namespace);
+      } else if (pendingDeletion.current) {
+        await pendingDeletion.current;
       }
       const initialShell = startupShell.current;
       const shell = await initialShell;
@@ -262,7 +256,7 @@ export function OfflineProvider({
     forgetOfflineUserId(currentUserId);
     markOfflineDeletionPending(namespace);
     // ログアウトで添付画像のキャッシュは消えるので、次のログインでは同じアカウントでも置き直す。
-    claimedImageOwner.current = null;
+    startedNamespace.current = null;
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。
     blockFeedCache(namespace);
     clearChannelMeasurementCache();
