@@ -173,6 +173,9 @@ struct ThumbnailPresence {
 /// Confirmed thumbnails of originals that can no longer be replaced. Rechecked hourly so that a
 /// thumbnail removed by garbage collection or an operator is not served for long.
 const THUMBNAIL_PRESENT_TTL: Duration = Duration::from_secs(60 * 60);
+/// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so a
+/// replacement is detected by the `If-Match` check (and repaired) within this time.
+const THUMBNAIL_REPLACEABLE_TTL: Duration = Duration::from_secs(30);
 /// Missing, stale or unconfirmable thumbnails: short, so a repair shows up soon.
 const THUMBNAIL_ABSENT_TTL: Duration = Duration::from_secs(30);
 const THUMBNAIL_PRESENCE_CAPACITY: usize = 16_384;
@@ -210,8 +213,8 @@ impl ThumbnailPresence {
 
 /// [`stored_thumbnail_key`] with a per-process cache of recent answers. `immutable` tells that
 /// the original can no longer be overwritten (its presigned upload URL has expired, or the
-/// server wrote it), so a confirmed thumbnail stays valid; otherwise only absences are cached
-/// briefly and a confirmation is repeated on the next request.
+/// server wrote it), so a confirmed thumbnail stays valid for an hour; otherwise every answer is
+/// kept only briefly, so a replaced original is detected again within that time.
 pub(crate) async fn cached_stored_thumbnail_key(
     client: &aws_sdk_s3::Client,
     bucket: &str,
@@ -227,16 +230,14 @@ pub(crate) async fn cached_stored_thumbnail_key(
     }
     let thumbnail = stored_thumbnail_key(client, bucket, original).await;
     let ttl = match (&thumbnail, immutable) {
-        (Some(_), true) => Some(THUMBNAIL_PRESENT_TTL),
-        (Some(_), false) => None,
-        (None, _) => Some(THUMBNAIL_ABSENT_TTL),
+        (Some(_), true) => THUMBNAIL_PRESENT_TTL,
+        (Some(_), false) => THUMBNAIL_REPLACEABLE_TTL,
+        (None, _) => THUMBNAIL_ABSENT_TTL,
     };
-    if let Some(ttl) = ttl {
-        THUMBNAIL_PRESENCE
-            .lock()
-            .unwrap()
-            .insert(original, thumbnail.clone(), ttl, Instant::now());
-    }
+    THUMBNAIL_PRESENCE
+        .lock()
+        .unwrap()
+        .insert(original, thumbnail.clone(), ttl, Instant::now());
     thumbnail
 }
 

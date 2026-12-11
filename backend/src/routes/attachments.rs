@@ -422,11 +422,7 @@ async fn get_attachment_url(
             &state.s3_client,
             &state.config.s3.bucket,
             &attachment.storage_key,
-            original_is_immutable(
-                &attachment,
-                now_utc_millis(),
-                state.config.s3.presigned_put_expiry_secs,
-            ),
+            original_is_immutable(&attachment, now_utc_millis()),
         )
         .await
     } else {
@@ -464,20 +460,21 @@ async fn get_attachment_url(
     )))
 }
 
+/// The longest lifetime a presigned upload URL can have (`Config::validate`, the SigV4 limit).
+/// The configured lifetime may have been shortened after a URL was issued, so the judgement
+/// below does not rely on it.
+const MAX_PRESIGNED_PUT_EXPIRY_SECS: i64 = 604_800;
+
 /// Whether the attachment's original object can no longer be replaced. Uploads go through a
-/// presigned PUT URL issued together with the row, so once that URL has expired only the server
-/// writes the object. Objects under `home-images/` are written by the server itself.
-fn original_is_immutable(
-    attachment: &Attachment,
-    now: jiff::civil::DateTime,
-    presigned_put_expiry_secs: u64,
-) -> bool {
+/// presigned PUT URL issued together with the row, so once that URL has surely expired only the
+/// server writes the object. Objects under `home-images/` are written by the server itself.
+fn original_is_immutable(attachment: &Attachment, now: jiff::civil::DateTime) -> bool {
     if attachment.storage_key.starts_with("home-images/") {
         return true;
     }
     // One extra minute absorbs clock differences between the backend and the database.
     let Ok(window) = jiff::Span::new()
-        .seconds(presigned_put_expiry_secs as i64)
+        .seconds(MAX_PRESIGNED_PUT_EXPIRY_SECS)
         .checked_add(jiff::Span::new().minutes(1))
     else {
         return false;
@@ -514,22 +511,19 @@ mod tests {
     fn original_is_immutable_only_after_the_upload_url_expires() {
         let created = jiff::civil::date(2026, 12, 1).at(12, 0, 0, 0);
         let uploaded = attachment("attachments/c/a", created);
-        let expiry = 900;
-        assert!(!original_is_immutable(&uploaded, created, expiry));
-        assert!(!original_is_immutable(
-            &uploaded,
-            created.checked_add(jiff::Span::new().seconds(900)).unwrap(),
-            expiry
-        ));
-        assert!(original_is_immutable(
-            &uploaded,
-            created.checked_add(jiff::Span::new().seconds(961)).unwrap(),
-            expiry
-        ));
+        let after = |seconds: i64| {
+            created
+                .checked_add(jiff::Span::new().seconds(seconds))
+                .unwrap()
+        };
+        assert!(!original_is_immutable(&uploaded, created));
+        // 設定の有効期間を短くしても、発行済みの URL は最長 7 日有効なので、それまでは上書きできるとみなす。
+        assert!(!original_is_immutable(&uploaded, after(961)));
+        assert!(!original_is_immutable(&uploaded, after(604_800 + 60)));
+        assert!(original_is_immutable(&uploaded, after(604_800 + 61)));
         assert!(original_is_immutable(
             &attachment("home-images/x", created),
-            created,
-            expiry
+            created
         ));
     }
 
