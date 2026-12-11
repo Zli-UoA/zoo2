@@ -254,9 +254,11 @@ test.describe("grouped timestamps", () => {
     await expect(toolbar.getByRole("button", { name: "Edit message", exact: true })).toBeVisible();
   });
 
-  test("older grouped rows show their date above the body when a tab regains focus", async ({
+  test("older grouped rows keep only the clock in the avatar column when a tab regains focus", async ({
     page,
+    isMobile,
   }) => {
+    // 連投の続きは日付が変わっても行の上に日時を出さず、アバターの列に時刻だけを出す（#983）。
     await page.clock.setFixedTime(new Date("2026-01-02T00:00:00Z"));
     await page.goto("/e2e/fixtures/layout.html");
     const row = page.locator('[data-index="39"]');
@@ -264,15 +266,22 @@ test.describe("grouped timestamps", () => {
     await expect(stamp).toHaveText("09:00");
     await page.clock.setFixedTime(new Date("2027-01-02T00:00:00Z"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(stamp).toHaveText("2026/01/02 09:00");
-    await expect(stamp).toHaveCSS("opacity", "1");
-    // スクロール位置の復元をまたがないよう、同じフレームで両方の位置を測る。
-    const gap = await row.evaluate((element) => {
+    await expect(stamp).toHaveCount(1);
+    await expect(stamp).toHaveText("09:00");
+    await expect(stamp).toHaveAttribute("title", /2026/);
+    await expect(stamp).toHaveCSS("opacity", "0");
+    // ホバーで出すのはポインターのある端末だけ。タッチ端末では操作シートで日時を確かめる。
+    if (!isMobile) {
+      await row.hover();
+      await expect(stamp).toHaveCSS("opacity", "1");
+    }
+    // 時刻はアバターの列にあり、本文の上には重ならない。
+    const overlap = await row.evaluate((element) => {
       const time = element.querySelector("time")!.getBoundingClientRect();
       const body = element.querySelector(".mfm-body")!.getBoundingClientRect();
-      return body.top - time.bottom;
+      return time.right > body.left;
     });
-    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(overlap).toBe(false);
   });
 });
 
