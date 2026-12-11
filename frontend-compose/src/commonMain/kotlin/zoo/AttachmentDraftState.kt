@@ -214,12 +214,15 @@ class AttachmentLinks(private val app: Session) {
                         if (cache.size >= 200) cache.remove(cache.keys.first())
                         cache[id] = links to attachmentExpiry(url, now)
                         if (confirmedAt.size >= 200 && id !in confirmedAt) confirmedAt.remove(confirmedAt.keys.first())
-                        confirmedAt[id] = now
+                        // 応答を受けた時刻から数える（遅い応答で、すぐ確認し直さないように）。
+                        confirmedAt[id] = timestampMillis(app.platform.now()) ?: now
                         denied.remove(id)
                         Result.success(links)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        // 確認に失敗したら、前の成功を次の表示で使い回さない（一時的な失敗でも確かめ直す）。
+                        confirmedAt.remove(id)
                         if (errors.size >= 200) errors.remove(errors.keys.first())
                         errors[id] = true
                         if (e is ApiException && e.status in setOf(401, 403, 404, 410)) {

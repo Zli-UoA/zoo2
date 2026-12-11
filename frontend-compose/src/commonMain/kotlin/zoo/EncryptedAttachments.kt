@@ -124,6 +124,14 @@ class DecryptedAttachmentCache(
 ) {
     private val entries = LinkedHashMap<String, ByteArray>()
     private var bytes = 0L
+    /** 平文を消した回数（どの添付でも数える）。取得中に消された結果を戻さないために使う。 */
+    var revision = 0
+        private set
+
+    /** [revision] を読んでから今までに [remove]・[clear] されていなければ、平文を置く。 */
+    fun put(revision: Int, key: String, value: ByteArray) {
+        if (this.revision == revision) put(key, value)
+    }
 
     val size: Int get() = entries.size
 
@@ -146,11 +154,13 @@ class DecryptedAttachmentCache(
 
     /** 1 つの添付（どの鍵の版も）の平文を消す。 */
     fun remove(attachmentId: String) {
+        revision++
         val prefix = "$attachmentId\n"
         entries.keys.filter { it.startsWith(prefix) }.forEach { bytes -= entries.remove(it)!!.size }
     }
 
     fun clear() {
+        revision++
         entries.clear()
         bytes = 0
     }
@@ -185,6 +195,7 @@ suspend fun fetchEncryptedAttachment(
     cache: DecryptedAttachmentCache? = null,
 ): ByteArray {
     val id = info.text("attachment_id")
+    val revision = cache?.revision ?: 0
     val url =
         try {
             attachmentPayload(api.request("/api/attachments/${id.encodeURLParameter()}/url"))
@@ -200,6 +211,7 @@ suspend fun fetchEncryptedAttachment(
     check(plaintext.size.toLong() == info.getValue("size").jsonPrimitive.long) {
         "attachment size mismatch"
     }
-    cache?.put(key, plaintext)
+    // 取得中に閲覧を拒否されて消された添付は、キャッシュに戻さない。
+    cache?.put(revision, key, plaintext)
     return plaintext
 }

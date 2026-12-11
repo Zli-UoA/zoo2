@@ -186,4 +186,16 @@ class EncryptedAttachmentsTest {
         assertNull(cache.get("a\n1"))
         assertEquals(1, cache.size)
     }
+
+    @Test
+    fun aFetchThatStartedBeforeARevocationDoesNotRefillTheCache() {
+        val cache = DecryptedAttachmentCache()
+        val revision = cache.revision
+        // 取得中に、同じ添付の閲覧が拒否されて平文が消された。
+        cache.remove("a")
+        cache.put(revision, "a\n1", ByteArray(1))
+        assertNull(cache.get("a\n1"))
+        cache.put(cache.revision, "a\n1", ByteArray(1))
+        assertNotNull(cache.get("a\n1"))
+    }
 }
