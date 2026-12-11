@@ -44,6 +44,7 @@ export function RailNavigation({
   notifications,
   catchUp,
   apps,
+  update,
   onboarding,
   account,
 }: {
@@ -52,6 +53,8 @@ export function RailNavigation({
   notifications: ReactNode;
   catchUp: ReactNode;
   apps: ReactNode;
+  /** 新しい版があるときだけ出すアイコン。ツアーの上に置く。 */
+  update?: ReactNode;
   onboarding: ReactNode;
   account: ReactNode;
 }) {
@@ -80,6 +83,7 @@ export function RailNavigation({
       ) : null}
 
       <div className="mt-auto flex flex-col items-center gap-2">
+        {update}
         {onboarding}
         <Link
           to="/settings"
