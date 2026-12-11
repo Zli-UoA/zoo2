@@ -280,15 +280,18 @@ enum ComposerHighlight {
         }
 
         var unclosedMath = [false, false]
+        /// 直近に見つけた閉じ記号の位置。それより前から探し直しても同じ位置になるので、`\[` が並んでも同じ区間を読み直さない。
+        var mathCloser = [-1, -1]
         /// `\[…\]` / `\(…\)` の数式は文字どおりに扱う。`at` が数式の開始なら、閉じ記号の直後の位置。閉じ記号がなければ nil。
         mutating func mathEnd(_ at: Int) -> Int? {
             guard units[at] == 92, at + 1 < units.count else { return nil }
             let which = units[at + 1] == 91 ? 0 : units[at + 1] == 40 ? 1 : -1
             guard which >= 0, !unclosedMath[which] else { return nil }
+            if mathCloser[which] >= at + 2 { return mathCloser[which] + 2 }
             let closer: UInt16 = which == 0 ? 93 : 41
             var scan = at + 2
             while scan + 1 < units.count {
-                if units[scan] == 92, units[scan + 1] == closer, !masked[scan] { return scan + 2 }
+                if units[scan] == 92, units[scan + 1] == closer, !masked[scan] { mathCloser[which] = scan; return scan + 2 }
                 scan += 1
             }
             unclosedMath[which] = true

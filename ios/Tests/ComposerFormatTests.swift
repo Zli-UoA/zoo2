@@ -457,4 +457,14 @@ struct ComposerFormatTests {
         let url = (text as NSString).range(of: "https://x")
         #expect(run(text, url.location, url.location + url.length, .link).value == "> \\[注記] 資料\n\\]")
     }
+
+    @Test("引用内に \\[ が多くても、解除は数式の閉じ記号を繰り返し探さない")
+    func unlinkWithManyEscapedBracketsInQuote() {
+        let text = String(repeating: "> \\[x\n", count: 5_000) + "[資料](https://x)\n\\]"
+        let url = (text as NSString).range(of: "https://x")
+        let begin = Date()
+        let result = run(text, url.location, url.location + url.length, .link)
+        #expect(Date().timeIntervalSince(begin) < 2)
+        #expect(result.value.contains("\n資料\n"))
+    }
 }

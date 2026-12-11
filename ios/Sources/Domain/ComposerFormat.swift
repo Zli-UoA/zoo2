@@ -305,6 +305,7 @@ enum ComposerFormat: CaseIterable, Sendable {
         let kinds = ComposerHighlight.lineKinds(units16)
         let blockEnds = ComposerHighlight.blockEnds(units16, kinds: kinds)
         var unclosedMath = [false, false]
+        var mathCloser = [-1, -1]
         var unclosedPlain = false
         func has(_ token: String, at index: Int) -> Bool {
             let units = Array(token.utf16)
@@ -334,7 +335,9 @@ enum ComposerFormat: CaseIterable, Sendable {
                 let next = text.char(at: at + 1)
                 let which = next == bracket ? 0 : next == UniChar(UInt8(ascii: "(")) ? 1 : -1
                 if which >= 0, !unclosedMath[which] {
-                    if let close = find(which == 0 ? "\\]" : "\\)", from: at + 2) { return close + 2 }
+                    // 直近に見つけた閉じ記号がこれより後ろなら、それが最初の閉じ記号（`\[` が並んでも同じ区間を読み直さない）。
+                    if mathCloser[which] >= at + 2 { return mathCloser[which] + 2 }
+                    if let close = find(which == 0 ? "\\]" : "\\)", from: at + 2) { mathCloser[which] = close; return close + 2 }
                     unclosedMath[which] = true
                 }
                 // バックスラッシュの直後の文字はエスケープで、リンクの記号ではない（改行はエスケープしない）。

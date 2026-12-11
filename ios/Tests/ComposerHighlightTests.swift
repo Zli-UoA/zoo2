@@ -174,6 +174,14 @@ struct ComposerHighlightTests {
         #expect(pieces(text).contains { $0.0 == "資料" && $0.1.contains(.link) })
     }
 
+    @Test("引用内に \\[ が多くても、数式の閉じ記号を繰り返し探さない")
+    func manyEscapedBracketsInQuote() {
+        let text = String(repeating: "> \\[x\n", count: 5_000) + "\\]"
+        let start = Date()
+        _ = ComposerHighlight.spans(in: text)
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)
