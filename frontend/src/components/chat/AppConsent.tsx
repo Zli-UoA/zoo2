@@ -27,7 +27,12 @@ export function AppConsent() {
     owner_id: string;
     manifest: { scopes?: string[]; redirect_uris?: string[] };
   }>();
-  const [mcp, setMcp] = useState<{ name: string; scopes: string[]; redirect_uri: string }>();
+  const [mcp, setMcp] = useState<{
+    name: string;
+    self_reported_name?: string | null;
+    scopes: string[];
+    redirect_uri: string;
+  }>();
   const [selected, setSelected] = useState(() =>
     isMcp ? requested.filter((scope) => scope !== MCP_WRITE_SCOPE) : requested,
   );
@@ -97,6 +102,7 @@ export function AppConsent() {
                 scopes: selected,
                 approved,
                 confirm_write: approved && selected.includes(MCP_WRITE_SCOPE),
+                confirm_client_name: mcp?.self_reported_name ?? undefined,
               }
             : {
                 app_id: id,
@@ -123,6 +129,15 @@ export function AppConsent() {
             <AppAvatar label={mcp?.name ?? app?.name ?? ""} isBot={!isMcp} src={app?.icon_url} />
             <h2>{mcp?.name ?? app?.name}</h2>
           </div>
+          {mcp?.self_reported_name ? (
+            <div className="space-y-1 text-sm">
+              <p>
+                {t("apps.mcpSelfReportedName")}{" "}
+                <bdi className="break-all font-medium">{mcp.self_reported_name}</bdi>
+              </p>
+              <p>{t("apps.mcpSelfReportedNameDescription")}</p>
+            </div>
+          ) : null}
           {app ? (
             <>
               <p>{app.description}</p>

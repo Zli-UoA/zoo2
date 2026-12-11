@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "참여한 채널 목록 보기",
     "mcpScopeRead": "참여한 채널의 메시지 읽기",
     "mcpScopeWrite": "내 이름으로 게시 및 답장하기",
+    "mcpSelfReportedName": "클라이언트가 신고한 이름",
+    "mcpSelfReportedNameDescription": "게시 및 답장을 허용하면 해당 메시지 아래에 이 이름이 표시됩니다. Zoo는 클라이언트 제공자를 확인하지 않았습니다.",
     "consentDescription": "이 App이 회원님을 대신하여 수행할 수 있는 작업을 선택해 주세요.",
     "allow": "허용",
     "cancel": "취소",

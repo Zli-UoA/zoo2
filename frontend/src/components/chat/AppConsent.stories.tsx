@@ -1,7 +1,7 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse } from "msw";
-import { expect, screen } from "storybook/test";
+import { expect, fn, screen } from "storybook/test";
 import { createI18n } from "../../lib/i18n";
 import { isLocale } from "../../lib/i18n/locale";
 import { AppShell } from "../layout/AppShell";
@@ -133,5 +133,49 @@ export const McpOptionalWriteConsent: Story = {
     await expect(screen.getByRole("button", { name: i18n.t("apps.allow") })).toBeEnabled();
     await userEvent.click(write);
     await expect(write).toBeChecked();
+  }),
+};
+
+const clientName = "<b>記録ツール</b>" + "Zooアシスタント".repeat(6);
+const submitMcpConsent = fn();
+
+export const McpSelfReportedName: Story = {
+  ...McpOptionalWriteConsent,
+  globals: { viewport: { value: "mobile" } },
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/mcp/oauth/consent", () =>
+          HttpResponse.json({
+            name: "MCP",
+            self_reported_name: clientName,
+            scopes: ["messages:read", "messages:write"],
+            redirect_uri: "https://example.com/callback",
+          }),
+        ),
+        http.post("*/api/mcp/oauth/consent", async ({ request }) => {
+          submitMcpConsent(await request.json());
+          return new HttpResponse(null, { status: 500 });
+        }),
+      ],
+    },
+  },
+  play: playForImplementation(async ({ globals, userEvent }) => {
+    submitMcpConsent.mockClear();
+    const name = await screen.findByText(clientName);
+    await expect(name).toBeVisible();
+    await expect(name).not.toContainHTML("<b>記録ツール</b>");
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    await expect(
+      screen.getByText(i18n.t("apps.mcpSelfReportedName"), { exact: false }),
+    ).toBeVisible();
+    const write = screen.getByRole("checkbox", { name: i18n.t("apps.mcpScopeWrite") });
+    await expect(write).not.toBeChecked();
+    await userEvent.click(write);
+    await userEvent.click(screen.getByRole("button", { name: i18n.t("apps.allow") }));
+    await expect(await screen.findByRole("alert")).toBeVisible();
+    await expect(submitMcpConsent).toHaveBeenCalledWith(
+      expect.objectContaining({ confirm_write: true, confirm_client_name: clientName }),
+    );
   }),
 };

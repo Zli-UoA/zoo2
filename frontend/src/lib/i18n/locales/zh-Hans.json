@@ -1052,6 +1052,8 @@
     "mcpScopeChannels": "查看已加入的频道列表",
     "mcpScopeRead": "阅读已加入频道的消息",
     "mcpScopeWrite": "以你的身份发帖和回复",
+    "mcpSelfReportedName": "客户端自行申报的名称",
+    "mcpSelfReportedNameDescription": "如果你允许发帖和回复，这个名称会显示在相应消息下方。Zoo 未核实客户端的提供方。",
     "consentDescription": "选择此 App 可以代表您执行哪些操作。",
     "allow": "允许",
     "cancel": "取消",
