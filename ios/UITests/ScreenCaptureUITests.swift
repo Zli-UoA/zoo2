@@ -83,7 +83,8 @@ final class ScreenCaptureUITests: XCTestCase {
         let app = XCUIApplication()
         // 端末の言語に依存せず、README のスクリーンショットと同じ日本語で表示する。
         app.launchArguments = ["--uitesting-workspace", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
-        if dark { app.launchArguments += ["-zoo.appearance", "dark"] }
+        // 既定は端末の設定に従うので、ライトの画像もダーク設定の端末でダークにならないように明示する。
+        app.launchArguments += ["-zoo.appearance", dark ? "dark" : "light"]
         app.launch()
         XCTAssertTrue(app.buttons["channel-\(Self.channelID)"].waitForExistence(timeout: 10))
         return app
