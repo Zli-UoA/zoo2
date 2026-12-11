@@ -92,6 +92,7 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 同期キャッシュ（全行を 1 本の JSON 文字列）に載せていたため、メッセージの多いチャンネルを開くとクラッシュしていた。
 
 - `SyncedTable`（`frontend-compose/.../Repository.kt`）の `onDemand` 表は `log=changes_only` で購読する。最初の up-to-date は空なので、行は反映しない。
+  最初の up-to-date は待たずに、最新ページの subset snapshot を最初の要求として送る（handle がなくても、Electric は応答に handle と offset を付け、live はその位置から続く）。最新ページの表示までの往復は 1 回になる。
   Electric4k の `ShapeStream.requestSnapshot`（GET の `subset__where` / `subset__order_by` / `subset__limit`）で 1 ページ（`MESSAGE_PAGE_SIZE = 50`）ずつ取る。
   バックエンドのプロキシは `subset__*` と `log` をそのまま転送するので、変更はない。
 - 並びは `created_at DESC, id DESC`。次のページは `created_at < $1 OR (created_at = $1 AND id < $2)` で、同じ時刻の行を取りこぼさない。
@@ -100,7 +101,7 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 - 古いページは、画面の先頭に来たときに 1 ページだけ取る（`TimelineWithInput` の先頭トリガー）。チャンネルは末尾への初期位置合わせが済むまで、
   スレッドは利用者がドラッグするまで呼ばない。既存の `Timeline.loadOlder` は末尾で呼ぶ Home 用で、チャンネルには使わない。
 - 既読位置が最新ページより古い場合は、チャンネルの既読状態APIで他の利用者の最初の未読を特定し、
-  同じ Shape の独立した subset snapshot でその前後を最大25件ずつ先読みする。先読みの途中と完了後に届く変更は、未読付近の一覧に反映する。「未読へ移動」で先読みした範囲を表示し、
+  同じ Shape の独立した subset snapshot でその前後を最大25件ずつ先読みする（前後の 2 本は並べて取る）。先読みの途中と完了後に届く変更は、未読付近の一覧に反映する。「未読へ移動」で先読みした範囲を表示し、
   戻る操作で元の一覧を復元する。先読み結果が残っていればオフラインでも表示できる。
   履歴に欠けがある間は既読位置を進めない。
 - 通知・リンク・検索の対象と、スレッドの親は `id = $1` の subset で 1 行だけ取り、対象を含むまで 1 ページずつ古い方へ広げる（最大 20 ページ）。

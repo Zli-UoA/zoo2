@@ -98,7 +98,8 @@ class ShapeReconnectTransportTest {
                     val handle = url.queryParameter("handle")
                     if (url.queryParameter("subset__where") != null) {
                         val id = if (snapshots.incrementAndGet() == 1) "old-row" else "new-row"
-                        return response(checkNotNull(handle)).setBody(
+                        // 最初のページは初回の up-to-date を待たずに送るので、handle がない（Electric は handle を付けて返す）。
+                        return response(handle ?: "old").setBody(
                             """{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[{"key":"$id","value":{"id":"$id"},"headers":{"operation":"insert"}}]}""",
                         )
                     }

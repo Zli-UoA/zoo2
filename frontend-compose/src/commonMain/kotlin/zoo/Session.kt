@@ -6,10 +6,55 @@ import io.ktor.client.call.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
+
+/** 先読みする未読チャンネルの上限。 */
+internal const val PREFETCH_UNREAD_LIMIT = 30
+/** 先読みする、最近開いた既読チャンネルの上限。 */
+internal const val PREFETCH_RECENT_LIMIT = 3
+/** 先読みで同時に開く購読の数。 */
+internal const val PREFETCH_CONCURRENCY = 2
+
+/** 先読みの対象と、未読があるときの既読位置（ミリ秒）。 */
+internal data class PrefetchTarget(val channelId: String, val unreadSince: Long?)
+
+/**
+ * 先読みの順: 未読（最近開いたものを先に、残りは既読状態の順）を [PREFETCH_UNREAD_LIMIT] 件まで、
+ * 次に最近開いた既読のチャンネルを [PREFETCH_RECENT_LIMIT] 件まで。`recent` は新しい順。
+ */
+internal fun prefetchTargets(
+    recent: List<String>,
+    positions: Map<String, ChannelReadPosition>,
+    eligible: (String, Long?) -> Boolean,
+): List<PrefetchTarget> {
+    fun unreadSince(id: String) = positions[id]?.takeIf { it.hasUnread }?.timestamp
+    val unread = (recent.filter { positions[it]?.hasUnread == true } + positions.filterValues { it.hasUnread }.keys).distinct()
+    val unreadSet = unread.toSet()
+    return unread.filter { eligible(it, unreadSince(it)) }.take(PREFETCH_UNREAD_LIMIT).map { PrefetchTarget(it, unreadSince(it)) } +
+        recent.filter { it !in unreadSet && eligible(it, null) }.take(PREFETCH_RECENT_LIMIT).map { PrefetchTarget(it, null) }
+}
+
+/**
+ * [PREFETCH_CONCURRENCY] 件ずつ、`targets` の順に先読みする。メモリの控えに残すのは先頭の `inMemory` 件だけで、
+ * それ以降はディスクの控えだけに書く（メモリの控えは古いものから押し出されるため、優先度の高いものを残す）。
+ */
+internal suspend fun runPrefetches(
+    targets: List<PrefetchTarget>,
+    inMemory: Int,
+    prefetch: suspend (channelId: String, unreadSince: Long?, keepInMemory: Boolean) -> Unit,
+) {
+    val permits = Semaphore(PREFETCH_CONCURRENCY)
+    coroutineScope {
+        targets.forEachIndexed { index, target ->
+            launch { permits.withPermit { prefetch(target.channelId, target.unreadSince, index < inMemory) } }
+        }
+    }
+}
 
 data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
@@ -320,14 +365,14 @@ class Session(
         if (recentConversationIds.size > 8) recentConversationIds.remove(recentConversationIds.first())
     }
 
+    /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */
     suspend fun prefetchConversations(memberIds: Set<String>) {
-        val candidates = recentConversationIds.toList().asReversed() +
-            channelReadPositions.filterValues { it.hasUnread }.keys
-        candidates.asSequence().distinct()
-            .filter { it != channelId && it in memberIds && repo.canPrefetchChannel(it) }
-            .take(3).forEach {
-                repo.prefetchChannel(it) { channelId }
-            }
+        val targets = prefetchTargets(recentConversationIds.toList().asReversed(), channelReadPositions) { id, unreadSince ->
+            id != channelId && id in memberIds && repo.canPrefetchChannel(id, unreadSince)
+        }
+        runPrefetches(targets, inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)) { id, unreadSince, keepInMemory ->
+            repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
+        }
     }
 
     private suspend fun persistChannelReadPositions() {
