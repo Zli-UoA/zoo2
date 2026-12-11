@@ -22,6 +22,33 @@ enum ComposerHighlight {
         let style: Style
     }
 
+    /// 各位置が属する行の種類。0=通常、1=引用（行頭が `>`）、2=見出し（`#` が1〜6個と空白の後に文字がある）。
+    /// 引用と見出しは、投稿側でその行（引用なら連続する引用行）が独立した本文として解析されるので、表示名の探索の境界に使う。
+    static func lineKinds(_ units: [UInt16], masked: [Bool]? = nil) -> [UInt8] {
+        var kinds = Array(repeating: UInt8(0), count: units.count)
+        var start = 0
+        while start < units.count {
+            var end = start
+            while end < units.count, units[end] != 10 { end += 1 }
+            var kind: UInt8 = 0
+            if units[start] == 62, !(masked?[start] ?? false) { kind = 1 }
+            else {
+                var at = start
+                while at < end, at - start < 3, units[at] == 32 { at += 1 }
+                let hashes = at
+                while at < end, units[at] == 35 { at += 1 }
+                if at > hashes, at - hashes <= 6, at < end, units[at] == 32 || units[at] == 9 {
+                    while at < end, units[at] == 32 || units[at] == 9 { at += 1 }
+                    if at < end { kind = 2 }
+                }
+            }
+            for index in start..<end { kinds[index] = kind }
+            if end < units.count { kinds[end] = kind }
+            start = end + 1
+        }
+        return kinds
+    }
+
     /// 同じ装飾が続く範囲ごとにまとめた結果。装飾のない範囲は含めない。
     static func spans(in text: String) -> [Span] {
         var scanner = Scanner(Array(text.utf16))
@@ -206,44 +233,55 @@ enum ComposerHighlight {
             }
         }
 
-        /// 各位置が引用の行（行頭が `>`）にあるか。リンクを調べるときに1回だけ求める。
-        var quoteLines: [Bool]?
-        mutating func isQuoteLine(_ index: Int) -> Bool {
-            if quoteLines == nil {
-                var result = Array(repeating: false, count: units.count)
-                var quote = false
-                for i in 0..<units.count {
-                    if i == 0 || units[i - 1] == Self.newline { quote = units[i] == 62 && !masked[i] }
-                    result[i] = quote
-                }
-                quoteLines = result
+        /// 各位置が属する行の種類（`lineKinds`）。リンクを調べるときに1回だけ求める。
+        var kinds: [UInt8]?
+        mutating func lineKind(_ index: Int) -> UInt8 {
+            if kinds == nil { kinds = ComposerHighlight.lineKinds(units, masked: masked) }
+            return kinds![index]
+        }
+
+        var unclosedMath = [false, false]
+        /// `\[…\]` / `\(…\)` の数式は文字どおりに扱う。`at` が数式の開始なら、閉じ記号の直後の位置。閉じ記号がなければ nil。
+        mutating func mathEnd(_ at: Int) -> Int? {
+            guard units[at] == 92, at + 1 < units.count else { return nil }
+            let which = units[at + 1] == 91 ? 0 : units[at + 1] == 40 ? 1 : -1
+            guard which >= 0, !unclosedMath[which] else { return nil }
+            let closer: UInt16 = which == 0 ? 93 : 41
+            var scan = at + 2
+            while scan + 1 < units.count {
+                if units[scan] == 92, units[scan + 1] == closer, !masked[scan] { return scan + 2 }
+                scan += 1
             }
-            return quoteLines![index]
+            unclosedMath[which] = true
+            return nil
         }
 
         mutating func link() {
             var at = 0
-            var knownClose: (index: Int, found: Bool, quote: Bool)?
+            var knownClose: (index: Int, found: Bool, kind: UInt8)?
             while at < units.count {
+                // 数式 `\[…\]`・`\(…\)` は文字どおりに扱う。バックスラッシュの直後の `[` はエスケープで、リンクの開始ではない。
+                if units[at] == 92, !masked[at] { at = mathEnd(at) ?? at + 2; continue }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 // `$[関数名 ` は MFM 関数の開始で、リンクの `[` ではない（投稿側は関数を先に判定する）。
                 if at > 0, units[at - 1] == 36, isFunctionHeader(at + 1) { at += 1; continue }
                 // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。途中の `[` や単独の `]` は表示名に含める。
                 // 同じ行で見つけた `](`（または見つからなかった位置）は使い回し、`[` が並んでも走査は線形に保つ。
-                let inQuote = isQuoteLine(at)
-                if let known = knownClose, at < known.index, known.quote == inQuote {
+                let kind = lineKind(at)
+                if let known = knownClose, at < known.index, known.kind == kind {
                     if !known.found { at = known.index; continue }
                 } else {
                     var scan = at + 1
                     // 表示名は改行やインラインコード（マスク済みの範囲）をまたげる。`](` はマスクの外のものだけを対象にする。
-                    // 引用は独立した本文なので、引用の行から始めた探索は引用の末尾で止める。通常の行から始めた探索は投稿側と同じく、空行や引用の行も越える。
+                    // 引用と見出しは独立した本文なので、引用の行から始めた探索は引用の末尾、見出しの行からは行末で止める。通常の行から始めた探索は投稿側と同じく、空行や引用の行も越える。
                     var found = false
                     while scan < units.count {
+                        if units[scan] == 92, !masked[scan] { scan = mathEnd(scan) ?? scan + 2; continue }
                         if units[scan] == 93, !masked[scan], has("](", at: scan), !masked[scan + 1] { found = true; break }
-                        if inQuote, units[scan] == Self.newline, scan + 1 >= units.count || !isQuoteLine(scan + 1) { break }
+                        if kind != 0, units[scan] == Self.newline, kind == 2 || scan + 1 >= units.count || lineKind(scan + 1) != 1 { break }
                         scan += 1
                     }
-                    knownClose = (scan, found, inQuote)
+                    knownClose = (scan, found, kind)
                 }
                 let close = knownClose!.index
                 if !knownClose!.found { at = max(at + 1, close); continue }

@@ -141,6 +141,16 @@ struct ComposerHighlightTests {
         #expect(pieces("[前半\n> 後半](https://x)").contains { $0.0.hasPrefix("前半") && $0.1.contains(.link) })
     }
 
+    @Test("見出しや数式の [ は、次の行のリンクの表示名に取り込まない")
+    func linkLabelStopsAtHeadingAndMath() {
+        let heading = "# [告知]\n> [資料](https://x)"
+        #expect(styles(heading, of: "資料")?.contains(.link) == true)
+        #expect(!pieces(heading).contains { $0.0.contains("告知") && $0.1.contains(.link) })
+        let math = "\\[x\\]\n\n[資料](https://x)"
+        #expect(styles(math, of: "資料") == .link)
+        #expect(pieces("[a\n> b](https://x)").contains { $0.0.hasPrefix("a") && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

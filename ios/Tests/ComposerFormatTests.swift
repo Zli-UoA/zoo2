@@ -406,4 +406,19 @@ struct ComposerFormatTests {
         let mixedURL = (mixed as NSString).range(of: "https://x")
         #expect(run(mixed, mixedURL.location, mixedURL.location + mixedURL.length, .link).value == "前半\n> 後半")
     }
+
+    @Test("数式や見出しの [ は解除の開始位置にしない")
+    func unlinkSkipsMathAndHeading() {
+        let math = "\\[x\\]\n\n[資料](https://x)"
+        let mathURL = (math as NSString).range(of: "https://x")
+        #expect(run(math, mathURL.location, mathURL.location + mathURL.length, .link).value == "\\[x\\]\n\n資料")
+
+        let heading = "# [告知]\n> [資料](https://x)"
+        let headingURL = (heading as NSString).range(of: "https://x")
+        #expect(run(heading, headingURL.location, headingURL.location + headingURL.length, .link).value == "# [告知]\n> 資料")
+
+        let plain = "<plain>[x</plain>\n[資料](https://x)"
+        let plainURL = (plain as NSString).range(of: "https://x")
+        #expect(run(plain, plainURL.location, plainURL.location + plainURL.length, .link).value == "<plain>[x</plain>\n資料")
+    }
 }

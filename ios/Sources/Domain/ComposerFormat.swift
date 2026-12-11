@@ -298,19 +298,47 @@ enum ComposerFormat: CaseIterable, Sendable {
         let close = urlStart - 2
         if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")) { return remembered }
         let length = text.length
-        let bracket = UniChar(UInt8(ascii: "[")), backtick = UniChar(UInt8(ascii: "`")), quoteMark = UniChar(UInt8(ascii: ">"))
+        let bracket = UniChar(UInt8(ascii: "[")), backtick = UniChar(UInt8(ascii: "`"))
         let ends = destinationEnds(text)
-        // 各位置が引用の行（行頭が `>`）にあるか。引用は独立した本文なので、引用の `[` から始めた表示名は引用の末尾で止まる。
-        var quoteAt = Array(repeating: false, count: length)
-        var lineQuote = false
-        for index in 0..<length {
-            if index == 0 || text.char(at: index - 1) == newline { lineQuote = text.char(at: index) == quoteMark }
-            quoteAt[index] = lineQuote
+        // 各位置が属する行の種類（0=通常、1=引用、2=見出し）。引用と見出しは独立した本文なので、そこから始めた表示名は境界で止まる。
+        let kinds = ComposerHighlight.lineKinds(Array(text.value.utf16))
+        var unclosedMath = [false, false]
+        var unclosedPlain = false
+        func has(_ token: String, at index: Int) -> Bool {
+            let units = Array(token.utf16)
+            guard index + units.count <= length else { return false }
+            for (offset, unit) in units.enumerated() where text.char(at: index + offset) != unit { return false }
+            return true
+        }
+        func find(_ token: String, from: Int) -> Int? {
+            var scan = from
+            while scan + token.utf16.count <= length {
+                if has(token, at: scan) { return scan }
+                scan += 1
+            }
+            return nil
         }
         var unclosedFence = false
         /// コード（インラインコード、閉じたコードブロック）の開始なら、その直後の位置。投稿側はコードの中の `[` や `](` を文字として扱う。
         func skipCode(_ at: Int) -> Int? {
-            guard text.char(at: at) == backtick else { return nil }
+            let first = text.char(at: at)
+            // `<plain>…</plain>` と数式 `\[…\]`・`\(…\)` も文字どおりに扱う。閉じ記号がなければ、それ以降の同じ開始記号も成立しない。
+            if first == UniChar(UInt8(ascii: "<")), !unclosedPlain, has("<plain>", at: at) {
+                if let close = find("</plain>", from: at + 7) { return close + 8 }
+                unclosedPlain = true
+                return nil
+            }
+            if first == UniChar(UInt8(ascii: "\\")), at + 1 < length {
+                let next = text.char(at: at + 1)
+                let which = next == bracket ? 0 : next == UniChar(UInt8(ascii: "(")) ? 1 : -1
+                if which >= 0, !unclosedMath[which] {
+                    if let close = find(which == 0 ? "\\]" : "\\)", from: at + 2) { return close + 2 }
+                    unclosedMath[which] = true
+                }
+                // バックスラッシュの直後の文字はエスケープで、リンクの記号ではない。
+                return at + 2
+            }
+            guard first == backtick else { return nil }
             let atLineStart = at == 0 || text.char(at: at - 1) == newline
             if atLineStart, at + 2 < length, text.char(at: at + 1) == backtick, text.char(at: at + 2) == backtick {
                 if unclosedFence { return nil }
@@ -335,20 +363,20 @@ enum ComposerFormat: CaseIterable, Sendable {
             }
             return nil
         }
-        struct Cache { var index: Int; var found: Bool; var quote: Bool }
-        /// `at` の `[` から最初の `](` を `close` までの範囲で探す。引用の `[` なら引用の末尾で止める。見つからなければ index は止めた位置（範囲を越えたら Int.max）。
-        func search(_ at: Int, _ quote: Bool) -> Cache {
+        struct Cache { var index: Int; var found: Bool; var kind: UInt8 }
+        /// `at` の `[` から最初の `](` を `close` までの範囲で探す。引用の `[` なら引用の末尾、見出しの `[` なら行末で止める。見つからなければ index は止めた位置（範囲を越えたら Int.max）。
+        func search(_ at: Int, _ kind: UInt8) -> Cache {
             var scan = at + 1
             while scan <= close {
                 if let after = skipCode(scan) { scan = after; continue }
                 let unit = text.char(at: scan)
-                if quote, unit == newline, scan + 1 >= length || !quoteAt[scan + 1] { return Cache(index: scan, found: false, quote: true) }
+                if kind != 0, unit == newline, kind == 2 || scan + 1 >= length || kinds[scan + 1] != 1 { return Cache(index: scan, found: false, kind: kind) }
                 if unit == UniChar(UInt8(ascii: "]")), scan + 1 < length, text.char(at: scan + 1) == UniChar(UInt8(ascii: "(")) {
-                    return Cache(index: scan, found: true, quote: quote)
+                    return Cache(index: scan, found: true, kind: kind)
                 }
                 scan += 1
             }
-            return Cache(index: Int.max, found: false, quote: quote)
+            return Cache(index: Int.max, found: false, kind: kind)
         }
         var at = 0
         var cache: Cache?
@@ -359,8 +387,8 @@ enum ComposerFormat: CaseIterable, Sendable {
             if unit == UniChar(UInt8(ascii: "$")), at + 1 < length, text.char(at: at + 1) == bracket,
                isFunctionHeader(text, at + 2) { at += 2; continue }
             guard unit == bracket else { at += 1; continue }
-            let quote = quoteAt[at]
-            if cache == nil || cache!.quote != quote || at >= cache!.index { cache = search(at, quote) }
+            let kind = kinds[at]
+            if cache == nil || cache!.kind != kind || at >= cache!.index { cache = search(at, kind) }
             let found = cache!
             if !found.found {
                 if found.index == Int.max { return nil }
