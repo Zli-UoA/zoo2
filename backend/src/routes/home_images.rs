@@ -173,9 +173,10 @@ struct ThumbnailPresence {
 /// Confirmed thumbnails of originals that can no longer be replaced. Rechecked hourly so that a
 /// thumbnail removed by garbage collection or an operator is not served for long.
 const THUMBNAIL_PRESENT_TTL: Duration = Duration::from_secs(60 * 60);
-/// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so a
-/// replacement is detected by the `If-Match` check (and repaired) on the first URL issued after
-/// this time. Expiry alone does not trigger a recheck.
+/// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so the
+/// first URL issued after this time checks the original again with `If-Match`; on a mismatch that
+/// response carries no thumbnail URL and a repair is started in the background (unless another
+/// repair is running). Expiry alone does not trigger a recheck.
 const THUMBNAIL_REPLACEABLE_TTL: Duration = Duration::from_secs(30);
 /// Missing, stale or unconfirmable thumbnails: short, so the first URL issued after this time
 /// looks again and a repair shows up.
@@ -216,7 +217,7 @@ impl ThumbnailPresence {
 /// [`stored_thumbnail_key`] with a per-process cache of recent answers. `immutable` tells that
 /// the original can no longer be overwritten (its presigned upload URL has expired, or the
 /// server wrote it), so a confirmed thumbnail stays valid for an hour; otherwise every answer is
-/// kept only briefly, so a replaced original is detected again within that time.
+/// kept only briefly, and the first request after it expires checks the original again.
 pub(crate) async fn cached_stored_thumbnail_key(
     client: &aws_sdk_s3::Client,
     bucket: &str,
