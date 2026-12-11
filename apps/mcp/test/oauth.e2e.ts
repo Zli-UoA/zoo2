@@ -129,7 +129,7 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   let verifier = "";
   let oauthState = "";
   const provider: OAuthClientProvider = {
-    redirectUrl: callback, state: () => { oauthState = randomUUID(); return oauthState; },
+    redirectUrl: callback, state: () => { oauthState = randomUUID().padEnd(1040, "a"); return oauthState; },
     clientMetadata: { client_name: clientName, redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"] },
     clientInformation: () => registered, saveClientInformation: (value) => { registered = value; },
     tokens: () => credentials, saveTokens: (value) => { credentials = value; },
@@ -152,17 +152,18 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
   const readScopes = ["channels:read", "messages:read"];
   const allScopes = [...readScopes, "messages:write"];
   const consentEndpoint = "/api/mcp/oauth/consent";
-  async function openConsent() {
-    assert.ok(authorization);
-    assert.equal(authorization.searchParams.get("resource"), resource);
-    assert.deepEqual(authorization.searchParams.get("scope")?.split(" ").sort(), allScopes);
-    const start = await localFetch(authorization, { redirect: "manual" });
+  async function openConsent(url = authorization) {
+    assert.ok(url);
+    assert.equal(url.searchParams.get("resource"), resource);
+    assert.deepEqual(url.searchParams.get("scope")?.split(" ").sort(), allScopes);
+    const start = await localFetch(url, { redirect: "manual" });
     assert.equal(start.status, 303);
     const consent = new URL(start.headers.get("location")!);
     assert.equal(consent.origin + consent.pathname, "https://zli.chat/apps-authorize");
     return consent;
   }
   assert.equal(await auth(provider, options), "REDIRECT");
+  assert.equal(Buffer.byteLength(oauthState), 1040);
   const consent = await openConsent();
   assert.equal((await fetch(api + consentEndpoint + consent.search)).ok, false);
   const bearer = await login(idp);
@@ -182,15 +183,44 @@ test("MCP SDK discovers optional write access and steps up from read-only after 
         confirm_write: confirmWrite, confirm_client_name: confirmClientName,
       }),
     });
-  async function callbackParams(decision: Response) {
+  async function callbackParams(decision: Response, expectedState = oauthState) {
     assert.equal(decision.status, 200);
     const result = new URL((await decision.json()).redirect_uri);
     assert.equal(result.origin + result.pathname, callback);
-    assert.equal(result.searchParams.get("state"), oauthState);
+    assert.equal(result.searchParams.get("state"), expectedState);
     assert.equal(result.searchParams.get("iss"), PUBLIC_ORIGIN);
     return result.searchParams;
   }
   const result = await callbackParams(await submit(consent, true, readScopes, false));
+  const authorizationWithState = (state: string) => {
+    assert.ok(authorization);
+    const url = new URL(authorization);
+    url.searchParams.set("state", state);
+    return url;
+  };
+  const asciiState = "a".repeat(4096);
+  const suffix = " e\u0301+%&= ";
+  const utf8State = "a".repeat(4096 - Buffer.byteLength(suffix)) + suffix;
+  for (const state of [asciiState, utf8State]) {
+    const page = await openConsent(authorizationWithState(state));
+    assert.equal(page.searchParams.get("state"), state);
+    assert.equal((await userApi(consentEndpoint + page.search)).status, 200);
+    const accepted = await callbackParams(await submit(page, true, readScopes), state);
+    assert.ok(accepted.get("code"));
+  }
+  // Replacing the first ASCII character with é increases only the UTF-8 byte count.
+  for (const state of [asciiState + "a", "é" + utf8State.slice(1)]) {
+    assert.equal(Buffer.byteLength(state), 4097);
+    const url = authorizationWithState(state);
+    for (const response of [
+      await localFetch(url, { redirect: "manual" }),
+      await userApi(consentEndpoint + url.search),
+      await submit(url, true, readScopes),
+    ]) {
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: "invalid_request" });
+    }
+  }
   assert.equal(await auth(provider, {
     ...options, authorizationCode: result.get("code")!, iss: result.get("iss")!,
   }), "AUTHORIZED");

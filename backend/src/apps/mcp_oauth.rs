@@ -23,6 +23,7 @@ const ISSUER: &str = "https://api.zli.chat";
 const RESOURCE: &str = "https://api.zli.chat/mcp";
 const CLIENT_LABEL: &str = "MCP";
 const MAX_CLIENT_NAME_CHARS: usize = 80;
+const MAX_STATE_BYTES: usize = 4 * 1024;
 const SCOPES: [&str; 3] = ["channels:read", "messages:read", "messages:write"];
 const MAX_REFRESH_ROTATIONS: i64 = 4096;
 
@@ -294,7 +295,10 @@ impl Authorization {
                 .code_challenge
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || self.state.as_ref().is_some_and(|v| v.len() > 1024)
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|v| v.len() > MAX_STATE_BYTES)
             || !valid_redirect(&self.redirect_uri)
         {
             return Err(OAuthError("invalid_request"));
