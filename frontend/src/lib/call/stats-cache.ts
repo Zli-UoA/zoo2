@@ -3,9 +3,11 @@
  *
  * The send quality, the receive health and the status panel each poll on their own timer. Each keeps
  * its own previous sample and reads differences, so they only need the totals, and a snapshot read a
- * moment ago serves all of them. A snapshot is reused while it is younger than `maxAgeMs` (half the
- * poll interval, so one reader never gets the same snapshot on two of its own polls), and readers that
- * ask while a read is in flight share it, however long it has taken.
+ * moment ago serves all of them. A finished read is reused only while it is younger than `maxAgeMs`
+ * (half the poll interval, so a finished read is not handed to the same reader's next poll). A read in
+ * flight is shared by every reader that asks, however long it has taken, the same reader's next poll
+ * included: when `getStats()` takes longer than a poll, two polls of one reader get the same snapshot
+ * (the same `id`), and each reader tells them apart by `id`.
  */
 export interface StatsSnapshot {
   /** When the read was started (`performance.now()`). Readers use it as the sample time. */
