@@ -4,7 +4,7 @@ Zoo2 のクライアント間で共有するデータ型、Electric Shape の行
 
 ## 設計上の制約
 
-`zoo2-client-core`（TUI と Tauri の Rust 側）に加えて、`desktop-tauri/ui`（Leptos / `wasm32-unknown-unknown`）からも利用できる構成を保つため、`tokio`・`reqwest`・ファイル I/O・システム時計などのネイティブ専用依存を入れません。通信や永続化は呼び出し側（`client-core` 等）が担います。
+現在は `zoo2-client-core`（`tui/` と `desktop-tauri/src-tauri/`）および `desktop-tauri/src-tauri/` から利用しています。`wasm32-unknown-unknown` ターゲットでもビルドできる構成を保つため、`tokio`・`reqwest`・ファイル I/O・システム時計などのネイティブ専用依存を入れません。通信や永続化は呼び出し側（`client-core` 等）が担います。
 
 ## 主なモジュール構成（`src/`）
 

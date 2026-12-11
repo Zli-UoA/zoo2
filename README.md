@@ -4,7 +4,7 @@
 [![Production commit](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fkashu-02%2F4def5a543fcb732d3ed5aa9182568925%2Fraw%2Fzoo2-production.json&cacheSeconds=300)](https://github.com/Zli-UoA/zoo2/deployments/production)
 [![Last checked UTC](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fkashu-02%2F4def5a543fcb732d3ed5aa9182568925%2Fraw%2Fzoo2-updated.json&cacheSeconds=300)](https://github.com/Zli-UoA/zoo2/actions/workflows/deployment-badges.yaml)
 
-ElectricSQL によるリアルタイム差分同期と AuthZ（OIDC）認証を備えた、セルフホスト可能なオープンソースのメッセージング基盤です。
+ElectricSQL によるリアルタイム差分同期と AuthZ（OIDC）認証を備えた、セルフホスト可能なメッセージング基盤です。
 
 ## 主な機能
 
