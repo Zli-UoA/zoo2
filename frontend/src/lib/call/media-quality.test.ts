@@ -913,3 +913,55 @@ describe("repeated snapshot", () => {
     expect(q.level).toBe("medium");
   });
 });
+
+describe("time-based hysteresis", () => {
+  /** Feeds samples `every` ms apart with a new report each time. */
+  function feedEvery(q: LinkQuality, every: number, losses: number[], start = 0) {
+    let at = start;
+    let sent = (start / every) * 100;
+    for (const lost of losses) {
+      at += every;
+      sent += 100;
+      q.push(
+        sample({
+          at,
+          packetsSent: sent,
+          reports: { rv: { seq: at, fractionLost: lost / 100 } },
+          rtts: { rv: { seq: at, rttMs: 50 } },
+        }),
+      );
+    }
+    return at;
+  }
+  it("steps down after the same time, not the same number of polls", () => {
+    const q = new LinkQuality();
+    // At 1-second polls: the threshold is two 2-second polls less half a poll (3 s), so two bad seconds
+    // are not enough and three are
+    const at = feedEvery(q, 1000, [0, 6, 6]);
+    expect(q.level).toBe("high");
+    feedEvery(q, 1000, [6], at);
+    expect(q.level).toBe("medium");
+  });
+  it("steps up after about 9 good seconds at 1-second polls", () => {
+    const q = new LinkQuality();
+    let at = feedEvery(q, 1000, [0, 6, 6, 6]);
+    expect(q.level).toBe("medium");
+    // 9 seconds: five 2-second polls less half a poll
+    at = feedEvery(
+      q,
+      1000,
+      Array.from({ length: 8 }, () => 0),
+      at,
+    );
+    expect(q.level).toBe("medium");
+    feedEvery(q, 1000, [0], at);
+    expect(q.level).toBe("high");
+  });
+  it("counts a sample after a long gap as one poll, not a long run", () => {
+    const q = new LinkQuality();
+    feedEvery(q, 2000, [0]);
+    // A throttled tab: the next poll comes 60 seconds later and is bad
+    feedEvery(q, 60_000, [6], 2000);
+    expect(q.level).toBe("high");
+  });
+});

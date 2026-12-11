@@ -21,13 +21,23 @@ export type QualityLevel = "high" | "medium" | "low" | "paused" | "audio";
 const LEVELS: readonly QualityLevel[] = ["high", "medium", "low", "paused", "audio"];
 
 export const QUALITY_POLL_MS = 2000;
-/** Consecutive bad samples before stepping down (about 4 seconds). */
-const DOWN_SAMPLES = 2;
-/** Good samples before stepping up (about 10 seconds), doubled after a step up that failed. */
-const UP_SAMPLES = 5;
-const MAX_UP_SAMPLES = 40;
-/** A step down this soon after a step up means the step up failed. */
-const FAILED_UP_WINDOW = 3;
+/**
+ * The hysteresis counts time, not polls, so the poll interval can change without changing how fast the
+ * level moves. Each sample counts for the time since the previous one, at most one poll interval (a
+ * sample after a long gap, a throttled tab say, is one observation, not a long run). The thresholds are
+ * `n` polls less half a poll, so timer jitter neither adds nor drops a sample at the 2-second poll.
+ */
+const MAX_SAMPLE_MS = QUALITY_POLL_MS;
+function polls(n: number): number {
+  return n * QUALITY_POLL_MS - QUALITY_POLL_MS / 2;
+}
+/** Bad time before stepping down (about 4 seconds, two polls). */
+const DOWN_MS = polls(2);
+/** Good polls' worth of time before stepping up (about 10 seconds), doubled after a step up that failed. */
+const UP_POLLS = 5;
+const MAX_UP_POLLS = 40;
+/** A step down this soon (about 6 seconds) after a step up means the step up failed. */
+const FAILED_UP_MS = polls(3) + QUALITY_POLL_MS;
 
 /** Same thresholds as `assessQuality` in call-diagnostics.ts, so the panel and the adaptation agree. */
 const LOSS_BAD = 0.03;
@@ -48,12 +58,12 @@ const RTT_RISE_GOOD_MS = 75;
  * Severe samples in a row before the video to a peer stops to keep the audio (about 6 seconds). One
  * more than the ladder's step down, so a short burst only lowers the video.
  */
-const GUARD_SAMPLES = 3;
-/** Good samples before the video comes back (about 10 seconds), doubled after a return that failed. */
-const RELEASE_SAMPLES = 5;
-const MAX_RELEASE_SAMPLES = 40;
+const GUARD_MS = polls(3);
+/** Good polls' worth of time before the video comes back (about 10 seconds), doubled after a return that failed. */
+const RELEASE_POLLS = 5;
+const MAX_RELEASE_POLLS = 40;
 /** The guard coming back this soon (about 30 seconds) after a release means the release failed. */
-const FAILED_RELEASE_WINDOW = 15;
+const FAILED_RELEASE_MS = polls(15) + QUALITY_POLL_MS;
 
 export interface LinkSample {
   at: number;
@@ -318,8 +328,8 @@ function step(level: QualityLevel, by: 1 | -1, floor: QualityLevel = "paused"): 
 }
 
 /**
- * The level of one peer's link, with hysteresis: down after two bad samples in a row, up one step after
- * a run of good samples. A step up that is followed by a step down soon after doubles the wait for the
+ * The level of one peer's link, with hysteresis: down after about 4 seconds of bad samples in a row, up
+ * one step after about 10 seconds of good ones. A step up that is followed by a step down soon after doubles the wait for the
  * next step up, so the level does not swing on a link that sits near a threshold.
  */
 export class LinkQuality {
@@ -336,14 +346,15 @@ export class LinkQuality {
   private prev: LinkSample | null = null;
   private rttWindow: { at: number; rttMs: number }[] = [];
   private pathId: string | null = null;
+  /** The runs are in milliseconds (see `polls`). */
   private badRun = 0;
   private goodRun = 0;
-  private upSamples = UP_SAMPLES;
-  private sinceUp = Infinity;
+  private upPolls = UP_POLLS;
+  private upAt = -Infinity;
   private severeRun = 0;
   private calmRun = 0;
-  private releaseSamples = RELEASE_SAMPLES;
-  private sinceRelease = Infinity;
+  private releasePolls = RELEASE_POLLS;
+  private releaseAt = -Infinity;
 
   /** What is sent: `audio` while the guard is on, else the ladder's level. */
   get sendLevel(): QualityLevel {
@@ -373,57 +384,56 @@ export class LinkQuality {
     if (!prev) return null;
     const reading = gradeLink(prev, sample, minRttMs);
     this.reading = reading;
-    this.sinceUp++;
+    const dt = Math.min(sample.at - prev.at, MAX_SAMPLE_MS);
     const before = this.sendLevel;
-    this.guard(reading);
+    this.guard(reading, sample.at, dt);
     if (reading.grade === "bad" || reading.grade === "severe") {
       this.goodRun = 0;
-      this.badRun++;
-      if (this.badRun >= DOWN_SAMPLES) {
+      this.badRun += dt;
+      if (this.badRun >= DOWN_MS) {
         this.badRun = 0;
         // Plain "bad" keeps a little video; only a severe link pauses the camera.
         this.level = step(this.level, 1, reading.grade === "severe" ? "paused" : "low");
-        if (this.level !== before && this.sinceUp <= FAILED_UP_WINDOW)
-          this.upSamples = Math.min(MAX_UP_SAMPLES, this.upSamples * 2);
+        if (this.level !== before && sample.at - this.upAt <= FAILED_UP_MS)
+          this.upPolls = Math.min(MAX_UP_POLLS, this.upPolls * 2);
       }
     } else if (reading.pending) {
       // No new loss report and nothing else is bad: neither break a bad run nor extend a good one,
       // so a link whose reports come slower than the polls still steps down on steady loss.
     } else {
       this.badRun = 0;
-      this.goodRun = reading.grade === "good" ? this.goodRun + 1 : 0;
+      this.goodRun = reading.grade === "good" ? this.goodRun + dt : 0;
       if (this.audioOnly) {
         this.goodRun = 0;
-      } else if (this.goodRun >= this.upSamples && this.level !== "high") {
+      } else if (this.goodRun >= polls(this.upPolls) && this.level !== "high") {
         this.goodRun = 0;
         this.level = step(this.level, -1);
-        this.sinceUp = 0;
-      } else if (this.goodRun >= MAX_UP_SAMPLES) {
+        this.upAt = sample.at;
+      } else if (this.goodRun >= polls(MAX_UP_POLLS)) {
         // A long stable run at the top forgets earlier failed attempts.
-        this.upSamples = UP_SAMPLES;
+        this.upPolls = UP_POLLS;
       }
     }
     return this.sendLevel === before ? null : { level: this.sendLevel, reading };
   }
 
   /** The audio guard's own hysteresis, on the same readings as the ladder. */
-  private guard(reading: LinkReading) {
-    this.sinceRelease++;
+  private guard(reading: LinkReading, at: number, dt: number) {
     if (reading.grade === "severe" && !reading.severeEvidence) {
       // Severe only on an RTT that cannot be told apart as new: not counted toward the guard (it may be
       // the same measurement as before), but not good either
       this.calmRun = 0;
     } else if (reading.grade === "severe") {
       this.calmRun = 0;
-      this.severeRun++;
-      if (!this.audioOnly && this.severeRun >= GUARD_SAMPLES) {
+      this.severeRun += dt;
+      if (!this.audioOnly && this.severeRun >= GUARD_MS) {
         this.audioOnly = true;
         this.severeRun = 0;
         // The video comes back from the bottom of the ladder
         this.level = "paused";
         this.goodRun = 0;
-        if (this.sinceRelease <= FAILED_RELEASE_WINDOW)
-          this.releaseSamples = Math.min(MAX_RELEASE_SAMPLES, this.releaseSamples * 2);
+        if (at - this.releaseAt <= FAILED_RELEASE_MS)
+          this.releasePolls = Math.min(MAX_RELEASE_POLLS, this.releasePolls * 2);
       }
     } else if (reading.pending) {
       // No new loss report: keep both runs, as the ladder does
@@ -431,14 +441,14 @@ export class LinkQuality {
       // A bad poll that brought no new loss or RTT (only the bandwidth estimate) says nothing about the
       // loss or delay that made the earlier polls severe: it keeps the severe run, but breaks the calm one
       if (reading.grade !== "bad" || reading.observed) this.severeRun = 0;
-      this.calmRun = reading.grade === "good" ? this.calmRun + 1 : 0;
-      if (this.audioOnly && this.calmRun >= this.releaseSamples) {
+      this.calmRun = reading.grade === "good" ? this.calmRun + dt : 0;
+      if (this.audioOnly && this.calmRun >= polls(this.releasePolls)) {
         this.audioOnly = false;
         this.calmRun = 0;
-        this.sinceRelease = 0;
-      } else if (!this.audioOnly && this.calmRun >= MAX_RELEASE_SAMPLES) {
+        this.releaseAt = at;
+      } else if (!this.audioOnly && this.calmRun >= polls(MAX_RELEASE_POLLS)) {
         // A long calm run forgets earlier failed releases.
-        this.releaseSamples = RELEASE_SAMPLES;
+        this.releasePolls = RELEASE_POLLS;
       }
     }
   }
