@@ -297,35 +297,80 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static func linkOpen(_ text: Text, urlStart: Int, remembered: Int?) -> Int? {
         let close = urlStart - 2
         if let remembered, remembered >= 0, remembered < close, text.char(at: remembered) == UniChar(UInt8(ascii: "[")) { return remembered }
-        // 投稿側と同じく、表示名は改行をまたげる。引用とそれ以外は独立した本文なので、同じ種類の連続する行から読み始める。
-        func isQuoteLine(_ lineStart: Int) -> Bool { lineStart < text.length && text.char(at: lineStart) == UniChar(UInt8(ascii: ">")) }
-        func lineStart(of index: Int) -> Int {
-            var at = index
-            while at > 0, text.char(at: at - 1) != newline { at -= 1 }
-            return at
-        }
-        var blockStart = lineStart(of: close)
-        let quote = isQuoteLine(blockStart)
-        while blockStart > 0 {
-            let previous = lineStart(of: blockStart - 1)
-            if previous == blockStart - 1 || isQuoteLine(previous) != quote { break }
-            blockStart = previous
-        }
+        let length = text.length
+        let bracket = UniChar(UInt8(ascii: "[")), backtick = UniChar(UInt8(ascii: "`")), quoteMark = UniChar(UInt8(ascii: ">"))
         let ends = destinationEnds(text)
-        var at = blockStart
-        var nextClose = -1 // `at` 以降で最初の `](` の位置（キャッシュ）。
+        // 各位置が引用の行（行頭が `>`）にあるか。引用は独立した本文なので、引用の `[` から始めた表示名は引用の末尾で止まる。
+        var quoteAt = Array(repeating: false, count: length)
+        var lineQuote = false
+        for index in 0..<length {
+            if index == 0 || text.char(at: index - 1) == newline { lineQuote = text.char(at: index) == quoteMark }
+            quoteAt[index] = lineQuote
+        }
+        var unclosedFence = false
+        /// コード（インラインコード、閉じたコードブロック）の開始なら、その直後の位置。投稿側はコードの中の `[` や `](` を文字として扱う。
+        func skipCode(_ at: Int) -> Int? {
+            guard text.char(at: at) == backtick else { return nil }
+            let atLineStart = at == 0 || text.char(at: at - 1) == newline
+            if atLineStart, at + 2 < length, text.char(at: at + 1) == backtick, text.char(at: at + 2) == backtick {
+                if unclosedFence { return nil }
+                var lineStart = at
+                while lineStart < length, text.char(at: lineStart) != newline { lineStart += 1 }
+                lineStart += 1
+                while lineStart < length {
+                    var lineEnd = lineStart
+                    while lineEnd < length, text.char(at: lineEnd) != newline { lineEnd += 1 }
+                    if lineEnd - lineStart == 3, text.char(at: lineStart) == backtick, text.char(at: lineStart + 1) == backtick, text.char(at: lineStart + 2) == backtick {
+                        return lineEnd
+                    }
+                    lineStart = lineEnd + 1
+                }
+                unclosedFence = true
+                return nil
+            }
+            var scan = at + 1
+            while scan < length, text.char(at: scan) != newline {
+                if text.char(at: scan) == backtick { return scan > at + 1 ? scan + 1 : nil }
+                scan += 1
+            }
+            return nil
+        }
+        struct Cache { var index: Int; var found: Bool; var quote: Bool }
+        /// `at` の `[` から最初の `](` を `close` までの範囲で探す。引用の `[` なら引用の末尾で止める。見つからなければ index は止めた位置（範囲を越えたら Int.max）。
+        func search(_ at: Int, _ quote: Bool) -> Cache {
+            var scan = at + 1
+            while scan <= close {
+                if let after = skipCode(scan) { scan = after; continue }
+                let unit = text.char(at: scan)
+                if quote, unit == newline, scan + 1 >= length || !quoteAt[scan + 1] { return Cache(index: scan, found: false, quote: true) }
+                if unit == UniChar(UInt8(ascii: "]")), scan + 1 < length, text.char(at: scan + 1) == UniChar(UInt8(ascii: "(")) {
+                    return Cache(index: scan, found: true, quote: quote)
+                }
+                scan += 1
+            }
+            return Cache(index: Int.max, found: false, quote: quote)
+        }
+        var at = 0
+        var cache: Cache?
         while at < close {
+            if let after = skipCode(at) { at = after; continue }
             let unit = text.char(at: at)
             // `$[` は MFM 関数の開始で、リンクの `[` ではない。
-            if unit == UniChar(UInt8(ascii: "$")), at + 1 < text.length, text.char(at: at + 1) == UniChar(UInt8(ascii: "[")),
+            if unit == UniChar(UInt8(ascii: "$")), at + 1 < length, text.char(at: at + 1) == bracket,
                isFunctionHeader(text, at + 2) { at += 2; continue }
-            guard unit == UniChar(UInt8(ascii: "[")) else { at += 1; continue }
-            if nextClose <= at { nextClose = firstLinkClose(text, from: at + 1, limit: close) ?? Int.max }
-            if nextClose == close { return at }
-            if nextClose > close { return nil }
+            guard unit == bracket else { at += 1; continue }
+            let quote = quoteAt[at]
+            if cache == nil || cache!.quote != quote || at >= cache!.index { cache = search(at, quote) }
+            let found = cache!
+            if !found.found {
+                if found.index == Int.max { return nil }
+                at = found.index; continue
+            }
+            if found.index == close { return at }
+            if found.index > close { return nil }
             // 途中の `[` はどれも同じ `](` に対応するので、URL が無効ならその `](` の後ろまで読み飛ばす。
-            let end = ends[nextClose + 2]
-            at = end >= 0 ? end + 1 : nextClose + 2
+            let end = ends[found.index + 2]
+            at = end >= 0 ? end + 1 : found.index + 2
         }
         return nil
     }
@@ -346,13 +391,4 @@ enum ComposerFormat: CaseIterable, Sendable {
         return at < text.length && [32, 9, newline].contains(text.char(at: at))
     }
 
-    /// `from` 以降（`limit` を含めて）で最初の `](` の位置。
-    private static func firstLinkClose(_ text: Text, from: Int, limit: Int) -> Int? {
-        var at = from
-        while at <= limit, at + 1 < text.length {
-            if text.char(at: at) == UniChar(UInt8(ascii: "]")), text.char(at: at + 1) == UniChar(UInt8(ascii: "(")) { return at }
-            at += 1
-        }
-        return nil
-    }
 }

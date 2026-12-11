@@ -391,4 +391,19 @@ struct ComposerFormatTests {
         let url = (text as NSString).range(of: "https://x")
         #expect(run(text, url.location, url.location + url.length, .link).value == "a\nb")
     }
+
+    @Test("前の行のコード内の [ を壊さず、空行をまたぐ表示名も解除できる")
+    func unlinkSkipsCodeAndCrossesBlankLines() {
+        let code = "`items[0]`\n[資料](https://x)"
+        let url = (code as NSString).range(of: "https://x")
+        #expect(run(code, url.location, url.location + url.length, .link).value == "`items[0]`\n資料")
+
+        let blank = "[前半\n\n後半](https://x)"
+        let blankURL = (blank as NSString).range(of: "https://x")
+        #expect(run(blank, blankURL.location, blankURL.location + blankURL.length, .link).value == "前半\n\n後半")
+
+        let mixed = "[前半\n> 後半](https://x)"
+        let mixedURL = (mixed as NSString).range(of: "https://x")
+        #expect(run(mixed, mixedURL.location, mixedURL.location + mixedURL.length, .link).value == "前半\n> 後半")
+    }
 }

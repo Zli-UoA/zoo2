@@ -135,6 +135,12 @@ struct ComposerHighlightTests {
         #expect(!pieces(text).contains { $0.0.contains("メモ") && $0.1 == .link })
     }
 
+    @Test("通常の行から始めた表示名は、空行や引用の行も越えてリンクにする")
+    func linkLabelCrossesBlankAndQuoteFromPlainLine() {
+        #expect(pieces("[前半\n\n後半](https://x)").contains { $0.0 == "前半\n\n後半" && $0.1 == .link })
+        #expect(pieces("[前半\n> 後半](https://x)").contains { $0.0.hasPrefix("前半") && $0.1.contains(.link) })
+    }
+
     @Test("太字は改行をまたげる")
     func multilineBold() {
         #expect(styles("**A\nB**", of: "A\nB") == .bold)

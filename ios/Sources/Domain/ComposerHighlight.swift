@@ -223,27 +223,27 @@ enum ComposerHighlight {
 
         mutating func link() {
             var at = 0
-            var knownClose: (index: Int, found: Bool)?
+            var knownClose: (index: Int, found: Bool, quote: Bool)?
             while at < units.count {
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 // `$[関数名 ` は MFM 関数の開始で、リンクの `[` ではない（投稿側は関数を先に判定する）。
                 if at > 0, units[at - 1] == 36, isFunctionHeader(at + 1) { at += 1; continue }
                 // 表示名は最初の `[` から最初の `](` まで（投稿側の解析と同じ）。途中の `[` や単独の `]` は表示名に含める。
                 // 同じ行で見つけた `](`（または見つからなかった位置）は使い回し、`[` が並んでも走査は線形に保つ。
-                if let known = knownClose, at < known.index {
+                let inQuote = isQuoteLine(at)
+                if let known = knownClose, at < known.index, known.quote == inQuote {
                     if !known.found { at = known.index; continue }
                 } else {
                     var scan = at + 1
                     // 表示名は改行やインラインコード（マスク済みの範囲）をまたげる。`](` はマスクの外のものだけを対象にする。
-                    // ただし引用とそれ以外は独立した本文なので、引用の行から始めた探索は引用の末尾、通常の行からは次の引用の手前で止める。
-                    let inQuote = isQuoteLine(at)
+                    // 引用は独立した本文なので、引用の行から始めた探索は引用の末尾で止める。通常の行から始めた探索は投稿側と同じく、空行や引用の行も越える。
                     var found = false
                     while scan < units.count {
                         if units[scan] == 93, !masked[scan], has("](", at: scan), !masked[scan + 1] { found = true; break }
-                        if units[scan] == Self.newline, scan + 1 < units.count, isQuoteLine(scan + 1) != inQuote { break }
+                        if inQuote, units[scan] == Self.newline, scan + 1 >= units.count || !isQuoteLine(scan + 1) { break }
                         scan += 1
                     }
-                    knownClose = (scan, found)
+                    knownClose = (scan, found, inQuote)
                 }
                 let close = knownClose!.index
                 if !knownClose!.found { at = max(at + 1, close); continue }
