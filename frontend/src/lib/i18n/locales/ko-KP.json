@@ -1029,6 +1029,9 @@
       "disabled": "무효"
     },
     "consentTitle": "App에 대한 접근허가",
+    "mcpScopeChannels": "참가한 통로 목록 보기",
+    "mcpScopeRead": "참가한 통로의 통보문 읽기",
+    "mcpScopeWrite": "내 이름으로 게시하고 회답하기",
     "consentDescription": "이 App이 당신을 대신하여 실행할수 있는 조작을 선택하십시오.",
     "allow": "허가",
     "cancel": "취소",

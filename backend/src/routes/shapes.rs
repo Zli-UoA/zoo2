@@ -946,9 +946,9 @@ async fn e2ee_to_device_shape(
 
 /// App tokens only enumerate channels their acting identity has joined.
 /// 暗号化チャンネルは、委任トークンでも列挙しない（#358）。
-pub(crate) async fn app_channels_shape(
+pub(crate) async fn member_channels_shape(
     state: AppState,
-    p: &crate::apps::Principal,
+    user_id: &str,
     params: HashMap<String, String>,
 ) -> Result<Response, AppError> {
     proxy_shape(
@@ -957,10 +957,10 @@ pub(crate) async fn app_channels_shape(
         Some(
             "deleted_at IS NULL AND NOT encrypted AND id IN (SELECT channel_id FROM channel_user WHERE user_id = $1)",
         ),
-        &[("params[1]", p.user_id.as_str())],
+        &[("params[1]", user_id)],
         &params,
         true,
-        &p.user_id,
+        user_id,
     )
     .await
 }

@@ -23,7 +23,7 @@ use crate::{
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMessageRequest {
-    // Set exclusively by the private MCP listener after authenticating the App.
+    // Set exclusively by the private MCP listener after authenticating the MCP user.
     #[serde(skip)]
     pub(crate) mcp_app_name: Option<String>,
     pub id: Option<String>,
@@ -621,7 +621,7 @@ pub(crate) async fn create_message_impl(
 
     // プライベートチャンネル、Bot、またはゲストの場合、チャンネルに所属していなければ 404 で存在を隠蔽
     // （他人の UUID の存在漏洩防止のため冪等性チェックおよびアーカイブ確認より前に検証）
-    if channel.is_private || bot_actor || guest_actor {
+    if channel.is_private || bot_actor || guest_actor || payload.mcp_app_name.is_some() {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()

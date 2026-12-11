@@ -8,6 +8,7 @@ pub mod e2ee;
 pub mod events;
 pub mod files;
 pub mod management;
+pub mod mcp_oauth;
 pub mod oauth;
 pub mod resources;
 pub mod ui;
@@ -420,7 +421,6 @@ pub struct Principal {
     pub credential_id: String,
     pub installation_id: String,
     pub app_id: String,
-    pub app_name: String,
     pub user_id: String,
     pub bot_user_id: String,
     pub scopes: Vec<String>,
@@ -514,7 +514,7 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'app_name',a.name,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
+        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
         let v = rows
             .first()
             .ok_or_else(|| AppError::Unauthorized("Invalid or expired app token".into()))?;
@@ -527,7 +527,6 @@ impl FromRequestParts<AppState> for Principal {
             credential_id: v["credential_id"].as_str().unwrap().into(),
             installation_id: v["installation_id"].as_str().unwrap().into(),
             app_id: v["app_id"].as_str().unwrap().into(),
-            app_name: v["app_name"].as_str().unwrap().into(),
             user_id: v["user_id"].as_str().unwrap().into(),
             bot_user_id: v["bot_user_id"].as_str().unwrap().into(),
             scopes: serde_json::from_value(v["scopes"].clone())

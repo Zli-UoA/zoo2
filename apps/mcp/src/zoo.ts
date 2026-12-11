@@ -27,6 +27,10 @@ export function isAccessToken(value: string | undefined): value is string {
   return value?.length === 71 && /^zoo_at_[a-f0-9]{64}$/.test(value);
 }
 
+export function isMcpToken(value: string | undefined): value is string {
+  return value?.length === 75 && /^zoo_mcp_at_[a-f0-9]{64}$/.test(value);
+}
+
 export function readConfig(env: NodeJS.ProcessEnv) {
   const accessToken = env.ZOO_ACCESS_TOKEN;
   if (!isAccessToken(accessToken)) {
@@ -117,7 +121,7 @@ const botAuth = z.object({
 });
 
 export function createZoo(
-  config: ReturnType<typeof readConfig>,
+  config: ReturnType<typeof readConfig> & { oauth?: boolean },
   postUrl = config.baseUrl,
   requestSignal?: AbortSignal,
 ) {
@@ -125,16 +129,18 @@ export function createZoo(
   const writer = postUrl === config.baseUrl ? app : new ZooApp({
     baseUrl: postUrl, accessToken: config.accessToken, fetch: fetchZoo,
   });
-  let botCheck: Promise<z.infer<typeof botAuth>> | undefined;
+  const mcpAuth = z.object({ client_id: z.string().min(1).max(128), scopes: z.array(z.string()).max(3), expires_at: z.number().int().positive().optional() });
+  let botCheck: Promise<z.infer<typeof mcpAuth>> | undefined;
 
-  async function verifyBotToken(signal: AbortSignal) {
+  async function authenticate(signal: AbortSignal) {
     signal.throwIfAborted();
     // HTTP creates a Zoo client per request. Only stdio reuses the client across calls.
     botCheck ??= app.request("GET", "/auth", undefined, requestSignal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS))
       .then((result) => {
+        if (config.oauth) return mcpAuth.parse(result);
         const auth = botAuth.parse(result);
         if (auth.delegated) throw new ZooError(403, "Use a Bot App token. Delegated user tokens are unsupported.");
-        return auth;
+        return { client_id: auth.installation_id, scopes: auth.scopes };
       }).catch((error: unknown) => {
         botCheck = undefined;
         throw error;
@@ -150,7 +156,7 @@ export function createZoo(
     limit: number,
     signal: AbortSignal,
   ) {
-    await verifyBotToken(signal);
+    await authenticate(signal);
     const shapeParams: Record<string, string> = { log: "changes_only", replica: "full" };
     if (channelId) shapeParams.channel_id = channelId;
 
@@ -178,7 +184,7 @@ export function createZoo(
   }
 
   return {
-    verifyBotToken,
+    authenticate,
     async channels(limit: number, after: string | undefined, signal: AbortSignal) {
       const params: Record<string, string> = { subset__order_by: "id ASC" };
       if (after) {
@@ -221,7 +227,7 @@ export function createZoo(
     },
     async post(input: { channel_id: string; id: string; content: string; parent_id?: string }, signal: AbortSignal) {
       if (input.content.includes(config.accessToken)) throw new ToolError("Message content contains the App token.");
-      await verifyBotToken(signal);
+      await authenticate(signal);
       const result = postedMessage.safeParse(await writer.postMessage(input, signal));
       if (!result.success || result.data.id !== input.id || result.data.channel_id !== input.channel_id) {
         throw new ToolError("Zoo returned an unexpected result.");

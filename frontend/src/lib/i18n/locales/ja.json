@@ -1029,6 +1029,9 @@
       "disabled": "無効"
     },
     "consentTitle": "Appへのアクセス許可",
+    "mcpScopeChannels": "参加チャンネルの一覧を見る",
+    "mcpScopeRead": "参加チャンネルのメッセージを読む",
+    "mcpScopeWrite": "あなたの名前で投稿・返信する",
     "consentDescription": "このAppがあなたに代わって実行できる操作を選んでください。",
     "allow": "許可する",
     "cancel": "キャンセル",

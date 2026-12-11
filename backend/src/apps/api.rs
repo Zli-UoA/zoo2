@@ -37,29 +37,101 @@ pub fn router() -> Router<AppState> {
         .layer(axum::middleware::map_response(super::no_store))
 }
 
-/// This route belongs solely to the dedicated listener reachable from the Zoo MCP workload.
-pub fn mcp_write_router(state: AppState) -> Router {
+/// Only the MCP workloads can reach this listener. Browser consent uses AuthUser on the Zoo API.
+pub fn mcp_router(state: AppState) -> Router {
     Router::new()
+        .merge(super::mcp_oauth::public_routes())
+        .route("/api/apps/v1/auth", get(mcp_auth))
+        .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
         .route("/api/apps/v1/messages", post(create_mcp_message))
         .layer(axum::middleware::map_response(super::no_store))
         .with_state(state)
 }
 
+use super::mcp_oauth::McpUser;
+
+async fn mcp_auth(user: McpUser) -> Json<Value> {
+    Json(json!({"client_id": user.client, "scopes": user.scopes, "expires_at": user.expires_at}))
+}
+
+async fn mcp_shape(
+    State(state): State<AppState>,
+    user: McpUser,
+    Path(name): Path<String>,
+    Query(mut params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response, AppError> {
+    use crate::routes::shapes;
+    params
+        .retain(|name, _| !matches!(name.as_str(), "live" | "live_sse" | "experimental_live_sse"));
+    match name.as_str() {
+        "channels" => {
+            user.require("channels:read")?;
+            shapes::member_channels_shape(state, &user.actor.id, params).await
+        }
+        "messages" => {
+            user.require("messages:read")?;
+            let id = params
+                .get("channel_id")
+                .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?;
+            uuid::Uuid::parse_str(id)
+                .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
+            let mut db = state.db.clone();
+            let mut tx = db.transaction().await?;
+            let row = one(
+                &mut tx,
+                "SELECT json_build_object('encrypted',c.encrypted)::text
+                FROM channels c JOIN channel_user m ON m.channel_id=c.id
+                WHERE c.id=$1 AND m.user_id=$2 AND c.deleted_at IS NULL",
+                &[id, &user.actor.id],
+            )
+            .await?;
+            if row["encrypted"] == true {
+                return Err(crate::routes::e2ee_channels::apps_forbidden());
+            }
+            drop(tx);
+            params.insert("_app_metadata_allowed".into(), "false".into());
+            shapes::messages_shape(State(state), user.actor, Query(params)).await
+        }
+        _ => Err(AppError::NotFound("Unknown MCP shape".into())),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpPost {
+    id: String,
+    channel_id: String,
+    content: String,
+    parent_id: Option<String>,
+}
+
 async fn create_mcp_message(
     State(state): State<AppState>,
-    p: Principal,
-    Json(mut body): Json<m::CreateMessageRequest>,
+    user: McpUser,
+    Json(body): Json<McpPost>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    if p.delegated {
-        return Err(AppError::Forbidden("A Bot App token is required".into()));
-    }
-    if body.ciphertext.is_some() || body.epoch.is_some() {
-        return Err(AppError::BadRequest(
-            "MCP supports plain messages only".into(),
-        ));
-    }
-    body.mcp_app_name = Some(p.app_name.clone());
-    create_message(State(state), p, Json(body)).await
+    user.require("messages:write")?;
+    let payload = m::CreateMessageRequest {
+        mcp_app_name: Some(user.client_label),
+        id: Some(body.id),
+        channel_id: body.channel_id,
+        parent_id: body.parent_id,
+        content: body.content,
+        attachment_ids: None,
+        sensitive: false,
+        sensitive_attachment_ids: vec![],
+        kind: "message".into(),
+        broadcast: false,
+        metadata: None,
+        ciphertext: None,
+        epoch: None,
+        revision: None,
+        mentions: None,
+        forwarded_message_ids: None,
+    };
+    let (_, response) =
+        m::create_message_impl(state, user.actor, payload, true, None, None, None, None).await?;
+    Ok(response)
 }
 async fn auth(p: Principal) -> Json<Value> {
     Json(
@@ -291,7 +363,7 @@ async fn shape(
                 }
                 "channels" => {
                     p.require("channels:read")?;
-                    shapes::app_channels_shape(s, &p, params).await
+                    shapes::member_channels_shape(s, &p.user_id, params).await
                 }
                 "users" => {
                     p.require("users:read")?;

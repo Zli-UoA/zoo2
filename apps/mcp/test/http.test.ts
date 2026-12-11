@@ -6,10 +6,10 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createHttpServer, PUBLIC_ORIGIN, ZOO_BACKEND } from "../src/http.ts";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const reader = `zoo_at_${"a".repeat(64)}`;
-const writer = `zoo_at_${"b".repeat(64)}`;
+const reader = `zoo_mcp_at_${"a".repeat(64)}`;
+const writer = `zoo_mcp_at_${"b".repeat(64)}`;
 const delegated = `zoo_at_${"c".repeat(64)}`;
-const unknown = `zoo_at_${"d".repeat(64)}`;
+const unknown = `zoo_mcp_at_${"d".repeat(64)}`;
 const channelA = uuid(1);
 const mixedCaseId = "00000000-0000-4000-8000-00000000000B";
 const channelB = `URN:UUID:${mixedCaseId}`;
@@ -60,8 +60,7 @@ async function setup(t: TestContext) {
       if (authError === -1) return; // Simulate a backend that never answers.
       if (authError) return send(authError, details);
       return send(200, {
-        installation_id: readOnly ? installA : installB,
-        delegated: token === delegated,
+        client_id: readOnly ? installA : installB,
         scopes: readOnly ? ["channels:read", "messages:read"] : ["channels:read", "messages:read", "messages:write"],
       });
     }
@@ -178,13 +177,15 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
   assert.match(JSON.stringify(denied), /404/);
   const read = await b.callTool({ name: "zoo_get_messages", arguments: { channel_id: channelB } });
   assert.match(JSON.stringify(read), /\[redacted\]/);
-  assert.doesNotMatch(JSON.stringify(read), /zoo_at_/);
+  assert.doesNotMatch(JSON.stringify(read), /zoo_mcp_at_/);
 
   const post = { id: uuid(10), channel_id: channelB, content: "local mock" };
   const reply = { ...post, id: uuid(11), parent_id: parent };
-  const writeDenied = await a.callTool({ name: "zoo_post_message", arguments: post });
-  assert.equal(writeDenied.isError, true);
-  assert.match(JSON.stringify(writeDenied), /403/);
+  await assert.rejects(a.callTool({ name: "zoo_post_message", arguments: post }), /scope|403/i);
+  for (const args of [{ ...post, user_id: parent }, { ...post, content: " " }, { ...post, content: writer }]) {
+    const result = await b.callTool({ name: "zoo_post_message", arguments: args });
+    assert.equal(result.isError, true);
+  }
   for (const [name, args] of [["zoo_post_message", post], ["zoo_reply_to_message", reply]] as const) {
     const result = await b.callTool({ name, arguments: args });
     assert.notEqual(result.isError, true);
@@ -198,7 +199,7 @@ test("HTTP streams legacy POST replies and supports modern clients with isolated
   assert.ok(requests.every(({ path, origin, forwarded }) => path.startsWith(base) && !origin && !forwarded));
   assert.ok(requests.filter(({ path, token }) => path === `${base}/auth` && token === writer).length >= 5);
   blockedTokens.add(writer);
-  await assert.rejects(b.listTools(), /Invalid or expired Zoo App token/);
+  await assert.rejects(b.listTools(), /Invalid or expired MCP token|invalid_token/);
   assert.equal((await a.listTools()).tools.length, 4);
 });
 
@@ -209,7 +210,7 @@ test("HTTP gates hosts, paths, Origin, method, session headers, and body size be
     localFetch(`${local}${path}`, { method: "POST", body: requestBody, headers: { ...auth, ...extra } });
   assert.equal((await fetch(`${local}/healthz`)).status, 200);
   assert.equal((await fetch(`${local}/mcp`, { method: "POST", body, headers: auth })).status, 404);
-  for (const path of ["/api/apps/v1/auth", "/api", "/mcp/", "/mcp/sessions", "/.well-known/oauth-protected-resource/mcp"]) {
+  for (const path of ["/api/apps/v1/auth", "/api", "/mcp/", "/mcp/sessions", "/.well-known/other"]) {
     assert.equal((await send(path)).status, 404, path);
   }
   for (const origin of ["https://untrusted.invalid", "http://api.zli.chat", "https://api.zli.chat:444", "null"]) {
@@ -224,7 +225,7 @@ test("HTTP gates hosts, paths, Origin, method, session headers, and body size be
   assert.equal((await send("/mcp", { "mcp-session-id": "fake" })).status, 400);
   assert.equal((await send("/mcp", {}, " ".repeat(129 * 1024))).status, 413);
   assert.deepEqual(requests, []);
-  assert.equal(ZOO_BACKEND, "http://backend.zoo2.svc.cluster.local:8000");
+  assert.equal(ZOO_BACKEND, "http://backend-mcp.zoo2.svc.cluster.local:9465");
 });
 
 test("HTTP challenges request credentials and suppresses upstream auth error bodies", async (t) => {
@@ -236,21 +237,21 @@ test("HTTP challenges request credentials and suppresses upstream auth error bod
   for (const token of [undefined, "Basic abc", `Bearer ${reader}, Bearer ${writer}`]) {
     const response = await send(token);
     assert.equal(response.status, 401);
-    assert.equal(response.headers.get("www-authenticate"), "Bearer");
+    assert.match(response.headers.get("www-authenticate") ?? "", /resource_metadata=/);
   }
   assert.equal(requests.length, 0);
   const invalid = await send(`Bearer ${unknown}`);
   assert.equal(invalid.status, 401);
-  assert.equal(invalid.headers.get("www-authenticate"), 'Bearer error="invalid_token"');
+  assert.match(invalid.headers.get("www-authenticate") ?? "", /invalid_token/);
   assert.doesNotMatch(await invalid.text(), /zoo_at_|private upstream details/);
-  assert.equal((await send(`Bearer ${delegated}`)).status, 403);
+  assert.equal((await send(`Bearer ${delegated}`)).status, 401);
   setAuthError(429);
   const limited = await send(`Bearer ${reader}`);
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get("retry-after"), "60");
   setAuthError(500);
   assert.equal((await send(`Bearer ${writer}`)).status, 502);
-  assert.deepEqual(requests.map(({ path }) => path), Array(4).fill(`${base}/auth`));
+  assert.deepEqual(requests.map(({ path }) => path), Array(3).fill(`${base}/auth`));
 });
 
 test("HTTP authentication stops at the request deadline", { timeout: 20_000 }, async (t) => {

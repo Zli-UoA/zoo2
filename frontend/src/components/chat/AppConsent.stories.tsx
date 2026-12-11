@@ -96,3 +96,31 @@ export const InvalidRequest: Story = {
   }),
 };
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
+
+export const McpUserConsent: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/mcp/oauth/consent", () =>
+          HttpResponse.json({ name: "MCP", scopes: ["messages:read", "messages:write"] }),
+        ),
+      ],
+    },
+  },
+  beforeEach: () => {
+    const original = window.location.href;
+    const url = new URL(original);
+    url.searchParams.set("mcp", "1");
+    url.searchParams.set("scope", "messages:read messages:write");
+    window.history.replaceState(null, "", url);
+    return () => {
+      window.history.replaceState(null, "", original);
+    };
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("heading", { name: "MCP" })).toBeVisible();
+    await expect(
+      screen.getByRole("checkbox", { name: "あなたの名前で投稿・返信する" }),
+    ).toBeChecked();
+  }),
+};

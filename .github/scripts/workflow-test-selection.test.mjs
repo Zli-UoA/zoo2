@@ -129,7 +129,7 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['infra/db/compare-phone-work.py', ['ci-phone-query-budget']],
     ['infra/db/compare-search-work.py', ['ci-search-query-budget']],
     ['sdk/src/e2ee.ts', ['ci-github-bot', 'ci-mcp']],
-    ['apps/mcp/src/http.ts', ['ci-mcp']],
+    ['apps/mcp/src/http.ts', ['ci-frontend-auth-e2e', 'ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {
     const actual = Object.entries(selectWorkflows([path], readWorkflow)).filter(([, selected]) => selected).map(([name]) => name);

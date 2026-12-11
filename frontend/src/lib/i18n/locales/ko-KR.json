@@ -1029,6 +1029,9 @@
       "disabled": "비활성"
     },
     "consentTitle": "App 접근 허용",
+    "mcpScopeChannels": "참여한 채널 목록 보기",
+    "mcpScopeRead": "참여한 채널의 메시지 읽기",
+    "mcpScopeWrite": "내 이름으로 게시 및 답장하기",
     "consentDescription": "이 App이 회원님을 대신하여 수행할 수 있는 작업을 선택해 주세요.",
     "allow": "허용",
     "cancel": "취소",

@@ -1029,6 +1029,9 @@
       "disabled": "已停用"
     },
     "consentTitle": "授權 App",
+    "mcpScopeChannels": "睇已加入嘅頻道清單",
+    "mcpScopeRead": "讀已加入頻道嘅訊息",
+    "mcpScopeWrite": "用你嘅身份發出訊息同回覆",
     "consentDescription": "選擇呢個 App 可以代表你做啲乜。",
     "allow": "允許",
     "cancel": "取消",

@@ -185,16 +185,11 @@ test("legacy stdio handshake and tools/list require no Zoo connection", async (t
   assert.equal(client.getServerVersion()?.name, "zoo2");
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
-    "zoo_get_messages", "zoo_list_channels", "zoo_post_message", "zoo_reply_to_message",
+    "zoo_get_messages", "zoo_list_channels",
   ]);
   for (const tool of tools) {
-    const readOnly = ["zoo_get_messages", "zoo_list_channels"].includes(tool.name);
-    assert.equal(tool.annotations?.readOnlyHint, readOnly);
+    assert.equal(tool.annotations?.readOnlyHint, true);
     assert.equal(tool.annotations?.openWorldHint, true);
-    if (!readOnly) {
-      assert.equal(tool.annotations?.destructiveHint, false);
-      assert.equal(tool.annotations?.idempotentHint, true);
-    }
   }
   assert.deepEqual(zoo.requests, []);
 });
@@ -256,56 +251,28 @@ test("read-only token pages channels and messages over current stdio", async (t)
   assert.equal(sameTimeRequests.length, 1);
   assert.equal(sameTimeRequests[0].query.get("subset__limit"), "2");
 
-  checkedError(await client.callTool({ name: "zoo_post_message", arguments: {
-    channel_id: channel, id: uuid(20), content: "mock post",
-  } }), /403/);
-  assert.equal(zoo.posts.size, 0);
 });
 
-test("write tools keep explicit destinations and reuse the provided idempotency key", async (t) => {
+test("stdio does not expose writes even with a write-capable Bot token", async (t) => {
   const zoo = await mockZoo(t);
   const client = await connect(t, zoo.url, WRITE_TOKEN);
-  const post = { channel_id: channel, id: uuid(20), content: "mock post" };
-  const call = (name: string, args: Record<string, string>) => client.callTool({ name, arguments: args });
-  const first = await call("zoo_post_message", post);
-  assert.deepEqual(JSON.parse(resultText(first)), { id: post.id, channel_id: channel, parent_id: null });
-  const retry = await call("zoo_post_message", post);
-  assert.equal(resultText(retry), resultText(first));
-  checkedError(await call("zoo_post_message", { ...post, content: "different" }), /409/);
-  const reply = { ...post, id: uuid(21), parent_id: message };
-  assert.deepEqual(JSON.parse(resultText(await call("zoo_reply_to_message", reply))), {
-    id: reply.id, channel_id: channel, parent_id: olderMessage,
-  });
-  checkedError(await call("zoo_reply_to_message", { ...reply, id: uuid(22), parent_id: uuid(99) }), /404/);
-  checkedError(await call("zoo_post_message", { ...post, channel_id: encryptedChannel }), /403/);
-  checkedError(await call("zoo_post_message", { ...post, channel_id: archivedChannel }), /404/);
-  checkedError(await call("zoo_post_message", { ...post, channel_id: otherChannel }), /404/);
-  assert.deepEqual([...zoo.posts.values()], [post, reply]);
-  assert.ok(zoo.requests.every(({ method, path }) =>
-    (method === "GET" && path === `${base}/auth`) || (method === "POST" && path === `${base}/messages`)));
-  checkedError(await call("zoo_list_channels", {}), /403/);
-  checkedError(await call("zoo_get_messages", { channel_id: channel }), /403/);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(({ name }) => name).sort(), ["zoo_get_messages", "zoo_list_channels"]);
+  assert.equal(zoo.posts.size, 0);
 });
 
 test("rejects malformed inputs before contacting Zoo", async (t) => {
   const zoo = await mockZoo(t);
   const client = await connect(t, zoo.url, WRITE_TOKEN);
-  const post = { channel_id: channel, id: uuid(20), content: "mock post" };
   for (const [name, args] of [
     ["zoo_get_messages", { channel_id: "../users", limit: 10 }],
     ["zoo_get_messages", { channel_id: channel, limit: 51 }],
     ["zoo_get_messages", { channel_id: channel, before: { created_at: "NOW();", id: message } }],
     ["zoo_list_channels", { after: `${channel}\n` }],
-    ["zoo_post_message", { ...post, content: "  " }],
-    ["zoo_post_message", { ...post, content: "x".repeat(8_193) }],
-    ["zoo_post_message", { ...post, broadcast: true }],
-    ["zoo_post_message", { ...post, parent_id: message }],
-    ["zoo_reply_to_message", post],
   ] as const) {
     const result = await client.callTool({ name, arguments: args });
     assert.equal(result.isError, true, name);
   }
-  checkedError(await client.callTool({ name: "zoo_post_message", arguments: { ...post, content: WRITE_TOKEN } }), /contains the App token/);
   assert.deepEqual(zoo.requests, []);
 });
 

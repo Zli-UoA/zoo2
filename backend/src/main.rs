@@ -109,15 +109,18 @@ async fn main() -> anyhow::Result<()> {
             "MCP_INTERNAL_PORT must be separate from the public API port"
         );
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        let router = backend::apps::api::mcp_write_router(state);
+        let router = backend::apps::api::mcp_router(state.clone());
         Some(tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = mcp_stopped.wait_for(|stopped| *stopped).await;
-                })
-                .await
-            {
-                tracing::error!(%error, "MCP internal listener stopped");
+            let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = mcp_stopped.wait_for(|stopped| *stopped).await;
+            });
+            tokio::select! {
+                result = serve => {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "MCP internal listener stopped");
+                    }
+                }
+                () = backend::apps::mcp_oauth::cleanup(state) => {}
             }
         }))
     } else {
