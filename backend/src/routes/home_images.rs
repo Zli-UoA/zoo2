@@ -174,9 +174,11 @@ struct ThumbnailPresence {
 /// thumbnail removed by garbage collection or an operator is not served for long.
 const THUMBNAIL_PRESENT_TTL: Duration = Duration::from_secs(60 * 60);
 /// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so a
-/// replacement is detected by the `If-Match` check (and repaired) within this time.
+/// replacement is detected by the `If-Match` check (and repaired) on the first URL issued after
+/// this time. Expiry alone does not trigger a recheck.
 const THUMBNAIL_REPLACEABLE_TTL: Duration = Duration::from_secs(30);
-/// Missing, stale or unconfirmable thumbnails: short, so a repair shows up soon.
+/// Missing, stale or unconfirmable thumbnails: short, so the first URL issued after this time
+/// looks again and a repair shows up.
 const THUMBNAIL_ABSENT_TTL: Duration = Duration::from_secs(30);
 const THUMBNAIL_PRESENCE_CAPACITY: usize = 16_384;
 
