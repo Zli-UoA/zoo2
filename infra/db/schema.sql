@@ -2947,11 +2947,18 @@ RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
   SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
       SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji_image' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)
+  -- emoji_image / actor は apub_reactions の索引から after_id より後の投稿IDを batch 件まで取る。
+  -- emoji_image は同じ投稿に複数の連合ユーザーが付けるため、投稿IDごとに索引を引き直して重複を避ける。
+  SELECT 'message'::text,t.id FROM (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>after_id
+         AND EXISTS(SELECT 1 FROM messages m WHERE m.id=x.post_id) ORDER BY x.post_id LIMIT 1),1 WHERE scope_kind='emoji_image'
+       UNION ALL
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>r.id
+         AND EXISTS(SELECT 1 FROM messages m WHERE m.id=x.post_id) ORDER BY x.post_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL) t
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='actor' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target)
+  SELECT 'message'::text,t.id FROM (SELECT r.post_id AS id FROM apub_reactions r WHERE scope_kind='actor' AND r.actor_id=scope_target
+      AND r.post_id>after_id AND EXISTS(SELECT 1 FROM messages m WHERE m.id=r.post_id) ORDER BY r.post_id LIMIT batch) t
   UNION ALL
   SELECT 'notification',n.id FROM notification_events n WHERE n.source='channel' AND (
     (scope_kind='user_notifications' AND n.actor_id=scope_target) OR
@@ -4377,6 +4384,9 @@ ALTER TABLE apub_repost_recipients ADD COLUMN post_id text NOT NULL DEFAULT '';
 ALTER TABLE apub_repost_recipients ADD COLUMN private_counted boolean NOT NULL DEFAULT false;
 CREATE INDEX apub_blocked_actors ON apub_actors(id) WHERE blocked;
 CREATE INDEX apub_reaction_owner_post ON apub_reactions(post_id,user_id) WHERE user_id IS NOT NULL;
+-- 表示の再構築（display_scope_targets）が actor_id / 絵文字画像ID 単位で post_id>cursor のキーセットを引く索引。
+CREATE INDEX apub_reaction_actor_post ON apub_reactions(actor_id,post_id);
+CREATE INDEX apub_reaction_image_post ON apub_reactions((emoji->>'image_id'),post_id) WHERE emoji IS NOT NULL;
 CREATE INDEX apub_repost_owner_post ON apub_reposts(user_id,post_id) WHERE user_id IS NOT NULL;
 
 -- Explicit UTF-8 keeps keys independent of client_encoding; JSONB canonically
