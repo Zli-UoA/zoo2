@@ -896,3 +896,20 @@ describe("isCrowded", () => {
     expect(isCrowded(4)).toBe(true);
   });
 });
+
+describe("repeated snapshot", () => {
+  it("ignores a sample no newer than the last one", () => {
+    const q = new LinkQuality();
+    const r = feed(q, [{ lost: 0 }, { lost: 6 }]);
+    const again = sample({
+      at: r.end.at,
+      packetsSent: r.end.sent,
+      reports: { rv: { seq: r.end.at, fractionLost: 0.06 } },
+    });
+    expect(q.push(again)).toBeNull();
+    // One more bad sample steps down: the repeat did not count as a second one
+    expect(q.level).toBe("high");
+    feed(q, [{ lost: 6 }], r.end);
+    expect(q.level).toBe("medium");
+  });
+});

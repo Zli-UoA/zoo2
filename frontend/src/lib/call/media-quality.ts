@@ -352,6 +352,8 @@ export class LinkQuality {
 
   /** Feeds a sample. Returns the new send level when it changed. */
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
+    // The same snapshot again (stats shared with other readers, stats-cache.ts) says nothing new
+    if (this.prev && sample.at <= this.prev.at) return null;
     const prev = this.prev;
     this.prev = sample;
     // A new path has its own normal RTT: forget the old minimum. The RTT of the poll that sees the

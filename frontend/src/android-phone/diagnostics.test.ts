@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
+import { callStatsCache } from "../lib/call/stats-cache";
 import { collectPeerStats, iceServerKinds } from "./diagnostics";
 
 function fakePc(report: Record<string, unknown>[], state = "connected") {
@@ -51,6 +52,35 @@ describe("collectPeerStats", () => {
     expect(second[0].inbound_kbps).toBe(32);
     expect(second[0].outbound_kbps).toBe(30);
     expect(JSON.stringify(second)).not.toMatch(/192\.0\.2|198\.51\.100/);
+  });
+
+  it("dates a shared snapshot by when it was read, not by how long it waited", async () => {
+    let perf = 2_000;
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => perf);
+    try {
+      let resolve!: (r: unknown) => void;
+      const pc = {
+        connectionState: "connected",
+        iceConnectionState: "connected",
+        getStats: () => new Promise((r) => (resolve = r)),
+      } as unknown as RTCPeerConnection;
+      const previous = new Map<string, PeerStatsSample>([
+        ["b", { at: 1_000, bytesReceived: 0, bytesSent: 0 }],
+      ]);
+      // The send quality starts the read at 2.0 s; the diagnostics join at 2.1 s (wall clock 3.1 s)
+      const quality = callStatsCache.read(pc);
+      perf = 2_100;
+      const stats = collectPeerStats([["b", pc]], previous, 3_100);
+      // The read ends at 2.6 s
+      perf = 2_600;
+      resolve(report(8_000, 0));
+      await quality;
+      const [b] = await stats;
+      // Read at wall clock 3.0 s: 8,000 bytes over 2 seconds
+      expect(b.inbound_kbps).toBe(32);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("drops samples of peers that are gone and survives getStats failures", async () => {

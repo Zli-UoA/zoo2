@@ -5,6 +5,7 @@
  * 映像はエンジンの WebView の中で描き、Kotlin はその WebView を通話画面に埋め込む（PhoneWebView.kt）。
  * 画面共有は送らない（Android の WebView に getDisplayMedia がないため）。相手の画面共有は受けて出す。
  */
+import { callStatsCache, type StatsSnapshot } from "../lib/call/stats-cache";
 import type { AudioCallMedia } from "../lib/call/audio-media";
 import {
   effectiveLevel,
@@ -290,19 +291,19 @@ export class AndroidVideo {
       const changed: string[] = [];
       await Promise.all(
         peers.map(async ({ id, pc }) => {
-          let report: RTCStatsReport;
+          let snapshot: StatsSnapshot;
           try {
-            report = await pc.getStats();
+            // 診断と同じ時期に読むときは 1 回にまとめる（stats-cache.ts）
+            snapshot = await callStatsCache.read(pc);
           } catch {
             return;
           }
           if (!current() || !this.media.videoPeers().some((v) => v.id === id && v.pc === pc))
             return;
-          const items: Record<string, unknown>[] = [];
-          report.forEach((v) => items.push(v as Record<string, unknown>));
+          const items = snapshot.items;
           let quality = this.quality.get(pc);
           if (!quality) this.quality.set(pc, (quality = new LinkQuality()));
-          if (quality.push(sampleLink(items, now))) changed.push(id);
+          if (quality.push(sampleLink(items, snapshot.at))) changed.push(id);
         }),
       );
       if (!current()) return;
