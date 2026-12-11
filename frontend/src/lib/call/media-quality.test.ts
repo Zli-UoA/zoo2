@@ -916,9 +916,9 @@ describe("repeated snapshot", () => {
 
 describe("time-based hysteresis", () => {
   /** Feeds samples `every` ms apart with a new report each time. */
-  function feedEvery(q: LinkQuality, every: number, losses: number[], start = 0) {
-    let at = start;
-    let sent = (start / every) * 100;
+  /** Feeds samples `every` ms apart, each sending 100 packets; carries the totals on from `start`. */
+  function feedEvery(q: LinkQuality, every: number, losses: number[], start = { at: 0, sent: 0 }) {
+    let { at, sent } = start;
     for (const lost of losses) {
       at += every;
       sent += 100;
@@ -931,37 +931,63 @@ describe("time-based hysteresis", () => {
         }),
       );
     }
-    return at;
+    return { at, sent };
   }
   it("steps down after the same time, not the same number of polls", () => {
     const q = new LinkQuality();
     // At 1-second polls: the threshold is two 2-second polls less half a poll (3 s), so two bad seconds
     // are not enough and three are
-    const at = feedEvery(q, 1000, [0, 6, 6]);
+    const end = feedEvery(q, 1000, [0, 6, 6]);
     expect(q.level).toBe("high");
-    feedEvery(q, 1000, [6], at);
+    feedEvery(q, 1000, [6], end);
     expect(q.level).toBe("medium");
   });
   it("steps up after about 9 good seconds at 1-second polls", () => {
     const q = new LinkQuality();
-    let at = feedEvery(q, 1000, [0, 6, 6, 6]);
+    let end = feedEvery(q, 1000, [0, 6, 6, 6]);
     expect(q.level).toBe("medium");
     // 9 seconds: five 2-second polls less half a poll
-    at = feedEvery(
+    end = feedEvery(
       q,
       1000,
       Array.from({ length: 8 }, () => 0),
-      at,
+      end,
     );
     expect(q.level).toBe("medium");
-    feedEvery(q, 1000, [0], at);
+    feedEvery(q, 1000, [0], end);
     expect(q.level).toBe("high");
+  });
+  it("counts one failed step up once, even when two steps down follow it", () => {
+    const q = new LinkQuality();
+    let end = feedEvery(q, 1000, [0, 6, 6, 6]);
+    expect(q.level).toBe("medium");
+    end = feedEvery(
+      q,
+      1000,
+      Array.from({ length: 9 }, () => 0),
+      end,
+    );
+    expect(q.level).toBe("high");
+    // Two steps down within the failure window (high to medium at +3 s, medium to low at +6 s)
+    end = feedEvery(q, 1000, [6, 6, 6, 6, 6, 6], end);
+    expect(q.level).toBe("low");
+    // The wait doubled once (19 s), not twice (39 s)
+    end = feedEvery(
+      q,
+      1000,
+      Array.from({ length: 18 }, () => 0),
+      end,
+    );
+    expect(q.level).toBe("low");
+    feedEvery(q, 1000, [0], end);
+    expect(q.level).toBe("medium");
   });
   it("counts a sample after a long gap as one poll, not a long run", () => {
     const q = new LinkQuality();
-    feedEvery(q, 2000, [0]);
+    const end = feedEvery(q, 2000, [0]);
     // A throttled tab: the next poll comes 60 seconds later and is bad
-    feedEvery(q, 60_000, [6], 2000);
+    feedEvery(q, 60_000, [6], end);
+    expect(q.reading?.grade).toBe("bad");
     expect(q.level).toBe("high");
   });
 });

@@ -25,11 +25,15 @@ export const QUALITY_POLL_MS = 2000;
  * The hysteresis counts time, not polls, so the poll interval can change without changing how fast the
  * level moves. Each sample counts for the time since the previous one, at most one poll interval (a
  * sample after a long gap, a throttled tab say, is one observation, not a long run). The thresholds are
- * `n` polls less half a poll, so timer jitter neither adds nor drops a sample at the 2-second poll.
+ * fixed times, written as `n` 2-second polls less half of one (`polls`), so timer jitter neither adds nor
+ * drops a sample at the 2-second poll. They do not follow `QUALITY_POLL_MS`: a shorter poll only
+ * samples the same times more finely.
  */
 const MAX_SAMPLE_MS = QUALITY_POLL_MS;
+/** The poll the thresholds are written in. A fixed unit, not the timer's interval. */
+const THRESHOLD_POLL_MS = 2000;
 function polls(n: number): number {
-  return n * QUALITY_POLL_MS - QUALITY_POLL_MS / 2;
+  return n * THRESHOLD_POLL_MS - THRESHOLD_POLL_MS / 2;
 }
 /** Bad time before stepping down (about 4 seconds, two polls). */
 const DOWN_MS = polls(2);
@@ -37,7 +41,7 @@ const DOWN_MS = polls(2);
 const UP_POLLS = 5;
 const MAX_UP_POLLS = 40;
 /** A step down this soon (about 6 seconds) after a step up means the step up failed. */
-const FAILED_UP_MS = polls(3) + QUALITY_POLL_MS;
+const FAILED_UP_MS = polls(3) + THRESHOLD_POLL_MS;
 
 /** Same thresholds as `assessQuality` in call-diagnostics.ts, so the panel and the adaptation agree. */
 const LOSS_BAD = 0.03;
@@ -63,7 +67,7 @@ const GUARD_MS = polls(3);
 const RELEASE_POLLS = 5;
 const MAX_RELEASE_POLLS = 40;
 /** The guard coming back this soon (about 30 seconds) after a release means the release failed. */
-const FAILED_RELEASE_MS = polls(15) + QUALITY_POLL_MS;
+const FAILED_RELEASE_MS = polls(15) + THRESHOLD_POLL_MS;
 
 export interface LinkSample {
   at: number;
@@ -394,8 +398,11 @@ export class LinkQuality {
         this.badRun = 0;
         // Plain "bad" keeps a little video; only a severe link pauses the camera.
         this.level = step(this.level, 1, reading.grade === "severe" ? "paused" : "low");
-        if (this.level !== before && sample.at - this.upAt <= FAILED_UP_MS)
+        if (this.level !== before && sample.at - this.upAt <= FAILED_UP_MS) {
           this.upPolls = Math.min(MAX_UP_POLLS, this.upPolls * 2);
+          // One failed step up is counted once, however many steps down follow it in the window
+          this.upAt = -Infinity;
+        }
       }
     } else if (reading.pending) {
       // No new loss report and nothing else is bad: neither break a bad run nor extend a good one,
@@ -432,8 +439,10 @@ export class LinkQuality {
         // The video comes back from the bottom of the ladder
         this.level = "paused";
         this.goodRun = 0;
-        if (at - this.releaseAt <= FAILED_RELEASE_MS)
+        if (at - this.releaseAt <= FAILED_RELEASE_MS) {
           this.releasePolls = Math.min(MAX_RELEASE_POLLS, this.releasePolls * 2);
+          this.releaseAt = -Infinity;
+        }
       }
     } else if (reading.pending) {
       // No new loss report: keep both runs, as the ladder does
