@@ -11,6 +11,7 @@ import {
   planEncoding,
   UplinkBudget,
   LinkQuality,
+  type LinkReading,
   QUALITY_POLL_MS,
   sendsVideo,
   isCrowded,
@@ -295,10 +296,18 @@ export class AndroidVideo {
     const current = () => this.camera === camera;
     try {
       const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
+      const isVideoPeer = (id: string, pc: RTCPeerConnection) =>
+        this.media.videoPeers().some((v) => v.id === id && v.pc === pc);
       const now = performance.now();
       const changed: string[] = [];
+      // この回に新しく判定できた読み取り（予算に渡す）。取得に失敗した・同じ統計で無視した相手は入れない
+      const fresh: LinkReading[] = [];
+      // 映像のない相手も同じ上り回線を使うので、予算の判定のために回線を測る（設定をかけるのは映像の相手だけ）
+      const connected = this.media
+        .peerConnections()
+        .filter(([, pc]) => pc.connectionState === "connected");
       await Promise.all(
-        peers.map(async ({ id, pc }) => {
+        connected.map(async ([id, pc]) => {
           let snapshot: StatsSnapshot;
           try {
             // 診断と同じ時期に読むときは 1 回にまとめる（stats-cache.ts）
@@ -306,12 +315,15 @@ export class AndroidVideo {
           } catch {
             return;
           }
-          if (!current() || !this.media.videoPeers().some((v) => v.id === id && v.pc === pc))
+          if (!current() || !this.media.peerConnections().some(([i, p]) => i === id && p === pc))
             return;
           const items = snapshot.items;
           let quality = this.quality.get(pc);
           if (!quality) this.quality.set(pc, (quality = new LinkQuality()));
-          if (quality.push(sampleLink(items, snapshot.at))) changed.push(id);
+          const before = quality.reading;
+          const result = quality.push(sampleLink(items, snapshot.at));
+          if (quality.reading && quality.reading !== before) fresh.push(quality.reading);
+          if (result && isVideoPeer(id, pc)) changed.push(id);
         }),
       );
       if (!current()) return;
@@ -321,11 +333,7 @@ export class AndroidVideo {
       const count = this.encodingPeerCount();
       // 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
       // 全員の送信の上限を同じ割合で下げる（Web と同じ）
-      const readings = peers.flatMap(({ id }) => {
-        const reading = this.qualityOf(id)?.reading;
-        return reading ? [reading] : [];
-      });
-      const budgetChanged = this.budget.push(now, readings);
+      const budgetChanged = this.budget.push(now, fresh);
       const all = cpu !== this.cpuLimited || count !== this.lastCount || budgetChanged;
       this.cpuLimited = cpu;
       this.lastCount = count;

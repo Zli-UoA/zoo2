@@ -48,6 +48,7 @@ import {
   sendsVideo,
   type SendReason,
   LinkQuality,
+  type LinkReading,
   QUALITY_POLL_MS,
   sampleLink,
   type QualityLevel,
@@ -1607,6 +1608,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
       };
       show(track);
+      // 画面を差し替えたら、動きの判定は「静か」から数え直す。前の共有で動きが多いと判定していても、
+      // 新しい共有に動きの多い表をかけない（判定のやり直しは次のポーリング）
+      if (slot === "screen") screenMotionRef.current = false;
       // 接続中のピアが差し替えを拒んだら（交渉済みの条件に合わないなど）、全ピアを元の track に戻す。
       // 接続が閉じて差し替えが打ち切られたものは、拒否として扱わない
       let rejected = false;
@@ -1939,6 +1943,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
+        // この回に新しく判定できた読み取り（予算に渡す）。取得に失敗した・同じ統計で無視した相手は入れない
+        const fresh: LinkReading[] = [];
         const screen = localVideoRef.current.screen;
         // 画面の入力のコマ数。接続ごとの値は、その接続の送信の上限で頭打ちになるので、全接続から選ぶ
         const screenSources: { fps: number | null; maxFramerate?: number }[] = [];
@@ -1962,8 +1968,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             }
             const quality = (entry.quality ??= new LinkQuality());
             const before = quality.sendLevel;
+            const readingBefore = quality.reading;
             // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
             const result = quality.push(sampleLink(snapshot.items, snapshot.at));
+            if (quality.reading && quality.reading !== readingBefore) fresh.push(quality.reading);
             if (!result) return;
             changed.add(entry);
             // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ
@@ -1986,8 +1994,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const count = videoPeerCount();
         // 上り回線の予算: 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
         // 全員の送信の上限を同じ割合で下げる
-        const readings = entries.flatMap((e) => (e.quality?.reading ? [e.quality.reading] : []));
-        const budgetChanged = budget.push(now, readings);
+        const budgetChanged = budget.push(now, fresh);
         uplinkBudgetRef.current = budget.scale;
         // 画面の動き: 共有を始め直したら、文字の鮮明さを優先する状態から数え直す
         let motionChanged = false;
@@ -2004,6 +2011,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const stats = (screen as { stats?: { totalFrames?: number } | null }).stats;
           const fps = frames.push(now, stats?.totalFrames) ?? pickScreenFps(screenSources);
           if (motion.push(now, fps)) motionChanged = true;
+          // setLocalVideo が差し替えで「静か」に戻したあと、同じ track に巻き戻したときも判定に合わせ直す
+          if (screenMotionRef.current !== motion.motion) motionChanged = true;
         }
         if (motionChanged && screen) {
           screenMotionRef.current = motion.motion;
