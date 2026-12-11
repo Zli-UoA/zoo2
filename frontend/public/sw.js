@@ -547,13 +547,34 @@ async function handleAvatar(request, keepAlive) {
 // （src/lib/pwa/attachment-image-cache.ts）。取得を始める前にキャッシュを開いておくので、取得中に
 // 消されたら、書き込み先は消したキャッシュ（名前のない古いもの）になり、残らない。
 // 暗号化した添付はここを通らない（本文は暗号文で、画像として読み込まない）。
+//
+// キャッシュには、本体のほかに印を2種類置く（どちらもページが書く。src/lib/pwa/attachment-image-cache.ts）。
+// - 所有者の印: ログイン中のページが置く。印のないキャッシュ（ログアウトで消えた後に作られたもの）には
+//   保存も配信もしない。ログアウト後も開いたままの別タブが、旧セッションの URL で保存し直さないようにする。
+// - 削除の印: `/url` が 403/404 を返した添付に置く。印のある添付は、取得中だったものも含めて保存も配信もしない。
 const ATTACHMENT_IMAGE_CACHE = "zoo-attachment-images-v1";
 const ATTACHMENT_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const ATTACHMENT_IMAGE_MAX_ENTRIES = 256;
 const ATTACHMENT_IMAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTACHMENT_IMAGE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const ATTACHMENT_IMAGE_PATH = /\/attachments\/[0-9a-f-]{36}\/[0-9a-f-]{36}(\.thumbnail\.webp)?$/i;
+const ATTACHMENT_IMAGE_META = "https://zoo-attachment-images.invalid/";
+const ATTACHMENT_IMAGE_OWNER = `${ATTACHMENT_IMAGE_META}owner`;
+const ATTACHMENT_IMAGE_FORGOTTEN = `${ATTACHMENT_IMAGE_META}forgotten/`;
+const ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS = 60 * 60 * 1000;
 let attachmentImagesPrunedAt = 0;
+
+function attachmentImageId(key) {
+  return new URL(key).pathname
+    .split("/")
+    .pop()
+    .replace(/\.thumbnail\.webp$/i, "")
+    .toLowerCase();
+}
+
+async function isForgottenAttachmentImage(cache, key) {
+  return !!(await cache.match(`${ATTACHMENT_IMAGE_FORGOTTEN}${attachmentImageId(key)}`));
+}
 
 function attachmentImageKey(raw) {
   try {
@@ -584,23 +605,41 @@ function isFreshAttachmentImage(response, now) {
   return now - Number(response.headers.get("x-zoo-cached-at")) < ATTACHMENT_IMAGE_MAX_AGE_MS;
 }
 
-/** 件数の上限を超えた分と、7 日を過ぎた分を消す。期限の確認は 1 時間に 1 回まで。 */
-async function pruneAttachmentImages(cache) {
-  const keys = await cache.keys();
+/** 件数の上限を超えた本体を、古いものから消す（印は数えない）。 */
+async function capAttachmentImages(cache) {
+  const keys = (await cache.keys()).filter(
+    (request) => !request.url.startsWith(ATTACHMENT_IMAGE_META),
+  );
   for (const old of keys.slice(0, Math.max(0, keys.length - ATTACHMENT_IMAGE_MAX_ENTRIES)))
     await cache.delete(old);
+}
+
+/**
+ * 7 日を過ぎた本体と、1 時間を過ぎた削除の印を消す。保存の有無にかかわらず、要求のたびに呼び、
+ * 1 時間に 1 回まで実行する（SW の起動直後の最初の要求では必ず実行する）。
+ */
+async function pruneExpiredAttachmentImages(cache) {
   const now = Date.now();
   if (now - attachmentImagesPrunedAt < ATTACHMENT_IMAGE_PRUNE_INTERVAL_MS) return;
   attachmentImagesPrunedAt = now;
-  for (const key of keys) {
+  for (const key of await cache.keys()) {
+    if (key.url === ATTACHMENT_IMAGE_OWNER) continue;
     const response = await cache.match(key);
-    if (response && !isFreshAttachmentImage(response, now)) await cache.delete(key);
+    if (!response) continue;
+    const expired = key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)
+      ? now - Number(response.headers.get("x-zoo-cached-at")) >= ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS
+      : !isFreshAttachmentImage(response, now);
+    if (expired) await cache.delete(key);
   }
 }
 
 /** 上限まで読めたら本体を返す。上限を超えたら読むのをやめて null。 */
 async function boundedAttachmentBytes(response) {
-  if (Number(response.headers.get("content-length")) > ATTACHMENT_IMAGE_MAX_BYTES) return null;
+  if (Number(response.headers.get("content-length")) > ATTACHMENT_IMAGE_MAX_BYTES) {
+    // 読まない複製は、表示側が読み進めるあいだ本体を溜め続けるので、すぐに止める。
+    void response.body?.cancel().catch(() => {});
+    return null;
+  }
   const reader = response.body?.getReader();
   if (!reader) return null;
   const chunks = [];
@@ -627,6 +666,12 @@ async function boundedAttachmentBytes(response) {
 async function rememberAttachmentImage(cache, key, response) {
   const bytes = await boundedAttachmentBytes(response).catch(() => null);
   if (!bytes?.byteLength) return;
+  // 取得中に削除の印が付いた添付と、取得中に所有者の印が消えたキャッシュには書かない。
+  if (
+    !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
+    (await isForgottenAttachmentImage(cache, key))
+  )
+    return;
   await cache.put(
     key,
     new Response(bytes, {
@@ -637,7 +682,7 @@ async function rememberAttachmentImage(cache, key, response) {
       },
     }),
   );
-  await pruneAttachmentImages(cache);
+  await capAttachmentImages(cache);
 }
 
 async function handleAttachmentImage(request, key, keepAlive) {
@@ -645,6 +690,14 @@ async function handleAttachmentImage(request, key, keepAlive) {
   if (attachmentSignatureExpiresAt(request.url) <= Date.now()) return fetch(request);
   // 取得を始める前に開いておく（取得中にログアウトで消されたら、消したキャッシュに書いて残さない）。
   const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
+  keepAlive(pruneExpiredAttachmentImages(cache).catch(() => {}));
+  // ログイン中のページが印を置いていないキャッシュ（ログアウト後）と、削除の印のある添付は、
+  // 覚えも返しもせず、そのまま取る。
+  if (
+    !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
+    (await isForgottenAttachmentImage(cache, key))
+  )
+    return fetch(request);
   const previous = await cache.match(key);
   if (previous && isFreshAttachmentImage(previous, Date.now())) return previous;
   const response = await fetch(request.url, {

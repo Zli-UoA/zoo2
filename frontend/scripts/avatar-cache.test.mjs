@@ -21,10 +21,20 @@ const pictures = [
 let version = 0;
 let recoveryReady = false;
 const imageRequests = [];
-let releaseSlow = () => {};
-const slowResponse = new Promise((resolve) => {
-  releaseSlow = resolve;
-});
+const slowIds = {
+  forget: "44444444-4444-4444-8444-444444444444",
+  logout: "55555555-5555-4555-8555-555555555555",
+};
+const slowGates = new Map(
+  Object.values(slowIds).map((id) => {
+    let release = () => {};
+    const promise = new Promise((resolve) => {
+      release = resolve;
+    });
+    return [id, { promise, release }];
+  }),
+);
+const releaseSlow = (id) => slowGates.get(id).release();
 const largePicture = Buffer.alloc(3 * 1024 * 1024);
 const imageServer = http.createServer(async (request, response) => {
   imageRequests.push({ url: request.url, cookie: request.headers.cookie });
@@ -35,7 +45,7 @@ const imageServer = http.createServer(async (request, response) => {
     response.end(Buffer.concat([pictures[1], largePicture]));
     return;
   }
-  if (request.url.includes("/44444444-4444-4444-8444-444444444444")) await slowResponse;
+  for (const [id, gate] of slowGates) if (request.url.includes(`/${id}`)) await gate.promise;
   response.setHeader("Content-Type", "image/png");
   response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   if (!request.url.startsWith("/no-cors")) response.setHeader("Access-Control-Allow-Origin", "*");
@@ -224,92 +234,122 @@ try {
   const requestsFor = (path) =>
     imageRequests.filter((request) => request.url.startsWith(path)).length;
   const attachmentRequests = () => requestsFor(attachmentPath);
+  // 印（所有者・削除）を除いた、覚えている画像の数。
   const cachedAttachments = () =>
     page.evaluate(async () =>
       (await caches.has("zoo-attachment-images-v1"))
-        ? (await (await caches.open("zoo-attachment-images-v1")).keys()).length
+        ? (await (await caches.open("zoo-attachment-images-v1")).keys()).filter(
+            (request) => !request.url.startsWith("https://zoo-attachment-images.invalid/"),
+          ).length
         : 0,
     );
-  const waitForCached = (count) =>
-    page.waitForFunction(
-      async (expected) =>
-        (await caches.has("zoo-attachment-images-v1")) &&
-        (await (await caches.open("zoo-attachment-images-v1")).keys()).length === expected,
-      count,
+  const waitForCached = async (count) => {
+    const deadline = Date.now() + 10_000;
+    while ((await cachedAttachments()) !== count) {
+      if (Date.now() > deadline) throw new Error(`expected ${count} cached attachment images`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const pageCall = (name, ...args) =>
+    page.evaluate(
+      async ([fn, values]) => {
+        const module = await import("/attachment-image-cache.js");
+        await module[fn](...values);
+      },
+      [name, args],
     );
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
+  // 要求がストレージに届くまで待つ（届かなければ失敗させる）。
+  const waitForRequest = async (path) => {
+    const deadline = Date.now() + 10_000;
+    while (requestsFor(path) === 0) {
+      if (Date.now() > deadline) throw new Error(`no request for ${path}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  // ログイン中の印がなければ、覚えない。
+  assert.equal(await loadAttachment("anonymous"), 96);
+  await settle();
+  assert.equal(await cachedAttachments(), 0, "images are not kept without the owner mark");
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
   assert.equal(await loadAttachment("first"), 96);
-  assert.equal(attachmentRequests(), 1);
+  assert.equal(attachmentRequests(), 2);
   await waitForCached(1);
   assert.equal(await loadAttachment("second"), 96);
-  assert.equal(attachmentRequests(), 1, "a re-signed URL reuses the cached attachment image");
+  assert.equal(attachmentRequests(), 2, "a re-signed URL reuses the cached attachment image");
   // 期限切れの署名付き URL には、覚えた本体を返さない（ストレージへそのまま送る）。
   await loadAttachment("expired", { issuedOffset: -600, expires: 300 });
-  assert.equal(attachmentRequests(), 2, "an expired signature is not served from the cache");
-  // `/url` が 403/404 を返した添付は、覚えた画像を消して取り直す。
-  await page.evaluate(async (id) => {
-    const { forgetAttachmentImages } = await import("/attachment-image-cache.js");
-    await forgetAttachmentImages(id);
-  }, attachmentId);
+  assert.equal(attachmentRequests(), 3, "an expired signature is not served from the cache");
+  // `/url` が 403/404 を返した添付は、覚えた画像を消し、その後も覚えない。
+  await pageCall("forgetAttachmentImages", attachmentId);
   assert.equal(await cachedAttachments(), 0);
   assert.equal(await loadAttachment("third"), 96);
-  assert.equal(attachmentRequests(), 3, "a forgotten attachment is fetched again");
+  assert.equal(attachmentRequests(), 4, "a forgotten attachment is fetched again");
+  await settle();
+  assert.equal(await cachedAttachments(), 0, "a forgotten attachment is not kept again");
+  // 署名のない URL は覚えない。
+  const otherPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/66666666-6666-4666-8666-666666666666`;
+  await loadImage(`${imageOrigin}${otherPath}`);
+  await settle();
+  assert.equal(await cachedAttachments(), 0);
+  assert.equal(await loadImage(signed(otherPath, "other")), 96);
   await waitForCached(1);
-  // 署名のない URL・添付のパスでない URL は覚えない。
-  await loadImage(`${imageOrigin}${attachmentPath}`);
-  assert.equal(await cachedAttachments(), 1);
   // 上限（2 MiB）を超える原本は、1 回だけ取って表示し、覚えない。
   const largePath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333`;
   await loadImage(signed(largePath, "large"));
   assert.equal(requestsFor(largePath), 1, "a large original is fetched once");
+  await settle();
+  assert.equal(await cachedAttachments(), 1);
+  // 取得中に削除の印が付いた添付は、届いても書き込まない。
+  const forgottenPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.forget}`;
+  const forgottenLoad = loadImage(signed(forgottenPath, "slow"));
+  await waitForRequest(forgottenPath);
+  await pageCall("forgetAttachmentImages", slowIds.forget);
+  releaseSlow(slowIds.forget);
+  assert.equal(await forgottenLoad, 96);
+  await settle();
+  assert.equal(
+    await cachedAttachments(),
+    1,
+    "a fetch started before a per-attachment forget does not refill the cache",
+  );
   // 取得中にログアウト（キャッシュの削除）が終わったら、届いた画像を書き込まない。
-  const slowPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444`;
+  const slowPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.logout}`;
   const slowLoad = loadImage(signed(slowPath, "slow"));
-  await new Promise((resolve) => {
-    const timer = setInterval(() => {
-      if (requestsFor(slowPath) > 0) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 20);
-  });
-  await page.evaluate(async () => {
-    const { clearAttachmentImageCache } = await import("/attachment-image-cache.js");
-    await clearAttachmentImageCache();
-  });
-  releaseSlow();
+  await waitForRequest(slowPath);
+  await pageCall("clearAttachmentImageCache");
+  releaseSlow(slowIds.logout);
   assert.equal(await slowLoad, 96);
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await settle();
   assert.equal(
     await cachedAttachments(),
     0,
     "a fetch started before logout does not refill the cache",
   );
+  // ログアウト後も開いたままのタブが、まだ有効な URL で画像を読んでも覚えない。
+  assert.equal(await loadAttachment("after-logout"), 96);
+  await settle();
+  assert.equal(await cachedAttachments(), 0, "an old tab does not refill the cache after logout");
+  // 同じアカウントでログインし直すと、また覚える。
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
+  assert.equal(await loadImage(signed(otherPath, "again")), 96);
+  await waitForCached(1);
   // アカウント切替では全部消す。
-  assert.equal(await loadAttachment("fourth"), 96);
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
+  assert.equal(await cachedAttachments(), 0);
+  assert.equal(await loadImage(signed(otherPath, "bob")), 96);
   await waitForCached(1);
-  await page.evaluate(async () => {
-    const { forgetAttachmentImagesOfOtherAccount } = await import("/attachment-image-cache.js");
-    await forgetAttachmentImagesOfOtherAccount("alice");
-  });
-  assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
-  assert.equal(await loadAttachment("fifth"), 96);
-  await waitForCached(1);
-  await page.evaluate(async () => {
-    const { forgetAttachmentImagesOfOtherAccount, clearAttachmentImageCache } =
-      await import("/attachment-image-cache.js");
-    // 同じアカウントのままなら消さない。
-    await forgetAttachmentImagesOfOtherAccount("alice");
-    if (!(await caches.has("zoo-attachment-images-v1")))
-      throw new Error("cleared for same account");
-    await clearAttachmentImageCache();
-  });
+  // 同じアカウントのままなら消さない。
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
+  assert.equal(await cachedAttachments(), 1, "the same account keeps its images");
+  await pageCall("clearAttachmentImageCache");
   assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
   assert.deepEqual(errors, []);
   console.log(
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, expired-signature bypass, per-attachment forget, size cap, logout race and account-switch clear passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, expired-signature bypass, per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
   );
 } finally {
   await browser.close();

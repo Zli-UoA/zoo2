@@ -166,7 +166,7 @@ export function OfflineProvider({
     if (canUseCollections) enableFeedCache(namespace);
   }, [canUseCollections, namespace]);
 
-  // アカウントを切り替えたら、前のアカウントで覚えた添付画像を消す（#945）。
+  // アカウントを切り替えたら、前のアカウントで覚えた添付画像を消し、今のアカウントの印を置く（#945）。
   useEffect(() => {
     if (canUseCollections && namespace !== "anonymous")
       void forgetAttachmentImagesOfOtherAccount(namespace);
