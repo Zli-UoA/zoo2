@@ -54,7 +54,7 @@ status=0
 ) || status=$?
 
 if [[ "$status" -ne 0 ]]; then
-  echo "画面の撮影に失敗しました（xcodebuild の終了コード $status）。結果: $result" >&2
+  echo "画面の撮影に失敗しました（xcodebuild の終了コード ${status}）。結果: $result" >&2
   exit "$status"
 fi
 missing=()
@@ -91,4 +91,4 @@ for name in "${names[@]}"; do
   mv -f "$tmp" "$dest"
 done
 rm -rf "$stage"
-echo "撮影した画像: ${#names[@]} 枚（$out）"
+echo "撮影した画像: ${#names[@]} 枚（${out}）"
