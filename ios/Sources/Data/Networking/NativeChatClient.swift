@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 struct NativeChatClient: ChatClient {
@@ -231,9 +232,14 @@ struct NativeChatClient: ChatClient {
         return try await cachedGet(path, channelID: id, allowCached: allowCached)
     }
     func attachmentURL(id: String) async throws -> URL {
-        let result: Envelope<AttachmentDownload> = try await api.get("api/attachments/\(try segment(id))/url")
-        guard let url = result.data.url else { throw ZooError.invalidResponse }
+        guard let url = try await attachmentLinks(id: id).url else { throw ZooError.invalidResponse }
         return url
+    }
+
+    /// `GET /api/attachments/{id}/url`。原本と、あれば縮小版の署名付き URL。
+    private func attachmentLinks(id: String) async throws -> AttachmentDownload {
+        let result: Envelope<AttachmentDownload> = try await api.get("api/attachments/\(try segment(id))/url")
+        return result.data
     }
 
     func appFileURL(id: String) async throws -> URL {
@@ -256,9 +262,22 @@ struct NativeChatClient: ChatClient {
 
     func attachmentData(_ attachment: MessageAttachment, channelID: String? = nil, reload: Bool = false) async throws -> Data {
         if let fileID = attachment.encryptedFileID {
-            // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はキャッシュに書かない。
+            // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はディスクに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()
+            // 復号済みの平文がメモリにあれば、閲覧権限だけを確かめて使う（暗号文の取得と復号をやり直さない。#945）。
+            if !reload, let sync, let channelID, let version,
+               let plaintext = sync.decryptedAttachment(attachmentID: attachment.id, fileID: fileID, channelID: channelID, version: version) {
+                do { _ = try await attachmentLinks(id: attachment.id) }
+                catch {
+                    if case ZooError.rejected(let status, _) = error, [401, 403, 404, 410].contains(status) {
+                        sync.forgetDecryptedAttachment(attachmentID: attachment.id)
+                    }
+                    throw error
+                }
+                try sync.check(channelID: channelID, channelVersion: version)
+                return plaintext
+            }
             let ciphertext: Data
             if let sync, let channelID, let version {
                 ciphertext = try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: false) {
@@ -271,6 +290,9 @@ struct NativeChatClient: ChatClient {
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             guard let data = EncryptedAttachmentFiles.shared.decrypt(ciphertext, id: fileID) else {
                 throw ZooError.rejected(422, "この添付は復号できませんでした。")
+            }
+            if let sync, let channelID, let version {
+                sync.rememberDecryptedAttachment(data, attachmentID: attachment.id, fileID: fileID, channelID: channelID, version: version)
             }
             return data
         }
@@ -289,30 +311,65 @@ struct NativeChatClient: ChatClient {
         }
     }
 
+    func attachmentPreviewImage(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> UIImage {
+        // 暗号化した添付・チャンネルの分からない添付・画像でない添付は、従来どおり原本からデコードする。
+        guard attachment.encryptedFileID == nil, attachment.isImage, let sync, let channelID else {
+            return try await AttachmentThumbnail.image(attachmentData(attachment, channelID: channelID, reload: reload))
+        }
+        _ = try segment(attachment.id)
+        _ = try segment(channelID)
+        let version = sync.channelVersion(channelID)
+        try sync.check(channelID: channelID, channelVersion: version)
+        // 会話の開き直し・スクロールで戻ったときは、デコード済みの画像を使う（#945）。
+        if !reload, let image = sync.previewImage(attachmentID: attachment.id, channelID: channelID, version: version) {
+            return image
+        }
+        let data = try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: reload,
+                                                  variant: .thumbnail) {
+            try await cachedAttachmentData(attachment, channelID: channelID, sync: sync, version: version, reload: reload,
+                                           variant: .thumbnail)
+        }
+        let image = try await AttachmentThumbnail.image(data)
+        try sync.check(channelID: channelID, channelVersion: version)
+        sync.rememberPreviewImage(image, attachmentID: attachment.id, channelID: channelID, version: version)
+        return image
+    }
+
     private func downloadAttachment(id: String) async throws -> Data {
         let url = try await attachmentURL(id: id)
         try Task.checkCancellation()
         return try await attachmentData(from: url)
     }
 
+    /// `variant` が `.thumbnail` のときは、縮小版の保存済みファイル → 原本の保存済みファイル → サーバーの縮小版
+    /// （`thumbnail_url`）→ 原本の順に使う。縮小版のない画像（小さい画像など）は原本を取り、原本として保存する。
     private func cachedAttachmentData(_ attachment: MessageAttachment, channelID: String, sync: SyncSession,
-                                      version: UUID, reload: Bool) async throws -> Data {
-        let cached = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: reload)
+                                      version: UUID, reload: Bool, variant: AttachmentVariant = .original) async throws -> Data {
+        let cached = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: reload, variant: variant)
         try sync.check(channelID: channelID, channelVersion: version)
         if let cached { return cached }
-        let url: URL
-        do { url = try await attachmentURL(id: attachment.id) }
+        if variant == .thumbnail, !reload,
+           let original = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: false) {
+            try sync.check(channelID: channelID, channelVersion: version)
+            return original
+        }
+        let links: AttachmentDownload
+        do { links = try await attachmentLinks(id: attachment.id) }
         catch {
             try sync.check(channelID: channelID, channelVersion: version)
             if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 {
+                // 原本と縮小版の保存済みファイルを、どちらも消す。
                 _ = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: true)
             }
             throw error
         }
         try sync.check(channelID: channelID, channelVersion: version)
+        let thumbnail = variant == .thumbnail ? links.thumbnailURL : nil
+        guard let url = thumbnail ?? links.url else { throw ZooError.invalidResponse }
         let data = try await attachmentData(from: url)
         try sync.check(channelID: channelID, channelVersion: version)
-        try await sync.storeAttachment(data, attachment: attachment, channelID: channelID, version: version)
+        try await sync.storeAttachment(data, attachment: attachment, channelID: channelID, version: version,
+                                       variant: thumbnail == nil ? .original : .thumbnail)
         try sync.check(channelID: channelID, channelVersion: version)
         return data
     }
