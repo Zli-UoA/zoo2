@@ -175,8 +175,8 @@ struct ThumbnailPresence {
 const THUMBNAIL_PRESENT_TTL: Duration = Duration::from_secs(60 * 60);
 /// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so the
 /// first URL issued after this time checks the original again with `If-Match`; on a mismatch that
-/// response carries no thumbnail URL and a repair is started in the background (unless another
-/// repair is running). Expiry alone does not trigger a recheck.
+/// response carries no thumbnail URL, and the thumbnail is regenerated in the background when a
+/// repair can be started. Expiry alone does not trigger a recheck.
 const THUMBNAIL_REPLACEABLE_TTL: Duration = Duration::from_secs(30);
 /// Missing, stale or unconfirmable thumbnails: short, so the first URL issued after this time
 /// looks again and a repair shows up.
