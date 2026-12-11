@@ -77,7 +77,7 @@ test('zip reader extracts only safe PNG names and enforces limits', () => {
   ]);
   const {images, skipped} = extractImages(archive, android, config);
   assert.deepEqual([...images.keys()].sort(), ['home-light.png', 'stored.png']);
-  assert.deepEqual(skipped, [shot('not-png.png')]);
+  assert.deepEqual(skipped, ['not-png.png']);
   assert.equal(imageName(shot('nested/dir/a.png'), android), 'nested/dir/a.png');
   assert.equal(imageName(shot('.hidden.png'), android), null);
   assert.equal(imageName('other/a.png', android), null);
@@ -96,9 +96,14 @@ const images = entries => new Map(Object.entries(entries).map(([name, text]) => 
 
 test('diff and plan prefer changed images and respect the image limit', () => {
   const diff = diffImages(images({a: '1', b: '2', c: 'new', d: 'new'}), images({a: '1', b: 'old', e: 'gone'}));
-  assert.deepEqual(diff, {changed: ['b'], added: ['c', 'd'], removed: ['e'], unchanged: 1});
+  assert.deepEqual(diff, {changed: ['b'], added: ['c', 'd'], removed: ['e'], unchanged: 1, removedUnknown: false});
   assert.deepEqual(planImages(diff, 2), {changed: ['b'], added: ['c'], omitted: 1});
-  assert.deepEqual(diffImages(images({a: '1'}), null), {changed: [], added: ['a'], removed: [], unchanged: 0});
+  assert.deepEqual(diffImages(images({a: '1'}), null), {changed: [], added: ['a'], removed: [], unchanged: 0, removedUnknown: false});
+  // 比較対象外の名前は、どの区分にも入れない。撮影の完了を確かめられない実行では、削除を判定しない。
+  const excluded = diffImages(images({a: '1', big: 'x'}), images({a: '2', big: 'y', huge: 'z'}), {excluded: new Set(['big', 'huge'])});
+  assert.deepEqual(excluded, {changed: ['a'], added: [], removed: [], unchanged: 0, removedUnknown: false});
+  const partial = diffImages(images({a: '2'}), images({a: '1', b: '1'}), {judgeRemoved: false});
+  assert.deepEqual(partial, {changed: ['a'], added: [], removed: [], unchanged: 0, removedUnknown: true});
 });
 
 test('comment sections are replaced in place and other sources are kept', () => {
@@ -272,4 +277,43 @@ test('cleanup squashes the branch and notes removed images in the comment', asyn
   assert.deepEqual(state.calls.at(-1), {force: true});
   assert.match(state.comments[0].body, /PR を閉じたため/);
   assert.doesNotMatch(state.comments[0].body, /<img/);
+});
+
+test('failed runs post changed images but do not report removals', async () => {
+  const {github, state} = fakeGitHub({
+    artifacts: {100: [artifact(1)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old', 'later.png': 'x'})},
+  });
+  await publish({github, context: context(runPayload({conclusion: 'failure'})), core: core(), config});
+  const body = state.comments[0].body;
+  assert.match(body, /変更 1・追加 0・削除 0/);
+  assert.match(body, /削除は判定していません/);
+  assert.doesNotMatch(body, /later\.png/);
+});
+
+test('rate limits fail the job instead of being treated as missing permission', async () => {
+  const {github} = fakeGitHub({artifacts: {100: [artifact(1)]}, zips: {1: androidZip({'a.png': '1'})}, baselineRuns: []});
+  github.rest.git.createBlob = async () => { throw Object.assign(new Error('API rate limit exceeded'), {status: 403, response: {headers: {'x-ratelimit-remaining': '0'}}}); };
+  await assert.rejects(publish({github, context: context(runPayload()), core: core(), config}), /rate limit/);
+});
+
+test('a failed comment update keeps the images the comment still shows', async () => {
+  const zips = {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'}), 3: androidZip({'home.png': 'newer'})};
+  const {github, state} = fakeGitHub({artifacts: {100: [artifact(1)], 101: [artifact(3)], 900: [artifact(2)]}, zips});
+  await publish({github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  github.rest.issues.updateComment = async () => { throw Object.assign(new Error('Server Error'), {status: 500}); };
+  await assert.rejects(publish({github, context: context(runPayload({id: 101})), core: core(), config, now: new Date('2026-12-13T00:00:00Z')}), /Server Error/);
+  const files = [...state.branch.files.keys()];
+  assert.ok(files.some(p => p.startsWith('pr/7/android/2026-12-12-100-1/')), 'images referenced by the comment remain');
+  assert.ok(files.some(p => p.startsWith('pr/7/android/2026-12-13-101-1/')));
+});
+
+test('cleanup keeps images whose comment could not be updated and fails for a retry', async () => {
+  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-12-1-1/after/a.png', 'b1']]);
+  const comments = [{id: 5, body: composeComment(null, 'android', noteSection(android, '<img src="x">'), config, repo), user: {login: 'github-actions[bot]'}}];
+  const {github, state} = fakeGitHub({pr: {number: 8}, branch: {sha: 'c0', tree: 't0', parents: [], files}, comments});
+  github.rest.issues.updateComment = async () => { throw Object.assign(new Error('Server Error'), {status: 500}); };
+  const event = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 7}}};
+  await assert.rejects(cleanup({github, context: event, core: core(), config}), /re-run/);
+  assert.ok(state.branch.sha === 'c0' || state.branch.files.has('pr/7/android/2026-12-12-1-1/after/a.png'));
 });

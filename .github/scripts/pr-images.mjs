@@ -94,19 +94,25 @@ export function extractImages(zip, source, config) {
     maxEntryBytes: config.maxImageBytes,
     maxTotalBytes: config.maxTotalImageBytes,
   });
+  // 大きすぎる画像と PNG でない画像は、名前だけを残し、比較の対象から外す。
+  const excluded = new Set(skipped.map(path => imageName(path, source)));
   const images = new Map();
   for (const {name: path, data} of entries) {
     const name = imageName(path, source);
-    if (!isPng(data)) { skipped.push(path); continue; }
+    if (!isPng(data)) { excluded.add(name); continue; }
     images.set(name, {data, hash: createHash('sha256').update(data).digest('hex')});
   }
-  return {images, skipped};
+  return {images, skipped: [...excluded].sort()};
 }
 
 // baseline が null（main の成果物が無い）なら、すべてを追加として扱う。
-export function diffImages(current, baseline) {
-  const names = [...current.keys()].sort();
-  if (!baseline) return {changed: [], added: names, removed: [], unchanged: 0};
+// excluded（どちらかで大きすぎるか PNG でなかった名前）は、変更・追加・削除のどれにも数えない。
+// judgeRemoved が偽（撮影が最後まで終わったと確かめられない実行）のときは、削除を判定しない。
+// 撮影が途中で止まると、撮れなかった画像がすべて削除に見えるためである。
+export function diffImages(current, baseline, {excluded = new Set(), judgeRemoved = true} = {}) {
+  const names = [...current.keys()].filter(name => !excluded.has(name)).sort();
+  const removedUnknown = !judgeRemoved;
+  if (!baseline) return {changed: [], added: names, removed: [], unchanged: 0, removedUnknown};
   const changed = [], added = [];
   let unchanged = 0;
   for (const name of names) {
@@ -115,8 +121,8 @@ export function diffImages(current, baseline) {
     else if (before.hash !== current.get(name).hash) changed.push(name);
     else unchanged++;
   }
-  const removed = [...baseline.keys()].filter(name => !current.has(name)).sort();
-  return {changed, added, removed, unchanged};
+  const removed = judgeRemoved ? [...baseline.keys()].filter(name => !current.has(name) && !excluded.has(name)).sort() : [];
+  return {changed, added, removed, unchanged, removedUnknown};
 }
 
 // 上限の枚数まで、変更、追加の順に貼る。変更は main の画像も置くが、枚数は PR 側の画像で数える。
@@ -139,6 +145,7 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
     ? `${from}を、main の [${run.name} #${baseline.run_number}](${baseline.html_url}) と比べました。${counts}。`
     : `${from}を貼ります。main の比較元の成果物が見つからないため、すべてを追加として扱いました。${counts}。`);
   if (!diff.changed.length && !diff.added.length && !diff.removed.length) lines.push('', 'main との差分はありません。');
+  if (diff.removedUnknown) lines.push('', `この実行は成功していない（\`${run.conclusion}\`）ため、撮影が途中で止まった可能性があります。削除は判定していません。`);
   if (plan.changed.length) {
     lines.push('', `<details open><summary>変更（${diff.changed.length}）</summary>`, '', '| 画像 | main | この PR |', '| --- | --- | --- |');
     for (const name of plan.changed) lines.push(`| \`${name}\` | ${img(urls.before(name), `main: ${name}`)} | ${img(urls.after(name), name)} |`);
@@ -156,7 +163,12 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
     lines.push('', '</details>');
   }
   if (plan.omitted) lines.push('', `表示の上限（${config.maxImages} 枚）を超えた ${plan.omitted} 枚は省きました。すべての画像は[成果物](${artifactUrl})にあります。`);
-  if (skipped.length) lines.push('', `PNG でないか、${Math.round(config.maxImageBytes / 1048576)} MiB を超える ${skipped.length} 件は貼っていません。`);
+  if (skipped.length) {
+    lines.push('', `<details><summary>比較対象外（${skipped.length}）</summary>`, '', `PNG でないか、${Math.round(config.maxImageBytes / 1048576)} MiB を超えるため、比べていない画像です。`, '');
+    for (const name of skipped.slice(0, config.maxRemovedNames)) lines.push(`- \`${name}\``);
+    if (skipped.length > config.maxRemovedNames) lines.push(`- ほか ${skipped.length - config.maxRemovedNames} 件`);
+    lines.push('', '</details>');
+  }
   lines.push(end(source.key));
   return lines.join('\n');
 }
@@ -294,12 +306,20 @@ async function findBaseline(github, repo, run, source, defaultBranch) {
 const day = date => date.toISOString().slice(0, 10);
 const prPrefix = (number, key) => `pr/${number}/${key}/`;
 
+// 書き込みのできないトークン（Dependabot の実行など）の 403 だけを、権限不足とみなす。
+// レート制限の 403 は、再実行が必要な失敗として投げる。
+export function isPermissionError(error) {
+  if (error?.status !== 403) return false;
+  const headers = error.response?.headers ?? {};
+  if (String(headers['x-ratelimit-remaining']) === '0' || headers['retry-after'] !== undefined) return false;
+  return !/rate limit/i.test(error.message ?? '');
+}
+
 async function withPermission(core, operation) {
   try {
     return await operation();
   } catch (error) {
-    // Dependabot の実行など、書き込みのできないトークンでは何もしない。
-    if (error.status === 403) {
+    if (isPermissionError(error)) {
       core.warning(`pr-images: no permission (${error.message}); nothing was posted`);
       return {skipped: 'no permission'};
     }
@@ -325,10 +345,13 @@ export async function publish({github, context, core, config = loadConfig(), now
     const current = extractImages(await download(github, repo, artifact), source, config);
     const baselineRun = await findBaseline(github, repo, run, source, context.payload.repository?.default_branch ?? 'main');
     let baseline = null;
+    const excluded = new Set(current.skipped);
     if (baselineRun && baselineRun.artifact.size_in_bytes <= config.maxArtifactBytes) {
-      baseline = extractImages(await download(github, repo, baselineRun.artifact), source, config).images;
+      const extracted = extractImages(await download(github, repo, baselineRun.artifact), source, config);
+      baseline = extracted.images;
+      for (const name of extracted.skipped) excluded.add(name);
     }
-    const diff = diffImages(current.images, baseline);
+    const diff = diffImages(current.images, baseline, {excluded, judgeRemoved: run.conclusion === 'success'});
     const comment = await findComment(github, repo, pr.number);
     const hasDiff = diff.changed.length + diff.added.length + diff.removed.length > 0;
     // 差分がなく、まだ何も貼っていなければ、コメントもブランチも作らない。
@@ -342,15 +365,18 @@ export async function publish({github, context, core, config = loadConfig(), now
       files.set(`${dir}after/${name}`, {content: current.images.get(name).data});
     }
     for (const name of plan.added) files.set(`${dir}after/${name}`, {content: current.images.get(name).data});
-    await updateBranch({
-      github, repo, branch: config.branch,
-      message: `PR #${pr.number}: ${source.label} images from run ${run.id}`,
-      change: existing => {
-        for (const path of existing.keys()) if (path.startsWith(prefix)) existing.delete(path);
-        for (const [path, value] of files) existing.set(path, value);
-        return existing;
-      },
-    });
+    // 新しい画像を置き、コメントを書き換えてから、前の実行の画像を消す。
+    // 途中で失敗しても、コメントが参照する画像は残る。残った古い画像は、次の実行か掃除が消す。
+    if (files.size) {
+      await updateBranch({
+        github, repo, branch: config.branch,
+        message: `PR #${pr.number}: ${source.label} images from run ${run.id}`,
+        change: existing => {
+          for (const [path, value] of files) existing.set(path, value);
+          return existing;
+        },
+      });
+    }
     // 画像を置いている間に新しい push があれば、その実行に任せる。
     const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
     if (latest.head.sha !== run.head_sha || latest.state !== 'open') return skip('pull request moved on');
@@ -361,6 +387,14 @@ export async function publish({github, context, core, config = loadConfig(), now
     const artifactUrl = `${run.html_url}/artifacts/${artifact.id}`;
     const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: current.skipped, config});
     await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
+    await updateBranch({
+      github, repo, branch: config.branch,
+      message: `PR #${pr.number}: drop earlier ${source.label} images`,
+      change: existing => {
+        for (const path of existing.keys()) if (path.startsWith(prefix) && !path.startsWith(dir)) existing.delete(path);
+        return existing;
+      },
+    });
     core.notice(`pr-images: posted ${plan.changed.length + plan.added.length} images to #${pr.number}`);
     return {posted: pr.number, diff, plan};
   });
@@ -411,28 +445,39 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
   const removals = planCleanup(head.files.keys(), {openState, closedNumber, retentionDays: config.retentionDays, now});
   for (const r of removals) core.info(`pr-images: ${dryRun ? 'would remove' : 'removing'} ${r.prefix} (${r.reason})`);
   if (dryRun) return {removals};
+  // コメントを先に書き換え、書き換えられた PR の画像だけを消す。コメントの更新が失敗した PR の画像は残し、
+  // 次の掃除（再実行や日次）で、残ったパスからやり直す。
+  const done = [];
+  const failed = [];
+  for (const number of new Set(removals.map(r => r.number))) {
+    const targets = removals.filter(r => r.number === number);
+    try {
+      const comment = await findComment(github, repo, number);
+      let body = comment?.body;
+      for (const r of targets) {
+        const source = config.sources.find(s => s.key === r.key) ?? {key: r.key, label: r.key};
+        if (!hasSection(body, r.key)) continue;
+        const text = r.reason === 'closed'
+          ? 'PR を閉じたため、画像を消しました。'
+          : `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
+        body = composeComment(body, r.key, noteSection(source, text), config, repo);
+      }
+      if (comment && body !== comment.body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
+      done.push(...targets);
+    } catch (error) {
+      core.warning(`pr-images: could not update the comment on #${number}; keeping its images (${error.message})`);
+      failed.push(number);
+    }
+  }
   // 閉じた PR の分を消すときと日次の掃除では、履歴を1つのコミットにまとめ直し、消した画像を履歴からも外す。
   await updateBranch({
     github, repo, branch: config.branch, squash: true,
     message: 'Prune PR images',
     change: files => {
-      for (const path of files.keys()) if (removals.some(r => path.startsWith(r.prefix))) files.delete(path);
+      for (const path of files.keys()) if (done.some(r => path.startsWith(r.prefix))) files.delete(path);
       return files;
     },
   });
-  for (const number of new Set(removals.map(r => r.number))) {
-    const comment = await findComment(github, repo, number);
-    if (!comment) continue;
-    let body = comment.body;
-    for (const r of removals.filter(r => r.number === number)) {
-      const source = config.sources.find(s => s.key === r.key) ?? {key: r.key, label: r.key};
-      if (!hasSection(body, r.key)) continue;
-      const text = r.reason === 'closed'
-        ? 'PR を閉じたため、画像を消しました。'
-        : `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
-      body = composeComment(body, r.key, noteSection(source, text), config, repo);
-    }
-    if (body !== comment.body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
-  }
+  if (failed.length) throw new Error(`pr-images: comments on ${failed.map(n => `#${n}`).join(', ')} were not updated; re-run to retry`);
   return {removals};
 }
