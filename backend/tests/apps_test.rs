@@ -359,7 +359,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         registration,
         "",
         json!({
-            "redirect_uris": ["http://127.0.0.1:4545/callback"],
+            "redirect_uris": ["HTTP://127.0.0.1:4545/callback"],
             "client_name": "Trusted imposter",
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
@@ -503,6 +503,9 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     };
     let mut wrong = request(&code);
     wrong["redirect_uri"] = json!("http://127.0.0.1:4545/callback");
+    assert_eq!(exchange(wrong).await.1["error"], "invalid_grant");
+    let mut wrong = request(&code);
+    wrong["redirect_uri"] = json!("HTTP://127.0.0.1:4546/callback");
     assert_eq!(exchange(wrong).await.1["error"], "invalid_grant");
     let mut wrong = request(&code);
     wrong["resource"] = json!("https://else.example/mcp");

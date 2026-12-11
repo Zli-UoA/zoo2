@@ -133,17 +133,21 @@ fn registered_redirect(registered: &str, requested: &str) -> bool {
     if registered == requested {
         return true;
     }
-    fn without_port<'a>(uri: &'a str, origin: &str) -> Option<&'a str> {
-        let rest = uri.strip_prefix(origin)?;
+    fn without_port<'a>(uri: &'a str, loopback: &str) -> Option<&'a str> {
+        let (scheme, authority_and_path) = uri.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let rest = authority_and_path.strip_prefix(loopback)?;
         let suffix = match rest.strip_prefix(':') {
             Some(port_and_path) => port_and_path.trim_start_matches(|c: char| c.is_ascii_digit()),
             None => rest,
         };
         (suffix.is_empty() || suffix.starts_with(['/', '?'])).then_some(suffix)
     }
-    ["http://127.0.0.1", "http://[::1]"].iter().any(|origin| {
-        without_port(registered, origin)
-            .is_some_and(|suffix| without_port(requested, origin) == Some(suffix))
+    ["127.0.0.1", "[::1]"].iter().any(|loopback| {
+        without_port(registered, loopback)
+            .is_some_and(|suffix| without_port(requested, loopback) == Some(suffix))
     })
 }
 
