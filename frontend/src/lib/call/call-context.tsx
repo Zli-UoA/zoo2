@@ -1062,7 +1062,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
-      const { level: effective, reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
+      const { reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -1077,13 +1077,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               motion: slot === "screen" && screenMotionRef.current,
             });
             const encoding = plan.encoding;
-            // 予算で下げたら、その分を表示に含める（下の段の解像度まで下げたら、その段とその理由だけ）
+            // 予算で下げたら、その分を表示に含める（下の段の解像度まで下げたら、その段を出す）
             const shownLevel = plan.level;
-            const shownReasons: SendReason[] = !plan.budgeted
-              ? reasons
-              : shownLevel === effective
-                ? [...reasons, "budget"]
-                : ["budget"];
+            // 下の段階の解像度まで下げても、予算の元になった段階の理由（人数など）は残す
+            const shownReasons: SendReason[] = plan.budgeted ? [...reasons, "budget"] : reasons;
             // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
             await applyVideoEncoding(
               sender,

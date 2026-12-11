@@ -1082,15 +1082,16 @@ describe("screen motion encoding", () => {
 });
 
 describe("UplinkBudget", () => {
-  const congested = { congested: true, pending: false };
-  const clear = { congested: false, pending: false };
-  const pending = { congested: false, pending: true };
+  const congested = { congested: true, observed: true };
+  const clear = { congested: false, observed: true };
+  // Nothing new observed: a pending reading, or one graded bad on the encoder's limitation alone
+  const pending = { congested: false, observed: false };
   /** Pushes the same readings every 2 seconds from `from` up to and including `to`. */
   const run = (
     b: UplinkBudget,
     from: number,
     to: number,
-    readings: { congested: boolean; pending: boolean }[],
+    readings: { congested: boolean; observed: boolean }[],
   ) => {
     for (let at = from; at <= to; at += 2000) b.push(at, readings);
   };
@@ -1139,6 +1140,18 @@ describe("UplinkBudget", () => {
     expect(b.scale).toBeCloseTo(0.935);
     run(b, 32_000, 40_000, [clear, clear]);
     expect(b.scale).toBeNull();
+  });
+  it("keeps the congested run over polls between two slow loss reports", () => {
+    const b = new UplinkBudget();
+    // Reports every 4 seconds, polls every 2: every other poll observes nothing new
+    b.push(0, [congested, congested]);
+    b.push(2000, [pending, pending]);
+    b.push(4000, [congested, congested]);
+    b.push(6000, [pending, pending]);
+    expect(b.scale).toBeNull();
+    // The polls with a report add up to the step down; the ones between do not reset them
+    expect(b.push(8000, [congested, congested])).toBe(true);
+    expect(b.scale).toBeCloseTo(0.85);
   });
   it("grows back while a single link stays congested", () => {
     const b = new UplinkBudget();

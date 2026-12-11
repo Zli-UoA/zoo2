@@ -666,8 +666,8 @@ const BUDGET_MIN = 0.25;
  * each further one only after a longer run (`polls(UP_POLLS)`), so a congestion that is not this
  * client's uplink (two peers behind the same weak link) does not drive the budget to its floor. The
  * budget grows back once the condition no longer holds for a while (a single bad link does not keep it
- * down) and is lifted at the full caps. Readings that observed nothing new (`pending`) are left out, and
- * a poll with nothing but those keeps the runs. The runs are counted in time, as the ladder's.
+ * down) and is lifted at the full caps. Readings that observed nothing new (no new loss report or RTT,
+ * and no congestion) are left out, and a poll with nothing but those keeps the runs. The runs are counted in time, as the ladder's.
  */
 export class UplinkBudget {
   /** The share of the caps (below 1), or `null`: no budget. */
@@ -677,11 +677,14 @@ export class UplinkBudget {
   private lastAt: number | null = null;
 
   /** Feeds the readings of one poll, one per connected peer. Returns true when the budget changed. */
-  push(at: number, readings: readonly Pick<LinkReading, "congested" | "pending">[]): boolean {
+  push(at: number, readings: readonly Pick<LinkReading, "congested" | "observed">[]): boolean {
     const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
     this.lastAt = at;
     if (dt <= 0) return false;
-    const known = readings.filter((r) => !r.pending);
+    // Only readings with evidence either way: a new loss report or RTT, or congestion (an estimate below
+    // what is sent counts without a new report). A reading graded bad on the encoder's bandwidth
+    // limitation alone, with no new report, says nothing about the uplink
+    const known = readings.filter((r) => r.observed || r.congested);
     if (known.length === 0) return false;
     const before = this.scale;
     const congested = known.filter((r) => r.congested).length;
