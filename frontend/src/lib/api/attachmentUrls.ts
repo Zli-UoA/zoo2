@@ -1,6 +1,9 @@
 import { attachmentUrlExpiresAt, shouldRefreshAttachmentUrl } from "../attachments";
 import type { ApiClient } from "./client";
-import { forgetAttachmentImages } from "../pwa/attachment-image-cache";
+import {
+  forgetAttachmentImages,
+  rememberIssuedAttachmentUrls,
+} from "../pwa/attachment-image-cache";
 import type { AttachmentUrlResponse } from "./types";
 
 /**
@@ -44,12 +47,14 @@ export function requestAttachmentUrl(
         `/api/attachments/${encodeURIComponent(attachmentId)}/url`,
         { method: "GET" },
       )
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         const value = {
           url: data.download_url,
           thumbnailUrl: data.thumbnail_url,
           expiresAt: attachmentUrlExpiresAt(data.download_url),
         };
+        // 画像を読み込む前に、Service Worker がこの URL にだけ覚えた画像を返せるよう記録する（#945）。
+        await rememberIssuedAttachmentUrls([value.url, value.thumbnailUrl], value.expiresAt);
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
       })

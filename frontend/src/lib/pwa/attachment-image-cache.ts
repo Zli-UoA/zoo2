@@ -11,17 +11,29 @@
  * - 所有者の印: ログイン中に置く。SW は印のないキャッシュに保存しないので、ログアウトで消したあと、
  *   開いたままの別タブが旧セッションの URL で画像を保存し直すことはない。
  * - 削除の印: 403/404 の添付に置く。SW は、取得中だったものも含めて、その添付を保存も配信もしない。
+ * - 発行の印: `/url` が返した署名付き URL（完全な URL）と期限。SW は、印のある URL の要求にだけ、
+ *   覚えた本体を返し、取得した本体を覚える。偽の URL や、ログアウト前に得た URL では使わない。
  */
 export const ATTACHMENT_IMAGE_CACHE = "zoo-attachment-images-v1";
 const ATTACHMENT_IMAGE_META = "https://zoo-attachment-images.invalid/";
 const OWNER_MARK = `${ATTACHMENT_IMAGE_META}owner`;
 const FORGOTTEN_MARK = `${ATTACHMENT_IMAGE_META}forgotten/`;
+const ISSUED_MARK = `${ATTACHMENT_IMAGE_META}issued?url=`;
 const OWNER_KEY = "zoo:attachment-images-owner";
+// public/sw.js と同じ値。
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const FORGOTTEN_TTL_MS = 60 * 60 * 1000;
 
-function mark(value: string) {
+function mark(value: string, headers: Record<string, string> = {}) {
   return new Response(value, {
-    headers: { "content-type": "text/plain", "x-zoo-cached-at": String(Date.now()) },
+    headers: { "content-type": "text/plain", "x-zoo-cached-at": String(Date.now()), ...headers },
   });
+}
+
+/** 発行の印のキー（public/sw.js の `attachmentIssuedKey` と同じ形）。 */
+function issuedKey(url: string) {
+  // ブラウザーが要求に使う形にそろえる。
+  return `${ISSUED_MARK}${encodeURIComponent(new URL(url).href)}`;
 }
 
 function cacheStorage(): CacheStorage | null {
@@ -41,8 +53,14 @@ export async function forgetAttachmentImages(attachmentId: string): Promise<void
     if (!(await storage.has(ATTACHMENT_IMAGE_CACHE))) return;
     const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
     const id = attachmentId.toLowerCase();
-    // 先に印を置き、取得中の画像が消したあとに保存されないようにする。
-    await cache.put(`${FORGOTTEN_MARK}${id}`, mark(id));
+    // 先に印を置き、取得中の画像が消したあとに保存されないようにする。印を書けない（容量不足など）
+    // ときは、キャッシュごと消す（取得中の保存先も、削除済みのキャッシュになる）。
+    try {
+      await cache.put(`${FORGOTTEN_MARK}${id}`, mark(id));
+    } catch {
+      await storage.delete(ATTACHMENT_IMAGE_CACHE);
+      return;
+    }
     const suffixes = [`/${id}`, `/${id}.thumbnail.webp`];
     for (const request of await cache.keys()) {
       if (request.url.startsWith(ATTACHMENT_IMAGE_META)) continue;
@@ -76,7 +94,47 @@ export async function forgetAttachmentImagesOfOtherAccount(namespace: string): P
     const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
     const owner = await cache.match(OWNER_MARK);
     if ((await owner?.text()) !== namespace) await cache.put(OWNER_MARK, mark(namespace));
+    // 画像を要求しない使い方が続いても、起動のたびに期限切れを消す。
+    await pruneExpiredAttachmentImages(cache);
   } catch {
     // 印を置けなければ SW は画像を覚えない（表示は変わらない）。次の起動でまた試す。
+  }
+}
+
+/** 7 日を過ぎた本体、1 時間を過ぎた削除の印、期限の切れた発行の印を消す。 */
+async function pruneExpiredAttachmentImages(cache: Cache) {
+  const now = Date.now();
+  for (const request of await cache.keys()) {
+    if (request.url === OWNER_MARK) continue;
+    const response = await cache.match(request);
+    if (!response) continue;
+    const savedAt = Number(response.headers.get("x-zoo-cached-at"));
+    const expired = request.url.startsWith(ISSUED_MARK)
+      ? !(Number(response.headers.get("x-zoo-expires-at")) > now)
+      : request.url.startsWith(FORGOTTEN_MARK)
+        ? !(now - savedAt < FORGOTTEN_TTL_MS)
+        : !(now - savedAt < MAX_AGE_MS);
+    if (expired) await cache.delete(request);
+  }
+}
+
+/**
+ * `/url` が返した署名付き URL を、SW が覚えた画像を返してよい URL として記録する。ログイン中
+ * （所有者の印がある）だけ記録する。失敗しても投げない（SW はその URL ではキャッシュを使わない）。
+ */
+export async function rememberIssuedAttachmentUrls(
+  urls: readonly (string | undefined)[],
+  expiresAt: number,
+): Promise<void> {
+  const storage = cacheStorage();
+  if (!storage || !(expiresAt > Date.now())) return;
+  try {
+    if (!(await storage.has(ATTACHMENT_IMAGE_CACHE))) return;
+    const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
+    if (!(await cache.match(OWNER_MARK))) return;
+    for (const url of urls)
+      if (url) await cache.put(issuedKey(url), mark("", { "x-zoo-expires-at": String(expiresAt) }));
+  } catch {
+    // 記録できなければ、SW はその URL をストレージへそのまま送る。
   }
 }

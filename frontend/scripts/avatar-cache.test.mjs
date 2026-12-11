@@ -229,8 +229,21 @@ try {
       await image.decode().catch(() => {});
       return image.naturalWidth;
     }, src);
+  // `/url` の応答を受けたときのように、発行の印を置いてから読み込む。
+  const issue = (url, ttlMs = 300_000) =>
+    page.evaluate(
+      async ([value, ttl]) => {
+        const { rememberIssuedAttachmentUrls } = await import("/attachment-image-cache.js");
+        await rememberIssuedAttachmentUrls([value], Date.now() + ttl);
+      },
+      [url, ttlMs],
+    );
+  const loadIssued = async (url) => {
+    await issue(url);
+    return loadImage(url);
+  };
   const loadAttachment = (signature, options) =>
-    loadImage(signed(attachmentPath, signature, options));
+    loadIssued(signed(attachmentPath, signature, options));
   const requestsFor = (path) =>
     imageRequests.filter((request) => request.url.startsWith(path)).length;
   const attachmentRequests = () => requestsFor(attachmentPath);
@@ -277,14 +290,19 @@ try {
   await waitForCached(1);
   assert.equal(await loadAttachment("second"), 96);
   assert.equal(attachmentRequests(), 2, "a re-signed URL reuses the cached attachment image");
-  // 期限切れの署名付き URL には、覚えた本体を返さない（ストレージへそのまま送る）。
-  await loadAttachment("expired", { issuedOffset: -600, expires: 300 });
-  assert.equal(attachmentRequests(), 3, "an expired signature is not served from the cache");
+  // 今のセッションの `/url` が発行していない URL（偽の URL）には、覚えた本体を返さない。
+  await loadImage(signed(attachmentPath, "forged"));
+  assert.equal(
+    attachmentRequests(),
+    3,
+    "a URL that /url did not issue is not served from the cache",
+  );
   // `/url` が 403/404 を返した添付は、覚えた画像を消し、その後も覚えない。
   await pageCall("forgetAttachmentImages", attachmentId);
   assert.equal(await cachedAttachments(), 0);
   assert.equal(await loadAttachment("third"), 96);
   assert.equal(attachmentRequests(), 4, "a forgotten attachment is fetched again");
+  // 発行の印の期限が切れた URL にも返さない（期限切れの印は記録しない）。
   await settle();
   assert.equal(await cachedAttachments(), 0, "a forgotten attachment is not kept again");
   // 署名のない URL は覚えない。
@@ -292,16 +310,26 @@ try {
   await loadImage(`${imageOrigin}${otherPath}`);
   await settle();
   assert.equal(await cachedAttachments(), 0);
-  assert.equal(await loadImage(signed(otherPath, "other")), 96);
+  assert.equal(await loadIssued(signed(otherPath, "other")), 96);
   await waitForCached(1);
+  const expiredUrl = signed(otherPath, "expired", { issuedOffset: -600, expires: 300 });
+  await issue(expiredUrl, -1);
+  const otherRequests = requestsFor(otherPath);
+  await loadImage(expiredUrl);
+  assert.equal(
+    requestsFor(otherPath),
+    otherRequests + 1,
+    "an expired URL is not served from the cache",
+  );
   // 上限（2 MiB）を超える原本は、1 回だけ取って表示し、覚えない。
   const largePath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333`;
-  await loadImage(signed(largePath, "large"));
+  await loadIssued(signed(largePath, "large"));
   assert.equal(requestsFor(largePath), 1, "a large original is fetched once");
   await settle();
   assert.equal(await cachedAttachments(), 1);
   // 取得中に削除の印が付いた添付は、届いても書き込まない。
   const forgottenPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.forget}`;
+  await issue(signed(forgottenPath, "slow"));
   const forgottenLoad = loadImage(signed(forgottenPath, "slow"));
   await waitForRequest(forgottenPath);
   await pageCall("forgetAttachmentImages", slowIds.forget);
@@ -315,6 +343,7 @@ try {
   );
   // 取得中にログアウト（キャッシュの削除）が終わったら、届いた画像を書き込まない。
   const slowPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.logout}`;
+  await issue(signed(slowPath, "slow"));
   const slowLoad = loadImage(signed(slowPath, "slow"));
   await waitForRequest(slowPath);
   await pageCall("clearAttachmentImageCache");
@@ -330,14 +359,22 @@ try {
   assert.equal(await loadAttachment("after-logout"), 96);
   await settle();
   assert.equal(await cachedAttachments(), 0, "an old tab does not refill the cache after logout");
-  // 同じアカウントでログインし直すと、また覚える。
+  // 同じアカウントでログインし直すと、また覚える。ただし、ログアウト前に発行された URL
+  // （開いたままの古いタブが持つもの）には使わない。
+  const beforeLogout = signed(otherPath, "before-logout");
   await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
-  assert.equal(await loadImage(signed(otherPath, "again")), 96);
+  await issue(beforeLogout);
+  await pageCall("clearAttachmentImageCache");
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
+  assert.equal(await loadImage(beforeLogout), 96);
+  await settle();
+  assert.equal(await cachedAttachments(), 0, "a URL issued before logout is not kept after login");
+  assert.equal(await loadIssued(signed(otherPath, "again")), 96);
   await waitForCached(1);
   // アカウント切替では全部消す。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
   assert.equal(await cachedAttachments(), 0);
-  assert.equal(await loadImage(signed(otherPath, "bob")), 96);
+  assert.equal(await loadIssued(signed(otherPath, "bob")), 96);
   await waitForCached(1);
   // 同じアカウントのままなら消さない。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
@@ -349,7 +386,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, expired-signature bypass, per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout), per-attachment forget (including in-flight), size cap, logout race, old-tab refill and account-switch clear passed.",
   );
 } finally {
   await browser.close();
