@@ -159,6 +159,8 @@ export function mediaPreviewKind(
   )
     return "audio";
   if (mime === "application/pdf") return "pdf";
+  // HTML saved with an XHTML (or similar) type is still previewed by its extension.
+  if (mime === "application/xhtml+xml" && /\.html?$/i.test(name)) return "document";
   if (
     mime.startsWith("text/") ||
     [

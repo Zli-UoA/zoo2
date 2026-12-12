@@ -439,11 +439,18 @@
     "documentSummary": "본문과 칸의 간단한 미리보기입니다. 서식과 배치는 원본과 다를수 있습니다.",
     "previewLimit": "미리보기의 크기, 화일 수 또는 처리시간 제한을 넘었습니다. 화일을 내리적재하여 확인하십시오.",
     "emptyPreview": "내용 없음",
+    "htmlRendered": "렌더링",
+    "htmlSource": "소스",
+    "htmlText": "텍스트",
+    "htmlFrameTitle": "HTML 렌더링 결과",
+    "htmlNotice": "스크립트, 양식, 련결, 외부 화상·글꼴·스타일은 차단됩니다.",
     "containedFiles": "포함된 화일",
     "previousPage": "이전 페지",
     "nextPage": "다음 페지",
     "pageNumber": "페지 번호",
     "pdfPages": "PDF 페지 목록",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
     "pdfPage": "PDF {{page}}페지",
     "mail": {
       "subject": "제목",
@@ -1508,8 +1515,8 @@
       "availability": "빗금명령을 쓸수 있는 통로",
       "availability_joined": "로보트가 참가한 통로",
       "availability_joinedHelp": "로보트와 사용자가 모두 참가한 통로에서만 쓸수 있습니다.",
-      "availability_workspace": "사용자가 볼수 있는 모든 통로",
-      "availability_workspaceHelp": "로보트가 참가하지 않은 통로에서도 쓸수 있습니다(암호화통로와 DM 제외). messages:read.addressed가 필요합니다. 관리자의 승인화면에 경고가 나타납니다."
+      "availability_workspace": "사용자가 볼수 있는 모든 공개통로",
+      "availability_workspaceHelp": "로보트가 참가하지 않은 공개통로에서도 쓸수 있습니다(손님은 성원인 통로만). 비공개통로에서는 로보트를 초대해야 하며, 암호화통로와 DM에서는 쓸수 없습니다. messages:read.addressed가 필요합니다. 관리자의 승인화면에 경고가 나타납니다."
     },
     "home": {
       "title": "App 홈",
@@ -1528,8 +1535,8 @@
       "consentHelp": "사용자 대리조작에서 자신이 허가한 권한을 취소합니다.",
       "warnings": "이 설정에서는 로보트가 참가하지 않은 통로에서도 App이 동작합니다",
       "warning_addressed": "messages:read.addressed: 로보트가 참가하지 않았어도 공개 통로에서 로보트에 대한 언급을 받습니다(통보문 본문 포함).",
-      "warning_workspaceCommands": "빗금명령을 쓸수 있는 통로가 《사용자가 볼수 있는 모든 통로》입니다: 로보트가 참가하지 않았어도 빗금명령, 빠른 조작, 단추조작(입력한 문자 포함)을 받습니다. 암호화통로와 DM에서는 쓸수 없습니다.",
-      "warning_unjoined": "messages:write.unjoined: 사용자의 빗금명령·단추조작이나 언급에 응답하여 로보트가 참가하지 않은 공개통로에도 게시합니다(조작후 15분, 조작 1회당 3건까지). 조작에서 만든 게시허가가 있으면 그 통로에 후에도 게시할수 있습니다(알림 등). 관리자는 모든 App에 대하여 이 게시를 멈출수 있습니다.",
+      "warning_workspaceCommands": "빗금명령을 쓸수 있는 통로가 《사용자가 볼수 있는 모든 공개통로》입니다: 로보트가 참가하지 않았어도 빗금명령, 빠른 조작, 단추조작(입력한 문자 포함)을 받습니다. 비공개통로에서는 로보트를 초대해야 합니다. 암호화통로와 DM에서는 쓸수 없습니다.",
+      "warning_unjoined": "messages:write.unjoined: 사용자의 빗금명령·단추조작이나 언급에 응답하여 로보트가 참가하지 않은 공개통로에도 게시합니다(@channel·@here 통지도 보낼수 있습니다). 언급에 응답할 때는 조작후 15분, 조작 1회당 3건까지입니다. 빗금명령·지름길·단추·양식조작 1회로 게시허가를 만들면 그 통로에 400일동안 회수제한없이 게시할수 있습니다(알림 등). 관리자는 모든 App에 대하여 이 게시를 멈출수 있습니다.",
       "rateLimit": "App API 한도: 1분당 {{limit}}회 요청"
     },
     "deliveries": {
@@ -1542,7 +1549,10 @@
       "versions": "설정의 개정",
       "versionsHelp": "App 설정을 변경한 리력입니다. 이전 개정에서 바뀐 항목을 표시합니다.",
       "approved": "승인됨",
-      "audit": "감사리력"
+      "audit": "감사리력",
+      "posts": "로보트가 참가하지 않은 통로에 대한 게시기록",
+      "postsHelp": "로보트가 참가하지 않은 통로에 대한 게시·편집·삭제와 게시허가의 작성·취소기록입니다. 90일후에 삭제됩니다.",
+      "loadMore": "더 불러오기"
     },
     "manifest": {
       "help": "각 항목과 같은 설정을 JSON으로 편집합니다. 《반영》으로 서식에 반영하고 화면 아래의 《저장》으로 저장합니다.",

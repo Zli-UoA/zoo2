@@ -493,21 +493,62 @@ async fn retry(
     Ok(Json(row))
 }
 
+/// 監査履歴の絞り込みと keyset（`records/audit` だけが使う）。
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RecordsQuery {
+    /// `posts`: 参加していないチャンネルへの投稿の記録（action が `unjoined.`）。省略時は管理操作だけ。
+    #[serde(default)]
+    category: Option<String>,
+    /// 前のページの最後の行の `created_at` と `id`（`posts` だけ。新しい順の keyset）。
+    #[serde(default)]
+    before_at: Option<String>,
+    #[serde(default)]
+    before_id: Option<String>,
+}
+
+/// 管理操作と投稿の記録は、別の部分索引（app_audit_log_admin・app_audit_log_posts）を新しい順に最大 100 件読む。
+/// 投稿の記録がどれだけ増えても、管理操作の履歴が読む行は 100 行まで。
 async fn records(
     State(s): State<AppState>,
     actor: AuthUser,
     Path((id, kind)): Path<(String, String)>,
+    Query(q): Query<RecordsQuery>,
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     can_manage(&mut tx, &s, &actor, &id).await?;
+    if kind == "audit" && q.category.as_deref() == Some("posts") {
+        let rows = match (&q.before_at, &q.before_id) {
+            (Some(at), Some(before)) => {
+                if at.parse::<jiff::Timestamp>().is_err() {
+                    return Err(AppError::BadRequest("before_at must be a timestamp".into()));
+                }
+                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' AND (created_at,id)<($2::timestamptz,$3) ORDER BY created_at DESC,id DESC LIMIT 100",&[&id,at,before]).await?
+            }
+            (None, None) => {
+                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at DESC,id DESC LIMIT 100",&[&id]).await?
+            }
+            _ => {
+                return Err(AppError::BadRequest(
+                    "before_at and before_id go together".into(),
+                ));
+            }
+        };
+        return Ok(Json(json!(rows)));
+    }
+    if q.category.is_some() || q.before_at.is_some() || q.before_id.is_some() {
+        return Err(AppError::BadRequest(
+            "Only category=posts of the audit records takes these parameters".into(),
+        ));
+    }
     let credentials;
     let sql = match kind.as_str() {
         "versions" => {
             "SELECT json_build_object('revision',revision,'manifest',manifest::jsonb,'created_at',created_at)::text FROM app_versions WHERE app_id=$1 ORDER BY revision DESC LIMIT 100"
         }
         "audit" => {
-            "SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 ORDER BY created_at DESC LIMIT 100"
+            "SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action NOT LIKE 'unjoined.%' ORDER BY created_at DESC LIMIT 100"
         }
         "credentials" => {
             credentials = format!(

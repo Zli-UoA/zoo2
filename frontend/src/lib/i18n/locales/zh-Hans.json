@@ -439,11 +439,18 @@
     "documentSummary": "正文与单元格的简化预览，格式和布局可能与原文件不同。",
     "previewLimit": "预览超出大小、文件数量或处理时间限制，请下载文件查看。",
     "emptyPreview": "无内容",
+    "htmlRendered": "渲染",
+    "htmlSource": "源码",
+    "htmlText": "文本",
+    "htmlFrameTitle": "HTML 渲染结果",
+    "htmlNotice": "脚本、表单、链接以及外部图片、字体和样式均已禁用。",
     "containedFiles": "包含的文件",
     "previousPage": "上一页",
     "nextPage": "下一页",
     "pageNumber": "页码",
     "pdfPages": "PDF 页面列表",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
     "pdfPage": "PDF 第{{page}}页",
     "mail": {
       "subject": "主题",
@@ -1508,8 +1515,8 @@
       "availability": "可使用命令的频道",
       "availability_joined": "Bot 已加入的频道",
       "availability_joinedHelp": "仅可在 Bot 和用户都已加入的频道中使用。",
-      "availability_workspace": "用户可见的所有频道",
-      "availability_workspaceHelp": "在 Bot 未加入的频道中也可使用（加密频道和 DM 除外）。需要 messages:read.addressed。管理员的批准界面会显示警告。"
+      "availability_workspace": "用户可见的所有公开频道",
+      "availability_workspaceHelp": "在 Bot 未加入的公开频道中也可使用（访客仅限其为成员的频道）。私有频道需要邀请 Bot，加密频道和 DM 中不可用。需要 messages:read.addressed。管理员的批准界面会显示警告。"
     },
     "home": {
       "title": "App 主页",
@@ -1528,8 +1535,8 @@
       "consentHelp": "撤销你授权此 App 代表你执行的权限。",
       "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会运作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也会收到公开频道中对 Bot 的提及（包括消息正文）。",
-      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。加密频道和 DM 中不可用。",
-      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（操作后 15 分钟内，每次操作最多 3 条）。如有由操作创建的发帖授权，之后也可以在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。",
+      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有公开频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。私有频道需要邀请 Bot。加密频道和 DM 中不可用。",
+      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（也可以发送 @channel、@here 通知）。回复提及时，限操作后 15 分钟内、每次操作最多 3 条。通过一次命令、快捷方式、按钮或表单操作创建发帖授权后，可在 400 天内不限次数地在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。",
       "rateLimit": "App API 上限：每分钟 {{limit}} 次请求"
     },
     "deliveries": {
@@ -1542,7 +1549,10 @@
       "versions": "设置修订版",
       "versionsHelp": "App 设置的更改记录，并显示与上一修订版不同的项目。",
       "approved": "已批准",
-      "audit": "审计日志"
+      "audit": "审计日志",
+      "posts": "在 Bot 未加入的频道中发帖的记录",
+      "postsHelp": "在 Bot 未加入的频道中发帖、编辑、删除，以及创建、撤销发帖授权的记录。90 天后删除。",
+      "loadMore": "加载更多"
     },
     "manifest": {
       "help": "用 JSON 编辑与各项相同的设置。点击“应用”同步到表单，再点击下方的“保存”。",

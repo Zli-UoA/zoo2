@@ -122,22 +122,23 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 | `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（TUI・Android・iOS・古い Web）からは `null` です。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
 | `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です |
 
-クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
+クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。Web は、コマンドの実行と、すべての種類の `invoke`（ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）に添えます（端末のタイムゾーンが分からないときは `client_timezone` を省きます）。省略・`null`・空の文字列は「送らなかった」として扱います。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
 
 ### 参加していないチャンネルでのコマンド
 
-scope `messages:read.addressed` を持つ App は、Bot が参加していないチャンネルでも、**自分宛てのイベント**だけを受け取れます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
+scope `messages:read.addressed` を持つ App は、Bot が参加していない**公開チャンネル**でも、**自分宛てのイベント**だけを受け取れます。非公開チャンネルでは、メンションもコマンドも、Bot を招待（参加）したときだけ動きます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
 
 - **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
-- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られるチャンネル（メンバーのチャンネルと、ゲストでない利用者の公開チャンネル）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。
+- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。
 
 次のチャンネルでは、Bot が参加していない限り、サーバーが常に拒否します（一覧に出さず、実行・`invoke` は 404、配信もしません）。
 
+- 非公開チャンネル（Bot を招待すれば、これまでどおり Bot と利用者の両方が参加しているチャンネルとして使えます）
 - 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）
 - 人間同士の DM・グループ DM（Bot との DM は、Bot が当事者なので、これまでどおり使えます）
 - アーカイブ済み・削除済みのチャンネル
 
-配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作した利用者がチャンネルを抜けた、チャンネルが暗号化された、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
+配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
 
 この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
 
@@ -148,9 +149,9 @@ scope `messages:read.addressed` を持つ App は、Bot が参加していない
 
 ### 参加していないチャンネルへの投稿
 
-scope `messages:write.unjoined`（`messages:write` も必要。無いと manifest の保存が 400）を持つ App は、Bot が参加していない**公開チャンネル**に、Bot のトークンで投稿できます。承認画面には、この scope の警告が出ます。ユーザー代理トークンでは使えません（400）。
+scope `messages:write.unjoined`（`messages:write` も必要。無いと manifest の保存が 400）を持つ App は、Bot が参加していない**公開チャンネル**に、Bot のトークンで投稿できます。承認画面には、この scope の警告が出ます。ユーザー代理トークンでは使えません。本人が参加していないチャンネルへの `context` 付きの要求は 403 です（本人が参加しているチャンネルでは、これまでどおり本人として投稿し、`context` は使いません）。
 
-投稿・編集・部品の差し替えには、毎回、本文に `context` を付け、次のどちらか一方だけを指定します（両方・どちらも無い場合は 400、別のチャンネルや別の App のものは 404）。
+投稿・編集・部品の差し替えには、毎回、本文に `context` を付け、次のどちらか一方だけを指定します。`context` を省いた要求は、これまでどおり Bot が参加していないチャンネルとして 404 です。`context` に両方を指定したとき、`{}` のとき、ID が UUID でないときは 400、別のチャンネルや別の App のものは 404 です。
 
 | `context` | 根拠 | 期限・回数 | 投稿制限の対象 |
 | --- | --- | --- | --- |
@@ -158,12 +159,17 @@ scope `messages:write.unjoined`（`messages:write` も必要。無いと manifes
 | `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
 
 - **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、15 分以内に配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。
+- **「15 分・3 回」が効く範囲**: 利用者の操作（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`）は、1 回で投稿許可を作れます。許可は 400 日、回数の上限なく使えるので、操作を根拠にした投稿では、15 分・3 回の制限は実質的に App の自主的な選択です。この制限が必ず効くのは、投稿許可を作れない `app.mentioned` だけです。投稿許可は利用者の 1 回の操作で成立する設計で、承認画面の警告にもこの点を書いています。
+- **件数の上限**: 取り消していない投稿許可は、1 インストールにつき 1,000 件までです（期限切れで、まだ失効の処理をしていないものを含む）。超えると 409 `APP_GRANT_LIMIT`（`limit` に上限）で、要らなくなった許可を `DELETE` で取り消すと作れます。同じイベントからの要求は、上限に達していても既存の許可を返します。上限は、App を無効にしたときや scope を外したときに一括で取り消す行数の上限にもなります。
+- **期限切れと削除**: 期限（400 日）を過ぎた許可は、毎分の保守処理が取り消し済みにします（1 回 1,000 件まで。上限の枠もここで空きます）。取り消しから 30 日を過ぎた許可は削除し、その `grant_id` は 403 `APP_GRANT_REVOKED` ではなく 404 になります。
 - **投稿制限**: Bot ではなく、上の表の利用者で `posting_policy` などの投稿制限を確かめます（403 `POSTING_RESTRICTED`）。その利用者が Bot・停止中のときや、ゲストがチャンネルのメンバーでなくなったときは 403 `APP_CONTEXT_USER_FORBIDDEN` です。
+- **通知**: 本文の `@channel`・`@here` は、Bot が参加しているチャンネルへの投稿と同じように、チャンネルのメンバーへの通知になります。`@channel`・`@here` だけを制限する設定は無く、投稿できるかどうか（上の投稿制限）だけで決まります。通知を出したくない App は、本文に書かないでください。
 - **対象のチャンネル**: 公開チャンネルだけです。非公開チャンネル・DM・グループ DM は 403 `UNJOINED_CHANNEL_UNSUPPORTED`、暗号化チャンネルは 403 `E2EE_APPS_FORBIDDEN`、アーカイブ済みは 400、削除済みは 404 です。判定は書き込みのたびに行います。チャンネルが暗号化されると（暗号化は戻せません）、そのチャンネルの投稿許可は使えなくなります。非公開にしたチャンネルを公開に戻すと、取り消していない投稿許可は再び使えます。
 - **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。
-- **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベントは 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
-- **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。
-- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に残します。操作主体は上の表の利用者で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します。
+- **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベント（承認が App の行を書き換えた時刻 `authorized_at` より前に配信したもの。時刻はトランザクションの開始ではなく書き換えた時点の `clock_timestamp()`）は 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
+- **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。設定を変えると、変えた管理者と時刻を `workspace_audit_log`（`app_settings.unjoined_posts enabled:true|false`）に残します。今と同じ値を送ったときは記録しません。この記録は消しません。
+- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に `unjoined.` で始まる action で残します（`unjoined.posted`・`unjoined.edited`・`unjoined.components`・`unjoined.deleted`・`unjoined.grant_created`・`unjoined.grant_revoked`）。操作主体は上の表の利用者（削除と取り消しは Bot）で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します。削除の記録は削除と同じトランザクションで書きます。取り消しの記録は、取り消していなかった許可を取り消したときだけ書き、期限切れの失効は記録しません。
+- **監査の表示と保持**: AppConsole の「監査履歴」（`GET /api/apps/{id}/records/audit`）は管理操作だけを新しい順に 100 件表示し、投稿の記録は別の一覧「参加していないチャンネルへの投稿の記録」（`?category=posts`、新しい順に 100 件、続きは最後の行の `created_at`・`id` を `before_at`・`before_id` に渡す keyset）に出します。投稿の記録がどれだけ増えても、管理操作の履歴は押し出されません。投稿の記録は、利用者の操作の回数に比例して増えるので、作成から 90 日で消します（毎分の保守処理、1 回 1,000 件まで）。管理操作の記録は消しません。
 
 **通知を出さない投稿**: `POST /api/apps/v1/messages` に `"silent": true` を付けると、通知を送りません。Bot と 1 人だけの DM に限ります（それ以外は 403 `SILENT_TARGET_UNSUPPORTED`）。
 
@@ -386,7 +392,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ### DB ロール
 
-`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000000_app_addressed_events` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
+`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
 
 **dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、そのマイグレーションのファイルを `psql -f` で流せば権限が戻ります。
 

@@ -439,11 +439,18 @@
     "documentSummary": "본문과 셀의 간단한 미리보기입니다. 서식과 배치는 원본과 다를 수 있습니다.",
     "previewLimit": "미리보기의 크기, 파일 수 또는 처리 시간 제한을 초과했습니다. 파일을 다운로드해 확인해 주세요.",
     "emptyPreview": "내용 없음",
+    "htmlRendered": "렌더링",
+    "htmlSource": "소스",
+    "htmlText": "텍스트",
+    "htmlFrameTitle": "HTML 렌더링 결과",
+    "htmlNotice": "스크립트, 양식, 링크, 외부 이미지·글꼴·스타일은 차단됩니다.",
     "containedFiles": "포함된 파일",
     "previousPage": "이전 페이지",
     "nextPage": "다음 페이지",
     "pageNumber": "페이지 번호",
     "pdfPages": "PDF 페이지 목록",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
     "pdfPage": "PDF {{page}}페이지",
     "mail": {
       "subject": "제목",
@@ -1508,8 +1515,8 @@
       "availability": "명령어를 사용할 수 있는 채널",
       "availability_joined": "Bot이 참가한 채널",
       "availability_joinedHelp": "Bot과 이용자가 모두 참가한 채널에서만 사용할 수 있습니다.",
-      "availability_workspace": "이용자가 볼 수 있는 모든 채널",
-      "availability_workspaceHelp": "Bot이 참가하지 않은 채널에서도 사용할 수 있습니다(암호화 채널과 DM 제외). messages:read.addressed가 필요합니다. 관리자의 승인 화면에 경고가 표시됩니다."
+      "availability_workspace": "이용자가 볼 수 있는 모든 공개 채널",
+      "availability_workspaceHelp": "Bot이 참가하지 않은 공개 채널에서도 사용할 수 있습니다(게스트는 멤버인 채널만). 비공개 채널에서는 Bot을 초대해야 하며, 암호화 채널과 DM에서는 사용할 수 없습니다. messages:read.addressed가 필요합니다. 관리자의 승인 화면에 경고가 표시됩니다."
     },
     "home": {
       "title": "App 홈",
@@ -1528,8 +1535,8 @@
       "consentHelp": "사용자 대리 작업에서 내가 허용한 권한을 취소합니다.",
       "warnings": "이 설정에서는 Bot이 참가하지 않은 채널에서도 App이 동작합니다",
       "warning_addressed": "messages:read.addressed: Bot이 참가하지 않았어도 공개 채널에서 Bot에 대한 멘션을 받습니다(메시지 본문 포함).",
-      "warning_workspaceCommands": "명령어를 사용할 수 있는 채널이 \"이용자가 볼 수 있는 모든 채널\"입니다: Bot이 참가하지 않았어도 명령어, 단축키, 버튼 조작(입력한 문자 포함)을 받습니다. 암호화 채널과 DM에서는 사용할 수 없습니다.",
-      "warning_unjoined": "messages:write.unjoined: 이용자의 명령어·버튼 조작이나 멘션에 응답하여, Bot이 참가하지 않은 공개 채널에도 게시합니다(조작 후 15분, 조작 1회당 3건까지). 조작에서 만든 게시 허가가 있으면 그 채널에 나중에도 게시할 수 있습니다(리마인더 등). 관리자는 모든 App에 대해 이 게시를 중지할 수 있습니다.",
+      "warning_workspaceCommands": "명령어를 사용할 수 있는 채널이 \"이용자가 볼 수 있는 모든 공개 채널\"입니다: Bot이 참가하지 않았어도 명령어, 단축키, 버튼 조작(입력한 문자 포함)을 받습니다. 비공개 채널에서는 Bot을 초대해야 합니다. 암호화 채널과 DM에서는 사용할 수 없습니다.",
+      "warning_unjoined": "messages:write.unjoined: 이용자의 명령어·버튼 조작이나 멘션에 응답하여, Bot이 참가하지 않은 공개 채널에도 게시합니다(@channel·@here 알림도 보낼 수 있습니다). 멘션에 응답할 때는 조작 후 15분, 조작 1회당 3건까지입니다. 명령어·바로 가기·버튼·폼 조작 1회로 게시 허가를 만들면, 그 채널에 400일 동안 횟수 제한 없이 게시할 수 있습니다(리마인더 등). 관리자는 모든 App에 대해 이 게시를 중지할 수 있습니다.",
       "rateLimit": "App API 한도: 분당 {{limit}}회 요청"
     },
     "deliveries": {
@@ -1542,7 +1549,10 @@
       "versions": "설정 리비전",
       "versionsHelp": "App 설정을 변경한 이력입니다. 이전 리비전에서 바뀐 항목을 표시합니다.",
       "approved": "승인됨",
-      "audit": "감사 이력"
+      "audit": "감사 이력",
+      "posts": "Bot이 참가하지 않은 채널에 대한 게시 기록",
+      "postsHelp": "Bot이 참가하지 않은 채널에 대한 게시·편집·삭제와, 게시 허가의 생성·취소 기록입니다. 90일 후 삭제됩니다.",
+      "loadMore": "더 불러오기"
     },
     "manifest": {
       "help": "각 항목과 같은 설정을 JSON으로 편집합니다. ‘반영’으로 양식에 반영하고 화면 아래의 ‘저장’으로 저장합니다.",
