@@ -1161,6 +1161,22 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
             );
         }
     }
+    // An older backend wrote message shortcuts with only data.message_id (no data.message): they still need
+    // messages:read. Its global shortcuts (message_id null) need no scope.
+    let shortcut = rows
+        .iter()
+        .find(|r| r["type"] == "shortcut.invoked")
+        .unwrap();
+    let (event, installation) = (
+        shortcut["event"].as_str().unwrap(),
+        shortcut["installation"].as_str().unwrap(),
+    );
+    sql(&state,"UPDATE app_deliveries SET required_scope=NULL,payload=(payload::jsonb #- '{data,message}')::text WHERE event_id=$1 AND payload::jsonb #>> '{data,message_id}' IS NOT NULL RETURNING '{}'::text",&[event]).await?;
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'messages:read')::text WHERE id=$1 RETURNING '{}'::text",&[installation]).await?;
+    assert_eq!(delivery_allowed(&state, event).await?, false);
+    sql(&state,"UPDATE app_deliveries SET payload=jsonb_set(payload::jsonb,'{data,message_id}','null')::text WHERE event_id=$1 RETURNING '{}'::text",&[event]).await?;
+    assert_eq!(delivery_allowed(&state, event).await?, true);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[installation]).await?;
     let rolled_back = Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     toasty::sql::statement(
