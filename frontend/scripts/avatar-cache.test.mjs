@@ -38,6 +38,12 @@ const slowGates = new Map(
 const releaseSlow = (id) => slowGates.get(id).release();
 // CORS を許可しない配信元で、CORS の取得の後に送る元の画像要求（2 回目）だけを止める。
 const noCorsFallbackId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+// CORS を許可しない配信元への最初の要求（CORS の取得）だけを止める。
+const corsProbeId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+let releaseCorsProbe = () => {};
+const corsProbeGate = new Promise((resolve) => {
+  releaseCorsProbe = resolve;
+});
 let releaseNoCorsFallback = () => {};
 const noCorsFallbackGate = new Promise((resolve) => {
   releaseNoCorsFallback = resolve;
@@ -53,6 +59,11 @@ const imageServer = http.createServer(async (request, response) => {
     return;
   }
   for (const [id, gate] of slowGates) if (request.url.includes(`/${id}`)) await gate.promise;
+  if (
+    request.url.includes(`/${corsProbeId}`) &&
+    imageRequests.filter((seen) => seen.url.includes(`/${corsProbeId}`)).length === 1
+  )
+    await corsProbeGate;
   if (
     request.url.includes(`/${noCorsFallbackId}`) &&
     imageRequests.filter((seen) => seen.url.includes(`/${noCorsFallbackId}`)).length >= 2
@@ -527,9 +538,12 @@ try {
   // 最初の画像の元の要求を待つ間に届いた画像も、CORS の取得を重ねず、その応答を待たずに表示する。
   const slowFirstPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/${noCorsFallbackId}`;
   const laterPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`;
-  await issue(signed(slowFirstPath, "slow"));
-  await issue(signed(laterPath, "later"));
-  const slowFirstLoad = loadImage(signed(slowFirstPath, "slow"));
+  // 発行の印と読み込みで、同じ URL を使う（作り直すと、秒が変わって印と一致しない）。
+  const slowFirstUrl = signed(slowFirstPath, "slow");
+  const laterUrl = signed(laterPath, "later");
+  await issue(slowFirstUrl);
+  await issue(laterUrl);
+  const slowFirstLoad = loadImage(slowFirstUrl);
   const deadline = Date.now() + 10_000;
   while (requestsFor(slowFirstPath) < 2) {
     if (Date.now() > deadline) throw new Error("no fallback request for the first no-CORS image");
@@ -538,7 +552,7 @@ try {
   // 最初の画像の応答を待たずに、後続の画像も表示される。
   // 判定に失敗して閉じたあとの読み込みの失敗で、判定の失敗を隠さない。
   slowFirstLoad.catch(() => {});
-  const laterLoad = loadImage(signed(laterPath, "later"));
+  const laterLoad = loadImage(laterUrl);
   laterLoad.catch(() => {});
   const laterWidth = await Promise.race([
     laterLoad,
@@ -547,6 +561,30 @@ try {
   releaseNoCorsFallback();
   assert.equal(laterWidth, 96, "a later image does not wait for the first image's response");
   assert.equal(await slowFirstLoad, 96);
+  // 最初の CORS の取得そのものが遅くても、後続の画像は上限（2 秒）を過ぎたら待たずに表示する。
+  const probeFirstPath = `/no-cors-probe/attachments/11111111-1111-4111-8111-111111111111/${corsProbeId}`;
+  const probeLaterPath = `/no-cors-probe/attachments/11111111-1111-4111-8111-111111111111/abababab-abab-4bab-8bab-abababababab`;
+  const probeFirstUrl = signed(probeFirstPath, "probe");
+  const probeLaterUrl = signed(probeLaterPath, "probe-later");
+  await issue(probeFirstUrl);
+  await issue(probeLaterUrl);
+  const probeFirstLoad = loadImage(probeFirstUrl);
+  probeFirstLoad.catch(() => {});
+  await waitForRequest(probeFirstPath);
+  const probeLaterLoad = loadImage(probeLaterUrl);
+  probeLaterLoad.catch(() => {});
+  const probeLaterWidth = await Promise.race([
+    probeLaterLoad,
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 6_000)),
+  ]);
+  releaseCorsProbe();
+  assert.equal(probeLaterWidth, 96, "a later image stops waiting for a slow first CORS attempt");
+  assert.equal(
+    requestsFor(probeLaterPath),
+    1,
+    "a later image that stops waiting sends only the image request",
+  );
+  assert.equal(await probeFirstLoad, 96);
   assert.equal(
     requestsFor(laterPath),
     1,
@@ -642,7 +680,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it, with a capped wait for a slow first attempt), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();

@@ -578,6 +578,22 @@ const attachmentImageNoCorsSources = new Map();
 const attachmentImageCorsSources = new Set();
 /** 未判定の配信元への最初の CORS の取得（並行する要求は、この結果を待つ。true なら CORS 不可）。 */
 const attachmentImageCorsProbes = new Map();
+/**
+ * 共有する判定を待つ上限。最初の取得の応答が遅くても、後続の画像はこれを過ぎたら待たずに、
+ * 元の画像要求を送る（CORS の取得は重ねない）。
+ */
+const ATTACHMENT_IMAGE_CORS_PROBE_WAIT_MS = 2000;
+
+/** 共有する判定を待つ。上限を過ぎたら true（CORS を試さず元の要求を送る）。 */
+function awaitAttachmentImageCorsProbe(probe) {
+  let timer;
+  return Promise.race([
+    probe,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), ATTACHMENT_IMAGE_CORS_PROBE_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 async function isNoCorsAttachmentImageSource(cache, source) {
   const now = Date.now();
@@ -760,11 +776,15 @@ async function handleAttachmentImage(request, key, keepAlive) {
   const source = attachmentImageSource(request.url);
   // 同じ配信元の最初の CORS の取得が進行中なら、その結果を待つ（画像ごとに失敗する GET を重ねない）。
   const pending = attachmentImageCorsProbes.get(source);
-  if (pending ? await pending : await isNoCorsAttachmentImageSource(cache, source))
+  if (
+    pending
+      ? await awaitAttachmentImageCorsProbe(pending)
+      : await isNoCorsAttachmentImageSource(cache, source)
+  )
     return fetch(request);
   // 印を読む間に、別の要求が判定を始めていたら、それを待つ。
   const started = attachmentImageCorsProbes.get(source);
-  if (started && (await started)) return fetch(request);
+  if (started && (await awaitAttachmentImageCorsProbe(started))) return fetch(request);
   let settleProbe = null;
   if (!attachmentImageCorsSources.has(source) && !attachmentImageCorsProbes.has(source))
     attachmentImageCorsProbes.set(
