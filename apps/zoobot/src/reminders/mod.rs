@@ -385,14 +385,37 @@ impl Reminders {
                 )
                 .await;
         }
+        // 状態を変える操作は、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した返事を送り直す）。
+        let mutating = matches!(
+            command,
+            Command::Done(_)
+                | Command::Delete(_)
+                | Command::Snooze { .. }
+                | Command::TimeZone(Some(_))
+                | Command::Block(_)
+                | Command::Unblock(_)
+        );
+        if mutating && let Some(previous) = self.store.operation_reply(&event.id).await? {
+            let text = previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned());
+            return self.reply(app, event, actor, "reply", &text, None).await;
+        }
+        let store = &if mutating {
+            self.store.for_event(&event.id)
+        } else {
+            self.store.clone()
+        };
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
         let now = event_time(event);
-        let reply =
-            |text: String| async move { self.reply(app, event, actor, "reply", &text, None).await };
+        let reply = |text: String| async move {
+            if mutating {
+                store.set_operation_reply(&event.id, &text).await?;
+            }
+            self.reply(app, event, actor, "reply", &text, None).await
+        };
         match command {
             Command::Help => reply(render::HELP.to_owned()).await,
             Command::List(page) => {
-                let list = self.store.list_active(actor, self.settings.limits.active_per_creator).await?;
+                let list = store.list_active(actor, self.settings.limits.active_per_creator).await?;
                 let mut text = render::list(&list, &zone.tz, now, page);
                 // 時刻を既定のタイムゾーンで出したなら、そう添える（スヌーズ・作成の確認と同じ）。
                 if zone.defaulted && !list.is_empty() {
@@ -401,14 +424,14 @@ impl Reminders {
                 }
                 reply(text).await
             }
-            Command::Done(n) => match self.store.by_number(actor, n as i32).await? {
-                Some(r) if self.store.complete(r.id).await? => reply(format!("✅ #{n} を完了にしました。")).await,
+            Command::Done(n) => match store.by_number(actor, n as i32).await? {
+                Some(r) if store.complete(r.id).await? => reply(format!("✅ #{n} を完了にしました。")).await,
                 Some(_) => reply(format!("#{n} は完了済みです。")).await,
                 None => reply(format!("⚠️ #{n} のリマインダーはありません。`/remind list` で番号を確かめてください。")).await,
             },
-            Command::Delete(n) => match self.store.by_number(actor, n as i32).await? {
+            Command::Delete(n) => match store.by_number(actor, n as i32).await? {
                 Some(r) => {
-                    if let Some(grant) = self.store.delete(r.id).await? {
+                    if let Some(grant) = store.delete(r.id).await? {
                         revoke_grants(app, &[grant]).await;
                     }
                     reply(format!("🗑️ #{n} を削除しました。")).await
@@ -416,12 +439,12 @@ impl Reminders {
                 None => reply(format!("⚠️ #{n} のリマインダーはありません。")).await,
             },
             Command::Snooze { number, when } => {
-                let Some(r) = self.store.by_number(actor, number as i32).await? else {
+                let Some(r) = store.by_number(actor, number as i32).await? else {
                     return reply(format!("⚠️ #{number} のリマインダーはありません。")).await;
                 };
                 match parse_when(&when, now, &zone.tz) {
                     Ok(at) => {
-                        match self.store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
+                        match store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
                             Snoozed::Snoozed => {
                                 self.wake.notify_one();
                                 let mut text = format!("💤 #{number} を {} に知らせます。", model::format_full(&at));
@@ -442,19 +465,19 @@ impl Reminders {
                 reply(format!("🌐 いまのタイムゾーン: {}{note}\n`/remind tz Asia/Tokyo` で決め、`/remind tz reset` で端末の設定に戻します。", zone.name)).await
             }
             Command::TimeZone(Some(name)) if name.is_empty() => {
-                self.store.set_time_zone(actor, None).await?;
+                store.set_time_zone(actor, None).await?;
                 reply("🌐 タイムゾーンの設定を解除しました（端末の設定か既定を使います）。".into()).await
             }
             Command::TimeZone(Some(name)) => match TimeZone::get(&name) {
                 Ok(_) if name.len() <= 64 => {
-                    self.store.set_time_zone(actor, Some(&name)).await?;
+                    store.set_time_zone(actor, Some(&name)).await?;
                     reply(format!("🌐 タイムゾーンを {name} にしました。作成済みのリマインダーは、作成時のタイムゾーンのままです。")).await
                 }
                 _ => reply(format!("⚠️ タイムゾーン {} が見つかりません。`Asia/Tokyo` のような IANA の名前で書いてください。", zoo_app_sdk::plain(&name))).await,
             },
             Command::Block(name) => match directory::user_by_name(app, &name).await? {
                 Some(user) if user.id != actor => {
-                    if self.store.block(actor, &user.id, &self.settings.limits).await? {
+                    if store.block(actor, &user.id, &self.settings.limits).await? {
                         reply(format!("🚫 @{} からのリマインダーを止めました。`/remind unblock @{}` で戻せます。", user.user_name, user.user_name)).await
                     } else {
                         reply(BLOCK_LIMIT_TEXT.into()).await
@@ -464,7 +487,7 @@ impl Reminders {
             },
             Command::Unblock(name) => match directory::user_by_name(app, &name).await? {
                 Some(user) => {
-                    self.store.unblock(actor, &user.id).await?;
+                    store.unblock(actor, &user.id).await?;
                     reply(format!("↩️ @{} からのリマインダーを受け取るように戻しました。", user.user_name)).await
                 }
                 None => reply(format!("⚠️ @{name} が見つかりません。")).await,
@@ -779,14 +802,23 @@ impl Reminders {
         let parts: Vec<&str> = action.split(':').collect();
         let status = match parts.as_slice() {
             ["rs", choice, message_id, channel_id] => {
-                self.shortcut_choice(event, &actor, choice, message_id, channel_id)
+                self.shortcut_choice(app, event, &actor, choice, message_id, channel_id)
                     .await?
             }
             ["rm", op, id] => {
                 let Ok(id) = Uuid::parse_str(id) else {
                     return Ok(());
                 };
-                self.reminder_action(&actor, op, id, event).await?
+                // ボタンの操作も、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した結果を出し直す）。
+                match self.store.operation_reply(&event.id).await? {
+                    Some(previous) => previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned()),
+                    None => {
+                        let store = self.store.for_event(&event.id);
+                        let status = self.reminder_action(&store, &actor, op, id, event).await?;
+                        store.set_operation_reply(&event.id, &status).await?;
+                        status
+                    }
+                }
             }
             _ => return Ok(()),
         };
@@ -797,6 +829,7 @@ impl Reminders {
 
     async fn shortcut_choice(
         &self,
+        app: &ZooApp,
         event: &AppEvent,
         actor: &str,
         choice: &str,
@@ -812,6 +845,11 @@ impl Reminders {
         ) else {
             return Ok("⚠️ この選択肢は使えません。".into());
         };
+        // 選んだ時点でも、届け先の Bot DM を確かめる（選択肢を出した後に権限が変わったかもしれない）。
+        // 開けなければ作らず、ボタンを理由に置き換える。
+        if self.dm_if_open(app, actor).await?.is_none() {
+            return Ok(DM_REFUSED_TEXT.into());
+        }
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
         let now = event_time(event);
         let at = match parse_when(phrase, now, &zone.tz) {
@@ -856,12 +894,13 @@ impl Reminders {
 
     async fn reminder_action(
         &self,
+        store: &ReminderStore,
         actor: &str,
         op: &str,
         id: Uuid,
         event: &AppEvent,
     ) -> Result<String, HandleError> {
-        let Some(r) = self.store.get(id).await? else {
+        let Some(r) = store.get(id).await? else {
             return Ok("このリマインダーは削除されています。".into());
         };
         // 受け取る人だけが操作できる（自分宛ては作成者、他人宛ては相手）。
@@ -874,7 +913,7 @@ impl Reminders {
         let label = format!("#{}", r.number);
         Ok(match op {
             "done" => {
-                self.store.complete(r.id).await?;
+                store.complete(r.id).await?;
                 format!("✅ 完了にしました（{label}）。")
             }
             "s20" | "s1h" | "stm" => {
@@ -954,6 +993,10 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
 fn zoo_id(s: &str) -> Option<&str> {
     (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
 }
+
+/// 処理済みの操作の再送で、記録した返事が無いとき（記録の前に止まった）の返事。
+const REPLAYED_TEXT: &str =
+    "✅ この操作は処理済みです。`/remind list` で今の状態を確かめられます。";
 
 /// 自分宛ての届け先（zoobot との DM）を開けないときの返事。
 const DM_REFUSED_TEXT: &str = "⚠️ zoobot との DM を開けないため、自分宛てのリマインダーは作れません（zoobot の権限か、DM の設定を管理者に確かめてください）。チャンネル宛て（`/remind here …`）は作れます。";

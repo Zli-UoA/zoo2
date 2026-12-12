@@ -137,6 +137,16 @@ CREATE INDEX reminder_creations_by_creator ON reminder_creations (creator_id, cr
 -- 31 日を過ぎた行の削除。
 CREATE INDEX reminder_creations_created ON reminder_creations (created_at);
 
+-- 処理済みの操作のイベント（完了・スヌーズ・削除・ブロック・タイムゾーン）。状態の更新と同じトランザクションで
+-- 記録し、再送では状態を変えずに、記録した返事を送り直す（後の操作を古い操作の再送で上書きしない）。
+-- 作成の記録と同じく 31 日を過ぎた行は保守で消す。返事には本文を入れない（番号・時刻・名前だけ）。
+CREATE TABLE reminder_operations (
+    event_id text PRIMARY KEY,
+    reply text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX reminder_operations_created ON reminder_operations (created_at);
+
 -- 「この人からのリマインダーを止める」。user_id が受け取る側、blocked_user_id が止められた作成者。
 CREATE TABLE reminder_blocks (
     user_id text NOT NULL,

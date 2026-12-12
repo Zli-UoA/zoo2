@@ -5,6 +5,7 @@
 use jiff::Timestamp;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::model::{StoredRule, TargetKind, fire_message_id};
@@ -224,11 +225,62 @@ pub struct Purged {
 #[derive(Clone)]
 pub struct ReminderStore {
     pool: PgPool,
+    /// 操作のイベント（[`Self::for_event`]）。状態を変える操作と同じトランザクションで処理済みと記録し、
+    /// 同じイベントの再送では状態を変えない。
+    event: Option<Arc<str>>,
 }
 
 impl ReminderStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, event: None }
+    }
+
+    /// イベント `event` による操作として使う。完了・スヌーズ・削除・ブロック・タイムゾーンの設定は、
+    /// 状態の更新と同じトランザクションで `reminder_operations` に処理済みと記録し、記録済み（再送）なら
+    /// 状態を変えない（後の操作を、古い操作の再送で上書きしない）。
+    pub fn for_event(&self, event: &str) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            event: Some(event.into()),
+        }
+    }
+
+    /// このトランザクションで、操作のイベントを処理済みにする。既に処理済み（再送）なら false。
+    async fn claim_event(&self, tx: &mut Transaction<'_, Postgres>) -> Result<bool, sqlx::Error> {
+        let Some(event) = &self.event else {
+            return Ok(true);
+        };
+        let claimed = sqlx::query(
+            "INSERT INTO reminder_operations (event_id) VALUES ($1) ON CONFLICT (event_id) DO NOTHING",
+        )
+        .bind(event.as_ref())
+        .execute(&mut **tx)
+        .await?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    /// 処理済みの操作イベントなら、その時の返事（記録の前に止まったなら `None`）。
+    pub async fn operation_reply(
+        &self,
+        event: &str,
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
+        sqlx::query_scalar("SELECT reply FROM reminder_operations WHERE event_id = $1")
+            .bind(event)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// 操作イベントの返事を記録する（再送では、状態を変えずにこの返事を送り直す）。
+    pub async fn set_operation_reply(&self, event: &str, reply: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO reminder_operations (event_id, reply) VALUES ($1, $2) \
+             ON CONFLICT (event_id) DO UPDATE SET reply = EXCLUDED.reply",
+        )
+        .bind(event)
+        .bind(reply)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -454,6 +506,9 @@ impl ReminderStore {
     /// ここを通らず、その回は投稿する。
     pub async fn complete(&self, id: Uuid) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(false);
+        }
         let done = sqlx::query(
             "UPDATE reminders SET status = 'done', completed_at = now(), snoozed_until = NULL \
              WHERE id = $1 AND status = 'active'",
@@ -482,6 +537,9 @@ impl ReminderStore {
         limits: &Limits,
     ) -> Result<Snoozed, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(Snoozed::NotFound);
+        }
         let Some(row) = sqlx::query(
             "SELECT creator_id, target_kind, target_user_id, status FROM reminders WHERE id = $1",
         )
@@ -596,6 +654,9 @@ impl ReminderStore {
     /// 削除する。使われなくなった投稿許可があれば返す（呼び出し側が Zoo で取り消す）。
     pub async fn delete(&self, id: Uuid) -> Result<Option<String>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(None);
+        }
         let row = sqlx::query(
             "DELETE FROM reminders WHERE id = $1 RETURNING creator_id, target_kind, target_channel_id",
         )
@@ -691,14 +752,19 @@ impl ReminderStore {
 
     /// `/remind tz`。`None` で解除。
     pub async fn set_time_zone(&self, user: &str, tz: Option<&str>) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO zoobot_users (user_id, time_zone) VALUES ($1, $2) \
              ON CONFLICT (user_id) DO UPDATE SET time_zone = EXCLUDED.time_zone, updated_at = now()",
         )
         .bind(user)
         .bind(tz)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -726,6 +792,9 @@ impl ReminderStore {
         limits: &Limits,
     ) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(true);
+        }
         Self::lock_users(&mut tx, &[user]).await?;
         let count = Self::count_upto(
             &mut tx,
@@ -774,12 +843,17 @@ impl ReminderStore {
     }
 
     pub async fn unblock(&self, user: &str, blocked: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        if !self.claim_event(&mut tx).await? {
+            return Ok(false);
+        }
         let done =
             sqlx::query("DELETE FROM reminder_blocks WHERE user_id = $1 AND blocked_user_id = $2")
                 .bind(user)
                 .bind(blocked)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+        tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -869,6 +943,15 @@ impl ReminderStore {
         // 作成から 30 日残し、管理者の手動の再送はその時点から 24 時間有効にするので、その間（31 日）は残す。
         sqlx::query(
             "DELETE FROM reminder_creations WHERE reminder_id = ANY(ARRAY(SELECT reminder_id FROM reminder_creations \
+             WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
+        )
+        .bind(batch)
+        .bind(CREATION_RECORD_DAYS)
+        .execute(&mut *tx)
+        .await?;
+        // 処理済みの操作も、作成の記録と同じ期間（手動の再送が届きうる 31 日）残す。
+        sqlx::query(
+            "DELETE FROM reminder_operations WHERE event_id = ANY(ARRAY(SELECT event_id FROM reminder_operations \
              WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)

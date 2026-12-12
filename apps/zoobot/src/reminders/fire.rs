@@ -324,8 +324,25 @@ async fn give_up(reminders: &Reminders, app: &ZooApp, fire: &Fire, reason: &str)
     let notice_id = Uuid::new_v5(&fire.message_id, b"failure");
     let result = async {
         let dm = reminders.dm(app, &fire.creator_id).await?;
-        app.post_message(PostMessage::new(dm, text).with_id(notice_id.to_string()))
-            .await?;
+        let post = |dm: String, id: Uuid| {
+            app.post_message(PostMessage::new(dm, text.clone()).with_id(id.to_string()))
+        };
+        match post(dm.clone(), notice_id).await {
+            Ok(_) => {}
+            // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
+            // 別のチャンネルには同じ ID で投稿できないので、ID はチャンネルから決め直す。
+            Err(error) if matches!(error.status(), Some(403 | 404)) => {
+                match reminders.reopen_dm(app, &fire.creator_id, &dm).await? {
+                    Some(reopened) => {
+                        let id = Uuid::new_v5(&notice_id, reopened.as_bytes());
+                        post(reopened, id).await?;
+                    }
+                    None => return Err(error.into()),
+                }
+            }
+            Err(error) if error.status() == Some(409) => {}
+            Err(error) => return Err(error.into()),
+        }
         Ok::<_, HandleError>(())
     }
     .await;

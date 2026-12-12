@@ -133,19 +133,14 @@ fn user(row: &Map<String, Value>) -> Option<User> {
 /// ユーザー名から利用者を引く。一意キー（`users_user_name_key`）で引けるよう、`lower()` は使わず、
 /// 書いたとおりの名前と、見つからなければ小文字にした名前の 2 回までにする。
 pub async fn user_by_name(app: &ZooApp, name: &str) -> Result<Option<User>, SdkError> {
-    let lower = name.to_ascii_lowercase();
-    let mut names = vec![name];
-    if lower != name {
-        names.push(&lower);
-    }
-    for candidate in names {
+    for candidate in name_candidates(name) {
         let rows = subset(
             app,
             Shape::Users,
             "id",
             &[],
             "user_name = $1",
-            &[candidate],
+            &[candidate.as_str()],
             1,
         )
         .await?;
@@ -154,6 +149,24 @@ pub async fn user_by_name(app: &ZooApp, name: &str) -> Result<Option<User>, SdkE
         }
     }
     Ok(None)
+}
+
+/// `user_by_name` で引く順。完全一致を先に（`alice.` は `alice` と別の人）、次に小文字、最後に文の区切り
+/// かもしれない末尾の `.` を除いたもの（最大 4 回の問い合わせ）。
+pub fn name_candidates(name: &str) -> Vec<String> {
+    let trimmed = name.trim_end_matches('.');
+    let mut out: Vec<String> = Vec::new();
+    for candidate in [
+        name.to_owned(),
+        name.to_ascii_lowercase(),
+        trimmed.to_owned(),
+        trimmed.to_ascii_lowercase(),
+    ] {
+        if !candidate.is_empty() && !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    out
 }
 
 /// ID から利用者を引く。
@@ -200,6 +213,16 @@ pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Membership 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn names_are_looked_up_exactly_first() {
+        assert_eq!(
+            super::name_candidates("Alice."),
+            vec!["Alice.", "alice.", "Alice", "alice"]
+        );
+        assert_eq!(super::name_candidates("alice."), vec!["alice.", "alice"]);
+        assert_eq!(super::name_candidates("bob"), vec!["bob"]);
+    }
     use super::*;
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
@@ -250,6 +273,48 @@ mod tests {
         let found = user_by_name(&app, "Alice").await.unwrap().unwrap();
         assert_eq!(found.id, "u1");
         assert!(!found.is_bot && !found.deactivated);
+    }
+
+    /// `alice.` と `alice` は別の人。完全一致で見つかれば、末尾の `.` を除いた名前では引かない。
+    #[tokio::test]
+    async fn a_trailing_dot_is_part_of_the_user_name() {
+        let server = MockServer::start().await;
+        mount_start(&server, "users").await;
+        let user = |id: &str, name: &str| {
+            json!({"data": [{"key": "k", "headers": {"operation": "insert"},
+                "value": {"id": id, "user_name": name, "is_bot": false, "guest_kind": "none"}}]})
+        };
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/users"))
+            .and(query_param("subset__params", r#"{"1":"alice."}"#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(user("u-dot", "alice.")))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/users"))
+            .and(query_param("subset__params", r#"{"1":"alice"}"#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(user("u1", "alice")))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/users"))
+            .and(query_param("subset__params", r#"{"1":"bob."}"#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/users"))
+            .and(query_param("subset__params", r#"{"1":"bob"}"#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(user("u2", "bob")))
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        assert_eq!(
+            user_by_name(&app, "alice.").await.unwrap().unwrap().id,
+            "u-dot"
+        );
+        // `bob.` がいなければ、文の区切りの `.` として `bob` を引く。
+        assert_eq!(user_by_name(&app, "bob.").await.unwrap().unwrap().id, "u2");
     }
 
     #[tokio::test]

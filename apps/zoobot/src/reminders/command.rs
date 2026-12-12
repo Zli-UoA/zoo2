@@ -76,12 +76,18 @@ pub fn parse_number(word: &str) -> Option<u32> {
     normalized.parse().ok().filter(|n| *n > 0)
 }
 
+/// Zoo のユーザー名の最大の長さ（`backend/src/validation.rs` の `MAX_USER_NAME_LENGTH`）。
+pub const MAX_USER_NAME_CHARS: usize = 80;
+
 /// `@user_name`（全角の `＠` も可）から名前を取り出す。Zoo のユーザー名の文字（英数字・`.`・`-`・`_`）だけ。
+///
+/// 末尾の `.` はユーザー名に使えるので残す（`alice.` と `alice` は別の人）。文の区切りの `.` かもしれないので、
+/// 引くときは完全一致を先に試し、見つからなければ末尾の `.` を除いて引く（[`super::directory::user_by_name`]）。
 pub fn parse_mention(word: &str) -> Option<String> {
     let name = word.strip_prefix('@').or_else(|| word.strip_prefix('＠'))?;
-    let name = name.trim_end_matches(['.', ',', '、', '。', ':']);
+    let name = name.trim_end_matches([',', '、', '。', ':']);
     (!name.is_empty()
-        && name.len() <= 64
+        && name.len() <= MAX_USER_NAME_CHARS
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
@@ -213,7 +219,7 @@ mod tests {
             Command::TimeZone(Some(String::new()))
         );
         assert_eq!(parse("block @alice"), Command::Block("alice".into()));
-        assert_eq!(parse("ブロック解除 ＠bob."), Command::Unblock("bob".into()));
+        assert_eq!(parse("ブロック解除 ＠bob,"), Command::Unblock("bob".into()));
     }
 
     #[test]
@@ -284,6 +290,20 @@ mod tests {
     #[test]
     fn mentions_use_only_user_name_characters() {
         assert_eq!(parse_mention("@a_b-c.d"), Some("a_b-c.d".into()));
+        // 末尾の `.` もユーザー名の一部（`alice.` と `alice` は別の人）。引くときに完全一致を先に試す。
+        assert_eq!(parse_mention("@alice."), Some("alice.".into()));
+        assert_eq!(parse_mention("@alice、"), Some("alice".into()));
+        // Zoo のユーザー名は 80 文字まで。
+        let long = "a".repeat(MAX_USER_NAME_CHARS);
+        assert_eq!(parse_mention(&format!("@{long}")), Some(long.clone()));
+        assert_eq!(parse_mention(&format!("@{long}a")), None);
+        assert_eq!(
+            parse(&format!("@{} 資料 明日 9時", "b".repeat(70))),
+            Command::Create {
+                target: Target::User("b".repeat(70)),
+                rest: "資料 明日 9時".into()
+            }
+        );
         assert_eq!(parse_mention("@"), None);
         assert_eq!(parse_mention("@あ"), None);
         assert_eq!(parse_mention("alice"), None);
