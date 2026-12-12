@@ -159,6 +159,41 @@ pub(super) fn separator(t: &Text, i: usize) -> usize {
     }
 }
 
+// ---------------------------------------------------------------- 区切り・接続の文法
+//
+// 日時の語の間に置く語は、次の 3 種類に分ける。照合は `connective` で揃える。
+// - 並びの区切り（`separator`）: 1 つの日時の語をつなぐ「の」「に」「、」「,」（「明日の9時」「毎週月曜、9時」）。
+// - 列挙の区切り（`list_connector`）: 同じ種類の語を並べる「、」「,」「と」「and」「&」と、英語の最後の区切り
+//   「, and」「, &」（「9時と17時」「mon, wed and fri」「9am, noon, and 5pm」）。
+// - 範囲の区切り（`RANGE_CONNECTORS`）: 「~」「-」「から」「to」「until」「till」「through」（「10〜11時」）。
+
+/// `pats` のうち `i` から続く最も長いものの終わり。英字だけの語（「and」）は前後が英単語の境界のときだけ一致とし、
+/// 記号（「&」「,」）と日本語（「と」）は文字のとおりに照合する（「9am&5pm」の「&」も区切り）。
+pub(super) fn connective(t: &Text, i: usize, pats: &[&str]) -> Option<usize> {
+    pats.iter()
+        .filter_map(|p| {
+            let e = t.lit(i, p)?;
+            let word = p.chars().all(|c| c.is_ascii_alphabetic());
+            (!word || (t.is_word_start(i) && t.is_word_end(e))).then_some(e)
+        })
+        .max()
+}
+
+/// 列挙の区切りの記号。
+const LIST_MARKS: &[&str] = &["、", ","];
+/// 列挙の接続語。
+const LIST_WORDS: &[&str] = &["と", "and", "&"];
+
+/// 列挙の区切り（記号、接続語、または記号に接続語が続くもの）が `i` から始まるなら、その終わり。
+pub(super) fn list_connector(t: &Text, i: usize) -> Option<usize> {
+    let mark = connective(t, i, LIST_MARKS);
+    let k = mark.map_or(i, |e| t.skip_ws(e));
+    connective(t, k, LIST_WORDS).or(mark)
+}
+
+/// 範囲の区切り（`~` は「〜」「～」を正規化したもの）。
+pub(super) const RANGE_CONNECTORS: &[&str] = &["~", "-", "から", "to", "until", "till", "through"];
+
 /// 日時の後ろに付く助詞など（本文の始まりから除く）。
 ///
 /// 「に」「には」「は」は、日時に直接付くときだけ除く（「明日は休み」→「休み」）。空白の後なら本文の語の始まり
@@ -649,7 +684,10 @@ fn ja_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
             best = Some((set, j));
         }
         // 次の曜日が続くか（区切りを挟むか、1 文字の曜日が続けて並ぶ「土日」）。
-        let next = match t.lit_any(j, &["・", "、", ",", "と", "/"]) {
+        // 列挙の区切りに、曜日の並びだけの「・」「/」を加えたもの。
+        // 区切りの前後の空白は飛ばす（「月曜 と 水曜」）。
+        let k = t.skip_ws(j);
+        let next = match connective(t, k, &["・", "/"]).or_else(|| list_connector(t, k)) {
             Some(sep) => t.skip_ws(sep),
             None if bare => j,
             None => break,
@@ -906,12 +944,9 @@ fn en_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
     let (wd, mut j) = en_weekday(t, i, true)?;
     let mut set = WeekdaySet::single(wd);
     loop {
+        // 列挙の区切り（空白だけでも並べられる: 「mon wed」）。
         let k = t.skip_ws(j);
-        let k = t.lit(k, ",").map(|e| t.skip_ws(e)).unwrap_or(k);
-        let k = t
-            .word_any(k, &["and", "&"])
-            .map(|e| t.skip_ws(e))
-            .unwrap_or(k);
+        let k = list_connector(t, k).map_or(k, |e| t.skip_ws(e));
         if k == j {
             break;
         }

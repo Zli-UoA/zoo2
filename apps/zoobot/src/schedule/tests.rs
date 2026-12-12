@@ -1817,6 +1817,9 @@ fn body_then_datetime_matches_datetime_alone() {
         "毎日 夕方、9時",
         "every morning at 8am and every evening at 6pm",
         "every day at 9am, noon, and 5pm",
+        "every day at 9am&5pm",
+        "毎週月曜 と 水曜 9時",
+        "every monday & wednesday at 9am",
         "毎朝7時と毎晩10時",
         "毎日 朝7時と夕方6時",
         "今夜 9時",
@@ -2356,6 +2359,7 @@ fn listed_items_are_whole_runs() {
         "water every day at 9am, noon, and 5pm",
         "water every day at 9am, and 5pm",
         "water every day at 9am, & 5pm",
+        "water every day at 9am&5pm",
         "water every morning at 8am, and every evening at 6pm",
     ] {
         assert_err_at(
@@ -2367,4 +2371,147 @@ fn listed_items_are_whole_runs() {
         ("水やり 今夜 9時", "2026-12-16 21:00", "水やり"),
         ("水やり 夕方5時", "2026-12-16 17:00", "水やり"),
     ]);
+}
+
+// ---------------------------------------------------------------- 区切り・接続の文法の総当たり
+
+/// 列挙の区切り（記号・接続語・記号に続く接続語。前後の空白の有無も）。
+const LIST_CONNECTORS: &[&str] = &[
+    "、", "、 ", " 、 ", ",", ", ", " , ", "と", " と ", "&", " & ", "& ", " &", " and ", ", and ",
+    ",and ", ", & ", ",&", ",& ", "、と",
+];
+
+/// 範囲の区切り（前後の空白の有無も）。
+const RANGE_CONNECTOR_SPELLINGS: &[&str] = &[
+    "~",
+    "〜",
+    "～",
+    " 〜 ",
+    "-",
+    " - ",
+    "から",
+    " から ",
+    " to ",
+    " until ",
+    " till ",
+    " through ",
+];
+
+/// 時刻を決める語（日本語・英語）。
+const JA_TIMES: &[&str] = &["9時", "夕方", "朝7時", "17時半", "正午"];
+const EN_TIMES: &[&str] = &["9am", "noon", "5pm", "at 6pm", "in the evening"];
+
+/// 時刻を決める語を、どの列挙の区切りで 2 つ・3 つ並べても `MultipleTimes`（最後の項目だけの予定にしない）。
+#[test]
+fn listed_times_with_every_connector_are_multiple() {
+    let mut failures = Vec::new();
+    for (prefixes, items) in [
+        (&["水やり 毎日 ", "水やり 明日 ", "水やり "][..], JA_TIMES),
+        (
+            &["water every day ", "water tomorrow ", "water "][..],
+            EN_TIMES,
+        ),
+    ] {
+        for prefix in prefixes {
+            for c in LIST_CONNECTORS {
+                for (x, a) in items.iter().enumerate() {
+                    for (y, b) in items.iter().enumerate() {
+                        if x == y {
+                            continue;
+                        }
+                        let c3 = LIST_CONNECTORS[(x + y) % LIST_CONNECTORS.len()];
+                        let last = items[(x + y + 1) % items.len()];
+                        for input in [
+                            format!("{prefix}{a}{c}{b}"),
+                            format!("{prefix}{a}{c3}{b}{c}{last}"),
+                        ] {
+                            match p(&input) {
+                                Err(ScheduleError::Unsupported(Unsupported::MultipleTimes)) => {}
+                                other => failures.push(format!("{input:?}: {other:?}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 曜日の列挙は、どの区切りでも 1 つの繰り返しにまとまる。
+#[test]
+fn listed_weekdays_with_every_connector() {
+    use Weekday::*;
+    let mut failures = Vec::new();
+    for c in LIST_CONNECTORS {
+        for (input, rule) in [
+            (
+                format!("会議 毎週月曜{c}水曜 9時"),
+                weekly(1, &[Monday, Wednesday]),
+            ),
+            (
+                format!("会議 毎週月曜{c}水曜{c}金曜 9時"),
+                weekly(1, &[Monday, Wednesday, Friday]),
+            ),
+            (
+                format!("standup every monday{c}wednesday at 9am"),
+                weekly(1, &[Monday, Wednesday]),
+            ),
+            (
+                format!("standup every 2 weeks on monday{c}wednesday{c}friday at 9am"),
+                weekly(2, &[Monday, Wednesday, Friday]),
+            ),
+        ] {
+            match p(&input) {
+                Ok(Parsed {
+                    schedule: Schedule::Repeat(r),
+                    ..
+                }) if r.rule == rule => {}
+                other => failures.push(format!("{input:?}: {other:?}")),
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 時刻の範囲は、どの範囲の区切りでも終わりの時刻だけの予定にしない（`NotFound`）。
+#[test]
+fn time_ranges_with_every_connector_are_not_end_only() {
+    let mut failures = Vec::new();
+    for c in RANGE_CONNECTOR_SPELLINGS {
+        let ascii = c.trim().chars().all(|x| x.is_ascii_alphabetic());
+        for (a, b) in [
+            ("10時", "11時"),
+            ("10", "11時"),
+            ("10時", "夕方"),
+            ("朝", "夕方"),
+            ("10am", "11am"),
+            ("9am", "5pm"),
+        ] {
+            // 英字の区切り（to など）は英語の時刻の間だけ。
+            if ascii && !a.ends_with('m') {
+                continue;
+            }
+            let input = format!("会議 {a}{c}{b}");
+            if !matches!(p(&input), Err(ScheduleError::NotFound)) {
+                failures.push(format!("{input:?}: {:?}", p(&input)));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
