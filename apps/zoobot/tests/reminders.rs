@@ -1734,6 +1734,23 @@ async fn claimed_fires_are_not_posted_after_completion_or_deletion() {
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn shortcuts_keep_the_message_id_as_zoo_stored_it() {
+    // Zoo は `Uuid::parse_str` が受け付ける表記（大文字・ハイフンなし・波括弧付き・`urn:uuid:`）を、
+    // 受け取ったまま保存する。
+    for (message, channel) in [
+        (
+            "0E2F6C2A9B7D4E5F8A1B2C3D4E5F6A7B",
+            "AB1C2D3E-4F50-4612-8734-95A6B7C8D9E0",
+        ),
+        (
+            "{550e8400-e29b-41d4-a716-446655440000}",
+            "urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        ),
+    ] {
+        shortcut_keeps(message, channel).await;
+    }
+}
+
+async fn shortcut_keeps(message: &str, channel: &str) {
     let store = store().await;
     let server = mock_zoo().await;
     Mock::given(method("POST"))
@@ -1743,9 +1760,6 @@ async fn shortcuts_keep_the_message_id_as_zoo_stored_it() {
         .await;
     let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
     let bot = reminders(store.clone());
-    // Zoo は大文字・ハイフンなしの UUID も、受け取った表記のまま保存する。
-    let message = "0E2F6C2A9B7D4E5F8A1B2C3D4E5F6A7B";
-    let channel = "AB1C2D3E-4F50-4612-8734-95A6B7C8D9E0";
     bot.handle(
         &app,
         &event(
@@ -1767,7 +1781,7 @@ async fn shortcuts_keep_the_message_id_as_zoo_stored_it() {
             .iter()
             .any(|r| r.url.path() == "/api/apps/v1/messages"
                 && String::from_utf8_lossy(&r.body).contains(&link)),
-        "the choice message links to the original id"
+        "the choice message links to the original id {message}"
     );
     let choice: Value = requests
         .iter()
@@ -1790,7 +1804,67 @@ async fn shortcuts_keep_the_message_id_as_zoo_stored_it() {
     .await
     .unwrap();
     let list = store.list_active("alice", 10).await.unwrap();
+    assert_eq!(list.len(), 1, "{message}");
     assert_eq!(list[0].content, format!("[このメッセージ]({link})"));
     assert_eq!(list[0].source_message_id.as_deref(), Some(message));
     assert_eq!(list[0].source_channel_id.as_deref(), Some(channel));
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn snoozes_say_which_time_zone_was_assumed() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = new("alice", future(3600));
+    store.create(&r, &Limits::default()).await.unwrap();
+    // タイムゾーンが届かない端末（設定も保存値も無い）: 既定で解釈したと添える。
+    bot.handle(&app, &command("snooze 1 明日9時", "dm-alice", None))
+        .await
+        .unwrap();
+    let text = posts(&server).await.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("💤 #1"), "{text}");
+    assert!(text.contains("Asia/Tokyo で解釈しました"), "{text}");
+    // 「明日 9時」のボタンも同じ。
+    bot.handle(
+        &app,
+        &event(
+            "action.invoked",
+            "alice",
+            "dm-alice",
+            json!({ "action_id": format!("rm:stm:{}", r.id), "message_id": "m9" }),
+        ),
+    )
+    .await
+    .unwrap();
+    let status = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|q| q.url.path() == "/api/apps/v1/messages/m9/components")
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .next_back()
+        .unwrap();
+    assert!(status.contains("💤"), "{status}");
+    assert!(status.contains("Asia/Tokyo で解釈しました"), "{status}");
+    // 一覧の時刻も、既定のタイムゾーンで出したと添える。
+    bot.handle(&app, &command("list", "dm-alice", None))
+        .await
+        .unwrap();
+    let text = posts(&server).await.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("#1"), "{text}");
+    assert!(text.contains("Asia/Tokyo で解釈しました"), "{text}");
 }

@@ -265,8 +265,19 @@ pub const SHORTCUT_CHOICES: &[(&str, &str, &str)] = &[
     ("nw", "来週月曜 9時", "来週月曜 9時"),
 ];
 
+/// `custom_id` の区切り（`:`）と衝突しないよう、ID の `:`（`urn:uuid:` の表記）を `!` にする。UUID の
+/// 表記に `!` は現れないので、[`decode_id`] で元に戻せる。
+pub fn encode_id(id: &str) -> String {
+    id.replace(':', "!")
+}
+
+pub fn decode_id(id: &str) -> String {
+    id.replace('!', ":")
+}
+
 /// ショートカットの選択肢。ID はイベントの表記のまま入れる（Zoo は表記を正規化しない）。
 pub fn shortcut_buttons(message: &str, channel: &str) -> Document {
+    let (message, channel) = (encode_id(message), encode_id(channel));
     let buttons = SHORTCUT_CHOICES
         .iter()
         .map(|(key, label, _)| {
@@ -461,8 +472,8 @@ mod tests {
         );
         // 最も長い表記（ハイフン付き 36 文字）でも、custom_id の上限に収まる。
         let shortcut = shortcut_buttons(
-            "AAAAAAAA-0000-0000-0000-000000000001",
-            "BBBBBBBB-0000-0000-0000-000000000002",
+            "urn:uuid:aaaaaaaa-0000-0000-0000-000000000001",
+            "urn:uuid:bbbbbbbb-0000-0000-0000-000000000002",
         );
         shortcut
             .validate(zoo_app_sdk::components::Context::AppMessage)
@@ -474,6 +485,15 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), SHORTCUT_CHOICES.len());
         assert!(ids.iter().all(|id| id.len() <= 100));
+        // 区切りと衝突せず、元の表記に戻せる。
+        for id in ids {
+            let parts: Vec<&str> = id.split(':').collect();
+            assert_eq!(parts.len(), 4, "{id}");
+            assert_eq!(
+                decode_id(parts[2]),
+                "urn:uuid:aaaaaaaa-0000-0000-0000-000000000001"
+            );
+        }
     }
 
     #[test]

@@ -367,7 +367,13 @@ impl Reminders {
             Command::Help => reply(render::HELP.to_owned()).await,
             Command::List(page) => {
                 let list = self.store.list_active(actor, self.settings.limits.active_per_creator).await?;
-                reply(render::list(&list, &zone.tz, now, page)).await
+                let mut text = render::list(&list, &zone.tz, now, page);
+                // 時刻を既定のタイムゾーンで出したなら、そう添える（スヌーズ・作成の確認と同じ）。
+                if zone.defaulted && !list.is_empty() {
+                    text.push('\n');
+                    text.push_str(&render::default_time_zone_notice(&zone.name));
+                }
+                reply(text).await
             }
             Command::Done(n) => match self.store.by_number(actor, n as i32).await? {
                 Some(r) if self.store.complete(r.id).await? => reply(format!("✅ #{n} を完了にしました。")).await,
@@ -392,7 +398,12 @@ impl Reminders {
                         match self.store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
                             Snoozed::Snoozed => {
                                 self.wake.notify_one();
-                                reply(format!("💤 #{number} を {} に知らせます。", model::format_full(&at))).await
+                                let mut text = format!("💤 #{number} を {} に知らせます。", model::format_full(&at));
+                                if zone.defaulted {
+                                    text.push('\n');
+                                    text.push_str(&render::default_time_zone_notice(&zone.name));
+                                }
+                                reply(text).await
                             }
                             refused => reply(snooze_refused(refused, &self.settings.limits)).await,
                         }
@@ -774,8 +785,8 @@ impl Reminders {
             render::SHORTCUT_CHOICES
                 .iter()
                 .find(|(key, _, _)| *key == choice),
-            zoo_id(message_id),
-            zoo_id(channel_id),
+            zoo_id(&render::decode_id(message_id)).map(str::to_owned),
+            zoo_id(&render::decode_id(channel_id)).map(str::to_owned),
         ) else {
             return Ok("⚠️ この選択肢は使えません。".into());
         };
@@ -785,6 +796,7 @@ impl Reminders {
             Ok(at) => at,
             Err(error) => return Ok(render::when_error(&error, &zone.tz)),
         };
+        let (message, channel) = (message.as_str(), channel.as_str());
         let link = self.link(channel, message);
         let new = NewReminder {
             id: Uuid::new_v4(),
@@ -859,10 +871,15 @@ impl Reminders {
                 {
                     Snoozed::Snoozed => {
                         self.wake.notify_one();
-                        format!(
+                        let mut text = format!(
                             "💤 {} にもう一度知らせます（{label}）。",
                             model::format_full(&at)
-                        )
+                        );
+                        if zone.defaulted {
+                            text.push('\n');
+                            text.push_str(&render::default_time_zone_notice(&zone.name));
+                        }
+                        text
                     }
                     refused => snooze_refused(refused, &self.settings.limits),
                 }
@@ -909,14 +926,11 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
     }
 }
 
-/// メッセージ・チャンネルの ID（UUID の表記）。Zoo は受け取った表記（大文字・ハイフンなしも）のまま
-/// 保存するので、正規化せずに元の文字列を使う（リンクとボタンの `custom_id` に入れるので、16 進数と
-/// ハイフンだけに限る）。
+/// メッセージ・チャンネルの ID（UUID の表記）。Zoo は `Uuid::parse_str` が受け付ける表記（大文字・
+/// ハイフンなし・波括弧付き・`urn:uuid:`）を、受け取ったまま保存するので、正規化せずに元の文字列を使う。
+/// 最も長い表記（`urn:uuid:` 付き）は 45 文字。
 fn zoo_id(s: &str) -> Option<&str> {
-    (s.len() <= 36
-        && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-        && Uuid::parse_str(s).is_ok())
-    .then_some(s)
+    (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
 }
 
 /// 再送しても直らない Zoo の拒否（権限・相手の状態・入力）。
