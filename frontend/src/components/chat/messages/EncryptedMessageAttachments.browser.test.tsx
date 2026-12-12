@@ -165,6 +165,10 @@ it("retries a PDF preview after decryption fails and downloads the cached result
     .mockRejectedValueOnce(new EncryptedAttachmentError("decrypt"))
     .mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" }));
   render(view(loader, [{ ...attachment(), name: "report.pdf", mimetype: "application/pdf" }]));
+  // プレビューを開くまで取得しない。
+  const open = await screen.findByRole("button", { name: /report\.pdf/ });
+  expect(loader).not.toHaveBeenCalled();
+  open.click();
   const retry = await screen.findByRole("button", { name: /再試行|Retry/ });
   expect(loader).toHaveBeenCalledTimes(1);
   retry.click();
@@ -176,4 +180,38 @@ it("retries a PDF preview after decryption fails and downloads the cached result
   await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
   expect(loader).toHaveBeenCalledTimes(2);
   click.mockRestore();
+});
+
+it("does not fetch a PDF, video or audio until the preview is opened", async () => {
+  const loader = vi.fn(async (info: AttachmentInfo) => new Blob(["x"], { type: info.mimetype }));
+  render(
+    view(loader, [
+      { ...attachment(), attachment_id: "a1", name: "clip.mp4", mimetype: "video/mp4" },
+      { ...attachment(), attachment_id: "a2", name: "voice.mp3", mimetype: "audio/mpeg" },
+      { ...attachment(), attachment_id: "a3", name: "doc.pdf", mimetype: "application/pdf" },
+    ]),
+  );
+  const buttons = await screen.findAllByRole("button", { name: /clip\.mp4|voice\.mp3|doc\.pdf/ });
+  expect(buttons.length).toBeGreaterThanOrEqual(3);
+  expect(loader).not.toHaveBeenCalled();
+});
+
+it("fetches a deferred attachment when its preview is opened", async () => {
+  const loader = vi.fn(async (info: AttachmentInfo) => new Blob(["x"], { type: info.mimetype }));
+  render(view(loader, [{ ...attachment(), name: "clip.mp4", mimetype: "video/mp4", size: 1 }]));
+  const open = await screen.findByRole("button", { name: /clip\.mp4/ });
+  expect(loader).not.toHaveBeenCalled();
+  open.click();
+  await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+});
+
+it("keeps a PDF over the preview limit as a download without fetching it", async () => {
+  const loader = vi.fn(async () => new Blob(["x"]));
+  render(
+    view(loader, [
+      { ...attachment(), name: "big.pdf", mimetype: "application/pdf", size: 13 * 1024 * 1024 },
+    ]),
+  );
+  expect(await screen.findByText("big.pdf")).toBeVisible();
+  expect(loader).not.toHaveBeenCalled();
 });
