@@ -91,6 +91,7 @@ import {
 import type { RecipientSummary } from "../../../lib/e2ee/store/megolm";
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { apiPath } from "../../../lib/api/path";
+import { parseUtcTimestamp } from "../../../lib/timestamps";
 import { useUnreadHistory } from "../../../hooks/useUnreadHistory";
 import { useMessageReadState } from "./useMessageReadState";
 import { useLabFeature } from "../../../lib/labs";
@@ -221,16 +222,24 @@ export function MessagePane({
     isActive,
     seekUnread ? { hasOlder: canHaveHistory, lookaheadAt } : undefined,
   );
-  const latestContainsBoundary = latest.some((row) => row.id === readState.boundary?.id);
+  const boundaryTime = readState.boundary
+    ? parseUtcTimestamp(readState.boundary.created_at).getTime()
+    : null;
+  // An ID match alone does not cover other unread rows tied at the page edge.
+  const latestCoversBoundary =
+    boundaryTime !== null &&
+    latest.some((row) => row.id === readState.boundary?.id) &&
+    (!canHaveHistory ||
+      parseUtcTimestamp(lookaheadAt ?? latest[0]!.created_at).getTime() < boundaryTime);
   const historyAnchor = useMemo(() => {
-    if (!seekUnread || !readState.needsHistory || !readState.boundary || latestContainsBoundary)
+    if (!seekUnread || !readState.needsHistory || !readState.boundary || latestCoversBoundary)
       return null;
     // PostgreSQL JSON uses T and the messages Shape uses a space. Preserve microseconds.
     return {
       ...readState.boundary,
       created_at: readState.boundary.created_at.replace("T", " ").replace(/Z$/, ""),
     };
-  }, [seekUnread, readState.needsHistory, readState.boundary, latestContainsBoundary]);
+  }, [seekUnread, readState.needsHistory, readState.boundary, latestCoversBoundary]);
   const history = useUnreadHistory(
     channelId,
     historyAnchor,
@@ -248,7 +257,7 @@ export function MessagePane({
       (historyAnchor !== null && readState.window !== null && !history.ready));
   const unreadUnavailable =
     readState.needsHistory &&
-    !latestContainsBoundary &&
+    !latestCoversBoundary &&
     (!waitingForUnread || readState.boundaryFailed || history.failed);
   const feed = showingHistory ? history.rows : latest;
   // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
@@ -1244,17 +1253,19 @@ export function MessagePane({
               unreadBoundaryId={
                 showingHistory
                   ? history.boundaryId
-                  : latestContainsBoundary
-                    ? readState.boundary?.id
-                    : readState.needsHistory || dismissedHistory === visit
-                      ? null
-                      : undefined
+                  : dismissedHistory === visit
+                    ? null
+                    : latestCoversBoundary
+                      ? readState.boundary?.id
+                      : readState.needsHistory
+                        ? null
+                        : undefined
               }
               autoLoadToUnread={false}
               pauseMarkRead={
                 showingHistory ||
                 waitingForUnread ||
-                (readState.needsHistory && !latestContainsBoundary)
+                (readState.needsHistory && !latestCoversBoundary)
               }
               onLoadNewer={
                 showingHistory && history.hasNewer && isOnline ? history.loadNewer : undefined

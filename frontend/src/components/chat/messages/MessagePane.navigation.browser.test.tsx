@@ -33,6 +33,7 @@ const fixture = vi.hoisted(() => {
     targetRows: [] as (typeof root)[],
     /** メイン一覧の行と、古いページの有無。 */
     feed: [] as (typeof root)[],
+    feedState: undefined as Map<string, typeof root> | undefined,
     feedLoading: false,
     hasOlder: false,
     isLoadingOlder: false,
@@ -110,7 +111,7 @@ vi.mock("../../../hooks/useCurrentUser", () => ({
 }));
 vi.mock("../../../hooks/useUnreadHistory", () => ({
   useUnreadHistory: (_channelId: string, anchor: unknown) => ({
-    ready: Boolean(anchor),
+    ready: Boolean(anchor && fixture.historyRows.length),
     rows: fixture.historyRows,
   }),
 }));
@@ -163,6 +164,7 @@ vi.mock("../../../hooks/useRealtime", () => ({
   }),
   useMessageFeed: () => ({
     data: fixture.feed,
+    state: fixture.feedState,
     isLoading: fixture.feedLoading,
     isInitialSyncLoading: false,
     isLoadingError: false,
@@ -234,17 +236,21 @@ vi.mock("./MessageList", () => ({
     currentUserId,
     viewerId,
     onForward,
+    pauseMarkRead,
   }: {
     messages: (typeof fixture.root)[];
     reactions: Map<string, { userNames?: Record<string, string> }[]>;
     currentUserId: string | null;
     viewerId?: string | null;
     onForward?: (msg: typeof fixture.root, attachments: unknown[]) => void;
+    pauseMarkRead?: boolean;
   }) => (
     <div
       data-testid="message-list-mock"
       data-current-user-id={currentUserId ?? ""}
       data-viewer-id={viewerId ?? ""}
+      data-pause-mark-read={String(pauseMarkRead)}
+      data-message-ids={messages.map((row) => row.id).join(" ")}
     >
       {reactions.get("old-root")?.[0]?.userNames?.alice}
       {onForward && messages[0] ? (
@@ -335,6 +341,7 @@ beforeEach(() => {
   fixture.rootError = false;
   fixture.targetRows = [];
   fixture.feed = [];
+  fixture.feedState = undefined;
   fixture.feedLoading = false;
   fixture.hasOlder = false;
   fixture.isLoadingOlder = false;
@@ -367,6 +374,52 @@ beforeEach(() => {
 });
 
 describe("links and threads whose rows are older than the loaded range", () => {
+  it.each([true, false])(
+    "uses history if the 51st row shares the unread timestamp: %s",
+    async (tied) => {
+      const channelId = `unread-page-edge-${tied}`;
+      const first = {
+        ...fixture.root,
+        id: "first-unread",
+        channel_id: channelId,
+        user_id: "bob",
+        created_at: "2020-01-02 00:00:00.000",
+      };
+      const lookahead = {
+        ...first,
+        id: "lookahead",
+        created_at: tied ? first.created_at : "2020-01-01 00:00:00.000",
+        user_id: tied ? "bob" : "alice",
+      };
+      const rest = Array.from({ length: 49 }, (_, i) => ({
+        ...first,
+        id: `latest-${i}`,
+        created_at: "2020-01-03 00:00:00.000",
+      }));
+      fixture.feed = [first, ...rest];
+      fixture.feedState = new Map([...fixture.feed, lookahead].map((row) => [row.id, row]));
+      fixture.hasOlder = true;
+      const state = { last_read_at: "2019-12-31T00:00:00Z", has_unread: true };
+      fixture.api.get.mockResolvedValueOnce(state).mockResolvedValueOnce({
+        ...state,
+        unread_boundary: first,
+        unread_window: { older: {}, newer: {} },
+      });
+      const view = () => (
+        <LocaleProvider>
+          <MessagePane channelId={channelId} isMember={false} />
+        </LocaleProvider>
+      );
+      const { rerender } = render(view());
+      const list = await screen.findByTestId("message-list-mock");
+      await waitFor(() => expect(fixture.api.get).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(list.dataset.pauseMarkRead).toBe(String(tied)));
+      fixture.historyRows = [first, lookahead, ...rest];
+      rerender(view());
+      const ids = screen.getByTestId("message-list-mock").dataset.messageIds?.split(" ");
+      expect(ids?.includes(lookahead.id)).toBe(tied);
+    },
+  );
   it("decrypts the visible unread history, including rows added by paging", async () => {
     const channelId = "encrypted-unread-history";
     const old = {

@@ -203,20 +203,22 @@ it("fetches one bounded ID set per unread page on the existing Shape", async () 
   const bundle = bundleFor("ondemand-unread-test");
   const anchor = rows[39]!;
   const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
-  const { result, unmount } = renderHook(
-    () => {
+  const { result, rerender, unmount } = renderHook(
+    ({ latestCutoff }) => {
       const latest = useMessageFeed(channelId);
+      const visible = latest.data?.filter((row) => row.id >= latestCutoff);
       const history = useUnreadHistory(
         channelId,
         latest.isInitialSyncLoading ? null : anchor,
         initial,
-        latest.data ?? [],
+        visible ?? [],
         "reader",
         [],
       );
       return { history, latest };
     },
     {
+      initialProps: { latestCutoff: "" },
       wrapper: ({ children }: { children: ReactNode }) =>
         createElement(CollectionsProvider, { value: bundle, children }),
     },
@@ -229,6 +231,11 @@ it("fetches one bounded ID set per unread page on the existing Shape", async () 
     expect(result.current.latest.data?.[0]?.id).toBe("msg-0108");
     await act(() => result.current.history.loadNewer());
     await waitFor(() => expect(result.current.history.rows.at(-1)?.id).toBe("msg-0157"));
+    expect(result.current.history.hasNewer).toBe(false);
+    // The shared Shape already holds the rows that fall out of the sliding latest query.
+    rerender({ latestCutoff: "msg-0115" });
+    expect(result.current.history.rows.find((row) => row.id === "msg-0130")).toBeDefined();
+    expect(result.current.history.rows.at(-1)?.id).toBe("msg-0157");
     expect(result.current.history.hasNewer).toBe(false);
     expect(continuations).toHaveLength(1);
     expect(continuations[0]?.searchParams.get("window")).toBe("newer");

@@ -9,6 +9,7 @@ import { createConfiguredApiClient } from "../lib/api/client";
 import { apiPath } from "../lib/api/path";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { MessageRow, UserRow } from "../lib/electric/types";
+import { parseUtcTimestamp } from "../lib/timestamps";
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
 
 export type MessageCursor = Pick<MessageRow, "id" | "created_at">;
@@ -208,8 +209,14 @@ export function useUnreadHistory(
   // The latest page can contain only part of its oldest timestamp group.
   // Continue through that group using the bounded ID pages before joining it.
   const overlaps = Boolean(
-    newer && latest[0] && (!newer.hasMore || newer.cursor.created_at > latest[0].created_at),
+    newer &&
+    latest[0] &&
+    (!newer.hasMore ||
+      parseUtcTimestamp(newer.cursor.created_at) > parseUtcTimestamp(latest[0].created_at)),
   );
+  const [joinedVisit, setJoinedVisit] = useState<typeof visit>(null);
+  if (overlaps && joinedVisit !== visit) setJoinedVisit(visit);
+  const joinedLatest = overlaps || (visit !== null && joinedVisit === visit);
   const authors = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
   const rows = useMemo(() => {
     if (!activeSnapshot || !visit || !newer) return EMPTY;
@@ -218,15 +225,18 @@ export function useUnreadHistory(
       (row) =>
         isVisibleRoot(row) &&
         (!from || compareCursor(row, from) >= 0) &&
-        compareCursor(row, newer.cursor) <= 0,
+        (joinedLatest || compareCursor(row, newer.cursor) <= 0),
     );
-    const displayed = entries
-      .sort(compareCursor)
-      .map((row) => displayRow(row, authors.get(row.user_id)));
-    return overlaps
-      ? displayed.concat(latest.filter((row) => compareCursor(row, newer.cursor) > 0))
-      : displayed;
-  }, [activeSnapshot, visit, newer, older, source, authors, overlaps, latest]);
+    const displayed = entries.map((row) => displayRow(row, authors.get(row.user_id)));
+    if (joinedLatest) {
+      // The shared Shape retains the rows already read when the latest page slides.
+      const ids = new Set(entries.map((row) => row.id));
+      displayed.push(
+        ...latest.filter((row) => !ids.has(row.id) && (!from || compareCursor(row, from) >= 0)),
+      );
+    }
+    return displayed.sort(compareCursor);
+  }, [activeSnapshot, visit, newer, older, source, authors, joinedLatest, latest]);
   const data = useOptimisticDisplay(visit ? channelId : null, rows) ?? EMPTY;
   const load = async (newer: boolean) => {
     if (controls.current?.visit === visit) await controls.current?.load(newer);
@@ -238,7 +248,7 @@ export function useUnreadHistory(
     loadOlder: () => load(false),
     loadNewer: () => load(true),
     hasOlder: older?.hasMore ?? false,
-    hasNewer: !overlaps && (newer?.hasMore ?? false),
+    hasNewer: !joinedLatest && (newer?.hasMore ?? false),
     newerEdgeId: newer?.cursor.id,
     loading: history.loading,
     boundaryId: anchor
