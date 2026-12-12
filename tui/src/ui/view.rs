@@ -1744,11 +1744,31 @@ fn status_notice(app: &App, width: usize, max_rows: usize) -> (Option<Vec<Line<'
     let Some((notice, _)) = app.notice.as_ref() else {
         return (None, false);
     };
-    let line = Line::styled(
-        format!(" {}", sanitize_display(notice)),
-        Style::new().fg(Color::Yellow),
-    );
-    let mut lines = timeline::wrap(line, width);
+    let wrap = |text: &str| {
+        timeline::wrap(
+            Line::styled(
+                format!(" {}", sanitize_display(text)),
+                Style::new().fg(Color::Yellow),
+            ),
+            width,
+        )
+    };
+    let mut lines = wrap(notice);
+    // 送信を止めた暗号化の案内が入らなければ、短い案内に替える（狭い端末でも、読んで投稿できるように）。
+    if lines.len() > max_rows.max(1)
+        && app
+            .encrypted_command
+            .pending
+            .as_ref()
+            .is_some_and(|(_, text)| text == notice)
+    {
+        for short in super::app::commands::ENCRYPTED_COMMAND_CONFIRM_SHORT {
+            let short = wrap(short);
+            if short.len() <= max_rows.max(1) {
+                return (Some(short), true);
+            }
+        }
+    }
     let complete = lines.len() <= max_rows.max(1);
     lines.truncate(max_rows.max(1));
     (Some(lines), complete)

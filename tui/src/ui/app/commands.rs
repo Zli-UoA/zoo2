@@ -34,6 +34,12 @@ const ENCRYPTED_FALLBACK: &str = "チャンネルが暗号化されたため、�
 /// 暗号化チャンネルで、確認していないコマンドの形の本文を送ろうとした（平文のときに書き始めた・貼り付けた・
 /// 補完の案内を出しきれなかった）。一度止めて案内する。
 pub const ENCRYPTED_COMMAND_CONFIRM: &str = "暗号化チャンネルのため App には送りません。もう一度 Enter で、本文としてチャンネルに投稿します";
+/// [`ENCRYPTED_COMMAND_CONFIRM`] が状態欄に入らない狭い端末で出す、短い案内（入る最初のもの）。
+pub const ENCRYPTED_COMMAND_CONFIRM_SHORT: [&str; 3] = [
+    "App には送りません。Enter で本文としてチャンネルに投稿",
+    "Enter で投稿（App に送らない）",
+    "Enter で投稿",
+];
 /// チャンネルの行がない・暗号化チャンネルの記録を読めないあいだの案内（送信も止めている）。
 const CHECKING_ENCRYPTION: &str =
     "チャンネルの暗号化を確かめています。少し待ってからやり直してください";
@@ -1485,18 +1491,27 @@ mod tests {
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
-        // 案内を描画で最後まで出せないあいだは、もう一度送っても投稿しない。
+        // 描画するまでは、もう一度送っても投稿しない。
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
+        assert!(app.encrypted_command.confirmed.is_none());
+        // 状態欄に全文が入らない狭い端末でも、短い案内を最後まで出して確認済みにする。
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 8)).unwrap();
         terminal
             .draw(|frame| crate::ui::view::draw(frame, &mut app))
             .unwrap();
-        assert!(app.encrypted_command.confirmed.is_none());
-        app.on_terminal_event(key(KeyCode::Enter));
-        assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
-        // 案内を最後まで出せたら、もう一度送ると、本文として暗号化して送る（App には送らない）。
-        render(&mut app);
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .replace(' ', "");
+        assert!(screen.contains("Enterで投稿"), "{screen}");
+        assert!(app.encrypted_command.confirmed.is_some());
+        // もう一度送ると、本文として暗号化して送る（App には送らない）。
         app.on_terminal_event(key(KeyCode::Enter));
         assert_ne!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
         assert!(app.encrypted_command.confirmed.is_none());
