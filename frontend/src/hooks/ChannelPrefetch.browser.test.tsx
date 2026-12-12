@@ -1,18 +1,12 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  ChannelPrefetcher,
-  prefetchTiming,
-  resetPrefetchRecords,
-  UnreadChannelPrefetch,
-} from "./ChannelPrefetch";
+import { ChannelPrefetcher, prefetchTiming, UnreadChannelPrefetch } from "./ChannelPrefetch";
 
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
   scope: {} as object,
-  persistence: "ready" as string,
   channelsLoading: false,
   syncing: true,
   loadingError: false,
@@ -42,7 +36,7 @@ vi.mock("./useRetainChannel", () => ({
 }));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({ isOnline: mocks.online, persistenceStatus: mocks.persistence }),
+  useOfflineStatus: () => ({ isOnline: mocks.online }),
 }));
 
 function setVisibility(state: "visible" | "hidden") {
@@ -56,14 +50,12 @@ describe("channel prefetch", () => {
   prefetchTiming.idleTimeoutMs = 20;
   afterEach(() => {
     cleanup();
-    resetPrefetchRecords();
     mocks.scope = {};
     mocks.feed.mockReset();
     mocks.online = true;
     mocks.unread = null;
     mocks.channels = [];
     mocks.channelsLoading = false;
-    mocks.persistence = "ready";
     mocks.syncing = true;
     mocks.loadingError = false;
     setVisibility("visible");
@@ -80,59 +72,56 @@ describe("channel prefetch", () => {
     expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 150, prefetch: true });
   });
 
-  it("syncs at most two at a time, and releases a channel once its initial sync is done", async () => {
-    const view = render(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
-    await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 5000,
-      },
-    );
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    // a・b が同期中の間は、c・d は始まらない。
-    expect(mocks.feed.mock.calls.some(([id]) => id === "c")).toBe(false);
-    mocks.syncing = false;
-    view.rerender(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
-    await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 8000,
-      },
-    );
-  });
-
-  it("frees the slot when the initial load fails, so later channels still start", async () => {
-    mocks.loadingError = true;
-    render(<ChannelPrefetcher channelIds={["a", "b", "c"]} pageSize={50} />);
-    await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("c", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 8000,
-      },
-    );
-  });
-
-  it("keeps only the nearest channels subscribed after their sync, and closes the rest", async () => {
-    mocks.syncing = false;
-    const ids = ["a", "b", "c", "d", "e", "f"];
+  it("keeps both candidates subscribed after their initial sync", async () => {
+    const ids = ["a", "b"];
     const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 10000,
-      },
+    await vi.waitFor(() =>
+      expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
     );
+    mocks.syncing = false;
+    view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     mocks.feed.mockClear();
     view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["a", "b", "c", "d"]);
+    expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(ids));
   });
 
-  it("restarts the kept channels with the normal stagger after coming back, and drops failed ones", async () => {
+  it("restarts an unfinished candidate when it leaves and returns to the list", async () => {
+    const view = render(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={50} />);
+    await vi.waitFor(() =>
+      expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
+    );
+
+    view.rerender(<ChannelPrefetcher channelIds={["b", "c"]} pageSize={50} />);
+    await vi.waitFor(() =>
+      expect(mocks.feed).toHaveBeenCalledWith("c", { pageSize: 50, prefetch: true }),
+    );
+
+    mocks.feed.mockClear();
+    view.rerender(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={50} />);
+    expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(["b"]));
+    await vi.waitFor(() =>
+      expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50, prefetch: true }),
+    );
+  });
+
+  it("drops a failed candidate and still starts the other one", async () => {
+    mocks.loadingError = true;
+    const view = render(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={50} />);
+    await vi.waitFor(() =>
+      expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
+    );
+    expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50, prefetch: true });
+    mocks.feed.mockClear();
+    view.rerender(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={50} />);
+    expect(mocks.feed).not.toHaveBeenCalled();
+  });
+
+  it("restarts the candidates with the normal stagger after coming back", async () => {
     mocks.syncing = false;
-    const ids = ["a", "b", "c", "d"];
+    const ids = ["a", "b"];
     const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
       {
         timeout: 8000,
       },
@@ -143,39 +132,20 @@ describe("channel prefetch", () => {
     mocks.syncing = true;
     act(() => setVisibility("visible"));
     view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    // 復帰直後に一斉には始まらない (1件ずつ)。
-    await vi.waitFor(() => expect(mocks.feed.mock.calls.length).toBeGreaterThan(0), {
-      timeout: 5000,
-    });
-    expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBeLessThanOrEqual(2);
-  });
-
-  it("does not refetch the saved tail again when the prefetcher is remounted soon after", async () => {
-    mocks.syncing = false;
-    const ids = ["a", "b", "c", "d", "e", "f"];
-    const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    expect(mocks.feed).not.toHaveBeenCalled();
     await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 10000,
-      },
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
+      { timeout: 5000 },
     );
-    first.unmount();
-    mocks.feed.mockClear();
-    render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-    // 5・6件目 (e・f) は保存済みなので取り直さない。
-    const refetched = new Set(mocks.feed.mock.calls.map(([id]) => id));
-    expect(refetched.has("e")).toBe(false);
-    expect(refetched.has("f")).toBe(false);
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(ids);
   });
 
-  it("resubscribes the kept head at once when the prefetcher is remounted before they are closed", async () => {
+  it("resubscribes both completed candidates at once during the handover period", async () => {
     mocks.syncing = false;
-    const ids = ["a", "b", "c", "d"];
+    const ids = ["a", "b"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
       {
         timeout: 8000,
       },
@@ -183,7 +153,7 @@ describe("channel prefetch", () => {
     first.unmount();
     mocks.feed.mockClear();
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    // 開始待ちなしで、4件とも同じ描画で購読が戻る。
+    // 開始待ちなしで同じ描画で購読が戻る。
     expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(ids));
   });
 
@@ -206,10 +176,10 @@ describe("channel prefetch", () => {
 
   it("does not reuse the records of another account (another collections bundle)", async () => {
     mocks.syncing = false;
-    const ids = ["a", "b", "c", "d", "e", "f"];
+    const ids = ["a", "b"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
       {
         timeout: 10000,
       },
@@ -218,8 +188,9 @@ describe("channel prefetch", () => {
     mocks.feed.mockClear();
     mocks.scope = {};
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    expect(mocks.feed).not.toHaveBeenCalled();
     await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
       {
         timeout: 10000,
       },
@@ -258,13 +229,15 @@ describe("channel prefetch", () => {
         last_read_at: lastRead[channel_id],
       })),
     };
-    mocks.syncing = false; // 各チャンネルは同期が済み次第、次へ進む。
+    mocks.syncing = false;
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(4), {
+    await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(2), {
       timeout: 5000,
     });
-    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["u1", "u2", "u4", "u3"]);
+    // 同期済みになっても、3件目以降へは進まない。
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["u1", "u2"]);
   });
 
   it("waits for the channel list to sync before prefetching (cached rows may be stale)", () => {
@@ -284,13 +257,12 @@ describe("channel prefetch", () => {
 
   it("includes private channels and DMs that the server returned, but skips unknown ones", async () => {
     mocks.unread = {
-      unreadStates: ["pub", "priv", "dm", "gone"].map((channel_id) => ({
+      unreadStates: ["priv", "dm", "gone"].map((channel_id) => ({
         channel_id,
         last_read_at: null,
       })),
     };
     mocks.channels = [
-      { id: "pub", is_private: false },
       { id: "priv", is_private: true },
       { id: "dm", is_private: true },
     ];
@@ -298,27 +270,9 @@ describe("channel prefetch", () => {
     render(<UnreadChannelPrefetch activeChannelId="active" />);
     await vi.waitFor(
       () =>
-        expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
-          "dm",
-          "priv",
-          "pub",
-        ]),
+        expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(["dm", "priv"])),
       { timeout: 5000 },
     );
-  });
-
-  it("limits to the kept head when local persistence is unavailable", async () => {
-    mocks.persistence = "unavailable";
-    mocks.syncing = false;
-    render(<ChannelPrefetcher channelIds={["a", "b", "c", "d", "e", "f"]} pageSize={50} />);
-    await vi.waitFor(
-      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
-      {
-        timeout: 5000,
-      },
-    );
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).has("e")).toBe(false);
   });
 
   it("does nothing outside an UnreadProvider", () => {
