@@ -1,0 +1,1398 @@
+//! 日時の語（トークン）の読み取り。
+//!
+//! ここでは書式だけを見て、値の範囲（25 時、13 月など）や基準時刻との比較は `resolve` で行う。
+//! 書式に合っても値が範囲外なら、本文に回さずエラーにするため。
+
+use jiff::civil::Weekday;
+
+use super::Ambiguity;
+use super::rule::WeekdaySet;
+use super::text::{Num, Text};
+
+/// 時間帯。時刻に付いて午前・午後を決めるか、単独で既定の時刻を決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DayPart {
+    /// 午前
+    Am,
+    /// 午後
+    Pm,
+    /// 朝・今朝・morning（単独なら 9:00）
+    Morning,
+    /// 昼（単独なら 12:00）
+    Noon,
+    /// 夕方・evening（単独なら 17:00）
+    Evening,
+    /// 夜・晩・今夜・tonight（単独なら 20:00）
+    Night,
+    /// 深夜
+    LateNight,
+}
+
+/// 英語の am・pm。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EnMeridiem {
+    Am,
+    Pm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TimeTok {
+    pub hour: u32,
+    pub minute: u32,
+    pub part: Option<DayPart>,
+    pub en: Option<EnMeridiem>,
+}
+
+/// 週の指定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WeekRef {
+    /// 曜日だけ: 今日を含めて、次に来るその曜日。
+    Nearest,
+    /// 今週（月曜始まり）
+    This,
+    /// 来週
+    Next,
+    /// 再来週
+    AfterNext,
+    /// 英語の `next <曜日>`: 来週と、次に来るその曜日が違う日なら曖昧。
+    NextEn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DateTok {
+    /// 今日から n 日後（今日・明日・明後日・N日後・N週間後）。
+    Days(u32),
+    /// 今夜・tonight。深夜の時刻（0〜4 時）は翌日として扱う。
+    Tonight,
+    /// 今日から n か月後（無い日は月末に丸める）。
+    Months(u32),
+    /// 年月日（年は省略可）。
+    Absolute {
+        year: Option<u32>,
+        month: u32,
+        day: u32,
+    },
+    /// 日だけ（`months_ahead`: なし=次に来るその日、0=今月、1=来月）。
+    DayOfMonth {
+        day: u32,
+        months_ahead: Option<u32>,
+    },
+    /// 月末（0=今月、1=来月）。
+    EndOfMonth {
+        months_ahead: u32,
+    },
+    Weekday {
+        weekday: Weekday,
+        week: WeekRef,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecurTok {
+    Days(u32),
+    /// 曜日が空なら、基準日の曜日。
+    Weeks {
+        every: u32,
+        days: WeekdaySet,
+    },
+    Weekdays,
+    /// 0 なら基準日の日。
+    MonthDay(u32),
+    MonthLast,
+    Interval {
+        minutes: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tok {
+    Date(DateTok),
+    /// 日付の後ろの「(金)」。日付と曜日が合うかを確かめる。
+    WeekdayCheck(Weekday),
+    Time(TimeTok),
+    Part(DayPart),
+    /// 今から n 分後。
+    Relative {
+        minutes: u32,
+    },
+    Recur(RecurTok),
+    /// 書式は日時だが、解釈が 1 つに決まらない（本文には回さない）。
+    Ambiguous(Ambiguity),
+}
+
+/// 位置 `i` から読める語の列（1 つの語が 2 つの意味を持つことがある: 今夜 = 今日 + 夜）と、その終わり。
+pub(super) type Match = (Vec<Tok>, usize);
+
+pub(super) fn token(t: &Text, i: usize) -> Option<Match> {
+    let candidates = [
+        ja_words(t, i),
+        ja_recur(t, i),
+        ja_weekday(t, i),
+        ja_month_words(t, i),
+        ja_numeric(t, i),
+        ja_time_with_part(t, i),
+        ja_part(t, i),
+        slash_date(t, i),
+        en_tokens(t, i),
+    ];
+    // 最も長いものを選ぶ。同じ長さなら先に書いたもの。
+    let mut best: Option<Match> = None;
+    for m in candidates.into_iter().flatten() {
+        if best.as_ref().is_none_or(|b| m.1 > b.1) {
+            best = Some(m);
+        }
+    }
+    best
+}
+
+/// 語と語の間に置ける区切り（空白・の・に・読点）を飛ばした位置。
+pub(super) fn separator(t: &Text, i: usize) -> usize {
+    let mut j = t.skip_ws(i);
+    loop {
+        let k = t.lit_any(j, &["の", "に", "、", ","]).unwrap_or(j);
+        if k == j {
+            return j;
+        }
+        j = t.skip_ws(k);
+    }
+}
+
+/// 日時の後ろに付く助詞など（本文の始まりから除く）。
+pub(super) fn trailing(t: &Text, i: usize) -> usize {
+    let j = t.skip_ws(i);
+    let j = t
+        .lit_any(j, &["には", "に", "、", ",", ":", "。"])
+        .unwrap_or(j);
+    t.skip_ws(j)
+}
+
+fn one(tok: Tok, end: usize) -> Option<Match> {
+    Some((vec![tok], end))
+}
+
+// ---------------------------------------------------------------- 日本語
+
+fn ja_words(t: &Text, i: usize) -> Option<Match> {
+    let table: &[(&str, &[Tok])] = &[
+        ("今日", &[Tok::Date(DateTok::Days(0))]),
+        ("きょう", &[Tok::Date(DateTok::Days(0))]),
+        ("本日", &[Tok::Date(DateTok::Days(0))]),
+        ("明日", &[Tok::Date(DateTok::Days(1))]),
+        ("あした", &[Tok::Date(DateTok::Days(1))]),
+        ("あす", &[Tok::Date(DateTok::Days(1))]),
+        ("明後日", &[Tok::Date(DateTok::Days(2))]),
+        ("あさって", &[Tok::Date(DateTok::Days(2))]),
+        ("明々後日", &[Tok::Date(DateTok::Days(3))]),
+        ("明明後日", &[Tok::Date(DateTok::Days(3))]),
+        ("しあさって", &[Tok::Date(DateTok::Days(3))]),
+        (
+            "今夜",
+            &[Tok::Date(DateTok::Tonight), Tok::Part(DayPart::Night)],
+        ),
+        (
+            "今晩",
+            &[Tok::Date(DateTok::Tonight), Tok::Part(DayPart::Night)],
+        ),
+        (
+            "今朝",
+            &[Tok::Date(DateTok::Days(0)), Tok::Part(DayPart::Morning)],
+        ),
+        (
+            "正午",
+            &[Tok::Time(TimeTok {
+                hour: 12,
+                minute: 0,
+                part: None,
+                en: None,
+            })],
+        ),
+        (
+            "月末",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
+        ),
+        (
+            "今月末",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
+        ),
+        (
+            "来月末",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 1 })],
+        ),
+    ];
+    let mut best: Option<Match> = None;
+    for (pat, toks) in table {
+        if let Some(end) = t.lit(i, pat)
+            && best.as_ref().is_none_or(|b| end > b.1)
+        {
+            // 時間帯の語（今夜・今朝）の直後に時刻が続くなら、時刻の方で時間帯を読む。
+            let mut toks = toks.to_vec();
+            if let [.., Tok::Part(part)] = toks[..]
+                && let Some((time, tend)) = ja_clock(t, t.skip_ws(end))
+            {
+                toks.pop();
+                toks.push(Tok::Time(TimeTok {
+                    part: Some(part),
+                    ..time
+                }));
+                best = Some((toks, tend));
+                continue;
+            }
+            best = Some((toks, end));
+        }
+    }
+    best
+}
+
+/// 時刻の前に付ける時間帯の語。
+const PART_PREFIXES: &[(&str, DayPart)] = &[
+    ("午前", DayPart::Am),
+    ("午後", DayPart::Pm),
+    ("朝", DayPart::Morning),
+    ("昼", DayPart::Noon),
+    ("夕方", DayPart::Evening),
+    ("夜", DayPart::Night),
+    ("晩", DayPart::Night),
+    ("深夜", DayPart::LateNight),
+    ("am", DayPart::Am),
+    ("pm", DayPart::Pm),
+];
+
+/// 「午後3時」「朝 7:30」のような、時間帯の付いた時刻。
+fn ja_time_with_part(t: &Text, i: usize) -> Option<Match> {
+    let mut best: Option<Match> = None;
+    for (pat, part) in PART_PREFIXES {
+        let Some(end) = t.lit(i, pat) else { continue };
+        if pat.is_ascii() && !t.is_word_start(i) {
+            continue;
+        }
+        let Some((time, tend)) = ja_clock(t, t.skip_ws(end)) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|b| tend > b.1) {
+            best = one(
+                Tok::Time(TimeTok {
+                    part: Some(*part),
+                    ..time
+                }),
+                tend,
+            );
+        }
+    }
+    best
+}
+
+/// 単独の時間帯（明日の朝、夜など）。直後が語の続き（「夜ご飯」「昼食」）なら読まない。
+fn ja_part(t: &Text, i: usize) -> Option<Match> {
+    let table = [
+        ("朝", DayPart::Morning),
+        ("昼", DayPart::Noon),
+        ("夕方", DayPart::Evening),
+        ("夜", DayPart::Night),
+        ("晩", DayPart::Night),
+    ];
+    let mut best: Option<Match> = None;
+    for (pat, part) in table {
+        if let Some(end) = t.lit(i, pat)
+            && ja_boundary(t, end)
+            && best.as_ref().is_none_or(|b| end > b.1)
+        {
+            best = one(Tok::Part(part), end);
+        }
+    }
+    best
+}
+
+/// 漢字・ひらがなの語の後で、次の文字が語の続きでないか（区切り・助詞・終わり）。
+fn ja_boundary(t: &Text, i: usize) -> bool {
+    match t.at(i) {
+        None => true,
+        Some(c) => {
+            c == ' '
+                || c.is_ascii_punctuation()
+                || c.is_ascii_digit()
+                || matches!(
+                    c,
+                    'に' | 'の' | 'は' | 'ま' | 'か' | '、' | '。' | '(' | ')'
+                )
+        }
+    }
+}
+
+/// 「H時[M分|半]」「H:MM」。
+fn ja_clock(t: &Text, i: usize) -> Option<(TimeTok, usize)> {
+    let n = t.number(i)?;
+    if let Some(end) = t.lit(n.end, "時") {
+        if t.lit(end, "間").is_some() {
+            return None;
+        }
+        let time = |minute, end| {
+            (
+                TimeTok {
+                    hour: n.value,
+                    minute,
+                    part: None,
+                    en: None,
+                },
+                end,
+            )
+        };
+        if let Some(e) = t.lit(end, "半") {
+            return kanji_ok(t, n, e).then(|| time(30, e));
+        }
+        if let Some(m) = t.number(t.skip_ws(end))
+            && let Some(e) = t.lit(m.end, "分")
+            && t.lit(e, "後").is_none()
+            && t.lit_any(e, &["ごと", "毎", "おき"]).is_none()
+        {
+            return kanji_ok(t, m, e).then(|| time(m.value, e));
+        }
+        return kanji_ok(t, n, end).then(|| time(0, end));
+    }
+    colon_clock(t, n)
+}
+
+/// 「H:MM」（算用数字だけ）。
+fn colon_clock(t: &Text, n: Num) -> Option<(TimeTok, usize)> {
+    if n.kanji || n.digits > 2 {
+        return None;
+    }
+    let colon = t.lit(n.end, ":")?;
+    let m = t.digits(colon)?;
+    if m.digits != 2 {
+        return None;
+    }
+    Some((
+        TimeTok {
+            hour: n.value,
+            minute: m.value,
+            part: None,
+            en: None,
+        },
+        m.end,
+    ))
+}
+
+/// 漢数字の語（「一時」「一日」）は、直後が区切りのときだけ日時として読む（「一時的」「一日中」を避ける）。
+fn kanji_ok(t: &Text, n: Num, end: usize) -> bool {
+    !n.kanji || ja_boundary(t, end)
+}
+
+/// 数で始まる日本語の語（年月日・N日後・N時間後・H時 など）。
+fn ja_numeric(t: &Text, i: usize) -> Option<Match> {
+    let n = t.number(i)?;
+    if !n.kanji && !t.is_word_start(i) {
+        return None;
+    }
+    let v = n.value;
+    // 年月日
+    if let Some(e) = t.lit(n.end, "年") {
+        let m = t.number(e)?;
+        let e = t.lit(m.end, "月")?;
+        let d = t.number(e)?;
+        let e = t.lit(d.end, "日")?;
+        return one(
+            Tok::Date(DateTok::Absolute {
+                year: Some(v),
+                month: m.value,
+                day: d.value,
+            }),
+            e,
+        );
+    }
+    if let Some(e) = t.lit(n.end, "月")
+        && let Some(d) = t.number(e)
+        && let Some(e) = t.lit(d.end, "日")
+        && kanji_ok(t, d, e)
+    {
+        return one(
+            Tok::Date(DateTok::Absolute {
+                year: None,
+                month: v,
+                day: d.value,
+            }),
+            e,
+        );
+    }
+    // N日後・N日ごと・N日おき・D日
+    if let Some(e) = t.lit(n.end, "日") {
+        if let Some(e) = t.lit(e, "後") {
+            return one(Tok::Date(DateTok::Days(v)), e);
+        }
+        if let Some(e) = t.lit_any(e, &["ごと", "毎"]) {
+            return one(Tok::Recur(RecurTok::Days(v)), e);
+        }
+        if let Some(e) = t.lit(e, "おき") {
+            // 「1日おき」は隔日（2 日ごと）。2 以上は「N日ごと」と取り違えやすいので曖昧とする。
+            let tok = if v == 1 {
+                Tok::Recur(RecurTok::Days(2))
+            } else {
+                Tok::Ambiguous(Ambiguity::DaysOki { n: v })
+            };
+            return one(tok, e);
+        }
+        if !n.kanji {
+            return one(
+                Tok::Date(DateTok::DayOfMonth {
+                    day: v,
+                    months_ahead: None,
+                }),
+                e,
+            );
+        }
+        return None;
+    }
+    // N週間後・N週間ごと
+    if let Some(e) = t.lit_any(n.end, &["週間", "週"]) {
+        if let Some(e) = t.lit(e, "後") {
+            return one(Tok::Date(DateTok::Days(v.checked_mul(7)?)), e);
+        }
+        if let Some(e) = t.lit_any(e, &["ごと", "毎", "おき"]) {
+            return one(
+                Tok::Recur(RecurTok::Weeks {
+                    every: v,
+                    days: WeekdaySet::EMPTY,
+                }),
+                e,
+            );
+        }
+        return None;
+    }
+    // Nか月後
+    if let Some(e) = t.lit_any(
+        n.end,
+        &["か月", "ヶ月", "ケ月", "カ月", "ヵ月", "箇月", "ヵ月"],
+    ) && let Some(e) = t.lit(e, "後")
+    {
+        return one(Tok::Date(DateTok::Months(v)), e);
+    }
+    // N時間後・N時間M分後・N時間半後・N時間ごと
+    if let Some(e) = t.lit(n.end, "時間") {
+        if let Some(e) = t.lit(e, "後") {
+            return one(
+                Tok::Relative {
+                    minutes: v.checked_mul(60)?,
+                },
+                e,
+            );
+        }
+        if let Some(e) = t.lit(e, "半")
+            && let Some(e) = t.lit(e, "後")
+        {
+            return one(
+                Tok::Relative {
+                    minutes: v.checked_mul(60)?.checked_add(30)?,
+                },
+                e,
+            );
+        }
+        if let Some(m) = t.number(t.skip_ws(e))
+            && let Some(e) = t.lit(m.end, "分")
+            && let Some(e) = t.lit(e, "後")
+        {
+            return one(
+                Tok::Relative {
+                    minutes: v.checked_mul(60)?.checked_add(m.value)?,
+                },
+                e,
+            );
+        }
+        if let Some(e) = t.lit_any(e, &["ごと", "毎", "おき"]) {
+            return one(
+                Tok::Recur(RecurTok::Interval {
+                    minutes: v.checked_mul(60)?,
+                }),
+                e,
+            );
+        }
+        return None;
+    }
+    // N分後・N分ごと
+    if let Some(e) = t.lit(n.end, "分") {
+        if let Some(e) = t.lit(e, "後") {
+            return one(Tok::Relative { minutes: v }, e);
+        }
+        if let Some(e) = t.lit_any(e, &["ごと", "毎", "おき"]) {
+            return one(Tok::Recur(RecurTok::Interval { minutes: v }), e);
+        }
+        return None;
+    }
+    // H時・H:MM
+    let (time, end) = ja_clock(t, i)?;
+    one(Tok::Time(time), end)
+}
+
+/// 「12/25」「2026/12/25」「2026-12-25」。
+fn slash_date(t: &Text, i: usize) -> Option<Match> {
+    if !t.is_word_start(i) {
+        return None;
+    }
+    let a = t.digits(i)?;
+    if a.digits == 4 {
+        let sep = if t.lit(a.end, "/").is_some() {
+            "/"
+        } else {
+            "-"
+        };
+        let e = t.lit(a.end, sep)?;
+        let m = t.digits(e)?;
+        let e = t.lit(m.end, sep)?;
+        let d = t.digits(e)?;
+        if m.digits > 2 || d.digits > 2 || !t.is_word_end(d.end) {
+            return None;
+        }
+        return one(
+            Tok::Date(DateTok::Absolute {
+                year: Some(a.value),
+                month: m.value,
+                day: d.value,
+            }),
+            d.end,
+        );
+    }
+    if a.digits > 2 {
+        return None;
+    }
+    let e = t.lit(a.end, "/")?;
+    let d = t.digits(e)?;
+    if d.digits > 2 || t.lit(d.end, "/").is_some() || !t.is_word_end(d.end) {
+        return None;
+    }
+    one(
+        Tok::Date(DateTok::Absolute {
+            year: None,
+            month: a.value,
+            day: d.value,
+        }),
+        d.end,
+    )
+}
+
+const JA_WEEKDAYS: &[(char, Weekday)] = &[
+    ('月', Weekday::Monday),
+    ('火', Weekday::Tuesday),
+    ('水', Weekday::Wednesday),
+    ('木', Weekday::Thursday),
+    ('金', Weekday::Friday),
+    ('土', Weekday::Saturday),
+    ('日', Weekday::Sunday),
+];
+
+fn ja_weekday_char(c: char) -> Option<Weekday> {
+    JA_WEEKDAYS.iter().find(|(k, _)| *k == c).map(|(_, w)| *w)
+}
+
+/// 「X曜日」「X曜」。
+fn ja_weekday_full(t: &Text, i: usize) -> Option<(Weekday, usize)> {
+    let wd = ja_weekday_char(t.at(i)?)?;
+    let e = t.lit_any(i + 1, &["曜日", "曜"])?;
+    Some((wd, e))
+}
+
+/// 曜日の並び: 「月曜」「月・水・金曜」「月曜と木曜」「月、水」。1 文字の曜日は、並びの中だけで許す。
+fn ja_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
+    let mut set = WeekdaySet::EMPTY;
+    let mut j = i;
+    let mut count = 0;
+    let mut bare_last;
+    loop {
+        let (wd, e, bare) = match ja_weekday_full(t, j) {
+            Some((wd, e)) => (wd, e, false),
+            None => {
+                let wd = ja_weekday_char(t.at(j)?)?;
+                (wd, j + 1, true)
+            }
+        };
+        set = set.with(wd);
+        count += 1;
+        bare_last = bare;
+        j = e;
+        // 次の曜日が続くか
+        let Some(sep) = t.lit_any(j, &["・", "、", ",", "と", "/"]) else {
+            break;
+        };
+        let next = t.skip_ws(sep);
+        let continues = t.at(next).and_then(ja_weekday_char).is_some();
+        if !continues {
+            break;
+        }
+        j = next;
+    }
+    // 1 文字だけの曜日（「毎週水やり」の「水」）は曜日として読まない。並びの最後が 1 文字のとき（「月・水」）は許す。
+    if count == 1 && bare_last {
+        return None;
+    }
+    if bare_last && !ja_boundary(t, j) {
+        return None;
+    }
+    Some((set, j))
+}
+
+/// 「月曜」「今週の金曜」「来週の月曜日」「(金)」。
+fn ja_weekday(t: &Text, i: usize) -> Option<Match> {
+    // 括弧の曜日（日付の後ろ）
+    if let Some(e) = t.lit(i, "(")
+        && let Some(wd) = t.at(e).and_then(ja_weekday_char)
+    {
+        let e = t.lit_any(e + 1, &["曜日)", "曜)", ")"])?;
+        return one(Tok::WeekdayCheck(wd), e);
+    }
+    let (week, j) = match t.lit_any(i, &["今週", "来週", "再来週"]) {
+        Some(e) => {
+            let week = match e - i {
+                3 => WeekRef::AfterNext,
+                _ if t.lit(i, "今週").is_some() => WeekRef::This,
+                _ => WeekRef::Next,
+            };
+            (week, t.skip_ws(t.lit(t.skip_ws(e), "の").unwrap_or(e)))
+        }
+        None => (WeekRef::Nearest, i),
+    };
+    let (wd, e) = ja_weekday_full(t, j)?;
+    one(Tok::Date(DateTok::Weekday { weekday: wd, week }), e)
+}
+
+/// 「来月15日」「今月末」など、月の語で始まるもの。
+fn ja_month_words(t: &Text, i: usize) -> Option<Match> {
+    let (ahead, e) = match t.lit(i, "今月") {
+        Some(e) => (0, e),
+        None => (1, t.lit(i, "来月")?),
+    };
+    let j = t.skip_ws(t.lit(e, "の").unwrap_or(e));
+    let d = t.number(j)?;
+    let e = t.lit(d.end, "日")?;
+    if t.lit(e, "後").is_some() {
+        return None;
+    }
+    one(
+        Tok::Date(DateTok::DayOfMonth {
+            day: d.value,
+            months_ahead: Some(ahead),
+        }),
+        e,
+    )
+}
+
+/// 繰り返し: 毎日・毎朝・毎晩・毎週X曜・隔週X曜・平日・毎月N日・毎月末・隔日・毎時。
+fn ja_recur(t: &Text, i: usize) -> Option<Match> {
+    let simple: &[(&str, &[Tok])] = &[
+        ("毎日", &[Tok::Recur(RecurTok::Days(1))]),
+        ("隔日", &[Tok::Recur(RecurTok::Days(2))]),
+        (
+            "毎朝",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Morning)],
+        ),
+        (
+            "毎晩",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Night)],
+        ),
+        (
+            "毎夜",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Night)],
+        ),
+        (
+            "毎夕",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Evening)],
+        ),
+        ("平日", &[Tok::Recur(RecurTok::Weekdays)]),
+        ("毎平日", &[Tok::Recur(RecurTok::Weekdays)]),
+        ("平日毎日", &[Tok::Recur(RecurTok::Weekdays)]),
+        ("毎時", &[Tok::Recur(RecurTok::Interval { minutes: 60 })]),
+        ("毎月末日", &[Tok::Recur(RecurTok::MonthLast)]),
+        ("毎月末", &[Tok::Recur(RecurTok::MonthLast)]),
+        ("毎月月末", &[Tok::Recur(RecurTok::MonthLast)]),
+    ];
+    let mut best: Option<Match> = None;
+    let mut consider = |m: Match| {
+        if best.as_ref().is_none_or(|b| m.1 > b.1) {
+            best = Some(m);
+        }
+    };
+    for (pat, toks) in simple {
+        if let Some(end) = t.lit(i, pat) {
+            // 「毎朝7時」は、時刻の方で時間帯を読む。
+            let mut toks = toks.to_vec();
+            if let [.., Tok::Part(part)] = toks[..]
+                && let Some((time, tend)) = ja_clock(t, t.skip_ws(end))
+            {
+                toks.pop();
+                toks.push(Tok::Time(TimeTok {
+                    part: Some(part),
+                    ..time
+                }));
+                consider((toks, tend));
+            } else {
+                consider((toks, end));
+            }
+        }
+    }
+    // 毎週・隔週（曜日は省略可）
+    for (pat, every) in [("毎週", 1u32), ("隔週", 2)] {
+        if let Some(e) = t.lit(i, pat) {
+            let j = t.skip_ws(t.lit(t.skip_ws(e), "の").unwrap_or(e));
+            match ja_weekday_list(t, j) {
+                Some((days, end)) => {
+                    consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end)?)
+                }
+                None => consider(one(
+                    Tok::Recur(RecurTok::Weeks {
+                        every,
+                        days: WeekdaySet::EMPTY,
+                    }),
+                    e,
+                )?),
+            }
+        }
+    }
+    // 毎月N日・毎月（日は省略可）
+    if let Some(e) = t.lit(i, "毎月") {
+        let j = t.skip_ws(t.lit(t.skip_ws(e), "の").unwrap_or(e));
+        if let Some(d) = t.number(j)
+            && let Some(end) = t.lit(d.end, "日")
+        {
+            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), end)?);
+        } else {
+            consider(one(Tok::Recur(RecurTok::MonthDay(0)), e)?);
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------- 英語
+
+const EN_WEEKDAYS_FULL: &[(&str, Weekday)] = &[
+    ("monday", Weekday::Monday),
+    ("tuesday", Weekday::Tuesday),
+    ("wednesday", Weekday::Wednesday),
+    ("thursday", Weekday::Thursday),
+    ("friday", Weekday::Friday),
+    ("saturday", Weekday::Saturday),
+    ("sunday", Weekday::Sunday),
+];
+
+const EN_WEEKDAYS_SHORT: &[(&str, Weekday)] = &[
+    ("mon", Weekday::Monday),
+    ("tue", Weekday::Tuesday),
+    ("tues", Weekday::Tuesday),
+    ("wed", Weekday::Wednesday),
+    ("thu", Weekday::Thursday),
+    ("thur", Weekday::Thursday),
+    ("thurs", Weekday::Thursday),
+    ("fri", Weekday::Friday),
+    ("sat", Weekday::Saturday),
+    ("sun", Weekday::Sunday),
+];
+
+const EN_MONTHS: &[(&str, u32)] = &[
+    ("january", 1),
+    ("jan", 1),
+    ("february", 2),
+    ("feb", 2),
+    ("march", 3),
+    ("mar", 3),
+    ("april", 4),
+    ("apr", 4),
+    ("may", 5),
+    ("june", 6),
+    ("jun", 6),
+    ("july", 7),
+    ("jul", 7),
+    ("august", 8),
+    ("aug", 8),
+    ("september", 9),
+    ("sep", 9),
+    ("sept", 9),
+    ("october", 10),
+    ("oct", 10),
+    ("november", 11),
+    ("nov", 11),
+    ("december", 12),
+    ("dec", 12),
+];
+
+/// 英単語の表から、最も長く一致するもの（複数形の `s` も許す）。
+fn en_table<T: Copy>(t: &Text, i: usize, table: &[(&str, T)], plural: bool) -> Option<(T, usize)> {
+    if !t.is_word_start(i) {
+        return None;
+    }
+    let mut best: Option<(T, usize)> = None;
+    for (w, v) in table {
+        let Some(e) = t.lit(i, w) else { continue };
+        let e = if plural {
+            t.lit(e, "s").filter(|&e| t.is_word_end(e)).unwrap_or(e)
+        } else {
+            e
+        };
+        if t.is_word_end(e) && best.is_none_or(|b| e > b.1) {
+            best = Some((*v, e));
+        }
+    }
+    best
+}
+
+/// 英語の曜日。`short` なら略称（mon など）も許す。
+fn en_weekday(t: &Text, i: usize, short: bool) -> Option<(Weekday, usize)> {
+    let full = en_table(t, i, EN_WEEKDAYS_FULL, true);
+    let abbr = if short {
+        en_table(t, i, EN_WEEKDAYS_SHORT, false)
+    } else {
+        None
+    };
+    match (full, abbr) {
+        (Some(a), Some(b)) => Some(if a.1 >= b.1 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// 英語の曜日の並び: 「monday」「mon, wed and fri」「monday and thursday」。
+fn en_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
+    let (wd, mut j) = en_weekday(t, i, true)?;
+    let mut set = WeekdaySet::single(wd);
+    loop {
+        let k = t.skip_ws(j);
+        let k = t.lit(k, ",").map(|e| t.skip_ws(e)).unwrap_or(k);
+        let k = t
+            .word_any(k, &["and", "&"])
+            .map(|e| t.skip_ws(e))
+            .unwrap_or(k);
+        if k == j {
+            break;
+        }
+        match en_weekday(t, k, true) {
+            Some((wd, e)) => {
+                set = set.with(wd);
+                j = e;
+            }
+            None => break,
+        }
+    }
+    Some((set, j))
+}
+
+/// 英語の数（算用数字、a・an は 1）。
+fn en_count(t: &Text, i: usize) -> Option<(u32, usize)> {
+    if let Some(n) = t.digits(i)
+        && t.is_word_start(i)
+    {
+        return Some((n.value, n.end));
+    }
+    let e = t.word_any(i, &["a", "an", "one"])?;
+    Some((1, e))
+}
+
+#[derive(Clone, Copy)]
+enum EnUnit {
+    Minute,
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+/// 単位（数の直後でも、空白を挟んでもよい: 20min、20 minutes、2h）。
+fn en_unit(t: &Text, i: usize) -> Option<(EnUnit, usize)> {
+    let j = t.skip_ws(i);
+    let table: &[(&str, EnUnit)] = &[
+        ("minutes", EnUnit::Minute),
+        ("minute", EnUnit::Minute),
+        ("mins", EnUnit::Minute),
+        ("min", EnUnit::Minute),
+        ("m", EnUnit::Minute),
+        ("hours", EnUnit::Hour),
+        ("hour", EnUnit::Hour),
+        ("hrs", EnUnit::Hour),
+        ("hr", EnUnit::Hour),
+        ("h", EnUnit::Hour),
+        ("days", EnUnit::Day),
+        ("day", EnUnit::Day),
+        ("d", EnUnit::Day),
+        ("weeks", EnUnit::Week),
+        ("week", EnUnit::Week),
+        ("w", EnUnit::Week),
+        ("months", EnUnit::Month),
+        ("month", EnUnit::Month),
+    ];
+    let mut best: Option<(EnUnit, usize)> = None;
+    for (w, u) in table {
+        if let Some(e) = t.lit(j, w)
+            && t.is_word_end(e)
+            && best.is_none_or(|b| e > b.1)
+        {
+            best = Some((*u, e));
+        }
+    }
+    best
+}
+
+/// 英語の時刻: 「9am」「9:30 pm」「21:00」「at 9」「noon」「midnight」。
+fn en_clock(t: &Text, i: usize) -> Option<(TimeTok, usize)> {
+    let (at, j) = match t.word_any(i, &["at"]) {
+        Some(e) => (true, t.skip_ws(e)),
+        None => (false, i),
+    };
+    if let Some(e) = t.word_any(j, &["noon"]) {
+        return Some((
+            TimeTok {
+                hour: 12,
+                minute: 0,
+                part: None,
+                en: None,
+            },
+            e,
+        ));
+    }
+    if let Some(e) = t.word_any(j, &["midnight"]) {
+        return Some((
+            TimeTok {
+                hour: 0,
+                minute: 0,
+                part: None,
+                en: None,
+            },
+            e,
+        ));
+    }
+    if !t.is_word_start(j) {
+        return None;
+    }
+    let h = t.digits(j)?;
+    if h.digits > 2 {
+        return None;
+    }
+    let (minute, end, colon) = match t.lit(h.end, ":").and_then(|c| t.digits(c)) {
+        Some(m) if m.digits == 2 => (m.value, m.end, true),
+        Some(_) => return None,
+        None => (0, h.end, false),
+    };
+    let k = t.skip_ws(end);
+    let mer = [
+        ("am", EnMeridiem::Am),
+        ("a.m.", EnMeridiem::Am),
+        ("pm", EnMeridiem::Pm),
+        ("p.m.", EnMeridiem::Pm),
+    ]
+    .iter()
+    .filter_map(|(w, m)| {
+        let e = t.lit(k, w)?;
+        (w.ends_with('.') || t.is_word_end(e)).then_some((*m, e))
+    })
+    .max_by_key(|(_, e)| *e);
+    match mer {
+        Some((m, e)) => Some((
+            TimeTok {
+                hour: h.value,
+                minute,
+                part: None,
+                en: Some(m),
+            },
+            e,
+        )),
+        // am・pm が無いときは、「:」か「at」が要る（数だけの「9」は時刻と見なさない）。
+        None if (colon || at) && t.is_word_end(end) => Some((
+            TimeTok {
+                hour: h.value,
+                minute,
+                part: None,
+                en: None,
+            },
+            end,
+        )),
+        None => None,
+    }
+}
+
+fn en_tokens(t: &Text, i: usize) -> Option<Match> {
+    if !t.is_word_start(i) || !t.at(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let candidates = [
+        en_words(t, i),
+        en_relative(t, i),
+        en_recur(t, i),
+        en_date(t, i),
+        en_clock(t, i).map(|(tm, e)| (vec![Tok::Time(tm)], e)),
+    ];
+    let mut best: Option<Match> = None;
+    for m in candidates.into_iter().flatten() {
+        if best.as_ref().is_none_or(|b| m.1 > b.1) {
+            best = Some(m);
+        }
+    }
+    best
+}
+
+fn en_words(t: &Text, i: usize) -> Option<Match> {
+    let table: &[(&str, &[Tok])] = &[
+        ("today", &[Tok::Date(DateTok::Days(0))]),
+        ("tomorrow", &[Tok::Date(DateTok::Days(1))]),
+        ("tmrw", &[Tok::Date(DateTok::Days(1))]),
+        ("the day after tomorrow", &[Tok::Date(DateTok::Days(2))]),
+        ("day after tomorrow", &[Tok::Date(DateTok::Days(2))]),
+        (
+            "tonight",
+            &[Tok::Date(DateTok::Tonight), Tok::Part(DayPart::Night)],
+        ),
+        (
+            "this morning",
+            &[Tok::Date(DateTok::Days(0)), Tok::Part(DayPart::Morning)],
+        ),
+        (
+            "this evening",
+            &[Tok::Date(DateTok::Days(0)), Tok::Part(DayPart::Evening)],
+        ),
+        ("in the morning", &[Tok::Part(DayPart::Morning)]),
+        ("in the evening", &[Tok::Part(DayPart::Evening)]),
+        ("morning", &[Tok::Part(DayPart::Morning)]),
+        ("evening", &[Tok::Part(DayPart::Evening)]),
+        ("at night", &[Tok::Part(DayPart::Night)]),
+        (
+            "end of month",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
+        ),
+        (
+            "end of the month",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
+        ),
+        (
+            "at the end of the month",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
+        ),
+        (
+            "end of next month",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 1 })],
+        ),
+        (
+            "at the end of next month",
+            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 1 })],
+        ),
+    ];
+    let mut best: Option<Match> = None;
+    for (w, toks) in table {
+        if let Some(e) = t.word_any(i, &[w])
+            && best.as_ref().is_none_or(|b| e > b.1)
+        {
+            best = Some((toks.to_vec(), e));
+        }
+    }
+    best
+}
+
+/// 「in 20 minutes」「in an hour」「in half an hour」「in 2 hours 30 minutes」「in 3 days」。
+fn en_relative(t: &Text, i: usize) -> Option<Match> {
+    let e = t.word_any(i, &["in"])?;
+    let j = t.ws1(e)?;
+    if let Some(e) = t.word_any(j, &["half an hour"]) {
+        return one(Tok::Relative { minutes: 30 }, e);
+    }
+    let (n, e) = en_count(t, j)?;
+    let (unit, e) = en_unit(t, e)?;
+    match unit {
+        EnUnit::Minute => one(Tok::Relative { minutes: n }, e),
+        EnUnit::Hour => {
+            let mut minutes = n.checked_mul(60)?;
+            let mut end = e;
+            // 続けて「30 minutes」「and 30 minutes」
+            let k = t.skip_ws(e);
+            let k = t.word_any(k, &["and"]).map(|x| t.skip_ws(x)).unwrap_or(k);
+            if let Some(m) = t.digits(k)
+                && let Some((EnUnit::Minute, e2)) = en_unit(t, m.end)
+            {
+                minutes = minutes.checked_add(m.value)?;
+                end = e2;
+            }
+            one(Tok::Relative { minutes }, end)
+        }
+        EnUnit::Day => one(Tok::Date(DateTok::Days(n)), e),
+        EnUnit::Week => one(Tok::Date(DateTok::Days(n.checked_mul(7)?)), e),
+        EnUnit::Month => one(Tok::Date(DateTok::Months(n)), e),
+    }
+}
+
+/// 序数の接尾辞（st・nd・rd・th）を飛ばす。
+fn ordinal_end(t: &Text, n: Num) -> Option<usize> {
+    let e = t.lit_any(n.end, &["st", "nd", "rd", "th"]).unwrap_or(n.end);
+    t.is_word_end(e).then_some(e)
+}
+
+/// 英語の日付と曜日: 「on monday」「this friday」「next friday」「december 25」「25 dec 2026」「the 15th」。
+fn en_date(t: &Text, i: usize) -> Option<Match> {
+    let (on, j) = match t.word_any(i, &["on"]) {
+        Some(e) => (true, t.skip_ws(e)),
+        None => (false, i),
+    };
+    // 曜日
+    let week = [("this", WeekRef::This), ("next", WeekRef::NextEn)]
+        .iter()
+        .find_map(|(w, r)| t.word_any(j, &[w]).map(|e| (*r, t.skip_ws(e))));
+    if let Some((week, k)) = week
+        && let Some((wd, e)) = en_weekday(t, k, true)
+    {
+        return one(Tok::Date(DateTok::Weekday { weekday: wd, week }), e);
+    }
+    if let Some((wd, e)) = en_weekday(t, j, on) {
+        // 「monday next week」
+        let k = t.skip_ws(e);
+        if let Some(e2) = t.word_any(k, &["next week"]) {
+            return one(
+                Tok::Date(DateTok::Weekday {
+                    weekday: wd,
+                    week: WeekRef::Next,
+                }),
+                e2,
+            );
+        }
+        if let Some(e2) = t.word_any(k, &["this week"]) {
+            return one(
+                Tok::Date(DateTok::Weekday {
+                    weekday: wd,
+                    week: WeekRef::This,
+                }),
+                e2,
+            );
+        }
+        return one(
+            Tok::Date(DateTok::Weekday {
+                weekday: wd,
+                week: WeekRef::Nearest,
+            }),
+            e,
+        );
+    }
+    // 月名 日 [年]
+    if let Some((month, e)) = en_table(t, j, EN_MONTHS, false) {
+        let k = t.skip_ws(e);
+        let d = t.digits(k)?;
+        let end = ordinal_end(t, d)?;
+        let (year, end) = en_year(t, end);
+        return one(
+            Tok::Date(DateTok::Absolute {
+                year,
+                month,
+                day: d.value,
+            }),
+            end,
+        );
+    }
+    // 日 [of] 月名 [年]・the 15th
+    let (the, k) = match t.word_any(j, &["the"]) {
+        Some(e) => (true, t.skip_ws(e)),
+        None => (false, j),
+    };
+    let d = t.digits(k)?;
+    if d.digits > 2 {
+        return None;
+    }
+    let end = ordinal_end(t, d)?;
+    let has_ordinal = end > d.end;
+    let m = t.skip_ws(end);
+    let m = t.word_any(m, &["of"]).map(|e| t.skip_ws(e)).unwrap_or(m);
+    if let Some((month, e)) = en_table(t, m, EN_MONTHS, false) {
+        let (year, e) = en_year(t, e);
+        return one(
+            Tok::Date(DateTok::Absolute {
+                year,
+                month,
+                day: d.value,
+            }),
+            e,
+        );
+    }
+    if the && has_ordinal {
+        // 「the 15th of every month」は繰り返しの方で読む。
+        return one(
+            Tok::Date(DateTok::DayOfMonth {
+                day: d.value,
+                months_ahead: None,
+            }),
+            end,
+        );
+    }
+    None
+}
+
+/// 日付の後ろの年（「, 2026」「 2026」）。
+fn en_year(t: &Text, i: usize) -> (Option<u32>, usize) {
+    let k = t.lit(i, ",").unwrap_or(i);
+    let k = t.skip_ws(k);
+    match t.digits(k) {
+        Some(y) if y.digits == 4 && t.is_word_end(y.end) => (Some(y.value), y.end),
+        _ => (None, i),
+    }
+}
+
+/// 英語の繰り返し。
+fn en_recur(t: &Text, i: usize) -> Option<Match> {
+    let mut best: Option<Match> = None;
+    let mut consider = |m: Option<Match>| {
+        if let Some(m) = m
+            && best.as_ref().is_none_or(|b| m.1 > b.1)
+        {
+            best = Some(m);
+        }
+    };
+    let simple: &[(&str, &[Tok])] = &[
+        ("every day", &[Tok::Recur(RecurTok::Days(1))]),
+        ("everyday", &[Tok::Recur(RecurTok::Days(1))]),
+        ("daily", &[Tok::Recur(RecurTok::Days(1))]),
+        ("every other day", &[Tok::Recur(RecurTok::Days(2))]),
+        (
+            "every morning",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Morning)],
+        ),
+        (
+            "every evening",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Evening)],
+        ),
+        (
+            "every night",
+            &[Tok::Recur(RecurTok::Days(1)), Tok::Part(DayPart::Night)],
+        ),
+        ("every weekday", &[Tok::Recur(RecurTok::Weekdays)]),
+        ("weekdays", &[Tok::Recur(RecurTok::Weekdays)]),
+        ("on weekdays", &[Tok::Recur(RecurTok::Weekdays)]),
+        (
+            "every week",
+            &[Tok::Recur(RecurTok::Weeks {
+                every: 1,
+                days: WeekdaySet::EMPTY,
+            })],
+        ),
+        (
+            "weekly",
+            &[Tok::Recur(RecurTok::Weeks {
+                every: 1,
+                days: WeekdaySet::EMPTY,
+            })],
+        ),
+        (
+            "every other week",
+            &[Tok::Recur(RecurTok::Weeks {
+                every: 2,
+                days: WeekdaySet::EMPTY,
+            })],
+        ),
+        (
+            "every hour",
+            &[Tok::Recur(RecurTok::Interval { minutes: 60 })],
+        ),
+        ("hourly", &[Tok::Recur(RecurTok::Interval { minutes: 60 })]),
+        ("every month", &[Tok::Recur(RecurTok::MonthDay(0))]),
+        ("monthly", &[Tok::Recur(RecurTok::MonthDay(0))]),
+        (
+            "every month on the last day",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        (
+            "monthly on the last day",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        (
+            "on the last day of every month",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        (
+            "on the last day of the month",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        (
+            "the last day of every month",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        (
+            "at the end of every month",
+            &[Tok::Recur(RecurTok::MonthLast)],
+        ),
+        ("end of every month", &[Tok::Recur(RecurTok::MonthLast)]),
+    ];
+    for (w, toks) in simple {
+        consider(t.word_any(i, &[w]).map(|e| (toks.to_vec(), e)));
+    }
+    // every [other] <曜日の並び>
+    if let Some(e) = t.word_any(i, &["every"]) {
+        let j = t.skip_ws(e);
+        let (every, j) = match t.word_any(j, &["other"]) {
+            Some(e) => (2, t.skip_ws(e)),
+            None => (1, j),
+        };
+        if let Some((days, end)) = en_weekday_list(t, j) {
+            consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end));
+        }
+        // every N <単位>
+        if every == 1
+            && let Some(n) = t.digits(j)
+            && let Some((unit, end)) = en_unit(t, n.end)
+        {
+            let v = n.value;
+            let tok = match unit {
+                EnUnit::Minute => Some(RecurTok::Interval { minutes: v }),
+                EnUnit::Hour => v
+                    .checked_mul(60)
+                    .map(|minutes| RecurTok::Interval { minutes }),
+                EnUnit::Day => Some(RecurTok::Days(v)),
+                EnUnit::Week => {
+                    // every 2 weeks on monday
+                    let k = t.skip_ws(end);
+                    if let Some(e) = t.word_any(k, &["on"])
+                        && let Some((days, e2)) = en_weekday_list(t, t.skip_ws(e))
+                    {
+                        consider(one(Tok::Recur(RecurTok::Weeks { every: v, days }), e2));
+                    }
+                    Some(RecurTok::Weeks {
+                        every: v,
+                        days: WeekdaySet::EMPTY,
+                    })
+                }
+                EnUnit::Month => None,
+            };
+            if let Some(tok) = tok {
+                consider(one(Tok::Recur(tok), end));
+            }
+        }
+    }
+    // every month on the 15th・monthly on the 15th・on the 15th of every month・every 15th
+    for pre in [
+        "every month on the",
+        "monthly on the",
+        "every month on",
+        "monthly on",
+        "on the",
+        "the",
+        "every",
+    ] {
+        let Some(e) = t.word_any(i, &[pre]) else {
+            continue;
+        };
+        let j = t.skip_ws(e);
+        let Some(d) = t.digits(j) else { continue };
+        if d.digits > 2 {
+            continue;
+        }
+        let Some(end) = ordinal_end(t, d) else {
+            continue;
+        };
+        let starts_monthly = pre.starts_with("every month") || pre.starts_with("monthly");
+        if starts_monthly || (pre == "every" && end > d.end) {
+            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), end));
+            continue;
+        }
+        let k = t.skip_ws(end);
+        if let Some(e) = t.word_any(
+            k,
+            &[
+                "of every month",
+                "of each month",
+                "of the month",
+                "every month",
+                "each month",
+            ],
+        ) {
+            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), e));
+        }
+    }
+    // weekly on monday
+    if let Some(e) = t.word_any(i, &["weekly on", "every week on"])
+        && let Some((days, end)) = en_weekday_list(t, t.skip_ws(e))
+    {
+        consider(one(Tok::Recur(RecurTok::Weeks { every: 1, days }), end));
+    }
+    best
+}
