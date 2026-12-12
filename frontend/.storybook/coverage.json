@@ -459,6 +459,7 @@
         "SyncingSavedMessages",
         "Error",
         "UnreadSeparator",
+        "UnreadHistory",
         "LongMessages",
         "DelayedLinkPreview",
         "Mobile"

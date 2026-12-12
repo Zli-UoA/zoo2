@@ -272,3 +272,72 @@ it("suppresses read-state GET and POST while isActive is false and resumes when 
   rerender({ isActive: true });
   expect(result.current.firstUnreadId).toBe("last");
 });
+
+it("only looks up a boundary beyond the latest page and accepts the newer server position", async () => {
+  const near = renderHook(() =>
+    useMessageReadState(channel, user, messages, false, false, true, { hasOlder: true }),
+  );
+  await waitFor(() => expect(near.result.current.firstUnreadId).toBe("last"));
+  expect(requests.get.mock.calls.map(([path]) => path)).toEqual([
+    `/api/channels/${channel}/read-state`,
+  ]);
+  near.unmount();
+  clearReadPositions(scope);
+
+  const delayed = deferred<{ last_read_at: string; unread_boundary: null }>();
+  requests.get
+    .mockResolvedValueOnce({ last_read_at: "2026-10-23T00:00:00Z", has_unread: true })
+    .mockReturnValueOnce(delayed.promise);
+  const far = renderHook(() =>
+    useMessageReadState(channel, user, messages, false, false, true, { hasOlder: true }),
+  );
+  await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(3));
+  expect(requests.get.mock.calls[2]?.[0]).toBe(
+    `/api/channels/${channel}/read-state?boundary=1&window=1`,
+  );
+  expect(far.result.current.needsHistory).toBe(true);
+  await act(async () => delayed.resolve({ last_read_at: last, unread_boundary: null }));
+  expect(far.result.current.needsHistory).toBe(false);
+  expect(far.result.current.firstUnreadId).toBeNull();
+});
+
+it("uses the already fetched lookahead to recognize unread rows at the start of the latest page", async () => {
+  const lookaheadAt = "2026-10-23T00:00:00Z";
+  requests.get.mockResolvedValueOnce({ last_read_at: lookaheadAt, has_unread: true });
+  const { result } = renderHook(() =>
+    useMessageReadState(channel, user, messages, false, false, true, {
+      hasOlder: true,
+      lookaheadAt,
+    }),
+  );
+  await waitFor(() => expect(result.current.firstUnreadId).toBe("first"));
+  expect(result.current.needsHistory).toBe(false);
+  expect(requests.get).toHaveBeenCalledTimes(1);
+});
+
+it("aborts the boundary lookup while hidden and ignores the response from the previous account", async () => {
+  const older = { last_read_at: "2026-10-23T00:00:00Z", has_unread: true };
+  const delayed = deferred<
+    typeof older & { unread_boundary: { id: string; created_at: string } }
+  >();
+  requests.get.mockResolvedValueOnce(older).mockReturnValueOnce(delayed.promise);
+  const { result, rerender } = renderHook(
+    ({ userId }) =>
+      useMessageReadState(channel, userId, messages, false, false, true, { hasOlder: true }),
+    { initialProps: { userId: user } },
+  );
+  await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(2));
+  const options = requests.get.mock.calls[1]?.[1] as { signal: AbortSignal };
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(options.signal.aborted).toBe(true);
+  rerender({ userId: otherUser });
+  await act(async () =>
+    delayed.resolve({ ...older, unread_boundary: { id: "old", created_at: first } }),
+  );
+  expect(result.current.boundary).toBeUndefined();
+  visibility.mockReturnValue("visible");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(result.current.firstUnreadId).toBe("last");
+  expect(requests.get).toHaveBeenCalledTimes(3);
+});

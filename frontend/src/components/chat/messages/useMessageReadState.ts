@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { READ_STATE_CHANGED, type ChannelReadState } from "../../../hooks/useUnread";
 import { getAuthSessionGeneration } from "../../../lib/auth";
 import { createConfiguredApiClient } from "../../../lib/api/client";
+import type { MessageCursor, UnreadWindow } from "../../../hooks/useUnreadHistory";
 import { getCollections } from "../../../lib/electric/collections";
 import { useOptionalCollections } from "../../../lib/electric/collections-context";
 import {
@@ -66,6 +67,7 @@ export function useMessageReadState(
   writePending = false,
   /** チャットが表示されているか。ノートのタブを見ている間は、既読位置を進めない。 */
   isPaneActive = true,
+  pagination?: { hasOlder: boolean; lookaheadAt?: string },
 ) {
   const { t } = useTranslation();
   const isOnline = useOnlineStatus();
@@ -96,6 +98,9 @@ export function useMessageReadState(
     isError: boolean;
     saved: number | null;
     verifyBeforeWrite?: boolean;
+    boundary?: MessageCursor | null;
+    window?: UnreadWindow | null;
+    hasUnread?: boolean;
   } | null>(null);
   const current = result?.visit === visit ? result : null;
   // An expired cursor must not drive online positioning or history paging.
@@ -111,7 +116,7 @@ export function useMessageReadState(
   } | null>(null);
   const controls = useRef<{
     visit: typeof visit;
-    verify: () => void;
+    verify: (boundary?: boolean) => void;
     write: (id: string, timestamp: number, onError: () => void) => void;
   } | null>(null);
 
@@ -142,22 +147,47 @@ export function useMessageReadState(
           };
     visitStateRef.current = visitState;
     let loading = false;
+    let needsBoundary = false;
+    let boundaryRequest: AbortController | undefined;
     let needsVerification = !visitState.confirmed && !visit.fresh;
 
-    const verify = async () => {
+    const verify = async (boundary = false) => {
+      if (boundary && boundaryRequest) return;
+      needsBoundary ||= boundary;
       needsVerification = true;
-      if (!isActive() || loading || visitState.confirmed || !canRequestReadState()) return;
+      if (
+        !isActive() ||
+        loading ||
+        (visitState.confirmed && !needsBoundary) ||
+        !canRequestReadState()
+      )
+        return;
+      const includeBoundary = needsBoundary;
+      needsBoundary = false;
+      const request = includeBoundary ? new AbortController() : controller;
+      if (includeBoundary) boundaryRequest = request;
       loading = true;
       const requests = trackReadStateRequests(requestKey);
       requests.reads += 1;
       try {
         // A previous visit may still be saving this channel. Read after that write settles.
         await requests.write;
-        if (!isActive() || !canRequestReadState()) return;
+        if (!isActive() || request.signal.aborted) return;
+        if (!canRequestReadState()) {
+          needsBoundary ||= includeBoundary;
+          return;
+        }
         const written = requests.lastWrite;
         const cached = loadReadPosition(visit.namespace, visit.channelId);
-        const state = await client.get<ChannelReadState>(visit.path, { signal: controller.signal });
-        if (!isActive()) return;
+        const state = await client.get<
+          ChannelReadState & {
+            unread_boundary?: MessageCursor | null;
+            unread_window?: UnreadWindow | null;
+          }
+        >(includeBoundary ? `${visit.path}?boundary=1&window=1` : visit.path, {
+          signal: request.signal,
+        });
+        if (!isActive() || request.signal.aborted) return;
         const timestamp = state.last_read_at ? parseUtcTimestamp(state.last_read_at).getTime() : 0;
         if (!Number.isFinite(timestamp)) throw new Error("Invalid read position");
         const latest = loadReadPosition(visit.namespace, visit.channelId);
@@ -196,19 +226,47 @@ export function useMessageReadState(
               : timestamp,
           isError: false,
           saved: visitState.saved,
+          hasUnread: state.has_unread,
+          window: includeBoundary
+            ? (state.unread_window ?? null)
+            : previous?.visit === visit && previous.lastRead === timestamp
+              ? previous.window
+              : undefined,
+          boundary: includeBoundary
+            ? (state.unread_boundary ?? null)
+            : previous?.visit === visit && previous.lastRead === timestamp
+              ? previous.boundary
+              : undefined,
         }));
       } catch {
-        if (!isActive()) return;
+        if (!isActive() || request.signal.aborted) return;
         const cached = loadReadPosition(visit.namespace, visit.channelId) ?? visit.cached;
         setResult((previous) => {
           const visitBoundary = previous?.visit === visit ? previous.lastRead : null;
           const lastRead = visitBoundary ?? cached?.lastReadAt ?? null;
-          return { visit, lastRead, isError: lastRead === null, saved: null };
+          return {
+            visit,
+            lastRead,
+            isError: lastRead === null,
+            saved: null,
+            window: includeBoundary
+              ? null
+              : previous?.visit === visit
+                ? previous.window
+                : undefined,
+            boundary: includeBoundary
+              ? null
+              : previous?.visit === visit
+                ? previous.boundary
+                : undefined,
+          };
         });
       } finally {
+        boundaryRequest = undefined;
         loading = false;
         requests.reads -= 1;
         forgetSettledRequests(requestKey, requests);
+        if (needsBoundary && isActive() && canRequestReadState()) void verify();
       }
     };
 
@@ -217,6 +275,15 @@ export function useMessageReadState(
         void verify();
       }
     };
+    const suspendBoundary = () => {
+      if (!boundaryRequest) return;
+      needsBoundary = true;
+      boundaryRequest.abort();
+    };
+    const onVisibility = () => {
+      if (canRequestReadState()) resume();
+      else suspendBoundary();
+    };
     const reconnect = () => {
       visitState.confirmed = false;
       visitState.saved = null;
@@ -224,7 +291,7 @@ export function useMessageReadState(
     };
     controls.current = {
       visit,
-      verify: () => void verify(),
+      verify: (boundary) => void verify(boundary),
       write: (id, timestamp, onError) => {
         if (!isActive() || visitState.saved === null || timestamp <= visitState.saved) return;
         const requests = trackReadStateRequests(requestKey);
@@ -260,13 +327,16 @@ export function useMessageReadState(
     resume();
     window.addEventListener("focus", resume);
     window.addEventListener("online", reconnect);
-    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("offline", suspendBoundary);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       controller.abort();
+      boundaryRequest?.abort();
       controls.current = null;
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", reconnect);
-      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("offline", suspendBoundary);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [isPaneActive, client, visit]);
 
@@ -274,6 +344,40 @@ export function useMessageReadState(
     hasConversation && userId && !pending && lastRead !== null
       ? firstUnreadMessage(messages, userId, lastRead)
       : null;
+  const [initialWindow, setInitialWindow] = useState<{
+    visit: typeof visit;
+    oldest: number;
+    hasUnread: boolean;
+    hasOlder: boolean;
+  } | null>(null);
+  const oldest = messages[0];
+  // Once positioned, new arrivals can move the latest page without opening history again.
+  if (pagination && !pending && lastRead !== null && oldest && initialWindow?.visit !== visit) {
+    setInitialWindow({
+      visit,
+      hasOlder: pagination.hasOlder,
+      oldest: parseUtcTimestamp(pagination.lookaheadAt ?? oldest.created_at).getTime(),
+      hasUnread: Boolean(
+        current?.hasUnread || firstUnreadId || (fallback !== null && lastRead > 0),
+      ),
+    });
+  }
+  const needsHistory =
+    pagination !== undefined &&
+    !pending &&
+    lastRead !== null &&
+    initialWindow?.visit === visit &&
+    initialWindow.hasOlder &&
+    initialWindow.hasUnread &&
+    initialWindow.oldest > lastRead &&
+    oldest !== undefined &&
+    parseUtcTimestamp(oldest.created_at).getTime() > lastRead;
+  const boundary = current?.boundary;
+  useEffect(() => {
+    if (needsHistory && boundary === undefined && controls.current?.visit === visit) {
+      controls.current?.verify(true);
+    }
+  }, [needsHistory, boundary, lastRead, visit, isPaneActive]);
   const markRead = useCallback(() => {
     if (
       !isPaneActive ||
@@ -304,6 +408,9 @@ export function useMessageReadState(
   return {
     firstUnreadId,
     lastRead,
+    needsHistory,
+    boundary,
+    window: current?.window ?? null,
     markRead,
     isLoading: enabled && lastRead === null && !isError,
     isError,

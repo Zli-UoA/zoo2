@@ -1825,6 +1825,62 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
     });
   });
 
+  it("waits for upward input when a managed unread jump lands at the top", async () => {
+    const channelId = "chan-unread-at-top";
+    const messages = Array.from({ length: 50 }, (_, i) => makeMessage(`top-${i}`, i, 3, channelId));
+    const onLoadOlder = vi.fn();
+    const props = listProps(channelId, messages, { hasOlder: true, onLoadOlder });
+    const { rerender, getByTestId } = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...props}
+              readState={{
+                firstUnreadId: null,
+                lastRead: null,
+                markRead: vi.fn(),
+                isLoading: true,
+                isError: false,
+                needsHistory: false,
+                boundary: undefined,
+                window: null,
+              }}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const viewport = getByTestId("message-scroll");
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...props}
+              readState={{
+                firstUnreadId: messages[0]!.id,
+                lastRead: 1,
+                markRead: vi.fn(),
+                isLoading: false,
+                isError: false,
+                needsHistory: false,
+                boundary: undefined,
+                window: null,
+              }}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    await waitFor(() => expect(viewport.scrollTop).toBeLessThanOrEqual(1));
+    fireEvent.scroll(viewport);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    fireEvent.wheel(viewport, { deltaY: -30 });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
   it("blocks loadOlder and markRead during initial settling even if scroll events fire at top or bottom", async () => {
     function ScrollTriggerDuringInitialCommit({ onMountCommit }: { onMountCommit: () => void }) {
       const firedRef = useRef(false);
