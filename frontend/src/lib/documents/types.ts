@@ -9,7 +9,8 @@ export interface PreviewFile {
 }
 export interface DocumentPreviewData {
   headers?: { label: "subject" | "from" | "to" | "cc" | "date"; value: string }[];
-  sections: { name: string; text: string }[];
+  /** `html` marks `text` as HTML source that the viewer may render in an isolated frame. */
+  sections: { name: string; text: string; html?: boolean }[];
   files: PreviewFile[];
 }
 export type DocumentRequest = { src: string; name: string; contentType: string };

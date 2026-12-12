@@ -267,5 +267,7 @@ export async function parseDocument(
       /* Invalid JSON remains readable as text. */
     }
   }
+  if (mime === "text/html" || ext === "html" || ext === "htm")
+    return { ...empty, sections: [{ ...section(name, value), html: true }] };
   return { ...empty, sections: [section(name, value)] };
 }

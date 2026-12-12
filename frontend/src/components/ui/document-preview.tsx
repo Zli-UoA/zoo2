@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { sandboxedHtmlDocument } from "../../lib/documents/html-frame";
 import type { DocumentPreviewData, DocumentResponse, PreviewFile } from "../../lib/documents/types";
 import { PreviewDownloadButton } from "../desktop/PreviewDownloadButton";
 import { Button } from "./button";
@@ -84,9 +85,13 @@ function DocumentBody({
       {data.sections.map((section, index) => (
         <section key={index} aria-label={section.name}>
           <h3 className="mb-2 break-all text-xs font-semibold">{section.name}</h3>
-          <pre className="whitespace-pre-wrap break-words font-mono text-sm">
-            {section.text || t("attachments.emptyPreview")}
-          </pre>
+          {section.html && section.text ? (
+            <HtmlSection html={section.text} />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-mono text-sm">
+              {section.text || t("attachments.emptyPreview")}
+            </pre>
+          )}
         </section>
       ))}
       {data.files.length ? (
@@ -101,6 +106,48 @@ function DocumentBody({
           </ul>
         </section>
       ) : null}
+    </div>
+  );
+}
+/**
+ * Attachment HTML is untrusted: it is shown in a frame with an empty `sandbox` (opaque origin,
+ * no scripts/forms/popups/navigation) and a CSP that blocks every network fetch.
+ */
+function HtmlSection({ html }: { html: string }) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState(false);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant={source ? "outline" : "secondary"}
+          aria-pressed={!source}
+          onClick={() => setSource(false)}
+        >
+          {t("attachments.htmlRendered")}
+        </Button>
+        <Button
+          size="sm"
+          variant={source ? "secondary" : "outline"}
+          aria-pressed={source}
+          onClick={() => setSource(true)}
+        >
+          {t("attachments.htmlSource")}
+        </Button>
+        <span className="text-xs text-muted-foreground">{t("attachments.htmlNotice")}</span>
+      </div>
+      {source ? (
+        <pre className="whitespace-pre-wrap break-words font-mono text-sm">{html}</pre>
+      ) : (
+        <iframe
+          title={t("attachments.htmlFrameTitle")}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          srcDoc={sandboxedHtmlDocument(html)}
+          className="h-[50dvh] w-full rounded border bg-white"
+        />
+      )}
     </div>
   );
 }

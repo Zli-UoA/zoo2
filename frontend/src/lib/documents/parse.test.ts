@@ -96,3 +96,17 @@ it("lists ordinary ZIP entries without parsing Office-shaped XML", async () => {
     expect(result.sections).toHaveLength(0);
   }
 });
+
+it("marks HTML attachments as HTML source without altering them", async () => {
+  const html = '<h1>Hi</h1><script>alert(1)</script><img src="https://t.example/p.gif">';
+  const bytes = new TextEncoder().encode(html);
+  for (const [name, type] of [
+    ["a.html", "text/html; charset=utf-8"],
+    ["a.htm", "application/octet-stream"],
+  ] as const) {
+    const result = await parseDocument(bytes, name, type);
+    expect(result.sections).toEqual([{ name, text: html, html: true }]);
+  }
+  const plain = await parseDocument(bytes, "a.txt", "text/plain");
+  expect(plain.sections[0].html).toBeUndefined();
+});
