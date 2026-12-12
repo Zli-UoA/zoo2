@@ -79,6 +79,17 @@ pub async fn metrics(addr: SocketAddr) -> String {
         .unwrap()
 }
 
+/// `name{labels} value` の値。系列が無ければ None（名前・ラベルまで完全に一致するものだけを見る）。
+#[allow(dead_code)]
+pub fn metric_value(text: &str, series: &str) -> Option<f64> {
+    text.lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let (name, value) = line.rsplit_once(' ')?;
+            (name == series).then(|| value.parse().ok())?
+        })
+}
+
 /// `name{labels} value` の値（無ければ 0）。
 pub fn metric(text: &str, series: &str) -> f64 {
     text.lines()

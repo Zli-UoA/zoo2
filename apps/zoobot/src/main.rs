@@ -22,8 +22,16 @@ async fn main() -> ExitCode {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
 
+    // 起動（DB の接続・マイグレーション）の途中の SIGTERM も受けられるように、先に登録する。
+    let signals = match Signals::register() {
+        Ok(signals) => signals,
+        Err(error) => {
+            tracing::error!(error = %error, "zoobot could not listen for stop signals");
+            return ExitCode::FAILURE;
+        }
+    };
     let shutdown = CancellationToken::new();
-    tokio::spawn(signal(shutdown.clone()));
+    let signal = tokio::spawn(signals.wait(shutdown.clone()));
     let running = match zoobot::start(config, shutdown).await {
         Ok(running) => running,
         Err(error) => {
@@ -32,11 +40,20 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(addr = %running.http_addr, "zoobot is serving /healthz and /metrics");
-    match running.wait().await {
-        Ok(()) => {
+    let result = running.wait().await;
+    // シグナルを待てなくなって停止したときは、正常な停止として扱わない。
+    let signal_failed = if signal.is_finished() {
+        matches!(signal.await, Ok(Err(())) | Err(_))
+    } else {
+        signal.abort();
+        false
+    };
+    match result {
+        Ok(()) if !signal_failed => {
             tracing::info!("zoobot stopped");
             ExitCode::SUCCESS
         }
+        Ok(()) => ExitCode::FAILURE,
         Err(error) => {
             tracing::error!(error = %error, "zoobot failed");
             ExitCode::FAILURE
@@ -44,20 +61,41 @@ async fn main() -> ExitCode {
     }
 }
 
-/// SIGTERM（Kubernetes の停止）か Ctrl-C で停止を始める。
-async fn signal(shutdown: CancellationToken) {
-    let ctrl_c = tokio::signal::ctrl_c();
+/// 停止のシグナル。SIGTERM（Kubernetes の停止）か Ctrl-C で停止を始める。
+struct Signals {
     #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
-        tokio::select! {
-            _ = ctrl_c => {}
-            _ = term.recv() => {}
-        }
+    term: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    fn register() -> std::io::Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            term: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+        })
     }
-    #[cfg(not(unix))]
-    let _ = ctrl_c.await;
-    tracing::info!("zoobot is shutting down");
-    shutdown.cancel();
+
+    /// シグナルを受けたら停止を始める。Ctrl-C を待てなくなったら、記録して Err を返す（停止も始める）。
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    async fn wait(mut self, shutdown: CancellationToken) -> Result<(), ()> {
+        #[cfg(unix)]
+        let received = tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = self.term.recv() => Ok(()),
+        };
+        #[cfg(not(unix))]
+        let received = tokio::signal::ctrl_c().await;
+        let result = match received {
+            Ok(()) => {
+                tracing::info!("zoobot is shutting down");
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "zoobot could not wait for Ctrl-C; shutting down");
+                Err(())
+            }
+        };
+        shutdown.cancel();
+        result
+    }
 }
