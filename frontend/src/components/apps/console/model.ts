@@ -289,9 +289,10 @@ export function eventsNeedingScope(
  * Scopes that settings other than event subscriptions require, with the settings that need
  * each one. Mirrors `Manifest::validate()` in backend/src/apps/mod.rs.
  */
-export function settingScopes(manifest: AppManifest): Record<string, (keyof AppManifest)[]> {
-  const needs: Record<string, (keyof AppManifest)[]> = {};
-  const add = (scope: string, setting: keyof AppManifest) => {
+export function settingScopes(manifest: AppManifest): Record<string, string[]> {
+  const needs: Record<string, string[]> = {};
+  // `setting` is a manifest field, or a scope that depends on another scope.
+  const add = (scope: string, setting: keyof AppManifest | string) => {
     needs[scope] = [...(needs[scope] ?? []), setting];
   };
   if (manifest.functions.length > 0) add("functions:execute", "functions");
@@ -302,6 +303,7 @@ export function settingScopes(manifest: AppManifest): Record<string, (keyof AppM
     add("dm:write", "dm_enabled");
   }
   if (manifest.command_availability === "workspace") add(ADDRESSED_SCOPE, "command_availability");
+  if (manifest.scopes.includes(UNJOINED_SCOPE)) add("messages:write", UNJOINED_SCOPE);
   return needs;
 }
 

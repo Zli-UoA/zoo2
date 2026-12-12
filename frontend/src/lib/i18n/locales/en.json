@@ -1516,7 +1516,7 @@
       "availability_joined": "Channels the bot has joined",
       "availability_joinedHelp": "Only in channels that both the bot and the person belong to.",
       "availability_workspace": "Every public channel people can see",
-      "availability_workspaceHelp": "Also in public channels the bot has not joined (guests only in channels they belong to). Private channels need the bot to be invited; encrypted channels and DMs are excluded. Requires messages:read.addressed. Administrators see a warning when approving."
+      "availability_workspaceHelp": "Also in public channels the bot has not joined (guests only in channels they belong to). Private channels need the bot to be invited; encrypted channels and DMs or group DMs between people are excluded (DMs with the bot still work). Requires messages:read.addressed. Administrators see a warning when approving."
     },
     "home": {
       "title": "App home",
@@ -1535,7 +1535,7 @@
       "consentHelp": "Revoke the permissions you granted this app to act on your behalf.",
       "warnings": "With this configuration, the app works in channels its bot has not joined",
       "warning_addressed": "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined.",
-      "warning_workspaceCommands": "Commands work in every public channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Private channels need the bot to be invited. Not available in encrypted channels and DMs.",
+      "warning_workspaceCommands": "Commands work in every public channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Private channels need the bot to be invited. Not available in encrypted channels and DMs or group DMs between people (DMs with the bot still work).",
       "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (posts can notify @channel and @here). A reply to a mention is limited to 15 minutes and 3 posts per action. A single command, shortcut, button or form action can create a post grant that lets the app keep posting to that channel for 400 days with no limit on the number of posts (for reminders). Administrators can turn this off for every app."
     },
     "deliveries": {

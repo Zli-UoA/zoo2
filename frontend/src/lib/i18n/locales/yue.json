@@ -1516,7 +1516,7 @@
       "availability_joined": "Bot 已經加入嘅頻道",
       "availability_joinedHelp": "淨係喺 Bot 同用戶都加入咗嘅頻道用得。",
       "availability_workspace": "用戶睇得到嘅所有公開頻道",
-      "availability_workspaceHelp": "Bot 未加入嘅公開頻道都用得（訪客只限自己係成員嘅頻道）。私人頻道要邀請 Bot，加密頻道同 DM 用唔到。需要 messages:read.addressed。管理員嘅批准畫面會顯示警告。"
+      "availability_workspaceHelp": "Bot 未加入嘅公開頻道都用得（訪客只限自己係成員嘅頻道）。私人頻道要邀請 Bot，加密頻道同人與人之間嘅 DM、群組 DM 用唔到（同 Bot 嘅 DM 照樣用得）。需要 messages:read.addressed。管理員嘅批准畫面會顯示警告。"
     },
     "home": {
       "title": "App 主頁",
@@ -1535,7 +1535,7 @@
       "consentHelp": "撤銷你授權呢個 App 代表你做嘅權限。",
       "warnings": "喺呢個設定之下，就算係 Bot 未加入嘅頻道，App 都會運作",
       "warning_addressed": "messages:read.addressed：就算 Bot 未加入，都會收到公開頻道入面提及 Bot 嘅訊息（包括訊息內文）。",
-      "warning_workspaceCommands": "用得指令嘅頻道係「用戶睇得到嘅所有公開頻道」：就算 Bot 未加入，都會收到指令、捷徑同按鈕操作（包括輸入嘅文字）。私人頻道要邀請 Bot。加密頻道同 DM 用唔到。",
+      "warning_workspaceCommands": "用得指令嘅頻道係「用戶睇得到嘅所有公開頻道」：就算 Bot 未加入，都會收到指令、捷徑同按鈕操作（包括輸入嘅文字）。私人頻道要邀請 Bot。加密頻道同人與人之間嘅 DM、群組 DM 用唔到（同 Bot 嘅 DM 照樣用得）。",
       "warning_unjoined": "messages:write.unjoined：回應用戶喺嗰度嘅指令、按鈕操作或者提及，Bot 未加入嘅公開頻道都會發文（亦可以發 @channel、@here 通知）。回應提及嘅時候，限操作後 15 分鐘內、每次操作最多 3 則。用一次指令、捷徑、按鈕或者表單操作建立發文授權，就可以喺 400 日內無限次喺嗰個頻道發文（例如提醒）。管理員可以為所有 App 停用呢種發文。"
     },
     "deliveries": {

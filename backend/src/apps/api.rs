@@ -279,6 +279,20 @@ async fn create_message(
             "forwarded_message_ids is not supported by the App API".into(),
         ));
     }
+    // 参加していないチャンネルへの再送も、保存済みの投稿を返す前に、チャンネルの状態（暗号化・非公開など）と
+    // 文脈が今も有効かを確かめる。使用回数は数えない（成功済みの再送で回数を二重に消費しない）。
+    if let (Some(unjoined), Some(_)) = (&body.app_unjoined, &body.id) {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        super::grants::verify(
+            &mut tx,
+            unjoined,
+            &body.channel_id,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+        tx.commit().await?;
+    }
     // A supplied UUID is the idempotency key; never return another author's write.
     if let Some(id) = &body.id {
         let mut db = state.db.clone();
