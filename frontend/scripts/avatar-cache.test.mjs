@@ -24,6 +24,7 @@ const imageRequests = [];
 const slowIds = {
   forget: "44444444-4444-4444-8444-444444444444",
   logout: "55555555-5555-4555-8555-555555555555",
+  noLockForget: "88888888-8888-4888-8888-888888888888",
 };
 const slowGates = new Map(
   Object.values(slowIds).map((id) => {
@@ -451,6 +452,50 @@ try {
     assert.equal(owner, recorded, "concurrent claims leave a consistent owner");
   }
   await tabB.close();
+  // ページ側だけ Web Locks が使えないタブの個別削除は、SW の保存中でもキャッシュごと消し、残さない。
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "frank");
+  const noLockForgetPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${slowIds.noLockForget}`;
+  const noLockForgetUrl = signed(noLockForgetPath, "slow");
+  await issue(noLockForgetUrl);
+  const noLockForgetLoad = loadImage(noLockForgetUrl);
+  await waitForRequest(noLockForgetPath);
+  const lockless = await context.newPage();
+  await lockless.goto(`http://127.0.0.1:${appServer.address().port}/`);
+  await lockless.evaluate(async (id) => {
+    Object.defineProperty(navigator, "locks", { value: undefined });
+    const module = await import("/attachment-image-cache.js");
+    await module.forgetAttachmentImages(id);
+  }, slowIds.noLockForget);
+  releaseSlow(slowIds.noLockForget);
+  assert.equal(await noLockForgetLoad, 96);
+  await settle();
+  assert.equal(
+    await cachedAttachments(),
+    0,
+    "a forget from a page without Web Locks does not race with the SW save",
+  );
+  await lockless.close();
+  // SW 側で Web Locks が使えなければ、覚えた画像を返さず、新しい画像も覚えない。
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "frank");
+  const swCachedUrl = signed(otherPath, "sw-before");
+  assert.equal(await loadIssued(swCachedUrl), 96);
+  await waitForCached(1);
+  const [worker] = context.serviceWorkers();
+  await worker.evaluate(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  const beforeSwNoLocks = requestsFor(otherPath);
+  assert.equal(await loadIssued(signed(otherPath, "sw-no-locks")), 96);
+  assert.equal(
+    requestsFor(otherPath),
+    beforeSwNoLocks + 1,
+    "a SW without Web Locks does not serve cached images",
+  );
+  const thumbPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/77777777-7777-4777-8777-777777777777`;
+  assert.equal(await loadIssued(signed(thumbPath, "sw-no-locks")), 96);
+  await settle();
+  assert.equal(await cachedAttachments(), 1, "a SW without Web Locks does not keep new images");
+  await worker.evaluate(() => {
+    delete navigator.locks;
+  });
   // Web Locks が使えないタブでは、所有者の印を置かず、画像を覚えない（直列にできないため）。
   await page.evaluate(() => Object.defineProperty(navigator, "locks", { value: undefined }));
   await pageCall("forgetAttachmentImagesOfOtherAccount", "erin");
@@ -464,7 +509,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallback passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();

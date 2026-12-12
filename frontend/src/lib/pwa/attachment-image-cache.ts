@@ -87,6 +87,9 @@ function withAttachmentImageLock<T>(work: () => Promise<T>): Promise<T> {
 
 /** 1 件の添付の画像（原本とサムネイル）を消す。失敗しても投げない。 */
 export function forgetAttachmentImages(attachmentId: string): Promise<void> {
+  // Web Locks がなければ、SW の保存と直列にできないので、キャッシュごと消す（SW の保存は消した
+  // キャッシュに書かれ、残らない）。
+  if (!lockManager()) return clearUnlocked().catch(() => undefined);
   return withAttachmentImageLock(() => forgetAttachmentImagesUnlocked(attachmentId)).catch(
     () => undefined,
   );
