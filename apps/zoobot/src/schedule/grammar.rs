@@ -194,6 +194,78 @@ pub(super) fn list_connector(t: &Text, i: usize) -> Option<usize> {
 /// 範囲の区切り（`~` は「〜」「～」を正規化したもの）。
 pub(super) const RANGE_CONNECTORS: &[&str] = &["~", "-", "から", "to", "until", "till", "through"];
 
+// ---------------------------------------------------------------- 日付として読まない修飾語
+//
+// 日付として読む語（明日・来週月曜・next friday・12/25 など）は `token` が読む。ここに挙げる語は、それだけでは
+// 日付として読まず、後ろの日時を修飾する語。末尾の日時の探索では、これらの語の直後から読み始めない
+// （修飾語を本文に残して、後ろの日時だけの別の日の予定にしない）。修飾語を含めて読めるもの（「来週の月曜」
+// 「next friday」「monday next week」）は、修飾語の位置から読み始めた並びが使われる。
+
+/// 修飾する対象。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Modifies {
+    /// 週・月・年だけを指す語。後ろのどの日時も修飾する（「来週 9時」「next week at 9am」）。
+    Period,
+    /// 曜日を修飾する語。後ろの曜日だけを修飾する（「last monday」「the mondays」「every 月曜」）。
+    Weekday,
+}
+
+/// 日付として読まない修飾語の表。語の中の空白は 1 つ以上の空白に一致する（`Text::lit`）。
+pub(super) const MODIFIERS: &[(&str, Modifies)] = &[
+    ("来週", Modifies::Period),
+    ("今週", Modifies::Period),
+    ("先週", Modifies::Period),
+    ("前週", Modifies::Period),
+    ("再来週", Modifies::Period),
+    ("先々週", Modifies::Period),
+    ("週末", Modifies::Period),
+    ("来月", Modifies::Period),
+    ("今月", Modifies::Period),
+    ("先月", Modifies::Period),
+    ("再来月", Modifies::Period),
+    ("先々月", Modifies::Period),
+    ("来年", Modifies::Period),
+    ("今年", Modifies::Period),
+    ("去年", Modifies::Period),
+    ("昨年", Modifies::Period),
+    ("再来年", Modifies::Period),
+    ("年末", Modifies::Period),
+    ("年内", Modifies::Period),
+    ("week", Modifies::Period),
+    ("weekend", Modifies::Period),
+    ("month", Modifies::Period),
+    ("year", Modifies::Period),
+    ("last", Modifies::Weekday),
+    ("the", Modifies::Weekday),
+    ("previous", Modifies::Weekday),
+    ("past", Modifies::Weekday),
+    ("this", Modifies::Weekday),
+    ("next", Modifies::Weekday),
+    ("coming", Modifies::Weekday),
+    ("following", Modifies::Weekday),
+    // 「on」「every」「other」の後は、そこから読み始めた並びが全体を読めなかったもの（「every 月曜」「on 月曜」）。
+    ("on", Modifies::Weekday),
+    ("every", Modifies::Weekday),
+    ("other", Modifies::Weekday),
+];
+
+/// 位置 `end` で終わる修飾語（`kind` のもの）の始まり。
+pub(super) fn modifier_before(t: &Text, end: usize, kind: Modifies) -> Option<usize> {
+    MODIFIERS
+        .iter()
+        .filter(|(_, k)| *k == kind)
+        .find_map(|(w, _)| t.lit_back(end, w))
+}
+
+/// 位置 `i` から始まる修飾語（`kind` のもの）の終わり。
+pub(super) fn modifier_at(t: &Text, i: usize, kind: Modifies) -> Option<usize> {
+    MODIFIERS
+        .iter()
+        .filter(|(_, k)| *k == kind)
+        .filter_map(|(w, _)| t.lit(i, w))
+        .max()
+}
+
 /// 日時の後ろに付く助詞など（本文の始まりから除く）。
 ///
 /// 「に」「には」「は」は、日時に直接付くときだけ除く（「明日は休み」→「休み」）。空白の後なら本文の語の始まり
@@ -1485,7 +1557,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
                     if let Some(e) = t.word_any(k, &["on"])
                         && let Some((days, e2)) = en_weekday_list(t, t.skip_ws(e))
                     {
-                        consider(one(Tok::Recur(RecurTok::Weeks { every: v, days }), e2));
+                        consider(en_weekly(t, t.skip_ws(e), v, days, e2));
                     }
                     Some(RecurTok::Weeks {
                         every: v,
@@ -1567,7 +1639,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         if let Some(e) = t.word_any(i, pats)
             && let Some((days, end)) = en_weekday_list(t, t.skip_ws(e))
         {
-            consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end));
+            consider(en_weekly(t, t.skip_ws(e), every, days, end));
         }
     }
     best
