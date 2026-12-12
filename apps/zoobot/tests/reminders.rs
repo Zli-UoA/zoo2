@@ -1477,6 +1477,7 @@ async fn rate_limited_buttons_say_to_wait_and_keep_the_buttons() {
 }
 
 #[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn the_date_goes_last_and_snooze_takes_only_a_date() {
     let store = store().await;
     let server = mock_zoo().await;
