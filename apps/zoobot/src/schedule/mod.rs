@@ -22,7 +22,10 @@ use jiff::{Timestamp, Zoned};
 
 pub use rule::{Recurrence, Rule, WeekdaySet};
 
-use grammar::{RANGE_CONNECTORS, Tok, list_connector, separator, token, trailing, weekday_word};
+use grammar::{
+    Modifies, RANGE_CONNECTORS, Tok, list_connector, modifier_at, modifier_before, separator,
+    token, trailing, weekday_word,
+};
 use resolve::{Spec, resolve};
 use text::Text;
 
@@ -449,12 +452,8 @@ fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleErro
     while j > 0 && matches!(t.at(j - 1), Some(' ' | '、' | ',')) {
         j -= 1;
     }
-    let ends_with = |w: &str| {
-        let n = w.chars().count();
-        j >= n && t.lit(j - n, w) == Some(j)
-    };
-    if let Some(w) = RANGE_WORDS.iter().find(|w| ends_with(w))
-        && date_ends_at(t, j - w.chars().count())
+    if let Some(k) = RANGE_WORDS.iter().find_map(|w| t.lit_back(j, w))
+        && date_ends_at(t, k)
     {
         return Err(ScheduleError::Unsupported(Unsupported::RepeatRange));
     }
@@ -469,13 +468,10 @@ fn range_before(t: &Text, s: usize) -> bool {
         j -= 1;
     }
     // 範囲の区切りは後ろから照合する。英字の語は直前が英単語の境界のときだけ（「goto」の「to」は違う）。
-    let Some((m, symbol)) = RANGE_CONNECTORS.iter().find_map(|c| {
-        let n = c.chars().count();
-        let k = j.checked_sub(n)?;
-        let ascii_word = c.chars().all(|x| x.is_ascii_alphabetic());
-        (t.lit(k, c) == Some(j) && (!ascii_word || t.is_word_start(k)))
-            .then_some((k, matches!(*c, "~" | "-")))
-    }) else {
+    let Some((m, symbol)) = RANGE_CONNECTORS
+        .iter()
+        .find_map(|c| t.lit_back(j, c).map(|k| (k, matches!(*c, "~" | "-"))))
+    else {
         return false;
     };
     let mut m = m;
@@ -508,13 +504,8 @@ fn range_before(t: &Text, s: usize) -> bool {
 
 /// 位置 `m` の直前が、日付の語で終わるか（「来月まで」「明日から」「12/31まで」。「総務まで」は違う）。
 fn date_ends_at(t: &Text, m: usize) -> bool {
-    let words = [
-        "来週", "来月", "今週", "今月", "今年", "来年", "年末", "年内",
-    ];
-    if words.iter().any(|w| {
-        let n = w.chars().count();
-        m >= n && t.lit(m - n, w) == Some(m)
-    }) {
+    // 週・月・年だけの語（「来週まで」「年内まで」）。
+    if modifier_before(t, m, Modifies::Period).is_some() {
         return true;
     }
     // 日付の語の並びが、ちょうど `m` で終わる。
@@ -606,36 +597,6 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
     Start::Candidate
 }
 
-/// 週・月・年だけを指す語（日付としては読まない）。
-const PERIOD_WORDS: &[&str] = &[
-    "来週",
-    "今週",
-    "先週",
-    "再来週",
-    "先々週",
-    "来月",
-    "今月",
-    "先月",
-    "再来月",
-    "先々月",
-    "来年",
-    "今年",
-    "去年",
-    "昨年",
-    "再来年",
-    "週末",
-    "next week",
-    "this week",
-    "last week",
-    "next month",
-    "this month",
-    "last month",
-    "next year",
-    "this year",
-    "last year",
-    "weekend",
-];
-
 /// `s` の直前（空白・「の」「に」を挟んでもよい）が、週・月・年だけを指す語か（「来週 9時」「next week at 9am」
 /// 「来月の18日」）。その語は日付として読めなかった（読めれば、その前から読み始めている）ので、後ろの日時だけを
 /// 読むと、別の週・月・年の予定になる。
@@ -651,11 +612,7 @@ fn period_before(t: &Text, s: usize) -> bool {
             break;
         }
     }
-    if PERIOD_WORDS.iter().any(|w| {
-        let n = w.chars().count();
-        m.checked_sub(n)
-            .is_some_and(|k| t.lit(k, w) == Some(m) && (!w.is_ascii() || t.is_word_start(k)))
-    }) {
+    if modifier_before(t, m, Modifies::Period).is_some() {
         return true;
     }
     // 週・月・年の語に、日付の語が続いて 1 語になったもの（「先週月曜 9時」「再来月の18日 9時」）。
@@ -664,10 +621,7 @@ fn period_before(t: &Text, s: usize) -> bool {
     while w0 > 0 && t.at(w0 - 1) != Some(' ') {
         w0 -= 1;
     }
-    PERIOD_WORDS.iter().any(|w| {
-        let Some(e) = t.lit(w0, w) else {
-            return false;
-        };
+    modifier_at(t, w0, Modifies::Period).is_some_and(|e| {
         let k = t.lit_any(e, &["の", "に"]).unwrap_or(e);
         k < m && run(t, k).is_some_and(|r| r.end >= m)
     })
@@ -694,46 +648,8 @@ fn modified_weekday(t: &Text, s: usize) -> bool {
     while m > 0 && t.at(m - 1) == Some(' ') {
         m -= 1;
     }
-    let before = |w: &str| {
-        let n = w.chars().count();
-        m.checked_sub(n).is_some_and(|k| {
-            t.lit(k, w) == Some(m)
-                && (!w.chars().all(|c| c.is_ascii_alphabetic()) || t.is_word_start(k))
-        })
-    };
-    const EN: &[&str] = &[
-        "last",
-        "the",
-        "previous",
-        "past",
-        "this",
-        "next",
-        "coming",
-        "following",
-        // 「on」「every」「other」の後は、そこから読み始めた並びが全体を読めなかったもの（「every 月曜」「on 月曜」）。
-        "on",
-        "every",
-        "other",
-    ];
-    if EN.iter().any(|w| before(w)) {
-        return true;
-    }
-    // 日本語の修飾語は「の」を挟んでもよい。
-    let mut m2 = if m > 0 && t.at(m - 1) == Some('の') {
-        m - 1
-    } else {
-        m
-    };
-    while m2 > 0 && t.at(m2 - 1) == Some(' ') {
-        m2 -= 1;
-    }
-    if ["先週", "先々週", "前週", "今週", "来週", "再来週"]
-        .iter()
-        .any(|w| {
-            m2.checked_sub(w.chars().count())
-                .is_some_and(|k| t.lit(k, w) == Some(m2))
-        })
-    {
+    // 曜日を修飾する語（「last monday」）。週・月・年の語（「先週 月曜」）は `period_before` が見る。
+    if modifier_before(t, m, Modifies::Weekday).is_some() {
         return true;
     }
     // 曜日の列挙の途中（直前が列挙の区切りで、その前が曜日）。

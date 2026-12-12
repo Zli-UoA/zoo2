@@ -2972,3 +2972,136 @@ fn period_word_combinations() {
         failures.join("\n")
     );
 }
+
+// ---------------------------------------------------------------- 12 回目のレビューで見つかった境界
+
+/// 毎週・隔週の指定（every・weekly on・every N weeks on・複数形）に特定の週を続けたものは、どの書き方でも
+/// `Conflict`。単数形の曜日（「on monday next week」）は 1 回の予定。
+#[test]
+fn weekly_forms_with_specific_week_conflict() {
+    let recurring = [
+        "every ",
+        "every other ",
+        "weekly on ",
+        "every week on ",
+        "every other week on ",
+        "every 2 weeks on ",
+        "on ",
+        "",
+    ];
+    let days = ["monday", "mondays", "mon and thu", "mondays and thursdays"];
+    let weeks = ["next week", "this week", "next  week"];
+    let tails = ["", " at 9am"];
+    let mut failures = Vec::new();
+    for r in recurring {
+        for d in days {
+            for w in weeks {
+                for tail in tails {
+                    let input = format!("standup {r}{d} {w}{tail}");
+                    let plural = d.ends_with('s');
+                    let once = (r == "on " || r.is_empty()) && !plural;
+                    match p(&input) {
+                        // 単数形の曜日だけなら、その週の 1 回。
+                        Ok(parsed) if once && parsed.message == "standup" => {
+                            assert!(matches!(parsed.schedule, Schedule::Once(_)), "{input:?}");
+                        }
+                        // 水曜の「monday this week」は過ぎた日。
+                        Err(ScheduleError::InPast { .. }) if once => {}
+                        Err(_) if !once => {}
+                        // 曜日の列挙（「on mon and thu next week」）は 1 回の日付としては読まない。
+                        Err(ScheduleError::NotFound) if d.contains(" and ") => {}
+                        other => failures.push(format!("{input:?}: {other:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_err(&[
+        (
+            "standup weekly on monday next week at 9am",
+            ScheduleError::Conflict,
+        ),
+        (
+            "standup every 2 weeks on monday next week at 9am",
+            ScheduleError::Conflict,
+        ),
+        (
+            "standup every other week on monday this week at 9am",
+            ScheduleError::Conflict,
+        ),
+    ]);
+}
+
+/// 語と語の間の空白は、いくつあっても（全角の空白でも）1 つと同じに読む。
+#[test]
+fn repeated_spaces_read_as_one() {
+    let datetimes = [
+        "next week at 9am",
+        "this month at 9am",
+        "standup",
+        "every day at 9am",
+        "every other day",
+        "every 2 weeks on monday at 9am",
+        "every other week on monday at 9am",
+        "weekly on friday",
+        "every month on the 15th at 10am",
+        "on the last day of every month",
+        "monday next week at 9am",
+        "next friday at 3pm",
+        "tomorrow at 3pm",
+        "in 2 hours and 30 minutes",
+        "in half an hour",
+        "at 9am and 5pm",
+        "every day at 9am, noon, and 5pm",
+        "every morning at 8am and every evening at 6pm",
+        "every day until friday",
+        "every day starting monday at 9am",
+        "10am to 11am",
+        "9am until 5pm",
+        "on mondays at 9am",
+        "next mondays at 9am",
+        "every monday next week at 9am",
+        "last monday at 9am",
+        "the mondays at 9am",
+        "monday and wednesday at 9am",
+        "来週 9時",
+        "来週 月曜 9時",
+        "毎週 月曜 9時",
+        "明日 9時",
+        "毎日 9時 と 17時",
+        "10時 〜 11時",
+        "every 2nd tuesday",
+        "tonight at 1am",
+        "daily for 2 weeks",
+        "every day 3 times",
+        "in the evening",
+        "every weekday at 9am",
+    ];
+    let mut failures = Vec::new();
+    for d in datetimes {
+        let one = p(&format!("水やり {d}"));
+        for sp in ["  ", "   ", "\u{3000}", " \u{3000} "] {
+            let input = format!("水やり {}", d.replace(' ', sp));
+            let many = p(&input);
+            let same = match (&one, &many) {
+                (Ok(a), Ok(b)) => a.schedule == b.schedule && a.message == b.message,
+                (a, b) => a == b,
+            };
+            if !same {
+                failures.push(format!("{input:?}: {many:?} / 空白 1 つ: {one:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

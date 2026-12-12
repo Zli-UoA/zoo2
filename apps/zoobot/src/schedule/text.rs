@@ -47,6 +47,8 @@ impl Text {
     }
 
     /// `i` から `pat`（正規化済みの表記）が続くなら、その終わりの位置。
+    ///
+    /// `pat` の中の空白は、1 つ以上の空白に一致する（「next  week」も「next week」として読む）。
     pub fn lit(&self, i: usize, pat: &str) -> Option<usize> {
         let mut j = i;
         for p in pat.chars() {
@@ -54,8 +56,34 @@ impl Text {
                 return None;
             }
             j += 1;
+            if p == ' ' {
+                j = self.skip_ws(j);
+            }
         }
         Some(j)
+    }
+
+    /// 位置 `end` で終わる `pat` があれば、その始まりの位置（`lit` を後ろから読むもの）。英字で始まる `pat` は、
+    /// 始まりが英単語の始まりのときだけ一致とする（「goto」の「to」は違う）。
+    pub fn lit_back(&self, end: usize, pat: &str) -> Option<usize> {
+        let mut j = end;
+        for p in pat.chars().rev() {
+            if p == ' ' {
+                if j == 0 || self.at(j - 1) != Some(' ') {
+                    return None;
+                }
+                while j > 0 && self.at(j - 1) == Some(' ') {
+                    j -= 1;
+                }
+                continue;
+            }
+            if j == 0 || self.at(j - 1) != Some(p) {
+                return None;
+            }
+            j -= 1;
+        }
+        let alpha = pat.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        (!alpha || self.is_word_start(j)).then_some(j)
     }
 
     /// `pats` のうち、`i` から続く最も長いものの終わりの位置。
