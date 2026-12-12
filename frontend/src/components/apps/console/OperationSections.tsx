@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ShieldAlertIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -12,7 +13,7 @@ import { useActiveChannels, useAllUsers } from "../../../hooks/useRealtime";
 import { AppCredentials } from "../../chat/AppSettingsSections";
 import { type ChannelWebhook, WebhookItem } from "../../chat/ChannelWebhooksDialog";
 import type { SectionProps } from "./AppConsole";
-import { type AppManifest, revisionChanges } from "./model";
+import { type AppManifest, type ApprovalWarning, approvalWarnings, revisionChanges } from "./model";
 
 function useAppResource<T>(props: SectionProps, path: string, initial: T) {
   const { client } = props;
@@ -282,6 +283,35 @@ export function CredentialsSection(props: SectionProps) {
   );
 }
 
+// 辞書のキーは `appConsole.install.warning_` + 接尾辞。x18n が前方一致で追えるようにする。
+const APPROVAL_WARNING_KEYS = {
+  addressed: "warning_addressed",
+  workspaceCommands: "warning_workspaceCommands",
+} as const satisfies Record<ApprovalWarning, string>;
+
+/**
+ * The configuration under review lets the app receive events in channels its bot has not joined
+ * (`messages:read.addressed`, `command_availability: "workspace"`); say so before an administrator approves.
+ */
+function ApprovalWarnings({ manifest }: { manifest: Partial<AppManifest> }) {
+  const { t } = useTranslation();
+  const warnings = approvalWarnings(manifest);
+  if (warnings.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning-strong">
+      <p className="flex items-center gap-1.5 font-medium">
+        <ShieldAlertIcon className="size-4 shrink-0" aria-hidden="true" />
+        {t("appConsole.install.warnings")}
+      </p>
+      <ul className="ml-6 list-disc text-xs">
+        {warnings.map((warning) => (
+          <li key={warning}>{t(`appConsole.install.${APPROVAL_WARNING_KEYS[warning]}`)}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function InstallSection(props: SectionProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -305,6 +335,7 @@ export function InstallSection(props: SectionProps) {
           {t(`apps.status.${detail.status}`)}
           {stopped ? ` · ${t("appConsole.install.stopped")}` : ""}
         </p>
+        <ApprovalWarnings manifest={detail.manifest} />
         <div className="flex flex-wrap gap-2">
           {detail.status === "draft" || detail.status === "disabled" ? (
             <Button variant="outline" disabled={busy} onClick={() => void act("submit")}>

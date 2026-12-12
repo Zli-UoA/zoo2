@@ -1511,7 +1511,12 @@
       "link_domains": "展開連結的網域",
       "link_domainsHelp": "每行輸入一個接收 link.shared 的網域。",
       "functions": "函式",
-      "functionsHelp": "每行輸入一個函式名稱，需要 functions:execute。"
+      "functionsHelp": "每行輸入一個函式名稱，需要 functions:execute。",
+      "availability": "可使用指令的頻道",
+      "availability_joined": "Bot 已加入的頻道",
+      "availability_joinedHelp": "只能在 Bot 與使用者都已加入的頻道中使用。",
+      "availability_workspace": "使用者可見的所有公開頻道",
+      "availability_workspaceHelp": "在 Bot 未加入的公開頻道中也能使用（訪客僅限其為成員的頻道）。私人頻道需要邀請 Bot，加密頻道以及使用者之間的 DM、群組 DM 中無法使用（與 Bot 的 DM 中可以使用）。需要 messages:read.addressed。管理員的核准畫面會顯示警告。"
     },
     "home": {
       "title": "App 首頁",
@@ -1527,7 +1532,10 @@
       "stopped": "設定已變更，在重新核准前停止運作",
       "waiting": "正在等待管理員核准。",
       "consent": "我的存取權限",
-      "consentHelp": "撤銷你授權此 App 代表你執行的權限。"
+      "consentHelp": "撤銷你授權此 App 代表你執行的權限。",
+      "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會收到事件",
+      "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
+      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有公開頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。私人頻道需要邀請 Bot。加密頻道以及使用者之間的 DM、群組 DM 中無法使用（與 Bot 的 DM 中可以使用）。"
     },
     "deliveries": {
       "help": "最近 100 筆事件傳遞。未送達的項目可以重新傳遞。",
