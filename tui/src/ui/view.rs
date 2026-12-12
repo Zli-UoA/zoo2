@@ -125,7 +125,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             && menu.listing == Listing::Unavailable(super::app::commands::ENCRYPTED_COMMANDS)
             && !menu.began_plain
         {
-            app.encrypted_command_warned = Some(menu.channel_id.clone());
+            app.encrypted_command_warned = super::app::commands::EncryptedCommandWarning::new(
+                &menu.channel_id,
+                &app.composer.lines().join("\n"),
+            );
         }
     }
 
@@ -2579,7 +2582,10 @@ mod tests {
         app.command_menu = Some(menu);
         // 案内を最後まで出せたら、本文として暗号化して送ることを見せたとみなす。
         render_sized(&mut app, 100, 20);
-        assert_eq!(app.encrypted_command_warned.as_deref(), Some("c1"));
+        assert_eq!(
+            app.encrypted_command_warned,
+            crate::ui::app::commands::EncryptedCommandWarning::new("c1", "/re")
+        );
         // 入力欄の上に案内が入らなければ、見せたとみなさない（最初の送信を止める）。
         app.encrypted_command_warned = None;
         let screen = render_sized(&mut app, 30, 8);

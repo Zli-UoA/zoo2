@@ -12,8 +12,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::{sync::mpsc, task::JoinHandle};
 use zoo2_client_core::api::{
-    AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, parse_app_command,
-    trim_like_web,
+    AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, is_web_whitespace,
+    parse_app_command, trim_like_web,
 };
 
 use super::{
@@ -96,6 +96,32 @@ impl CommandMenu {
             .get(self.index.min(candidates.len().saturating_sub(1)))
             .copied()
     }
+}
+
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内した相手（チャンネルと、
+/// そのとき書いていたコマンドの名前の部分）。別のコマンドには引き継がない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedCommandWarning {
+    channel_id: String,
+    token: String,
+}
+
+impl EncryptedCommandWarning {
+    /// `content` が `/` で始まるなら、その最初の語（`/名前`）に結び付けた案内。
+    pub fn new(channel_id: &str, content: &str) -> Option<Self> {
+        command_token(content).map(|token| Self {
+            channel_id: channel_id.to_owned(),
+            token: token.to_owned(),
+        })
+    }
+}
+
+/// 本文の先頭のコマンドの語（`/名前`。Web と同じ空白を除いてから見る）。
+fn command_token(content: &str) -> Option<&str> {
+    let content = trim_like_web(content);
+    content
+        .starts_with('/')
+        .then(|| content.split(is_web_whitespace).next().unwrap_or(content))
 }
 
 /// 補完で選んだコマンドの App と、選んだチャンネル。
@@ -375,14 +401,15 @@ impl App {
         }) {
             self.command_choice = None;
         }
-        // 暗号化の案内は、案内したときに書いていたコマンドにだけ効かせる。コマンドを消したか、入力欄を
-        // 置き換えた（送信・下書きの復元）か、別のチャンネルへ移ったら、次のコマンドでは案内し直す。
+        // 暗号化の案内は、案内したときに書いていたコマンドにだけ効かせる。コマンドを消したか、別の
+        // コマンドに書き換えた（貼り付けを含む）か、入力欄を置き換えた（送信・下書きの復元）か、別の
+        // チャンネルへ移ったら、次のコマンドでは案内し直す。
         if self
             .encrypted_command_warned
-            .as_deref()
-            .is_some_and(|channel_id| {
-                self.current.as_deref() != Some(channel_id)
-                    || !trim_like_web(&content).starts_with('/')
+            .as_ref()
+            .is_some_and(|warning| {
+                self.current.as_deref() != Some(warning.channel_id.as_str())
+                    || command_token(&content) != Some(warning.token.as_str())
             })
         {
             self.encrypted_command_warned = None;
@@ -485,7 +512,7 @@ impl App {
         if let Some(reason) = self.app_unavailable(&channel_id, ENCRYPTED_FALLBACK) {
             if reason == ENCRYPTED_FALLBACK {
                 // 本文として投稿することは、この案内で見せた。
-                self.encrypted_command_warned = Some(channel_id.clone());
+                self.encrypted_command_warned = EncryptedCommandWarning::new(&channel_id, &content);
             }
             self.on_app_event(AppEvent::RestoreDraft {
                 channel_id,
@@ -1209,24 +1236,42 @@ mod tests {
     async fn the_encrypted_notice_does_not_carry_over_to_the_next_command() {
         let server = MockServer::start().await;
         let (mut app, _rx) = api_test_app(&server.uri());
+        let warn = |content: &str| EncryptedCommandWarning::new("c1", content);
         channel(&mut app, "c1", true);
         type_text(&mut app, "/");
         // 補完の案内を最後まで出した（描画が記録する）。
-        app.encrypted_command_warned = Some("c1".into());
+        app.encrypted_command_warned = warn("/");
         // `/` を消したら、案内は次のコマンドに引き継がない。
         app.on_terminal_event(key(KeyCode::Backspace));
         assert!(app.encrypted_command_warned.is_none());
-        // 通常の本文を送ったあとに、コマンドをまとめて貼り付けても、最初の Enter では投稿しない。
-        app.encrypted_command_warned = Some("c1".into());
+        // 案内したコマンドに引数を書き足すあいだは、案内を保つ。
+        type_text(&mut app, "/help");
+        app.encrypted_command_warned = warn("/help");
+        type_text(&mut app, " 使い方");
+        assert_eq!(app.encrypted_command_warned, warn("/help"));
+        // 全体を選んで別のコマンドを貼り付けたら（キャレットは引数の末尾で、補完は開かない）、最初の
+        // Enter では投稿しない。
+        app.composer.select_all();
+        app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
+        assert!(app.command_menu.is_none(), "キャレットは引数の末尾");
+        assert!(app.encrypted_command_warned.is_none());
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        // 同じコマンドでも、先頭を含めて貼り付けで置き換えたら案内し直す。
+        app.composer.select_all();
+        app.on_terminal_event(Event::Paste("/remind 別の予定".into()));
+        assert!(app.encrypted_command_warned.is_none());
+        // 通常の本文を送ったあと（入力欄の置き換え）にも引き継がない。
+        app.encrypted_command_warned = warn("/remind");
         app.replace_composer(super::super::new_composer());
         assert!(app.encrypted_command_warned.is_none());
         app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
-        assert!(app.command_menu.is_none(), "キャレットは引数の末尾");
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
         // 別のチャンネルへ移っても引き継がない。
-        app.encrypted_command_warned = Some("c1".into());
+        app.encrypted_command_warned = warn("/remind");
         app.current = Some("c2".into());
         app.drop_stale_command_choice();
         assert!(app.encrypted_command_warned.is_none());

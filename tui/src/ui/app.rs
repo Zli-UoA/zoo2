@@ -406,7 +406,7 @@ pub struct App {
     command_choice: Option<commands::CommandChoice>,
     /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内したチャンネル（補完の案内か、
     /// 送信を一度止めた案内）。案内せずに、App 宛てのつもりの引数をチャンネルに投稿しない。
-    pub(super) encrypted_command_warned: Option<String>,
+    pub(super) encrypted_command_warned: Option<commands::EncryptedCommandWarning>,
     /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
     app_listing: Option<JoinHandle<()>>,
     /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
@@ -2412,6 +2412,15 @@ impl App {
         if self.mode != Mode::Insert {
             return;
         }
+        // 先頭（コマンドの `/`）を含む範囲を貼り付けで置き換えたか、先頭に貼り付けたら、前のコマンドで
+        // 見せた暗号化の案内は効かせない（貼り付けたコマンドでは、最初の送信で案内し直す）。
+        let start = self
+            .composer
+            .selection_range()
+            .map_or(self.composer.cursor(), |(from, _)| from);
+        if start == (0, 0) {
+            self.encrypted_command_warned = None;
+        }
         // 端末によっては改行を CR だけで送ってくる。
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.composer.insert_str(text) {
@@ -4065,8 +4074,9 @@ impl App {
             self.command_choice = None;
             // 平文のときに書き始めたコマンドかもしれない。暗号化されたことを見せる前に、App 宛ての
             // つもりの引数をチャンネルに投稿しない（下書きは残し、もう一度送れば投稿する）。
-            if self.encrypted_command_warned.take().as_deref() != Some(channel_id.as_str()) {
-                self.encrypted_command_warned = Some(channel_id);
+            let warning = commands::EncryptedCommandWarning::new(&channel_id, &content);
+            if self.encrypted_command_warned.take() != warning {
+                self.encrypted_command_warned = warning;
                 self.notify(commands::ENCRYPTED_COMMAND_CONFIRM);
                 return;
             }
