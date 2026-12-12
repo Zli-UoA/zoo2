@@ -106,25 +106,6 @@ impl Spec {
         };
         Ok(if ok { Ok(()) } else { Err(Conflict) })
     }
-
-    /// 2 つを合わせる（前と後ろの両方に日時があるとき）。
-    pub fn merge(mut self, other: Spec) -> Result<Spec, Conflict> {
-        let toks = [
-            other.relative.map(|minutes| Tok::Relative { minutes }),
-            other.recur.map(Tok::Recur),
-            other.date.map(Tok::Date),
-            other.weekday_check.map(Tok::WeekdayCheck),
-            other.part.map(Tok::Part),
-            other.time.map(Tok::Time),
-        ];
-        for tok in toks.into_iter().flatten() {
-            match self.add(tok) {
-                Ok(Ok(())) => {}
-                _ => return Err(Conflict),
-            }
-        }
-        Ok(self)
-    }
 }
 
 /// 時刻を 24 時間制にしたもの。

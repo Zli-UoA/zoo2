@@ -1426,6 +1426,19 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         if end > d.end
             && let Some((_, e)) = en_weekday(t, t.skip_ws(end), true)
         {
+            let k = t.skip_ws(e);
+            let e = t
+                .word_any(
+                    k,
+                    &[
+                        "of every month",
+                        "of each month",
+                        "of the month",
+                        "every month",
+                        "each month",
+                    ],
+                )
+                .unwrap_or(e);
             consider(one(Tok::Unsupported(Unsupported::NthWeekday), e));
             continue;
         }

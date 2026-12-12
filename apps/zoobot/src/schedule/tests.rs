@@ -14,9 +14,10 @@ fn zoned(s: &str) -> Zoned {
     s.parse().unwrap_or_else(|e| panic!("{s}: {e}"))
 }
 
+/// 本文が空でもよい解析（日時の書式を確かめる。本文が空のエラーは `empty_message_is_an_error` で確かめる）。
 fn parse_at(input: &str, base: &str) -> Result<Parsed, ScheduleError> {
     let base = zoned(base);
-    parse(input, base.timestamp(), base.time_zone())
+    parse_parts(input, base.timestamp(), base.time_zone())
 }
 
 fn p(input: &str) -> Result<Parsed, ScheduleError> {
@@ -109,21 +110,21 @@ fn weekly(every: u32, days: &[Weekday]) -> Rule {
 #[test]
 fn ja_relative() {
     assert_once(&[
-        ("3時間後 休憩", "2026-12-16 13:30", "休憩"),
-        ("3時間後に休憩", "2026-12-16 13:30", "休憩"),
-        ("三時間後に休憩", "2026-12-16 13:30", "休憩"),
+        ("休憩 3時間後", "2026-12-16 13:30", "休憩"),
+        ("休憩 3時間後に", "2026-12-16 13:30", "休憩"),
+        ("休憩 三時間後に", "2026-12-16 13:30", "休憩"),
         ("３時間後", "2026-12-16 13:30", ""),
-        ("1時間半後に電話", "2026-12-16 12:00", "電話"),
+        ("電話 1時間半後に", "2026-12-16 12:00", "電話"),
         ("2時間30分後", "2026-12-16 13:00", ""),
-        ("二時間十五分後 確認", "2026-12-16 12:45", "確認"),
-        ("20分後 お茶", "2026-12-16 10:50", "お茶"),
+        ("確認 二時間十五分後", "2026-12-16 12:45", "確認"),
+        ("お茶 20分後", "2026-12-16 10:50", "お茶"),
         ("十五分後", "2026-12-16 10:45", ""),
         ("90分後", "2026-12-16 12:00", ""),
         ("24時間後", "2026-12-17 10:30", ""),
         ("3日後", "2026-12-19 09:00", ""),
-        ("三日後 返却", "2026-12-19 09:00", "返却"),
+        ("返却 三日後", "2026-12-19 09:00", "返却"),
         ("2週間後", "2026-12-30 09:00", ""),
-        ("1か月後 更新", "2027-01-16 09:00", "更新"),
+        ("更新 1か月後", "2027-01-16 09:00", "更新"),
         ("1ヶ月後", "2027-01-16 09:00", ""),
         ("3日後 15時", "2026-12-19 15:00", ""),
     ]);
@@ -134,37 +135,37 @@ fn ja_relative() {
 #[test]
 fn ja_dates() {
     assert_once(&[
-        ("明日 9時に 資料を送る", "2026-12-17 09:00", "資料を送る"),
-        ("明日9時に資料を送る", "2026-12-17 09:00", "資料を送る"),
+        ("資料を送る 明日 9時に", "2026-12-17 09:00", "資料を送る"),
+        ("資料を送る 明日9時に", "2026-12-17 09:00", "資料を送る"),
         ("明日　９：３０に", "2026-12-17 09:30", ""),
         ("あした 18時", "2026-12-17 18:00", ""),
         ("明日", "2026-12-17 09:00", ""),
         ("明後日 正午", "2026-12-18 12:00", ""),
         ("あさって", "2026-12-18 09:00", ""),
         ("しあさって", "2026-12-19 09:00", ""),
-        ("今日 18:00 退勤", "2026-12-16 18:00", "退勤"),
+        ("退勤 今日 18:00", "2026-12-16 18:00", "退勤"),
         ("本日15時", "2026-12-16 15:00", ""),
-        ("2026/12/25 18:00 忘年会", "2026-12-25 18:00", "忘年会"),
+        ("忘年会 2026/12/25 18:00", "2026-12-25 18:00", "忘年会"),
         ("2026-12-25 18:00", "2026-12-25 18:00", ""),
         ("2026年12月25日 18時", "2026-12-25 18:00", ""),
         ("２０２６年１２月２５日", "2026-12-25 09:00", ""),
         ("二〇二七年一月五日", "2027-01-05 09:00", ""),
-        ("12月25日 忘年会", "2026-12-25 09:00", "忘年会"),
+        ("忘年会 12月25日", "2026-12-25 09:00", "忘年会"),
         ("12月25日18時", "2026-12-25 18:00", ""),
         ("12月25日の18時", "2026-12-25 18:00", ""),
         ("十二月二十五日", "2026-12-25 09:00", ""),
-        ("12/25(金) 18:00 忘年会", "2026-12-25 18:00", "忘年会"),
+        ("忘年会 12/25(金) 18:00", "2026-12-25 18:00", "忘年会"),
         ("12/25（金曜日）", "2026-12-25 09:00", ""),
         ("12/25", "2026-12-25 09:00", ""),
         ("1月5日", "2027-01-05 09:00", ""),
         ("12月15日", "2027-12-15 09:00", ""),
         ("12月16日 15時", "2026-12-16 15:00", ""),
-        ("25日 給料日", "2026-12-25 09:00", "給料日"),
+        ("給料日 25日", "2026-12-25 09:00", "給料日"),
         ("10日", "2027-01-10 09:00", ""),
         ("31日", "2026-12-31 09:00", ""),
         ("月末", "2026-12-31 09:00", ""),
         ("今月末", "2026-12-31 09:00", ""),
-        ("来月末 17時 締め", "2027-01-31 17:00", "締め"),
+        ("締め 来月末 17時", "2027-01-31 17:00", "締め"),
         ("来月1日", "2027-01-01 09:00", ""),
         ("来月の15日 10時", "2027-01-15 10:00", ""),
         ("今月20日", "2026-12-20 09:00", ""),
@@ -175,7 +176,7 @@ fn ja_dates() {
 fn ja_weekdays() {
     // 基準日は水曜。
     assert_once(&[
-        ("月曜 定例", "2026-12-21 09:00", "定例"),
+        ("定例 月曜", "2026-12-21 09:00", "定例"),
         ("月曜日", "2026-12-21 09:00", ""),
         ("水曜 15時", "2026-12-16 15:00", ""),
         ("水曜 9時", "2026-12-23 09:00", ""),
@@ -185,7 +186,7 @@ fn ja_weekdays() {
         ("来週の月曜 10時", "2026-12-21 10:00", ""),
         ("来週水曜", "2026-12-23 09:00", ""),
         (
-            "来週の金曜日 17:30 振り返り",
+            "振り返り 来週の金曜日 17:30",
             "2026-12-25 17:30",
             "振り返り",
         ),
@@ -198,17 +199,17 @@ fn ja_weekdays() {
 #[test]
 fn ja_times() {
     assert_once(&[
-        ("午後3時 会議", "2026-12-16 15:00", "会議"),
-        ("午後三時に会議", "2026-12-16 15:00", "会議"),
+        ("会議 午後3時", "2026-12-16 15:00", "会議"),
+        ("会議 午後三時に", "2026-12-16 15:00", "会議"),
         ("午後 3時半", "2026-12-16 15:30", ""),
         ("午前11時", "2026-12-16 11:00", ""),
         ("午前0時", "2026-12-17 00:00", ""),
         ("午後0時", "2026-12-16 12:00", ""),
-        ("15時 会議", "2026-12-16 15:00", "会議"),
+        ("会議 15時", "2026-12-16 15:00", "会議"),
         ("15時5分", "2026-12-16 15:05", ""),
         ("十五時", "2026-12-16 15:00", ""),
-        ("9時 朝会", "2026-12-17 09:00", "朝会"),
-        ("10:30 打ち合わせ", "2026-12-17 10:30", "打ち合わせ"),
+        ("朝会 9時", "2026-12-17 09:00", "朝会"),
+        ("打ち合わせ 10:30", "2026-12-17 10:30", "打ち合わせ"),
         ("10:31", "2026-12-16 10:31", ""),
         ("正午", "2026-12-16 12:00", ""),
         ("24時", "2026-12-17 00:00", ""),
@@ -223,7 +224,7 @@ fn ja_times() {
         ("夕方", "2026-12-16 17:00", ""),
         ("昼", "2026-12-16 12:00", ""),
         ("今夜", "2026-12-16 20:00", ""),
-        ("今夜9時 ゴミ出し", "2026-12-16 21:00", "ゴミ出し"),
+        ("ゴミ出し 今夜9時", "2026-12-16 21:00", "ゴミ出し"),
         ("今夜1時", "2026-12-17 01:00", ""),
         ("今晩 22時", "2026-12-16 22:00", ""),
         ("明日の朝", "2026-12-17 09:00", ""),
@@ -244,26 +245,23 @@ fn ja_message_boundaries() {
         ("資料を送る 明日9時", "2026-12-17 09:00", "資料を送る"),
         ("資料を送る明日9時に", "2026-12-17 09:00", "資料を送る"),
         ("会議の準備、15時", "2026-12-16 15:00", "会議の準備"),
-        // 前後に分かれた日時
-        ("明日 資料を送る 9時", "2026-12-17 09:00", "資料を送る"),
-        // 2 つ目の日付は本文
+        // 本文の中の日時の語は読まず、末尾の日時だけを使う
+        ("明日 資料を送る 9時", "2026-12-17 09:00", "明日 資料を送る"),
         (
-            "明日 月曜の会議の準備",
+            "月曜の会議の準備 明日",
             "2026-12-17 09:00",
             "月曜の会議の準備",
         ),
-        // 「の」で本文へ続くときは、日時の語も本文に残す
-        ("明日の会議", "2026-12-17 09:00", "明日の会議"),
-        ("明日9時の会議", "2026-12-17 09:00", "明日9時の会議"),
+        ("明日の会議 9時", "2026-12-17 09:00", "明日の会議"),
         // 本文の途中の日時の語は読まない
         (
-            "明日 3時間後に話すと伝える",
+            "3時間後に話すと伝える 明日",
             "2026-12-17 09:00",
             "3時間後に話すと伝える",
         ),
         // 時間帯の語が別の語の一部なら読まない
-        ("明日 昼食の予約", "2026-12-17 09:00", "昼食の予約"),
-        ("15時 夜ご飯の買い物", "2026-12-16 15:00", "夜ご飯の買い物"),
+        ("昼食の予約 明日", "2026-12-17 09:00", "昼食の予約"),
+        ("夜ご飯の買い物 15時", "2026-12-16 15:00", "夜ご飯の買い物"),
     ]);
 }
 
@@ -286,7 +284,7 @@ fn ja_recurrence() {
     use Weekday::*;
     assert_repeat(&[
         (
-            "毎日 9時 日報",
+            "日報 毎日 9時",
             Rule::Days { every: 1 },
             &["2026-12-17 09:00", "2026-12-18 09:00", "2026-12-19 09:00"],
             "日報",
@@ -304,7 +302,7 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "毎朝7時半 ストレッチ",
+            "ストレッチ 毎朝7時半",
             Rule::Days { every: 1 },
             &["2026-12-17 07:30"],
             "ストレッチ",
@@ -317,7 +315,7 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "毎週月曜 10:00 定例",
+            "定例 毎週月曜 10:00",
             weekly(1, &[Monday]),
             &["2026-12-21 10:00", "2026-12-28 10:00", "2027-01-04 10:00"],
             "定例",
@@ -348,7 +346,7 @@ fn ja_recurrence() {
         ),
         // 曜日を省いた「毎週」は、直後が区切り・時刻・終わりのときだけ基準日の曜日で補う。
         (
-            "毎週 水やり",
+            "水やり 毎週",
             weekly(1, &[Wednesday]),
             &["2026-12-23 09:00"],
             "水やり",
@@ -383,7 +381,7 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "平日 9時 朝会",
+            "朝会 平日 9時",
             Rule::Weekdays,
             &["2026-12-17 09:00", "2026-12-18 09:00", "2026-12-21 09:00"],
             "朝会",
@@ -406,7 +404,7 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "毎月の25日 10時 請求",
+            "請求 毎月の25日 10時",
             Rule::MonthDay { day: 25 },
             &["2026-12-25 10:00", "2027-01-25 10:00"],
             "請求",
@@ -454,7 +452,7 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "3日ごと 水替え",
+            "水替え 3日ごと",
             Rule::Days { every: 3 },
             &["2026-12-17 09:00", "2026-12-20 09:00"],
             "水替え",
@@ -472,17 +470,10 @@ fn ja_recurrence() {
             "",
         ),
         (
-            "30分おき 水分補給",
+            "水分補給 30分おき",
             Rule::Interval { minutes: 30 },
             &["2026-12-16 11:00", "2026-12-16 11:30"],
             "水分補給",
-        ),
-        // 「毎日新聞」は「毎日」と本文に分かれる（確認の表示で利用者が気づける）。
-        (
-            "毎日新聞を読む",
-            Rule::Days { every: 1 },
-            &["2026-12-17 09:00"],
-            "新聞を読む",
         ),
         (
             "日報を書く 毎日18時",
@@ -499,11 +490,10 @@ fn ja_recurrence() {
 fn en_relative() {
     assert_once(&[
         ("in 20 minutes", "2026-12-16 10:50", ""),
-        ("in 20 minutes to call mom", "2026-12-16 10:50", "call mom"),
         ("call mom in 20 minutes", "2026-12-16 10:50", "call mom"),
-        ("In 20 Min stretch", "2026-12-16 10:50", "stretch"),
+        ("stretch In 20 Min", "2026-12-16 10:50", "stretch"),
         ("in 20m", "2026-12-16 10:50", ""),
-        ("in an hour stretch", "2026-12-16 11:30", "stretch"),
+        ("stretch in an hour", "2026-12-16 11:30", "stretch"),
         ("in half an hour", "2026-12-16 11:00", ""),
         ("in 2 hours 30 minutes", "2026-12-16 13:00", ""),
         ("in 2 hours and 15 minutes", "2026-12-16 12:45", ""),
@@ -520,7 +510,7 @@ fn en_relative() {
 fn en_dates_and_times() {
     assert_once(&[
         ("tomorrow", "2026-12-17 09:00", ""),
-        ("tomorrow at 10am standup", "2026-12-17 10:00", "standup"),
+        ("standup tomorrow at 10am", "2026-12-17 10:00", "standup"),
         ("tomorrow at 10", "2026-12-17 10:00", ""),
         ("tomorrow 9:30pm", "2026-12-17 21:30", ""),
         ("tomorrow at 9:30 p.m.", "2026-12-17 21:30", ""),
@@ -529,7 +519,7 @@ fn en_dates_and_times() {
         ("tomorrow evening", "2026-12-17 17:00", ""),
         ("day after tomorrow", "2026-12-18 09:00", ""),
         ("today at 6pm", "2026-12-16 18:00", ""),
-        ("at 3pm review", "2026-12-16 15:00", "review"),
+        ("review at 3pm", "2026-12-16 15:00", "review"),
         ("3pm", "2026-12-16 15:00", ""),
         (
             "submit report at 5:30 pm",
@@ -538,7 +528,7 @@ fn en_dates_and_times() {
         ),
         ("at 9", "2026-12-17 09:00", ""),
         ("at 21:00", "2026-12-16 21:00", ""),
-        ("at noon lunch", "2026-12-16 12:00", "lunch"),
+        ("lunch at noon", "2026-12-16 12:00", "lunch"),
         ("midnight", "2026-12-17 00:00", ""),
         ("12am", "2026-12-17 00:00", ""),
         ("12pm", "2026-12-16 12:00", ""),
@@ -556,7 +546,7 @@ fn en_dates_and_times() {
             "the meeting is",
         ),
         ("wednesday at 3pm", "2026-12-16 15:00", ""),
-        ("on december 25 at 6pm party", "2026-12-25 18:00", "party"),
+        ("party on december 25 at 6pm", "2026-12-25 18:00", "party"),
         ("dec 25th", "2026-12-25 09:00", ""),
         ("25 dec", "2026-12-25 09:00", ""),
         ("25th of december 2027", "2027-12-25 09:00", ""),
@@ -574,7 +564,7 @@ fn en_recurrence() {
     use Weekday::*;
     assert_repeat(&[
         (
-            "every day at 9am standup",
+            "standup every day at 9am",
             Rule::Days { every: 1 },
             &["2026-12-17 09:00", "2026-12-18 09:00"],
             "standup",
@@ -1001,8 +991,8 @@ fn time_zone_decides_the_local_date() {
     let now = zoned("2026-12-16T01:30:00Z[UTC]").timestamp();
     let tokyo = TimeZone::get("Asia/Tokyo").unwrap();
     let la = TimeZone::get("America/Los_Angeles").unwrap();
-    let a = parse("明日 9時", now, &tokyo).unwrap();
-    let b = parse("明日 9時", now, &la).unwrap();
+    let a = parse("通院 明日 9時", now, &tokyo).unwrap();
+    let b = parse("通院 明日 9時", now, &la).unwrap();
     assert_eq!(fmt_offset(a.schedule.first()), "2026-12-17 09:00 +09:00");
     assert_eq!(fmt_offset(b.schedule.first()), "2026-12-16 09:00 -08:00");
     assert_eq!(
@@ -1014,8 +1004,8 @@ fn time_zone_decides_the_local_date() {
         Some("America/Los_Angeles")
     );
     // 相対は同じ瞬間になる。
-    let a = parse("3時間後", now, &tokyo).unwrap();
-    let b = parse("3時間後", now, &la).unwrap();
+    let a = parse("休憩 3時間後", now, &tokyo).unwrap();
+    let b = parse("休憩 3時間後", now, &la).unwrap();
     assert_eq!(
         a.schedule.first().timestamp(),
         b.schedule.first().timestamp()
@@ -1178,7 +1168,7 @@ fn invariants_hold_for_generated_inputs() {
         let n = 1 + (rng.next() % 5) as usize;
         let input: String = (0..n).map(|_| rng.pick(PIECES)).collect();
         let base = zoned(BASES[round % BASES.len()]);
-        let Ok(parsed) = parse(&input, base.timestamp(), base.time_zone()) else {
+        let Ok(parsed) = parse_parts(&input, base.timestamp(), base.time_zone()) else {
             continue;
         };
         ok += 1;
@@ -1223,7 +1213,7 @@ fn invariants_hold_for_examples_at_every_base() {
     for base in BASES {
         let base = zoned(base);
         for input in inputs {
-            match parse(input, base.timestamp(), base.time_zone()) {
+            match parse_parts(input, base.timestamp(), base.time_zone()) {
                 Ok(parsed) => check_invariants(input, &base, &parsed),
                 // 過去・範囲外は、明示した日付が基準時刻によっては過ぎているときだけ。
                 Err(
@@ -1250,7 +1240,7 @@ fn check_invariants(input: &str, base: &Zoned, parsed: &Parsed) {
     );
     // 同じ入力は同じ結果になる。
     assert_eq!(
-        parse(input, base.timestamp(), base.time_zone()).as_ref(),
+        parse_parts(input, base.timestamp(), base.time_zone()).as_ref(),
         Ok(parsed),
         "{input:?}: 結果が決定的でない"
     );
@@ -1346,8 +1336,11 @@ fn documented_edge_cases() {
     assert_once(&[
         ("friday this week", "2026-12-18 09:00", ""),
         ("tomorrow at midnight", "2026-12-17 00:00", ""),
-        // 「から」「まで」は読まない（本文に残る）。
-        ("15時から会議", "2026-12-16 15:00", "から会議"),
+    ]);
+    // 「から」で終わる日時は読まない（末尾が日時で終わらない）。
+    assert_err(&[
+        ("会議 15時から", ScheduleError::NotFound),
+        ("朝会 毎日9時から", ScheduleError::NotFound),
     ]);
     assert_repeat(&[
         ("毎夕", Rule::Days { every: 1 }, &["2026-12-16 17:00"], ""),
@@ -1389,25 +1382,25 @@ fn weekday_list_stops_before_message() {
     // 区切りの後の 1 文字の曜日が語の続きなら（「日報」の「日」）、直前の曜日までを並びとする。
     assert_repeat(&[
         (
-            "毎週金曜、日報を出す",
+            "日報を出す 毎週金曜",
             weekly(1, &[Friday]),
             &["2026-12-18 09:00", "2026-12-25 09:00"],
             "日報を出す",
         ),
         (
-            "毎週月曜、月次レポート",
+            "月次レポート 毎週月曜",
             weekly(1, &[Monday]),
             &["2026-12-21 09:00"],
             "月次レポート",
         ),
         (
-            "毎週金曜,土産を買う",
+            "土産を買う 毎週金曜",
             weekly(1, &[Friday]),
             &["2026-12-18 09:00"],
             "土産を買う",
         ),
         (
-            "毎週月曜と日程調整",
+            "と日程調整 毎週月曜",
             weekly(1, &[Monday]),
             &["2026-12-21 09:00"],
             "と日程調整",
@@ -1420,7 +1413,7 @@ fn weekday_list_stops_before_message() {
             "",
         ),
         (
-            "毎週月水金 9時 ジム",
+            "ジム 毎週月水金 9時",
             weekly(1, &[Monday, Wednesday, Friday]),
             &["2026-12-18 09:00", "2026-12-21 09:00"],
             "ジム",
@@ -1434,57 +1427,45 @@ fn unsupported_forms_are_errors() {
     let u = ScheduleError::Unsupported;
     assert_err(&[
         ("毎年1月1日", u(Yearly)),
-        ("毎年 誕生日", u(Yearly)),
+        ("誕生日 毎年", u(Yearly)),
         ("every year", u(Yearly)),
         ("毎月第2火曜 10時", u(NthWeekday)),
-        ("第1日曜 掃除", u(NthWeekday)),
+        ("掃除 第1日曜", u(NthWeekday)),
         ("会議 毎月第3水曜", u(NthWeekday)),
         ("every 2nd tuesday", u(NthWeekday)),
         ("the 1st monday of every month", u(NthWeekday)),
         ("来週から毎日", u(RepeatRange)),
-        ("明日から毎日 9時", u(RepeatRange)),
+        ("水やり 明日から毎日 9時", u(RepeatRange)),
         ("来月まで毎日", u(RepeatRange)),
         ("毎日 明日から", u(RepeatRange)),
         ("毎週月曜から", u(RepeatRange)),
         ("毎日 9時と17時", u(MultipleTimes)),
         ("明日 9時と17時に", u(MultipleTimes)),
         ("every day at 9am and 5pm", u(MultipleTimes)),
+        // 末尾が日時として成り立たなければ、本文の中の日時の語を拾わない。
+        ("毎年1月1日 誕生日", ScheduleError::NotFound),
         // 曜日・日を省いた「毎週」「毎月」は、直後が語の続きなら基準日で補わない。
         ("毎週水やり", ScheduleError::NotFound),
         ("毎月払う", ScheduleError::NotFound),
     ]);
-    // 時刻の後の「から」は、これまでどおり本文に残す。
-    assert_repeat(&[(
-        "毎日9時から朝会",
-        Rule::Days { every: 1 },
-        &["2026-12-17 09:00"],
-        "から朝会",
-    )]);
 }
 
 #[test]
-fn ambiguous_words_in_message_keep_leading_date() {
-    // 先頭に日時があれば、本文の中の「N日おき」はエラーにしない。
-    assert_once(&[
-        (
-            "明日 9時 薬を3日おきに飲む",
-            "2026-12-17 09:00",
-            "薬を3日おきに飲む",
-        ),
-        ("明日 水やり 2日おき", "2026-12-17 09:00", "水やり 2日おき"),
-    ]);
-    // 先頭に日時が無く、末尾まで届く並びなら、その理由を返す。
+fn ambiguous_words_in_message_are_message() {
+    // 本文の中の「N日おき」は、末尾の日時と離れていれば本文。
+    assert_once(&[(
+        "薬を3日おきに飲む 明日 9時",
+        "2026-12-17 09:00",
+        "薬を3日おきに飲む",
+    )]);
+    // 末尾の日時の並びに含まれるなら、その理由を返す。
+    let oki = |n| ScheduleError::Ambiguous(Ambiguity::DaysOki { n });
     assert_err(&[
-        (
-            "水やり 3日おき",
-            ScheduleError::Ambiguous(Ambiguity::DaysOki { n: 3 }),
-        ),
-        (
-            "水やり 3日おき 9時",
-            ScheduleError::Ambiguous(Ambiguity::DaysOki { n: 3 }),
-        ),
+        ("水やり 3日おき", oki(3)),
+        ("水やり 3日おき 9時", oki(3)),
+        ("水やり 2日おき 明日", oki(2)),
     ]);
-    // 末尾まで届かないなら、日時が無い。
+    // 末尾が日時でなければ、日時が無い。
     assert_err(&[("薬を3日おきに飲む", ScheduleError::NotFound)]);
 }
 
@@ -1514,7 +1495,7 @@ fn day_count_words_are_not_dates() {
         ("2日目の準備", ScheduleError::NotFound),
         ("3日前に連絡", ScheduleError::NotFound),
     ]);
-    assert_once(&[("25日10時 振込", "2026-12-25 10:00", "振込")]);
+    assert_once(&[("振込 25日10時", "2026-12-25 10:00", "振込")]);
     assert_repeat(&[(
         "1日置き",
         Rule::Days { every: 2 },
@@ -1524,10 +1505,12 @@ fn day_count_words_are_not_dates() {
 }
 
 #[test]
-fn topic_particle_is_not_message() {
+fn particle_after_trailing_datetime() {
+    // 末尾の日時の後の「に」「には」「は」は、日時の一部として読む。
     assert_once(&[
-        ("明日は休み", "2026-12-17 09:00", "休み"),
-        ("金曜は 定例なし", "2026-12-18 09:00", "定例なし"),
+        ("休み 明日は", "2026-12-17 09:00", "休み"),
+        ("定例なし 金曜は", "2026-12-18 09:00", "定例なし"),
+        ("出発 明日9時には", "2026-12-17 09:00", "出発"),
     ]);
 }
 
@@ -1613,7 +1596,7 @@ fn date_only_today_needs_time() {
     let today = jiff::civil::date(2026, 12, 16);
     assert_err(&[
         ("今日", ScheduleError::NeedsTime { date: today }),
-        ("today 資料", ScheduleError::NeedsTime { date: today }),
+        ("資料 today", ScheduleError::NeedsTime { date: today }),
         ("12月16日", ScheduleError::NeedsTime { date: today }),
     ]);
     // 時間帯を書いたとき・別の日のときは、これまでどおり InPast。
@@ -1623,18 +1606,19 @@ fn date_only_today_needs_time() {
 // ---------------------------------------------------------------- 2 回目のレビューで見つかった境界
 
 #[test]
-fn multiple_times_after_message_are_errors() {
+fn multiple_times_at_the_end_are_errors() {
     let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
     assert_err(&[
         ("水やり 毎日9時と17時", u.clone()),
         ("水やり 明日 9時と17時", u.clone()),
+        ("水やり 9時と17時", u.clone()),
         ("water plants every day at 9am and 5pm", u),
     ]);
-    // 先頭に日時があれば、末尾の対応しない並びは本文（その中の「17時」だけを読み直さない）。
+    // 本文の中の「9時と17時」は本文（その中の「17時」から読み直さない）。
     assert_once(&[(
-        "明日 水やり 9時と17時",
+        "9時と17時の会議の準備 明日",
         "2026-12-17 09:00",
-        "水やり 9時と17時",
+        "9時と17時の会議の準備",
     )]);
 }
 
@@ -1642,7 +1626,7 @@ fn multiple_times_after_message_are_errors() {
 fn repeat_with_end_condition_is_unsupported() {
     let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
     assert_err(&[
-        ("毎日9時 全3回 水やり", u.clone()),
+        ("水やり 毎日9時 全3回", u.clone()),
         ("毎日 3回", u.clone()),
         ("水やり 毎日9時 計5回", u.clone()),
         ("毎日 来月まで", u.clone()),
@@ -1652,14 +1636,14 @@ fn repeat_with_end_condition_is_unsupported() {
         ("every day at 9am 3 times", u),
     ]);
     // 1 回の日時の後の「3回」は本文。
-    assert_once(&[("明日 3回 電話する", "2026-12-17 09:00", "3回 電話する")]);
+    assert_once(&[("3回 電話する 明日", "2026-12-17 09:00", "3回 電話する")]);
 }
 
 #[test]
 fn long_suffix_is_read_whole() {
     let dt =
         "every 2 weeks on monday, tuesday, wednesday, thursday, friday, saturday and sunday at 9am";
-    let front = p(&format!("{dt} standup")).unwrap();
+    let alone = p(dt).unwrap();
     let back = p(&format!("standup {dt}")).unwrap();
     let Schedule::Repeat(r) = &back.schedule else {
         panic!("繰り返しにならなかった: {back:?}");
@@ -1672,46 +1656,38 @@ fn long_suffix_is_read_whole() {
         }
     );
     assert_eq!(back.message, "standup");
-    assert_eq!(front.schedule, back.schedule);
+    assert_eq!(alone.schedule, back.schedule);
 }
 
 #[test]
 fn decimals_are_not_split() {
     assert_err(&[
         ("休憩 1.5時間後", ScheduleError::NotFound),
-        ("1.5時間後 休憩", ScheduleError::NotFound),
+        ("休憩 1.5時間後に", ScheduleError::NotFound),
         ("break in 1.5 hours", ScheduleError::NotFound),
         ("休憩 0.5日後", ScheduleError::NotFound),
     ]);
 }
 
 #[test]
-fn particles_only_when_attached() {
+fn message_keeps_leading_particles() {
+    // 本文の先頭の「に」「は」は本文の語の一部として残す。
     assert_once(&[
-        ("明日 にんじんを買う", "2026-12-17 09:00", "にんじんを買う"),
-        ("明日 はさみを買う", "2026-12-17 09:00", "はさみを買う"),
-        ("明日 には寄らない", "2026-12-17 09:00", "には寄らない"),
-        ("明日は休み", "2026-12-17 09:00", "休み"),
-        ("明日9時には 出発", "2026-12-17 09:00", "出発"),
-        ("明日に にんじん", "2026-12-17 09:00", "にんじん"),
+        ("にんじんを買う 明日", "2026-12-17 09:00", "にんじんを買う"),
+        ("はさみを買う 明日", "2026-12-17 09:00", "はさみを買う"),
+        ("には寄らない 明日", "2026-12-17 09:00", "には寄らない"),
+        ("にんじん 明日に", "2026-12-17 09:00", "にんじん"),
     ]);
 }
 
 #[test]
-fn ambiguous_suffix_keeps_leading_date() {
-    assert_once(&[
-        (
-            "明日 会議の開始は午前12時",
-            "2026-12-17 09:00",
-            "会議の開始は午前12時",
-        ),
-        ("明日 会議 午前12時", "2026-12-17 09:00", "会議 午前12時"),
+fn ambiguous_trailing_datetime_is_an_error() {
+    // 末尾の日時が曖昧なら、本文の中に日時の語があっても、末尾の理由を返す。
+    let twelve = ScheduleError::Ambiguous(Ambiguity::TwelveOClock);
+    assert_err(&[
+        ("明日 会議の開始 午前12時", twelve.clone()),
+        ("会議の開始は午前12時", twelve),
     ]);
-    // 先頭に日時が無ければ、曖昧な理由を返す。
-    assert_err(&[(
-        "会議の開始は午前12時",
-        ScheduleError::Ambiguous(Ambiguity::TwelveOClock),
-    )]);
 }
 
 #[test]
@@ -1767,10 +1743,17 @@ fn recurrence_new_applies_parse_limits() {
 
 /// 日時の部分を本文の前に書いても後ろに書いても、同じ結果（成功なら同じ予定と本文、失敗なら同じエラー）になる。
 /// 末尾の探索の下限・位置の進め方・途中から読み直す取りこぼしを、まとめて確かめる。
+/// 本文の後ろに日時を書くと、日時だけのときと同じ予定になり、本文はそのまま残る（本文の中の日時の語は読まない）。
+/// 失敗するときは、日時だけのときと同じエラー。末尾の探索の下限・位置の進め方・途中から読み直す取りこぼしを、まとめて確かめる。
 #[test]
-fn front_and_back_placement_agree() {
+fn body_then_datetime_matches_datetime_alone() {
     let datetimes = [
         "明日 9時",
+        "明日21:00",
+        "21:00",
+        "２１：００",
+        "21時",
+        "午後9時",
         "毎日9時",
         "毎日9時と17時",
         "毎週月・水・金 10時",
@@ -1778,39 +1761,132 @@ fn front_and_back_placement_agree() {
         "隔週金曜 15時",
         "毎月25日 10時",
         "毎月末 17時",
+        "来週月曜 10:00",
         "3時間後",
+        "30分後",
         "2時間ごと",
         "2日おき",
         "毎年1月1日",
         "毎月第2火曜 10時",
         "来月末 17時",
         "12/25(金) 18:00",
+        "午前12時",
         "1.5時間後",
         "in 20 minutes",
         "every weekday at 9am",
         "every day at 9am and 5pm",
         "every day until friday",
         "every 2nd tuesday",
+        "every 2 weeks on monday at 9am",
         "every 2 weeks on monday, tuesday, wednesday, thursday, friday, saturday and sunday at 9am",
         "every month on the 15th at 10am",
         "tomorrow at 3pm",
     ];
-    let bodies = ["水やり", "資料を送る", "standup", "にんじんを買う"];
+    // 本文の中に日時の語（明日・来週・毎日・今日・9時・月曜）を含むものも。
+    let bodies = [
+        "水やり",
+        "MTG",
+        "standup",
+        "明日にんじんを買う",
+        "来週MTG",
+        "毎日新聞を読む",
+        "今日の振り返り",
+        "9時の会議の準備",
+        "月曜の資料",
+        "1.5倍で見る",
+    ];
     for dt in datetimes {
+        let alone = p(dt);
         for body in bodies {
-            let front = p(&format!("{dt} {body}"));
-            let back = p(&format!("{body} {dt}"));
-            match (&front, &back) {
-                (Ok(f), Ok(b)) => {
-                    assert_eq!(f.schedule, b.schedule, "{dt:?} / {body:?}");
-                    assert_eq!(f.message, *body, "{dt:?} {body:?} の本文");
-                    assert_eq!(b.message, *body, "{body:?} {dt:?} の本文");
+            let input = format!("{body} {dt}");
+            match (&alone, p(&input)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.schedule, b.schedule, "{input:?}");
+                    assert_eq!(b.message, body, "{input:?} の本文");
                 }
-                (Err(f), Err(b)) => assert_eq!(f, b, "{dt:?} / {body:?}"),
-                _ => panic!("{dt:?} / {body:?}: 前 {front:?}、後ろ {back:?}"),
+                (Err(a), Err(b)) => assert_eq!(*a, b, "{input:?}"),
+                (a, b) => panic!("{input:?}: 日時だけ {a:?}、本文付き {b:?}"),
             }
         }
     }
+}
+
+#[test]
+fn trailing_datetime_is_the_only_datetime() {
+    assert_once(&[
+        (
+            "明日にんじんを買う 明日21:00",
+            "2026-12-17 21:00",
+            "明日にんじんを買う",
+        ),
+        ("MTG 21:00", "2026-12-16 21:00", "MTG"),
+        ("来週MTG 明日09:00", "2026-12-17 09:00", "来週MTG"),
+        ("会議 来週月曜 10:00", "2026-12-21 10:00", "会議"),
+        ("水やり 30分後", "2026-12-16 11:00", "水やり"),
+        ("MTG ２１：００", "2026-12-16 21:00", "MTG"),
+        ("MTG 21時", "2026-12-16 21:00", "MTG"),
+        ("MTG 午後9時", "2026-12-16 21:00", "MTG"),
+        (
+            "毎日9時に飲む薬 明日 10時",
+            "2026-12-17 10:00",
+            "毎日9時に飲む薬",
+        ),
+        (
+            "今日の振り返り 月曜 9時",
+            "2026-12-21 09:00",
+            "今日の振り返り",
+        ),
+    ]);
+    // 今日 21:00 を過ぎていれば明日の 21:00。
+    assert_once_at(
+        "2026-12-16T21:30:00+09:00[Asia/Tokyo]",
+        &[("MTG 21:00", "2026-12-17 21:00", "MTG")],
+    );
+    assert_repeat(&[
+        (
+            "牛乳を買う 毎日9時",
+            Rule::Days { every: 1 },
+            &["2026-12-17 09:00"],
+            "牛乳を買う",
+        ),
+        (
+            "standup every 2 weeks on monday at 9am",
+            weekly(2, &[Weekday::Monday]),
+            &["2026-12-21 09:00", "2027-01-04 09:00"],
+            "standup",
+        ),
+    ]);
+    // 末尾が日時として成り立たなければ、本文の中の日時の語を拾わない。
+    assert_err(&[
+        ("来週MTG", ScheduleError::NotFound),
+        ("明日 9時 通院", ScheduleError::NotFound),
+        ("毎日新聞を読む", ScheduleError::NotFound),
+        ("明日にんじんを買う", ScheduleError::NotFound),
+    ]);
+}
+
+#[test]
+fn empty_message_is_an_error() {
+    let base = zoned(BASE);
+    for input in [
+        "明日 9時",
+        "21:00",
+        "毎日9時",
+        "in 20 minutes",
+        "、明日21:00",
+    ] {
+        assert_eq!(
+            parse(input, base.timestamp(), base.time_zone()),
+            Err(ScheduleError::EmptyMessage),
+            "{input:?}"
+        );
+    }
+    // 日時の誤りは、本文が空かどうかより先に返す。
+    assert_eq!(
+        parse("25時", base.timestamp(), base.time_zone()),
+        Err(ScheduleError::InvalidTime)
+    );
+    assert!(parse("MTG 21:00", base.timestamp(), base.time_zone()).is_ok());
 }
 
 /// 末尾の探索に下限を設けないので、上限いっぱいの入力でも panic せず、末尾の日時を読める。

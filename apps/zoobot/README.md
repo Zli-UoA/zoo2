@@ -14,7 +14,7 @@ zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（b
 
 ## 日時の解析
 
-`/remind` などで使う日時の解析（日本語・英語の「明日 9時に」「3時間後」「毎週月曜 10:00」「in 20 minutes」「every weekday at 9am」など）は、`src/schedule/` の純粋な関数です。対応する書式・繰り返しの規則・DST と月末の扱い・エラーは [日時の解析](docs/schedule.md) にまとめています。
+`/remind` などで使う日時の解析（「本文 日時」の形で、末尾の日時だけを読む。「にんじんを買う 明日21:00」「MTG 21:00」「牛乳を買う 毎日9時」「水やり 30分後」「standup every weekday at 9am」など）は、`src/schedule/` の純粋な関数です。対応する書式・繰り返しの規則・DST と月末の扱い・エラーは [日時の解析](docs/schedule.md) にまとめています。
 
 ## 環境変数
 

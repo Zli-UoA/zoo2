@@ -1,12 +1,12 @@
 //! 日時の解析（`/remind` などの入力から、日時・繰り返しと本文を取り出す）。
 //!
-//! 日本語と英語の自然な書き方（「明日 9時に」「3時間後」「毎週月曜 10:00」「in 20 minutes」
-//! 「every weekday at 9am」など）を読む。DB・ネットワーク・時計に触れない純粋な関数で、
-//! 基準時刻とタイムゾーンは呼び出し側が渡す。対応する書式と、曖昧なときの扱いは
+//! 入力は「本文 日時」の形（「にんじんを買う 明日21:00」「MTG 21:00」「牛乳を買う 毎日9時」
+//! 「standup every weekday at 9am」）。日本語と英語の自然な書き方の日時を読む。DB・ネットワーク・時計に
+//! 触れない純粋な関数で、基準時刻とタイムゾーンは呼び出し側が渡す。対応する書式と、曖昧なときの扱いは
 //! `apps/zoobot/docs/schedule.md` にまとめている。
 //!
-//! 日時の語は、入力の先頭か末尾の連続した部分だけを読む（本文の途中の「月曜」などは本文のまま残す）。
-//! 先頭と末尾の両方にあるとき（「明日 資料を送る 9時」）は、両方を合わせる。
+//! 日時は、入力の末尾の連続した部分だけを読む。本文の中の「明日」「毎日」「9時」などは、日時として
+//! 読まずに本文に残す（「明日にんじんを買う 明日21:00」の本文は「明日にんじんを買う」）。
 
 mod grammar;
 mod resolve;
@@ -101,6 +101,9 @@ pub enum Unsupported {
 pub enum ScheduleError {
     #[error("入力が空です")]
     Empty,
+    /// 日時だけで、本文が無い（「明日 9時」）。
+    #[error("本文がありません（「本文 日時」の形で書いてください）")]
+    EmptyMessage,
     #[error("入力が長すぎます（{max} 文字まで）")]
     TooLong { max: usize },
     #[error("日時を読み取れませんでした")]
@@ -151,6 +154,15 @@ pub fn resolve_time_zone(client: Option<&str>, default: &str) -> Result<TimeZone
 /// 1 回の日時は必ず `now` より後になる。過ぎた日時を明示したとき（「今日 9時」を 10 時に入力など）は
 /// `InPast` を返し、勝手に翌日へずらさない（時刻だけのとき・年の無い日付は、次に来る日時を選ぶ）。
 pub fn parse(input: &str, now: Timestamp, tz: &TimeZone) -> Result<Parsed, ScheduleError> {
+    let parsed = parse_parts(input, now, tz)?;
+    if parsed.message.is_empty() {
+        return Err(ScheduleError::EmptyMessage);
+    }
+    Ok(parsed)
+}
+
+/// `parse` の本体。本文が空でもエラーにしない（日時の書式のテストで使う）。
+fn parse_parts(input: &str, now: Timestamp, tz: &TimeZone) -> Result<Parsed, ScheduleError> {
     if input.trim().is_empty() {
         return Err(ScheduleError::Empty);
     }
@@ -161,54 +173,15 @@ pub fn parse(input: &str, now: Timestamp, tz: &TimeZone) -> Result<Parsed, Sched
     }
     let now = now.to_zoned(tz.clone());
     let t = Text::new(input);
-
-    let prefix = run(&t, t.skip_ws(0));
-    if let Some(e) = prefix.as_ref().and_then(|p| p.err.clone()) {
-        return Err(e);
-    }
-    let (spec, message, fallback) = match prefix {
-        Some(p) => {
-            // 「明日の会議」のように、日時の直後が「の」で本文へ続くなら、日時の語も本文に残す。
-            let possessive = t.lit(t.skip_ws(p.end), "の").is_some();
-            let body_start = trailing(&t, p.end);
-            let body = |end: usize| {
-                if possessive {
-                    t.original(input, 0, end)
-                } else {
-                    strip_leading_to(t.original(input, body_start, end.max(body_start)))
-                }
-            };
-            // 先頭に日時があるので、末尾の曖昧な語・対応しない語は本文として扱う（「明日 9時 薬を3日おきに飲む」）。
-            let rest = suffix(&t, body_start, false)?;
-            match rest {
-                Some(s) => match p.spec.merge(s.spec) {
-                    Ok(spec) => {
-                        check_range_before(&t, &s, &spec)?;
-                        // 末尾を合わせて曖昧になったら（「明日 会議の開始は午前12時」）、先頭だけを使う。
-                        (spec, body(s.start), Some((p.spec, body(t.len()))))
-                    }
-                    Err(_) => (p.spec, body(t.len()), None),
-                },
-                None => (p.spec, body(t.len()), None),
-            }
-        }
-        None => match suffix(&t, 0, true)? {
-            Some(s) => {
-                check_range_before(&t, &s, &s.spec)?;
-                (s.spec, t.original(input, 0, s.start), None)
-            }
-            None => return Err(ScheduleError::NotFound),
-        },
+    // 日時は末尾だけを読む。末尾に日時が無ければ、本文の中の日時の語を拾わずに NotFound。
+    let Some(s) = suffix(&t, 0)? else {
+        return Err(ScheduleError::NotFound);
     };
-    let (schedule, message) = match (resolve(spec, &now), fallback) {
-        (Err(ScheduleError::Ambiguous(_)), Some((spec, message))) => {
-            (resolve(spec, &now)?, message)
-        }
-        (r, _) => (r?, message),
-    };
+    check_range_before(&t, &s, &s.spec)?;
+    let schedule = resolve(s.spec, &now)?;
     Ok(Parsed {
         schedule,
-        message: clean(message),
+        message: clean(t.original(input, 0, s.start)),
     })
 }
 
@@ -317,14 +290,14 @@ fn unsupported_after(
     if has_date_like(last)
         && let Some(e) = range_word(t, end)
     {
-        let next = token(t, separator(t, e));
         if spec.has_recur() {
             return Some((Unsupported::RepeatRange, e));
         }
-        if let Some((toks, ne)) = next
-            && toks.iter().any(|x| matches!(x, Tok::Recur(_)))
+        // 「明日から毎日 9時」: 続く繰り返しの並びの終わりまで（途中の「9時」から読み直さない）。
+        if let Some(next) = run(t, separator(t, e))
+            && next.spec.has_recur()
         {
-            return Some((Unsupported::RepeatRange, ne));
+            return Some((Unsupported::RepeatRange, next.end));
         }
     }
     // 終わりのある繰り返し: 「毎日 全3回」「毎日 来月まで」「every day until friday」「daily for 2 weeks」
@@ -407,13 +380,11 @@ fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleErro
 
 /// `from` 以降で、末尾まで日時の語だけが続く最も前の位置から読む。
 ///
-/// 前から順に並びを読み、末尾に届かない並びの途中からは読み直さない（「9時と17時」の「17時」、
-/// 長い曜日の並びの途中の「sunday at 9am」だけを読まない）。探索の下限は設けない（入力は
-/// `MAX_INPUT_CHARS` 文字までで、読んだ並びの終わりまで進めるので、各位置を読むのはおおむね 1 回）。
-///
-/// 曖昧な語・対応しない語を含む並びが末尾に届くとき、`report` なら（先頭に日時が無いとき）その理由を返し、
-/// そうでなければ末尾全体を本文とみなす（その並びの途中から読み直さない）。
-fn suffix(t: &Text, from: usize, report: bool) -> Result<Option<Run>, ScheduleError> {
+/// 探索の下限は設けない（入力は `MAX_INPUT_CHARS` 文字まで）。長い曜日の並び
+/// （`every 2 weeks on monday, …, sunday at 9am`）も、最も前の `every` から読む。
+/// 曖昧な語・対応しない語を含む並びが末尾に届くときは、その理由を返す（途中の「17時」だけを読み直さない）。
+/// 末尾に届かない、対応しない並び（本文の中の「9時と17時」など）は、その終わりまで飛ばす。
+fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     let len = t.len();
     let mut start = from;
     while start < len {
@@ -428,11 +399,14 @@ fn suffix(t: &Text, from: usize, report: bool) -> Result<Option<Run>, ScheduleEr
         if trailing(t, r.end) == len {
             return match r.err {
                 None => Ok(Some(r)),
-                Some(e) if report => Err(e),
-                Some(_) => Ok(None),
+                Some(e) => Err(e),
             };
         }
-        start = r.end.max(start + 1);
+        start = if r.err.is_some() {
+            r.end.max(start + 1)
+        } else {
+            start + 1
+        };
     }
     Ok(None)
 }
@@ -450,15 +424,6 @@ fn boundary_before(t: &Text, i: usize) -> bool {
         && i >= 2
         && t.at(i - 2).is_some_and(|c| c.is_ascii_digit());
     !decimal
-}
-
-/// 英語の「in 20 minutes to call mom」の「to」を除く。
-fn strip_leading_to(s: &str) -> &str {
-    let trimmed = s.trim_start();
-    match trimmed.get(..3) {
-        Some(p) if p.eq_ignore_ascii_case("to ") => &trimmed[3..],
-        _ => s,
-    }
 }
 
 /// 本文の前後の空白と区切りを除く。
