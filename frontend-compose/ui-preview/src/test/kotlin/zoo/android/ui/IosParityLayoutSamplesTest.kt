@@ -198,6 +198,15 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun attachmentRowShowsItsSizeOnlyWhenKnown() {
+        var size by mutableStateOf<String?>("1.5 MB")
+        ui.setContent { TimelineAttachmentRow("archive.zip", AndroidColors(false), true, preview = {}, download = {}, size = size) }
+        ui.onNodeWithTag("timeline-attachment-size").assertTextEquals("1.5 MB")
+        ui.runOnIdle { size = null }
+        ui.onNodeWithTag("timeline-attachment-size").assertDoesNotExist()
+    }
+
+    @Test
     fun shareWaitsForTheDownload() {
         ui.setContent {
             DocumentViewer("release-notes.pdf", false, DocumentViewerState.Loading, ratio = { null }, page = { _, _ -> null },
