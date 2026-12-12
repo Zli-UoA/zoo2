@@ -462,13 +462,10 @@ fn ja_numeric(t: &Text, i: usize) -> Option<Match> {
             return one(Tok::Date(DateTok::Days(v.checked_mul(7)?)), e);
         }
         if let Some(e) = t.lit_any(e, &["ごと", "毎", "おき"]) {
-            return one(
-                Tok::Recur(RecurTok::Weeks {
-                    every: v,
-                    days: WeekdaySet::EMPTY,
-                }),
-                e,
-            );
+            // 「2週間ごとの月曜」「2週間おきに月・木」
+            let j = t.skip_ws(t.lit_any(t.skip_ws(e), &["の", "に"]).unwrap_or(e));
+            let (days, e) = ja_weekday_list(t, j).unwrap_or((WeekdaySet::EMPTY, e));
+            return one(Tok::Recur(RecurTok::Weeks { every: v, days }), e);
         }
         return None;
     }
@@ -1472,11 +1469,16 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), e));
         }
     }
-    // weekly on monday
-    if let Some(e) = t.word_any(i, &["weekly on", "every week on"])
-        && let Some((days, end)) = en_weekday_list(t, t.skip_ws(e))
-    {
-        consider(one(Tok::Recur(RecurTok::Weeks { every: 1, days }), end));
+    // weekly on monday・every other week on monday
+    for (pats, every) in [
+        (&["weekly on", "every week on"][..], 1),
+        (&["every other week on"][..], 2),
+    ] {
+        if let Some(e) = t.word_any(i, pats)
+            && let Some((days, end)) = en_weekday_list(t, t.skip_ws(e))
+        {
+            consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end));
+        }
     }
     best
 }

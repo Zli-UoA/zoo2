@@ -1988,3 +1988,81 @@ fn made_ending_message_is_not_a_range() {
         ("連絡 来週から 毎日9時", u),
     ]);
 }
+
+// ---------------------------------------------------------------- 4 回目のレビューで見つかった境界
+
+#[test]
+fn many_separated_times_are_multiple() {
+    let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
+    assert_err(&[
+        ("服薬 毎日9時、13時、17時", u.clone()),
+        ("服薬 毎日9時、13時と17時", u.clone()),
+        ("服薬 9時と13時、17時", u.clone()),
+        ("standup every day at 9am, 1pm, 5pm", u),
+    ]);
+}
+
+/// 時刻・日付の範囲（「10〜11時」「10時から11時」「10am-11am」）は、終わりの時刻だけの予定にしない。
+#[test]
+fn ranges_are_not_end_only() {
+    for input in [
+        "会議 10〜11時",
+        "会議 10~11時",
+        "会議 10～11時",
+        "会議 10時〜11時",
+        "会議 10時-11時",
+        "会議 10時から11時",
+        "会議 10:00〜11:00",
+        "会議 明日10時〜11時",
+        "meeting 10am-11am",
+        "meeting 10am to 11am",
+        "出張 月曜〜金曜",
+    ] {
+        assert_err(&[(input, ScheduleError::NotFound)]);
+    }
+}
+
+#[test]
+fn every_other_week_on_weekdays() {
+    use Weekday::*;
+    assert_repeat(&[
+        (
+            "standup every other week on monday at 9am",
+            weekly(2, &[Monday]),
+            &["2026-12-21 09:00", "2027-01-04 09:00"],
+            "standup",
+        ),
+        (
+            "standup every other week on mon and thu",
+            weekly(2, &[Monday, Thursday]),
+            &["2026-12-17 09:00", "2026-12-28 09:00"],
+            "standup",
+        ),
+        (
+            "定例 2週間ごとの月曜 10時",
+            weekly(2, &[Monday]),
+            &["2026-12-21 10:00", "2027-01-04 10:00"],
+            "定例",
+        ),
+        (
+            "定例 2週間おきに月・木",
+            weekly(2, &[Monday, Thursday]),
+            &["2026-12-17 09:00", "2026-12-28 09:00"],
+            "定例",
+        ),
+    ]);
+}
+
+/// 繰り返しと日付が隣り合う（「毎日 月曜」「明日 毎日」）なら、後ろの日付だけの予定にしない。
+#[test]
+fn recurrence_next_to_date_is_a_conflict() {
+    assert_err(&[
+        ("水やり 毎日 月曜 9時", ScheduleError::Conflict),
+        ("水やり 明日 毎日9時", ScheduleError::Conflict),
+        ("standup every day tomorrow at 9am", ScheduleError::Conflict),
+    ]);
+    // 間に本文があれば、末尾だけを日時とする。
+    assert_once(&[("毎日 月曜の会議 9時", "2026-12-17 09:00", "毎日 月曜の会議")]);
+    // 日付と日付は、後ろを日時として前を本文に残す。
+    assert_once(&[("MTG 月曜 明日9時", "2026-12-17 09:00", "MTG 月曜")]);
+}

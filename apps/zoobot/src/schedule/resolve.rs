@@ -39,6 +39,10 @@ impl Spec {
         self.recur.is_some()
     }
 
+    pub fn has_date(&self) -> bool {
+        self.date.is_some()
+    }
+
     pub fn has_time(&self) -> bool {
         self.time.is_some()
     }

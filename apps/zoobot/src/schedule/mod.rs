@@ -221,7 +221,7 @@ fn run(t: &Text, start: usize) -> Option<Run> {
             // 「毎日9時、17時」: 区切りで続く 2 つ目の時刻。続く時刻の終わりまでを並びとする。
             if spec.has_time() && toks.iter().any(|x| matches!(x, Tok::Time(_))) {
                 err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
-                end = e;
+                end = time_chain_end(t, e);
                 break;
             }
             // 「毎日 明日から」: 繰り返しに、開始・終了の日付が続く。対応しない指定の終わりまでを並びとする。
@@ -231,6 +231,13 @@ fn run(t: &Text, start: usize) -> Option<Run> {
             {
                 err.get_or_insert(ScheduleError::Unsupported(Unsupported::RepeatRange));
                 end = r;
+            } else if (spec.has_recur() && toks.iter().any(|x| matches!(x, Tok::Date(_))))
+                || (spec.has_date() && toks.iter().any(|x| matches!(x, Tok::Recur(_))))
+            {
+                // 「毎日 月曜 9時」「明日 毎日9時」: 繰り返しと日付が隣り合う。続く並びの終わりまでを並びとする
+                // （後ろの「月曜 9時」だけを読み直さない）。
+                err.get_or_insert(ScheduleError::Conflict);
+                end = run(t, i).map_or(e, |r| r.end.max(e));
             }
             break;
         }
@@ -275,19 +282,9 @@ fn unsupported_after(
     end: usize,
 ) -> Option<(Unsupported, usize)> {
     let is_time = |toks: &[Tok]| toks.iter().any(|x| matches!(x, Tok::Time(_)));
-    // 「9時と17時」「at 9am and 5pm」（「9時と12時と17時」も、最後の時刻まで）
+    // 「9時と17時」「9時、13時、17時」「at 9am and 5pm」（最後の時刻まで）
     if is_time(last) {
-        let mut j = end;
-        loop {
-            let k = t.skip_ws(j);
-            let Some(e) = t.lit(k, "と").or_else(|| t.word_any(k, &["and", "&"])) else {
-                break;
-            };
-            match token(t, t.skip_ws(e)) {
-                Some((toks, e)) if is_time(&toks) => j = e,
-                _ => break,
-            }
-        }
+        let j = time_chain_end(t, end);
         if j > end {
             return Some((Unsupported::MultipleTimes, j));
         }
@@ -313,6 +310,26 @@ fn unsupported_after(
         return Some((Unsupported::RepeatRange, e));
     }
     None
+}
+
+/// 時刻 `end` の後に「と」「、」「,」「and」で続く時刻の並びの終わり（続かなければ `end`）。
+fn time_chain_end(t: &Text, end: usize) -> usize {
+    let is_time = |toks: &[Tok]| toks.iter().any(|x| matches!(x, Tok::Time(_)));
+    let mut j = end;
+    loop {
+        let k = t.skip_ws(j);
+        let Some(e) = t
+            .lit_any(k, &["と", "、", ","])
+            .or_else(|| t.word_any(k, &["and", "&"]))
+        else {
+            break;
+        };
+        match token(t, t.skip_ws(e)) {
+            Some((toks, e)) if is_time(&toks) => j = e,
+            _ => break,
+        }
+    }
+    j
 }
 
 /// 繰り返しの終わりの指定（回数・期限）が `i` から始まるなら、その終わり。
@@ -382,6 +399,33 @@ fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleErro
     Ok(())
 }
 
+/// `s` の直前が、範囲の区切り（「〜」「-」「から」「to」など）で、その前が日時の並びか
+/// （「10時〜11時」「10時から11時」「10am to 11am」）。範囲の終わりだけを日時として読まない。
+fn range_before(t: &Text, s: usize) -> bool {
+    let mut j = s;
+    while j > 0 && t.at(j - 1) == Some(' ') {
+        j -= 1;
+    }
+    let connectors = ["~", "-", "から", "to", "until", "till", "through"];
+    let Some(m) = connectors.iter().find_map(|c| {
+        let n = c.chars().count();
+        let k = j.checked_sub(n)?;
+        let ascii_word = c.chars().all(|x| x.is_ascii_alphabetic());
+        (t.lit(k, c) == Some(j) && (!ascii_word || t.is_word_start(k))).then_some(k)
+    }) else {
+        return false;
+    };
+    let mut m = m;
+    while m > 0 && t.at(m - 1) == Some(' ') {
+        m -= 1;
+    }
+    // 日時の並びが、ちょうど `m` で終わる（「10〜11時」の「10」のような数だけも含む）。
+    if m > 0 && t.at(m - 1).is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    (m.saturating_sub(24)..m).any(|k| run(t, k).is_some_and(|r| r.end == m))
+}
+
 /// 位置 `m` の直前が、日付の語で終わるか（「来月まで」「明日から」「12/31まで」。「総務まで」は違う）。
 fn date_ends_at(t: &Text, m: usize) -> bool {
     let words = [
@@ -408,7 +452,9 @@ fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     let len = t.len();
     let mut start = from;
     while start < len {
-        if t.at(start) == Some(' ') || (start > from && !boundary_before(t, start)) {
+        if t.at(start) == Some(' ')
+            || (start > from && (!boundary_before(t, start) || range_before(t, start)))
+        {
             start += 1;
             continue;
         }
@@ -444,7 +490,7 @@ fn boundary_before(t: &Text, i: usize) -> bool {
     if prev.is_ascii_alphanumeric() && cur.is_ascii_alphanumeric() {
         return false;
     }
-    let between_digits = matches!(prev, '.' | ':' | '/' | '-')
+    let between_digits = matches!(prev, '.' | ':' | '/' | '-' | '~')
         && cur.is_ascii_digit()
         && i >= 2
         && t.at(i - 2).is_some_and(|c| c.is_ascii_digit());
