@@ -55,7 +55,7 @@ function htmlText(value: string) {
   return value
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<(?:br|\/p|\/div|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
+    .replace(/<[/!?a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, "")
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
         amp: "&",
@@ -75,6 +75,21 @@ function htmlText(value: string) {
 /** HTML of a mail body, or undefined when absent or too large (the text form is shown then). */
 function mailHtml(html: string | undefined) {
   return html && html.length <= MAX_PREVIEW_TEXT ? html : undefined;
+}
+/**
+ * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
+ * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
+ */
+function isHtmlDocument(text: string) {
+  // The opening tag alone can start a sentence such as "<html> タグを追加してください".
+  return (
+    /^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(text) &&
+    /<(?:head|body)\b|<\/html\s*>/i.test(text)
+  );
+}
+function mailBody(text: string | undefined, html: string | undefined) {
+  if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };
+  return { text: text ?? htmlText(html ?? ""), html };
 }
 const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 function base64(bytes: Uint8Array) {
@@ -260,6 +275,7 @@ export async function parseDocument(
           ? new TextEncoder().encode(file.content)
           : new Uint8Array(file.content),
     }));
+    const body = mailBody(mail.text, mail.html);
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -270,8 +286,8 @@ export async function parseDocument(
       ],
       sections: [
         {
-          ...section(name, mail.text ?? htmlText(mail.html ?? "")),
-          html: mailHtml(mail.html) && inlineCidImages(mailHtml(mail.html)!, files),
+          ...section(name, body.text),
+          html: mailHtml(body.html) && inlineCidImages(mailHtml(body.html)!, files),
         },
       ],
       files: validateFiles(files),
@@ -286,6 +302,7 @@ export async function parseDocument(
     const reader = new Reader(bytes.buffer);
     const mail = reader.getFileData();
     if (mail.error) throw new Error(mail.error);
+    const body = mailBody(mail.body, mail.bodyHtml);
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -302,8 +319,8 @@ export async function parseDocument(
       ],
       sections: [
         {
-          ...section(name, mail.body ?? htmlText(mail.bodyHtml ?? "")),
-          html: mailHtml(mail.bodyHtml),
+          ...section(name, body.text),
+          html: mailHtml(body.html),
         },
       ],
       files: validateFiles(
