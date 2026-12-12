@@ -3503,42 +3503,108 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
             v["error"].as_str().unwrap_or_default().replace(id, "<id>"),
         )
     };
-    for with_context in [true, false] {
-        let mut answers = Vec::new();
-        for id in [&hidden, &others, &missing] {
-            let mut edit = json!({"content":"edited"});
-            let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
-            if with_context {
-                edit["context"] = context.clone();
-                parts["context"] = context.clone();
+    // A token without messages:write.unjoined (only messages:write) must not tell the posts apart either.
+    let (narrow_app, _narrow_installation, _narrow_bot) = approved_app(
+        &router,
+        &state,
+        &owner,
+        "Narrow bot",
+        json!({"scopes":["messages:write","ui:write"],"events":[],"transport":"websocket"}),
+    )
+    .await?;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{narrow_app}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let narrow = token["access_token"].as_str().unwrap().to_owned();
+    // Someone else's deleted post.
+    let removed = human_post(public.clone()).await;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/messages/{removed}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // Every (token, context) pair: edit, components and delete answer the same for a hidden post, someone
+    // else's post in a public channel, a deleted post and a missing post.
+    for token in [&access, &narrow] {
+        for context in [
+            None,
+            Some(context.clone()),
+            Some(json!({})),
+            Some(json!({"event_id":"not-a-uuid"})),
+            Some(json!({"event_id":Uuid::new_v4(),"grant_id":Uuid::new_v4()})),
+        ] {
+            let mut answers = Vec::new();
+            for id in [&hidden, &others, &removed, &missing] {
+                let mut edit = json!({"content":"edited"});
+                let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
+                if let Some(context) = &context {
+                    edit["context"] = context.clone();
+                    parts["context"] = context.clone();
+                }
+                let path = format!("/api/apps/v1/messages/{id}");
+                answers.push((
+                    same(id, req(&router, "PATCH", &path, token, edit).await),
+                    same(
+                        id,
+                        req(&router, "POST", &format!("{path}/components"), token, parts).await,
+                    ),
+                    same(id, req(&router, "DELETE", &path, token, Value::Null).await),
+                ));
             }
-            let path = format!("/api/apps/v1/messages/{id}");
-            answers.push((
-                same(id, req(&router, "PATCH", &path, &access, edit).await),
-                same(
-                    id,
-                    req(
-                        &router,
-                        "POST",
-                        &format!("{path}/components"),
-                        &access,
-                        parts,
-                    )
-                    .await,
-                ),
-                same(
-                    id,
-                    req(&router, "DELETE", &path, &access, Value::Null).await,
-                ),
-            ));
+            assert!(
+                answers.iter().all(|a| a == &answers[0]),
+                "{context:?} {answers:?}"
+            );
+            assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
+            assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
+            assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
         }
-        assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
+    }
+
+    // Posting with a context that does not point at the target: a missing channel, a deleted channel, a
+    // private channel, an encrypted channel and another public channel answer the same (with and without a
+    // post ID), so the text does not tell whether the channel exists or what kind it is.
+    let deleted = channel(false).await;
+    sql(
+        &state,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&deleted],
+    )
+    .await?;
+    let encrypted = channel(true).await;
+    sql(
+        &state,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&encrypted],
+    )
+    .await?;
+    let elsewhere = channel(false).await;
+    let nowhere = Uuid::new_v4().to_string();
+    for with_id in [false, true] {
+        let mut answers = Vec::new();
+        for target in [&nowhere, &deleted, &private, &encrypted, &elsewhere] {
+            let mut body = json!({"channel_id":target,"content":"probe","context":context});
+            if with_id {
+                body["id"] = json!(Uuid::new_v4());
+            }
+            let (status, v) = req(&router, "POST", "/api/apps/v1/messages", &access, body).await;
+            answers.push((status, v["error"].clone(), v["code"].clone()));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
         assert!(
             answers.iter().all(|a| a == &answers[0]),
-            "{with_context} {answers:?}"
+            "{with_id} {answers:?}"
         );
-        assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
-        assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
     }
 
     // The bot's own post gets the channel's reason, for delete as for edit.
@@ -3636,6 +3702,57 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let (status, v) = pending.await?;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["data"]["id"], own.as_str(), "{v}");
+    // Concurrent posts with the same ID and a grant: the ones that lose the insert race read the stored post
+    // back after checking the grant in the same transaction. After the grant is revoked, no retry (single or
+    // concurrent) hands the stored post back.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, second) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let raced = Uuid::new_v4().to_string();
+    let body = json!({"id":raced,"channel_id":public,"content":"raced","context":{"grant_id":second["id"]}});
+    let burst = || {
+        futures_util::future::join_all((0..6).map(|_| {
+            let router = router.clone();
+            let access = access.clone();
+            let body = body.clone();
+            async move { req(&router, "POST", "/api/apps/v1/messages", &access, body).await }
+        }))
+    };
+    let first = burst().await;
+    assert!(
+        first
+            .iter()
+            .all(|(status, v)| *status == StatusCode::OK && v["data"]["id"] == raced.as_str()),
+        "{first:?}"
+    );
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!(
+            "/api/apps/v1/post-grants/{}",
+            second["id"].as_str().unwrap()
+        ),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let after = burst().await;
+    assert!(
+        after
+            .iter()
+            .all(|(status, v)| *status == StatusCode::FORBIDDEN && code(v) == "APP_GRANT_REVOKED"),
+        "{after:?}"
+    );
+
     // Once encrypted, neither the retry nor the delete hands anything back.
     sql(
         &state,
