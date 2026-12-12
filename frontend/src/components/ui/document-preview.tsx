@@ -145,7 +145,7 @@ function HtmlSection({ html, text }: { html: string; text: string }) {
           sandbox=""
           referrerPolicy="no-referrer"
           srcDoc={sandboxedHtmlDocument(html)}
-          className="h-[50dvh] w-full rounded border bg-white"
+          className="h-[50dvh] w-full rounded border bg-document"
         />
       )}
     </div>

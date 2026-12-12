@@ -23,6 +23,27 @@ function text(bytes: Uint8Array, type = "") {
     return new TextDecoder().decode(bytes);
   }
 }
+/** Decode an HTML file as browsers do: BOM, then the MIME charset, then `<meta>` in the first 1 KiB. */
+function htmlFileText(bytes: Uint8Array, type: string) {
+  const decode = (label: string) => {
+    try {
+      return new TextDecoder(label).decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return decode("utf-8")!;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode("utf-16le")!;
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode("utf-16be")!;
+  const declared = /charset\s*=\s*["']?([^\s;"']+)/i.exec(type)?.[1];
+  if (declared) {
+    const value = decode(declared);
+    if (value !== undefined) return value;
+  }
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
+  const meta = /<meta\b[^>]*?charset\s*=\s*["']?\s*([^\s"';>/]+)/i.exec(head)?.[1];
+  return (meta && decode(meta)) || decode("utf-8")!;
+}
 function section(name: string, value: string) {
   if (value.length > MAX_PREVIEW_TEXT) throw new PreviewLimitError();
   return { name, text: value };
@@ -60,8 +81,16 @@ function base64(bytes: Uint8Array) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-/** Point `cid:` references at the mail's own raster images as `data:` URLs (the frame fetches nothing else). */
-function inlineCidImages(html: string, files: { cid?: string; type: string; bytes: Uint8Array }[]) {
+/**
+ * Point `cid:` references in `src`/`background` attributes and CSS `url()` at the mail's own raster
+ * images as `data:` URLs (the frame fetches nothing else). Text such as "cid:logo" is left alone.
+ * Returns undefined when the expanded HTML would exceed the expanded-size limit, so that the
+ * caller shows the text form instead of copying large images once per reference.
+ */
+function inlineCidImages(
+  html: string,
+  files: { cid?: string; type: string; bytes: Uint8Array }[],
+): string | undefined {
   const images = new Map<string, string>();
   for (const file of files)
     if (file.cid && INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()))
@@ -70,15 +99,31 @@ function inlineCidImages(html: string, files: { cid?: string; type: string; byte
         `data:${file.type.toLowerCase()};base64,${base64(file.bytes)}`,
       );
   if (!images.size) return html;
-  return html.replace(/\bcid:([^"'\s)>]+)/gi, (match, id: string) => {
+  let length = html.length;
+  let exceeded = false;
+  const lookup = (id: string) => {
     let key = id;
     try {
       key = decodeURIComponent(id);
     } catch {
       /* Keep the raw id. */
     }
-    return images.get(key.toLowerCase()) ?? match;
-  });
+    const url = images.get(key.toLowerCase());
+    if (url) {
+      length += url.length - id.length - 4;
+      if (length > MAX_EXPANDED_BYTES) exceeded = true;
+    }
+    return url;
+  };
+  const replaceRef = (match: string, prefix: string, id: string) => {
+    if (exceeded) return match;
+    const url = lookup(id);
+    return url ? `${prefix}${url}` : match;
+  };
+  const result = html
+    .replace(/(\b(?:src|background)\s*=\s*["']?\s*)cid:([^"'\s>]+)/gi, replaceRef)
+    .replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef);
+  return exceeded ? undefined : result;
 }
 function address(value: Address): string {
   return value.group
@@ -300,7 +345,8 @@ export async function parseDocument(
       throw new PreviewLimitError();
     return { sections, files: [] };
   }
-  let value = text(bytes, contentType);
+  const isHtml = mime === "text/html" || ext === "html" || ext === "htm";
+  let value = isHtml ? htmlFileText(bytes, contentType) : text(bytes, contentType);
   if (mime === "application/json" || ext === "json") {
     try {
       value = JSON.stringify(JSON.parse(value), null, 2);

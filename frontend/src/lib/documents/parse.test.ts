@@ -139,3 +139,62 @@ it("keeps mail HTML for the sandboxed frame and inlines cid images", async () =>
   const sample = await parseDocument(await fixture("sample.eml"), "sample.eml", "message/rfc822");
   expect(sample.sections[0].html).toContain("<p>Hello from email.</p>");
 });
+
+it("decodes HTML files by BOM, MIME charset, then meta charset", async () => {
+  const sjis = Uint8Array.from([
+    ...new TextEncoder().encode('<meta charset="Shift_JIS"><p>'),
+    0x93,
+    0xfa,
+    0x96,
+    0x7b, // 日本 in Shift_JIS
+  ]);
+  const meta = await parseDocument(sjis, "a.html", "text/html");
+  expect(meta.sections[0].text).toContain("日本");
+  expect(meta.sections[0].html).toBe(meta.sections[0].text);
+  const mime = await parseDocument(
+    Uint8Array.from([0x93, 0xfa]),
+    "a.html",
+    "text/html; charset=Shift_JIS",
+  );
+  expect(mime.sections[0].text).toBe("日");
+  const bom = await parseDocument(
+    Uint8Array.from([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("日本")]),
+    "a.htm",
+    "text/html; charset=Shift_JIS",
+  );
+  expect(bom.sections[0].text).toContain("日本");
+});
+it("replaces only image references with cid images and respects the size limit", async () => {
+  const mail = (html: string, parts = 1) =>
+    [
+      "From: a@example.test",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/related; boundary="b"',
+      "",
+      "--b",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      html,
+      "--b",
+      "Content-Type: image/png",
+      "Content-ID: <logo>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      "A".repeat(parts),
+      "--b--",
+      "",
+    ].join("\r\n");
+  const parse = (eml: string) =>
+    parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822");
+  const text = await parse(
+    mail('<p>see cid:logo</p><img src="cid:logo"><div style="background:url(cid:logo)">'),
+  );
+  const html = text.sections[0].html!;
+  expect(html).toContain("<p>see cid:logo</p>");
+  expect(html.match(/data:image\/png;base64,/g)).toHaveLength(2);
+  // A large image referenced many times falls back to the text form.
+  const many = '<img src="cid:logo">'.repeat(400);
+  const big = await parse(mail(many, 160_000 * 4));
+  expect(big.sections[0].html).toBeUndefined();
+  expect(big.sections[0].text).toBe("");
+});

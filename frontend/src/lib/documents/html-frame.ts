@@ -5,10 +5,24 @@
 const HTML_FRAME_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 
+/** Elements that load or navigate to something, or script the page. Dropped from the rendered copy. */
+const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equiv]";
+
 /**
- * Build the `srcdoc` for an `<iframe sandbox="">`. The doctype and CSP come first so that
- * attachment markup cannot precede or remove them; the attachment's own doctype is then ignored.
+ * Build the `srcdoc` for an `<iframe sandbox="">`. An empty sandbox still lets a frame navigate
+ * itself, so link targets and `<meta http-equiv=refresh>` are removed from this rendered copy
+ * (the source view keeps the original). The doctype and CSP come first so that attachment
+ * markup cannot precede or replace them. `DOMParser` neither runs scripts nor fetches resources.
  */
 export function sandboxedHtmlDocument(html: string): string {
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${html}`;
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  parsed.querySelectorAll(REMOVED).forEach((element) => element.remove());
+  parsed.querySelectorAll("a, area").forEach((link) => {
+    for (const name of ["href", "xlink:href", "ping", "target"]) link.removeAttribute(name);
+  });
+  parsed.querySelectorAll("form, button, input").forEach((control) => {
+    for (const name of ["action", "formaction", "target", "formtarget"])
+      control.removeAttribute(name);
+  });
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${parsed.documentElement.outerHTML}`;
 }
