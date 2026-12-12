@@ -683,3 +683,83 @@ async fn a_cancelled_stop_token_prevents_new_exchanges() {
     assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
     server.verify().await;
 }
+
+/// 保存のコミットが応答だけを失って行に入った後、DB が使えないままメモリでさらに交換しても、
+/// DB が直ったら最新の資格情報を保存する（行の値を、置き換えられたものと取り違えない）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_chain_of_unsaved_exchanges_is_saved_over_a_lost_commit() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    fail_credential_writes(&pool).await;
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    token("zoo_rt_boot1", "zoo_at_new", "zoo_rt_new")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    token("zoo_rt_new", "zoo_at_newer", "zoo_rt_newer")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // R0 → R1 を交換したが、保存できなかった。
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (first, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    // 実際には R1 のコミットが成功していた（応答だけ失った）ことにする。障害は続いている。
+    replace_row_and_recover(&pool, "zoo_at_new", "zoo_rt_new").await;
+    sqlx::query("UPDATE zoobot_test_switch SET fail = true")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // DB が使えない（行ロックを待ちきれない）まま、R1 → R2 をメモリで交換する。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let (second, outcome) = store.refresh(&first, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    assert_eq!(second.refresh_token, "zoo_rt_newer");
+    holder.rollback().await.unwrap();
+
+    // DB が直ったら、行の R1 に R2 を上書きする。
+    sqlx::query("UPDATE zoobot_test_switch SET fail = false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.access_token, "zoo_at_newer");
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_newer");
+    assert!(!stored.rejected);
+    server.verify().await;
+}
+
+/// 保存できないうちに行が別の資格情報（bootstrap での置き換えなど）になったら、保存せずに行を残す。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn an_unsaved_credential_does_not_overwrite_a_replaced_row() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    fail_credential_writes(&pool).await;
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (_, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    replace_row_and_recover(&pool, "zoo_at_other", "zoo_rt_other").await;
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Superseded);
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_other");
+    assert!(!store.has_unsaved());
+    server.verify().await;
+}

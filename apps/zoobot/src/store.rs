@@ -80,8 +80,11 @@ pub enum Flushed {
 /// Zoo で交換したが、まだ DB に保存できていない資格情報。
 #[derive(Clone)]
 struct Unsaved {
-    /// 交換に使った（DB の行にあるはずの）更新トークン。行がこの値のままのときだけ上書きする。
-    replaces: String,
+    /// DB の行にありうる、`credentials` より前の更新トークン（古い順）。先頭は DB から読んで交換に
+    /// 使ったもの、続くのは保存できないまま、メモリでさらに交換したもの（保存のコミットが応答だけを
+    /// 失って行に入った可能性がある）。行がこのどれかのときだけ上書きする。DB が使えない間の更新の
+    /// 回数（アクセストークンの有効期間ごとに 1 回）だけ増え、保存できたら捨てる。
+    replaces: Vec<String>,
     credentials: Credentials,
     /// `credentials` を Zoo で受け取った時刻（UNIX 秒）。保存するときの `obtained_at` にする。
     obtained_at: i64,
@@ -390,7 +393,8 @@ impl Store {
             .is_some_and(|unsaved| unsaved.rejected)
     }
 
-    /// 保存できていない資格情報があれば、保存をやり直す。DB の行が交換に使った資格情報のままなら、
+    /// 保存できていない資格情報があれば、保存をやり直す。DB の行が交換の途中の更新トークン（交換に使ったもの
+    /// と、保存の応答を失ったかもしれないもの）のどれかなら、
     /// 別のプロセスが記録した `rejected_at`（使い切った更新トークンを送って拒まれた）があっても上書きする。
     /// 失敗したら資格情報は保存できていないまま残る。
     pub async fn flush_unsaved(&self) -> Result<Flushed, StoreError> {
@@ -410,7 +414,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let flushed = match self.lock(&mut tx).await? {
-            Some(stored) if stored.credentials.refresh_token == unsaved.replaces => {
+            Some(stored) if unsaved.replaces.contains(&stored.credentials.refresh_token) => {
                 self.write(&mut tx, &unsaved.credentials, Some(unsaved.obtained_at))
                     .await?;
                 if unsaved.rejected {
@@ -495,10 +499,14 @@ impl Store {
                                 return Err(error);
                             }
                         };
+                    // 交換に使った更新トークンも、保存のコミットが応答だけを失って行に入っているかも
+                    // しれないので、上書きしてよい値に残す。
+                    let mut replaces = pending.replaces;
+                    replaces.push(pending.credentials.refresh_token);
                     self.put(
                         &mut unsaved,
                         Some(Unsaved {
-                            replaces: pending.replaces,
+                            replaces,
                             credentials: credentials.clone(),
                             obtained_at: now_unix(),
                             rejected: false,
@@ -537,7 +545,7 @@ impl Store {
                 // Zoo では交換済み（古い更新トークンは使えない）。行ロックを放した後、別の接続でやり直す。
                 tracing::warn!(error = %error, "zoobot could not save its refreshed app credentials; retrying");
                 let pending = Unsaved {
-                    replaces: stored.credentials.refresh_token,
+                    replaces: vec![stored.credentials.refresh_token],
                     credentials: credentials.clone(),
                     obtained_at,
                     rejected: false,
@@ -591,7 +599,7 @@ impl Store {
                     self.put(
                         &mut unsaved,
                         Some(Unsaved {
-                            replaces: stored.credentials.refresh_token.clone(),
+                            replaces: vec![stored.credentials.refresh_token.clone()],
                             credentials: stored.credentials,
                             obtained_at: stored.obtained_at,
                             rejected: true,
