@@ -65,7 +65,9 @@ App の準備（Zoo の管理画面で行う）:
 
 1. 管理者が App を作る。manifest は `{"scopes": ["messages:read"], "events": ["message.created"], "transport": "websocket"}` から始め、機能を足す PR で広げる（manifest の変更は再承認が要り、再承認で資格情報は失効する。下の「資格情報が失効したとき」）。
 2. 審査に出して承認し、「トークンを発行」で access と refresh を受け取る（この画面でしか見られない）。
-3. zoo2-infra の Secret に入れ、Flux で反映する。`/healthz` が `connected` になれば完了。
+3. zoo2-infra の Secret に入れ、Flux で反映する。`/healthz` が `connected` になれば、Zoo への接続は完了。
+4. zoobot に投稿を受けさせるチャンネルで、App 詳細を開いて「このチャンネルに追加」する（[App・Bot 基盤](../../docs/apps.md)。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が要る）。Bot が参加していないチャンネルの `message.created` は配信されないので、接続できていても何も届かない。
+5. そのチャンネルに人が投稿し、zoobot のログに `zoobot received an event` が出て、`zoobot_events_total{result="acked"}` が増えることを確かめたら完了。
 
 ## ロールバック
 
@@ -115,7 +117,7 @@ App の準備（Zoo の管理画面で行う）:
 
 - 停止: `zoobot_socket_connected == 0 and on() zoobot_state{state="disabled"} == 0` が 10 分続く、または `up{job="zoobot"} == 0`（接続の設定が無い `disabled` は、意図して接続していないので除く）。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
 - 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
-- 更新トークンの残り: `zoobot_credential_refresh_expires_timestamp_seconds - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。
+- 更新トークンの残り: `(zoobot_credential_refresh_expires_timestamp_seconds > 0) - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。資格情報が無いとき（`disabled`・`no_credentials`）は値が 0 なので、`> 0` で判定から外す（資格情報が無いことは上の「資格情報・保存先」で検知する）。
 - ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。
 
 ログは、イベント ID・種類・チャンネル ID・操作者 ID だけを出し、本文・`data` の値・トークンは出しません。
@@ -128,7 +130,7 @@ App の無効化・再承認（manifest の変更）、更新トークンの期�
 2. zoo2-infra の `zoobot` Secret の bootstrap の 2 つを差し替え、Flux で反映し、Pod を起動し直す（Secret の変更だけでは Pod は起動し直さないので、Deployment の注釈を変えるなど、zoo2-infra の手順に従う）。
 3. zoobot は、拒否の記録と Secret の指紋の違いを見て、新しい値に置き換える。`/healthz` が `connected` になれば完了。
 
-更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）は、別の接続で数回やり直し、それでも保存できなければ、新しい資格情報をメモリで使い続けます（`zoobot_credentials_unsaved` が 1）。保存は 30 秒ごと・次の更新の前・次の接続の前にやり直し、DB の行が交換に使った資格情報のままなら上書きします（その間に別のプロセスが使用済みの更新トークンを送って `rejected_at` を記録していても上書きします）。保存できないまま zoobot のプロセスが止まると、メモリの資格情報は失われ、上の手順が要ります。
+更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）は、別の接続で数回やり直し、それでも保存できなければ、新しい資格情報をメモリで使い続けます（`zoobot_credentials_unsaved` が 1）。保存は 30 秒ごと・次の更新の前・次の接続の前にやり直し、DB の行が交換に使った資格情報のままなら上書きします（その間に別のプロセスが使用済みの更新トークンを送って `rejected_at` を記録していても上書きします）。DB に保存できないまま Zoo がメモリの更新トークンを拒んだ（App の無効化など）ときは、以後その更新トークンを送らずに `credentials_invalid` で待ち、DB が直ったら拒否（`rejected_at`）を記録します。保存できないまま zoobot のプロセスが止まると、メモリの資格情報は失われ、上の手順が要ります。
 
 **標準 App の再承認（後続の PR）との関係**: 後続の PR で、`system_key` の標準 App は、scope を狭めない再承認では資格情報を失効させないようにします。ただし再承認の待ち（`pending`）の間は、更新（`POST /api/apps/oauth/token`）が 401 になります（`backend/src/apps/oauth.rs` の更新は `a.status='installed'` の App だけを対象にする）。この 401 では更新トークンは使用済みにならず、承認の後なら使えるままですが、zoobot は 401 を「拒否」として `rejected_at` を記録し、以後その更新トークンを送らずに `credentials_invalid` で待ちます。manifest を変えるときは、`pending` の間にアクセストークンの期限（1 時間）が切れて更新が起きると、承認の後に新しいトークンを発行して bootstrap を差し替える手順が要ります（承認が期限より前に終われば、更新は起きず影響しません）。
 
@@ -158,6 +160,8 @@ make zoobot-it      # 実際の backend と Postgres を docker compose で起�
 - DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。鍵を変えて読めない行も、bootstrap で置き換える。
 - Zoo での交換の後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する（別のプロセスが記録した `rejected_at` も上書きする）。
 - 処理中の配信がある状態で停止すると、残りの ACK を Zoo に届けてから、上限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`）より早く止まる（モックの Zoo）。
+- 別のトランザクションが資格情報の行をロックしたまま起動しても、停止の通知ですぐに止まる。
+- 保存できていない資格情報を Zoo が拒んだら、以後は送り直さず、DB が直ったら拒否を記録する。
 - マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
 
 手で動かすときは、`make zoobot-it` と同じ compose で backend を起動し、開発用の認証で App を作ってトークンを発行し、環境変数を渡して `cargo run` します。CI は [CI zoobot](../../.github/workflows/ci-zoobot.yaml) です（check は DB なし、integration は Docker で上の統合テストと、配布するイメージの起動を確かめます）。

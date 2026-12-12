@@ -314,3 +314,64 @@ async fn replaces_credentials_that_the_current_key_cannot_decrypt() {
     assert_eq!(stored.credentials.access_token, "zoo_at_boot2");
     assert!(!stored.rejected);
 }
+
+/// DB に保存できていない資格情報を Zoo が拒んだら、以後は Zoo に送り直さず、DB が直ったら拒否を記録する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_rejected_unsaved_credential_is_not_retried_and_is_recorded_later() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    // 行の書き換えをすべて失敗させる（DB の障害）。
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_all() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_all BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_all()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    token("zoo_rt_boot1", "zoo_at_new", "zoo_rt_new")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // App の無効化などで、メモリの更新トークンを拒む（1 回だけ送られる）。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "disabled"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (credentials, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    let error = store.refresh(&credentials, &exchange).await.unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert!(store.unsaved_rejected().await);
+    assert_eq!(store.unsaved_credentials().await, None);
+    // 拒まれた後は、Zoo に送らずに 401 を返す。
+    let again = store.refresh(&credentials, &exchange).await.unwrap_err();
+    assert_eq!(again.status(), Some(401));
+
+    sqlx::query("DROP TRIGGER zoobot_test_fail_all ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert!(stored.rejected);
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    assert!(!store.unsaved_rejected().await);
+    server.verify().await;
+}

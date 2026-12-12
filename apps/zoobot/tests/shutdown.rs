@@ -128,3 +128,54 @@ async fn stopping_delivers_the_pending_acks_before_the_grace_period() {
     // 上限（20 秒）いっぱいは待たない。残りの ACK は 1.1 秒の窓 1〜2 つで送り終わる。
     assert!(took < Duration::from_secs(5), "stopping took {took:?}");
 }
+
+/// 別のトランザクションが資格情報の行をロックしたまま起動しても、停止の通知ですぐに止まる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn stops_while_waiting_for_the_credentials_row_lock() {
+    let (socket_url, _) = socket_server().await;
+    let zoo = zoo(&socket_url).await;
+    let database = common::fresh_database().await;
+    // 一度起動して行を作る。
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(
+        common::config(&zoo.uri(), &database, Some(("zoo_at_boot", "zoo_rt_boot"))),
+        shutdown.clone(),
+    )
+    .await
+    .unwrap();
+    common::wait_for_status(running.http_addr, "connected").await;
+    shutdown.cancel();
+    running.wait().await.unwrap();
+
+    // 行をロックしたままにする。
+    let pool = sqlx::PgPool::connect(&database).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(
+        common::config(&zoo.uri(), &database, Some(("zoo_at_boot", "zoo_rt_boot"))),
+        shutdown.clone(),
+    )
+    .await
+    .unwrap();
+    common::wait_for_status(running.http_addr, "starting").await;
+    // bootstrap の確認（`SELECT … FOR UPDATE`）がロックを待っている。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stopping = Instant::now();
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), running.wait())
+        .await
+        .expect("zoobot stops while waiting for the lock")
+        .unwrap();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(7),
+        "stopping took {:?}",
+        stopping.elapsed()
+    );
+    holder.rollback().await.unwrap();
+}

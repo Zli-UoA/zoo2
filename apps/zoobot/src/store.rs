@@ -78,6 +78,9 @@ struct Unsaved {
     /// 交換に使った（DB の行にあるはずの）更新トークン。行がこの値のままのときだけ上書きする。
     replaces: String,
     credentials: Credentials,
+    /// DB が使えない間に、Zoo がこの資格情報の更新トークンを拒んだ（401）。以後は Zoo に送らず、
+    /// 保存のときに `rejected_at` を記録する。
+    rejected: bool,
 }
 
 /// bootstrap（Secret）の扱いの結果。
@@ -265,12 +268,23 @@ impl Store {
     }
 
     /// Zoo で交換したが保存できていない資格情報（あれば）。DB の値は交換済みで使えないので、こちらを使う。
+    /// Zoo が拒んだもの（[`Store::unsaved_rejected`]）は返さない。
     pub async fn unsaved_credentials(&self) -> Option<Credentials> {
         self.unsaved
             .lock()
             .await
             .as_ref()
+            .filter(|unsaved| !unsaved.rejected)
             .map(|unsaved| unsaved.credentials.clone())
+    }
+
+    /// 保存できていない資格情報を、Zoo が拒んだ（新しい bootstrap が要る）か。
+    pub async fn unsaved_rejected(&self) -> bool {
+        self.unsaved
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|unsaved| unsaved.rejected)
     }
 
     /// 保存できていない資格情報があれば、保存をやり直す。DB の行が交換に使った資格情報のままなら、
@@ -295,6 +309,13 @@ impl Store {
         let flushed = match self.lock(&mut tx).await? {
             Some(stored) if stored.credentials.refresh_token == unsaved.replaces => {
                 self.write(&mut tx, &unsaved.credentials).await?;
+                if unsaved.rejected {
+                    sqlx::query(
+                        "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 Flushed::Saved
             }
             _ => Flushed::Superseded,
@@ -339,15 +360,30 @@ impl Store {
                 Err(error) => {
                     tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
                     // DB が使えないまま。メモリの資格情報で更新を続ける（保存先の行は変わっていない）。
+                    // Zoo が拒んだ後は、同じ更新トークンを送り直さない。
+                    if pending.rejected {
+                        return Err(rejected());
+                    }
                     if pending.credentials.access_token != stale.access_token {
                         return Ok((pending.credentials, Refreshed::Adopted));
                     }
-                    let credentials = exchange
-                        .exchange(&pending.credentials.refresh_token)
-                        .await?;
+                    let credentials =
+                        match exchange.exchange(&pending.credentials.refresh_token).await {
+                            Ok(credentials) => credentials,
+                            Err(error) => {
+                                if error.status() == Some(401) {
+                                    *unsaved = Some(Unsaved {
+                                        rejected: true,
+                                        ..pending
+                                    });
+                                }
+                                return Err(error);
+                            }
+                        };
                     *unsaved = Some(Unsaved {
                         replaces: pending.replaces,
                         credentials: credentials.clone(),
+                        rejected: false,
                     });
                     return Ok((credentials, Refreshed::Unsaved));
                 }
@@ -381,6 +417,7 @@ impl Store {
                 let pending = Unsaved {
                     replaces: stored.credentials.refresh_token,
                     credentials: credentials.clone(),
+                    rejected: false,
                 };
                 for delay in SAVE_RETRY_DELAYS {
                     tokio::time::sleep(delay).await;
