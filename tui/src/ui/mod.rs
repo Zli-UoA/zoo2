@@ -6,6 +6,7 @@ mod devices_view;
 mod e2ee_chat;
 mod emoji_cache;
 pub mod encryption;
+mod forwards;
 mod global_search;
 mod links;
 mod timeline;
@@ -1382,6 +1383,7 @@ mod tests {
                 fixture.api_base_url.clone(),
                 fixture.credentials.clone(),
                 Me {
+                    is_admin: false,
                     id: "u1".into(),
                     user_name: "alice".into(),
                     display_name: "Alice".into(),
@@ -1445,6 +1447,7 @@ mod tests {
             fixture.api_base_url.clone(),
             fixture.credentials.clone(),
             Me {
+                is_admin: false,
                 id: "u1".into(),
                 user_name: "alice".into(),
                 display_name: "Alice".into(),
@@ -1498,6 +1501,7 @@ mod tests {
             fixture.api_base_url.clone(),
             fixture.credentials.clone(),
             Me {
+                is_admin: false,
                 id: "u1".into(),
                 user_name: "alice".into(),
                 display_name: "Alice".into(),

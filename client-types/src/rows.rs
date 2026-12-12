@@ -16,6 +16,10 @@ pub trait FromRow: Sized {
 pub struct Channel {
     pub id: String,
     pub channel_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posting_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_user_id: Option<String>,
     pub description: Option<String>,
     pub is_private: bool,
     #[serde(default)]
@@ -254,6 +258,8 @@ impl FromRow for Channel {
         Ok(Self {
             id: text(row, "id")?,
             channel_name: text(row, "channel_name")?,
+            posting_policy: opt_text(row, "posting_policy"),
+            created_user_id: opt_text(row, "created_user_id"),
             description: opt_text(row, "description"),
             is_private: boolean(row, "is_private")?,
             is_nsfw: opt_boolean(row, "is_nsfw")?.unwrap_or(false),

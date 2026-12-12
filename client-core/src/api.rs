@@ -679,6 +679,32 @@ impl ApiClient {
             .await
     }
 
+    /// Slack と旧クライアントの転送元を、閲覧権限を確認して一括取得する。
+    pub async fn resolve_forwards(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Value>> {
+        #[derive(Deserialize)]
+        struct Response {
+            data: Items,
+        }
+        #[derive(Deserialize)]
+        struct Items {
+            items: std::collections::HashMap<String, Value>,
+        }
+        let response: Response = self
+            .send_with_timeout(
+                Method::POST,
+                "/api/messages/forwards/resolve",
+                Some(json!({"ids": ids})),
+                Some(std::time::Duration::from_secs(10)),
+            )
+            .await?
+            .json()
+            .await?;
+        Ok(response.data.items)
+    }
+
     /// 返信を送り、サーバーが確定した親 ID も返す。移行中は子スレッドへの返信が
     /// 最上位の親へ正規化されるため、呼び出し側は表示先をこの親へ移す。
     pub async fn send_reply(
@@ -1191,6 +1217,29 @@ mod tests {
             .unwrap();
         assert_eq!(txid.as_deref(), Some("7"));
         assert_eq!(parent.as_deref(), Some("root"));
+    }
+
+    #[tokio::test]
+    async fn resolves_forward_sources_in_one_authenticated_batch() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/messages/forwards/resolve"))
+            .and(header("X-Dev-User", "u1"))
+            .and(body_json(json!({"ids":["a","b"]})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data":{"items":{
+                    "a":{"status":"unavailable"},"b":{"status":"deleted"}
+                }}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let items = client(&server)
+            .resolve_forwards(&["a".into(), "b".into()])
+            .await
+            .unwrap();
+        assert_eq!(items["a"]["status"], "unavailable");
+        assert_eq!(items["b"]["status"], "deleted");
     }
 
     #[tokio::test]

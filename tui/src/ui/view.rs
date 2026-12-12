@@ -35,6 +35,7 @@ const HIGHLIGHT: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
     app.links.visible.clear();
+    app.forwards.visible.clear();
     app.parsed_links.next_frame();
     // 書式バーは、狭い端末では折り返して、全項目が見えるだけの行数を取る。
     let bar_lines = if app.mode == Mode::Insert && app.format_bar {
@@ -107,6 +108,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_recipients(frame, app, scroll);
         }
         Mode::GlobalSearch => draw_global_search(frame, app),
+        Mode::Forward(form) => draw_forward(frame, app, form),
         Mode::Links { targets, index } => {
             // 一覧に出した行き先は取得する（本文ごとの取得の上限を超えたリンクも分かるように）。
             let shown = draw_links(frame, app, targets, *index);
@@ -821,6 +823,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         reply_counts: Some(&counts),
         reactions: &reactions,
         links: Some(&body_links),
+        forward: Some(&|id| app.forward_view(id, now, &cache)),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -831,13 +834,22 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let near = near_links(app, &built, scroll, height);
     app.links.visible.extend(near);
+    if !encrypted {
+        app.forwards.visible.extend(near_forwards(
+            &app.store,
+            &channel_id,
+            &built,
+            scroll,
+            height,
+        ));
+    }
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
-        && !matches!(app.mode, Mode::Links { .. })
+        && !matches!(app.mode, Mode::Links { .. } | Mode::Forward(_))
         && !app.devices.has_open_verification()
     {
         app.newest_shown = built
@@ -871,6 +883,78 @@ fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<
         .collect()
 }
 
+fn near_forwards(
+    store: &crate::store::Store,
+    channel: &str,
+    built: &Timeline,
+    scroll: usize,
+    height: usize,
+) -> Vec<String> {
+    let near = scroll.saturating_sub(height / 2)..scroll + height + height / 2;
+    built
+        .ranges
+        .iter()
+        .filter(|(_, range)| range.start < near.end && range.end > near.start)
+        .filter_map(|(id, _)| store.message(channel, id))
+        .flat_map(super::forwards::sources)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn draw_forward(frame: &mut Frame, app: &App, form: &super::forwards::Form) {
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let destinations = app.forward_destinations(&form.query);
+    let mut lines = Vec::new();
+    if let Some(id) = &form.destination {
+        let label = destinations
+            .iter()
+            .find(|(dest, _)| dest == id)
+            .map_or("転送できません", |(_, label)| label.as_str());
+        lines.push(Line::from(format!("転送先  {}", sanitize_display(label))));
+        let view = app.link_view(&form.source, Instant::now(), &DrawCache::default());
+        lines.extend(timeline::embed_lines(&view, width));
+        lines.push(Line::from("コメント（任意）"));
+        let comment = format!("{}▏", form.comment);
+        let wrapped: Vec<_> = comment
+            .split('\n')
+            .flat_map(|line| timeline::wrap(Line::from(sanitize_display(line).into_owned()), width))
+            .collect();
+        let room = usize::from(frame.area().height)
+            .saturating_sub(lines.len() + 4)
+            .max(1);
+        let skip = wrapped.len().saturating_sub(room);
+        lines.extend(wrapped.into_iter().skip(skip));
+        lines.push(Line::styled(
+            if form.sending {
+                "転送中…"
+            } else {
+                "Enter: 転送する / Esc: 転送先に戻る"
+            },
+            DIM,
+        ));
+    } else {
+        lines.push(Line::from(format!(
+            "転送先を検索  {}▏",
+            sanitize_display(&form.query)
+        )));
+        let room = usize::from(frame.area().height).saturating_sub(5).max(1);
+        if destinations.is_empty() {
+            lines.push(Line::from("転送先がありません"));
+        }
+        for (i, (_, label)) in destinations
+            .iter()
+            .enumerate()
+            .skip(form.index.saturating_sub(room - 1))
+            .take(room)
+        {
+            let marker = if form.index == i { "▶ " } else { "  " };
+            lines.push(Line::from(format!("{marker}{}", sanitize_display(label))));
+        }
+        lines.push(Line::styled("↑ ↓: 選ぶ / Enter: 次へ / Esc: 閉じる", DIM));
+    }
+    draw_popup(frame, "メッセージを転送", lines);
+}
+
 /// 選択中のメッセージにリンクがいくつもあるとき、開くものを選ぶ。返すのは、出した候補の取得が要る
 /// リンク先。
 fn draw_links(
@@ -886,13 +970,27 @@ fn draw_links(
     let room = usize::from(frame.area().height).saturating_sub(4).max(1);
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2));
     let first = index.saturating_sub(room - 1);
+    let mut requests = Vec::new();
     let mut lines: Vec<Line<'static>> = targets
         .iter()
         .enumerate()
         .skip(first)
         .take(room)
         .map(|(i, target)| {
-            let view = app.link_view(target, now, &cache);
+            // 転送元は一括解決済みなので、リンク選択のためだけに Shape を開かない。
+            let view = if let Some(id) = target.linked_message_id()
+                && app
+                    .forwards
+                    .get(id, now)
+                    .and_then(super::forwards::Source::target)
+                    .as_ref()
+                    == Some(target)
+            {
+                app.forward_view(id, now, &cache)
+            } else {
+                requests.extend(app.link_key(target));
+                app.link_view(target, now, &cache)
+            };
             let label = view
                 .inline
                 .or_else(|| view.header.first().map(|line| line.to_string()))
@@ -910,12 +1008,7 @@ fn draw_links(
     lines.push(Line::from(""));
     lines.push(Line::styled("j k: 選ぶ / Enter: 開く / Esc: 閉じる", DIM));
     draw_popup(frame, "リンクを開く", lines);
-    targets
-        .iter()
-        .skip(first)
-        .take(room)
-        .filter_map(|target| app.link_key(target))
-        .collect()
+    requests
 }
 
 fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -999,6 +1092,7 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         reply_counts: Some(&reply_counts),
         reactions: &reactions,
         links: Some(&body_links),
+        forward: Some(&|id| app.forward_view(id, now, &cache)),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -1009,6 +1103,15 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let near = near_links(app, &built, scroll, height);
     app.links.visible.extend(near);
+    if !encrypted {
+        app.forwards.visible.extend(near_forwards(
+            &app.store,
+            &channel_id,
+            &built,
+            scroll,
+            height,
+        ));
+    }
     if let Some(thread) = app.thread.as_mut() {
         thread.scroll = scroll;
         thread.inner_scroll = inner_scroll;
@@ -1431,6 +1534,7 @@ const HELP: &[(&str, &str)] = &[
     ("Enter", "チャンネルを開く / スレッドを開く"),
     ("Esc", "選択を外す / スレッドを閉じる"),
     ("o", "選択中のメッセージのリンクを開く"),
+    ("f", "選択中のメッセージを転送する"),
     ("i", "書く (スレッドでは返信)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
     ("e", "自分のメッセージを編集"),
@@ -1751,6 +1855,7 @@ mod tests {
         let credentials = Credentials::Dev("u1".into());
         let api = ApiClient::new(http.clone(), &base, credentials.clone());
         let me = Me {
+            is_admin: false,
             id: "u1".into(),
             user_name: "alice".into(),
             display_name: "Alice".into(),
@@ -2098,6 +2203,121 @@ mod tests {
         app
     }
 
+    #[tokio::test]
+    async fn forwarding_sends_one_post_and_keeps_the_draft() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut app = app_with_link("転送元の本文");
+        app.api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Dev("u1".into()),
+        );
+        app.composer.insert_str("下書き");
+        press(&mut app, KeyCode::Char('f'));
+        assert!(render(&mut app).contains("転送先を検索"));
+        assert_eq!(app.forward_destinations("").len(), 1);
+        app.on_terminal_event(Event::Paste("gene".into()));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app).contains("コメント（任意）"));
+        app.on_terminal_event(Event::Paste("  確認\nお願いします ".into()));
+        let Mode::Forward(form) = &app.mode else {
+            panic!("転送画面")
+        };
+        let id = form.request_id.clone();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests[0].body_json::<Value>().unwrap(),
+            json!({
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\nお願いします"
+            })
+        );
+        app.on_app_event(AppEvent::ForwardSent(id, true));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.composer.lines(), ["下書き"]);
+    }
+
+    #[tokio::test]
+    async fn forwarding_a_reply_preserves_its_thread_and_checks_the_destination_again() {
+        let mut app = app_with_link("");
+        let reply = app.store.message("c1", "r1").unwrap();
+        let form = crate::ui::forwards::Form::new(reply);
+        assert_eq!(
+            form.content("https://zoo.test/").unwrap(),
+            "https://zoo.test/channels/c1?thread=m1&message=r1"
+        );
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        app.on_shape(ShapeEvent::Batch(ShapeId::Channels,batch(vec![("c1",json!({"id":"c1","channel_name":"general","is_private":"f","posting_policy":"managers","created_user_id":"u2"}))])));
+        assert!(app.forward_destinations("").is_empty());
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode,Mode::Forward(form) if !form.sending));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[tokio::test]
+    async fn legacy_forwards_share_link_cards_and_ignore_late_results_after_focus_loss() {
+        use crate::ui::forwards::Source;
+        let mut app = app_with_link("");
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let missing = "12345678-1234-1234-1234-123456789def";
+        app.on_shape(ShapeEvent::Batch(ShapeId::Messages("c1".into()),batch(vec![
+            ("l1",json!({"id":"l1","user_id":"u1","channel_id":"c1","created_at":"2026-11-01 03:05:00","forwarded_message_ids":[id,missing]}))
+        ])));
+        assert!(render(&mut app).contains("リンク先を読み込み中"));
+        assert_eq!(app.forwards.visible.len(), 2);
+        let found = || {
+            Source::decode(
+                &json!({"id":id,"status":"ok","user_id":"u2","channel_id":"c2","created_at":"2026-11-01 02:00:00","content":"**転送された本文**"}),
+            )
+        };
+        app.on_app_event(AppEvent::Forwards(
+            0,
+            vec![
+                (id.into(), found()),
+                (
+                    missing.into(),
+                    Source::decode(&json!({"status":"unavailable"})),
+                ),
+            ],
+        ));
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("┃ #secret") && screen.contains("┃ 転送された本文"),
+            "{screen}"
+        );
+        assert!(screen.contains("メッセージが見つかりません"), "{screen}");
+        assert!(app.links.visible.is_empty());
+        app.on_terminal_event(Event::FocusLost);
+        render(&mut app);
+        app.on_app_event(AppEvent::Forwards(0, vec![(id.into(), found())]));
+        assert!(!render(&mut app).contains("転送された本文"));
+        app.on_terminal_event(Event::FocusGained);
+        app.on_app_event(AppEvent::Forwards(1, vec![(id.into(), found())]));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.selected.as_deref(), Some(id));
+    }
+
     fn linked_row(app: &mut App, content: &str, extra: Value) {
         let mut row = json!({ "id": "s1", "user_id": "u2", "channel_id": "c2", "content": content,
                               "created_at": "2026-11-01 02:00:00" });
@@ -2192,7 +2412,7 @@ mod tests {
         let link = "http://127.0.0.1:9/channels/hidden?message=s1";
         let mut app = app_with_link(link);
         let screen = render(&mut app);
-        assert!(screen.contains("┃ メッセージを表示できません"), "{screen}");
+        assert!(screen.contains("┃ メッセージが見つかりません"), "{screen}");
         assert!(screen.contains(link), "{screen}");
         assert!(app.links.visible.is_empty());
         press(&mut app, KeyCode::Char('o'));
@@ -2200,7 +2420,7 @@ mod tests {
         assert!(screen.contains(link));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2249,7 +2469,7 @@ mod tests {
         assert_eq!(app.selected.as_deref(), Some("l1"));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2323,12 +2543,12 @@ mod tests {
         for _ in 0..4 {
             press(&mut app, KeyCode::Char('j'));
         }
-        assert!(render(&mut app).contains("5. メッセージを表示できません"));
+        assert!(render(&mut app).contains("5. メッセージが見つかりません"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c1"));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2363,7 +2583,7 @@ mod tests {
         assert_eq!(app.thread.as_ref().unwrap().selected, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2499,7 +2719,7 @@ mod tests {
             batch(Vec::new()),
         ));
         assert_eq!(app.selected, None);
-        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+        assert_eq!(notice(&app), Some("メッセージが見つかりません"));
     }
 
     #[tokio::test]
@@ -2520,7 +2740,7 @@ mod tests {
             batch(Vec::new()),
         ));
         assert_eq!(app.selected, None);
-        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+        assert_eq!(notice(&app), Some("メッセージが見つかりません"));
     }
 
     #[tokio::test]
@@ -2551,7 +2771,7 @@ mod tests {
         assert_eq!(app.selected, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 

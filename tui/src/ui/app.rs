@@ -15,12 +15,12 @@ use zoo2_client_core::{
     poll::PollGate,
 };
 
-use super::compose_format;
 use super::e2ee_chat::{
     self, ChannelEncryption, CreateForm, CreateKind, Decryptions, RowKey, Shown,
 };
 use super::global_search::{self, GlobalSearch};
 use super::links::{BodyLinks, DrawCache, LinkView};
+use super::{compose_format, forwards};
 use crate::{
     api::{ApiClient, Me, NotificationLevel, ReadState, ThreadSummary, TypingUser, stale_revision},
     e2ee::{
@@ -73,6 +73,8 @@ enum SyncWait {
 /// 非同期の API 呼び出しから画面に返す結果。
 #[derive(Debug)]
 pub enum AppEvent {
+    Forwards(u64, Vec<(String, forwards::Source)>),
+    ForwardSent(String, bool),
     Notice(String),
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
@@ -260,6 +262,7 @@ struct FormatUndo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
+    Forward(forwards::Form),
     Normal,
     /// 入力欄に書いている。
     Insert,
@@ -421,6 +424,7 @@ pub struct App {
     typing_poll: PollGate,
     /// 本文のアプリ内リンクの、リンク先の取得。
     pub links: LinkedCache,
+    pub(super) forwards: forwards::Cache,
     pub(super) parsed_links: super::links::ParsedLinks,
     /// リンクで開いた、まだ同期していない行き先。返信と分かればスレッドを開く。
     pending_link: Option<PendingLink>,
@@ -550,6 +554,7 @@ impl App {
             known_encrypted_store: None,
             known_encrypted_in_flight: false,
             links: Default::default(),
+            forwards: Default::default(),
             parsed_links: Default::default(),
             pending_link: None,
             sync_waits: HashMap::new(),
@@ -825,6 +830,22 @@ impl App {
 
     pub fn on_app_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::Forwards(generation, items) => {
+                self.forwards.apply(generation, items, Instant::now())
+            }
+            AppEvent::ForwardSent(request, ok) => {
+                if let Mode::Forward(form) = &mut self.mode
+                    && form.request_id == request
+                {
+                    form.sending = false;
+                    if ok {
+                        self.mode = Mode::Normal;
+                        self.notify("メッセージを転送しました");
+                    } else {
+                        self.notify("転送できませんでした。もう一度お試しください");
+                    }
+                }
+            }
             AppEvent::AccountProfiles(profiles) => {
                 self.store.account_profiles = profiles;
             }
@@ -1794,6 +1815,7 @@ impl App {
                 self.emoji_poll.wake();
                 self.typing_poll.wake();
             } else {
+                self.forwards.clear();
                 self.stop_typing();
                 self.typing.clear();
             }
@@ -1819,6 +1841,7 @@ impl App {
         }
         match self.mode.clone() {
             Mode::Normal => self.on_normal_key(key),
+            Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Insert => self.on_insert_key(key),
             Mode::ConfirmDelete { message_id } => {
@@ -1954,6 +1977,7 @@ impl App {
             KeyCode::Char('S') => self.mode = Mode::GlobalSearch,
             KeyCode::Char('R') => self.restore_failed_draft(),
             KeyCode::Char('u') => self.reopen_thread(),
+            KeyCode::Char('f') => self.start_forward(),
             KeyCode::Char('o') => self.open_link(),
             KeyCode::Char('c') => self.mode = Mode::Create(CreateForm::channel()),
             KeyCode::Char('m') => self.mode = Mode::Create(CreateForm::dm()),
@@ -2291,6 +2315,12 @@ impl App {
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
     /// 取り違えないよう無視する。
     fn on_paste(&mut self, text: &str) {
+        if let Mode::Forward(form) = &mut self.mode {
+            if !form.sending {
+                form.edit(Some(text));
+            }
+            return;
+        }
         if self.mode == Mode::Encryption {
             self.encryption.on_paste(text);
             return;
@@ -2451,6 +2481,9 @@ impl App {
 
     /// 直近の描画で画面の近くに出ていたリンク先を取得し、使わなくなった取得と購読をやめる。
     pub fn sync_links(&mut self) {
+        if self.terminal_active {
+            self.forwards.sync(&self.api, &self.app_tx, Instant::now());
+        }
         let (http, base, credentials, tx) = (
             self.http.clone(),
             self.api_base_url.clone(),
@@ -2538,12 +2571,21 @@ impl App {
         now: Instant,
         cache: &DrawCache,
     ) -> LinkState<'_> {
-        let channel = self.store.channel(&target.channel_id);
         let fetch = target
             .linked_message_id()
             .map_or(LinkedFetch::Missing, |message_id| {
                 self.linked_fetch(&target.channel_id, message_id, now)
             });
+        self.link_state_with(target, &fetch, cache)
+    }
+
+    fn link_state_with(
+        &self,
+        target: &LinkTarget,
+        fetch: &LinkedFetch,
+        cache: &DrawCache,
+    ) -> LinkState<'_> {
+        let channel = self.store.channel(&target.channel_id);
         // 暗号化の扱いは、サーバーの `encrypted` だけで決めない（記録、`edm:` の名前、読み込み済みの
         // 暗号文の行）。
         let has_ciphertext = self.linked_ciphertext(&target.channel_id, cache);
@@ -2565,10 +2607,39 @@ impl App {
             target,
             channel,
             self.store.is_synced(&ShapeId::Channels),
-            &fetch,
+            fetch,
             encrypted,
             check,
         )
+    }
+
+    pub(super) fn forward_view(&self, id: &str, now: Instant, cache: &DrawCache) -> LinkView {
+        let state = match self.forwards.get(id, now) {
+            None => LinkState::Loading,
+            Some(source) => {
+                if let Some(target) = source.target() {
+                    if self.current.as_deref() == Some(&target.channel_id) {
+                        return self.link_view(&target, now, cache);
+                    }
+                    let mut state = self.link_state_with(&target, &source.fetch, cache);
+                    if let LinkState::Message { preview, .. } = &mut state
+                        && matches!(preview.body, links::PreviewBody::Empty)
+                    {
+                        if source.nested {
+                            preview.body = links::PreviewBody::Forwarded;
+                        } else if source.attachments > 0 {
+                            preview.body = links::PreviewBody::Attachments(source.attachments);
+                        }
+                    }
+                    state
+                } else if matches!(source.fetch, LinkedFetch::Missing) {
+                    LinkState::Unavailable { message: true }
+                } else {
+                    LinkState::Failed
+                }
+            }
+        };
+        super::links::view(&state, &self.store)
     }
 
     /// リンク先の表示。同じ行き先は、1 回の描画で一度だけ解く。
@@ -2604,6 +2675,116 @@ impl App {
         result
     }
 
+    fn can_forward(&self, channel: &str, id: &str) -> bool {
+        (!self.known_encrypted_unreadable || self.known_encrypted_loaded)
+            && self
+                .store
+                .channel(channel)
+                .is_some_and(|c| c.deleted_at.is_none())
+            && !self.channel_encryption(channel).treat_as_encrypted()
+            && self.store.message(channel, id).is_some_and(|m| {
+                m.deleted_at.is_none() && m.ciphertext.is_none() && m.epoch.is_none()
+            })
+    }
+
+    fn start_forward(&mut self) {
+        let Some((channel, id)) = self.focused_message() else {
+            self.notify("転送するメッセージを j / k で選んでください");
+            return;
+        };
+        if !self.can_forward(&channel, &id) {
+            self.notify("このメッセージは転送できません");
+        } else if let Some(message) = self.store.message(&channel, &id) {
+            self.mode = Mode::Forward(forwards::Form::new(message));
+        }
+    }
+
+    pub(super) fn forward_destinations(&self, query: &str) -> Vec<(String, String)> {
+        let query = query.trim().to_lowercase();
+        self.store
+            .channels()
+            .into_iter()
+            .filter(|channel| {
+                channel.archive_at.is_none()
+                    && self.store.channel_user(&channel.id, &self.me.id).is_some()
+                    && (channel.posting_policy.as_deref() != Some("managers")
+                        || self.me.is_admin
+                        || channel.created_user_id.as_deref() == Some(&self.me.id))
+                    && !self.channel_encryption(&channel.id).treat_as_encrypted()
+            })
+            .filter_map(|channel| {
+                let label = self.store.channel_label(channel, &self.me.id);
+                label
+                    .to_lowercase()
+                    .contains(&query)
+                    .then(|| (channel.id.clone(), label))
+            })
+            .collect()
+    }
+
+    fn on_forward_key(&mut self, key: KeyEvent, mut form: forwards::Form) {
+        if form.sending {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc if form.destination.is_some() => form.destination = None,
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                return;
+            }
+            KeyCode::Up if form.destination.is_none() => form.index = form.index.saturating_sub(1),
+            KeyCode::Down if form.destination.is_none() => {
+                form.index = (form.index + 1).min(
+                    self.forward_destinations(&form.query)
+                        .len()
+                        .saturating_sub(1),
+                )
+            }
+            KeyCode::Char(c) => form.edit(Some(&c.to_string())),
+            KeyCode::Backspace => form.edit(None),
+            KeyCode::Enter => {
+                let destinations = self.forward_destinations(&form.query);
+                if let Some(destination) = &form.destination {
+                    if !destinations.iter().any(|(id, _)| id == destination)
+                        || !self.can_forward(
+                            &form.source.channel_id,
+                            form.source.message_id.as_deref().unwrap_or_default(),
+                        )
+                    {
+                        self.notify("転送元と転送先を確認してください");
+                        return;
+                    }
+                    let Some(content) = form
+                        .content(&self.api_base_url)
+                        .filter(|body| body.chars().count() <= 40000)
+                    else {
+                        self.notify("リンクとコメントは合わせて40000文字までです");
+                        return;
+                    };
+                    let (api, tx, id, destination) = (
+                        self.api.clone(),
+                        self.app_tx.clone(),
+                        form.request_id.clone(),
+                        destination.clone(),
+                    );
+                    form.sending = true;
+                    tokio::spawn(async move {
+                        let ok = api
+                            .send_message(&id, &destination, &content, None)
+                            .await
+                            .is_ok();
+                        let _ = tx.send(AppEvent::ForwardSent(id, ok));
+                    });
+                } else if let Some((id, _)) = destinations.get(form.index) {
+                    form.destination = Some(id.clone());
+                    form.request_id = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Forward(form);
+    }
+
     /// 選択中のメッセージのアプリ内リンクを開く。いくつもあれば、選ぶ画面を出す。
     fn open_link(&mut self) {
         let Some((channel_id, message_id)) = self.focused_message() else {
@@ -2625,6 +2806,19 @@ impl App {
         for (_, target) in links::app_links(body, &self.api_base_url) {
             if !targets.contains(&target) {
                 targets.push(target);
+            }
+        }
+        if !encrypted {
+            let now = Instant::now();
+            for id in forwards::sources(message) {
+                if let Some(target) = self
+                    .forwards
+                    .get(id, now)
+                    .and_then(forwards::Source::target)
+                    && !targets.contains(&target)
+                {
+                    targets.push(target);
+                }
             }
         }
         match targets.len() {
@@ -2664,7 +2858,7 @@ impl App {
             .is_none_or(|channel| channel.deleted_at.is_some())
         {
             self.notify(if target.linked_message_id().is_some() {
-                "メッセージを表示できません"
+                "メッセージが見つかりません"
             } else {
                 "チャンネルを表示できません"
             });
@@ -2687,7 +2881,7 @@ impl App {
             self.link_state(&target, now, &DrawCache::default()),
             LinkState::Unavailable { .. }
         ) {
-            self.notify("メッセージを表示できません");
+            self.notify("メッセージが見つかりません");
             return;
         }
         let found_parent = match self.linked_fetch(&target.channel_id, &message_id, now) {
@@ -2793,7 +2987,7 @@ impl App {
                         None => self.selected = None,
                     }
                 }
-                self.notify("メッセージを表示できません");
+                self.notify("メッセージが見つかりません");
             }
             // 返信なら、実際の親のスレッドを開く（`?thread=` が違っていても）。
             Some(Some(parent_id))
@@ -4416,6 +4610,7 @@ mod tests {
             base.into(),
             credentials,
             Me {
+                is_admin: false,
                 id: "u1".into(),
                 user_name: "alice".into(),
                 display_name: "Alice".into(),
