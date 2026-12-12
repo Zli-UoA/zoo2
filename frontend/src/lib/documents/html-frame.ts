@@ -5,8 +5,6 @@
 const HTML_FRAME_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 
-const SHADOW_ATTRIBUTE =
-  /\bshadowroot(?:mode|delegatesfocus|clonable|serializable|referencetarget)?(?=[\s=/>])/gi;
 /** Elements that load or navigate to something, or script the page. Dropped from the rendered copy. */
 const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equiv]";
 
@@ -14,25 +12,20 @@ const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equ
  * Build the `srcdoc` for an `<iframe sandbox="">`. An empty sandbox still lets a frame navigate
  * itself, so link targets and `<meta http-equiv=refresh>` are removed from this rendered copy
  * (the source view keeps the original). The doctype and CSP come first so that attachment
- * markup cannot precede or replace them. `DOMParser` neither runs scripts nor fetches resources.
+ * markup cannot precede or replace them.
+ *
+ * The markup is parsed with `innerHTML` in a document without a browsing context: that neither
+ * runs scripts nor fetches resources, and (unlike `DOMParser`) leaves declarative shadow DOM as
+ * plain `<template>` elements, which are then unwrapped so their content stays visible.
  */
 export function sandboxedHtmlDocument(html: string): string {
-  // Keep declarative shadow roots from attaching during parsing (they would not serialize), and
-  // show their content as ordinary markup instead.
-  const parsed = new DOMParser().parseFromString(
-    html.replace(SHADOW_ATTRIBUTE, "data-x-$&"),
-    "text/html",
-  );
-  neutralize(parsed);
-  parsed
-    .querySelectorAll<HTMLTemplateElement>("template[data-x-shadowrootmode]")
-    .forEach((template) => {
-      template.replaceWith(template.content);
-    });
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${parsed.documentElement.outerHTML}`;
+  const body = document.implementation.createHTMLDocument("").body;
+  body.innerHTML = html;
+  neutralize(body);
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${body.innerHTML}`;
 }
 
-/** `querySelectorAll` skips `<template>` content, which declarative shadow DOM makes live, so recurse. */
+/** `querySelectorAll` skips `<template>` content, so recurse into it (inner templates first). */
 function neutralize(root: ParentNode) {
   root.querySelectorAll(REMOVED).forEach((element) => element.remove());
   root.querySelectorAll("a, area").forEach((link) => {
@@ -42,7 +35,10 @@ function neutralize(root: ParentNode) {
     for (const name of ["action", "formaction", "target", "formtarget"])
       control.removeAttribute(name);
   });
-  root
-    .querySelectorAll<HTMLTemplateElement>("template")
-    .forEach((template) => neutralize(template.content));
+  root.querySelectorAll("template").forEach((template) => {
+    // SVG can contain an element named "template" that has no content.
+    if (!(template instanceof HTMLTemplateElement)) return;
+    neutralize(template.content);
+    if (template.hasAttribute("shadowrootmode")) template.replaceWith(template.content);
+  });
 }

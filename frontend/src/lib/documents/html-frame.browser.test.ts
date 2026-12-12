@@ -26,3 +26,15 @@ it("removes links, refresh, base and scripts so the frame cannot navigate itself
   expect(doc).not.toContain("template");
   expect(doc).not.toContain("shadowroot");
 });
+it("keeps nested declarative shadow DOM text and plain text that mentions its attributes", () => {
+  const doc = sandboxedHtmlDocument(
+    '<p title="shadowrootmode">shadowrootmode を指定します</p>' +
+      '<template shadowrootmode="open"><b>outer</b><template shadowrootmode="open"><i>inner</i><a href="https://x.example">l</a></template></template>' +
+      "<svg><template><text>svg</text></template></svg><template><u>inert</u></template>",
+  );
+  expect(doc).toContain('<p title="shadowrootmode">shadowrootmode を指定します</p>');
+  expect(doc).toContain("<b>outer</b><i>inner</i>");
+  expect(doc).not.toMatch(/href|shadowrootmode="open"/);
+  expect(doc).toContain("<text>svg</text>");
+  expect(doc).toContain("<template><u>inert</u></template>");
+});
