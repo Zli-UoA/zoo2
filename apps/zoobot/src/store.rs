@@ -6,6 +6,7 @@
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Postgres, Row, Transaction};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zoo_app_sdk::{Credentials, Error as SdkError, TokenExchange, ZooError};
 
@@ -131,6 +132,9 @@ pub struct Store {
     /// Zoo での交換を始めてから保存（やり直しを含む）を終えるまで持つ。停止のときに、使い切った更新
     /// トークンの代わりの資格情報を保存し終えるまで待つ（[`Store::wait_for_exchange`]）。
     exchanging: Arc<tokio::sync::Mutex<()>>,
+    /// 停止を始めた（[`Store::stop_exchanges`]）。このロックを取った後に見て、立っていれば交換を始めない。
+    /// 停止の側は、これを立ててから `exchanging` を待つので、確かめた後に始めた交換は必ず待たれる。
+    stopping: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Store {
@@ -151,6 +155,7 @@ impl Store {
             cipher,
             unsaved: Arc::default(),
             exchanging: Arc::default(),
+            stopping: Arc::default(),
         })
     }
 
@@ -282,10 +287,35 @@ impl Store {
             .map(|unsaved| unsaved.credentials.clone())
     }
 
+    /// 以後、Zoo での交換を始めない（停止のとき）。行ロックの待ちなど、交換の前にいる更新は、待ちの後に
+    /// 交換をせずに失敗する（Zoo に要求を送らないので、更新トークンは使い切らない）。
+    pub fn stop_exchanges(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
     /// Zoo での交換を始めた更新があれば、その保存（やり直しを含む）が終わるまで待つ。交換を始める前の
-    /// 更新（行ロックの待ちなど）は待たない。
+    /// 更新（行ロックの待ちなど）は待たない。[`Store::stop_exchanges`] の後に呼ぶと、以後の交換は無い。
     pub async fn wait_for_exchange(&self) {
         drop(self.exchanging.lock().await);
+    }
+
+    /// 交換を始める。停止を始めていれば始めず、エラーを返す。返したガードを、保存を終えるまで持つ。
+    async fn begin_exchange(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, SdkError> {
+        let guard = self.exchanging.lock().await;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(SdkError::RefreshWith(
+                "zoobot is stopping; the app credentials were not exchanged".into(),
+            ));
+        }
+        Ok(guard)
+    }
+
+    /// 保存できていない資格情報があるか（待たずに見る。更新の途中で分からなければ false）。
+    pub fn has_unsaved_now(&self) -> bool {
+        self.unsaved
+            .try_lock()
+            .map(|unsaved| unsaved.is_some())
+            .unwrap_or(false)
     }
 
     /// 保存できていない資格情報を、Zoo が拒んだ（新しい bootstrap が要る）か。
@@ -377,7 +407,7 @@ impl Store {
                     if pending.credentials.access_token != stale.access_token {
                         return Ok((pending.credentials, Refreshed::Adopted));
                     }
-                    let _exchanging = self.exchanging.lock().await;
+                    let _exchanging = self.begin_exchange().await?;
                     let credentials =
                         match exchange.exchange(&pending.credentials.refresh_token).await {
                             Ok(credentials) => credentials,
@@ -411,7 +441,8 @@ impl Store {
             tx.commit().await.map_err(|e| failed(e.into()))?;
             return Ok((stored.credentials, Refreshed::Adopted));
         }
-        let _exchanging = self.exchanging.lock().await;
+        // 停止を始めていれば、交換せずに返す（トランザクションは捨てて、行は変えない）。
+        let _exchanging = self.begin_exchange().await?;
         match exchange.exchange(&stored.credentials.refresh_token).await {
             Ok(credentials) => {
                 let saved = match self.write(&mut tx, &credentials).await {

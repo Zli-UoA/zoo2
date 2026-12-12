@@ -181,17 +181,47 @@ impl Supervisor {
             store.clone(),
             self.metrics().clone(),
         ));
+        // 停止の通知を受けたら、すぐに新しい交換を止める。SDK の更新は呼び出し元の終了後も別のタスクで
+        // 続くので、行ロックを待っていた更新が、停止の後に交換を始めないようにする。
+        let stop_exchanges = {
+            let store = store.clone();
+            let shutdown = self.shutdown.clone();
+            tokio::spawn(async move {
+                shutdown.cancelled().await;
+                store.stop_exchanges();
+            })
+        };
         let result = self.sessions(&store).await;
         saver.abort();
-        // Zoo での交換を始めた更新は、SDK のタスクで続いている。古い更新トークンは使い切っているので、
-        // 停止の期限までは、新しい資格情報を保存し終えるのを待つ（交換の前のロック待ちは待たない）。
-        if tokio::time::timeout_at(self.stop_deadline(), store.wait_for_exchange())
+        stop_exchanges.abort();
+        store.stop_exchanges();
+        // 停止の前に交換を始めた更新は、SDK のタスクで続いている。古い更新トークンは使い切っているので、
+        // 停止の期限までは、新しい資格情報を保存し終えるのを待つ。
+        let deadline = self.stop_deadline();
+        if tokio::time::timeout_at(deadline, store.wait_for_exchange())
             .await
             .is_err()
         {
             tracing::error!(
                 "zoobot stopped while saving its refreshed app credentials; a new token may be required"
             );
+        }
+        // 保存できていない資格情報があれば、止まる前にもう一度保存を試す（保存のやり直しのタスクは止めた）。
+        // 行ロックを待っている更新（交換はしない）が持つ間は待たない。
+        if store.has_unsaved_now() {
+            match tokio::time::timeout_at(deadline, store.flush_unsaved()).await {
+                Ok(Ok(Flushed::Saved)) => {
+                    tracing::info!("zoobot saved its refreshed app credentials before stopping")
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::error!(
+                    error = %error,
+                    "zoobot stopped without saving its refreshed app credentials; a new token may be required"
+                ),
+                Err(_) => tracing::error!(
+                    "zoobot stopped while saving its refreshed app credentials; a new token may be required"
+                ),
+            }
         }
         // 停止で途中で捨てた問い合わせ（ロック待ちなど）の接続があっても、閉じるのを待ち続けない。
         if tokio::time::timeout(Duration::from_secs(5), store.close())

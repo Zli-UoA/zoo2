@@ -251,3 +251,80 @@ async fn stopping_waits_for_an_exchange_in_progress_to_be_saved() {
     assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
     server.verify().await;
 }
+
+/// アクセストークンが切れていて、更新が行ロックを待っている間に止めると、ロックが外れても Zoo での交換を
+/// 始めない（停止の後に更新トークンを使い切って、保存の前に止まることがない）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .and(header("authorization", "Bearer zoo_at_boot"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "expired"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"access_token": "zoo_at_new", "refresh_token": "zoo_rt_new", "expires_in": 3600}),
+        ))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let database = common::fresh_database().await;
+    let store =
+        zoobot::store::Store::connect(&database, zoobot::crypto::Cipher::new(common::key()))
+            .await
+            .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .seed(&zoobot::config::Bootstrap {
+            access_token: "zoo_at_boot".into(),
+            refresh_token: "zoo_rt_boot".into(),
+        })
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect(&database).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    // bootstrap なしで起動する（DB の読み込みは行ロックを取らないので、更新の `FOR UPDATE` で待つ）。
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(
+        common::config(&server.uri(), &database, None),
+        shutdown.clone(),
+    )
+    .await
+    .unwrap();
+    // 更新が行ロックを待つまで（`GET /auth` が 401 を受ける）待つ。
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let requests = server.received_requests().await.unwrap_or_default();
+            if requests.iter().any(|r| r.url.path() == "/api/apps/v1/auth") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the access token is rejected");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    shutdown.cancel();
+    // 停止の途中（DB の接続を閉じる待ち）で行ロックを外す。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    holder.rollback().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), running.wait())
+        .await
+        .expect("zoobot stops")
+        .unwrap();
+    // SDK の更新のタスクは、呼び出し元が止まった後も動く。少し待っても交換しない。
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot");
+    assert!(!stored.rejected);
+    server.verify().await;
+}

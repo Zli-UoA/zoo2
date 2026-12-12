@@ -429,3 +429,49 @@ async fn a_rejection_that_cannot_be_recorded_is_kept_in_memory() {
     assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
     server.verify().await;
 }
+
+/// 行ロックを待っている間に停止を始めた更新は、ロックが外れた後も Zoo での交換を始めない（更新トークンを
+/// 使い切らない）。停止は、交換していない更新を待たない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 0).await;
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let refreshing = {
+        let store = store.clone();
+        let exchange = exchange.clone();
+        tokio::spawn(async move {
+            let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+            store.refresh(&stale, &exchange).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !refreshing.is_finished(),
+        "the refresh waits for the row lock"
+    );
+    store.stop_exchanges();
+    tokio::time::timeout(Duration::from_secs(1), store.wait_for_exchange())
+        .await
+        .expect("stopping does not wait for a refresh that has not exchanged");
+    holder.rollback().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), refreshing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_err(), "the refresh gives up without exchanging");
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+    assert!(!stored.rejected);
+    server.verify().await;
+}
