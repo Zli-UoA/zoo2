@@ -244,8 +244,9 @@ impl App {
                 menu.dismissed = true;
                 self.set_app_listing(None);
             }
-            KeyCode::Down if count > 0 => menu.index = (menu.index + 1).min(count - 1),
-            KeyCode::Up if count > 0 => menu.index = menu.index.saturating_sub(1),
+            // 修飾キー付き（`Shift+↓` の選択など）は入力欄に渡す。
+            KeyCode::Down if count > 0 && plain => menu.index = (menu.index + 1).min(count - 1),
+            KeyCode::Up if count > 0 && plain => menu.index = menu.index.saturating_sub(1),
             KeyCode::Char('n') if count > 0 && key.modifiers == KeyModifiers::CONTROL => {
                 menu.index = (menu.index + 1).min(count - 1)
             }
@@ -1357,6 +1358,27 @@ mod tests {
             next_event(&mut rx).await,
             AppEvent::ThreadsChanged { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn shift_arrows_select_text_even_with_the_menu_open() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.composer = super::super::composer_with("/r\n2行目");
+        app.composer
+            .move_cursor(tui_textarea::CursorMove::Jump(0, 2));
+        app.sync_command_menu();
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Down,
+            KeyModifiers::SHIFT,
+        )));
+        assert_eq!(app.composer.cursor().0, 1, "キャレットは次の行へ動く");
+        assert!(app.composer.selection_range().is_some(), "本文を選択する");
     }
 
     #[tokio::test]

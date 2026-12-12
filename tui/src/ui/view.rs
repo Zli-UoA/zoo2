@@ -63,12 +63,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .min(frame.area().height / 2);
     let notice = encryption_notice(app, usize::from(frame.area().width), usize::from(room));
     let notice_height = notice.len() as u16;
+    let status_lines = status_notice(app, usize::from(frame.area().width));
+    let status_height = status_lines.as_ref().map_or(1, |lines| lines.len() as u16);
     let [main, notice_area, composer, status] = Layout::vertical([
         // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（1 行）まで縮める。
         Constraint::Min(if bar_lines.is_empty() { 5 } else { 1 }),
         Constraint::Length(notice_height),
         Constraint::Length(composer_height),
-        Constraint::Length(1),
+        Constraint::Length(status_height),
     ])
     .areas(frame.area());
     if !notice.is_empty() {
@@ -89,7 +91,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_messages(frame, app, rest);
     }
     draw_composer(frame, app, composer);
-    draw_status(frame, app, status);
+    match status_lines {
+        Some(lines) => frame.render_widget(Paragraph::new(lines), status),
+        None => draw_status(frame, app, status),
+    }
     if app.mode == Mode::Insert
         && let Some(menu) = app
             .command_menu
@@ -915,38 +920,46 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
             let hint = Line::styled("Tab / Enter: 入れる  ↑↓: 選ぶ  Esc: 閉じる", DIM);
             let hint_rows = popup_rows(std::slice::from_ref(&hint), width);
             let hint = (room > hint_rows).then_some(hint);
-            let rows = MENU_ROWS
-                .min(room - hint.as_ref().map_or(0, |_| hint_rows))
-                .max(1);
+            let budget = (room - hint.as_ref().map_or(0, |_| hint_rows)).max(1);
             let inner = usize::from(width.saturating_sub(2)).max(1);
             let index = menu.index.min(candidates.len() - 1);
-            let first = index.saturating_sub(rows - 1);
-            let mut lines: Vec<Line<'static>> = candidates
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(rows)
-                .map(|(i, command)| {
-                    let selected = i == index;
-                    let style = if selected {
-                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::new()
-                    };
-                    Line::from(vec![
-                        Span::styled(
-                            format!(
-                                "{}/{}",
-                                if selected { "▶ " } else { "  " },
-                                sanitize_display(&command.name)
-                            ),
-                            style,
-                        ),
-                        Span::styled(format!("  {}", sanitize_display(&command.app_name)), DIM),
-                    ])
-                })
-                .map(|line| timeline::wrap(line, inner).swap_remove(0))
-                .collect();
+            let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+            // 選択中の候補は、名前と App 名を別の行にして最後まで折り返す（同じ名前のコマンドを持つ
+            // App を、確定する前に見分けられるように）。
+            let selected_command = candidates[index];
+            let mut selected: Vec<Line<'static>> = timeline::wrap(
+                Line::styled(
+                    format!("▶ /{}", sanitize_display(&selected_command.name)),
+                    style,
+                ),
+                inner,
+            );
+            selected.extend(timeline::wrap(
+                Line::styled(
+                    format!("    {}", sanitize_display(&selected_command.app_name)),
+                    Style::new().fg(ACCENT),
+                ),
+                inner,
+            ));
+            // ほかの候補は 1 行に切り詰め、選択中の候補の行を引いた残りに入る数だけ出す。
+            let others = (MENU_ROWS - 1)
+                .min(budget.saturating_sub(selected.len()))
+                .min(candidates.len() - 1);
+            let first = index
+                .saturating_sub(others)
+                .min(candidates.len() - 1 - others);
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            for (i, command) in candidates.iter().enumerate().skip(first).take(others + 1) {
+                if i == index {
+                    lines.append(&mut selected);
+                    continue;
+                }
+                let line = Line::from(vec![
+                    Span::raw(format!("  /{}", sanitize_display(&command.name))),
+                    Span::styled(format!("  {}", sanitize_display(&command.app_name)), DIM),
+                ]);
+                lines.push(timeline::wrap(line, inner).swap_remove(0));
+            }
             lines.extend(hint);
             lines
         }
@@ -1526,6 +1539,25 @@ fn typing_line(app: &App) -> Option<String> {
     })
 }
 
+/// 状態欄の通知を折り返して出す行数の上限。
+const STATUS_NOTICE_ROWS: usize = 3;
+
+/// 状態欄に出す通知の行（なければ `None`）。長い通知（実行されたかもしれない警告と、下書きの戻し方
+/// など）は、端末の幅で折り返して最後まで読めるようにする（`STATUS_NOTICE_ROWS` 行まで）。
+fn status_notice(app: &App, width: usize) -> Option<Vec<Line<'static>>> {
+    if matches!(app.mode, Mode::React { .. } | Mode::Search(_)) {
+        return None;
+    }
+    let (notice, _) = app.notice.as_ref()?;
+    let line = Line::styled(
+        format!(" {}", sanitize_display(notice)),
+        Style::new().fg(Color::Yellow),
+    );
+    let mut lines = timeline::wrap(line, width);
+    lines.truncate(STATUS_NOTICE_ROWS);
+    Some(lines)
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Mode::React { input, .. } = &app.mode {
         Line::from(vec![
@@ -1544,11 +1576,6 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("▏", Style::new().fg(ACCENT)),
             Span::styled("  Enter: 開く / Esc: やめる", DIM),
         ])
-    } else if let Some((notice, _)) = &app.notice {
-        Line::styled(
-            format!(" {}", sanitize_display(notice)),
-            Style::new().fg(Color::Yellow),
-        )
     } else {
         let mut spans = vec![Span::styled(
             format!(
@@ -2225,7 +2252,9 @@ mod tests {
         ));
         let screen = render(&mut app);
         assert!(screen.contains("App のコマンド"), "{screen}");
-        assert!(screen.contains("▶ /remind  Zoo Bot"), "{screen}");
+        // 選択中の候補は、App 名を次の行に出す。
+        assert!(screen.contains("▶ /remind"), "{screen}");
+        assert!(screen.contains("    Zoo Bot"), "{screen}");
         assert!(screen.contains("/report  Alpha"), "{screen}");
         assert!(!screen.contains("/zoobot"), "前方一致しないものは出さない");
         // 閉じたら出さない。
@@ -2260,6 +2289,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn selected_command_shows_the_whole_app_name() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        let name = "x".repeat(48);
+        app.composer.insert_str(format!("/{name}"));
+        app.current = Some("c1".into());
+        let commands = ["Reminder Team A", "Reminder Team B"]
+            .into_iter()
+            .map(|app_name| AppCommand {
+                app_id: app_name.into(),
+                app_name: app_name.into(),
+                name: name.clone(),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", &name, commands));
+        for index in 0..2 {
+            app.command_menu.as_mut().unwrap().index = index;
+            let screen = render_sized(&mut app, 100, 20);
+            let expected = ["Reminder Team A", "Reminder Team B"][index];
+            assert!(
+                screen.contains(expected),
+                "{expected} が見えない:\n{screen}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn long_notices_wrap_in_the_status_line() {
+        let mut app = app();
+        let notice = "/remind の応答がありませんでした。実行されたかもしれないので、確かめてからやり直してください。送れなかった本文を保存しました (1件)。R で入力欄に戻せます";
+        app.notice = Some((notice.into(), std::time::Instant::now()));
+        let screen = render_sized(&mut app, 80, 24);
+        let joined: String = screen.lines().map(str::trim_end).collect();
+        assert!(joined.contains("実行されたかもしれない"), "{screen}");
+        assert!(joined.contains("R で入力欄に戻せます"), "{screen}");
     }
 
     #[tokio::test]
