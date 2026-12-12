@@ -657,6 +657,7 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "EnglishStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -684,6 +685,7 @@
         "Mobile",
         "UserAvatar",
         "ProfileWithoutUserRow",
+        "ProfileUnavailable",
         "AboutZoo",
         "AboutZooUnknownVersion",
         "UpdateAvailable",
@@ -692,7 +694,7 @@
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default", "Mobile", "Settings"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
@@ -1670,7 +1672,7 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバターを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバター、ProfileUnavailable でプロフィールが取得できない場合の人物アイコンを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
@@ -1682,13 +1684,13 @@
       "file": "src/components/layout/RailNavigation.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
       "composed": true,
-      "reason": "通常のレールは LeftRail、起動時に使えるリンクと無効な通知・キャッチアップへのリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+      "reason": "通常のレールは LeftRail、認証確認中は Pages/Skeleton、認証後のデータ準備中は Pages/Shell の Startup・MobileStartup・EnglishStartup で確認する。"
     },
     {
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
+      "reason": "Startup・MobileStartup・EnglishStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",

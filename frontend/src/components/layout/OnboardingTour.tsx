@@ -11,6 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { CompassIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { OnboardingRailButton } from "./RailNavigation";
 
 const TourContext = createContext<(() => void) | null>(null);
 const steps = ["welcome", "channels", "messages", "notifications", "slack", "settings"] as const;
@@ -199,21 +200,7 @@ export function OnboardingProvider({
   );
 }
 
-export function OnboardingButton({ disabled = false }: { disabled?: boolean }) {
-  const { t } = useTranslation();
+export function OnboardingButton() {
   const start = useContext(TourContext);
-  if (!start && !disabled) return null;
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="size-10"
-      disabled={disabled}
-      onClick={start ?? undefined}
-      aria-label={t("onboarding.replay")}
-      title={t("onboarding.replay")}
-    >
-      <CompassIcon aria-hidden="true" className="size-5 text-muted-foreground" />
-    </Button>
-  );
+  return start ? <OnboardingRailButton onClick={start} /> : null;
 }

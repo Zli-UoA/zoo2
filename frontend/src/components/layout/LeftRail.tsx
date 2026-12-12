@@ -34,7 +34,8 @@ export function LeftRail() {
   const profileUrl = config.oidc
     ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
     : null;
-  const meLabel = me ? me.display_name || me.user_name : (currentUserId ?? "?");
+  const avatarLabel = me ? me.display_name || me.user_name : undefined;
+  const meLabel = avatarLabel ?? currentUserId ?? "?";
 
   return (
     <>
@@ -67,10 +68,10 @@ export function LeftRail() {
               title={`${meLabel} - ${t("auth.profile")}`}
               className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" />
+              <AppAvatar label={avatarLabel} src={me?.avatar_url} size="sm" />
             </a>
           ) : (
-            <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" title={meLabel} />
+            <AppAvatar label={avatarLabel} src={me?.avatar_url} size="sm" title={meLabel} />
           )
         }
       />
