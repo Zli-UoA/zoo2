@@ -282,3 +282,28 @@ it("does not overwrite the display state with a URL fetched for an old config", 
   await expect(pending).resolves.toBe("https://files.test/old.png");
   expect(results[0].url).toBe("https://files.test/new.png");
 });
+
+it("does not request a file URL on mount until a download asks for it", async () => {
+  let state!: ReturnType<typeof useAttachmentUrl>;
+  function File() {
+    state = useAttachmentUrl("file", { load: "on-demand" });
+    return null;
+  }
+  mocks.requestWithTx.mockResolvedValue({
+    data: { download_url: "https://files.test/file.zip" },
+    txid: null,
+  });
+  await act(async () => root.render(createElement(File)));
+  expect(mocks.requestWithTx).not.toHaveBeenCalled();
+  expect(state.status).toBe("idle");
+  await act(async () => {
+    await expect(state.getFreshUrl()).resolves.toBe("https://files.test/file.zip");
+  });
+  expect(mocks.requestWithTx).toHaveBeenCalledTimes(1);
+  expect(state.status).toBe("ready");
+  // 取得済みの URL は再マウントでも使い、取り直さない。
+  await act(async () => root.render(null));
+  await act(async () => root.render(createElement(File)));
+  expect(state.status).toBe("ready");
+  expect(mocks.requestWithTx).toHaveBeenCalledTimes(1);
+});

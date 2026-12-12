@@ -151,7 +151,7 @@ function selectPullRequest(changes, full) {
         if (/^frontend\/(public\/sw(?:-push)?\.js$|src\/(sw\/|lib\/pwa\/))/.test(path)) {
           selected.push('pwa', 'offline', 'container');
         }
-        if (/^frontend\/(public\/(sw(?:-push)?\.js|icons\/(favicon-32|badge-96)\.png)$|src\/lib\/pwa\/avatar-cache\.ts$)/.test(path)) {
+        if (/^frontend\/(public\/(sw(?:-push)?\.js|icons\/(favicon-32|badge-96)\.png)$|src\/lib\/pwa\/(avatar|attachment-image)-cache\.ts$)/.test(path)) {
           selected.push('avatar');
         }
         if (path === 'frontend/public/manifest.webmanifest' || path.startsWith('frontend/public/icons/')) selected.push('pwa');
