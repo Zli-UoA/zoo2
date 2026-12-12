@@ -1073,5 +1073,29 @@ mod tests {
             parse_when("every day until friday at 5pm", now, &tz),
             Err(ScheduleError::Unsupported(Unsupported::RepeatRange))
         );
+        // 範囲は終わりの時刻だけの予定にしない。繰り返しと日付が隣り合うのは重なり。3 つ以上の時刻は 1 つにしない。
+        for phrase in ["10〜11時", "10時から11時", "10am-11am", "月曜〜金曜"] {
+            assert_eq!(
+                parse_when(phrase, now, &tz),
+                Err(ScheduleError::NotFound),
+                "{phrase}"
+            );
+        }
+        assert_eq!(
+            parse_when("毎日 月曜 9時", now, &tz),
+            Err(ScheduleError::Conflict)
+        );
+        assert_eq!(
+            parse_when("9時、13時、17時", now, &tz),
+            Err(ScheduleError::Unsupported(Unsupported::MultipleTimes))
+        );
+        let at = parse_when("every other week on monday at 9am", now, &tz).unwrap();
+        assert_eq!(
+            at.strftime("%Y-%m-%d %H:%M").to_string(),
+            "2026-12-14 09:00"
+        );
+        // 重なりの返事は、利用者向けの文になる。
+        let text = render::when_error(&ScheduleError::Conflict, &tz);
+        assert!(text.contains("重なっています"), "{text}");
     }
 }
