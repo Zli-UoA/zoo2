@@ -267,6 +267,13 @@ export interface LinkReading {
   severeEvidence: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
+  /**
+   * Bad or severe on evidence of congestion: the loss, an RTT rise, or a bandwidth estimate below what is
+   * actually sent. The encoder saying it is held back by the bandwidth is not enough on its own: an encoder
+   * that sends at its cap (a screen with motion) says so too, with the link fine. The uplink budget counts
+   * only these.
+   */
+  congested: boolean;
 }
 
 /** Grades the link between two samples. `minRttMs` is the lowest RTT seen on this link so far. */
@@ -317,6 +324,7 @@ export function gradeLink(
       (lossRatio ?? 0) >= LOSS_SEVERE || (next.rtts !== undefined && rise >= RTT_RISE_SEVERE_MS),
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
+    congested: loss >= LOSS_BAD || rise >= RTT_RISE_BAD_MS || starved,
   };
 }
 
@@ -527,8 +535,292 @@ export function encodingFor(
   level: QualityLevel,
   peerCount: number,
   cpuLimited = false,
+  options: EncodingOptions = {},
 ): VideoEncoding {
-  return ENCODINGS[slot][effectiveLevel(level, peerCount, cpuLimited)];
+  return planEncoding(slot, level, peerCount, cpuLimited, options).encoding;
+}
+
+/**
+ * `encodingFor`, with the level whose resolution is actually sent (a budget can take a rung of a lower
+ * level) and whether the budget lowered it, for the tile and the status panel.
+ */
+export function planEncoding(
+  slot: VideoSlot,
+  level: QualityLevel,
+  peerCount: number,
+  cpuLimited = false,
+  options: EncodingOptions = {},
+): { encoding: VideoEncoding; level: QualityLevel; budgeted: boolean } {
+  const effective = effectiveLevel(level, peerCount, cpuLimited);
+  const motion = slot === "screen" && options.motion === true;
+  const base = motion ? MOTION_SCREEN[effective] : ENCODINGS[slot][effective];
+  const withHint = (e: VideoEncoding): VideoEncoding =>
+    motion ? { ...e, degradationPreference: "maintain-framerate" } : e;
+  const plain = { encoding: withHint(base), level: effective, budgeted: false };
+  const scale = options.budgetScale;
+  if (scale == null || scale >= 1 || !base.active) return plain;
+  // Under a budget: the highest rung at or below this level whose bitrate fits the scaled cap, else the
+  // lowest of this level's family and the ones below it. Rungs below `low` are never taken (pausing is the
+  // ladder's job), so the lowest rungs are the budget's floor.
+  const budget = base.maxBitrate * scale;
+  const floor = LEVELS.indexOf(effective);
+  const rungs = (motion ? MOTION_SCREEN_RUNGS : RUNGS[slot]).filter(
+    (r) => LEVELS.indexOf(r.level) >= floor,
+  );
+  if (rungs.length === 0) return plain;
+  const fit = rungs.find((r) => r.encoding.maxBitrate <= budget) ?? rungs[rungs.length - 1];
+  if (fit.encoding.maxBitrate >= base.maxBitrate) return plain;
+  return { encoding: withHint(fit.encoding), level: fit.level, budgeted: true };
+}
+
+export interface EncodingOptions {
+  /**
+   * The uplink budget (`UplinkBudget.scale`): the share of the level's bitrate cap this slot may use, the
+   * same for every slot to every peer. `null` or absent: no budget, the level's own encoding.
+   */
+  budgetScale?: number | null;
+  /** The screen shows motion (`ScreenMotion`): keep the frame rate, give up resolution. Screen only. */
+  motion?: boolean;
+}
+
+interface Rung {
+  /** The ladder level this rung belongs to; it keeps that level's resolution. */
+  level: QualityLevel;
+  encoding: VideoEncoding;
+}
+
+const rung = (
+  level: QualityLevel,
+  scaleResolutionDownBy: number,
+  maxFramerate: number,
+  maxBitrate: number,
+): Rung => ({
+  level,
+  encoding: { active: true, scaleResolutionDownBy, maxFramerate, maxBitrate },
+});
+
+/**
+ * Finer steps for the uplink budget, highest first. Each level's first rung is the level's own encoding;
+ * the ones after it keep its resolution and lower the bitrate and frame rate, so the resolution (and a
+ * key frame) changes only at the level boundaries. The budget moves slowly (`UplinkBudget`), so these
+ * boundaries are crossed at most every few seconds.
+ */
+const RUNGS: Record<VideoSlot, readonly Rung[]> = {
+  camera: [
+    rung("high", 1, 15, 400_000),
+    rung("high", 1, 15, 320_000),
+    rung("high", 1, 12, 260_000),
+    rung("medium", 2, 12, 200_000),
+    rung("medium", 2, 10, 150_000),
+    rung("low", 4, 8, 100_000),
+    rung("low", 4, 6, 70_000),
+  ],
+  screen: [
+    rung("high", 1, 15, 1_500_000),
+    rung("high", 1, 12, 1_200_000),
+    rung("high", 1, 8, 1_000_000),
+    rung("medium", 1.5, 5, 800_000),
+    rung("medium", 1.5, 4, 600_000),
+    rung("low", 1.5, 2, 400_000),
+    rung("low", 1.5, 2, 300_000),
+  ],
+};
+
+/**
+ * The screen while it shows motion (video, scrolling, a game): the frame rate is kept and the resolution
+ * gives way, the opposite of a still screen (`ENCODINGS.screen`). Only the audio guard stops it.
+ */
+const MOTION_SCREEN: Record<QualityLevel, VideoEncoding> = {
+  high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 1_500_000 },
+  medium: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 12, maxBitrate: 800_000 },
+  low: { active: true, scaleResolutionDownBy: 2, maxFramerate: 8, maxBitrate: 400_000 },
+  paused: { active: true, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+  audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+};
+
+const MOTION_SCREEN_RUNGS: readonly Rung[] = [
+  rung("high", 1, 15, 1_500_000),
+  rung("high", 1, 15, 1_200_000),
+  rung("medium", 1.5, 12, 800_000),
+  rung("medium", 1.5, 12, 600_000),
+  rung("low", 2, 8, 400_000),
+  rung("low", 2, 8, 300_000),
+];
+
+/** The budget's step down and up, and its lowest scale (the lowest rungs are the real floor). */
+const BUDGET_DOWN = 0.85;
+const BUDGET_UP = 1.1;
+const BUDGET_MIN = 0.25;
+/** How long a peer's latest evidence stands for it in the budget (a little over two polls). */
+const HOLD_MS = 5000;
+
+/** A peer's reading fed to the budget, keyed by its connection. */
+export type BudgetReading = Pick<LinkReading, "congested" | "observed"> & { key: unknown };
+
+/**
+ * The budget for everything this client sends, across every peer (docs/calls.md「上り回線の予算」).
+ *
+ * In a mesh each peer's congestion control sizes its own connection, and they compete for the same
+ * uplink. When every link, or every link but one, shows congestion at once (`LinkReading.congested`, at
+ * least two of them), the uplink itself is the likely bottleneck: every slot's bitrate cap is scaled down
+ * by the same share (`scale`), so every peer gives up a little instead of the unlucky ones giving up
+ * much. One bad link alone is left to that link's ladder.
+ *
+ * The scale applies to the caps, not to what is sent: a still screen or a quiet camera sends far less
+ * than its cap, and keeps sending what it sends. The first step comes after `DOWN_MS` of congestion,
+ * each further one only after a longer run (`polls(UP_POLLS)`), so a congestion that is not this
+ * client's uplink (two peers behind the same weak link) does not drive the budget to its floor. The
+ * budget grows back once the condition no longer holds for a while (a single bad link does not keep it
+ * down) and is lifted at the full caps. Readings that observed nothing new (no new loss report or RTT,
+ * and no congestion) are left out; each peer's latest reading with evidence stands for `HOLD_MS`, so
+ * reports that arrive in different polls are judged together. The congested run grows only on a poll
+ * where some peer newly reports congestion, the calm run on a poll with any new evidence; otherwise
+ * the runs are kept as they are. The runs are counted in time, as the ladder's.
+ */
+export class UplinkBudget {
+  /** The share of the caps (below 1), or `null`: no budget. */
+  scale: number | null = null;
+  private congestedRun = 0;
+  private calmRun = 0;
+  private lastAt: number | null = null;
+
+  /** The latest reading with evidence of each peer, kept for `HOLD_MS` (keyed by the connection). */
+  private held = new Map<unknown, { congested: boolean; at: number }>();
+
+  /**
+   * Feeds the readings updated in one poll, each with the key of its peer's connection. Returns true when
+   * the budget changed.
+   */
+  push(at: number, readings: readonly BudgetReading[]): boolean {
+    const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
+    this.lastAt = at;
+    // Only readings with evidence either way: a new loss report or RTT, or congestion (an estimate below
+    // what is sent counts without a new report). A reading graded bad on the encoder's bandwidth
+    // limitation alone, with no new report, says nothing about the uplink
+    let fresh = false;
+    let freshCongested = false;
+    for (const r of readings)
+      if (r.observed || r.congested) {
+        this.held.set(r.key, { congested: r.congested, at });
+        fresh = true;
+        if (r.congested) freshCongested = true;
+      }
+    // Each peer's latest evidence stands for a short while: receiver reports come every few seconds and
+    // not in step, so two links congested together rarely report in the same poll. The runs grow only on
+    // a poll with new evidence for them: the congested run on a poll where some peer newly reports
+    // congestion, the calm run on a poll with any new evidence. Otherwise they are kept as they are, so
+    // one burst of congestion held over the next polls does not add up to a run, even while a clear peer
+    // keeps reporting
+    for (const [key, h] of this.held) if (at - h.at > HOLD_MS) this.held.delete(key);
+    if (dt <= 0 || !fresh) return false;
+    const known = [...this.held.values()];
+    if (known.length === 0) return false;
+    const before = this.scale;
+    const congested = known.filter((r) => r.congested).length;
+    if (known.length >= 2 && congested >= 2 && congested >= known.length - 1) {
+      if (!freshCongested) return false;
+      this.calmRun = 0;
+      this.congestedRun += dt;
+      if (this.congestedRun >= (this.scale === null ? DOWN_MS : polls(UP_POLLS))) {
+        this.congestedRun = 0;
+        this.scale = Math.max(BUDGET_MIN, (this.scale ?? 1) * BUDGET_DOWN);
+      }
+    } else {
+      this.congestedRun = 0;
+      if (this.scale !== null) {
+        this.calmRun += dt;
+        if (this.calmRun >= polls(UP_POLLS)) {
+          this.calmRun = 0;
+          const next = this.scale * BUDGET_UP;
+          this.scale = next >= 1 ? null : next;
+        }
+      }
+    }
+    return this.scale !== before;
+  }
+}
+
+/** Screen input frame rates (the capture delivers frames only when the screen changes). */
+const MOTION_FPS = 8;
+const STILL_FPS = 4;
+
+/**
+ * The input frame rate of the screen track, from the `media-source` stats of a connection that sends it.
+ * `null` where the browser does not report it.
+ */
+export function screenInputFps(
+  items: readonly Record<string, unknown>[],
+  trackId: string,
+): number | null {
+  for (const s of items)
+    if (
+      s.type === "media-source" &&
+      s.kind === "video" &&
+      s.trackIdentifier === trackId &&
+      typeof s.framesPerSecond === "number"
+    )
+      return s.framesPerSecond;
+  return null;
+}
+
+/**
+ * The screen's input frame rate across the connections that send it. Chrome counts the `media-source`
+ * frames after the sender's `maxFramerate` (2 at the still screen's `low`), so a connection capped below
+ * the motion threshold cannot show motion and is left out; the highest of the others is taken. `null`
+ * when no connection tells.
+ */
+export function pickScreenFps(
+  sources: readonly { fps: number | null; maxFramerate?: number }[],
+): number | null {
+  let best: number | null = null;
+  for (const { fps, maxFramerate } of sources) {
+    if (fps === null || (maxFramerate !== undefined && maxFramerate < MOTION_FPS)) continue;
+    best = best === null ? fps : Math.max(best, fps);
+  }
+  return best;
+}
+
+/**
+ * The frame rate of a track from a counter of its frames (`MediaStreamTrack.stats.totalFrames`, counted
+ * at the source before any encoder). `null` while the counter is missing or has no earlier value.
+ */
+export class FrameRate {
+  private last: { at: number; total: number } | null = null;
+
+  push(at: number, total: number | null | undefined): number | null {
+    if (typeof total !== "number") {
+      this.last = null;
+      return null;
+    }
+    const prev = this.last;
+    this.last = { at, total };
+    if (!prev || at <= prev.at || total < prev.total) return null;
+    return ((total - prev.total) * 1000) / (at - prev.at);
+  }
+}
+
+/**
+ * Whether the shared screen shows motion. A screen capture delivers frames only when something changes,
+ * so a high input frame rate means video, scrolling or a game; a low one means slides or text. Motion
+ * after about 6 seconds (three polls) at a high rate, still after about 10 seconds at a low one.
+ */
+export class ScreenMotion {
+  motion = false;
+  private run = 0;
+  private lastAt: number | null = null;
+
+  /** Returns true when `motion` changed. An unknown frame rate keeps the state. */
+  push(at: number, fps: number | null): boolean {
+    const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
+    this.lastAt = at;
+    if (fps === null || dt <= 0) return false;
+    const toward = this.motion ? fps <= STILL_FPS : fps >= MOTION_FPS;
+    this.run = toward ? this.run + dt : 0;
+    if (this.run < (this.motion ? polls(UP_POLLS) : polls(3))) return false;
+    this.run = 0;
+    this.motion = !this.motion;
+    return true;
+  }
 }
 
 /** The level actually sent: the link's level, capped by the number of peers and by the CPU. */
@@ -544,7 +836,7 @@ export function effectiveLevel(
 }
 
 /** Why a slot is sent below `high`: the link's level, the number of peers, or the CPU. */
-export type SendReason = "link" | "crowd" | "cpu";
+export type SendReason = "link" | "crowd" | "cpu" | "budget";
 
 /**
  * The level actually sent and what lowered it, for the status panel. Each cause has its own cap (the

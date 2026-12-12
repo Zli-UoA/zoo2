@@ -60,7 +60,9 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
       ? t("call.diagReasonLink")
       : r === "crowd"
         ? t("call.diagReasonCrowd")
-        : t("call.diagReasonCpu");
+        : r === "cpu"
+          ? t("call.diagReasonCpu")
+          : t("call.diagReasonBudget");
   const limitationLabel = (l: NonNullable<SentVideoDiagnostics["limitation"]>) =>
     l === "bandwidth"
       ? t("call.diagReasonBandwidth")
@@ -77,9 +79,12 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
     // 受信側の依頼（表示していない・受信の不調）で止めている。理由は依頼からは分からない
     if (v.pausedByReceiver) return [t("call.diagSendRequested")];
     const notes: string[] = [];
-    if (v.level !== null && v.level !== "high") {
-      const note =
-        v.level === "audio"
+    // 予算で段階の中の刻みだけ下げたとき（解像度は `high` のまま）も、下げていることと理由を出す
+    const trimmed = v.level === "high" && v.reasons.includes("budget");
+    if ((v.level !== null && v.level !== "high") || trimmed) {
+      const note = trimmed
+        ? t("call.diagSendTrimmed")
+        : v.level === "audio"
           ? t("call.diagSendAudioOnly")
           : v.level === "paused"
             ? t(v.slot === "screen" ? "call.diagSendScreenPaused" : "call.diagSendPaused")

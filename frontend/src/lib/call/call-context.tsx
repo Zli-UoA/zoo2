@@ -37,12 +37,18 @@ import {
 } from "./rtc-video";
 import {
   audioBitrateFor,
-  encodingFor,
+  FrameRate,
+  pickScreenFps,
+  planEncoding,
+  ScreenMotion,
+  screenInputFps,
+  UplinkBudget,
   explainSendLevel,
   isCrowded,
   sendsVideo,
   type SendReason,
   LinkQuality,
+  type BudgetReading,
   QUALITY_POLL_MS,
   sampleLink,
   type QualityLevel,
@@ -422,6 +428,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const stateSyncFailedRef = useRef(false);
   // 段階の判定の CPU の上限（どの相手のエンコーダーも同じ CPU を使うので、全員にかける）
   const cpuLimitedRef = useRef(false);
+  /**
+   * 上り回線の予算（`UplinkBudget.scale`、docs/calls.md「上り回線の予算」）。どの相手のどの種類も、
+   * 送信の上限にこの割合を掛ける。null は予算なし。
+   */
+  const uplinkBudgetRef = useRef<number | null>(null);
+  /** 共有中の画面に動きが多いか（`ScreenMotion`）。多いときは解像度より、コマ数を保つ。 */
+  const screenMotionRef = useRef(false);
 
   interface PeerEntry {
     pc: RTCPeerConnection;
@@ -1049,7 +1062,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
-      const { level: effective, reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
+      const { reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -1058,7 +1071,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           // 設定と表示の記録で、同じ時点の依頼を使う（設定中に届いた依頼は、次の設定で反映する）
           const requested = entry.remotePause?.[slot] ?? false;
           try {
-            const encoding = encodingFor(slot, level, count, cpuLimitedRef.current);
+            const plan = planEncoding(slot, level, count, cpuLimitedRef.current, {
+              // 上り回線の予算があれば、上限に予算の割合を掛けた中で、段階の中の細かい刻みを選ぶ
+              budgetScale: uplinkBudgetRef.current,
+              motion: slot === "screen" && screenMotionRef.current,
+            });
+            const encoding = plan.encoding;
+            // 予算で下げたら、その分を表示に含める（下の段の解像度まで下げたら、その段を出す）
+            const shownLevel = plan.level;
+            // 下の段階の解像度まで下げても、予算の元になった段階の理由（人数など）は残す
+            const shownReasons: SendReason[] = plan.budgeted ? [...reasons, "budget"] : reasons;
             // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
             await applyVideoEncoding(
               sender,
@@ -1066,10 +1088,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               requested ? { ...encoding, active: false } : encoding,
             );
             // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
-            entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
+            entry.appliedLevel = { ...entry.appliedLevel, [slot]: shownLevel };
             entry.appliedSend = {
               ...entry.appliedSend,
-              [slot]: { reasons, requested },
+              [slot]: { reasons: shownReasons, requested },
             };
           } catch {
             // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
@@ -1583,6 +1605,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
       };
       show(track);
+      // 画面を差し替えたら、動きの判定は「静か」から数え直す。前の共有で動きが多いと判定していても、
+      // 新しい共有に動きの多い表をかけない（判定のやり直しは次のポーリング）
+      if (slot === "screen") screenMotionRef.current = false;
       // 接続中のピアが差し替えを拒んだら（交渉済みの条件に合わないなど）、全ピアを元の track に戻す。
       // 接続が閉じて差し替えが打ち切られたものは、拒否として扱わない
       let rejected = false;
@@ -1895,6 +1920,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     let lastCount = -1;
     let lastCpu = false;
     let cpuHoldUntil = 0;
+    const budget = new UplinkBudget();
+    uplinkBudgetRef.current = null;
+    let motion = new ScreenMotion();
+    let frames = new FrameRate();
+    let motionTrack: MediaStreamTrack | null = null;
+    screenMotionRef.current = false;
+    // 動きの判定で変えた画面の track の種類を、文字の鮮明さを優先する既定（rtc-video.ts）に戻す
+    const resetHint = () => {
+      if (motionTrack && motionTrack.readyState === "live") motionTrack.contentHint = "detail";
+    };
     const tick = async () => {
       // 前の取得が終わる前に次を始めない
       if (inFlight) return;
@@ -1905,6 +1940,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
+        // この回に新しく判定できた読み取り（予算に渡す）。取得に失敗した・同じ統計で無視した相手は入れない
+        const fresh: BudgetReading[] = [];
+        const screen = localVideoRef.current.screen;
+        // 画面の入力のコマ数。接続ごとの値は、その接続の送信の上限で頭打ちになるので、全接続から選ぶ
+        const screenSources: { fps: number | null; maxFramerate?: number }[] = [];
         await Promise.all(
           entries.map(async (entry) => {
             let snapshot: StatsSnapshot;
@@ -1913,10 +1953,27 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             } catch {
               return;
             }
+            if (screen) {
+              const sender = entry.video?.screen.sender;
+              screenSources.push({
+                fps: screenInputFps(snapshot.items, screen.id),
+                maxFramerate:
+                  sender?.track === screen
+                    ? sender.getParameters().encodings?.[0]?.maxFramerate
+                    : undefined,
+              });
+            }
             const quality = (entry.quality ??= new LinkQuality());
             const before = quality.sendLevel;
+            const readingBefore = quality.reading;
             // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
             const result = quality.push(sampleLink(snapshot.items, snapshot.at));
+            if (quality.reading && quality.reading !== readingBefore)
+              fresh.push({
+                congested: quality.reading.congested,
+                observed: quality.reading.observed,
+                key: entry.pc,
+              });
             if (!result) return;
             changed.add(entry);
             // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ
@@ -1937,7 +1994,33 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const cpu = now < cpuHoldUntil;
         cpuLimitedRef.current = cpu;
         const count = videoPeerCount();
-        const all = cpu !== lastCpu || count !== lastCount;
+        // 上り回線の予算: 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
+        // 全員の送信の上限を同じ割合で下げる
+        const budgetChanged = budget.push(now, fresh);
+        uplinkBudgetRef.current = budget.scale;
+        // 画面の動き: 共有を始め直したら、文字の鮮明さを優先する状態から数え直す
+        let motionChanged = false;
+        if (screen !== motionTrack) {
+          resetHint();
+          motionTrack = screen;
+          motion = new ScreenMotion();
+          frames = new FrameRate();
+          motionChanged = screenMotionRef.current;
+          screenMotionRef.current = false;
+        }
+        if (screen) {
+          // track が数えるコマ数（エンコーダーの前。対応するブラウザーだけ）を優先し、なければ接続の統計を使う
+          const stats = (screen as { stats?: { totalFrames?: number } | null }).stats;
+          const fps = frames.push(now, stats?.totalFrames) ?? pickScreenFps(screenSources);
+          if (motion.push(now, fps)) motionChanged = true;
+          // setLocalVideo が差し替えで「静か」に戻したあと、同じ track に巻き戻したときも判定に合わせ直す
+          if (screenMotionRef.current !== motion.motion) motionChanged = true;
+        }
+        if (motionChanged && screen) {
+          screenMotionRef.current = motion.motion;
+          screen.contentHint = motion.motion ? "motion" : "detail";
+        }
+        const all = cpu !== lastCpu || count !== lastCount || budgetChanged || motionChanged;
         lastCpu = cpu;
         lastCount = count;
         // 段階が変わった相手と、前回の設定に失敗した相手にかけ直す
@@ -1980,6 +2063,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return () => {
       disposed = true;
       window.clearInterval(id);
+      resetHint();
+      screenMotionRef.current = false;
     };
   }, [applyPeerEncodings, connectionState, roomMode]);
 

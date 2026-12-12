@@ -288,6 +288,8 @@ export interface VideoEncoding {
   maxBitrate: number;
   maxFramerate: number;
   scaleResolutionDownBy: number;
+  /** Absent: `maintain-resolution` for the screen, `balanced` for the camera. */
+  degradationPreference?: "maintain-resolution" | "maintain-framerate" | "balanced";
 }
 
 /**
@@ -308,7 +310,7 @@ export async function applyVideoEncoding(
   e.scaleResolutionDownBy = encoding.scaleResolutionDownBy;
   try {
     (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
-      slot === "screen" ? "maintain-resolution" : "balanced";
+      encoding.degradationPreference ?? (slot === "screen" ? "maintain-resolution" : "balanced");
   } catch {}
   await sender.setParameters(params);
 }
