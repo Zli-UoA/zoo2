@@ -32,14 +32,8 @@ const ENCRYPTED_SHORTCUTS: &str = "暗号化チャンネルでは App のショ�
 /// 名前で実行したコマンドが 404 で、普通の投稿に切り替えるまでに、チャンネルが暗号化された。
 const ENCRYPTED_FALLBACK: &str = "チャンネルが暗号化されたため、平文では送りませんでした。もう一度送ると、本文として暗号化して送ります";
 /// 暗号化チャンネルで、確認していないコマンドの形の本文を送ろうとした（平文のときに書き始めた・貼り付けた・
-/// 補完の案内を出しきれなかった）。一度止めて案内する。
-pub const ENCRYPTED_COMMAND_CONFIRM: &str = "暗号化チャンネルのため App には送りません。もう一度 Enter で、本文としてチャンネルに投稿します";
-/// [`ENCRYPTED_COMMAND_CONFIRM`] が状態欄に入らない狭い端末で出す、短い案内（入る最初のもの）。
-pub const ENCRYPTED_COMMAND_CONFIRM_SHORT: [&str; 3] = [
-    "App には送りません。Enter で本文としてチャンネルに投稿",
-    "Enter で投稿（App に送らない）",
-    "Enter で投稿",
-];
+/// 補完の案内を出しきれなかった）ときに、投稿してよいか確かめる画面の本文。
+pub const ENCRYPTED_COMMAND_POST: &str = "暗号化チャンネルのため、App のコマンドとしては送りません。入力欄の本文（引数を含む）をそのまま暗号化して、このチャンネルの参加者に投稿します";
 /// チャンネルの行がない・暗号化チャンネルの記録を読めないあいだの案内（送信も止めている）。
 const CHECKING_ENCRYPTION: &str =
     "チャンネルの暗号化を確かめています。少し待ってからやり直してください";
@@ -128,12 +122,11 @@ impl EncryptedCommandWarning {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EncryptedCommandState {
     /// 暗号化チャンネルで、`/` から 1 文字ずつ書き始めた下書きのチャンネル。補完の案内を見せただけで
-    /// 確認済みにできるのは、この下書きだけ（平文のときに書き始めたもの・貼り付けたものは、送信を一度
-    /// 止めて案内する）。
+    /// 確認済みにできるのは、この下書きだけ（平文のときに書き始めたもの・貼り付けたものは、送るときに
+    /// 確かめる画面を出す）。
     pub typed: Option<String>,
-    /// 送信を止めて出した案内と、その通知の文面。描画で通知を最後まで出せたら確認済みにする。
-    pub pending: Option<(EncryptedCommandWarning, String)>,
-    /// 確認済み。次の送信で、本文として暗号化して投稿する。
+    /// 確認済み（補完の案内を最後まで出したか、確かめる画面で投稿を選んだ）。次の送信で、本文として
+    /// 暗号化して投稿する。
     pub confirmed: Option<EncryptedCommandWarning>,
 }
 
@@ -147,9 +140,6 @@ impl EncryptedCommandState {
         if self.confirmed.as_ref().is_some_and(|w| !keep(w)) {
             self.confirmed = None;
         }
-        if self.pending.as_ref().is_some_and(|(w, _)| !keep(w)) {
-            self.pending = None;
-        }
         if self
             .typed
             .as_deref()
@@ -158,17 +148,17 @@ impl EncryptedCommandState {
             self.typed = None;
         }
     }
+}
 
-    /// 送信を止めて出した案内を、描画で最後まで出せた。
-    pub fn shown(&mut self, notice: &str) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(_, text)| text == notice)
-        {
-            self.confirmed = self.pending.take().map(|(warning, _)| warning);
-        }
-    }
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる画面
+/// （`Mode::ConfirmCommandPost`）。案内を末尾まで出すまでは、Enter で投稿しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPostConfirm {
+    pub warning: EncryptedCommandWarning,
+    /// 案内のスクロール位置。
+    pub scroll: usize,
+    /// 案内を末尾まで出せた（描画が書く）。
+    pub read: bool,
 }
 
 /// 本文の先頭のコマンドの語（`/名前`。Web と同じ空白を除いてから見る）。
@@ -578,17 +568,6 @@ impl App {
                 command: None,
                 reason: Some(reason.to_owned()),
             });
-            // 本文として投稿することは、この案内で見せる（入力欄に戻せたときだけ。保存した下書きは、
-            // 戻して送るときに案内し直す）。描画で案内を最後まで出せたら、次の送信で投稿する。
-            if reason == ENCRYPTED_FALLBACK
-                && self.current.as_deref() == Some(channel_id.as_str())
-                && self.composer.lines().join("\n") == content
-                && let Some((notice, _)) = &self.notice
-            {
-                self.encrypted_command.pending =
-                    EncryptedCommandWarning::new(&channel_id, &content)
-                        .map(|warning| (warning, notice.clone()));
-            }
             return;
         }
         tokio::spawn(super::send_plain(
@@ -721,6 +700,29 @@ impl App {
             _ => {}
         }
         self.mode = Mode::Shortcuts(picker);
+    }
+
+    /// 本文として投稿してよいか確かめる画面のキー。案内を末尾まで出したあとの Enter（か `y`）で投稿し、
+    /// Esc で入力欄に戻る（下書きは残す）。
+    pub(super) fn on_command_post_key(&mut self, key: KeyEvent, mut confirm: CommandPostConfirm) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'n') => {
+                self.mode = Mode::Insert;
+                return;
+            }
+            KeyCode::Char('j') | KeyCode::Down => confirm.scroll += 1,
+            KeyCode::Char('k') | KeyCode::Up => confirm.scroll = confirm.scroll.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Char('y') if confirm.read => {
+                self.mode = Mode::Insert;
+                self.encrypted_command.confirmed = Some(confirm.warning);
+                self.submit();
+                return;
+            }
+            // 末尾を出すまでは、投稿せずに続きを出す。
+            KeyCode::Enter => confirm.scroll += 1,
+            _ => {}
+        }
+        self.mode = Mode::ConfirmCommandPost(confirm);
     }
 
     pub(super) fn on_app_commands(
@@ -915,6 +917,17 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         })
+    }
+
+    /// 本文として投稿してよいか確かめる画面が開いた。閉じて入力欄に戻る（下書きは残る）。
+    fn assert_post_confirm(app: &mut App) {
+        assert!(
+            matches!(app.mode, Mode::ConfirmCommandPost(_)),
+            "{:?}",
+            app.mode
+        );
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Insert);
     }
 
     /// 描画する（描画が書く状態を確かめるため）。
@@ -1368,7 +1381,7 @@ mod tests {
         assert!(app.encrypted_command.confirmed.is_none());
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        assert_post_confirm(&mut app);
         // 同じコマンドでも、先頭を含めて貼り付けで置き換えたら案内し直す。
         app.composer.select_all();
         app.on_terminal_event(Event::Paste("/remind 別の予定".into()));
@@ -1387,7 +1400,7 @@ mod tests {
         assert!(app.encrypted_command.confirmed.is_none());
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        assert_post_confirm(&mut app);
         // 先頭に空白のある下書きで、`/` から末尾までを貼り付けで置き換えても引き継がない。
         app.replace_composer(super::super::new_composer());
         type_text(&mut app, " /remind");
@@ -1401,7 +1414,7 @@ mod tests {
         app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        assert_post_confirm(&mut app);
         // 別のチャンネルへ移っても引き継がない。
         app.encrypted_command.confirmed = warn("/remind");
         app.current = Some("c2".into());
@@ -1487,33 +1500,57 @@ mod tests {
         // 引数を書いているあいだに、チャンネルが暗号化された。選んだ App は捨てる。
         encrypt(&mut app, "c1");
         assert!(app.command_choice.is_none());
-        // 1 回目の Enter では投稿せず、本文として投稿することを案内して下書きを残す。
+        // Enter では投稿せず、本文として投稿してよいか確かめる画面を出す（下書きは残す）。
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
-        // 描画するまでは、もう一度送っても投稿しない。
+        assert!(
+            matches!(app.mode, Mode::ConfirmCommandPost(_)),
+            "{:?}",
+            app.mode
+        );
+        // 狭い端末（20x7）では案内が入りきらない。末尾を出すまでは Enter で投稿せず、続きを出す。
+        let mut seen = String::new();
+        for _ in 0..20 {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 7)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::view::draw(frame, &mut app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for y in 0..buffer.area.height {
+                let mut x = 0;
+                while x < buffer.area.width {
+                    let symbol = buffer[(x, y)].symbol();
+                    seen.push_str(symbol);
+                    x += unicode_width::UnicodeWidthStr::width(symbol).max(1) as u16;
+                }
+            }
+            seen = seen.replace([' ', '│'], "");
+            let Mode::ConfirmCommandPost(confirm) = &app.mode else {
+                break;
+            };
+            if confirm.read {
+                break;
+            }
+            app.on_terminal_event(key(KeyCode::Enter));
+            assert!(
+                matches!(app.mode, Mode::ConfirmCommandPost(_)),
+                "読むまで投稿しない"
+            );
+        }
+        // 送り先（チャンネルの参加者）と、App には送らないことを、末尾まで読める。
+        for expected in [
+            "App",
+            "送りません",
+            "チャンネルの参加者",
+            "投稿します",
+            "Enter:投稿",
+        ] {
+            assert!(seen.contains(expected), "{expected}: {seen}");
+        }
+        // 読み終えてからの Enter で、本文として暗号化して送る（App には送らない）。
         app.on_terminal_event(key(KeyCode::Enter));
-        assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
-        assert!(app.encrypted_command.confirmed.is_none());
-        // 状態欄に全文が入らない狭い端末でも、短い案内を最後まで出して確認済みにする。
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 8)).unwrap();
-        terminal
-            .draw(|frame| crate::ui::view::draw(frame, &mut app))
-            .unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>()
-            .replace(' ', "");
-        assert!(screen.contains("Enterで投稿"), "{screen}");
-        assert!(app.encrypted_command.confirmed.is_some());
-        // もう一度送ると、本文として暗号化して送る（App には送らない）。
-        app.on_terminal_event(key(KeyCode::Enter));
-        assert_ne!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        assert_eq!(app.mode, Mode::Insert);
         assert!(app.encrypted_command.confirmed.is_none());
         tokio::time::sleep(Duration::from_millis(100)).await;
         let sent = requests(&server).await;
@@ -1852,19 +1889,13 @@ mod tests {
             "{:?}",
             app.notice
         );
-        // この案内で本文として投稿することを見せたので、もう一度の送信で投稿する。
-        assert_eq!(
-            app.encrypted_command
-                .pending
-                .as_ref()
-                .map(|(w, _)| w.clone()),
-            EncryptedCommandWarning::new("c1", "/shrug やれやれ")
-        );
-        // 描画で案内を最後まで出せたら、確認済みにする。
-        render(&mut app);
-        assert_eq!(
-            app.encrypted_command.confirmed,
-            EncryptedCommandWarning::new("c1", "/shrug やれやれ")
+        // もう一度送ると、本文として投稿してよいか確かめる画面を出す。
+        app.mode = Mode::Insert;
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(
+            matches!(app.mode, Mode::ConfirmCommandPost(_)),
+            "{:?}",
+            app.mode
         );
     }
 

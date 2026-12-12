@@ -15,7 +15,7 @@ use super::compose_format::Format;
 use super::{
     app::{
         App, Focus, Mode, SidebarItem, Target,
-        commands::{CommandMenu, Listing, MENU_ROWS, ShortcutPicker},
+        commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
@@ -76,16 +76,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .height
         .saturating_sub(main_min + notice_height + composer_height)
         .max(1);
-    let (status_lines, notice_complete) = status_notice(
+    let status_lines = status_notice(
         app,
         usize::from(frame.area().width),
         usize::from(status_room),
     );
-    // 送信を止めて出した暗号化の案内は、最後まで出せたときだけ確認済みにする。
-    if notice_complete && let Some((notice, _)) = &app.notice {
-        let notice = notice.clone();
-        app.encrypted_command.shown(&notice);
-    }
     let status_height = status_lines.as_ref().map_or(1, |lines| lines.len() as u16);
     let [main, notice_area, composer, status] = Layout::vertical([
         // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（1 行）まで縮める。
@@ -158,6 +153,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_recipients(frame, app, scroll);
         }
         Mode::GlobalSearch => draw_global_search(frame, app),
+        Mode::ConfirmCommandPost(_) => {
+            if let Mode::ConfirmCommandPost(confirm) = &mut app.mode {
+                draw_command_post(frame, confirm);
+            }
+        }
         Mode::Shortcuts(_) => {
             if let Mode::Shortcuts(picker) = &mut app.mode {
                 draw_shortcuts(frame, picker);
@@ -1243,6 +1243,42 @@ fn shortcut_confirm_lines(
     (lines, scroll, end_shown)
 }
 
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる。案内は折り返して、入り
+/// きらなければ `j` `k` で送る。末尾まで出せたら `confirm.read` に書く（それまで Enter で投稿しない）。
+fn draw_command_post(frame: &mut Frame, confirm: &mut CommandPostConfirm) {
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let height = usize::from(frame.area().height);
+    let body = timeline::wrap(
+        Line::styled(
+            super::app::commands::ENCRYPTED_COMMAND_POST,
+            Style::new().fg(Color::Yellow),
+        ),
+        inner,
+    );
+    // 操作の案内は、読み終えたかで変わる（狭ければ折り返す）。枠と案内の分を除いた行に本文を出す。
+    let keys_for = |read: bool| {
+        timeline::wrap(
+            Line::styled(
+                if read {
+                    "Enter: 投稿 / Esc: やめる"
+                } else {
+                    "j: 続き / Esc: やめる"
+                },
+                DIM,
+            ),
+            inner,
+        )
+    };
+    let keys_rows = keys_for(true).len().max(keys_for(false).len());
+    let room = height.saturating_sub(2 + keys_rows).max(1);
+    confirm.scroll = confirm.scroll.min(body.len().saturating_sub(room));
+    confirm.read |= height > 2 + keys_rows && confirm.scroll + room >= body.len();
+    let mut lines: Vec<Line<'static>> = body.into_iter().skip(confirm.scroll).take(room).collect();
+    lines.extend(keys_for(confirm.read));
+    draw_popup(frame, "本文として投稿しますか", lines);
+}
+
 /// 選択中のメッセージにリンクがいくつもあるとき、開くものを選ぶ。返すのは、出した候補の取得が要る
 /// リンク先。
 fn draw_links(
@@ -1736,42 +1772,18 @@ fn typing_line(app: &App) -> Option<String> {
 
 /// 状態欄に出す通知の行（なければ `None`）。長い通知（実行されたかもしれない警告と、下書きの戻し方
 /// など）は、端末の幅で折り返して、`max_rows`（タイムラインと入力欄を残した高さ）まで出す。
-/// 状態欄の通知の行と、通知を最後まで出せたか。
-fn status_notice(app: &App, width: usize, max_rows: usize) -> (Option<Vec<Line<'static>>>, bool) {
+fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'static>>> {
     if matches!(app.mode, Mode::React { .. } | Mode::Search(_)) {
-        return (None, false);
+        return None;
     }
-    let Some((notice, _)) = app.notice.as_ref() else {
-        return (None, false);
-    };
-    let wrap = |text: &str| {
-        timeline::wrap(
-            Line::styled(
-                format!(" {}", sanitize_display(text)),
-                Style::new().fg(Color::Yellow),
-            ),
-            width,
-        )
-    };
-    let mut lines = wrap(notice);
-    // 送信を止めた暗号化の案内が入らなければ、短い案内に替える（狭い端末でも、読んで投稿できるように）。
-    if lines.len() > max_rows.max(1)
-        && app
-            .encrypted_command
-            .pending
-            .as_ref()
-            .is_some_and(|(_, text)| text == notice)
-    {
-        for short in super::app::commands::ENCRYPTED_COMMAND_CONFIRM_SHORT {
-            let short = wrap(short);
-            if short.len() <= max_rows.max(1) {
-                return (Some(short), true);
-            }
-        }
-    }
-    let complete = lines.len() <= max_rows.max(1);
+    let (notice, _) = app.notice.as_ref()?;
+    let line = Line::styled(
+        format!(" {}", sanitize_display(notice)),
+        Style::new().fg(Color::Yellow),
+    );
+    let mut lines = timeline::wrap(line, width);
     lines.truncate(max_rows.max(1));
-    (Some(lines), complete)
+    Some(lines)
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {

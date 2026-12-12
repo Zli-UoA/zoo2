@@ -323,6 +323,8 @@ pub enum Mode {
     },
     /// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。
     Shortcuts(commands::ShortcutPicker),
+    /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる。
+    ConfirmCommandPost(commands::CommandPostConfirm),
 }
 
 /// 入力欄の送り先。
@@ -1907,6 +1909,7 @@ impl App {
             Mode::Normal => self.on_normal_key(key),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
+            Mode::ConfirmCommandPost(confirm) => self.on_command_post_key(key, confirm),
             Mode::Insert => self.on_insert_key(key),
             Mode::ConfirmDelete { message_id } => {
                 if matches!(key.code, KeyCode::Char('y' | 'Y'))
@@ -4101,14 +4104,17 @@ impl App {
         {
             self.close_command_menu();
             self.command_choice = None;
-            // 平文のときに書き始めたコマンドかもしれない。暗号化されたことを見せる前に、App 宛ての
-            // つもりの引数をチャンネルに投稿しない（下書きは残し、もう一度送れば投稿する）。
-            // 案内は、描画で最後まで出せたときに確認済みにする（狭い画面で切れた案内では投稿しない）。
-            let warning = commands::EncryptedCommandWarning::new(&channel_id, &content);
-            if warning.is_none() || self.encrypted_command.confirmed.take() != warning {
-                self.encrypted_command.pending = warning
-                    .map(|warning| (warning, commands::ENCRYPTED_COMMAND_CONFIRM.to_owned()));
-                self.notify(commands::ENCRYPTED_COMMAND_CONFIRM);
+            // 平文のときに書き始めたコマンドかもしれない。App 宛てのつもりの引数を、投稿先を見せないまま
+            // チャンネルに投稿しない。確かめる画面を出し、案内を末尾まで出してから投稿を選ばせる
+            // （どの端末の大きさでも、スクロールして読める）。
+            if let Some(warning) = commands::EncryptedCommandWarning::new(&channel_id, &content)
+                && self.encrypted_command.confirmed.take().as_ref() != Some(&warning)
+            {
+                self.mode = Mode::ConfirmCommandPost(commands::CommandPostConfirm {
+                    warning,
+                    scroll: 0,
+                    read: false,
+                });
                 return;
             }
             self.notify(commands::ENCRYPTED_COMMANDS);
