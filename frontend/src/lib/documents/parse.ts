@@ -23,6 +23,29 @@ function text(bytes: Uint8Array, type = "") {
     return new TextDecoder().decode(bytes);
   }
 }
+/** Decode an HTML file as browsers do: BOM, then the MIME charset, then `<meta>` in the first 1 KiB. */
+function htmlFileText(bytes: Uint8Array, type: string) {
+  const decode = (label: string) => {
+    try {
+      return new TextDecoder(label).decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return decode("utf-8")!;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode("utf-16le")!;
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode("utf-16be")!;
+  const declared = /charset\s*=\s*["']?([^\s;"']+)/i.exec(type)?.[1];
+  if (declared) {
+    const value = decode(declared);
+    if (value !== undefined) return value;
+  }
+  const head = new TextDecoder("latin1")
+    .decode(bytes.subarray(0, 1024))
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const meta = /<meta\b[^>]*?charset\s*=\s*["']?\s*([^\s"';>/]+)/i.exec(head)?.[1];
+  return (meta && decode(meta)) || decode("utf-8")!;
+}
 function section(name: string, value: string) {
   if (value.length > MAX_PREVIEW_TEXT) throw new PreviewLimitError();
   return { name, text: value };
@@ -48,6 +71,81 @@ function htmlText(value: string) {
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
     })
     .trim();
+}
+/** HTML of a mail body, or undefined when absent or too large (the text form is shown then). */
+function mailHtml(html: string | undefined) {
+  return html && html.length <= MAX_PREVIEW_TEXT ? html : undefined;
+}
+const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+function base64(bytes: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+/**
+ * Point `cid:` references in `src`/`background` attributes and CSS `url()` at the mail's own raster
+ * images as `data:` URLs (the frame fetches nothing else). Text such as "cid:logo" is left alone.
+ * Returns undefined when the expanded HTML would exceed the expanded-size limit, so that the
+ * caller shows the text form instead of copying large images once per reference.
+ */
+function inlineCidImages(
+  html: string,
+  files: { cid?: string; type: string; bytes: Uint8Array }[],
+): string | undefined {
+  const images = new Map<string, string>();
+  for (const file of files)
+    if (file.cid && INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()))
+      images.set(
+        file.cid.replace(/^<|>$/g, "").toLowerCase(),
+        `data:${file.type.toLowerCase()};base64,${base64(file.bytes)}`,
+      );
+  if (!images.size) return html;
+  let length = html.length;
+  let exceeded = false;
+  const lookup = (id: string) => {
+    let key = id;
+    try {
+      key = decodeURIComponent(id);
+    } catch {
+      /* Keep the raw id. */
+    }
+    const url = images.get(key.toLowerCase());
+    if (url) {
+      length += url.length - id.length - 4;
+      if (length > MAX_EXPANDED_BYTES) exceeded = true;
+    }
+    return url;
+  };
+  const replaceRef = (match: string, prefix: string, id: string) => {
+    if (exceeded) return match;
+    const url = lookup(id);
+    return url ? `${prefix}${url}` : match;
+  };
+  // Only inside start tags (attributes) and <style> blocks, never in text the reader sees.
+  const cssUrl = /(url\(\s*["']?\s*)cid:([^"')\s]+)/gi;
+  const attribute = (_: string, space: string, name: string, eq: string, raw: string) => {
+    const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
+    const value = quote ? raw.slice(1, -1) : raw;
+    const key = name.toLowerCase();
+    const next =
+      key === "src" || key === "background"
+        ? value.replace(/^(\s*)cid:(\S+)\s*$/i, replaceRef)
+        : key === "style"
+          ? value.replace(cssUrl, replaceRef)
+          : value;
+    return `${space}${name}${eq}${quote}${next}${quote}`;
+  };
+  const inTag = (tag: string) =>
+    tag.replace(/(\s)([^\s"'<>/=]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/g, attribute);
+  const result = html
+    .replace(/<[a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, inTag)
+    .replace(
+      /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+      (_, open: string, css: string, close: string) =>
+        open + css.replace(cssUrl, replaceRef) + close,
+    );
+  return exceeded ? undefined : result;
 }
 function address(value: Address): string {
   return value.group
@@ -153,6 +251,15 @@ export async function parseDocument(
   const empty = { sections: [], files: [] };
   if (mime === "message/rfc822" || ext === "eml") {
     const mail = await PostalMime.parse(bytes, { maxRfc822NestingDepth: 4 });
+    const files = mail.attachments.map((file, index) => ({
+      name: file.filename ?? `attachment-${index + 1}`,
+      type: file.mimeType,
+      cid: file.contentId,
+      bytes:
+        typeof file.content === "string"
+          ? new TextEncoder().encode(file.content)
+          : new Uint8Array(file.content),
+    }));
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -161,17 +268,13 @@ export async function parseDocument(
         { label: "cc", value: mail.cc?.map(address).join(", ") ?? "" },
         { label: "date", value: mail.date ?? "" },
       ],
-      sections: [section(name, mail.text ?? htmlText(mail.html ?? ""))],
-      files: validateFiles(
-        mail.attachments.map((file, index) => ({
-          name: file.filename ?? `attachment-${index + 1}`,
-          type: file.mimeType,
-          bytes:
-            typeof file.content === "string"
-              ? new TextEncoder().encode(file.content)
-              : new Uint8Array(file.content),
-        })),
-      ),
+      sections: [
+        {
+          ...section(name, mail.text ?? htmlText(mail.html ?? "")),
+          html: mailHtml(mail.html) && inlineCidImages(mailHtml(mail.html)!, files),
+        },
+      ],
+      files: validateFiles(files),
     };
   }
   if (mime === "application/vnd.ms-outlook" || ext === "msg") {
@@ -197,7 +300,12 @@ export async function parseDocument(
         },
         { label: "date", value: mail.creationTime ?? "" },
       ],
-      sections: [section(name, mail.body ?? htmlText(mail.bodyHtml ?? ""))],
+      sections: [
+        {
+          ...section(name, mail.body ?? htmlText(mail.bodyHtml ?? "")),
+          html: mailHtml(mail.bodyHtml),
+        },
+      ],
       files: validateFiles(
         (mail.attachments ?? []).map((file) => {
           const attachment = reader.getAttachment(file);
@@ -259,7 +367,8 @@ export async function parseDocument(
       throw new PreviewLimitError();
     return { sections, files: [] };
   }
-  let value = text(bytes, contentType);
+  const isHtml = mime === "text/html" || ext === "html" || ext === "htm";
+  let value = isHtml ? htmlFileText(bytes, contentType) : text(bytes, contentType);
   if (mime === "application/json" || ext === "json") {
     try {
       value = JSON.stringify(JSON.parse(value), null, 2);
@@ -267,5 +376,7 @@ export async function parseDocument(
       /* Invalid JSON remains readable as text. */
     }
   }
+  if (mime === "text/html" || ext === "html" || ext === "htm")
+    return { ...empty, sections: [{ ...section(name, value), html: value }] };
   return { ...empty, sections: [section(name, value)] };
 }
