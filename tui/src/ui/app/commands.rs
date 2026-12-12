@@ -239,7 +239,11 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => menu.dismissed = true,
+            KeyCode::Esc => {
+                // 閉じたら、進行中の一覧の取得も中断する（入力モードは抜けない）。
+                menu.dismissed = true;
+                self.set_app_listing(None);
+            }
             KeyCode::Down if count > 0 => menu.index = (menu.index + 1).min(count - 1),
             KeyCode::Up if count > 0 => menu.index = menu.index.saturating_sub(1),
             KeyCode::Char('n') if count > 0 && key.modifiers == KeyModifiers::CONTROL => {
@@ -251,8 +255,7 @@ impl App {
             KeyCode::Tab | KeyCode::Enter if count > 0 && plain => {
                 let command = menu.selected().cloned().expect("count > 0");
                 let channel_id = menu.channel_id.clone();
-                self.complete_command(&command.name);
-                self.command_choice = Some(CommandChoice {
+                self.complete_command(CommandChoice {
                     channel_id,
                     command,
                 });
@@ -264,11 +267,12 @@ impl App {
     }
 
     /// 補完で選んだ名前を入れる。入力欄は作り直さず、1 行目だけを置き換えて取り消し履歴を残し、
-    /// `Ctrl+U` の 1 回で補完の前に戻せるようにする（書式の適用と同じ仕組み）。
-    fn complete_command(&mut self, name: &str) {
+    /// `Ctrl+U` の 1 回で補完の前に戻せるようにする（書式の適用と同じ仕組み）。選んだ App も取り消し
+    /// 履歴に持ち、`Ctrl+U`・`Ctrl+R` で本文と一緒に戻す。
+    fn complete_command(&mut self, choice: CommandChoice) {
         let before = self.composer.lines().to_vec();
         let before_cursor = self.composer.cursor();
-        let (lines, cursor) = insert_command(&before, before_cursor.1, name);
+        let (lines, cursor) = insert_command(&before, before_cursor.1, &choice.command.name);
         let yank = self.composer.yank_text();
         self.composer.cancel_selection();
         self.composer
@@ -292,8 +296,11 @@ impl App {
             after: lines,
             after_cursor: cursor,
             after_selection: None,
+            command_before: self.command_choice.clone(),
+            command_after: Some(choice.clone()),
         });
         self.format_redo = None;
+        self.command_choice = Some(choice);
     }
 
     /// 入力欄の本文がもう選んだコマンドでない、か別のチャンネルへ移ったら、補完で選んだ App を捨てる
@@ -1364,12 +1371,31 @@ mod tests {
         )));
         assert_eq!(app.composer.lines(), ["/r"]);
         assert_eq!(app.composer.cursor(), (0, 2));
-        // その前の入力の履歴も残っている。
+        assert!(app.command_choice.is_none());
+        // やり直すと、選んだ App も戻り、その App で実行する。
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.composer.lines(), ["/remind "]);
+        assert_eq!(
+            app.command_choice
+                .as_ref()
+                .map(|choice| choice.command.app_id.as_str()),
+            Some("a2")
+        );
+        type_text(&mut app, "x");
+        assert_eq!(
+            app.take_command_choice("/remind x")
+                .map(|choice| choice.command.app_id),
+            Some("a2".into())
+        );
+        // 入力欄の取り消し履歴は続いている。
         app.on_terminal_event(Event::Key(KeyEvent::new(
             KeyCode::Char('u'),
             KeyModifiers::CONTROL,
         )));
-        assert_eq!(app.composer.lines(), ["/"]);
+        assert_eq!(app.composer.lines(), ["/remind "]);
     }
 
     #[tokio::test]
@@ -1390,13 +1416,17 @@ mod tests {
         channel(&mut app, "c1", false);
         type_text(&mut app, "/");
         let listing = app.app_listing.as_ref().unwrap().abort_handle();
-        // 閉じたら（入力モードを抜けたら）取得を中断する。
+        // 1 回目の Esc で補完を閉じたら、入力モードのまま取得を中断する。
         app.on_terminal_event(key(KeyCode::Esc));
-        app.on_terminal_event(key(KeyCode::Esc));
-        assert!(app.command_menu.is_none());
+        assert_eq!(app.mode, Mode::Insert);
+        assert!(app.command_menu.as_ref().unwrap().dismissed);
         assert!(app.app_listing.is_none());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(listing.is_finished());
+        // 入力モードを抜けても、開き直さない。
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert!(app.command_menu.is_none());
+        assert!(app.app_listing.is_none());
         // ショートカットの画面も、閉じたら中断する。
         app.focus = super::super::Focus::Messages;
         app.selected = Some("m1".into());

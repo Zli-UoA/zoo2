@@ -281,6 +281,10 @@ struct FormatUndo {
     /// 適用後のキャレットと選択（やり直したあとに戻す）。
     after_cursor: (usize, usize),
     after_selection: Option<((usize, usize), (usize, usize))>,
+    /// 適用前と適用後の、補完で選んだコマンドの App。取り消し・やり直しで本文と一緒に戻す（別の
+    /// チャンネルへ移っていれば、`drop_stale_command_choice` が捨てる）。
+    command_before: Option<commands::CommandChoice>,
+    command_after: Option<commands::CommandChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2167,6 +2171,7 @@ impl App {
                 // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
                 let undo = self.format_undo.take().expect("checked above");
                 self.format_redo = Some(undo.clone());
+                self.command_choice = undo.command_before.clone();
                 for _ in 0..2 {
                     if self.composer.lines() == undo.before.as_slice() {
                         break;
@@ -2206,6 +2211,7 @@ impl App {
                     );
                 }
                 self.composer.set_yank_text(redo.yank.clone());
+                self.command_choice = redo.command_after.clone();
                 // もう一度 `Ctrl+U` で、1 回で戻せるようにする。
                 self.format_undo = Some(redo);
             }
@@ -2356,6 +2362,8 @@ impl App {
             format: Some(format),
             added: result.value.chars().count() > value.chars().count(),
             after: lines,
+            command_before: self.command_choice.clone(),
+            command_after: self.command_choice.clone(),
         });
     }
 
