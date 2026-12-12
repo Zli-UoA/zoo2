@@ -1074,7 +1074,13 @@ mod tests {
             Err(ScheduleError::Unsupported(Unsupported::RepeatRange))
         );
         // 範囲は終わりの時刻だけの予定にしない。繰り返しと日付が隣り合うのは重なり。3 つ以上の時刻は 1 つにしない。
-        for phrase in ["10〜11時", "10時から11時", "10am-11am", "月曜〜金曜"] {
+        for phrase in [
+            "10〜11時",
+            "10時から11時",
+            "10時〜午後3時",
+            "10am-11am",
+            "月曜〜金曜",
+        ] {
             assert_eq!(
                 parse_when(phrase, now, &tz),
                 Err(ScheduleError::NotFound),
