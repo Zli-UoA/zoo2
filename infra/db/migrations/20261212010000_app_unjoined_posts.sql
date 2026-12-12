@@ -1,7 +1,7 @@
 -- 参加していないチャンネルへの投稿（scope messages:write.unjoined）。docs/apps.md の「参加していないチャンネルへの投稿」。
 -- 旧 backend が動いたままでも壊れないよう、追加だけにする（列は既定値付き、表と関数は新規）。旧 backend は
 -- 新しい表・列を読まず、承認・無効化の UPDATE はトリガーが拾う。
--- app_installations・app_audit_log は承認・監査で書かれるので、ロック待ちが長引かないよう lock_timeout を付ける。
+-- app_installations は承認・トークン認証・配信で読み書きされるので、ロック待ちが長引かないよう lock_timeout を付ける。
 SET lock_timeout = '10s';
 -- authorized_at: 管理者の承認（再承認・無効化を含む）で App の権限が変わった時刻。イベント文脈は、この時刻より
 -- 後に配信したイベントだけを使える（再承認の前に配信したイベントで投稿させない）。旧 backend の承認でも
@@ -61,12 +61,9 @@ CREATE TABLE app_context_uses (
  delivery_id text PRIMARY KEY REFERENCES app_deliveries(id) ON DELETE CASCADE,
  uses smallint NOT NULL CHECK (uses BETWEEN 1 AND 3)
 );
--- AppConsole の監査履歴。管理操作（app_id ごとに新しい順 100 件）と、参加していないチャンネルへの投稿の記録
--- （action が unjoined.。新しい順の keyset）を別の部分索引で読み、投稿の記録の件数が管理操作の履歴の読み取りに
--- 響かないようにする。投稿の記録は 90 日で消す（作成順に 1000 件ずつ）。
-CREATE INDEX app_audit_log_admin ON app_audit_log(app_id,created_at) WHERE action NOT LIKE 'unjoined.%';
-CREATE INDEX app_audit_log_posts ON app_audit_log(app_id,created_at,id) WHERE action LIKE 'unjoined.%';
-CREATE INDEX app_audit_log_posts_expiry ON app_audit_log(created_at) WHERE action LIKE 'unjoined.%';
+-- 既存の app_audit_log の索引は、次の 20261212010001 で CREATE INDEX CONCURRENTLY で作る（このファイルの
+-- トランザクションで監査履歴を走査すると、その間 app_installations の列追加のロックを持ち続け、旧 backend の
+-- トークン認証やイベント配信を待たせるため）。
 -- ワークスペースの設定の変更履歴（App に属さない管理操作。今は参加していないチャンネルへの投稿の停止・再開）。
 -- 変更したときだけ 1 行書く。管理者の操作の記録なので消さない。
 CREATE TABLE workspace_audit_log (

@@ -977,14 +977,53 @@ pub(crate) async fn create_message_impl(
         if membership.is_none() {
             match (&payload.app_unjoined, bot_actor) {
                 (Some(unjoined), true) => {
-                    crate::apps::grants::authorize(
+                    let authorized = crate::apps::grants::authorize(
                         &mut tx,
                         unjoined,
                         &payload.channel_id,
                         crate::apps::grants::Write::Post,
                         state.config.dev_auth_enabled,
                     )
-                    .await?;
+                    .await;
+                    match authorized {
+                        Ok(_) => {}
+                        // 同じ投稿 ID の要求が重なると、先にコミットした要求がイベントの最後の 1 回を使い、後続は
+                        // 使用回数の行のロックが外れた時点で上限に当たる。投稿 ID を指定した要求では、トランザクションを
+                        // 終えてから文脈と保存済みの投稿を照合し（stored_retry）、同じ投稿なら成功として返す。
+                        // 一致しなければ（新しい 4 件目）、これまでどおり上限の 403 にする。
+                        Err(err)
+                            if supplied_id.is_some()
+                                && crate::apps::grants::is_context_limit(&err) =>
+                        {
+                            let _ = tx.rollback().await;
+                            let mut retry_db = state.db.clone();
+                            if let Some(msg_res) = stored_retry(
+                                &mut retry_db,
+                                Some(unjoined),
+                                state.config.dev_auth_enabled,
+                                &id,
+                                &auth_user.id,
+                                &payload.channel_id,
+                                &payload.content,
+                                payload.parent_id.as_deref(),
+                                &payload.kind,
+                                payload.broadcast,
+                                payload.metadata.as_ref(),
+                                &attachment_ids,
+                                &forwarded_ids,
+                                payload.mcp_app_name.is_some(),
+                            )
+                            .await?
+                            {
+                                return Ok((
+                                    HeaderMap::new(),
+                                    Json(ApiResponse::new(msg_res, None)),
+                                ));
+                            }
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    }
                     unjoined_checked = true;
                 }
                 _ => {

@@ -108,6 +108,10 @@ fn require_bot_token(p: &Principal) -> Result<(), AppError> {
     }
     Ok(())
 }
+/// イベント文脈の使用回数の上限（403 `APP_CONTEXT_LIMIT`）か。
+pub fn is_context_limit(err: &AppError) -> bool {
+    matches!(err, AppError::Coded { code, .. } if *code == "APP_CONTEXT_LIMIT")
+}
 /// 非公開チャンネル・DM・グループ DM への、参加していない Bot の書き込み（403）。
 pub fn unsupported_channel() -> AppError {
     coded(
