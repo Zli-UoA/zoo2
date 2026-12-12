@@ -12,7 +12,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::{sync::mpsc, task::JoinHandle};
 use zoo2_client_core::api::{
-    AppClientContext, AppCommand, MessageShortcut, NotSent, parse_app_command, trim_like_web,
+    AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, parse_app_command,
+    trim_like_web,
 };
 
 use super::{
@@ -507,11 +508,12 @@ impl App {
                         Ok(_) => {
                             format!("{} の {} を実行しました", shortcut.app_name, shortcut.name)
                         }
-                        Err(err) if err.downcast_ref::<NotSent>().is_some() => {
-                            not_sent_reason(&format!("{} の {}", shortcut.app_name, shortcut.name))
-                        }
-                        Err(err) if is_timeout(&err) => format!(
-                            "{} の {} の応答がなく、実行されたかもしれません。確かめてからやり直してください",
+                        Err(err) if err.downcast_ref::<NotSent>().is_some() => not_sent_reason(
+                            &format!("{} の {}", shortcut.app_name, shortcut.name),
+                            err.downcast_ref::<NotSent>().expect("checked above"),
+                        ),
+                        Err(err) if is_uncertain(&err) => format!(
+                            "{} の {} の応答を受け取れず、実行されたかもしれません。確かめてからやり直してください",
                             shortcut.app_name, shortcut.name
                         ),
                         Err(err) => format!(
@@ -591,33 +593,35 @@ fn spawn_listing(
     })
 }
 
-/// 期限（`APP_INVOKE_TIMEOUT`）を過ぎたか。サーバーでは実行されていることがある。
-fn is_timeout(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(reqwest::Error::is_timeout)
-    })
+/// 送り始めたあとに応答を受け取りきれなかったか（期限切れ・切断・本文の欠落）。サーバーはイベントを
+/// 積んでから応答するので、実行されていることがある。
+fn is_uncertain(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Uncertain>().is_some()
+        || err.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+        })
 }
 
-/// 認証の準備が期限までに終わらず、送らなかったときの理由（App では実行されていない）。
-fn not_sent_reason(what: &str) -> String {
-    format!("{what} は送れませんでした（認証の準備が間に合いませんでした。まだ実行されていません）")
+/// 要求を届けなかったときの理由（App では実行されていない）。
+fn not_sent_reason(what: &str, not_sent: &NotSent) -> String {
+    format!("{what} は送れませんでした（{not_sent}。まだ実行されていません）")
 }
 
-/// コマンドの実行が期限を過ぎたときの理由。狭い端末の状態欄でも、下書きの戻し方と一緒に読める
+/// コマンドの応答を受け取れなかったときの理由。狭い端末の状態欄でも、下書きの戻し方と一緒に読める
 /// 長さにする。
-pub(in crate::ui) fn timeout_reason(name: &str) -> String {
-    format!("/{name} の応答がなく、実行されたかもしれません")
+pub(in crate::ui) fn uncertain_reason(name: &str) -> String {
+    format!("/{name} の応答を受け取れず、実行されたかもしれません")
 }
 
 /// コマンドの失敗の理由。下書きを戻す案内は、戻した先（入力欄か保存）に合わせて `RestoreDraft` で足す。
 fn command_failure_reason(name: &str, err: &anyhow::Error) -> String {
-    if err.downcast_ref::<NotSent>().is_some() {
-        return not_sent_reason(&format!("/{name}"));
+    if let Some(not_sent) = err.downcast_ref::<NotSent>() {
+        return not_sent_reason(&format!("/{name}"), not_sent);
     }
-    if is_timeout(err) {
-        return timeout_reason(name);
+    if is_uncertain(err) {
+        return uncertain_reason(name);
     }
     match ApiError::status_of(err) {
         Some(reqwest::StatusCode::CONFLICT) => {
@@ -1438,11 +1442,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_dropped_connection_keeps_the_draft_with_a_warning() {
+        // 要求を読んだら、応答を返さずに接続を閉じるサーバー（イベントは積まれたかもしれない）。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::Read;
+            for mut socket in listener.incoming().flatten() {
+                let mut buf = [0; 8192];
+                let _ = socket.read(&mut buf);
+            }
+        });
+        let (mut app, mut rx) = api_test_app(&base);
+        channel(&mut app, "c1", false);
+        app.composer = super::super::composer_with("/remind 明日");
+        app.submit();
+        let event = loop {
+            let event = next_event(&mut rx).await;
+            if matches!(event, AppEvent::RestoreDraft { .. }) {
+                break event;
+            }
+        };
+        let AppEvent::RestoreDraft { reason, .. } = &event else {
+            unreachable!()
+        };
+        let reason = reason.clone().unwrap_or_default();
+        assert!(reason.contains("実行されたかもしれません"), "{reason}");
+    }
+
     #[test]
     fn not_sent_is_reported_as_not_executed() {
-        let reason = command_failure_reason("remind", &anyhow::Error::new(NotSent));
+        let reason = command_failure_reason("remind", &anyhow::Error::new(NotSent::Credentials));
         assert!(reason.contains("まだ実行されていません"), "{reason}");
         assert!(!reason.contains("実行されたかもしれません"), "{reason}");
+        let reason = command_failure_reason("remind", &anyhow::Error::new(NotSent::Connect));
+        assert!(reason.contains("接続できませんでした"), "{reason}");
+        assert!(reason.contains("まだ実行されていません"), "{reason}");
     }
 
     #[test]

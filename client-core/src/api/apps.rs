@@ -16,10 +16,22 @@ use super::{ApiClient, segment};
 /// 期限を過ぎても、サーバーでは実行されていることがある。
 const APP_INVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// 認証の準備（トークンの更新など）が期限までに終わらず、要求を送らなかった。App では実行されていない。
+/// 要求をサーバーに届けなかった。App では実行されていない。
 #[derive(Debug, thiserror::Error)]
-#[error("認証の準備が期限までに終わらず、送りませんでした")]
-pub struct NotSent;
+pub enum NotSent {
+    /// 認証の準備（トークンの更新など）が期限までに終わらなかった。
+    #[error("認証の準備が間に合いませんでした")]
+    Credentials,
+    /// サーバーに接続できなかった（要求の送信を始める前）。
+    #[error("サーバーに接続できませんでした")]
+    Connect,
+}
+
+/// 要求を送り始めたあとに、応答を受け取りきれなかった（期限切れ・切断・本文の欠落）。サーバーは
+/// イベントを積んでから応答するので、App では実行されているかもしれない。
+#[derive(Debug, thiserror::Error)]
+#[error("応答を受け取れませんでした: {0}")]
+pub struct Uncertain(#[source] pub reqwest::Error);
 
 /// Web の `String.prototype.trim` と `\s` が空白とみなす文字（ECMAScript の WhiteSpace と
 /// LineTerminator）。Rust の `char::is_whitespace` との違いは、U+FEFF（BOM）を含み、U+0085 を含まない
@@ -272,7 +284,8 @@ impl ApiClient {
     }
 
     /// 認証の準備から応答の本文を読み終えるまでを、`timeout` の 1 つの期限で POST する。送る前に期限を
-    /// 過ぎたら [`NotSent`]（実行されていない）。送ったあとの期限切れは reqwest のタイムアウト
+    /// 過ぎたか、接続できなければ [`NotSent`]（実行されていない）。送り始めたあとの期限切れ・切断と、
+    /// 成功の応答の本文の欠落は [`Uncertain`]
     /// （実行されたかもしれない）。トークンの更新は、呼び出し側を取り消しても続く（`TokenManager`）。
     async fn post_within(
         &self,
@@ -288,14 +301,21 @@ impl ApiClient {
             .json(&body);
         let request = tokio::time::timeout_at(deadline, self.credentials.apply(request))
             .await
-            .map_err(|_| NotSent)??;
+            .map_err(|_| NotSent::Credentials)??;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err(NotSent.into());
+            return Err(NotSent::Credentials.into());
         }
-        let response =
-            crate::http::error_for_status(request.timeout(remaining).send().await?).await?;
-        Ok(response.json().await?)
+        // 接続できなかったときだけ、送っていないと言える。送り始めたあとの失敗（期限切れ・切断）と、
+        // 成功の応答の本文を読めなかったときは、実行されたかもしれない。
+        let response = match request.timeout(remaining).send().await {
+            Ok(response) => response,
+            Err(err) if err.is_connect() => return Err(NotSent::Connect.into()),
+            Err(err) => return Err(Uncertain(err).into()),
+        };
+        // サーバーが状態で答えた失敗（4xx・5xx）は、実行されていない。
+        let response = crate::http::error_for_status(response).await?;
+        response.json().await.map_err(|err| Uncertain(err).into())
     }
 }
 
@@ -544,7 +564,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.downcast_ref::<NotSent>().is_some(), "{err:?}");
+        assert!(
+            matches!(err.downcast_ref::<NotSent>(), Some(NotSent::Credentials)),
+            "{err:?}"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
@@ -569,11 +592,83 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.downcast_ref::<NotSent>().is_none());
+        assert!(err.downcast_ref::<Uncertain>().is_some(), "{err:?}");
         assert!(
             err.chain().any(|cause| cause
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(reqwest::Error::is_timeout)),
             "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_not_sent() {
+        // 空いているポートを取ってから閉じ、接続できない宛先にする。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let api = ApiClient::new(reqwest::Client::new(), &base, Credentials::Dev("u1".into()));
+        let err = api
+            .post_within("/api/apps/commands/remind", json!({}), APP_INVOKE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err.downcast_ref::<NotSent>(), Some(NotSent::Connect)),
+            "{err:?}"
+        );
+    }
+
+    /// 要求を読んでから、`reply` を返して接続を閉じるサーバー。
+    async fn closing_server(reply: &'static [u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0; 8192];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(reply).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_after_sending_is_uncertain() {
+        for reply in [
+            // 応答の前に切れた。
+            &b""[..],
+            // 成功の応答の本文が途中で切れた。
+            &b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"event"[..],
+        ] {
+            let base = closing_server(reply).await;
+            let api = ApiClient::new(reqwest::Client::new(), &base, Credentials::Dev("u1".into()));
+            let err = api
+                .post_within("/api/apps/commands/remind", json!({}), APP_INVOKE_TIMEOUT)
+                .await
+                .unwrap_err();
+            assert!(err.downcast_ref::<Uncertain>().is_some(), "{err:?}");
+            assert!(err.downcast_ref::<NotSent>().is_none(), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_status_error_is_a_plain_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "x"})))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .post_within("/api/apps/commands/remind", json!({}), APP_INVOKE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<Uncertain>().is_none(), "{err:?}");
+        assert!(err.downcast_ref::<NotSent>().is_none(), "{err:?}");
+        assert_eq!(
+            ApiError::status_of(&err),
+            Some(reqwest::StatusCode::CONFLICT)
         );
     }
 }

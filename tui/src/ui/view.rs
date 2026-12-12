@@ -941,11 +941,19 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
             // 選択中の候補は、名前と App 名を別の行にして最後まで折り返す（同じ名前のコマンドを持つ
             // App を、確定する前に見分けられるように）。入らなければ、操作の案内、名前（入力欄にも
             // 見えている）の順に縮め、App 名の末尾（違いが出やすい）を必ず残す。
-            let mut selected = selected_command_lines(candidates[index], inner, room);
+            // 名前と App の表示名がほかの候補と同じなら、送り先を見分けられるように App の ID も出す。
+            let ambiguous = candidates
+                .iter()
+                .filter(|c| {
+                    c.name == candidates[index].name && c.app_name == candidates[index].app_name
+                })
+                .count()
+                > 1;
+            let mut selected = selected_command_lines(candidates[index], ambiguous, inner, room);
             let hint = (room >= selected.len() + hint_rows).then_some(hint);
             let budget = (room - hint.as_ref().map_or(0, |_| hint_rows)).max(1);
             if selected.len() > budget {
-                selected = selected_command_lines(candidates[index], inner, budget);
+                selected = selected_command_lines(candidates[index], ambiguous, inner, budget);
             }
             // ほかの候補は 1 行に切り詰め、選択中の候補の行を引いた残りに入る数だけ出す。
             let others = (MENU_ROWS - 1)
@@ -995,12 +1003,22 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
 /// それでも入らなければ App 名の先頭を省いて末尾を残す。1 行しかなければ App 名だけを出す。
 fn selected_command_lines(
     command: &zoo2_client_core::api::AppCommand,
+    ambiguous: bool,
     inner: usize,
     rows: usize,
 ) -> Vec<Line<'static>> {
     let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
     let name = format!("▶ /{}", sanitize_display(&command.name));
-    let app_name = sanitize_display(&command.app_name);
+    // 末尾を残して縮めるので、ID は後ろに置く（違いが必ず見える）。
+    let app_name = if ambiguous {
+        format!(
+            "{} (ID: {})",
+            sanitize_display(&command.app_name),
+            sanitize_display(&command.app_id)
+        )
+    } else {
+        sanitize_display(&command.app_name).into_owned()
+    };
     let name_lines = timeline::wrap(Line::styled(name.clone(), style), inner);
     let app_line = |text: String| Line::styled(text, Style::new().fg(ACCENT));
     let app_lines = timeline::wrap(app_line(format!("    {app_name}")), inner);
@@ -1074,16 +1092,35 @@ fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
             let current = &shortcuts[index];
             let app_name = sanitize_display(&current.app_name);
             let name = sanitize_display(&current.name);
-            let mut selected = if room >= 2 {
-                vec![
+            // App の表示名と操作名がほかの項目と同じなら、送り先を見分けられるように App の ID を
+            // 出す（末尾を残して縮め、違いが必ず見えるようにする）。
+            let ambiguous = shortcuts
+                .iter()
+                .filter(|s| s.app_name == current.app_name && s.name == current.name)
+                .count()
+                > 1;
+            let id = sanitize_display(&current.app_id);
+            let rest = inner.saturating_sub(2);
+            let mut selected = match (room >= 2, ambiguous) {
+                (true, false) => vec![
                     Line::styled(truncate_width(&format!("▶ {app_name}:"), inner), style),
                     Line::styled(truncate_width(&format!("    {name}"), inner), style),
-                ]
-            } else {
-                vec![Line::styled(
+                ],
+                (true, true) => vec![
+                    Line::styled(
+                        format!("▶ {}", tail_width(&format!("{app_name} (ID: {id})"), rest)),
+                        style,
+                    ),
+                    Line::styled(truncate_width(&format!("    {name}"), inner), style),
+                ],
+                (false, false) => vec![Line::styled(
                     truncate_width(&format!("▶ {name}  {app_name}"), inner),
                     style,
-                )]
+                )],
+                (false, true) => vec![Line::styled(
+                    format!("▶ {}", tail_width(&format!("{name} (ID: {id})"), rest)),
+                    style,
+                )],
             };
             let others = room.saturating_sub(selected.len()).min(shortcuts.len() - 1);
             let first = index
@@ -2380,6 +2417,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn same_named_apps_show_their_ids() {
+        use zoo2_client_core::api::{AppCommand, MessageShortcut};
+        let ids = [
+            "0190a5f0-0000-7000-8000-00000000aaaa",
+            "0190a5f0-0000-7000-8000-00000000bbbb",
+        ];
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/remind");
+        app.current = Some("c1".into());
+        let commands = ids
+            .iter()
+            .map(|id| AppCommand {
+                app_id: (*id).into(),
+                app_name: "Reminder".into(),
+                name: "remind".into(),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", "remind", commands));
+        for (index, id) in ids.iter().enumerate() {
+            app.command_menu.as_mut().unwrap().index = index;
+            for (width, height) in [(30, 10), (100, 20)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&id[id.len() - 4..]),
+                    "{width}x{height} で {id} が見えない:\n{screen}"
+                );
+            }
+        }
+        // 表示名が違えば ID は出さない。
+        app.command_menu = Some(CommandMenu::loaded(
+            "c1",
+            "remind",
+            vec![AppCommand {
+                app_id: ids[0].into(),
+                app_name: "Reminder".into(),
+                name: "remind".into(),
+            }],
+        ));
+        assert!(!render(&mut app).contains("ID:"));
+        // メッセージのショートカットも同じ。
+        let shortcuts: Vec<_> = ids
+            .iter()
+            .map(|id| MessageShortcut {
+                app_id: (*id).into(),
+                app_name: "Reminder".into(),
+                name: "保存".into(),
+            })
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 10), (40, 24)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&id[id.len() - 4..]),
+                    "{width}x{height} で {id} が見えない:\n{screen}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn long_notices_wrap_in_the_status_line() {
         // タイムアウトのあと、次の本文を書いていたので下書きを保存した（実際の通知を組み立てる）。
         for (width, height) in [(80, 24), (40, 24), (30, 10)] {
@@ -2393,7 +2492,7 @@ mod tests {
                 content: "/remind 明日".into(),
                 edit_base: None,
                 command: None,
-                reason: Some(crate::ui::app::commands::timeout_reason("remind")),
+                reason: Some(crate::ui::app::commands::uncertain_reason("remind")),
             });
             let screen = render_sized(&mut app, width, height);
             // 行の境目に残る空白（全角の折り返し）を除いて読む。
