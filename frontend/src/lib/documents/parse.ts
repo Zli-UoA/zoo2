@@ -123,16 +123,27 @@ function inlineCidImages(
     return url ? `${prefix}${url}` : match;
   };
   // Only inside start tags (attributes) and <style> blocks, never in text the reader sees.
+  const cssUrl = /(url\(\s*["']?\s*)cid:([^"')\s]+)/gi;
+  const attribute = (_: string, space: string, name: string, eq: string, raw: string) => {
+    const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
+    const value = quote ? raw.slice(1, -1) : raw;
+    const key = name.toLowerCase();
+    const next =
+      key === "src" || key === "background"
+        ? value.replace(/^(\s*)cid:(\S+)\s*$/i, replaceRef)
+        : key === "style"
+          ? value.replace(cssUrl, replaceRef)
+          : value;
+    return `${space}${name}${eq}${quote}${next}${quote}`;
+  };
   const inTag = (tag: string) =>
-    tag
-      .replace(/(\b(?:src|background)\s*=\s*["']?\s*)cid:([^"'\s>]+)/gi, replaceRef)
-      .replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef);
+    tag.replace(/(\s)([^\s"'<>/=]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/g, attribute);
   const result = html
     .replace(/<[a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, inTag)
     .replace(
       /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
       (_, open: string, css: string, close: string) =>
-        open + css.replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef) + close,
+        open + css.replace(cssUrl, replaceRef) + close,
     );
   return exceeded ? undefined : result;
 }

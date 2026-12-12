@@ -212,7 +212,7 @@ it("ignores commented-out charset declarations and cid examples in visible text"
     "--b",
     "Content-Type: text/html; charset=utf-8",
     "",
-    '<p>例: src="cid:logo" と url(cid:logo)</p><style>i{background:url(cid:logo)}</style><img src=cid:logo>',
+    '<p>例: src="cid:logo" と url(cid:logo)</p><style>i{background:url(cid:logo)}</style><img src=cid:logo><b title="例: url(cid:logo)">x</b>',
     "--b",
     "Content-Type: image/png",
     "Content-ID: <logo>",
@@ -225,5 +225,6 @@ it("ignores commented-out charset declarations and cid examples in visible text"
   const html = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
     .sections[0].html!;
   expect(html).toContain('<p>例: src="cid:logo" と url(cid:logo)</p>');
+  expect(html).toContain('title="例: url(cid:logo)"');
   expect(html.match(/data:image\/png;base64,/g)).toHaveLength(2);
 });

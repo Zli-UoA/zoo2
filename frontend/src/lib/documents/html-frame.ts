@@ -17,13 +17,19 @@ const REMOVED = "base, script, link, iframe, frame, object, embed, template, met
  */
 export function sandboxedHtmlDocument(html: string): string {
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  parsed.querySelectorAll(REMOVED).forEach((element) => element.remove());
-  parsed.querySelectorAll("a, area").forEach((link) => {
+  neutralize(parsed);
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${parsed.documentElement.outerHTML}`;
+}
+
+/** `querySelectorAll` skips `<template>` content, which declarative shadow DOM makes live, so recurse. */
+function neutralize(root: ParentNode) {
+  root.querySelectorAll(REMOVED).forEach((element) => element.remove());
+  root.querySelectorAll("a, area").forEach((link) => {
     for (const name of ["href", "xlink:href", "ping", "target"]) link.removeAttribute(name);
   });
-  parsed.querySelectorAll("form, button, input").forEach((control) => {
+  root.querySelectorAll("form, button, input").forEach((control) => {
     for (const name of ["action", "formaction", "target", "formtarget"])
       control.removeAttribute(name);
   });
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${parsed.documentElement.outerHTML}`;
+  root.querySelectorAll("template").forEach((template) => neutralize(template.content));
 }
