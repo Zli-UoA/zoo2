@@ -26,6 +26,10 @@ pub struct CreateMessageRequest {
     // Set exclusively by the private MCP listener after authenticating the MCP user.
     #[serde(skip)]
     pub(crate) mcp_app_name: Option<String>,
+    /// Bot が参加していないチャンネルへの App の投稿の文脈。App API が scope を確かめてから入れる
+    /// （`crate::apps::grants`。利用者の API からは入らない）。
+    #[serde(skip)]
+    pub(crate) app_unjoined: Option<crate::apps::grants::Unjoined>,
     pub id: Option<String>,
     pub channel_id: String,
     pub content: String,
@@ -72,6 +76,9 @@ pub struct UpdateMessageRequest {
     /// 暗号化チャンネルでは必須で、今の値 + 1。平文チャンネルでは省略できる（送ったときだけ照合する）。
     #[serde(default)]
     pub revision: Option<i64>,
+    /// Bot が参加していないチャンネルにある、自分の投稿の編集の文脈（App API だけが入れる）。
+    #[serde(skip)]
+    pub(crate) app_unjoined: Option<crate::apps::grants::Unjoined>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -360,8 +367,75 @@ pub(crate) async fn check_idempotent_existing_message(
     }
 }
 
+/// 同じ投稿 ID の再送に、保存済みの投稿を返すかを決める（[`check_idempotent_existing_message`]）。
+/// Bot が参加していないチャンネルへの投稿（`unjoined`）では、文脈の検証（チャンネルの行・グラントの行を
+/// FOR SHARE）から保存済みの投稿の照合までを 1 つのトランザクションで行う。その間は暗号化・非公開化・
+/// グラントの取り消しがコミットできないので、検証した状態と違う状態の投稿を返さない。使用回数は数えない
+/// （新しく書くときだけ authorize が数える）。投稿の行も FOR SHARE にし、照合の複数の SELECT の間に編集が
+/// 割り込まないようにする（主キーの 1 行）。一意制約の競合のあとの読み直しも、すべてここを通す。
 #[allow(clippy::too_many_arguments)]
-async fn idempotent_existing_message_in_snapshot(
+pub(crate) async fn stored_retry(
+    db: &mut toasty::Db,
+    unjoined: Option<&crate::apps::grants::Unjoined>,
+    dev: bool,
+    id: &str,
+    auth_user_id: &str,
+    channel_id: &str,
+    content: &str,
+    parent_id: Option<&str>,
+    kind: &str,
+    broadcast: bool,
+    metadata: Option<&serde_json::Value>,
+    attachment_ids: &[String],
+    forwarded_message_ids: &[String],
+    from_mcp: bool,
+) -> Result<Option<MessageResponse>, AppError> {
+    let Some(unjoined) = unjoined else {
+        return check_idempotent_existing_message(
+            db,
+            id,
+            auth_user_id,
+            channel_id,
+            content,
+            parent_id,
+            kind,
+            broadcast,
+            metadata,
+            attachment_ids,
+            forwarded_message_ids,
+            from_mcp,
+        )
+        .await;
+    };
+    let mut tx = db.transaction().await?;
+    crate::apps::grants::verify(&mut tx, unjoined, channel_id, dev).await?;
+    crate::apps::query(
+        &mut tx,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
+        &[id],
+    )
+    .await?;
+    let existing = idempotent_existing_message_in_snapshot(
+        &mut tx,
+        id,
+        auth_user_id,
+        channel_id,
+        content,
+        parent_id,
+        kind,
+        broadcast,
+        metadata,
+        attachment_ids,
+        forwarded_message_ids,
+        from_mcp,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(existing)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn idempotent_existing_message_in_snapshot(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
     auth_user_id: &str,
@@ -584,21 +658,27 @@ pub(crate) async fn create_message_impl(
     let mut db = state.db.clone();
 
     // チャンネル存在確認・所属確認（他人のUUIDの存在漏洩防止のため冪等性チェックより前に検証）
+    // Bot が参加していないチャンネルへの App の投稿では、無い・削除済みのチャンネルを、文脈が合わないときと
+    // 同じ 404（同じ文言。grants::hidden_channel）にする（応答の違いからチャンネルの有無を探らせない）。
+    let missing_channel = || {
+        if payload.app_unjoined.is_some() {
+            crate::apps::grants::hidden_channel()
+        } else {
+            AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+        }
+    };
     let channel = Channel::get_by_id(&mut db, payload.channel_id.as_str())
         .await
         .map_err(|err| {
             if err.is_record_not_found() {
-                AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+                missing_channel()
             } else {
                 AppError::from(err)
             }
         })?;
 
     if channel.deleted_at.is_some() {
-        return Err(AppError::NotFound(format!(
-            "Channel not found: {}",
-            payload.channel_id
-        )));
+        return Err(missing_channel());
     }
 
     // ユーザー属性（bot, active, guest）を取得
@@ -640,10 +720,24 @@ pub(crate) async fn create_message_impl(
         .await?;
 
         if membership.is_none() {
-            return Err(AppError::NotFound(format!(
-                "Channel not found: {}",
-                payload.channel_id
-            )));
+            // 参加していないチャンネルへの App の投稿は、文脈がこのチャンネルを指すときだけ先へ進め、
+            // 残りの判定はトランザクションの中で行う（根拠のない要求には存在を隠す）。
+            match (&payload.app_unjoined, bot_actor) {
+                (Some(unjoined), true) => {
+                    crate::apps::grants::context_matches(&mut db, unjoined, &payload.channel_id)
+                        .await?;
+                    // 新しい scope でも暗号化チャンネルは迂回できない（Principal::channel_with と同じ 403）
+                    if channel.encrypted {
+                        return Err(crate::routes::e2ee_channels::apps_forbidden());
+                    }
+                }
+                _ => {
+                    return Err(AppError::NotFound(format!(
+                        "Channel not found: {}",
+                        payload.channel_id
+                    )));
+                }
+            }
         }
     }
 
@@ -694,8 +788,10 @@ pub(crate) async fn create_message_impl(
 
     // クライアント指定の ID が既に存在する場合、同一属性（本文・チャンネル・親・添付ファイル）の再送であれば既存メッセージを返して成功とする (冪等性)
     if supplied_id.is_some()
-        && let Some(msg_res) = check_idempotent_existing_message(
+        && let Some(msg_res) = stored_retry(
             &mut db,
+            payload.app_unjoined.as_ref(),
+            state.config.dev_auth_enabled,
             &id,
             &auth_user.id,
             &payload.channel_id,
@@ -768,8 +864,10 @@ pub(crate) async fn create_message_impl(
 
             if att.message_id.is_some() {
                 if supplied_id.is_some() && att.message_id.as_deref() == Some(id.as_str()) {
-                    if let Some(msg_res) = check_idempotent_existing_message(
+                    if let Some(msg_res) = stored_retry(
                         &mut db,
+                        payload.app_unjoined.as_ref(),
+                        state.config.dev_auth_enabled,
                         &id,
                         &auth_user.id,
                         &payload.channel_id,
@@ -851,21 +949,20 @@ pub(crate) async fn create_message_impl(
         .await
         .map_err(|err| {
             if err.is_record_not_found() {
-                AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+                missing_channel()
             } else {
                 AppError::from(err)
             }
         })?;
 
     if channel.deleted_at.is_some() {
-        return Err(AppError::NotFound(format!(
-            "Channel not found: {}",
-            payload.channel_id
-        )));
+        return Err(missing_channel());
     }
 
     // プライベートチャンネルの場合、所属していなければ 404 で存在を隠蔽（アーカイブ確認より前に検証）
     let guest_actor = crate::apps::events::guest(&mut tx, &auth_user.id).await?;
+    // 参加していないチャンネルへの App の投稿は、文脈の利用者で認可し、投稿制限もその利用者で判定する。
+    let mut unjoined_checked = false;
     if channel.is_private || bot_actor || guest_actor {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -878,10 +975,25 @@ pub(crate) async fn create_message_impl(
         .await?;
 
         if membership.is_none() {
-            return Err(AppError::NotFound(format!(
-                "Channel not found: {}",
-                payload.channel_id
-            )));
+            match (&payload.app_unjoined, bot_actor) {
+                (Some(unjoined), true) => {
+                    crate::apps::grants::authorize(
+                        &mut tx,
+                        unjoined,
+                        &payload.channel_id,
+                        crate::apps::grants::Write::Post,
+                        state.config.dev_auth_enabled,
+                    )
+                    .await?;
+                    unjoined_checked = true;
+                }
+                _ => {
+                    return Err(AppError::NotFound(format!(
+                        "Channel not found: {}",
+                        payload.channel_id
+                    )));
+                }
+            }
         }
     }
 
@@ -891,13 +1003,15 @@ pub(crate) async fn create_message_impl(
         ));
     }
 
-    crate::apps::events::posting(
-        &mut tx,
-        &auth_user.id,
-        &payload.channel_id,
-        state.config.dev_auth_enabled,
-    )
-    .await?;
+    if !unjoined_checked {
+        crate::apps::events::posting(
+            &mut tx,
+            &auth_user.id,
+            &payload.channel_id,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    }
     // チャンネルの行を FOR SHARE で読み、membership_epoch を増やす処理と直列にしてから epoch を比べる。
     if let Some(sender) = &sender {
         let current = e2ee_channels::lock_channel_epoch(&mut tx, &payload.channel_id).await?;
@@ -1025,8 +1139,10 @@ pub(crate) async fn create_message_impl(
             let _ = tx.rollback().await;
             if supplied_id.is_some() {
                 let mut retry_db = state.db.clone();
-                match check_idempotent_existing_message(
+                match stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,
@@ -1177,8 +1293,10 @@ pub(crate) async fn create_message_impl(
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                if let Some(msg_res) = check_idempotent_existing_message(
+                if let Some(msg_res) = stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,
@@ -1252,8 +1370,10 @@ pub(crate) async fn create_message_impl(
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                if let Some(msg_res) = check_idempotent_existing_message(
+                if let Some(msg_res) = stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,
@@ -1320,7 +1440,12 @@ pub(crate) async fn update_message(
             }
         })?;
 
-    if message.deleted_at.is_some() {
+    // Bot が参加していないチャンネルへの編集（App API が app_unjoined を入れる）では、他人の投稿を、無い投稿と
+    // 同じ 404 にする。チャンネルを読む前に判定し、Bot が見られないチャンネルの投稿の有無やチャンネルの ID を、
+    // 403 と 404 の違いや文言で知らせない。自分の投稿だけ、下の authorize が文脈とチャンネルの状態で判定する。
+    if message.deleted_at.is_some()
+        || (payload.app_unjoined.is_some() && message.user_id != auth_user.id)
+    {
         return Err(AppError::NotFound(format!("Message not found: {id}")));
     }
 
@@ -1341,7 +1466,20 @@ pub(crate) async fn update_message(
         )));
     }
 
-    if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
+    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
+    // 所属の確認より先に行い、チャンネルが非公開・暗号化に変わったときも、投稿・部品の差し替えと同じ
+    // 拒否理由（UNJOINED_CHANNEL_UNSUPPORTED・E2EE_APPS_FORBIDDEN）を返す。文脈がこのチャンネルを
+    // 指さないときは authorize が 404 にする（他人の投稿は上で 404 にした）。
+    if let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::authorize(
+            &mut tx,
+            unjoined,
+            &message.channel_id,
+            crate::apps::grants::Write::Edit,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()
@@ -1515,6 +1653,17 @@ pub(crate) async fn delete_message(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
+    delete_message_audited(state, auth_user, id, None).await
+}
+
+/// App の監査（`app_id`, `action`）を、削除と同じトランザクションで書く削除（App API の参加していない
+/// チャンネルの投稿の削除。`crate::apps::grants`）。
+pub(crate) async fn delete_message_audited(
+    state: AppState,
+    auth_user: AuthUser,
+    id: String,
+    app_audit: Option<(&str, String)>,
+) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
 
@@ -1605,6 +1754,9 @@ pub(crate) async fn delete_message(
         .exec(&mut tx)
         .await?;
 
+    if let Some((app_id, action)) = &app_audit {
+        crate::apps::audit(&mut tx, app_id, &auth_user.id, action).await?;
+    }
     let deleted_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     // 暗号文は DB のトリガーが消している。
     let response = with_e2ee_fields(&mut tx, MessageResponse::from(deleted_message)).await?;

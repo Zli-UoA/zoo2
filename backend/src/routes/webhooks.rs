@@ -79,6 +79,7 @@ pub(super) async fn persist_components(
             display_name: "Webhook".into(),
         },
         CreateMessageRequest {
+            app_unjoined: None,
             mcp_app_name: None,
             id: Some(id),
             channel_id: settings.channel,

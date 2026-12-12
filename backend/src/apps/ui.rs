@@ -120,6 +120,10 @@ struct Publish {
     flags: Option<Value>,
     #[serde(default)]
     format: Option<String>,
+    /// Bot が参加していないチャンネルへ一時メッセージを出すときの、利用者の操作のイベント
+    /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、15 分以内に配信したもの）。
+    #[serde(default)]
+    context: Option<super::grants::PostContext>,
 }
 
 impl Publish {
@@ -201,12 +205,61 @@ async fn publish(
             "Cannot publish private UI for another user".into(),
         ));
     }
+    // 表示の根拠は利用者の操作のイベントだけ（投稿グラントは投稿用で、表示には使えない）。
+    if b.context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
+        return Err(AppError::BadRequest(
+            "context for surfaces takes only event_id".into(),
+        ));
+    }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
     if let Some(channel) = &b.channel_id {
-        p.channel(&mut tx, channel, true).await?;
-        one(&mut tx,"SELECT json_build_object('id',user_id)::text FROM channel_user WHERE channel_id=$1 AND user_id=$2",&[channel,&b.user_id]).await?;
+        match p.channel(&mut tx, channel, true).await {
+            Ok(()) => {
+                one(&mut tx,"SELECT json_build_object('id',user_id)::text FROM channel_user WHERE channel_id=$1 AND user_id=$2",&[channel,&b.user_id]).await?;
+            }
+            // Bot が参加していないチャンネル: messages:read.addressed の App で、相手がそのチャンネルを見られ
+            // （app_addressed_access）、相手自身の操作に答えるときだけ。モーダルは下の trigger_id（相手と
+            // チャンネルに結び付く）が、一時メッセージは context.event_id が、その操作を示す。
+            //
+            // 根拠（一時メッセージのイベント・モーダルの trigger）を、チャンネルの状態より先に確かめる。根拠の
+            // 無い要求は、チャンネルの有無・公開範囲・暗号化・相手が見られるかに関わらず、同じ 404 にする
+            // （応答の違いからチャンネルを探らせない）。ホームはチャンネルを持たないので、ここには来させない。
+            Err(AppError::NotFound(_)) if !p.delegated => {
+                let hidden = || AppError::NotFound("Channel not found".into());
+                match b.kind.as_str() {
+                    "ephemeral" => {
+                        let event = b
+                            .context
+                            .as_ref()
+                            .and_then(|c| c.event_id.as_deref())
+                            .ok_or_else(hidden)?;
+                        super::grants::require_interaction(
+                            &mut tx,
+                            &p.installation_id,
+                            event,
+                            channel,
+                            &b.user_id,
+                        )
+                        .await?;
+                    }
+                    "modal" => {
+                        let trigger = b.trigger_id.as_deref().unwrap_or_default();
+                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
+                        if found.is_empty() {
+                            return Err(hidden());
+                        }
+                    }
+                    _ => return Err(hidden()),
+                }
+                let access = one(&mut tx,"SELECT json_build_object('ok',app_addressed_access($1,$2,$3,'command.invoked'))::text",&[&p.installation_id,channel,&b.user_id]).await?;
+                if access["ok"] != true {
+                    return Err(hidden());
+                }
+            }
+            Err(err) => return Err(err),
+        }
     }
     if b.kind == "ephemeral" && b.channel_id.is_none() {
         return Err(AppError::BadRequest(
@@ -766,17 +819,52 @@ async fn blocks(
     State(s): State<AppState>,
     p: Principal,
     Path(id): Path<String>,
-    Json(b): Json<Value>,
+    Json(mut b): Json<Value>,
 ) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
     p.require("messages:write")?;
+    // 参加していないチャンネルの自分の投稿に部品を付けるときの文脈（投稿と同じ。部品の文書からは外す）
+    let context = match b.as_object_mut().and_then(|o| o.remove("context")) {
+        Some(v) => Some(
+            serde_json::from_value::<super::grants::PostContext>(v)
+                .map_err(|_| bad("Invalid context"))?,
+        ),
+        None => None,
+    };
     let (doc, format) =
         crate::components::app(&b, crate::components::Context::AppMessage, "app_message")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let m = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
-    p.channel(&mut tx, &m.channel_id, true).await?;
+    // 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
+    let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
+    let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
+        Ok(()) => None,
+        // 他人の投稿・削除済みは、文脈や scope を確かめる前に、無い投稿と同じ 404 にする（400・403 との違いから、
+        // Bot が見られないチャンネルの投稿の有無を探らせない）。
+        Err(AppError::NotFound(_)) if m.user_id != p.user_id || m.deleted_at.is_some() => {
+            return Err(super::message_not_found());
+        }
+        Err(AppError::NotFound(_)) if context.is_some() => {
+            Some(super::grants::unjoined(&p, context.unwrap())?)
+        }
+        Err(AppError::NotFound(_)) => return Err(super::message_not_found()),
+        Err(err) => return Err(err),
+    };
     if m.user_id != p.user_id || m.deleted_at.is_some() {
+        // 参加していないチャンネルでは、他人の投稿も 404（Bot が見られないチャンネルの投稿の有無を知らせない）。
+        if unjoined.is_some() {
+            return Err(super::message_not_found());
+        }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
+    }
+    if let Some(unjoined) = &unjoined {
+        super::grants::authorize(
+            &mut tx,
+            unjoined,
+            &m.channel_id,
+            super::grants::Write::Components,
+            s.config.dev_auth_enabled,
+        )
+        .await?;
     }
     // attachment:// のファイルは、このメッセージに添付したアプリのファイルだけを指せる
     let names: Vec<String> = doc
@@ -1148,7 +1236,7 @@ pub async fn private_surfaces(
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let rows=query(&mut tx,"SELECT json_build_object('id',u.id,'kind',u.kind,'app_id',a.id,'name',a.name,'channel_id',u.channel_id,'document',u.document::jsonb)::text FROM app_ui u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND u.user_id=$1 AND u.kind IN('modal','ephemeral') AND u.expires_at>now() AND (u.channel_id IS NULL OR EXISTS(SELECT 1 FROM channel_user cu JOIN channel_user bot ON bot.channel_id=cu.channel_id JOIN channels c ON c.id=cu.channel_id WHERE cu.channel_id=u.channel_id AND cu.user_id=$1 AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL)) ORDER BY u.updated_at LIMIT 30",&[&actor.id]).await?;
+    let rows=query(&mut tx,"SELECT json_build_object('id',u.id,'kind',u.kind,'app_id',a.id,'name',a.name,'channel_id',u.channel_id,'document',u.document::jsonb)::text FROM app_ui u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND u.user_id=$1 AND u.kind IN('modal','ephemeral') AND u.expires_at>now() AND (u.channel_id IS NULL OR EXISTS(SELECT 1 FROM channel_user cu JOIN channel_user bot ON bot.channel_id=cu.channel_id JOIN channels c ON c.id=cu.channel_id WHERE cu.channel_id=u.channel_id AND cu.user_id=$1 AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL) OR app_addressed_access(i.id,u.channel_id,$1,'command.invoked')) ORDER BY u.updated_at LIMIT 30",&[&actor.id]).await?;
     Ok(Json(json!(rows)))
 }
 async fn dismiss(
@@ -1180,7 +1268,7 @@ async fn respond(
     let mut tx = db.transaction().await?;
     let installation=one(&mut tx,"SELECT json_build_object('id',installation_id)::text FROM app_responses WHERE token_hash=$1",&[&hash(&token)]).await?;
     lock_installation(&mut tx, installation["id"].as_str().unwrap()).await?;
-    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>now() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
+    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>now() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked')) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,document,expires_at) VALUES($1,$2,$3,$4,'ephemeral',$5,now()+interval '15 minutes')").bind(id.as_str()).bind(row["installation"].as_str().unwrap()).bind(row["user"].as_str().unwrap()).bind(row["channel"].as_str().unwrap()).bind(document).exec(&mut tx).await?;
     tx.commit().await?;

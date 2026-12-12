@@ -193,7 +193,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/MessageUpdateInput"
               }
             }
           }
@@ -3443,7 +3443,8 @@
             }
           }
         },
-        "deprecated": true
+        "deprecated": true,
+        "description": "Bot が参加していないチャンネルのメッセージには、本文に context（PostContext）を加える。"
       }
     },
     "/api/apps/events": {
@@ -7375,7 +7376,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Bot が参加していないチャンネルのメッセージには、本文に context（PostContext）を加える。"
       }
     },
     "/api/apps/v1/options/{id}": {
@@ -7664,6 +7666,309 @@
           }
         ]
       }
+    },
+    "/api/apps/v1/post-grants": {
+      "post": {
+        "operationId": "post_api_apps_v1_post_grants",
+        "summary": "投稿許可を作る（同じイベントでは同じ許可を返す）",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope or permission"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "APP_GRANT_LIMIT: the installation already has 1000 post grants that are not revoked (`limit` holds the cap)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostGrantInput"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_api_apps_v1_post_grants",
+        "summary": "投稿許可の一覧（id 順、keyset）",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "grants": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PostGrant"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope, or a user token (only the app's bot token can list post grants)"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100
+            }
+          }
+        ]
+      }
+    },
+    "/api/apps/v1/post-grants/{id}": {
+      "delete": {
+        "operationId": "delete_api_apps_v1_post_grants_id",
+        "summary": "投稿許可を取り消す",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants)"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/workspace/app-settings": {
+      "get": {
+        "operationId": "get_api_workspace_app_settings",
+        "summary": "App の未参加チャンネルへの投稿を許可するか（管理者）",
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unjoined_posts_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patch_api_workspace_app_settings",
+        "summary": "App の未参加チャンネルへの投稿の許可を切り替える（管理者）",
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "unjoined_posts_enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "unjoined_posts_enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unjoined_posts_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7692,6 +7997,7 @@
                 "messages:read",
                 "messages:write",
                 "messages:read.addressed",
+                "messages:write.unjoined",
                 "reactions:write",
                 "channels:read",
                 "channels:manage",
@@ -8089,6 +8395,10 @@
         "properties": {
           "error": {
             "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "主なコード: APP_CONTEXT_INVALID, APP_CONTEXT_EXPIRED, APP_CONTEXT_LIMIT, APP_CONTEXT_USER_FORBIDDEN, APP_GRANT_REVOKED, APP_GRANT_LIMIT, UNJOINED_POSTS_DISABLED, UNJOINED_CHANNEL_UNSUPPORTED, SILENT_TARGET_UNSUPPORTED, POSTING_RESTRICTED, E2EE_APPS_FORBIDDEN"
           }
         }
       },
@@ -8135,6 +8445,14 @@
               "object",
               "null"
             ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          },
+          "silent": {
+            "type": "boolean",
+            "default": false,
+            "description": "通知を送らない。Bot と 1 人だけの DM に限る。それ以外は 403 SILENT_TARGET_UNSUPPORTED。"
           }
         }
       },
@@ -8199,6 +8517,9 @@
               "slack",
               "legacy"
             ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/SurfaceContext"
           }
         }
       },
@@ -8545,6 +8866,142 @@
           "card": {
             "type": "object",
             "deprecated": true
+          }
+        }
+      },
+      "PostContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Bot が参加していないチャンネルに書き込むときの根拠。messages:write.unjoined と Bot のトークンが必要。event_id か grant_id のどちらか一方だけを指定する。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "同じチャンネルで配信された command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベント。最初の配信から 15 分以内、1 イベント 3 回まで。"
+          },
+          "grant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "POST /api/apps/v1/post-grants で作った投稿許可。作った人を投稿制限の対象とし、回数の上限はない。"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "event_id"
+            ],
+            "not": {
+              "required": [
+                "grant_id"
+              ]
+            }
+          },
+          {
+            "required": [
+              "grant_id"
+            ],
+            "not": {
+              "required": [
+                "event_id"
+              ]
+            }
+          }
+        ]
+      },
+      "MessageUpdateInput": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "ciphertext": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          }
+        }
+      },
+      "PostGrantInput": {
+        "type": "object",
+        "required": [
+          "event_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "15 分以内に配信された command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
+          }
+        }
+      },
+      "PostGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "granted_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SurfaceContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、15 分以内に配信した command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "対象の利用者がそのチャンネルで起こしたイベントの ID。"
           }
         }
       }

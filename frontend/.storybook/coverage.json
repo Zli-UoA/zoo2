@@ -10,6 +10,10 @@
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
     {
+      "file": "src/components/layout/AppPostingSettings.stories.tsx",
+      "states": ["TurnOff", "Stopped", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/DefaultChannelsSettings.stories.tsx",
       "states": [
         "Default",
@@ -1202,6 +1206,10 @@
     {
       "file": "src/components/layout/OnboardingTour.tsx",
       "story": "src/components/layout/OnboardingTour.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/AppPostingSettings.tsx",
+      "story": "src/components/layout/AppPostingSettings.stories.tsx"
     },
     {
       "file": "src/components/layout/DefaultChannelsSettings.tsx",

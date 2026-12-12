@@ -927,6 +927,8 @@ pub async fn cleanup_expired(db: &toasty::Db) -> Result<(), AppError> {
     ] {
         toasty::sql::statement(sql).exec(&mut tx).await?;
     }
+    // 投稿グラントの期限切れの失効・削除と、参加していないチャンネルへの投稿の監査の削除（それぞれ 1000 件まで）
+    super::grants::expire_grants(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

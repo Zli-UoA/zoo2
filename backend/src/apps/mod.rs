@@ -7,6 +7,7 @@ pub mod dispatcher_api;
 pub mod e2ee;
 pub mod events;
 pub mod files;
+pub mod grants;
 pub mod management;
 pub mod mcp_oauth;
 pub mod oauth;
@@ -23,6 +24,7 @@ pub const SCOPES: &[&str] = &[
     "messages:read",
     "messages:write",
     "messages:read.addressed",
+    "messages:write.unjoined",
     "reactions:write",
     "channels:read",
     "channels:manage",
@@ -64,6 +66,9 @@ pub const E2EE_DEVICE_SCOPE: &str = "e2ee:device";
 /// 受け取る scope（docs/apps.md の「参加していないチャンネルでのコマンド」）。判定は DB の
 /// `app_addressed_access` が持つ。
 pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
+/// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
+/// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
+pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -296,6 +301,13 @@ impl Manifest {
                 "command_availability workspace requires messages:read.addressed".into(),
             ));
         }
+        if self.scopes.iter().any(|s| s == UNJOINED_SCOPE)
+            && !self.scopes.iter().any(|s| s == "messages:write")
+        {
+            return Err(AppError::BadRequest(
+                "messages:write.unjoined requires messages:write".into(),
+            ));
+        }
         if self.dm_enabled && self.notification_only {
             return Err(AppError::BadRequest(
                 "Notification-only apps cannot enable DMs".into(),
@@ -370,6 +382,25 @@ pub async fn one(
         .into_iter()
         .next()
         .ok_or_else(|| AppError::NotFound("App resource not found".into()))
+}
+/// App API で、無いメッセージと見られないメッセージに返す 404（応答の違いから存在を探らせない）。
+pub fn message_not_found() -> AppError {
+    AppError::NotFound("Message not found".into())
+}
+/// メッセージを主キーで引く。無いときは [`message_not_found`]（toasty の「行が無い」を 500 にしない）。
+pub async fn message_or_not_found(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<crate::models::Message, AppError> {
+    crate::models::Message::get_by_id(tx, id)
+        .await
+        .map_err(|err| {
+            if err.is_record_not_found() {
+                message_not_found()
+            } else {
+                AppError::from(err)
+            }
+        })
 }
 pub async fn audit(
     tx: &mut toasty::Transaction<'_>,
@@ -643,5 +674,12 @@ mod tests {
             "workspace"
         );
         assert!(validate_https("http://example.com").is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write.unjoined"]})).unwrap();
+        assert!(m.validate().is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
+                .unwrap();
+        assert!(m.validate().is_ok());
     }
 }
