@@ -249,26 +249,45 @@ it("renders a text/plain mail body that is really an HTML document", async () =>
   expect(plain.sections[0].html).toBeUndefined();
 });
 
-it("keeps prose that starts with an HTML tag name as text, and strips tags with > in attributes", async () => {
-  const parse = (body: string) =>
-    parseDocument(
-      new TextEncoder().encode(`Subject: s\r\nContent-Type: text/plain\r\n\r\n${body}`),
-      "m.eml",
-      "message/rfc822",
-    );
-  const prose = await parse("<html> タグを追加してください");
-  expect(prose.sections[0].html).toBeUndefined();
-  expect(prose.sections[0].text.trim()).toBe("<html> タグを追加してください");
-  const doc = await parse('<html><body><p title="A > B">結果</p></body></html>');
-  expect(doc.sections[0].text).toBe("結果");
-  const two = await parse("<html> の直後に <body> を追加してください");
-  expect(two.sections[0].html).toBeUndefined();
-  expect(two.sections[0].text).toContain("<body>");
-  const omitted = await parse("<!doctype html><title>通知</title><p>更新しました</p>");
-  expect(omitted.sections[0].html).toContain("<title>");
-  expect(omitted.sections[0].text).toBe("通知更新しました");
-  const comment = await parse("<html><body><!-- it's --><p>結果</p><!-- don't --></body></html>");
-  expect(comment.sections[0].text).toBe("結果");
-  const br = await parse('<html><body>前<br title="A > B">後</body></html>');
-  expect(br.sections[0].text).toBe("前\n後");
+async function parseMailSection(body: string, type = "text/plain") {
+  const mail = await parseDocument(
+    new TextEncoder().encode(`Subject: s\r\nContent-Type: ${type}; charset=utf-8\r\n\r\n${body}`),
+    "m.eml",
+    "message/rfc822",
+  );
+  return mail.sections[0];
+}
+
+it.each([
+  "<html> タグを追加してください",
+  "<html> の直後に <body> を追加してください",
+  "<html>",
+  "<!DOCTYPE html>",
+  "<!DOCTYPE html><html>",
+  '<html> 属性値に <p title="</html>"> と記載',
+  "<html> コメント内に <!-- </html>",
+])("keeps plain-text mail containing markup intact (%s)", async (body) => {
+  const section = await parseMailSection(body);
+  expect(section.html).toBeUndefined();
+  expect(section.text.trim()).toBe(body);
+});
+
+it.each([
+  ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
+  ['<html title="A > B"><body><p title="A > B">結果</p></body></html>', "結果"],
+  [
+    "<html>更新しました。<br>詳細は明日お知らせします。</html>",
+    "更新しました。\n詳細は明日お知らせします。",
+  ],
+  ["<html><body><!-- it's --><p>結果</p><!-- don't --></body></html>", "結果"],
+  ['<html><body>前<br title="A > B">後</body></html>', "前\n後"],
+])("detects HTML documents in plain-text mail (%s)", async (body, expected) => {
+  const section = await parseMailSection(body);
+  expect(section.html?.trim()).toBe(body);
+  expect(section.text).toBe(expected);
+});
+
+it("ignores comment delimiters in attributes and preserves the visible HTML mail text", async () => {
+  const body = '<p title="<!--">結果</p><style title="A > B">i{color:red}</style><p>追記</p>';
+  expect((await parseMailSection(body, "text/html")).text).toBe("結果\n追記");
 });

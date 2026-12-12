@@ -50,13 +50,24 @@ function section(name: string, value: string) {
   if (value.length > MAX_PREVIEW_TEXT) throw new PreviewLimitError();
   return { name, text: value };
 }
+// Match a whole tag before looking for another token, so delimiters inside its
+// quoted attributes are consumed with the tag.
+const HTML_TAG_END = String.raw`(?:[^<>"']|"[^"]*"|'[^']*')*>`;
+const HTML_MARKUP = new RegExp(
+  String.raw`<!--[\s\S]*?(?:-->|$)|<(script|style)(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    String.raw`[\s\S]*?(?:</\1[\t\n\f\r ]*>|$)|<(\/?[a-z][^\t\n\f\r /<>"']*|!doctype[\t\n\f\r ]+html)(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    "|<[!?]" +
+    HTML_TAG_END,
+  "gi",
+);
+
 /** Convert HTML mail to inert text. Never render mail HTML or load remote resources. */
 function htmlText(value: string) {
   return value
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<([/!?a-z])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi, (_, head: string, rest: string) =>
-      /^(?:br|\/(?:p|div|tr|h[1-6]))(?![\w-])/i.test(head + rest) ? "\n" : "",
+    .replace(HTML_MARKUP, (_, _rawTextTag: string | undefined, tag: string | undefined) =>
+      tag && /^(?:br|\/(?:p|div|tr|h[1-6]))$/i.test(tag) ? "\n" : "",
     )
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
@@ -83,14 +94,32 @@ function mailHtml(html: string | undefined) {
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
 function isHtmlDocument(text: string) {
-  // A DOCTYPE or <html> tag that is followed by prose ("<html> タグを追加してください") is plain
-  // text; in a document the next thing is another tag or comment, or nothing.
-  const rest = text.replace(/^\s*(?:<!doctype\s+html\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?/i, "");
-  return (
-    rest.length < text.length &&
-    /^(?:<|$)/.test(rest) &&
-    /^\s*<(?:!doctype\s+html\b|html[\s>])/i.test(text)
-  );
+  const body = text.trim();
+  const tokens = body.matchAll(HTML_MARKUP);
+  const first = tokens.next().value;
+  if (first?.index !== 0) return false;
+
+  const startsWithDoctype = /^!doctype\s+html$/i.test(first[2] ?? "");
+  let hasHtmlTag = first[2]?.toLowerCase() === "html";
+  if (!startsWithDoctype && !hasHtmlTag) return false;
+
+  let previousEnd = first[0].length;
+  let followsMarkup = true;
+  for (const token of tokens) {
+    const end = token.index + token[0].length;
+    followsMarkup &&= body.slice(previousEnd, token.index).trim() === "";
+    const tag = token[2]?.toLowerCase();
+    if (followsMarkup && !hasHtmlTag && tag === "html") {
+      hasHtmlTag = true;
+    } else if (followsMarkup && (token[1] || tag)) {
+      return true;
+    } else if (hasHtmlTag && tag === "/html" && end === body.length) {
+      // An explicit closing tag also identifies a document whose body begins with text.
+      return true;
+    }
+    previousEnd = end;
+  }
+  return false;
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };
