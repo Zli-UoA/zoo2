@@ -1096,6 +1096,71 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
         .0,
         StatusCode::NOT_FOUND
     );
+    // Every interaction row keeps the scope invoke required (command: commands:read, home/action/submit/options:
+    // ui:write, message shortcut: messages:read). An approval that drops it stops the row, even when an admin resends
+    // it; restoring the scope lets it through again. Rows an older backend wrote without the scope get the same rule.
+    let (status, home) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/invoke"),
+        &owner,
+        json!({"kind":"home"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{home}");
+    let rows = sql(&state,"SELECT json_build_object('id',d.id,'event',d.event_id,'type',d.event_type,'scope',d.required_scope,'installation',d.installation_id)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE i.app_id=$1 AND d.event_type IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested','home.opened')",&[&id]).await?;
+    let mut seen: Vec<&str> = rows.iter().map(|r| r["type"].as_str().unwrap()).collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "action.invoked",
+            "command.invoked",
+            "home.opened",
+            "shortcut.invoked",
+            "view.submitted"
+        ]
+    );
+    for row in &rows {
+        let event = row["event"].as_str().unwrap();
+        let installation = row["installation"].as_str().unwrap();
+        let scope = match row["type"].as_str().unwrap() {
+            "command.invoked" => "commands:read",
+            "shortcut.invoked" => "messages:read",
+            _ => "ui:write",
+        };
+        assert_eq!(row["scope"], scope, "{row}");
+        assert_eq!(delivery_allowed(&state, event).await?, true, "{row}");
+        for legacy in [false, true] {
+            if legacy {
+                sql(&state,"UPDATE app_deliveries SET required_scope=NULL WHERE event_id=$1 RETURNING '{}'::text",&[event]).await?;
+            }
+            sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - $2)::text WHERE id=$1 RETURNING '{}'::text",&[installation,scope]).await?;
+            let (status, retried) = req(
+                &app,
+                "POST",
+                &format!(
+                    "/api/apps/{id}/deliveries/{}/retry",
+                    row["id"].as_str().unwrap()
+                ),
+                &owner,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{retried}");
+            assert_eq!(
+                delivery_allowed(&state, event).await?,
+                false,
+                "{row} {legacy}"
+            );
+            sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || jsonb_build_array($2::text))::text WHERE id=$1 RETURNING '{}'::text",&[installation,scope]).await?;
+            assert_eq!(
+                delivery_allowed(&state, event).await?,
+                true,
+                "{row} {legacy}"
+            );
+        }
+    }
     let rolled_back = Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     toasty::sql::statement(
@@ -1699,6 +1764,13 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'messages:read.addressed')::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
     assert_eq!(delivery_allowed(&state, &later).await?, false);
     sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read.addressed\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &later).await?, true);
+    // ...or without commands:read, even though the workspace availability and the addressed scope stay.
+    let row = sql(&state,"SELECT json_build_object('scope',required_scope)::text FROM app_deliveries WHERE event_id=$1",&[&later]).await?;
+    assert_eq!(row[0]["scope"], "commands:read");
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'commands:read')::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &later).await?, false);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"commands:read\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
     assert_eq!(delivery_allowed(&state, &later).await?, true);
     // Rows written without an actor (by an older backend) keep the old rule: the bot must be a member.
     sql(
@@ -3324,6 +3396,21 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
     assert_eq!(guest_mention.len(), 1, "{guest_mention:?}");
     let guest_mention = guest_mention[0].as_str().unwrap().to_owned();
     assert_eq!(delivery_allowed(&state, &guest_mention).await?, true);
+    // ...and only while the author is not deactivated.
+    sql(
+        &state,
+        "UPDATE users SET is_deactivated=true WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &guest_mention).await?, false);
+    sql(
+        &state,
+        "UPDATE users SET is_deactivated=false WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &guest_mention).await?, true);
     sql(
         &state,
         "DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",
@@ -3615,12 +3702,47 @@ async fn addressed_mentions_never_match_what_the_display_does_not_render_as_a_me
             );
         }
         // Not vacuous: plain mentions still match, except for names the display never renders as a
-        // mention (a trailing `.` is punctuation there).
-        if bot.ends_with('.') {
+        // mention (a trailing `.` is punctuation there) and names the two displays disagree on (the Web's
+        // mfm-js also trims a trailing `-` and never renders a name starting with `-` or `.`).
+        if bot.ends_with(['.', '-']) || bot.starts_with(['-', '.']) {
             assert_eq!(positives, 0, "{bot}");
         } else {
             assert!(positives > 100, "{bot}: only {positives} matches");
         }
+    }
+    // What the Web's parser (mfm-js) renders differently from client-types/src/mfm.rs, checked with mfm-js
+    // itself: `@a-` is a mention of `a` there, and `@-a` / `@.a` are plain text. None of them may match.
+    for (content, bot) in [
+        ("@a- hi", "a-"),
+        ("@a- hi", "a"),
+        ("@a-. hi", "a"),
+        ("@a.- hi", "a"),
+        ("@-a hi", "-a"),
+        ("@.a hi", ".a"),
+        ("(@a- hi", "a-"),
+    ] {
+        let matched = sql(
+            &state,
+            "SELECT json_build_object('m',is_addressed_mention($1,$2))::text",
+            &[content, bot],
+        )
+        .await?;
+        assert_eq!(matched[0]["m"], false, "{content:?} for {bot}");
+    }
+    // ...while what both render as the same mention still matches.
+    for (content, bot) in [
+        ("@a-b hi", "a-b"),
+        ("@a_ hi", "a_"),
+        ("@a. hi", "a"),
+        ("@a@ hi", "a"),
+    ] {
+        let matched = sql(
+            &state,
+            "SELECT json_build_object('m',is_addressed_mention($1,$2))::text",
+            &[content, bot],
+        )
+        .await?;
+        assert_eq!(matched[0]["m"], true, "{content:?} for {bot}");
     }
     Ok(())
 }
