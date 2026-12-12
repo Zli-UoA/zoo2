@@ -192,7 +192,7 @@ async fn repeats_advance_and_snoozes_fire_once() {
     let store = store().await;
     let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
     let base = past(3 * 86400);
-    let parsed = zoobot::schedule::parse("毎日 9時 薬", base, &tz).unwrap();
+    let parsed = zoobot::schedule::parse("薬 毎日 9時", base, &tz).unwrap();
     let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
         panic!()
     };
@@ -372,7 +372,7 @@ async fn snoozing_a_finished_reminder_rechecks_limits_and_fires_only_once() {
     let store = store().await;
     let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
     // 完了済みの繰り返しを戻しても、古い規則の回では発火せず、スヌーズの 1 回だけにする。
-    let parsed = zoobot::schedule::parse("毎日 9時 薬", past(3 * 86400), &tz).unwrap();
+    let parsed = zoobot::schedule::parse("薬 毎日 9時", past(3 * 86400), &tz).unwrap();
     let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
         panic!()
     };
@@ -606,7 +606,7 @@ async fn a_command_creates_a_reminder_that_fires_once_with_a_stable_id() {
     let bot = reminders(store.clone());
 
     // タイムゾーンが届かない（TUI など）: 既定で解釈し、案内する。
-    let event = command("明日 9時 資料を送る", "general", None);
+    let event = command("me 資料を送る 明日 9時", "general", None);
     bot.handle(&app, &event).await.unwrap();
     // 再送は作り直さず、同じ ID の返事になる。
     bot.handle(&app, &event).await.unwrap();
@@ -747,7 +747,7 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
     bot.handle(
         &app,
         &command(
-            "here 毎週月曜 10時 @channel 定例",
+            "here @channel 定例 毎週月曜 10時",
             "general",
             Some("Asia/Tokyo"),
         ),
@@ -767,7 +767,7 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
     // 他人宛ては、メンバーを確かめられないので作らない。
     bot.handle(
         &app,
-        &command("@bob 明日 9時 資料", "general", Some("Asia/Tokyo")),
+        &command("@bob 資料 明日 9時", "general", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
@@ -1003,7 +1003,7 @@ async fn stale_bot_dms_are_reopened_and_refused_creations_do_not_keep_grants() {
     // 返事: 古い DM が 404 なら開き直して、新しい DM に送る（再送ループにしない）。
     bot.handle(
         &app,
-        &command("明日 9時 資料", "general", Some("Asia/Tokyo")),
+        &command("資料 明日 9時", "general", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
@@ -1022,7 +1022,7 @@ async fn stale_bot_dms_are_reopened_and_refused_creations_do_not_keep_grants() {
     // 上限で断ったチャンネル宛ては、このイベントで取った投稿許可を取り消す。
     bot.handle(
         &app,
-        &command("here 明日 9時 定例", "general", Some("Asia/Tokyo")),
+        &command("here 定例 明日 9時", "general", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
@@ -1171,7 +1171,7 @@ async fn relative_times_count_from_when_the_person_acted() {
     // 15 分前の操作が、いま処理された（配信の遅れ・再送）。
     let acted = past(15 * 60);
     let event = at(
-        command("20分後 資料を送る", "dm-alice", Some("Asia/Tokyo")),
+        command("資料を送る 20分後", "dm-alice", Some("Asia/Tokyo")),
         acted,
     );
     bot.handle(&app, &event).await.unwrap();
@@ -1266,7 +1266,7 @@ async fn joined_channels_do_not_need_a_post_grant() {
     bot.set_bot_user("zoobot");
     bot.handle(
         &app,
-        &command("here 明日 9時 定例", "general", Some("Asia/Tokyo")),
+        &command("here 定例 明日 9時", "general", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
@@ -1313,7 +1313,7 @@ async fn a_replaced_grant_is_used_instead_of_stopping_the_reminder() {
     let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
     let bot = reminders(store.clone());
     let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
-    let parsed = zoobot::schedule::parse("毎日 9時 定例", past(86400), &tz).unwrap();
+    let parsed = zoobot::schedule::parse("定例 毎日 9時", past(86400), &tz).unwrap();
     let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
         panic!()
     };
@@ -1407,7 +1407,7 @@ async fn a_refused_dm_does_not_make_zoo_redeliver_the_operation() {
     // 作成は済み、返事は送れない。ACK する（Ok）ので、Zoo は再送しない。
     bot.handle(
         &app,
-        &command("明日 9時 資料", "dm-old", Some("Asia/Tokyo")),
+        &command("資料 明日 9時", "dm-old", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
@@ -1474,4 +1474,95 @@ async fn rate_limited_buttons_say_to_wait_and_keep_the_buttons() {
         .count();
     // 押したメッセージのボタンは置き換えない（押し直せる）。
     assert_eq!(components_before, components_after);
+}
+
+#[tokio::test]
+async fn the_date_goes_last_and_snooze_takes_only_a_date() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let reply = |n: usize| {
+        let server = &server;
+        async move {
+            posts(server).await[n]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+
+    // 先頭に日時を書いた旧い形は作らず、末尾に書くよう案内する。
+    bot.handle(
+        &app,
+        &command("明日 9時 資料を送る", "dm-alice", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let text = reply(0).await;
+    assert!(text.contains("末尾"), "{text}");
+    assert!(text.contains("/remind me 資料を送る 明日 9時"), "{text}");
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+
+    // 日時だけで本文が無い。
+    bot.handle(
+        &app,
+        &command("me 明日 9時", "dm-alice", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let text = reply(1).await;
+    assert!(text.contains("本文"), "{text}");
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+
+    // 本文の中の日時の語は本文のまま。日時は末尾だけを読む。
+    bot.handle(
+        &app,
+        &command(
+            "me 明日にんじんを買う 明日21:00",
+            "dm-alice",
+            Some("Asia/Tokyo"),
+        ),
+    )
+    .await
+    .unwrap();
+    let list = store.list_active("alice", 10).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].content, "明日にんじんを買う");
+
+    // スヌーズは日時だけで書ける。
+    let before = Timestamp::now();
+    bot.handle(
+        &app,
+        &command("snooze 1 1分後", "dm-alice", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let text = reply(3).await;
+    assert!(text.contains("💤 #1"), "{text}");
+    let until = store
+        .get(list[0].id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snoozed_until
+        .unwrap();
+    assert!(
+        (until.as_second() - before.as_second() - 60).abs() <= 60,
+        "{until}"
+    );
+    // 日時のほかに語があれば、日時だけを書くよう案内する。
+    bot.handle(
+        &app,
+        &command("snooze 1 買い物 1分後", "dm-alice", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let text = reply(4).await;
+    assert!(text.contains("日時だけ"), "{text}");
 }

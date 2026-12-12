@@ -261,13 +261,13 @@ mod tests {
     #[test]
     fn stored_rules_round_trip() {
         for input in [
-            "毎日 9時 薬",
-            "毎週月曜と水曜 10:00 定例",
-            "平日 18時 日報",
-            "毎月31日 9時 請求",
-            "毎月末 17時 締め",
-            "2時間ごとに 水",
-            "隔週金曜 15時 1on1",
+            "薬 毎日 9時",
+            "定例 毎週月曜と水曜 10:00",
+            "日報 平日 18時",
+            "請求 毎月31日 9時",
+            "締め 毎月末 17時",
+            "水 2時間ごとに",
+            "1on1 隔週金曜 15時",
         ] {
             let parsed =
                 schedule::parse(input, now(), &tokyo()).unwrap_or_else(|e| panic!("{input}: {e}"));
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn describes_repeats_with_the_next_three_times() {
-        let parsed = schedule::parse("毎週月曜 10:00 定例", now(), &tokyo()).unwrap();
+        let parsed = schedule::parse("定例 毎週月曜 10:00", now(), &tokyo()).unwrap();
         let lines = describe_schedule(&parsed.schedule);
         assert_eq!(lines[0], "日時: 2026年12月14日(月) 10:00");
         assert_eq!(lines[1], "繰り返し: 毎週月曜 10:00");

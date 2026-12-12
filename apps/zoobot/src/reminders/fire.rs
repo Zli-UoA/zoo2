@@ -371,7 +371,7 @@ mod tests {
     fn late_confirmation_skips_missed_occurrences() {
         let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
         let created: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
-        let parsed = schedule::parse("毎日 9時 薬", created, &tz).unwrap();
+        let parsed = schedule::parse("薬 毎日 9時", created, &tz).unwrap();
         let Schedule::Repeat(rec) = &parsed.schedule else {
             panic!()
         };

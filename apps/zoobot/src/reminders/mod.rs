@@ -17,15 +17,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use serde_json::Value;
 use tokio::sync::Notify;
 use uuid::Uuid;
 use zoo_app_sdk::{AppEvent, Document, Error as SdkError, PostMessage, ZooApp};
 
 use crate::metrics::Metrics;
-use crate::schedule::{self, Schedule};
+use crate::schedule::{self, Schedule, ScheduleError};
 use command::Command;
 use directory::Membership;
 use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
@@ -375,9 +375,8 @@ impl Reminders {
                 let Some(r) = self.store.by_number(actor, number as i32).await? else {
                     return reply(format!("⚠️ #{number} のリマインダーはありません。")).await;
                 };
-                match schedule::parse(&when, now, &zone.tz) {
-                    Ok(parsed) => {
-                        let at = parsed.schedule.first().clone();
+                match parse_when(&when, now, &zone.tz) {
+                    Ok(at) => {
                         match self.store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
                             Snoozed::Snoozed => {
                                 self.wake.notify_one();
@@ -386,7 +385,7 @@ impl Reminders {
                             refused => reply(snooze_refused(refused, &self.settings.limits)).await,
                         }
                     }
-                    Err(error) => reply(render::schedule_error(&error, &zone.tz)).await,
+                    Err(error) => reply(render::when_error(&error, &zone.tz)).await,
                 }
             }
             Command::TimeZone(None) => {
@@ -444,12 +443,6 @@ impl Reminders {
             Ok(parsed) => parsed,
             Err(error) => return Ok(render::schedule_error(&error, &zone.tz)),
         };
-        if parsed.message.is_empty() {
-            return Ok(
-                "⚠️ 何を知らせるか（本文）を書いてください。例: `/remind 明日 9時 資料を送る`"
-                    .into(),
-            );
-        }
         if parsed.message.chars().count() > MAX_CONTENT_CHARS {
             return Ok(format!(
                 "⚠️ 本文が長すぎます（{MAX_CONTENT_CHARS} 文字まで）。"
@@ -745,9 +738,9 @@ impl Reminders {
         };
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
         let now = event_time(event);
-        let at = match schedule::parse(phrase, now, &zone.tz) {
-            Ok(parsed) => parsed.schedule.first().clone(),
-            Err(error) => return Ok(render::schedule_error(&error, &zone.tz)),
+        let at = match parse_when(phrase, now, &zone.tz) {
+            Ok(at) => at,
+            Err(error) => return Ok(render::when_error(&error, &zone.tz)),
         };
         let link = self.link(&channel.to_string(), &message.to_string());
         let new = NewReminder {
@@ -800,11 +793,7 @@ impl Reminders {
         }
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
         let pressed = event_time(event);
-        let snooze = |phrase: &str| {
-            schedule::parse(phrase, pressed, &zone.tz)
-                .ok()
-                .map(|p| p.schedule.first().clone())
-        };
+        let snooze = |phrase: &str| parse_when(phrase, pressed, &zone.tz).ok();
         let label = format!("#{}", r.number);
         Ok(match op {
             "done" => {
@@ -875,6 +864,23 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
         ),
         Snoozed::Blocked | Snoozed::ReceivedLimit => "⚠️ このリマインダーは戻せません。".into(),
     }
+}
+
+/// 日時だけの指定（スヌーズ・ショートカットの「20分後」など）を読む。繰り返しなら最初の回。
+///
+/// [`schedule::parse`] は「本文 日時」の形だけを読み、本文の無い入力は `EmptyMessage` にするので、
+/// 日時の語にならない仮の本文を前に置いて読む。`phrase` に日時以外の語があれば（本文が仮の本文と
+/// 違えば）、日時を読めなかったとする。
+pub fn parse_when(phrase: &str, now: Timestamp, tz: &TimeZone) -> Result<Zoned, ScheduleError> {
+    const PLACEHOLDER: &str = "※";
+    if phrase.trim().is_empty() {
+        return Err(ScheduleError::Empty);
+    }
+    let parsed = schedule::parse(&format!("{PLACEHOLDER} {phrase}"), now, tz)?;
+    if parsed.message != PLACEHOLDER {
+        return Err(ScheduleError::NotFound);
+    }
+    Ok(parsed.schedule.first().clone())
 }
 
 /// コマンド・ボタンの日時の基準（「20分後」など）。配信が遅れても再送されても同じ予定になるよう、
@@ -959,5 +965,30 @@ mod tests {
     async fn links_use_the_public_url_when_set() {
         let r = reminders();
         assert_eq!(r.link("c", "m"), "https://zoo.example/channels/c?message=m");
+    }
+
+    #[test]
+    fn dates_alone_are_read_for_snoozes_and_shortcuts() {
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let now: Timestamp = "2026-12-13T01:00:00Z".parse().unwrap();
+        let at = parse_when("1分後", now, &tz).unwrap();
+        assert_eq!(at.timestamp().as_second() - now.as_second(), 60);
+        // ショートカットとボタンの選択肢は、どれも日時だけで読める。
+        for (_, _, phrase) in render::SHORTCUT_CHOICES {
+            assert!(parse_when(phrase, now, &tz).is_ok(), "{phrase}");
+        }
+        for phrase in ["20分後", "1時間後", "明日 9時"] {
+            assert!(parse_when(phrase, now, &tz).is_ok(), "{phrase}");
+        }
+        // 日時のほかに語がある・空・読めない。
+        assert_eq!(
+            parse_when("買い物 1分後", now, &tz),
+            Err(ScheduleError::NotFound)
+        );
+        assert_eq!(parse_when(" ", now, &tz), Err(ScheduleError::Empty));
+        assert_eq!(
+            parse_when("そのうち", now, &tz),
+            Err(ScheduleError::NotFound)
+        );
     }
 }

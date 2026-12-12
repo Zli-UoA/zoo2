@@ -2,7 +2,7 @@
 //! 操作（一覧・完了など）と宛先を切り出すだけにする。
 //!
 //! ```text
-//! /remind [me|here|@user] <日時と本文>   作成（宛先を省くと自分）
+//! /remind [me|here|@user] <本文> <日時> 作成（日時は末尾。宛先を省くと自分）
 //! /remind list                           一覧
 //! /remind done <番号>                    完了
 //! /remind snooze <番号> <日時>           スヌーズ（次の 1 回だけ）
@@ -237,31 +237,31 @@ mod tests {
     #[test]
     fn reads_the_target() {
         assert_eq!(
-            parse("明日9時 資料を送る"),
+            parse("資料を送る 明日9時"),
             Command::Create {
                 target: Target::Me,
-                rest: "明日9時 資料を送る".into()
+                rest: "資料を送る 明日9時".into()
             }
         );
         assert_eq!(
-            parse("me in 20 minutes call mom"),
+            parse("me call mom in 20 minutes"),
             Command::Create {
                 target: Target::Me,
-                rest: "in 20 minutes call mom".into()
+                rest: "call mom in 20 minutes".into()
             }
         );
         assert_eq!(
-            parse("here 毎週月曜 10時 定例"),
+            parse("here 定例 毎週月曜 10時"),
             Command::Create {
                 target: Target::Here,
-                rest: "毎週月曜 10時 定例".into()
+                rest: "定例 毎週月曜 10時".into()
             }
         );
         assert_eq!(
-            parse("@alice.b 明日 資料"),
+            parse("@alice.b 資料 明日"),
             Command::Create {
                 target: Target::User("alice.b".into()),
-                rest: "明日 資料".into()
+                rest: "資料 明日".into()
             }
         );
         // 宛先の語だけでは作成にならない（本文として読む）。

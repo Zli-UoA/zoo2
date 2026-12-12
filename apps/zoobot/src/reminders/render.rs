@@ -15,9 +15,10 @@ pub const LATE_NOTICE_SECONDS: i64 = 600;
 
 pub const HELP: &str = "\
 **/remind の使い方**
-- `/remind 明日 9時 資料を送る` … 自分に（Bot との DM に届きます）
-- `/remind here 毎週月曜 10時 定例` … このチャンネルに
-- `/remind @alice 金曜 17時 日報` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
+日時は本文の後ろ（末尾）に書きます。
+- `/remind me 資料を送る 明日 9時` … 自分に（Bot との DM に届きます。`me` は省けます）
+- `/remind here 水やり 毎日 9時` … このチャンネルに
+- `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
 - `/remind list` … 一覧（番号付き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
 - `/remind snooze 3 30分後` … 次の 1 回だけずらす
@@ -255,12 +256,46 @@ fn button(custom_id: &str, label: &str, style: u8) -> Component {
     })
 }
 
-/// 日時を読めなかったときの説明。
+/// 作成の例（日時は末尾）。
+pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind @alice 資料を送る 30分後`";
+
+/// 作成で、本文と日時を読めなかったときの説明。
 pub fn schedule_error(error: &ScheduleError, tz: &TimeZone) -> String {
     let reason = match error {
+        // 末尾に日時が無い（先頭に日時を書いた旧い形も含む）。
+        ScheduleError::Empty | ScheduleError::NotFound => {
+            "日時を読み取れませんでした。日時は本文の後ろ（末尾）に書いてください。".to_owned()
+        }
+        ScheduleError::EmptyMessage => {
+            "何を知らせるか（本文）を、日時の前に書いてください。".to_owned()
+        }
+        other => schedule_reason(other, tz),
+    };
+    format!(
+        "⚠️ {reason}\n{CREATE_EXAMPLES}\n日時の書き方: 「20分後」「明日 9時」「12/25 15:00」「毎週月曜 10時」「平日 18時」「in 2 hours」\n`/remind help` で使い方を表示します。"
+    )
+}
+
+/// スヌーズ（日時だけ）で、日時を読めなかったときの説明。
+pub fn when_error(error: &ScheduleError, tz: &TimeZone) -> String {
+    let reason = match error {
+        ScheduleError::Empty | ScheduleError::NotFound | ScheduleError::EmptyMessage => {
+            "日時を読み取れませんでした。日時だけを書いてください。".to_owned()
+        }
+        other => schedule_reason(other, tz),
+    };
+    format!(
+        "⚠️ {reason}\n例: `/remind snooze 3 30分後`、`/remind snooze 3 明日 9時`\n`/remind help` で使い方を表示します。"
+    )
+}
+
+/// 日時の誤りの理由。
+fn schedule_reason(error: &ScheduleError, tz: &TimeZone) -> String {
+    match error {
         ScheduleError::Empty | ScheduleError::NotFound => {
             "日時を読み取れませんでした。".to_owned()
         }
+        ScheduleError::EmptyMessage => "本文がありません。".to_owned(),
         ScheduleError::InPast { at } => format!(
             "その日時（{}）は過ぎています。",
             format_full(&at.with_time_zone(tz.clone()))
@@ -295,10 +330,7 @@ pub fn schedule_error(error: &ScheduleError, tz: &TimeZone) -> String {
             "1 つのリマインダーに時刻は 1 つだけです。時刻ごとに作ってください。".into()
         }
         other => format!("{other}。"),
-    };
-    format!(
-        "⚠️ {reason}\n例: 「20分後」「明日 9時」「12/25 15:00」「毎週月曜 10時」「平日 18時」「in 2 hours」\n`/remind help` で使い方を表示します。"
-    )
+    }
 }
 
 /// タイムゾーンを既定で補ったときの案内。
