@@ -3,7 +3,7 @@ import { ClientOnly, HeadContent, Scripts, createRootRoute } from "@tanstack/rea
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import { TanStackDevtools } from "@tanstack/react-devtools";
 
-import { RouteAccess } from "@/components/auth/RouteAccess";
+import { RouteAccess, usePublicInfoRoute } from "@/components/auth/RouteAccess";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { themeInitScript } from "@/components/theme/theme";
 import { Toaster } from "@/components/ui/sonner";
@@ -53,9 +53,24 @@ export const Route = createRootRoute({
 });
 
 function RootDocument({ children }: { children: React.ReactNode }) {
+  const publicInfo = usePublicInfoRoute();
   useEffect(() => {
+    if (publicInfo) return;
     return installBrowserTelemetry(resolvePublicConfig());
-  }, []);
+  }, [publicInfo]);
+
+  const content = (
+    <LocaleProvider>
+      <ThemeProvider>
+        <TooltipProvider>
+          <TelemetryErrorBoundary>
+            <RouteAccess>{children}</RouteAccess>
+          </TelemetryErrorBoundary>
+          <Toaster />
+        </TooltipProvider>
+      </ThemeProvider>
+    </LocaleProvider>
+  );
 
   return (
     <html lang="ja" data-zoo-build-sha="" suppressHydrationWarning>
@@ -70,18 +85,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body>
-        <ClientOnly fallback={<InitialShell />}>
-          <LocaleProvider>
-            <ThemeProvider>
-              <TooltipProvider>
-                <TelemetryErrorBoundary>
-                  <RouteAccess>{children}</RouteAccess>
-                </TelemetryErrorBoundary>
-                <Toaster />
-              </TooltipProvider>
-            </ThemeProvider>
-          </LocaleProvider>
-        </ClientOnly>
+        {publicInfo ? content : <ClientOnly fallback={<InitialShell />}>{content}</ClientOnly>}
         <TanStackDevtools
           config={{
             position: "bottom-right",

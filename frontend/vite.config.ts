@@ -193,6 +193,9 @@ const config = defineConfig({
     devtools(),
     tailwindcss(),
     tanstackStart({
+      // ログインや JavaScript がなくても読めるよう、案内ページは本文まで事前生成する。
+      pages: [{ path: "/privacy.html" }, { path: "/support.html" }],
+      prerender: { autoStaticPathsDiscovery: false, crawlLinks: false },
       spa: {
         enabled: true,
         prerender: {
