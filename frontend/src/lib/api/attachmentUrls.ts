@@ -63,6 +63,7 @@ export function requestAttachmentUrl(
         // SW が覚えるのは画像だけなので、原本はその種類のときだけ記録する（サムネイルは常に画像）。
         await rememberIssuedAttachmentUrls(
           await session,
+          attachmentId,
           [
             isCachedAttachmentImageType(data.content_type) ? value.url : undefined,
             value.thumbnailUrl,

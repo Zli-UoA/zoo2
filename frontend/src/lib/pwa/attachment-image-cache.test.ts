@@ -29,7 +29,7 @@ describe("attachment image cache when Cache Storage is denied", () => {
     const session = await openAttachmentImageSession();
     expect(session).toBeNull();
     await expect(
-      rememberIssuedAttachmentUrls(session, ["https://files.test/a"], Date.now() + 60_000),
+      rememberIssuedAttachmentUrls(session, "a", ["https://files.test/a"], Date.now() + 60_000),
     ).resolves.toBeUndefined();
   });
 });

@@ -132,7 +132,8 @@ async function forgetAttachmentImagesUnlocked(
       return;
     }
     // 本体と、その添付の発行の印を消す。削除の印が（期限で）なくなっても、有効な発行の印が残って
-    // いなければ SW は本体を保存し直さない（`/url` は 403/404 なので、新しい発行の印もできない）。
+    // いなければ SW は本体を保存し直さない（`/url` は 403/404 なので、新しい発行の印もできない。
+    // 削除より前に始まった `/url` の遅い応答も、削除の印があるあいだは記録しない）。
     const suffixes = [`/${id}`, `/${id}.thumbnail.webp`];
     for (const request of await cache.keys()) {
       const target = request.url.startsWith(ISSUED_MARK)
@@ -247,15 +248,22 @@ export async function openAttachmentImageSession(): Promise<AttachmentImageSessi
  */
 export async function rememberIssuedAttachmentUrls(
   session: AttachmentImageSession | null,
+  attachmentId: string,
   urls: readonly (string | undefined)[],
   expiresAt: number,
 ): Promise<void> {
-  if (!session || !(expiresAt > Date.now())) return;
+  if (!session || !(expiresAt > Date.now()) || !lockManager()) return;
   try {
-    const { cache } = session;
-    if (!(await ownedBy(session))) return;
-    for (const url of urls)
-      if (url) await cache.put(issuedKey(url), mark("", { "x-zoo-expires-at": String(expiresAt) }));
+    // 個別削除と直列にし、削除の印のある添付は記録しない（削除より前に始まった `/url` の応答が
+    // 削除の後に届いても、消した発行の印を書き戻さない）。
+    await withAttachmentImageLock(async () => {
+      const { cache } = session;
+      if (!(await ownedBy(session))) return;
+      if (await cache.match(`${FORGOTTEN_MARK}${attachmentId.toLowerCase()}`)) return;
+      for (const url of urls)
+        if (url)
+          await cache.put(issuedKey(url), mark("", { "x-zoo-expires-at": String(expiresAt) }));
+    });
   } catch {
     // 記録できなければ、SW はその URL をストレージへそのまま送る。
   }

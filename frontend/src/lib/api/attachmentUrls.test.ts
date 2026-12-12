@@ -100,12 +100,14 @@ describe("requestAttachmentUrl and the attachment image cache (#945)", () => {
     await requestAttachmentUrl(urls("image/png"), {}, id);
     expect(cache.remember).toHaveBeenLastCalledWith(
       cache.session,
+      id,
       [signed(id), undefined],
       expect.any(Number),
     );
     await requestAttachmentUrl(urls("video/mp4", signed(`${id}.thumbnail.webp`)), {}, id);
     expect(cache.remember).toHaveBeenLastCalledWith(
       cache.session,
+      id,
       [undefined, signed(`${id}.thumbnail.webp`)],
       expect.any(Number),
     );

@@ -237,7 +237,8 @@ try {
         const { openAttachmentImageSession, rememberIssuedAttachmentUrls } =
           await import("/attachment-image-cache.js");
         const session = await openAttachmentImageSession();
-        await rememberIssuedAttachmentUrls(session, [value], Date.now() + ttl);
+        const id = new URL(value).pathname.split("/").pop().replace(".thumbnail.webp", "");
+        await rememberIssuedAttachmentUrls(session, id, [value], Date.now() + ttl);
       },
       [url, ttlMs],
     );
@@ -321,6 +322,19 @@ try {
     0,
     "issued marks of a forgotten attachment are removed",
   );
+  // 削除より前に始まった `/url` の応答が削除の後に届いても、発行の印を書き戻さない。
+  await issue(signed(attachmentPath, "late"));
+  assert.equal(
+    await page.evaluate(
+      async (id) =>
+        (await (await caches.open("zoo-attachment-images-v1")).keys()).filter(
+          (request) => request.url.includes("/issued?") && request.url.includes(id),
+        ).length,
+      attachmentId,
+    ),
+    0,
+    "a late /url response does not write back an issued mark of a forgotten attachment",
+  );
   assert.equal(await loadAttachment("third"), 96);
   assert.equal(attachmentRequests(), 4, "a forgotten attachment is fetched again");
   // 発行の印の期限が切れた URL にも返さない（期限切れの印は記録しない）。
@@ -400,7 +414,12 @@ try {
     const module = await import("/attachment-image-cache.js");
     const session = await module.openAttachmentImageSession();
     await module.forgetAttachmentImagesOfOtherAccount("mallory");
-    await module.rememberIssuedAttachmentUrls(session, [value], Date.now() + 300_000);
+    await module.rememberIssuedAttachmentUrls(
+      session,
+      "66666666-6666-4666-8666-666666666666",
+      [value],
+      Date.now() + 300_000,
+    );
   }, raceUrl);
   assert.equal(await loadImage(raceUrl), 96);
   await settle();
@@ -559,7 +578,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight and after an account switch), no-CORS source, size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source, size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();
