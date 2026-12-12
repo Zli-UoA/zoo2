@@ -116,8 +116,12 @@ pub fn unsupported_channel() -> AppError {
         "Apps can only write to public channels they have not joined; reply in the bot's DM",
     )
 }
-fn not_found() -> AppError {
+/// 参加していないチャンネルへの書き込みで、根拠の無い要求・無いチャンネルに返す 404（どの経路でも同じ文言）。
+pub fn hidden_channel() -> AppError {
     AppError::NotFound("Channel not found".into())
+}
+fn not_found() -> AppError {
+    hidden_channel()
 }
 
 /// トークンが参加していないチャンネルへ書き込めるか（scope と、委任でない Bot のトークン）を確かめ、

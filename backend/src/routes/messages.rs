@@ -367,6 +367,73 @@ pub(crate) async fn check_idempotent_existing_message(
     }
 }
 
+/// 同じ投稿 ID の再送に、保存済みの投稿を返すかを決める（[`check_idempotent_existing_message`]）。
+/// Bot が参加していないチャンネルへの投稿（`unjoined`）では、文脈の検証（チャンネルの行・グラントの行を
+/// FOR SHARE）から保存済みの投稿の照合までを 1 つのトランザクションで行う。その間は暗号化・非公開化・
+/// グラントの取り消しがコミットできないので、検証した状態と違う状態の投稿を返さない。使用回数は数えない
+/// （新しく書くときだけ authorize が数える）。投稿の行も FOR SHARE にし、照合の複数の SELECT の間に編集が
+/// 割り込まないようにする（主キーの 1 行）。一意制約の競合のあとの読み直しも、すべてここを通す。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stored_retry(
+    db: &mut toasty::Db,
+    unjoined: Option<&crate::apps::grants::Unjoined>,
+    dev: bool,
+    id: &str,
+    auth_user_id: &str,
+    channel_id: &str,
+    content: &str,
+    parent_id: Option<&str>,
+    kind: &str,
+    broadcast: bool,
+    metadata: Option<&serde_json::Value>,
+    attachment_ids: &[String],
+    forwarded_message_ids: &[String],
+    from_mcp: bool,
+) -> Result<Option<MessageResponse>, AppError> {
+    let Some(unjoined) = unjoined else {
+        return check_idempotent_existing_message(
+            db,
+            id,
+            auth_user_id,
+            channel_id,
+            content,
+            parent_id,
+            kind,
+            broadcast,
+            metadata,
+            attachment_ids,
+            forwarded_message_ids,
+            from_mcp,
+        )
+        .await;
+    };
+    let mut tx = db.transaction().await?;
+    crate::apps::grants::verify(&mut tx, unjoined, channel_id, dev).await?;
+    crate::apps::query(
+        &mut tx,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
+        &[id],
+    )
+    .await?;
+    let existing = idempotent_existing_message_in_snapshot(
+        &mut tx,
+        id,
+        auth_user_id,
+        channel_id,
+        content,
+        parent_id,
+        kind,
+        broadcast,
+        metadata,
+        attachment_ids,
+        forwarded_message_ids,
+        from_mcp,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(existing)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn idempotent_existing_message_in_snapshot(
     tx: &mut toasty::Transaction<'_>,
@@ -591,21 +658,27 @@ pub(crate) async fn create_message_impl(
     let mut db = state.db.clone();
 
     // チャンネル存在確認・所属確認（他人のUUIDの存在漏洩防止のため冪等性チェックより前に検証）
+    // Bot が参加していないチャンネルへの App の投稿では、無い・削除済みのチャンネルを、文脈が合わないときと
+    // 同じ 404（同じ文言。grants::hidden_channel）にする（応答の違いからチャンネルの有無を探らせない）。
+    let missing_channel = || {
+        if payload.app_unjoined.is_some() {
+            crate::apps::grants::hidden_channel()
+        } else {
+            AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+        }
+    };
     let channel = Channel::get_by_id(&mut db, payload.channel_id.as_str())
         .await
         .map_err(|err| {
             if err.is_record_not_found() {
-                AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+                missing_channel()
             } else {
                 AppError::from(err)
             }
         })?;
 
     if channel.deleted_at.is_some() {
-        return Err(AppError::NotFound(format!(
-            "Channel not found: {}",
-            payload.channel_id
-        )));
+        return Err(missing_channel());
     }
 
     // ユーザー属性（bot, active, guest）を取得
@@ -715,8 +788,10 @@ pub(crate) async fn create_message_impl(
 
     // クライアント指定の ID が既に存在する場合、同一属性（本文・チャンネル・親・添付ファイル）の再送であれば既存メッセージを返して成功とする (冪等性)
     if supplied_id.is_some()
-        && let Some(msg_res) = check_idempotent_existing_message(
+        && let Some(msg_res) = stored_retry(
             &mut db,
+            payload.app_unjoined.as_ref(),
+            state.config.dev_auth_enabled,
             &id,
             &auth_user.id,
             &payload.channel_id,
@@ -789,8 +864,10 @@ pub(crate) async fn create_message_impl(
 
             if att.message_id.is_some() {
                 if supplied_id.is_some() && att.message_id.as_deref() == Some(id.as_str()) {
-                    if let Some(msg_res) = check_idempotent_existing_message(
+                    if let Some(msg_res) = stored_retry(
                         &mut db,
+                        payload.app_unjoined.as_ref(),
+                        state.config.dev_auth_enabled,
                         &id,
                         &auth_user.id,
                         &payload.channel_id,
@@ -872,17 +949,14 @@ pub(crate) async fn create_message_impl(
         .await
         .map_err(|err| {
             if err.is_record_not_found() {
-                AppError::NotFound(format!("Channel not found: {}", payload.channel_id))
+                missing_channel()
             } else {
                 AppError::from(err)
             }
         })?;
 
     if channel.deleted_at.is_some() {
-        return Err(AppError::NotFound(format!(
-            "Channel not found: {}",
-            payload.channel_id
-        )));
+        return Err(missing_channel());
     }
 
     // プライベートチャンネルの場合、所属していなければ 404 で存在を隠蔽（アーカイブ確認より前に検証）
@@ -1065,8 +1139,10 @@ pub(crate) async fn create_message_impl(
             let _ = tx.rollback().await;
             if supplied_id.is_some() {
                 let mut retry_db = state.db.clone();
-                match check_idempotent_existing_message(
+                match stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,
@@ -1217,8 +1293,10 @@ pub(crate) async fn create_message_impl(
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                if let Some(msg_res) = check_idempotent_existing_message(
+                if let Some(msg_res) = stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,
@@ -1292,8 +1370,10 @@ pub(crate) async fn create_message_impl(
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                if let Some(msg_res) = check_idempotent_existing_message(
+                if let Some(msg_res) = stored_retry(
                     &mut retry_db,
+                    payload.app_unjoined.as_ref(),
+                    state.config.dev_auth_enabled,
                     &id,
                     &auth_user.id,
                     &payload.channel_id,

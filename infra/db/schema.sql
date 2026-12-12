@@ -2263,7 +2263,7 @@ CREATE INDEX idx_slack_files_pending_rows ON slack_files (created_at) WHERE stat
 -- 過去ログの一括取り込みでアプリへイベントを大量配送しないよう、
 -- トランザクション内で zoo.suppress_app_events=on のときは app_emit を素通りさせる。
 CREATE OR REPLACE FUNCTION app_emit(event_name text,event_data jsonb,actor text,channel text DEFAULT NULL,subject text DEFAULT NULL,target_installation text DEFAULT NULL,departed text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE definition app_event_types; installation record; identity text; effective_subject text; event_uuid text:=md5(CASE WHEN event_name='app.rate_limited' THEN date_trunc('hour',now())::text||COALESCE(target_installation,'') ELSE pg_current_xact_id()::text||event_data::text||COALESCE(actor,'')||COALESCE(channel,'')||COALESCE(subject,'') END||event_name)::uuid::text; count_now bigint; terminal boolean; envelope jsonb;
+DECLARE definition app_event_types; installation record; identity text; effective_subject text; addressed_mention boolean; event_uuid text:=md5(CASE WHEN event_name='app.rate_limited' THEN date_trunc('hour',now())::text||COALESCE(target_installation,'') ELSE pg_current_xact_id()::text||event_data::text||COALESCE(actor,'')||COALESCE(channel,'')||COALESCE(subject,'') END||event_name)::uuid::text; count_now bigint; terminal boolean; envelope jsonb;
 BEGIN
  IF COALESCE(current_setting('zoo.suppress_app_events',true),'')='on' THEN RETURN; END IF;
  SELECT * INTO STRICT definition FROM app_event_types WHERE name=event_name;
@@ -2300,9 +2300,16 @@ BEGIN
   END IF;
   envelope:=jsonb_build_object('id',event_uuid,'version',1,'type',event_name,'occurred_at',now(),'actor_id',actor,'channel_id',channel,'subject_user_id',effective_subject,'data',event_data);
   envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes);
+  -- app.mentioned だけ、本文が明確にその Bot 宛てかを判定する。ユーザー名は配信のロール（zoo_dispatcher）が
+  -- 読めない列なので、共通の INSERT には入れず（汎用の実行計画に残ると app.rate_limited などの登録で権限エラーになる）、
+  -- この分岐の中の独立した SQL で読む。
+  addressed_mention:=NULL;
+  IF event_name='app.mentioned' THEN
+   SELECT is_addressed_mention(event_data->>'content',u.user_name) INTO addressed_mention FROM users u WHERE u.id=installation.bot_user_id;
+   addressed_mention:=COALESCE(addressed_mention,false);
+  END IF;
   INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,mention_addressed)
-   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor,
-    CASE WHEN event_name='app.mentioned' THEN COALESCE(is_addressed_mention(event_data->>'content',(SELECT user_name FROM users WHERE id=installation.bot_user_id)),false) END) ON CONFLICT(installation_id,event_id) DO NOTHING;
+   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor,addressed_mention) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
 

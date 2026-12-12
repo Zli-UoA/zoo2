@@ -831,6 +831,11 @@ async fn blocks(
     let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
     let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
         Ok(()) => None,
+        // 他人の投稿・削除済みは、文脈や scope を確かめる前に、無い投稿と同じ 404 にする（400・403 との違いから、
+        // Bot が見られないチャンネルの投稿の有無を探らせない）。
+        Err(AppError::NotFound(_)) if m.user_id != p.user_id || m.deleted_at.is_some() => {
+            return Err(super::message_not_found());
+        }
         Err(AppError::NotFound(_)) if context.is_some() => {
             Some(super::grants::unjoined(&p, context.unwrap())?)
         }

@@ -287,60 +287,24 @@ async fn create_message(
     if let Some(id) = &body.id {
         let mut db = state.db.clone();
         let att_ids = body.attachment_ids.clone().unwrap_or_default();
-        let existing = if let Some(unjoined) = &body.app_unjoined {
-            // 参加していないチャンネルへの再送: 文脈の検証から保存済みの投稿の照合まで、1 つのトランザクションで行う。
-            // verify がチャンネルの行を FOR SHARE で持ったまま照合するので、その間に暗号化・非公開化はコミット
-            // できない（検証した状態と照合した状態が食い違わない）。使用回数は数えない（新しく書くときだけ
-            // create_message_impl の authorize が数える）。投稿の行は FOR SHARE にし、照合の複数の SELECT の間に
-            // 編集が割り込まないようにする（主キーの 1 行）。
-            let mut tx = db.transaction().await?;
-            super::grants::verify(
-                &mut tx,
-                unjoined,
-                &body.channel_id,
-                state.config.dev_auth_enabled,
-            )
-            .await?;
-            query(
-                &mut tx,
-                "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
-                &[id],
-            )
-            .await?;
-            let existing = m::idempotent_existing_message_in_snapshot(
-                &mut tx,
-                id,
-                &p.user_id,
-                &body.channel_id,
-                &body.content,
-                body.parent_id.as_deref(),
-                &body.kind,
-                body.broadcast,
-                body.metadata.as_ref(),
-                &att_ids,
-                &[],
-                false,
-            )
-            .await?;
-            tx.commit().await?;
-            existing
-        } else {
-            m::check_idempotent_existing_message(
-                &mut db,
-                id,
-                &p.user_id,
-                &body.channel_id,
-                &body.content,
-                body.parent_id.as_deref(),
-                &body.kind,
-                body.broadcast,
-                body.metadata.as_ref(),
-                &att_ids,
-                &[],
-                false,
-            )
-            .await?
-        };
+        // 参加していないチャンネルへの再送は、文脈の検証から照合までを 1 つのトランザクションで行う（stored_retry）。
+        let existing = m::stored_retry(
+            &mut db,
+            body.app_unjoined.as_ref(),
+            state.config.dev_auth_enabled,
+            id,
+            &p.user_id,
+            &body.channel_id,
+            &body.content,
+            body.parent_id.as_deref(),
+            &body.kind,
+            body.broadcast,
+            body.metadata.as_ref(),
+            &att_ids,
+            &[],
+            false,
+        )
+        .await?;
         if let Some(msg_res) = existing {
             return Ok(Json(crate::routes::response::ApiResponse::new(
                 msg_res, None,
@@ -365,6 +329,9 @@ async fn update_message(
     match message_check(&s, &p, &id, "messages:write").await {
         Ok(()) => {}
         Err(AppError::NotFound(_)) if context.is_some() => {
+            // 他人の投稿・削除済み・無い投稿は、文脈や scope を確かめる前に同じ 404 にする（400・403 との
+            // 違いから、Bot が見られないチャンネルの投稿の有無を探らせない）。
+            own_live_message(&s, &p, &id).await?;
             b.app_unjoined = Some(super::grants::unjoined(&p, context.unwrap())?);
         }
         Err(err) => return Err(err),
@@ -392,6 +359,23 @@ async fn delete_message(
         )
     });
     m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
+}
+/// このトークンの利用者自身の、削除されていない投稿か。違えば（無い投稿を含めて）[`super::message_not_found`]。
+/// メッセージの主キーで 1 行を引く。
+async fn own_live_message(state: &AppState, p: &Principal, id: &str) -> Result<(), AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = query(
+        &mut tx,
+        "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",
+        &[id, &p.user_id],
+    )
+    .await?;
+    tx.commit().await?;
+    if row.is_empty() {
+        return Err(super::message_not_found());
+    }
+    Ok(())
 }
 /// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン）。他人の投稿・無い投稿は
 /// 同じ 404。自分の投稿だけ、投稿・編集と同じ理由で拒否する（暗号化は 403 `E2EE_APPS_FORBIDDEN`、非公開・DM は
