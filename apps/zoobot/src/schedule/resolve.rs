@@ -6,7 +6,9 @@ use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
 
 use super::grammar::{DateTok, DayPart, EnMeridiem, RecurTok, TimeTok, Tok, WeekRef};
 use super::rule::{Recurrence, Rule, at, matches, monday_of};
-use super::{Ambiguity, MAX_DAYS_AHEAD, MIN_INTERVAL_MINUTES, Schedule, ScheduleError};
+use super::{
+    Ambiguity, MAX_DAYS_AHEAD, MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, Schedule, ScheduleError,
+};
 
 /// 読み取った語の組み合わせ。各項目は 1 回だけ指定できる。
 #[derive(Debug, Default, Clone, Copy)]
@@ -552,6 +554,3 @@ fn recurrence(spec: Spec, r: RecurTok, now: &Zoned) -> Result<Recurrence, Schedu
     }
     Err(ScheduleError::OutOfRange)
 }
-
-/// N 日ごと・N 週ごと・N 分ごとの N の上限（日数）。
-const MAX_INTERVAL_DAYS: u32 = 365;

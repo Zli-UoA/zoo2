@@ -8,6 +8,8 @@ use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
 
+use super::{MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, ScheduleError};
+
 /// 曜日の集合（ビット 0 が月曜）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct WeekdaySet(u8);
@@ -69,16 +71,49 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// 値が範囲内か（間隔が 0 でない、曜日が空でない、日が 1〜31）。`parse` が返す規則は常に範囲内。
-    /// 保存した値から作り直すときは、`Recurrence::new` でこれを確かめる。
-    pub fn is_valid(self) -> bool {
+    /// 値が、解析で受け付ける範囲と同じか。`parse` が返す規則は常に範囲内。
+    ///
+    /// 間隔は 0 でなく `MAX_INTERVAL_DAYS` 日まで（`Interval` は `MIN_INTERVAL_MINUTES` 分以上）、
+    /// 曜日は空でなく、日は 1〜31。保存した値から作り直すときは、`Recurrence::new` でこれを確かめる。
+    pub fn validate(self) -> Result<(), ScheduleError> {
+        let max_days = MAX_INTERVAL_DAYS;
+        let in_range = |n: u32, max: u32| -> Result<(), ScheduleError> {
+            match n {
+                0 => Err(ScheduleError::InvalidAmount),
+                n if n > max => Err(ScheduleError::OutOfRange),
+                _ => Ok(()),
+            }
+        };
         match self {
-            Rule::Days { every } => every > 0,
-            Rule::Weeks { every, days } => every > 0 && !days.is_empty(),
-            Rule::Weekdays | Rule::MonthLast => true,
-            Rule::MonthDay { day } => (1..=31).contains(&day),
-            Rule::Interval { minutes } => minutes > 0,
+            Rule::Days { every } => in_range(every, max_days),
+            Rule::Weeks { every, days } => {
+                if days.is_empty() {
+                    return Err(ScheduleError::InvalidAmount);
+                }
+                in_range(every, max_days / 7)
+            }
+            Rule::Weekdays | Rule::MonthLast => Ok(()),
+            Rule::MonthDay { day } => {
+                if (1..=31).contains(&day) {
+                    Ok(())
+                } else {
+                    Err(ScheduleError::InvalidDate)
+                }
+            }
+            Rule::Interval { minutes } => {
+                in_range(minutes, max_days * 24 * 60)?;
+                if minutes < MIN_INTERVAL_MINUTES {
+                    return Err(ScheduleError::IntervalTooShort {
+                        min_minutes: MIN_INTERVAL_MINUTES,
+                    });
+                }
+                Ok(())
+            }
         }
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.validate().is_ok()
     }
 }
 
@@ -95,14 +130,12 @@ pub struct Recurrence {
 const SEARCH_DAYS: i32 = 800;
 
 impl Recurrence {
-    /// 保存した値から作り直す。規則の値が範囲外（0 日ごと・0 分ごと・曜日なし・0 日など）か、
+    /// 保存した値から作り直す。規則の値が解析で受け付ける範囲の外（`Rule::validate`）か、
     /// 時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）ときはエラー。
-    pub fn new(rule: Rule, time: Option<Time>, first: Zoned) -> Result<Self, super::ScheduleError> {
-        if !rule.is_valid() {
-            return Err(super::ScheduleError::InvalidAmount);
-        }
+    pub fn new(rule: Rule, time: Option<Time>, first: Zoned) -> Result<Self, ScheduleError> {
+        rule.validate()?;
         if matches!(rule, Rule::Interval { .. }) != time.is_none() {
-            return Err(super::ScheduleError::InvalidTime);
+            return Err(ScheduleError::InvalidTime);
         }
         Ok(Self { rule, time, first })
     }
@@ -113,7 +146,7 @@ impl Recurrence {
 
     /// `after` より後（等しいものは含まない）の最初の回。
     ///
-    /// 規則の値が範囲外（フィールドを直接組み立てた `Days { every: 0 }` など）なら `None`。
+    /// 規則の値が範囲外（フィールドを直接組み立てた `Days { every: 0 }`・`Interval { minutes: 1 }` など）なら `None`。
     pub fn next_after(&self, after: Timestamp) -> Option<Zoned> {
         if !self.rule.is_valid() {
             return None;

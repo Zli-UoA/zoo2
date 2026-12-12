@@ -1619,3 +1619,219 @@ fn date_only_today_needs_time() {
     // 時間帯を書いたとき・別の日のときは、これまでどおり InPast。
     assert_in_past(&["今朝", "今日 9時", "今週月曜"]);
 }
+
+// ---------------------------------------------------------------- 2 回目のレビューで見つかった境界
+
+#[test]
+fn multiple_times_after_message_are_errors() {
+    let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
+    assert_err(&[
+        ("水やり 毎日9時と17時", u.clone()),
+        ("水やり 明日 9時と17時", u.clone()),
+        ("water plants every day at 9am and 5pm", u),
+    ]);
+    // 先頭に日時があれば、末尾の対応しない並びは本文（その中の「17時」だけを読み直さない）。
+    assert_once(&[(
+        "明日 水やり 9時と17時",
+        "2026-12-17 09:00",
+        "水やり 9時と17時",
+    )]);
+}
+
+#[test]
+fn repeat_with_end_condition_is_unsupported() {
+    let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
+    assert_err(&[
+        ("毎日9時 全3回 水やり", u.clone()),
+        ("毎日 3回", u.clone()),
+        ("水やり 毎日9時 計5回", u.clone()),
+        ("毎日 来月まで", u.clone()),
+        ("every day until Friday", u.clone()),
+        ("every day till friday", u.clone()),
+        ("daily for 2 weeks", u.clone()),
+        ("every day at 9am 3 times", u),
+    ]);
+    // 1 回の日時の後の「3回」は本文。
+    assert_once(&[("明日 3回 電話する", "2026-12-17 09:00", "3回 電話する")]);
+}
+
+#[test]
+fn long_suffix_is_read_whole() {
+    let dt =
+        "every 2 weeks on monday, tuesday, wednesday, thursday, friday, saturday and sunday at 9am";
+    let front = p(&format!("{dt} standup")).unwrap();
+    let back = p(&format!("standup {dt}")).unwrap();
+    let Schedule::Repeat(r) = &back.schedule else {
+        panic!("繰り返しにならなかった: {back:?}");
+    };
+    assert_eq!(
+        r.rule,
+        Rule::Weeks {
+            every: 2,
+            days: WeekdaySet::from_bits(0b111_1111).unwrap()
+        }
+    );
+    assert_eq!(back.message, "standup");
+    assert_eq!(front.schedule, back.schedule);
+}
+
+#[test]
+fn decimals_are_not_split() {
+    assert_err(&[
+        ("休憩 1.5時間後", ScheduleError::NotFound),
+        ("1.5時間後 休憩", ScheduleError::NotFound),
+        ("break in 1.5 hours", ScheduleError::NotFound),
+        ("休憩 0.5日後", ScheduleError::NotFound),
+    ]);
+}
+
+#[test]
+fn particles_only_when_attached() {
+    assert_once(&[
+        ("明日 にんじんを買う", "2026-12-17 09:00", "にんじんを買う"),
+        ("明日 はさみを買う", "2026-12-17 09:00", "はさみを買う"),
+        ("明日 には寄らない", "2026-12-17 09:00", "には寄らない"),
+        ("明日は休み", "2026-12-17 09:00", "休み"),
+        ("明日9時には 出発", "2026-12-17 09:00", "出発"),
+        ("明日に にんじん", "2026-12-17 09:00", "にんじん"),
+    ]);
+}
+
+#[test]
+fn ambiguous_suffix_keeps_leading_date() {
+    assert_once(&[
+        (
+            "明日 会議の開始は午前12時",
+            "2026-12-17 09:00",
+            "会議の開始は午前12時",
+        ),
+        ("明日 会議 午前12時", "2026-12-17 09:00", "会議 午前12時"),
+    ]);
+    // 先頭に日時が無ければ、曖昧な理由を返す。
+    assert_err(&[(
+        "会議の開始は午前12時",
+        ScheduleError::Ambiguous(Ambiguity::TwelveOClock),
+    )]);
+}
+
+#[test]
+fn recurrence_new_applies_parse_limits() {
+    let first = zoned(BASE);
+    let nine = Some(jiff::civil::time(9, 0, 0, 0));
+    for (rule, time) in [
+        (Rule::Interval { minutes: 1 }, None),
+        (Rule::Interval { minutes: 14 }, None),
+        (
+            Rule::Interval {
+                minutes: 366 * 24 * 60,
+            },
+            None,
+        ),
+        (Rule::Days { every: 366 }, nine),
+        (Rule::Days { every: 900 }, nine),
+        (
+            Rule::Weeks {
+                every: 53,
+                days: WeekdaySet::single(Weekday::Monday),
+            },
+            nine,
+        ),
+    ] {
+        assert!(
+            Recurrence::new(rule, time, first.clone()).is_err(),
+            "{rule:?}"
+        );
+        let r = Recurrence {
+            rule,
+            time,
+            first: first.clone(),
+        };
+        assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
+    }
+    for (rule, time) in [
+        (Rule::Interval { minutes: 15 }, None),
+        (Rule::Days { every: 365 }, nine),
+        (
+            Rule::Weeks {
+                every: 52,
+                days: WeekdaySet::single(Weekday::Monday),
+            },
+            nine,
+        ),
+    ] {
+        let r = Recurrence::new(rule, time, first.clone())
+            .unwrap_or_else(|e| panic!("{rule:?}: {e:?}"));
+        assert_eq!(r.upcoming(3).len(), 3, "{rule:?}");
+    }
+}
+
+/// 日時の部分を本文の前に書いても後ろに書いても、同じ結果（成功なら同じ予定と本文、失敗なら同じエラー）になる。
+/// 末尾の探索の下限・位置の進め方・途中から読み直す取りこぼしを、まとめて確かめる。
+#[test]
+fn front_and_back_placement_agree() {
+    let datetimes = [
+        "明日 9時",
+        "毎日9時",
+        "毎日9時と17時",
+        "毎週月・水・金 10時",
+        "毎週土日 10時",
+        "隔週金曜 15時",
+        "毎月25日 10時",
+        "毎月末 17時",
+        "3時間後",
+        "2時間ごと",
+        "2日おき",
+        "毎年1月1日",
+        "毎月第2火曜 10時",
+        "来月末 17時",
+        "12/25(金) 18:00",
+        "1.5時間後",
+        "in 20 minutes",
+        "every weekday at 9am",
+        "every day at 9am and 5pm",
+        "every day until friday",
+        "every 2nd tuesday",
+        "every 2 weeks on monday, tuesday, wednesday, thursday, friday, saturday and sunday at 9am",
+        "every month on the 15th at 10am",
+        "tomorrow at 3pm",
+    ];
+    let bodies = ["水やり", "資料を送る", "standup", "にんじんを買う"];
+    for dt in datetimes {
+        for body in bodies {
+            let front = p(&format!("{dt} {body}"));
+            let back = p(&format!("{body} {dt}"));
+            match (&front, &back) {
+                (Ok(f), Ok(b)) => {
+                    assert_eq!(f.schedule, b.schedule, "{dt:?} / {body:?}");
+                    assert_eq!(f.message, *body, "{dt:?} {body:?} の本文");
+                    assert_eq!(b.message, *body, "{body:?} {dt:?} の本文");
+                }
+                (Err(f), Err(b)) => assert_eq!(f, b, "{dt:?} / {body:?}"),
+                _ => panic!("{dt:?} / {body:?}: 前 {front:?}、後ろ {back:?}"),
+            }
+        }
+    }
+}
+
+/// 末尾の探索に下限を設けないので、上限いっぱいの入力でも panic せず、末尾の日時を読める。
+#[test]
+fn long_inputs_are_read_to_the_end() {
+    let pad = |s: &str, tail: &str| {
+        let mut x = s.repeat((MAX_INPUT_CHARS - tail.chars().count()) / s.chars().count());
+        x.push_str(tail);
+        x
+    };
+    let tail = " 明日9時";
+    let body = "あ".repeat(MAX_INPUT_CHARS - tail.chars().count());
+    assert_once(&[(&format!("{body}{tail}"), "2026-12-17 09:00", &body)]);
+    for input in [
+        pad("月曜 ", ""),
+        pad("9時と", "9時"),
+        pad("1.", "5時間後"),
+        pad("毎日 ", "9時"),
+        pad("monday, ", "monday"),
+    ] {
+        assert!(input.chars().count() <= MAX_INPUT_CHARS);
+        let _ = p(&input);
+    }
+}
