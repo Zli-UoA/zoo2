@@ -339,6 +339,28 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
 このCIは暗号コアとFFIクレートの変更でも実行します。
 
+同じworkflowの画面撮影ジョブ（`capture`）は、`ios/` のアプリ・テスト・プロジェクト、暗号コアとFFIクレート、
+固定Rust版、開発シェルの変更で実行します。READMEなどの説明・`ios/artifacts/`・`ios/app-store/`・Xcode Cloud用スクリプトだけの変更では実行しません。
+選別は `.github/scripts/ios-test-selection.mjs` が行い、従来の検証（`check`）も同じ選別で従来の入力の変更時だけ実行します。
+撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で
+チャンネル一覧・会話（ライト・ダーク）・チャンネル詳細・DM一覧・通知・プロフィール・設定を表示し、PNGを書き出します。
+アプリはiOS 27 SDKのAPIを使うため、撮影はGitHubの `xcode-27` イメージでXcode 27.2を選んで実行します（`macos-26` の既定のXcode 26.6ではビルドできません）。
+画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
+ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、
+端末は `IOS_CAPTURE_DESTINATION`（`xcodebuild -destination` の形式で `id=` か `name=`、任意で `OS=`。既定は最新のiOSランタイムのiPhone）で指定できます。
+画像は作業用ディレクトリー（`IOS_CAPTURE_WORK_DIR`、既定は `ios/.build/capture`）の下に実行ごとに作る一時ディレクトリーに書き出し、8枚そろったときだけ、
+同じ名前の画像を出力先で置き換えます（一時ファイルからの名前の置き換えなので、同名のシンボリックリンクのリンク先は書き換えません）。
+既存の画像の権限は引き継ぎ、新しい画像は実行者の `umask` に従います。画像の名前がディレクトリーを指す場合は、置き換えを始める前にエラーで止めます。結果バンドル（作業用ディレクトリーの `ScreenCapture.xcresult`）は撮影のたびに消すため、出力先がその中にある場合（別の綴りやリンクを経由する場合を含む）は、撮影の前にエラーで止めます。出力先は、リンクを解決した場所として扱います。出力先のほかの画像は消さず、撮影に失敗したときは出力先を変えません。
+置き換えは、8枚を出力先の一時ディレクトリーへ用意してから行い、途中で失敗・中断した場合（変更禁止のフラグ、Ctrl-C や `SIGTERM` など）は、終了時に置き換えた画像を元に戻して、新旧の画像が混ざらないようにします。
+撮影中は時計と電池の表示を固定し、終了時に固定を解除します。`simctl` は既存の固定を読み出せないため、撮影前に同じシミュレーターの状態バーを別に固定していた場合も、その固定は解除されます。
+
+```sh
+nix develop .#ios -c make -C ios generate
+nix develop .#ios -c bash ios/Scripts/capture-screens.sh
+```
+
+`xcodebuild` から直接実行する場合は、`TEST_RUNNER_ZOO_IOS_CAPTURE_DIR` に出力先を渡します。指定しない場合も、結果バンドルに添付として残ります。
+
 clone後のスクリプトは、配布元を検査した後、共通の準備スクリプトで `rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
 既存の `ios/Scripts/build-crypto-xcframework.sh` で `ZooCrypto` を生成します。
 Xcode Cloudは管理者権限を使えないため、Nixのインストールは行いません。
