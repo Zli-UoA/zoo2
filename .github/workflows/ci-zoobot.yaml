@@ -1,0 +1,188 @@
+name: CI zoobot
+on:
+  # merge-queue.yaml がマージキューで呼び出す。
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "apps/zoobot/**"
+      - "crates/zoo-app-sdk/**"
+      - "crates/zoo-components/**"
+      # 統合テストは実際の backend の App API（トークン・WebSocket・配信と ACK）に対して行う。
+      - "backend/src/apps/**"
+      - "infra/Dockerfile-zoobot-deploy*"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-zoobot.yaml"
+      - ".github/workflows/select-runner.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/zoobot/**"
+      - "crates/zoo-app-sdk/**"
+      - "crates/zoo-components/**"
+      - "backend/src/apps/**"
+      - "infra/Dockerfile-zoobot-deploy*"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-zoobot.yaml"
+      - ".github/workflows/select-runner.yaml"
+permissions:
+  contents: read
+concurrency:
+  # PR と merge queue は新しい実行で古いものを止める。main は実行中のものを止めない（待機中の古いものは最新に置き換わる）。
+  # 止めると、成功したジョブの最後に保存する Rust などのキャッシュが main に残らず、PR が cold build になる。
+  group: zoobot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+# ワークスペース標準 App（apps/zoobot）。check は DB も Docker も使わない検査（fmt・clippy・単体テスト）。
+# integration は、apps/zoobot/compose.test.yaml で実際の backend（開発用の認証）と zoobot 専用の Postgres を起動し、
+# 資格情報の保存と更新の直列化・WebSocket での受信と ACK・無効化の検知を確かめ、配布するイメージも起動して確かめる。
+jobs:
+  runner:
+    uses: ./.github/workflows/select-runner.yaml
+    secrets:
+      runner-status-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  check:
+    needs: runner
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.runs-on || '"zli-kubecamp-no-docker"') }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ./apps/zoobot
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read Rust toolchain
+        id: rust-toolchain
+        working-directory: .
+        # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: clippy, rustfmt
+      - name: Restore Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: apps/zoobot
+      - name: format check
+        run: cargo fmt --check
+      - name: lint check
+        run: cargo clippy --all-targets --locked -- -D warnings
+      # DB・backend が要るテストは #[ignore] で、integration ジョブが実行する。
+      - name: test
+        run: cargo test --locked
+
+  integration:
+    needs: runner
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 60
+    env:
+      COMPOSE_PROJECT_NAME: zoobot-it-${{ github.run_id }}-${{ github.run_attempt }}
+      # 共有の実行先でポートがぶつからないよう、空いているポートに割り当てて後で読む。
+      ZOOBOT_IT_ZOO_PORT: "0"
+      ZOOBOT_IT_DB_PORT: "0"
+      BACKEND_IMAGE: zoo-backend:zoobot-it
+      MIGRATE_IMAGE: zoo-migrate:zoobot-it
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Restore Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: apps/zoobot
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      # backend と migrate は、Publish images（cd-images.yaml）が main で保存したレイヤーのキャッシュを読むだけにする
+      # （書き込むと、本番のイメージのキャッシュを追い出す）。backend が main から変わっていなければ、ビルドはほぼ省ける。
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: infra/Dockerfile-backend-deploy
+          load: true
+          tags: ${{ env.BACKEND_IMAGE }}
+          cache-from: type=gha,scope=backend
+      - name: Build migrate image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: infra/Dockerfile-migrate-deploy
+          load: true
+          tags: ${{ env.MIGRATE_IMAGE }}
+          cache-from: type=gha,scope=migrate
+      - name: Build zoobot image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: infra/Dockerfile-zoobot-deploy
+          load: true
+          tags: zoo-zoobot:ci
+          cache-from: type=gha,scope=zoobot
+      - name: Start backend and databases
+        run: |
+          compose=(docker compose -f apps/zoobot/compose.test.yaml)
+          "${compose[@]}" up -d --wait zoo-postgres zoobot-postgres
+          "${compose[@]}" up -d backend
+          zoo_port=$("${compose[@]}" port backend 8000)
+          db_port=$("${compose[@]}" port zoobot-postgres 5432)
+          echo "ZOOBOT_IT_ZOO_URL=http://${zoo_port}" >> "$GITHUB_ENV"
+          echo "ZOOBOT_TEST_DATABASE_URL=postgres://zoobot:zoobot@${db_port}/zoobot" >> "$GITHUB_ENV"
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://${zoo_port}/health" >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          "${compose[@]}" logs backend migrate
+          exit 1
+      - name: Test against the backend and the database
+        working-directory: ./apps/zoobot
+        run: cargo test --locked -- --include-ignored
+      # 配布するイメージ: 非 root で動き、設定が無ければヘルスとメトリクスだけで起動し、SIGTERM で正常に止まる。
+      # 接続の設定が一部だけなら、起動時にエラーで止まる。
+      - name: Smoke-test the zoobot image
+        run: |
+          test "$(docker image inspect -f '{{.Config.User}}' zoo-zoobot:ci)" = "nonroot:nonroot"
+          id=$(docker run -d zoo-zoobot:ci)
+          trap 'docker rm -f "$id" >/dev/null 2>&1 || true' EXIT
+          healthy=false
+          for _ in $(seq 1 30); do
+            if docker run --rm --network "container:$id" curlimages/curl:8.10.1 -fsS http://127.0.0.1:8080/healthz | grep -q '"status":"disabled"'; then
+              healthy=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != true ]; then
+            echo "::error::/healthz did not report disabled within 30 seconds"
+            docker logs "$id" || true
+            exit 1
+          fi
+          docker run --rm --network "container:$id" curlimages/curl:8.10.1 -fsS http://127.0.0.1:8080/metrics | grep -q '^zoobot_state{state="disabled"} 1$'
+          docker stop -t 20 "$id"
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0
+          set +e
+          output=$(docker run --rm -e ZOO_URL=https://zoo.example zoo-zoobot:ci 2>&1)
+          rc=$?
+          set -e
+          printf '%s\n' "$output"
+          test "$rc" -ne 0
+          grep -q "must be set together" <<<"$output"
+      - name: Show container logs
+        if: failure()
+        run: docker compose -f apps/zoobot/compose.test.yaml logs backend migrate
+      - name: Stop containers
+        if: always()
+        run: docker compose -f apps/zoobot/compose.test.yaml down -v --remove-orphans

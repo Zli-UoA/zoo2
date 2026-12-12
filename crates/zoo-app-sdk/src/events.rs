@@ -1,6 +1,6 @@
 //! イベントの受信: 重複排除（`dispatch`）と WebSocket での受信・ACK・再接続（`connect`）。
 
-use crate::client::{Inner, ZooApp};
+use crate::client::{Inner, ObserverFn, ZooApp};
 use crate::error::{BoxError, Error, Result, SharedError};
 use crate::types::{AppEvent, Delivery};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -48,6 +48,40 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 pub trait EventStore: Send + Sync + 'static {
     fn has<'a>(&'a self, event_id: &'a str) -> BoxFuture<'a, std::result::Result<bool, BoxError>>;
     fn mark<'a>(&'a self, event_id: &'a str) -> BoxFuture<'a, std::result::Result<(), BoxError>>;
+}
+
+/// WebSocket の受信の状態の通知（[`crate::ZooAppBuilder::socket_observer`]）。監視（接続の有無・ACK の遅れ）に使う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SocketEvent {
+    /// WebSocket が接続した。
+    Connected,
+    /// 接続していた WebSocket が切れた。`error` は切れた理由（秘密の値は含まない）。
+    /// 取り消しやサーバーからの正常な切断では `None`。
+    Disconnected { error: Option<String> },
+    /// 配信を処理して ACK を送り終えた（重複排除で処理を省いた配信も含む）。送信の間隔の制御で
+    /// 待った後に知らせる。
+    Acknowledged {
+        event_id: String,
+        event_type: String,
+        /// Zoo の試行の回数（1 が初回。2 以上は再送）。
+        attempt: u32,
+        /// イベントの発生時刻（RFC 3339）。ACK までの遅れの計測に使う。
+        occurred_at: String,
+    },
+    /// ハンドラーは成功したが、ACK を送る前に接続が切れた（停止・切断・送信の失敗）ので、ACK を
+    /// 捨てた（Zoo が再送し、重複排除で済ませる）。
+    AckDropped {
+        event_id: String,
+        event_type: String,
+        attempt: u32,
+    },
+    /// ハンドラーか `EventStore` が失敗して、ACK しなかった（Zoo が再送する）。
+    NotAcknowledged {
+        event_id: String,
+        event_type: String,
+        attempt: u32,
+    },
 }
 
 #[derive(Clone)]
@@ -147,6 +181,12 @@ where
 }
 
 impl ZooApp {
+    fn observe(&self, event: SocketEvent) {
+        if let Some(observer) = &self.inner.observer {
+            observer(event);
+        }
+    }
+
     /// 1 件の配信を処理する。同じイベント ID の処理は、このクライアントの中で 1 つにまとめる
     /// （同時に届いたものは同じ結果を待つ）。直近 1,000 件と `EventStore` で処理済みのものは、
     /// ハンドラーを呼ばずに成功を返す。HTTP で受けた配信にも使える。
@@ -282,8 +322,29 @@ impl ZooApp {
             socket = connecting => socket.map_err(|_| Error::SocketTimeout)??,
         };
         *connected_at = Some(Instant::now());
+        self.observe(SocketEvent::Connected);
+        let result = self.receive(socket, handler, cancel).await;
+        self.observe(SocketEvent::Disconnected {
+            error: result.as_ref().err().map(ToString::to_string),
+        });
+        result
+    }
+
+    async fn receive<H, Fut, E>(
+        &self,
+        socket: tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        handler: &Arc<H>,
+        cancel: &CancellationToken,
+    ) -> Result<()>
+    where
+        H: Fn(AppEvent) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Into<BoxError> + 'static,
+    {
         let (sink, mut stream) = socket.split();
-        let (ack_tx, ack_rx) = mpsc::unbounded_channel::<String>();
+        let (ack_tx, ack_rx) = mpsc::unbounded_channel::<Ack>();
         // 送信は別のタスクで行い、送信が滞っている間も受信の期限とキャンセルを見る。このタスクを
         // 抜けるとき（期限切れ・エラー）は送信のタスクも捨てる（送信の途中のソケットは使わない）。
         let stop = cancel.child_token();
@@ -316,16 +377,34 @@ impl ZooApp {
                             let handler = handler.clone();
                             let ack_tx = ack_tx.clone();
                             tokio::spawn(async move {
-                                let ack = json!({ "ack": delivery.delivery_id, "ack_token": delivery.ack_token }).to_string();
+                                let frame = json!({ "ack": delivery.delivery_id, "ack_token": delivery.ack_token }).to_string();
+                                let event_type = delivery.event.event_type.clone();
+                                let attempt = delivery.attempt;
                                 match app.dispatch(&delivery, move |event| handler(event)).await {
-                                    // 切断後の ACK は捨てる（Zoo が再送し、重複排除で済ませる）。
-                                    Ok(()) => drop(ack_tx.send(ack)),
-                                    Err(error) => tracing::warn!(
-                                        event_id = %delivery.event.id,
-                                        delivery_id = %delivery.delivery_id,
-                                        error = %error,
-                                        "Zoo event was not acknowledged"
-                                    ),
+                                    // 切断後の ACK は捨てる（Zoo が再送し、重複排除で済ませる）。捨てたことは
+                                    // `Ack` が落ちるときに `AckDropped` で知らせる。
+                                    Ok(()) => drop(ack_tx.send(Ack {
+                                        frame,
+                                        event_id: delivery.event.id.clone(),
+                                        event_type,
+                                        attempt,
+                                        occurred_at: delivery.event.occurred_at.clone(),
+                                        observer: app.inner.observer.clone(),
+                                        sent: false,
+                                    })),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            event_id = %delivery.event.id,
+                                            delivery_id = %delivery.delivery_id,
+                                            error = %error,
+                                            "Zoo event was not acknowledged"
+                                        );
+                                        app.observe(SocketEvent::NotAcknowledged {
+                                            event_id: delivery.event.id.clone(),
+                                            event_type,
+                                            attempt,
+                                        });
+                                    }
                                 }
                             });
                         }
@@ -333,6 +412,61 @@ impl ZooApp {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 送る ACK。送り終えたら [`SocketEvent::Acknowledged`] を知らせ、送れずに落ちたとき（切断・送信の
+/// 失敗・停止で待ち行列に残ったもの）は [`SocketEvent::AckDropped`] を知らせる。
+pub(crate) struct Ack {
+    frame: String,
+    event_id: String,
+    event_type: String,
+    attempt: u32,
+    occurred_at: String,
+    observer: Option<Arc<ObserverFn>>,
+    sent: bool,
+}
+
+impl Ack {
+    fn sent(mut self) {
+        self.sent = true;
+        if let Some(observer) = &self.observer {
+            observer(SocketEvent::Acknowledged {
+                event_id: std::mem::take(&mut self.event_id),
+                event_type: std::mem::take(&mut self.event_type),
+                attempt: self.attempt,
+                occurred_at: std::mem::take(&mut self.occurred_at),
+            });
+        }
+    }
+}
+
+impl Drop for Ack {
+    fn drop(&mut self) {
+        if !self.sent
+            && let Some(observer) = &self.observer
+        {
+            observer(SocketEvent::AckDropped {
+                event_id: std::mem::take(&mut self.event_id),
+                event_type: std::mem::take(&mut self.event_type),
+                attempt: self.attempt,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<String> for Ack {
+    fn from(frame: String) -> Self {
+        Self {
+            frame,
+            event_id: String::new(),
+            event_type: String::new(),
+            attempt: 1,
+            occurred_at: String::new(),
+            observer: None,
+            sent: false,
         }
     }
 }
@@ -383,7 +517,7 @@ impl FrameBudget {
 /// `stop` で止めると、送信の途中でなければ Close を送って（[`CLOSE_TIMEOUT`] まで）終わる。
 async fn write_frames<S>(
     mut sink: S,
-    mut acks: mpsc::UnboundedReceiver<String>,
+    mut acks: mpsc::UnboundedReceiver<Ack>,
     stop: CancellationToken,
 ) -> Result<()>
 where
@@ -393,10 +527,10 @@ where
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut budget = FrameBudget::default();
     loop {
-        let message = tokio::select! {
+        let (message, ack) = tokio::select! {
             _ = stop.cancelled() => break,
-            Some(ack) = acks.recv() => Message::Text(ack.into()),
-            _ = ping.tick() => Message::Ping(Default::default()),
+            Some(ack) = acks.recv() => (Message::Text(ack.frame.clone().into()), Some(ack)),
+            _ = ping.tick() => (Message::Ping(Default::default()), None),
         };
         let slot = budget.next_slot(Instant::now());
         let send = async {
@@ -409,6 +543,9 @@ where
             sent = send => sent?,
         }
         budget.record(Instant::now());
+        if let Some(ack) = ack {
+            ack.sent();
+        }
     }
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
     Ok(())
@@ -503,7 +640,7 @@ mod tests {
         let (acks, ack_rx) = mpsc::unbounded_channel();
         let stop = CancellationToken::new();
         let writer = tokio::spawn(write_frames(StalledSink, ack_rx, stop.clone()));
-        acks.send("ack".to_owned()).unwrap();
+        acks.send("ack".to_owned().into()).unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!writer.is_finished(), "the send is stalled");
         stop.cancel();
@@ -574,7 +711,7 @@ mod tests {
             for i in 0..16 {
                 let ack = format!("{second}-{i}");
                 queued.insert(ack.clone(), Instant::now());
-                acks.send(ack).unwrap();
+                acks.send(ack.into()).unwrap();
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -622,7 +759,7 @@ mod tests {
         let writer = tokio::spawn(write_frames(sink, ack_rx, stop.clone()));
         let start = Instant::now();
         for i in 0..40 {
-            acks.send(i.to_string()).unwrap();
+            acks.send(i.to_string().into()).unwrap();
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
         stop.cancel();

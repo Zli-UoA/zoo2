@@ -83,9 +83,14 @@ pub enum Error {
     #[error("Zoo API retry limit reached")]
     RetryLimit,
     /// 資格情報の更新の通信、または応答の読み取りに失敗した。同じ更新を待っていた呼び出しにも
-    /// 同じものを返す（Zoo が失敗の応答を返したときは [`Error::Api`]）。
+    /// 同じものを返す（Zoo が失敗の応答を返したときは [`Error::Api`]）。`refresh_with` で置き換えた
+    /// 更新の失敗（[`Error::RefreshWith`]）も、これに包んで返す。
     #[error("could not refresh app credentials")]
     Refresh(#[source] SharedError),
+    /// `refresh_with` で置き換えた更新の処理が、Zoo の応答以外の理由（保存先の失敗など）で失敗した。
+    /// 置き換えた処理の中で作って返す。
+    #[error("credential refresh failed")]
+    RefreshWith(#[source] BoxError),
     /// 資格情報の更新の処理が途中で止まった（ランタイムの停止など）。
     #[error("credential refresh was aborted")]
     RefreshAborted,

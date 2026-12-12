@@ -331,4 +331,6 @@ HTTP の候補は、未 ACK・送信可能時刻・リース・現在の閲覧�
 
 [GitHub 通知 Bot](../apps/github-bot/README.md) は、この基盤の HTTP 配信・投稿 API・汎用リンクカード・SDK を使う独立したアプリです。GitHub の変更を Zoo の返信・メッセージ編集へ反映します。Zoo 本体の GitHub 専用 Webhook は復活させません。
 
-Rust で書く App には [`crates/zoo-app-sdk`](../crates/zoo-app-sdk/README.md) があります。TypeScript の SDK（`sdk/`）と同じく、401 での資格情報の更新（同時に 1 回だけ）と `saveCredentials` 相当の保存、WebSocket での受信とハンドラー成功後の ACK・再接続、イベント ID での重複排除、`verifySignature` 相当の署名検証を持ち、メッセージ部品は `zoo-components` をそのまま使います。
+[zoobot](../apps/zoobot/README.md) は、ワークスペース標準 App として作っている Rust の外部 App です（いまは骨組み）。WebSocket で接続し、資格情報を専用の Postgres に置いて、更新を行ロックで直列化します。1 台・`Recreate` で動かします。
+
+Rust で書く App には [`crates/zoo-app-sdk`](../crates/zoo-app-sdk/README.md) があります。TypeScript の SDK（`sdk/`）と同じく、401 での資格情報の更新（同時に 1 回だけ）と `saveCredentials` 相当の保存、WebSocket での受信とハンドラー成功後の ACK・再接続、イベント ID での重複排除、`verifySignature` 相当の署名検証を持ち、メッセージ部品は `zoo-components` をそのまま使います。資格情報を複数のプロセスで共有するときは、更新を `refresh_with` で置き換えて外部のロックで直列化でき、`socket_observer` で接続・切断・ACK を監視に使えます。

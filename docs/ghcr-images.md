@@ -4,7 +4,7 @@ Issue #73 の範囲は、アプリケーションイメージの公開までで�
 
 ## イメージの仕様
 
-イメージ名は `ghcr.io/zli-uoa/zoo2-<component>`、プラットフォームは `linux/amd64` に統一しています。
+イメージ名は `ghcr.io/zli-uoa/zoo2-<component>`、プラットフォームは `linux/amd64` に統一しています。コンポーネントは frontend・backend・migrate・sfu-bridge・zoobot（[ワークスペース標準 App](../apps/zoobot/README.md)）で、一覧は `.github/scripts/image-plan.mjs` の `components` です。sfu-bridge と zoobot のタグは backend / migrate と同じです。
 
 | イベント | frontend | backend / migrate |
 | --- | --- | --- |

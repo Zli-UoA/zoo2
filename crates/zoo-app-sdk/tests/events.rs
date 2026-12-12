@@ -15,7 +15,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use zoo_app_sdk::{
     AppEvent, BoxError, CancellationToken, Credentials, Delivery, EVENT_TYPES, Error, EventStore,
-    ZooApp,
+    SocketEvent, ZooApp,
 };
 
 fn app(base: &str) -> ZooApp {
@@ -513,6 +513,137 @@ async fn acknowledges_after_the_handler_and_deduplicates_redeliveries() {
         .unwrap()
         .unwrap();
     assert_eq!(socket.connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn reports_connections_acknowledgements_and_failures_to_the_observer() {
+    let mut socket = socket_server(vec![
+        vec![frame("e1", "d1", "t1"), frame("fail", "d2", "t2"), None],
+        vec![],
+    ])
+    .await;
+    let tickets = ticket_server(&socket.url).await;
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = observed.clone();
+    let app = ZooApp::builder(tickets.uri(), Credentials::new("a", "r"))
+        .socket_observer(move |event| sink.lock().unwrap().push(event))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let task = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            app.connect(
+                |event: AppEvent| async move {
+                    if event.id == "fail" {
+                        return Err::<(), BoxError>("handler failed".into());
+                    }
+                    Ok(())
+                },
+                cancel,
+            )
+            .await
+        })
+    };
+    assert_eq!(next_ack(&mut socket).await.1["ack"], "d1");
+    // 2 本目の接続ができるまで待つ。
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while socket.connections.load(Ordering::SeqCst) < 2
+            || observed
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| **e == SocketEvent::Connected)
+                .count()
+                < 2
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let observed = observed.lock().unwrap().clone();
+    assert_eq!(observed.first(), Some(&SocketEvent::Connected));
+    assert!(observed.contains(&SocketEvent::Acknowledged {
+        event_id: "e1".into(),
+        event_type: "message.created".into(),
+        attempt: 1,
+        occurred_at: "2026-12-12T00:00:00Z".into(),
+    }));
+    assert!(observed.contains(&SocketEvent::NotAcknowledged {
+        event_id: "fail".into(),
+        event_type: "message.created".into(),
+        attempt: 1,
+    }));
+    let disconnects = observed
+        .iter()
+        .filter(|e| matches!(e, SocketEvent::Disconnected { .. }))
+        .count();
+    assert_eq!(disconnects, 2, "{observed:?}");
+    assert_eq!(
+        observed.last(),
+        Some(&SocketEvent::Disconnected { error: None })
+    );
+}
+
+/// ハンドラーが終わる前に接続が切れると、ACK は送らずに捨て、そのことを `AckDropped` で知らせる
+/// （利用者は「ACK 待ち」の記録をここで外せる）。
+#[tokio::test]
+async fn reports_acks_dropped_by_a_disconnect() {
+    let socket = socket_server(vec![vec![frame("slow", "d1", "t1"), None], vec![]]).await;
+    let tickets = ticket_server(&socket.url).await;
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = observed.clone();
+    let app = ZooApp::builder(tickets.uri(), Credentials::new("a", "r"))
+        .socket_observer(move |event| sink.lock().unwrap().push(event))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let task = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            app.connect(
+                |_: AppEvent| async move {
+                    // サーバーが接続を閉じる（約 0.35 秒後）より後に終わる。
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok::<(), BoxError>(())
+                },
+                cancel,
+            )
+            .await
+        })
+    };
+    let dropped = SocketEvent::AckDropped {
+        event_id: "slow".into(),
+        event_type: "message.created".into(),
+        attempt: 1,
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !observed.lock().unwrap().contains(&dropped) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the dropped ACK is reported");
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let observed = observed.lock().unwrap().clone();
+    assert!(
+        !observed
+            .iter()
+            .any(|e| matches!(e, SocketEvent::Acknowledged { .. })),
+        "{observed:?}"
+    );
 }
 
 #[tokio::test]
