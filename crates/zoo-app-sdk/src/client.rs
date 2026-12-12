@@ -487,11 +487,21 @@ impl RefreshFailure {
     }
 }
 
-/// Shape の継続購読（`live`・`live_sse` が `false` 以外）か。
+/// Shape の継続購読（`live`・`live_sse` のどちらかが `false` 以外）か。
+///
+/// バックエンドはクエリを `HashMap` で受け、同じキーが複数あれば最後の値を使う。判定を合わせるため、
+/// それぞれのキーの最後の値だけを見る。
 fn is_live(params: &[(&str, &str)]) -> bool {
-    params
-        .iter()
-        .any(|&(key, value)| matches!(key, "live" | "live_sse") && value != "false")
+    let last = |name: &str| {
+        params
+            .iter()
+            .rev()
+            .find(|&&(key, _)| key == name)
+            .map(|&(_, value)| value)
+    };
+    ["live", "live_sse"]
+        .into_iter()
+        .any(|name| last(name).is_some_and(|value| value != "false"))
 }
 
 fn to_value<T: serde::Serialize>(value: &T) -> Result<Value> {
@@ -570,6 +580,32 @@ mod tests {
         assert!(!is_live(&[("offset", "-1"), ("live", "false")]));
         assert!(is_live(&[("offset", "0_0"), ("live", "true")]));
         assert!(is_live(&[("offset", "0_0"), ("live_sse", "true")]));
+    }
+
+    /// 同じキーが複数あるときは、バックエンドと同じく最後の値で判定する。
+    #[test]
+    fn uses_the_last_value_of_duplicated_live_keys() {
+        assert!(!is_live(&[
+            ("offset", "-1"),
+            ("live", "true"),
+            ("live", "false")
+        ]));
+        assert!(!is_live(&[
+            ("offset", "-1"),
+            ("live_sse", "true"),
+            ("live_sse", "false"),
+        ]));
+        assert!(is_live(&[
+            ("offset", "0_0"),
+            ("live", "false"),
+            ("live", "true")
+        ]));
+        assert!(is_live(&[
+            ("offset", "0_0"),
+            ("live", "true"),
+            ("live", "false"),
+            ("live_sse", "true"),
+        ]));
     }
 
     /// 単発の読み取り（`offset=-1`）はすぐ返し、それ以外（`offset=now`）は応答を止める Shape。

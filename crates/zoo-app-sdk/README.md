@@ -7,11 +7,14 @@ Zoo2 の外部 App・Bot を Rust で書くための SDK です。TypeScript の
 ```toml
 [dependencies]
 zoo-app-sdk = { path = "../../crates/zoo-app-sdk" }
+# 下の例で、返信の冪等キー（UUID）を決まった値で作るのに使う。
+uuid = { version = "1", features = ["v5"] }
 ```
 
 ## 使い方
 
 ```rust
+use uuid::Uuid;
 use zoo_app_sdk::{AppEvent, BoxError, CancellationToken, Credentials, PostMessage, ZooApp};
 
 let app = ZooApp::builder("https://zoo.example", Credentials::new(access, refresh))
@@ -19,11 +22,14 @@ let app = ZooApp::builder("https://zoo.example", Credentials::new(access, refres
     .save_credentials(|credentials| async move { store(credentials).await })
     .build()?;
 
+// 返信の冪等キーに含める、この Bot のインストール ID。
+let installation_id = app.auth().await?.installation_id;
 let cancel = CancellationToken::new();
 let client = app.clone();
 app.connect(
     move |event: AppEvent| {
         let client = client.clone();
+        let installation_id = installation_id.clone();
         async move {
             // `app.mentioned` の `data` はメンションを含む投稿。スレッドの中なら同じスレッドに、
             // そうでなければその投稿に返信する。
@@ -31,11 +37,14 @@ app.connect(
             if event.event_type == "app.mentioned"
                 && let (Some(channel), Some(parent)) = (event.channel_id.clone(), parent)
             {
-                // 1 件のイベントに 1 件だけ返信するので、イベント ID（UUID）を冪等キーにする。
-                // 投稿できた後に応答が失われて再配信されても、同じ投稿が返り、返信は重ならない。
+                // 1 件のイベントに 1 件だけ返信するので、インストール ID とイベント ID から決まる UUID を
+                // 冪等キーにする。投稿できた後に応答が失われて再配信されても、同じ投稿が返り、返信は重ならない。
+                // イベント ID だけにしないのは、1 つの投稿で複数の Bot がメンションされると、どの Bot にも
+                // 同じイベント ID が届き、後から返信した Bot の投稿が冪等キーの衝突で失敗するため。
+                let key = format!("zoo-reply:{installation_id}:{}", event.id);
                 let reply = PostMessage::new(channel, "こんにちは")
                     .in_thread(parent)
-                    .with_id(event.id.clone());
+                    .with_id(Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes()).to_string());
                 client.post_message(reply).await?;
             }
             Ok::<_, BoxError>(())
