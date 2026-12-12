@@ -328,6 +328,23 @@ impl ReminderStore {
     /// 作成する。チャンネル宛てで投稿許可があれば、作成者×チャンネルの許可を同じトランザクションで
     /// それに差し替え、差し替えた古い許可を返す（呼び出し側がコミット後に Zoo で取り消す）。作成と差し替えを
     /// 一緒に確定するので、作成の直後に止まって再送（`Existing`）になっても、古い許可を使い続けない。
+    /// そのイベントで作ったリマインダーの番号（削除した後も、作成の記録が残る 31 日は答える）。
+    /// 作成の再送を、投稿許可の取り直しや操作の回数より前に見分けるため。
+    pub async fn created_number(&self, event: &str) -> Result<Option<i32>, sqlx::Error> {
+        let existing: Option<i32> =
+            sqlx::query_scalar("SELECT number FROM reminders WHERE source_event_id = $1")
+                .bind(event)
+                .fetch_optional(&self.pool)
+                .await?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+        sqlx::query_scalar("SELECT number FROM reminder_creations WHERE source_event_id = $1")
+            .bind(event)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
     pub async fn create_with_grant(
         &self,
         new: &NewReminder,

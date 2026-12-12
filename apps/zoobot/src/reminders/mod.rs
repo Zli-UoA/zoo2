@@ -373,6 +373,30 @@ impl Reminders {
             .reminder_commands
             .with_label_values(&[command_label(&command)])
             .inc();
+        // 状態を変える操作（作成を含む）は、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した返事を
+        // 送り直す）。再送は操作の回数に数えない（済んだ結果を、待つようにという案内で隠さない）。
+        let mutating = matches!(
+            command,
+            Command::Done(_)
+                | Command::Delete(_)
+                | Command::Snooze { .. }
+                | Command::TimeZone(Some(_))
+                | Command::Block(_)
+                | Command::Unblock(_)
+                | Command::Create { .. }
+        );
+        if mutating && let Some(previous) = self.store.operation_reply(&event.id).await? {
+            let text = previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned());
+            return self.reply(app, event, actor, "reply", &text, None).await;
+        }
+        // 作成した後、返事を記録する前に止まった再送。投稿許可を取り直す前に作成の記録を見る（最初の配信から
+        // 15 分を過ぎた再送では、イベントから許可を取れず、作成済みなのに失敗と案内してしまう）。
+        if matches!(command, Command::Create { .. })
+            && let Some(number) = self.store.created_number(&event.id).await?
+        {
+            let text = created_replay_text(number);
+            return self.reply(app, event, actor, "reply", &text, None).await;
+        }
         if !self.allow(actor) {
             return self
                 .reply(
@@ -384,20 +408,6 @@ impl Reminders {
                     None,
                 )
                 .await;
-        }
-        // 状態を変える操作は、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した返事を送り直す）。
-        let mutating = matches!(
-            command,
-            Command::Done(_)
-                | Command::Delete(_)
-                | Command::Snooze { .. }
-                | Command::TimeZone(Some(_))
-                | Command::Block(_)
-                | Command::Unblock(_)
-        );
-        if mutating && let Some(previous) = self.store.operation_reply(&event.id).await? {
-            let text = previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned());
-            return self.reply(app, event, actor, "reply", &text, None).await;
         }
         let store = &if mutating {
             self.store.for_event(&event.id)
@@ -786,41 +796,56 @@ impl Reminders {
         let Some(message) = event.data_str("message_id").map(str::to_owned) else {
             return Ok(());
         };
-        if !self.allow(&actor) {
-            // ボタンは残し（押し直せるように）、待つように DM で知らせる。
-            return self
-                .reply(
-                    app,
-                    event,
-                    &actor,
-                    "rate",
-                    "⚠️ 操作が続いています。1 分ほど待ってから、もう一度ボタンを押してください。",
-                    None,
-                )
-                .await;
-        }
         let parts: Vec<&str> = action.split(':').collect();
-        let status = match parts.as_slice() {
-            ["rs", choice, message_id, channel_id] => {
-                self.shortcut_choice(app, event, &actor, choice, message_id, channel_id)
-                    .await?
-            }
-            ["rm", op, id] => {
-                let Ok(id) = Uuid::parse_str(id) else {
-                    return Ok(());
-                };
-                // ボタンの操作も、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した結果を出し直す）。
-                match self.store.operation_reply(&event.id).await? {
-                    Some(previous) => previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned()),
-                    None => {
-                        let store = self.store.for_event(&event.id);
-                        let status = self.reminder_action(&store, &actor, op, id, event).await?;
-                        store.set_operation_reply(&event.id, &status).await?;
-                        status
-                    }
-                }
-            }
+        let creating = match parts.as_slice() {
+            ["rs", ..] if parts.len() == 4 => true,
+            ["rm", _, id] if Uuid::parse_str(id).is_ok() => false,
             _ => return Ok(()),
+        };
+        // ボタンの操作も、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した結果を出し直す）。
+        // 再送は操作の回数に数えない。選択肢の作成は、結果を記録する前に止まっていても作成の記録で答える。
+        let recorded = match self.store.operation_reply(&event.id).await? {
+            Some(previous) => Some(previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned())),
+            None if creating => self
+                .store
+                .created_number(&event.id)
+                .await?
+                .map(created_replay_text),
+            None => None,
+        };
+        let status = match recorded {
+            Some(status) => status,
+            None => {
+                if !self.allow(&actor) {
+                    // ボタンは残し（押し直せるように）、待つように DM で知らせる。
+                    return self
+                        .reply(
+                            app,
+                            event,
+                            &actor,
+                            "rate",
+                            "⚠️ 操作が続いています。1 分ほど待ってから、もう一度ボタンを押してください。",
+                            None,
+                        )
+                        .await;
+                }
+                let store = self.store.for_event(&event.id);
+                let status = match parts.as_slice() {
+                    ["rs", choice, message_id, channel_id] => {
+                        self.shortcut_choice(app, event, &actor, choice, message_id, channel_id)
+                            .await?
+                    }
+                    ["rm", op, id] => {
+                        let Ok(id) = Uuid::parse_str(id) else {
+                            return Ok(());
+                        };
+                        self.reminder_action(&store, &actor, op, id, event).await?
+                    }
+                    _ => return Ok(()),
+                };
+                store.set_operation_reply(&event.id, &status).await?;
+                status
+            }
         };
         app.set_components(&message, &render::status(&status))
             .await?;
@@ -925,8 +950,7 @@ impl Reminders {
                 let Some(at) = snooze(phrase) else {
                     return Ok("⚠️ スヌーズできませんでした。".into());
                 };
-                match self
-                    .store
+                match store
                     .snooze(r.id, at.timestamp(), &self.settings.limits)
                     .await?
                 {
@@ -946,8 +970,7 @@ impl Reminders {
                 }
             }
             "block" if r.kind == TargetKind::User => {
-                if !self
-                    .store
+                if !store
                     .block(actor, &r.creator_id, &self.settings.limits)
                     .await?
                 {
@@ -992,6 +1015,13 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
 /// 最も長い表記（`urn:uuid:` 付き）は 45 文字。
 fn zoo_id(s: &str) -> Option<&str> {
     (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
+}
+
+/// 作成のイベントの再送で、返事を記録する前に止まっていたときの返事（作成済みの番号だけを答える）。
+fn created_replay_text(number: i32) -> String {
+    format!(
+        "✅ #{number} は作成済みです（この操作は処理済みです）。`/remind list` で確かめられます。"
+    )
 }
 
 /// 処理済みの操作の再送で、記録した返事が無いとき（記録の前に止まった）の返事。

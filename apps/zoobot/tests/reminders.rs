@@ -2223,3 +2223,188 @@ async fn operations_record_their_event_in_the_same_transaction() {
     .unwrap();
     assert!(blocked);
 }
+
+/// 返事の記録（`reply` を入れる書き込み）だけを失敗させる。状態の更新の後、返事を記録する前に止まった場面。
+async fn fail_recording_replies(store: &ReminderStore, on: bool) {
+    let sql = if on {
+        "CREATE OR REPLACE FUNCTION fail_reply() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF NEW.reply IS NOT NULL THEN RAISE EXCEPTION 'stopped'; END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER fail_reply BEFORE INSERT OR UPDATE ON reminder_operations \
+         FOR EACH ROW EXECUTE FUNCTION fail_reply()"
+    } else {
+        "DROP TRIGGER fail_reply ON reminder_operations"
+    };
+    sqlx::raw_sql(sql).execute(store.pool()).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn snooze_and_block_buttons_record_their_event_with_the_update() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let limits = Limits::default();
+    let press = |action: String| {
+        event(
+            "action.invoked",
+            "alice",
+            "dm-alice",
+            json!({ "action_id": action, "message_id": "m1" }),
+        )
+    };
+
+    // スヌーズのボタン: 戻した後、返事を記録する前に止まった。その後に完了にしたものを、ボタンの再送で戻さない。
+    let r = new("alice", future(3600));
+    store.create(&r, &limits).await.unwrap();
+    store.complete(r.id).await.unwrap();
+    let snooze = press(format!("rm:s20:{}", r.id));
+    fail_recording_replies(&store, true).await;
+    assert!(bot.handle(&app, &snooze).await.is_err());
+    fail_recording_replies(&store, false).await;
+    assert!(store.get(r.id).await.unwrap().unwrap().active);
+    bot.handle(&app, &command("done 1", "dm-alice", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    bot.handle(&app, &snooze).await.unwrap();
+    assert!(!store.get(r.id).await.unwrap().unwrap().active);
+
+    // ブロックのボタン: 止めた後に戻したものを、ボタンの再送で止め直さない。
+    let to_alice = NewReminder {
+        creator_id: "bob".into(),
+        kind: TargetKind::User,
+        target_user_id: Some("alice".into()),
+        ..new("bob", future(3600))
+    };
+    store.create(&to_alice, &limits).await.unwrap();
+    let block = press(format!("rm:block:{}", to_alice.id));
+    fail_recording_replies(&store, true).await;
+    assert!(bot.handle(&app, &block).await.is_err());
+    fail_recording_replies(&store, false).await;
+    let blocked = || {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM reminder_blocks WHERE user_id = 'alice' AND blocked_user_id = 'bob')",
+            )
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    assert!(blocked().await);
+    store.unblock("alice", "bob").await.unwrap();
+    bot.handle(&app, &block).await.unwrap();
+    assert!(!blocked().await);
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn redeliveries_are_answered_before_rate_limits_and_grant_refetches() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    // 投稿許可は最初の配信でだけ取れる（15 分を過ぎた再送ではイベントから許可を取れない）。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-1", "channel_id": "general", "granted_by": "alice"
+        })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(json!({ "error": "expired", "code": "EVENT_EXPIRED" })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "scope" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let last_reply = || {
+        let server = &server;
+        async move {
+            posts(server).await.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let components = || {
+        let server = &server;
+        async move {
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.url.path().ends_with("/components"))
+                .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // 未参加のチャンネル宛てを作った。返事を記録する前に止まった（記録が無い）。
+    let here = command("here 水やり 毎日9時", "general", Some("Asia/Tokyo"));
+    fail_recording_replies(&store, true).await;
+    assert!(bot.handle(&app, &here).await.is_err());
+    fail_recording_replies(&store, false).await;
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    // 削除とボタンの完了は、結果まで記録された。
+    let r = new("alice", future(3600));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let delete = command("delete 2", "dm-alice", Some("Asia/Tokyo"));
+    bot.handle(&app, &delete).await.unwrap();
+    let deleted = last_reply().await;
+    assert_eq!(deleted, "🗑️ #2 を削除しました。");
+    let r3 = new("alice", future(3600));
+    store.create(&r3, &Limits::default()).await.unwrap();
+    let done = event(
+        "action.invoked",
+        "alice",
+        "dm-alice",
+        json!({ "action_id": format!("rm:done:{}", r3.id), "message_id": "m1" }),
+    );
+    bot.handle(&app, &done).await.unwrap();
+    // 1 分の操作の上限まで使い切る。
+    for _ in 0..7 {
+        bot.handle(&app, &command("list", "dm-alice", Some("Asia/Tokyo")))
+            .await
+            .unwrap();
+    }
+    bot.handle(&app, &command("list", "dm-alice", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    assert!(last_reply().await.contains("1 分ほど待って"));
+
+    // 再送は上限に数えず、済んだ結果を答える。
+    bot.handle(&app, &delete).await.unwrap();
+    assert_eq!(last_reply().await, deleted);
+    let before = components().await.len();
+    bot.handle(&app, &done).await.unwrap();
+    let after = components().await;
+    assert_eq!(after.len(), before + 1);
+    assert!(after.last().unwrap().contains("完了にしました"));
+    // 作成の再送は、許可を取り直さずに作成済みと答え、作り直さない。
+    bot.handle(&app, &here).await.unwrap();
+    let reply = last_reply().await;
+    assert!(reply.contains("#1 は作成済み"), "{reply}");
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+}

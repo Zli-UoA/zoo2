@@ -76,7 +76,7 @@ manifest（標準 App の seed）には、`commands:read`・`ui:write`・`dm:wri
 
 ### 返事
 
-コマンドとボタンの返事は、操作した人と zoobot の DM に `silent: true`（通知しない）で投稿します。DM 以外で実行したときは、そのチャンネルにエフェメラル（`response_path`）で「結果を DM に送りました」とだけ返します（エフェメラルは送れなくても続ける）。返事の ID はイベント ID から決める（UUID v5）ので、再送でも二重に投稿しません（409 は成功として扱う）。状態を変える操作（完了・削除・スヌーズ・タイムゾーンの変更・ブロック・ブロックの解除と、それらのボタン）は、状態の更新と同じトランザクションでイベント ID を `reminder_operations` に記録し、返事の文言も記録します。同じイベントが再送されたら（返事の失敗などで ACK されなかった）、状態を変えずに記録した返事をもう一度送ります（例: 完了 → スヌーズで戻す → 古い完了の再送、で戻したものを完了にしない）。返事を記録する前に止まったときは「この操作は処理済みです」と返します。記録は作成の記録と同じく 31 日残し、退会では消しません（行に利用者の ID は持たず、31 日で消える）。文言は日本語だけです（`client_locale` は使っていません）。
+コマンドとボタンの返事は、操作した人と zoobot の DM に `silent: true`（通知しない）で投稿します。DM 以外で実行したときは、そのチャンネルにエフェメラル（`response_path`）で「結果を DM に送りました」とだけ返します（エフェメラルは送れなくても続ける）。返事の ID はイベント ID から決める（UUID v5）ので、再送でも二重に投稿しません（409 は成功として扱う）。状態を変える操作（完了・削除・スヌーズ・タイムゾーンの変更・ブロック・ブロックの解除と、それらのボタン）は、状態の更新と同じトランザクションでイベント ID を `reminder_operations` に記録し、返事の文言も記録します。同じイベントが再送されたら（返事の失敗などで ACK されなかった）、状態を変えずに記録した返事をもう一度送ります（例: 完了 → スヌーズで戻す → 古い完了の再送、で戻したものを完了にしない）。返事を記録する前に止まったときは「この操作は処理済みです」と返します。作成（コマンドとショートカットの選択肢）も返事を記録し、記録の前に止まっていたときは、投稿許可を取り直す前に作成の記録（`source_event_id`）を見て、発行済みの番号を答えます（最初の配信から 15 分を過ぎた再送ではイベントから許可を取れず、作成済みなのに失敗と案内してしまうため。並行した配信は、作成のトランザクションの中でも同じ判定をする）。再送の判定は 1 分あたりの操作の回数の上限より先に行い、再送は回数に数えません。記録は作成の記録と同じく 31 日残し、退会では消しません（行に利用者の ID は持たず、31 日で消える）。文言は日本語だけです（`client_locale` は使っていません）。
 
 Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。App の無効化と再承認などで、覚えた DM への投稿が 403・404 になったときは、覚えた値を捨てて `open_dm` で開き直し、1 回だけ送り直します（別のチャンネルには同じ ID で投稿できないので、ID は前の ID とチャンネルから決め直す）。それでも 4xx なら、ログに残して終えます（ACK しないと、Zoo が再送し続けるため。作成などの操作そのものは済んでいる）。DM を開くこと自体が 4xx で拒まれたときも同じで、実行したチャンネルに一時メッセージで結果を出します。チャンネル・メンバー宛ての作成は、Bot DM を開けなくても続けます（DM は、実行したチャンネルが Bot DM かを見分けるのに使うだけ）。自分宛て（ショートカットを含む）は Bot DM が届け先なので、開けなければ作らずに、実行したチャンネルへ理由を返します。
 
@@ -160,6 +160,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 保持期間（リマインダー） | `done AND completed_at < … ORDER BY completed_at LIMIT K_g` ＋主キーで削除（発火は外部キーの CASCADE で主キーの範囲） | `reminders_completed`・主キー | `K_g` 行＋その発火 `K_g × F_r`＋許可の解放（作成者×チャンネルごとに 1 回） |
 | 保持期間（発火） | `state<>'pending' AND finished_at < … ORDER BY finished_at LIMIT K_g` | `reminder_fires_finished` | `K_g` 行 |
 | 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行 |
+| 作成の再送の判定（許可の取り直し・回数の上限の前） | `source_event_id = $1`（`reminders`、無ければ `reminder_creations`） | 一意索引・`reminder_creations_event` | 1 行ずつ |
 | 操作の冪等（返事の確認・処理済みの記録・返事の記録） | `reminder_operations WHERE event_id = $1`・`INSERT … ON CONFLICT (event_id)` | 主キー | 1 行 |
 | 保持期間（操作の記録） | `event_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_operations_created`・主キー | `K_g` 行 |
 | 退会 | `DELETE WHERE creator_id` / `target_user_id`・作成の記録・許可・ブロック 2 つ・設定 | `reminders_number_key`・`reminders_target_user`・`reminder_creations_by_creator`・主キー・`reminder_blocks_blocked` | `R_u + T_u` 行とその発火（その人のデータの量。全体の `N` には比例しない） |
