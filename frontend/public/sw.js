@@ -779,27 +779,27 @@ async function handleAttachmentImage(request, key, keepAlive) {
     referrerPolicy: "no-referrer",
     redirect: "error",
   }).catch(() => null);
-  // 判定を終えて、共有をやめる（CORS 不可と決まったら、記録を置いてから）。
-  const settle = (noCors) => {
-    if (!settleProbe) return;
-    settleProbe(noCors);
-    attachmentImageCorsProbes.delete(source);
+  // 判定を共有しなくする（CORS 不可のときは、元の要求が応答して記録を置いてから）。
+  const release = () => {
+    if (settleProbe) attachmentImageCorsProbes.delete(source);
   };
   if (!response) {
-    // CORS で読めないときは、覚えずにそのまま取る。元の要求が届いた（通信の失敗ではない）なら、
-    // その配信元は CORS を許可していないとみなし、しばらく CORS での取得を試さない。元の要求の
-    // 応答を待つ間も判定は共有したままにし、後続の要求に CORS の取得を重ねさせない。元の要求も
-    // 失敗したら（通信の失敗）、判定を解除し、回復後に試し直せるようにする。
+    // CORS で読めないときは、覚えずにそのまま取る。待っている要求には、すぐに CORS 不可と伝え、
+    // それぞれ元の要求へ進ませる（最初の画像の応答を待たせない）。解決した判定は、元の要求が
+    // 応答するまで残し、その間に届いた要求にも CORS の取得を重ねさせない。元の要求が届いた
+    // （通信の失敗ではない）なら、その配信元は CORS を許可していないとみなし、しばらく CORS での
+    // 取得を試さない。元の要求も失敗したら（通信の失敗）、記録せずに判定を外し、回復後に試し直す。
+    settleProbe?.(true);
     let fallback;
     try {
       fallback = await fetch(request);
     } catch (error) {
-      settle(false);
+      release();
       throw error;
     }
     const now = Date.now();
     attachmentImageNoCorsSources.set(source, now);
-    settle(true);
+    release();
     keepAlive(
       cache
         .put(
@@ -812,7 +812,8 @@ async function handleAttachmentImage(request, key, keepAlive) {
   }
   attachmentImageCorsSources.add(source);
   attachmentImageNoCorsSources.delete(source);
-  settle(false);
+  settleProbe?.(false);
+  release();
   if (
     response.ok &&
     /^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(response.headers.get("content-type") || "")

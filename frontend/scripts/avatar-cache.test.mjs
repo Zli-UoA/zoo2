@@ -524,7 +524,7 @@ try {
     4,
     "parallel images from a new source without CORS share the first CORS attempt",
   );
-  // 最初の画像の元の要求を待つ間に届いた画像も、CORS の取得を重ねない。
+  // 最初の画像の元の要求を待つ間に届いた画像も、CORS の取得を重ねず、その応答を待たずに表示する。
   const slowFirstPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/${noCorsFallbackId}`;
   const laterPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`;
   await issue(signed(slowFirstPath, "slow"));
@@ -535,10 +535,18 @@ try {
     if (Date.now() > deadline) throw new Error("no fallback request for the first no-CORS image");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  // 最初の画像の応答を待たずに、後続の画像も表示される。
+  // 判定に失敗して閉じたあとの読み込みの失敗で、判定の失敗を隠さない。
+  slowFirstLoad.catch(() => {});
   const laterLoad = loadImage(signed(laterPath, "later"));
-  await settle();
+  laterLoad.catch(() => {});
+  const laterWidth = await Promise.race([
+    laterLoad,
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 5_000)),
+  ]);
   releaseNoCorsFallback();
-  assert.deepEqual(await Promise.all([slowFirstLoad, laterLoad]), [96, 96]);
+  assert.equal(laterWidth, 96, "a later image does not wait for the first image's response");
+  assert.equal(await slowFirstLoad, 96);
   assert.equal(
     requestsFor(laterPath),
     1,
@@ -634,7 +642,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();
