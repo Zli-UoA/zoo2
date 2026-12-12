@@ -205,6 +205,12 @@ async fn publish(
             "Cannot publish private UI for another user".into(),
         ));
     }
+    // 表示の根拠は利用者の操作のイベントだけ（投稿グラントは投稿用で、表示には使えない）。
+    if b.context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
+        return Err(AppError::BadRequest(
+            "context for surfaces takes only event_id".into(),
+        ));
+    }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
@@ -216,25 +222,40 @@ async fn publish(
             // Bot が参加していないチャンネル: messages:read.addressed の App で、相手がそのチャンネルを見られ
             // （app_addressed_access）、相手自身の操作に答えるときだけ。モーダルは下の trigger_id（相手と
             // チャンネルに結び付く）が、一時メッセージは context.event_id が、その操作を示す。
+            //
+            // 根拠（一時メッセージのイベント・モーダルの trigger）を、チャンネルの状態より先に確かめる。根拠の
+            // 無い要求は、チャンネルの有無・公開範囲・暗号化・相手が見られるかに関わらず、同じ 404 にする
+            // （応答の違いからチャンネルを探らせない）。ホームはチャンネルを持たないので、ここには来させない。
             Err(AppError::NotFound(_)) if !p.delegated => {
+                let hidden = || AppError::NotFound("Channel not found".into());
+                match b.kind.as_str() {
+                    "ephemeral" => {
+                        let event = b
+                            .context
+                            .as_ref()
+                            .and_then(|c| c.event_id.as_deref())
+                            .ok_or_else(hidden)?;
+                        super::grants::require_interaction(
+                            &mut tx,
+                            &p.installation_id,
+                            event,
+                            channel,
+                            &b.user_id,
+                        )
+                        .await?;
+                    }
+                    "modal" => {
+                        let trigger = b.trigger_id.as_deref().unwrap_or_default();
+                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
+                        if found.is_empty() {
+                            return Err(hidden());
+                        }
+                    }
+                    _ => return Err(hidden()),
+                }
                 let access = one(&mut tx,"SELECT json_build_object('ok',app_addressed_access($1,$2,$3,'command.invoked'))::text",&[&p.installation_id,channel,&b.user_id]).await?;
                 if access["ok"] != true {
-                    return Err(AppError::NotFound("Channel not found".into()));
-                }
-                if b.kind == "ephemeral" {
-                    let event = b
-                        .context
-                        .as_ref()
-                        .and_then(|c| c.event_id.as_deref())
-                        .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
-                    super::grants::require_interaction(
-                        &mut tx,
-                        &p.installation_id,
-                        event,
-                        channel,
-                        &b.user_id,
-                    )
-                    .await?;
+                    return Err(hidden());
                 }
             }
             Err(err) => return Err(err),
@@ -806,15 +827,21 @@ async fn blocks(
         crate::components::app(&b, crate::components::Context::AppMessage, "app_message")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let m = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
+    // 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
+    let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
     let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
         Ok(()) => None,
         Err(AppError::NotFound(_)) if context.is_some() => {
             Some(super::grants::unjoined(&p, context.unwrap())?)
         }
+        Err(AppError::NotFound(_)) => return Err(super::message_not_found()),
         Err(err) => return Err(err),
     };
     if m.user_id != p.user_id || m.deleted_at.is_some() {
+        // 参加していないチャンネルでは、他人の投稿も 404（Bot が見られないチャンネルの投稿の有無を知らせない）。
+        if unjoined.is_some() {
+            return Err(super::message_not_found());
+        }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
     if let Some(unjoined) = &unjoined {

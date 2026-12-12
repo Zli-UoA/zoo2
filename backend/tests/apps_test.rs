@@ -3190,19 +3190,34 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
             format!("@{silent_bot}@remote.example and @{silent_bot}."),
             2,
         ),
-        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): nothing
-        // inside URLs, inline code or code blocks, and no mention glued to a preceding character.
+        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): posts with
+        // any MFM markup (code, URLs, links, `<plain>` and other tags, `$[...]` functions, quotes,
+        // math, search) never reach it, nor does a mention glued to a preceding character.
         (format!("profile https://remote.example/@{silent_bot}"), 2),
         (format!("profile remote.example/@{silent_bot}"), 2),
         (format!("run `@{silent_bot}` here"), 2),
         (format!("```\nping @{silent_bot}\n```"), 2),
+        (format!("code `x` then @{silent_bot}"), 2),
+        (format!("<plain>write @{silent_bot} to call it</plain>"), 2),
+        (
+            format!("<plain>\nwrite\n @{silent_bot} to call it\n</plain>"),
+            2,
+        ),
+        (format!("<center>hi @{silent_bot}</center>"), 2),
+        (format!("$[x2 hi @{silent_bot}]"), 2),
+        (format!("$[unknown @{silent_bot}]"), 2),
+        (format!("> said @{silent_bot}"), 2),
+        (format!("[ask @{silent_bot}](https://remote.example)"), 2),
+        (format!("\\( @{silent_bot} \\)"), 2),
+        (format!("how to use @{silent_bot} 検索"), 2),
         (format!("foo@{silent_bot}"), 2),
         (format!("**@{silent_bot}**"), 2),
         (format!("@{silent_bot} at the start"), 3),
         (format!("(@{silent_bot})"), 4),
         (format!("「@{silent_bot}」お願い"), 5),
         (format!("thanks、@{silent_bot}。"), 6),
-        (format!("code `x` then @{silent_bot}"), 7),
+        (format!("line one\n@{silent_bot} please"), 7),
+        (format!("hey @{silent_bot}!"), 8),
     ] {
         let (status, v) = req(
             &router,
@@ -3216,6 +3231,45 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         let rows = sql(&state, mentions, &[&silent_installation]).await?;
         assert_eq!(rows[0]["n"], expected, "{content}");
     }
+
+    // Queued while the bot was a member (the lenient is_mention), delivered after it left: the claim
+    // re-checks the body with is_addressed_mention, so only unmistakable mentions still go out.
+    let joined_channel = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":joined_channel,"channel_name":format!("review_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT bot_user_id,$2,now() FROM apps WHERE id=$1 RETURNING '{}'::text",
+        &[&silent, &joined_channel],
+    )
+    .await?;
+    let plain = format!("<plain>write @{silent_bot} to call it</plain>");
+    let genuine = format!("@{silent_bot} please");
+    let mut queued_mentions = Vec::new();
+    for content in [&plain, &genuine] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/messages",
+            &owner,
+            json!({"channel_id":joined_channel,"content":content}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let rows = sql(&state,"SELECT to_json(event_id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned' AND channel_id=$2 AND payload::jsonb->'data'->>'content'=$3",&[&silent_installation,&joined_channel,content]).await?;
+        assert_eq!(rows.len(), 1, "{content}: {rows:?}");
+        let event = rows[0].as_str().unwrap().to_owned();
+        assert_eq!(delivery_allowed(&state, &event).await?, true, "{content}");
+        queued_mentions.push(event);
+    }
+    sql(
+        &state,
+        "DELETE FROM channel_user WHERE channel_id=$2 AND user_id=(SELECT bot_user_id FROM apps WHERE id=$1) RETURNING '{}'::text",
+        &[&silent, &joined_channel],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &queued_mentions[0]).await?, false);
+    assert_eq!(delivery_allowed(&state, &queued_mentions[1]).await?, true);
 
     // A guest's mention reaches the app that has not joined only while the guest belongs to the channel.
     let guest = Uuid::new_v4().to_string();
@@ -3377,5 +3431,276 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
     }
+    Ok(())
+}
+
+/// The unjoined paths do not tell an app about channels it cannot see: someone else's post, a missing post and
+/// a post in a hidden channel answer the same 404 for edit, components and delete; surfaces need their own
+/// proof before the channel is looked at; only the bot's own posts get the channel's reason.
+#[tokio::test]
+async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let command = format!("oracle{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_app_id, installation, _bot) = approved_app(&router,&state,&owner,"Oracle bot",json!({"scopes":["messages:write","messages:write.unjoined","commands:read","messages:read.addressed","ui:write"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
+    let app_id = _app_id;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    let channel = |private: bool| {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let id = Uuid::new_v4().to_string();
+            let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":id,"channel_name":format!("oracle_{}",Uuid::new_v4().simple()),"is_private":private})).await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            id
+        }
+    };
+    let public = channel(false).await;
+    let private = channel(true).await;
+    let human_post = |channel: String| {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let (status, v) = req(
+                &router,
+                "POST",
+                "/api/messages",
+                &owner,
+                json!({"channel_id":channel,"content":"secret"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            v["data"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let hidden = human_post(private.clone()).await;
+    let others = human_post(public.clone()).await;
+    let missing = Uuid::new_v4().to_string();
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let context = json!({"grant_id":grant["id"]});
+    // The same answer, with the message ID taken out of the text.
+    let same = |id: &str, (status, v): (StatusCode, Value)| {
+        (
+            status,
+            v["error"].as_str().unwrap_or_default().replace(id, "<id>"),
+        )
+    };
+    for with_context in [true, false] {
+        let mut answers = Vec::new();
+        for id in [&hidden, &others, &missing] {
+            let mut edit = json!({"content":"edited"});
+            let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
+            if with_context {
+                edit["context"] = context.clone();
+                parts["context"] = context.clone();
+            }
+            let path = format!("/api/apps/v1/messages/{id}");
+            answers.push((
+                same(id, req(&router, "PATCH", &path, &access, edit).await),
+                same(
+                    id,
+                    req(
+                        &router,
+                        "POST",
+                        &format!("{path}/components"),
+                        &access,
+                        parts,
+                    )
+                    .await,
+                ),
+                same(
+                    id,
+                    req(&router, "DELETE", &path, &access, Value::Null).await,
+                ),
+            ));
+        }
+        assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert!(
+            answers.iter().all(|a| a == &answers[0]),
+            "{with_context} {answers:?}"
+        );
+        assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
+    }
+
+    // The bot's own post gets the channel's reason, for delete as for edit.
+    let own = Uuid::new_v4().to_string();
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"id":own,"channel_id":public,"content":"mine","context":context}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{own}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code(&v), "UNJOINED_CHANNEL_UNSUPPORTED", "{status} {v}");
+    sql(
+        &state,
+        "UPDATE channels SET is_private=false WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+
+    // A retry with the same post ID: the context check and the lookup of the stored post share one
+    // transaction, so the channel cannot be encrypted in between (the check's channel lock is still held
+    // while the lookup waits on the post).
+    let retry = json!({"id":own,"channel_id":public,"content":"mine","context":context});
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&own],
+    )
+    .await?;
+    let try_encrypt = || async {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        backend::apps::query(
+            &mut tx,
+            "SELECT json_build_object('t',set_config('lock_timeout','300ms',true))::text",
+            &[],
+        )
+        .await?;
+        let result = backend::apps::query(
+            &mut tx,
+            "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+            &[&public],
+        )
+        .await;
+        drop(tx);
+        anyhow::Ok(result.is_err())
+    };
+    // Control: the test's own lock on the post does not stop the encryption (it is rolled back).
+    assert!(
+        !try_encrypt().await?,
+        "the post lock alone blocked the encryption"
+    );
+    let pending = tokio::spawn({
+        let router = router.clone();
+        let access = access.clone();
+        let retry = retry.clone();
+        async move { req(&router, "POST", "/api/apps/v1/messages", &access, retry).await }
+    });
+    let mut waiting = false;
+    for _ in 0..100 {
+        let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM messages WHERE id=$1 FOR SHARE%'",&[]).await?;
+        if rows[0]["n"].as_i64().unwrap_or(0) > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        waiting,
+        "the retry never reached the lookup of the stored post"
+    );
+    assert!(
+        try_encrypt().await?,
+        "encryption committed while the retry was between its check and its lookup"
+    );
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["id"], own.as_str(), "{v}");
+    // Once encrypted, neither the retry nor the delete hands anything back.
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(&router, "POST", "/api/apps/v1/messages", &access, retry).await;
+    assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{own}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
+
+    // Surfaces in channels the bot has not joined need their own proof before the channel is looked at:
+    // a home surface, an ephemeral message without its event or a modal without its trigger answer the same
+    // 404 whether the channel is public, private or missing. A post grant is not proof for a surface (400).
+    let open = channel(false).await;
+    let surface = |kind: &str, channel: &str, extra: Value| {
+        let mut body = json!({"kind":kind,"user_id":owner,"channel_id":channel,"components":[{"type":10,"content":"hi"}]});
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let router = router.clone();
+        let access = access.clone();
+        async move { req(&router, "POST", "/api/apps/v1/surfaces", &access, body).await }
+    };
+    let gone = Uuid::new_v4().to_string();
+    for (kind, extra) in [
+        ("home", json!({})),
+        ("ephemeral", json!({})),
+        ("ephemeral", json!({"context":{"event_id":Uuid::new_v4()}})),
+        ("modal", json!({"trigger_id":Uuid::new_v4()})),
+    ] {
+        let mut answers = Vec::new();
+        for target in [&open, &private, &gone] {
+            answers.push(surface(kind, target, extra.clone()).await);
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{kind} {answers:?}");
+        assert!(
+            answers.iter().all(|a| a == &answers[0]),
+            "{kind} {answers:?}"
+        );
+    }
+    let (status, v) = surface(
+        "ephemeral",
+        &open,
+        json!({"context":{"grant_id":grant["id"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
     Ok(())
 }

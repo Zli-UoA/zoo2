@@ -207,6 +207,7 @@ async fn check_e2ee(
 }
 /// メッセージのチャンネルを確かめる。メンバーが許可した Bot の端末には暗号化チャンネルも通す
 /// （作成、編集、削除、リアクションは、暗号化チャンネルでもサーバーが平文を受け取らない。#366）。
+/// 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
 async fn message_check(
     state: &AppState,
     p: &Principal,
@@ -216,8 +217,11 @@ async fn message_check(
     p.require(scope)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let message = crate::models::Message::get_by_id(&mut tx, id).await?;
-    p.e2ee_channel(&mut tx, &message.channel_id, true).await
+    let message = super::message_or_not_found(&mut tx, id).await?;
+    match p.e2ee_channel(&mut tx, &message.channel_id, true).await {
+        Err(AppError::NotFound(_)) => Err(super::message_not_found()),
+        other => other,
+    }
 }
 /// `POST /api/apps/v1/messages` の本文。利用者の投稿の本文に、App だけが使う項目を足したもの。
 #[derive(Deserialize)]
@@ -279,40 +283,65 @@ async fn create_message(
             "forwarded_message_ids is not supported by the App API".into(),
         ));
     }
-    // 参加していないチャンネルへの再送も、保存済みの投稿を返す前に、チャンネルの状態（暗号化・非公開など）と
-    // 文脈が今も有効かを確かめる。使用回数は数えない（成功済みの再送で回数を二重に消費しない）。
-    if let (Some(unjoined), Some(_)) = (&body.app_unjoined, &body.id) {
-        let mut db = state.db.clone();
-        let mut tx = db.transaction().await?;
-        super::grants::verify(
-            &mut tx,
-            unjoined,
-            &body.channel_id,
-            state.config.dev_auth_enabled,
-        )
-        .await?;
-        tx.commit().await?;
-    }
     // A supplied UUID is the idempotency key; never return another author's write.
     if let Some(id) = &body.id {
         let mut db = state.db.clone();
         let att_ids = body.attachment_ids.clone().unwrap_or_default();
-        if let Some(msg_res) = m::check_idempotent_existing_message(
-            &mut db,
-            id,
-            &p.user_id,
-            &body.channel_id,
-            &body.content,
-            body.parent_id.as_deref(),
-            &body.kind,
-            body.broadcast,
-            body.metadata.as_ref(),
-            &att_ids,
-            &[],
-            false,
-        )
-        .await?
-        {
+        let existing = if let Some(unjoined) = &body.app_unjoined {
+            // 参加していないチャンネルへの再送: 文脈の検証から保存済みの投稿の照合まで、1 つのトランザクションで行う。
+            // verify がチャンネルの行を FOR SHARE で持ったまま照合するので、その間に暗号化・非公開化はコミット
+            // できない（検証した状態と照合した状態が食い違わない）。使用回数は数えない（新しく書くときだけ
+            // create_message_impl の authorize が数える）。投稿の行は FOR SHARE にし、照合の複数の SELECT の間に
+            // 編集が割り込まないようにする（主キーの 1 行）。
+            let mut tx = db.transaction().await?;
+            super::grants::verify(
+                &mut tx,
+                unjoined,
+                &body.channel_id,
+                state.config.dev_auth_enabled,
+            )
+            .await?;
+            query(
+                &mut tx,
+                "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
+                &[id],
+            )
+            .await?;
+            let existing = m::idempotent_existing_message_in_snapshot(
+                &mut tx,
+                id,
+                &p.user_id,
+                &body.channel_id,
+                &body.content,
+                body.parent_id.as_deref(),
+                &body.kind,
+                body.broadcast,
+                body.metadata.as_ref(),
+                &att_ids,
+                &[],
+                false,
+            )
+            .await?;
+            tx.commit().await?;
+            existing
+        } else {
+            m::check_idempotent_existing_message(
+                &mut db,
+                id,
+                &p.user_id,
+                &body.channel_id,
+                &body.content,
+                body.parent_id.as_deref(),
+                &body.kind,
+                body.broadcast,
+                body.metadata.as_ref(),
+                &att_ids,
+                &[],
+                false,
+            )
+            .await?
+        };
+        if let Some(msg_res) = existing {
             return Ok(Json(crate::routes::response::ApiResponse::new(
                 msg_res, None,
             )));
@@ -364,8 +393,9 @@ async fn delete_message(
     });
     m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
 }
-/// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン。公開チャンネルだけで、
-/// 暗号化チャンネルは 403）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+/// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン）。他人の投稿・無い投稿は
+/// 同じ 404。自分の投稿だけ、投稿・編集と同じ理由で拒否する（暗号化は 403 `E2EE_APPS_FORBIDDEN`、非公開・DM は
+/// 403 `UNJOINED_CHANNEL_UNSUPPORTED`）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
 async fn unjoined_own_message(
     state: &AppState,
     p: &Principal,
@@ -380,11 +410,14 @@ async fn unjoined_own_message(
     let row = row
         .into_iter()
         .next()
-        .filter(|row| row["private"] != true)
-        .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+        .ok_or_else(super::message_not_found)?;
     tx.commit().await?;
+    // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
     if row["encrypted"] == true {
         return Err(crate::routes::e2ee_channels::apps_forbidden());
+    }
+    if row["private"] == true {
+        return Err(super::grants::unsupported_channel());
     }
     Ok(row["channel"].as_str().unwrap_or_default().to_owned())
 }

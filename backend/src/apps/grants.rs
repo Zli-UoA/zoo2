@@ -108,6 +108,14 @@ fn require_bot_token(p: &Principal) -> Result<(), AppError> {
     }
     Ok(())
 }
+/// 非公開チャンネル・DM・グループ DM への、参加していない Bot の書き込み（403）。
+pub fn unsupported_channel() -> AppError {
+    coded(
+        StatusCode::FORBIDDEN,
+        "UNJOINED_CHANNEL_UNSUPPORTED",
+        "Apps can only write to public channels they have not joined; reply in the bot's DM",
+    )
+}
 fn not_found() -> AppError {
     AppError::NotFound("Channel not found".into())
 }
@@ -311,11 +319,7 @@ async fn check_channel(tx: &mut toasty::Transaction<'_>, c: &Value) -> Result<()
         return Err(crate::routes::e2ee_channels::apps_forbidden());
     }
     if c["private"] == true || c["dm"] == true {
-        return Err(coded(
-            StatusCode::FORBIDDEN,
-            "UNJOINED_CHANNEL_UNSUPPORTED",
-            "Apps can only write to public channels they have not joined; reply in the bot's DM",
-        ));
+        return Err(unsupported_channel());
     }
     if c["archived"] == true {
         return Err(AppError::BadRequest(
