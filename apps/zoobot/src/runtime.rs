@@ -27,6 +27,8 @@ use crate::store::{Flushed, REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store,
 const RECHECK: Duration = Duration::from_secs(300);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// 停止のときの最後の保存が失敗したときに、停止の期限まで試し直す間隔。
+const FINAL_SAVE_RETRY: Duration = Duration::from_millis(200);
 
 /// 起動した zoobot。
 pub struct Running {
@@ -209,20 +211,28 @@ impl Supervisor {
         }
         // 保存できていない資格情報があれば、止まる前に、停止の期限まで保存を試す（保存のやり直しの
         // タスクは止めた）。有無はロックを待たずに見るので、ほかの処理がロックを持っていても見落とさない。
-        // 未保存があるときにロックを持てるのは、交換しない（停止の印で止まる）更新だけで、その保存の
-        // 試みは `lock_timeout` で終わる。
+        // 1 回の試みは行ロックの待ちを `lock_timeout`（5 秒）で打ち切るので、失敗しても期限までは
+        // 間を空けて試し直す（行ロックが 5 秒より後に外れても保存できる）。
         if store.has_unsaved() {
-            match tokio::time::timeout_at(deadline, store.flush_unsaved()).await {
-                Ok(Ok(Flushed::Saved)) => {
+            let saved = tokio::time::timeout_at(deadline, async {
+                loop {
+                    match store.flush_unsaved().await {
+                        Ok(flushed) => return flushed,
+                        Err(error) => {
+                            tracing::warn!(error = %error, "zoobot could not save its refreshed app credentials while stopping; retrying");
+                            tokio::time::sleep(FINAL_SAVE_RETRY).await;
+                        }
+                    }
+                }
+            })
+            .await;
+            match saved {
+                Ok(Flushed::Saved) => {
                     tracing::info!("zoobot saved its refreshed app credentials before stopping")
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::error!(
-                    error = %error,
-                    "zoobot stopped without saving its refreshed app credentials; a new token may be required"
-                ),
+                Ok(_) => {}
                 Err(_) => tracing::error!(
-                    "zoobot stopped while saving its refreshed app credentials; a new token may be required"
+                    "zoobot stopped without saving its refreshed app credentials; a new token may be required"
                 ),
             }
         }
