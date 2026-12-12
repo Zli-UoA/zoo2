@@ -375,6 +375,18 @@ impl App {
         }) {
             self.command_choice = None;
         }
+        // 暗号化の案内は、案内したときに書いていたコマンドにだけ効かせる。コマンドを消したか、入力欄を
+        // 置き換えた（送信・下書きの復元）か、別のチャンネルへ移ったら、次のコマンドでは案内し直す。
+        if self
+            .encrypted_command_warned
+            .as_deref()
+            .is_some_and(|channel_id| {
+                self.current.as_deref() != Some(channel_id)
+                    || !trim_like_web(&content).starts_with('/')
+            })
+        {
+            self.encrypted_command_warned = None;
+        }
     }
 
     /// 補完で選んだ App。本文がまだそのコマンドで、選んだチャンネルにいるなら、App を指定して実行する
@@ -1190,6 +1202,33 @@ mod tests {
         assert!(menu.began_plain);
         app.on_terminal_event(key(KeyCode::Tab));
         assert!(app.command_choice.is_none());
+        assert!(app.encrypted_command_warned.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_notice_does_not_carry_over_to_the_next_command() {
+        let server = MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", true);
+        type_text(&mut app, "/");
+        // 補完の案内を最後まで出した（描画が記録する）。
+        app.encrypted_command_warned = Some("c1".into());
+        // `/` を消したら、案内は次のコマンドに引き継がない。
+        app.on_terminal_event(key(KeyCode::Backspace));
+        assert!(app.encrypted_command_warned.is_none());
+        // 通常の本文を送ったあとに、コマンドをまとめて貼り付けても、最初の Enter では投稿しない。
+        app.encrypted_command_warned = Some("c1".into());
+        app.replace_composer(super::super::new_composer());
+        assert!(app.encrypted_command_warned.is_none());
+        app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
+        assert!(app.command_menu.is_none(), "キャレットは引数の末尾");
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        // 別のチャンネルへ移っても引き継がない。
+        app.encrypted_command_warned = Some("c1".into());
+        app.current = Some("c2".into());
+        app.drop_stale_command_choice();
         assert!(app.encrypted_command_warned.is_none());
     }
 

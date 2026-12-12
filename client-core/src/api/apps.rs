@@ -27,11 +27,18 @@ pub enum NotSent {
     Connect,
 }
 
-/// 要求を送り始めたあとに、応答を受け取りきれなかった（期限切れ・切断・本文の欠落）。サーバーは
-/// イベントを積んでから応答するので、App では実行されているかもしれない。
+/// 要求を送り始めたあとに、バックエンドの結果を受け取れなかった。サーバーはイベントを積んでから応答する
+/// ので、App では実行されているかもしれない。
 #[derive(Debug, thiserror::Error)]
-#[error("応答を受け取れませんでした: {0}")]
-pub struct Uncertain(#[source] pub reqwest::Error);
+pub enum Uncertain {
+    /// 期限切れ・切断・成功の応答の本文の欠落。
+    #[error("応答を受け取れませんでした: {0}")]
+    Response(#[source] reqwest::Error),
+    /// 途中のゲートウェイ（リバースプロキシ）が 502・504 で答えた。バックエンドが要求を受けて処理した
+    /// あとに、接続が切れたか時間切れになったことがある。
+    #[error("サーバーの結果を受け取れませんでした (HTTP {0})")]
+    Gateway(reqwest::StatusCode),
+}
 
 /// Web の `String.prototype.trim` と `\s` が空白とみなす文字（ECMAScript の WhiteSpace と
 /// LineTerminator）。Rust の `char::is_whitespace` との違いは、U+FEFF（BOM）を含み、U+0085 を含まない
@@ -285,7 +292,7 @@ impl ApiClient {
 
     /// 認証の準備から応答の本文を読み終えるまでを、`timeout` の 1 つの期限で POST する。送る前に期限を
     /// 過ぎたか、接続できなければ [`NotSent`]（実行されていない）。送り始めたあとの期限切れ・切断と、
-    /// 成功の応答の本文の欠落は [`Uncertain`]
+    /// ゲートウェイの 502・504、成功の応答の本文の欠落は [`Uncertain`]
     /// （実行されたかもしれない）。トークンの更新は、呼び出し側を取り消しても続く（`TokenManager`）。
     async fn post_within(
         &self,
@@ -311,11 +318,28 @@ impl ApiClient {
         let response = match request.timeout(remaining).send().await {
             Ok(response) => response,
             Err(err) if err.is_connect() => return Err(NotSent::Connect.into()),
-            Err(err) => return Err(Uncertain(err).into()),
+            Err(err) => return Err(Uncertain::Response(err).into()),
         };
-        // サーバーが状態で答えた失敗（4xx・5xx）は、実行されていない。
-        let response = crate::http::error_for_status(response).await?;
-        response.json().await.map_err(|err| Uncertain(err).into())
+        // ゲートウェイの 502・504 は、バックエンドで実行したかどうか分からない（状態は残す）。
+        let status = response.status();
+        let gateway = matches!(
+            status,
+            reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT
+        );
+        // そのほかの、サーバーが状態で答えた失敗（4xx・5xx）は、実行されていない。
+        let response = crate::http::error_for_status(response)
+            .await
+            .map_err(|err| {
+                if gateway {
+                    err.context(Uncertain::Gateway(status))
+                } else {
+                    err
+                }
+            })?;
+        response
+            .json()
+            .await
+            .map_err(|err| Uncertain::Response(err).into())
     }
 }
 
@@ -650,6 +674,28 @@ mod tests {
                 .unwrap_err();
             assert!(err.downcast_ref::<Uncertain>().is_some(), "{err:?}");
             assert!(err.downcast_ref::<NotSent>().is_none(), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_errors_are_uncertain() {
+        for status in [502, 504] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("gateway"))
+                .mount(&server)
+                .await;
+            let err = client(&server)
+                .post_within("/api/apps/commands/remind", json!({}), APP_INVOKE_TIMEOUT)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err.downcast_ref::<Uncertain>(), Some(Uncertain::Gateway(s)) if s.as_u16() == status),
+                "{err:?}"
+            );
+            assert!(err.downcast_ref::<NotSent>().is_none(), "{err:?}");
+            // 状態は残す。
+            assert_eq!(ApiError::status_of(&err).map(|s| s.as_u16()), Some(status));
         }
     }
 
