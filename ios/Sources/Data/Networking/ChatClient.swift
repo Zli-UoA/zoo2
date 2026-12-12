@@ -113,7 +113,8 @@ extension ChatClient {
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
-        try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false))
+        try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false),
+                                       pathExtension: attachment.temporaryPathExtension)
     }
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws {
         try await observeMessages(channelID: channelID) { receive(MessageFeedSnapshot(messages: $0)) }

@@ -8,6 +8,30 @@ import ZooCrypto
 struct AttachmentSaveTests {
     private let attachmentID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03"
 
+    @Test("暗号化した動画は、再生用に拡張子の付いた一時ファイルへ復号する")
+    func encryptedVideoKeepsExtension() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let data = Data("動画の本体".utf8)
+        let encrypted = ZooCrypto.encryptAttachment(plaintext: data)
+        let attachment = MessageAttachment(decrypted: AttachmentInfo(attachmentId: UUID().uuidString,
+            name: "clip.MP4", mimetype: "video/mp4", size: UInt64(data.count), width: nil, height: nil,
+            sensitive: false, file: encrypted.file))
+        harness.stub { request in
+            if request.url?.host == "api.test.invalid" {
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/encrypted.bin"}}"#.utf8))
+            }
+            return (200, [:], encrypted.ciphertext)
+        }
+        let file = try await harness.client.attachmentFile(attachment, channelID: nil)
+        #expect(file.url.pathExtension == "mp4")
+        #expect(try Data(contentsOf: file.url) == data)
+        // 名前に拡張子がなければ MIME から求める。
+        let unnamed = MessageAttachment(id: "x", file_name: "clip", content_type: "video/quicktime")
+        #expect(unnamed.temporaryPathExtension == "mov")
+        #expect(MessageAttachment(id: "x", file_name: "a.b/../c", content_type: "application/octet-stream").temporaryPathExtension == nil)
+    }
+
     @Test("暗号化した一般添付を検証し、正常な本文だけを元のファイル名で開く", arguments: [false, true])
     func encryptedDocument(corrupt: Bool) async throws {
         let harness = try ChatHarness()
