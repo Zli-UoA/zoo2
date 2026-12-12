@@ -1,0 +1,561 @@
+//! 起動・接続・停止の流れ。
+//!
+//! 1. HTTP（`/healthz`・`/metrics`）を先に開く。接続の設定が無ければ、それだけで停止を待つ。
+//! 2. DB に接続してマイグレーションを適用する（失敗したら間隔を空けて試し直す）。
+//! 3. 資格情報を用意する（DB の値。DB が空か、DB の値が拒まれていて Secret が別の値なら bootstrap）。
+//! 4. `GET /auth` で確かめてから WebSocket で接続し、イベントをログとメトリクスに記録して ACK する。
+//!    資格情報の更新は DB の行ロックで直列化する（[`Store::refresh`]）。定期的に `GET /auth` で確かめる。
+//! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、処理中の配信の ACK を待ってから切断する。
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use zoo_app_sdk::{AppEvent, BoxError, Error as SdkError, SocketEvent, ZooApp};
+
+use crate::config::{Config, Connection};
+use crate::crypto::Cipher;
+use crate::metrics::Metrics;
+use crate::state::{State, Status};
+use crate::store::{REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store};
+
+/// 人の対応を待つ状態（資格情報なし・失効・App の無効化）で、DB と Zoo を確かめ直す間隔。
+const RECHECK: Duration = Duration::from_secs(300);
+const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+/// 起動した zoobot。
+pub struct Running {
+    pub http_addr: SocketAddr,
+    pub status: Status,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Running {
+    /// 停止（`shutdown` の取り消し）まで待つ。
+    pub async fn wait(self) -> anyhow::Result<()> {
+        self.task.await?
+    }
+}
+
+pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Result<Running> {
+    let metrics = Metrics::new();
+    let initial = if config.connection.is_some() {
+        State::Starting
+    } else {
+        State::Disabled
+    };
+    let status = Status::new(metrics, initial);
+    let listener = TcpListener::bind(config.http_addr).await?;
+    let http_addr = listener.local_addr()?;
+    let http_stop = CancellationToken::new();
+    let server = tokio::spawn(crate::health::serve(
+        listener,
+        status.clone(),
+        http_stop.clone(),
+    ));
+    let supervisor_status = status.clone();
+    let task = tokio::spawn(async move {
+        let result = match config.connection.clone() {
+            None => {
+                tracing::warn!(
+                    "ZOO_URL, DATABASE_URL and ZOOBOT_TOKEN_ENCRYPTION_KEY are not set; zoobot does not connect to Zoo"
+                );
+                shutdown.cancelled().await;
+                Ok(())
+            }
+            Some(connection) => {
+                Supervisor {
+                    connection,
+                    status: supervisor_status,
+                    shutdown,
+                    shutdown_grace: config.shutdown_grace,
+                    credential_check: config.credential_check,
+                }
+                .run()
+                .await
+            }
+        };
+        http_stop.cancel();
+        match server.await {
+            Ok(Ok(())) => result,
+            Ok(Err(error)) => result.and(Err(error.into())),
+            Err(error) => result.and(Err(error.into())),
+        }
+    });
+    Ok(Running {
+        http_addr,
+        status,
+        task,
+    })
+}
+
+/// セッション（1 回の認証と接続）の終わり方。
+enum End {
+    Shutdown,
+    /// 401。資格情報が拒まれた（DB に `rejected_at` が付いていれば新しい bootstrap が要る）。
+    Unauthorized,
+    /// 403。App が無効化されている。
+    Forbidden,
+    /// 通信の失敗など。間隔を空けて試し直す。
+    Failed(String),
+}
+
+fn classify(error: &SdkError) -> End {
+    match error.status() {
+        Some(401) => End::Unauthorized,
+        Some(403) => End::Forbidden,
+        _ => End::Failed(error.to_string()),
+    }
+}
+
+enum Prepared {
+    Ready(zoo_app_sdk::Credentials, i64),
+    NoCredentials,
+    Invalid,
+}
+
+struct Supervisor {
+    connection: Connection,
+    status: Status,
+    shutdown: CancellationToken,
+    shutdown_grace: Duration,
+    credential_check: Duration,
+}
+
+impl Supervisor {
+    fn metrics(&self) -> &Metrics {
+        self.status.metrics()
+    }
+
+    /// `duration` だけ待つ。停止なら false。
+    async fn wait(&self, duration: Duration) -> bool {
+        tokio::select! {
+            _ = self.shutdown.cancelled() => false,
+            _ = tokio::time::sleep(duration) => true,
+        }
+    }
+
+    async fn run(self) -> anyhow::Result<()> {
+        let cipher = Cipher::new(self.connection.encryption_key);
+        let mut backoff = INITIAL_BACKOFF;
+        let store = loop {
+            let attempt = async {
+                let store = Store::connect(&self.connection.database_url, cipher.clone()).await?;
+                store.migrate().await?;
+                Ok::<_, crate::store::StoreError>(store)
+            };
+            match attempt.await {
+                Ok(store) => break store,
+                Err(error) => {
+                    tracing::warn!(error = %error, "zoobot could not prepare its database; retrying");
+                    if !self.wait(backoff).await {
+                        return Ok(());
+                    }
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                }
+            }
+        };
+        let result = self.sessions(&store).await;
+        store.close().await;
+        result
+    }
+
+    async fn prepare(&self, store: &Store) -> Result<Prepared, crate::store::StoreError> {
+        if let Some(bootstrap) = &self.connection.bootstrap {
+            match store.seed(bootstrap).await? {
+                Seeded::Inserted => {
+                    tracing::info!("stored the bootstrap app credentials in an empty database")
+                }
+                Seeded::Replaced => {
+                    tracing::info!("replaced rejected app credentials with a new bootstrap token")
+                }
+                Seeded::DifferentSecretIgnored => tracing::warn!(
+                    "the bootstrap token differs from the stored credentials, but those are still valid; using the stored credentials (revoke the old credential to switch)"
+                ),
+                Seeded::SameSecret | Seeded::Exhausted => {}
+            }
+        }
+        Ok(match store.load().await? {
+            None => Prepared::NoCredentials,
+            Some(stored) if stored.rejected => Prepared::Invalid,
+            Some(stored) => {
+                let expires = stored.refresh_expires_at();
+                Prepared::Ready(stored.credentials, expires)
+            }
+        })
+    }
+
+    async fn sessions(&self, store: &Store) -> anyhow::Result<()> {
+        let mut backoff = INITIAL_BACKOFF;
+        while !self.shutdown.is_cancelled() {
+            self.status.set(State::Starting);
+            let prepared = match self.prepare(store).await {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    tracing::warn!(error = %error, "zoobot could not read its credentials; retrying");
+                    self.status.set(State::Reconnecting);
+                    if !self.wait(backoff).await {
+                        break;
+                    }
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                    continue;
+                }
+            };
+            let (credentials, refresh_expires) = match prepared {
+                Prepared::Ready(credentials, expires) => (credentials, expires),
+                Prepared::NoCredentials => {
+                    tracing::warn!(
+                        "no app credentials: issue a token for zoobot and set ZOOBOT_BOOTSTRAP_ACCESS_TOKEN and ZOOBOT_BOOTSTRAP_REFRESH_TOKEN"
+                    );
+                    self.metrics().credentials_valid.set(0);
+                    self.metrics().refresh_expires.set(0);
+                    self.status.set(State::NoCredentials);
+                    if !self.wait(RECHECK).await {
+                        break;
+                    }
+                    continue;
+                }
+                Prepared::Invalid => {
+                    tracing::error!(
+                        "Zoo rejected the stored app credentials: issue a new token for zoobot, update the bootstrap secret and restart"
+                    );
+                    self.metrics().credentials_valid.set(0);
+                    self.status.set(State::CredentialsInvalid);
+                    if !self.wait(RECHECK).await {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            self.metrics().refresh_expires.set(refresh_expires);
+            let (end, authenticated) = self.session(store, credentials).await;
+            if authenticated {
+                backoff = INITIAL_BACKOFF;
+            }
+            match end {
+                End::Shutdown => break,
+                End::Unauthorized => {
+                    self.metrics().credentials_valid.set(0);
+                    tracing::warn!("Zoo rejected the app credentials");
+                    // DB に `rejected_at` が付いていれば、次の prepare が bootstrap の置き換えか失効を判断する。
+                }
+                End::Forbidden => {
+                    tracing::error!(
+                        "zoobot is disabled in Zoo (403); an administrator must enable it"
+                    );
+                    self.status.set(State::AppDisabled);
+                    if !self.wait(RECHECK).await {
+                        break;
+                    }
+                    continue;
+                }
+                End::Failed(error) => {
+                    tracing::warn!(error = %error, "zoobot lost its connection to Zoo; retrying");
+                }
+            }
+            self.status.set(State::Reconnecting);
+            if !self.wait(backoff).await {
+                break;
+            }
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+        self.status.set(State::Stopping);
+        Ok(())
+    }
+
+    /// 1 回の認証と接続。戻り値の 2 つ目は、認証まで成功したか。
+    async fn session(&self, store: &Store, credentials: zoo_app_sdk::Credentials) -> (End, bool) {
+        let in_flight = InFlight::default();
+        let stopping = CancellationToken::new();
+        let app = match self.build_app(store, credentials, &in_flight) {
+            Ok(app) => app,
+            Err(error) => return (End::Failed(error.to_string()), false),
+        };
+        let auth = tokio::select! {
+            _ = self.shutdown.cancelled() => return (End::Shutdown, false),
+            auth = app.auth() => auth,
+        };
+        match auth {
+            Ok(info) => {
+                self.metrics().credentials_valid.set(1);
+                tracing::info!(
+                    app_id = %info.app_id,
+                    installation_id = %info.installation_id,
+                    bot_user_id = info.bot_user_id.as_deref().unwrap_or(""),
+                    "zoobot authenticated with Zoo"
+                );
+            }
+            Err(error) => return (classify(&error), false),
+        }
+        self.status.set(State::Reconnecting);
+
+        let connect_cancel = CancellationToken::new();
+        let handler = {
+            let in_flight = in_flight.clone();
+            let stopping = stopping.clone();
+            let metrics = self.metrics().clone();
+            move |event: AppEvent| {
+                let in_flight = in_flight.clone();
+                let stopping = stopping.clone();
+                let metrics = metrics.clone();
+                async move {
+                    if stopping.is_cancelled() {
+                        return Err::<(), BoxError>(
+                            "zoobot is stopping; Zoo will redeliver the event".into(),
+                        );
+                    }
+                    in_flight.insert(&event.id, &metrics);
+                    // 骨組みではイベントを記録して ACK するだけ。本文・`data` の値はログに出さない。
+                    tracing::info!(
+                        event_id = %event.id,
+                        event_type = %event.event_type,
+                        channel_id = event.channel_id.as_deref().unwrap_or(""),
+                        actor_id = event.actor_id.as_deref().unwrap_or(""),
+                        occurred_at = %event.occurred_at,
+                        "zoobot received an event"
+                    );
+                    Ok(())
+                }
+            }
+        };
+        let connect = app.connect(handler, connect_cancel.clone());
+        tokio::pin!(connect);
+        let checks = credential_checks(app.clone(), self.credential_check, self.metrics().clone());
+        tokio::pin!(checks);
+
+        let end = tokio::select! {
+            result = &mut connect => match result {
+                Err(error) => classify(&error),
+                Ok(()) => End::Failed("the event connection ended".into()),
+            },
+            end = &mut checks => {
+                connect_cancel.cancel();
+                let _ = connect.await;
+                end
+            }
+            _ = self.shutdown.cancelled() => {
+                self.status.set(State::Stopping);
+                stopping.cancel();
+                if !in_flight.drain(self.shutdown_grace).await {
+                    tracing::warn!(
+                        pending = in_flight.len(),
+                        "zoobot stopped before acknowledging every event; Zoo will redeliver them"
+                    );
+                }
+                connect_cancel.cancel();
+                let _ = connect.await;
+                End::Shutdown
+            }
+        };
+        self.metrics().socket_connected.set(0);
+        (end, true)
+    }
+
+    fn build_app(
+        &self,
+        store: &Store,
+        credentials: zoo_app_sdk::Credentials,
+        in_flight: &InFlight,
+    ) -> zoo_app_sdk::Result<ZooApp> {
+        let refresher = {
+            let store = store.clone();
+            let metrics = self.metrics().clone();
+            move |stale: zoo_app_sdk::Credentials, exchange: zoo_app_sdk::TokenExchange| {
+                let store = store.clone();
+                let metrics = metrics.clone();
+                async move {
+                    match store.refresh(&stale, &exchange).await {
+                        Ok((credentials, outcome)) => {
+                            let result = match outcome {
+                                Refreshed::Exchanged => {
+                                    metrics
+                                        .refresh_expires
+                                        .set(now_unix() + REFRESH_TOKEN_TTL_SECONDS);
+                                    tracing::info!("zoobot refreshed its app credentials");
+                                    "refreshed"
+                                }
+                                Refreshed::Adopted => "adopted",
+                            };
+                            metrics.refreshes.with_label_values(&[result]).inc();
+                            Ok(credentials)
+                        }
+                        Err(error) => {
+                            let result = if error.status() == Some(401) {
+                                metrics.credentials_valid.set(0);
+                                "rejected"
+                            } else {
+                                "error"
+                            };
+                            metrics.refreshes.with_label_values(&[result]).inc();
+                            tracing::warn!(error = %error, result, "zoobot could not refresh its app credentials");
+                            Err(error)
+                        }
+                    }
+                }
+            }
+        };
+        let observer = {
+            let status = self.status.clone();
+            let in_flight = in_flight.clone();
+            move |event: SocketEvent| observe(&status, &in_flight, event)
+        };
+        ZooApp::builder(self.connection.zoo_url.clone(), credentials)
+            .refresh_with(refresher)
+            .socket_observer(observer)
+            .build()
+    }
+}
+
+fn observe(status: &Status, in_flight: &InFlight, event: SocketEvent) {
+    let metrics = status.metrics();
+    match event {
+        SocketEvent::Connected => {
+            metrics.socket_connected.set(1);
+            metrics.socket_connections.inc();
+            if status.get() != State::Stopping {
+                status.set(State::Connected);
+            }
+            tracing::info!("zoobot connected to the Zoo event socket");
+        }
+        SocketEvent::Disconnected { error } => {
+            metrics.socket_connected.set(0);
+            metrics
+                .socket_disconnects
+                .with_label_values(&[if error.is_some() { "error" } else { "closed" }])
+                .inc();
+            // 切断後の ACK は送られない（Zoo が再送する）ので、待たない。
+            in_flight.clear(metrics);
+            if status.get() != State::Stopping {
+                status.set(State::Reconnecting);
+                tracing::warn!(
+                    error = error.as_deref().unwrap_or(""),
+                    "zoobot was disconnected from the Zoo event socket; reconnecting"
+                );
+            }
+        }
+        SocketEvent::Acknowledged {
+            event_id,
+            event_type,
+            attempt,
+            occurred_at,
+        } => {
+            in_flight.remove(&event_id, metrics);
+            metrics
+                .events
+                .with_label_values(&[Metrics::event_label(&event_type), "acked"])
+                .inc();
+            if attempt > 1 {
+                metrics.redeliveries.inc();
+            }
+            let now = jiff::Timestamp::now();
+            if let Ok(occurred) = occurred_at.parse::<jiff::Timestamp>() {
+                let delay = now.duration_since(occurred).as_secs_f64().max(0.0);
+                metrics.ack_delay.observe(delay);
+            }
+            metrics.last_ack.set(now.as_second());
+        }
+        SocketEvent::NotAcknowledged {
+            event_id,
+            event_type,
+            ..
+        } => {
+            in_flight.remove(&event_id, metrics);
+            metrics
+                .events
+                .with_label_values(&[Metrics::event_label(&event_type), "not_acked"])
+                .inc();
+        }
+        _ => {}
+    }
+}
+
+/// 定期的な `GET /auth`。アクセストークンが切れていれば、ここで更新される（更新トークンも入れ替わる）。
+async fn credential_checks(app: ZooApp, interval: Duration, metrics: Metrics) -> End {
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    loop {
+        ticker.tick().await;
+        match app.auth().await {
+            Ok(_) => {
+                metrics.credential_checks.with_label_values(&["ok"]).inc();
+                metrics.credentials_valid.set(1);
+            }
+            Err(error) => match error.status() {
+                Some(401) => {
+                    metrics
+                        .credential_checks
+                        .with_label_values(&["unauthorized"])
+                        .inc();
+                    return End::Unauthorized;
+                }
+                Some(403) => {
+                    metrics
+                        .credential_checks
+                        .with_label_values(&["forbidden"])
+                        .inc();
+                    return End::Forbidden;
+                }
+                _ => {
+                    metrics
+                        .credential_checks
+                        .with_label_values(&["error"])
+                        .inc();
+                    tracing::warn!(error = %error, "zoobot could not check its app credentials");
+                }
+            },
+        }
+    }
+}
+
+fn now_unix() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// ハンドラーが処理して、まだ ACK を送っていない配信（イベント ID）。停止のときに ACK を待つ。
+#[derive(Clone, Default)]
+struct InFlight(Arc<Mutex<HashSet<String>>>);
+
+impl InFlight {
+    fn with<T>(&self, f: impl FnOnce(&mut HashSet<String>) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn insert(&self, id: &str, metrics: &Metrics) {
+        let len = self.with(|set| {
+            set.insert(id.to_owned());
+            set.len()
+        });
+        metrics.handlers_in_flight.set(len as i64);
+    }
+
+    fn remove(&self, id: &str, metrics: &Metrics) {
+        let len = self.with(|set| {
+            set.remove(id);
+            set.len()
+        });
+        metrics.handlers_in_flight.set(len as i64);
+    }
+
+    fn clear(&self, metrics: &Metrics) {
+        self.with(HashSet::clear);
+        metrics.handlers_in_flight.set(0);
+    }
+
+    fn len(&self) -> usize {
+        self.with(|set| set.len())
+    }
+
+    /// 空になるまで待つ。`limit` を過ぎたら false。
+    async fn drain(&self, limit: Duration) -> bool {
+        tokio::time::timeout(limit, async {
+            while self.len() > 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}

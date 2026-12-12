@@ -1,0 +1,155 @@
+# zoobot（ワークスペース標準 App）
+
+zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（backend）には組み込まず、[App・Bot 基盤](../../docs/apps.md) の WebSocket 配信と App API を、Rust の SDK（[`crates/zoo-app-sdk`](../../crates/zoo-app-sdk/README.md)）で使います。
+
+いまは骨組みだけです。Zoo に接続してイベントを受け、ログとメトリクスに記録して ACK します。コマンド・リマインダー・ヘルプなどの機能は、後続の PR で足します。標準 App としての登録（seed・`system_key`）も後続の PR で行うので、いまは管理者が通常の App として作って承認し、トークンを発行します。
+
+## 構成
+
+- **受信**: zoobot から Zoo へ WebSocket で接続します（`transport: "websocket"`）。外から zoobot に入る口（Ingress）と署名の Secret は要りません。ハンドラーが成功してから ACK し、失敗した配信は ACK しません（Zoo が再送します）。
+- **状態**: zoobot 専用の Postgres に置きます（本番は Zoo の CNPG と同じクラスタの別 DB・別ロール `zoobot`）。Zoo の DB には接続しません。マイグレーション（`migrations/`）は、起動時に zoobot が適用します。
+- **資格情報**: access は 1 時間、refresh は 30 日で単回使用です（更新のたびに入れ替わる）。zoobot は資格情報を DB に暗号化（AES-256-GCM）して置き、更新は DB の行ロック（`SELECT … FOR UPDATE`）で直列化して、交換した結果を同じトランザクションで保存します。10 分ごとに `GET /api/apps/v1/auth` で確かめるので、アクセストークンは期限が切れるたびに更新され、更新トークンも入れ替わり続けます。
+- **HTTP**: `ZOOBOT_HTTP_ADDR`（既定 `0.0.0.0:8080`）で `/healthz` と `/metrics` だけを出します。
+- **レプリカ**: **1 台・`strategy: Recreate`** で動かします。資格情報の更新は行ロックで直列化するので、2 台が重なっても更新トークンを失いませんが、後続の機能（リマインダーの発火など）は 1 台を前提に作ります。ローリング更新にすると、新旧の Pod が同時に Zoo に接続して、配信を分け合います。
+
+## 環境変数
+
+必須の Secret を後から足しても起動できなくならないよう、接続の設定が 1 つも無いときは、Zoo に接続せず、`/healthz` と `/metrics` だけで動きます（`status` は `disabled`）。組になっている値が一部だけ設定されているときは、設定の誤りとして起動時にエラーで止まります。空の値は未設定と同じに扱います。
+
+| 変数 | 必須か | 未設定のときの挙動 | 置き場所 |
+| --- | --- | --- | --- |
+| `ZOO_URL` | 接続の組（3 つ）の 1 つ | 3 つとも未設定なら接続しない（`disabled`）。一部だけなら起動エラー | ConfigMap。クラスタ内の backend の Service の URL（`http://…`）。末尾の `/` は付けても付けなくてもよい |
+| `DATABASE_URL` | 接続の組の 1 つ | 同上 | Secret（sops）。zoobot 専用の DB と `zoobot` ロール |
+| `ZOOBOT_TOKEN_ENCRYPTION_KEY` | 接続の組の 1 つ | 同上。base64 で 32 バイトでなければ起動エラー | Secret（sops）。変えると DB の資格情報を読めなくなる（下の「鍵を変えるとき」） |
+| `ZOOBOT_BOOTSTRAP_ACCESS_TOKEN` | bootstrap の組（2 つ）の 1 つ | 2 つとも未設定なら DB の資格情報だけを使う。DB も空なら `no_credentials` で待つ。一部だけ、または接続の組が無いのに設定すると起動エラー | Secret（sops）。管理者が App の「トークンを発行」で作った値 |
+| `ZOOBOT_BOOTSTRAP_REFRESH_TOKEN` | bootstrap の組の 1 つ | 同上 | Secret（sops） |
+| `ZOOBOT_HTTP_ADDR` | 任意 | `0.0.0.0:8080` | Deployment の `env` |
+| `ZOOBOT_SHUTDOWN_GRACE_SECONDS` | 任意 | `20`。停止時に、処理中の配信の ACK を待つ上限 | Deployment の `env`。`terminationGracePeriodSeconds` はこれより長くする（例: 30） |
+| `ZOOBOT_CREDENTIAL_CHECK_SECONDS` | 任意 | `600`。`GET /auth` で資格情報を確かめる間隔 | Deployment の `env` |
+| `LOG_FORMAT` | 任意 | 人が読む形式。`json` で JSON | Deployment の `env` |
+| `RUST_LOG` | 任意 | `info` | Deployment の `env` |
+
+bootstrap は、次のときだけ使います（Secret は使用済みでも残しておいてかまいません）。
+
+- DB に資格情報が無いとき。
+- DB の資格情報を Zoo が拒んだ（更新トークンが失効・使用済み。App の無効化・再承認でも失効する）とき、かつ Secret の値が DB の資格情報の元と別の値のとき。比べるのは、Secret の更新トークンの指紋（HMAC-SHA256）だけで、値は DB に残しません。
+
+DB の資格情報がまだ有効なのに Secret だけ差し替えても、zoobot は DB の資格情報を使い続けます（ログに警告を出します）。切り替えるときは、古い資格情報を App の管理画面で失効させてから、起動し直してください。
+
+### zoo2-infra で入れる Secret
+
+値はこのリポジトリに置きません。[Zli-UoA/zoo2-infra](https://github.com/Zli-UoA/zoo2-infra) に、既存の `*.sops.yaml`・`.sops.yaml`・`docs/secrets.md` に合わせて、sops（age）で暗号化して置きます。
+
+| Secret | キー | 内容 |
+| --- | --- | --- |
+| `zoobot`（`zoobot.sops.yaml`） | `DATABASE_URL` | `postgres://zoobot:<パスワード>@<CNPG の rw Service>:5432/zoobot`（パスワードは URL エンコードする） |
+| 〃 | `ZOOBOT_TOKEN_ENCRYPTION_KEY` | `openssl rand -base64 32` などで作った 32 バイトの鍵 |
+| 〃 | `ZOOBOT_BOOTSTRAP_ACCESS_TOKEN` | 「トークンを発行」の `access_token` |
+| 〃 | `ZOOBOT_BOOTSTRAP_REFRESH_TOKEN` | 「トークンを発行」の `refresh_token` |
+| `zoobot-db`（`zoobot-db.sops.yaml`、`kubernetes.io/basic-auth`） | `username`・`password` | CNPG の managed role（`zoobot`）のパスワード。`DATABASE_URL` と同じ値 |
+
+トークンは、App を承認した後でないと発行できません。最初の Deployment は bootstrap の 2 つを入れずに出してもかまいません（`no_credentials` で待ちます）。発行したら Secret に足し、起動し直します。
+
+## デプロイ
+
+zoobot のイメージは `ghcr.io/zli-uoa/zoo2-zoobot` です。Publish images（`cd-images.yaml`）が、ほかのコンポーネントと同じタグ（`<SHA>`・`latest`・`0.0.<実行番号>`、PR は `pr-<番号>-<SHA>`）を付けます（[GHCR イメージ](../../docs/ghcr-images.md)）。クラスタへの反映は zoo2-infra の Flux が行います。クラスタを手で変えず、次の内容を zoo2-infra の PR にします。
+
+- Deployment `zoobot`: `replicas: 1`、`strategy: {type: Recreate}`、非 root（イメージは `nonroot`）、`terminationGracePeriodSeconds: 30`、`envFrom` で上の Secret と ConfigMap、`livenessProbe` は `GET /healthz`（ポート 8080）。`readinessProbe` は付けなくてよい（受ける通信がない）。
+- Service（任意）: メトリクスの収集用に 8080。ServiceMonitor（または既存の収集設定）で `/metrics` を集める。
+- CNPG: 同じクラスタに managed role `zoobot`（`zoobot-db` を参照）と、`owner: zoobot` の Database `zoobot`。
+- NetworkPolicy: 外向きは、Zoo の backend の Service と DB だけ。内向きは、メトリクスの収集だけ。
+- ConfigMap: `ZOO_URL`。
+- Secret: 上の表。
+
+App の準備（Zoo の管理画面で行う）:
+
+1. 管理者が App を作る。manifest は `{"scopes": ["messages:read"], "events": ["message.created"], "transport": "websocket"}` から始め、機能を足す PR で広げる（manifest の変更は再承認が要り、再承認で資格情報は失効する。下の「資格情報が失効したとき」）。
+2. 審査に出して承認し、「トークンを発行」で access と refresh を受け取る（この画面でしか見られない）。
+3. zoo2-infra の Secret に入れ、Flux で反映する。`/healthz` が `connected` になれば完了。
+
+## ロールバック
+
+- **イメージ**: zoo2-infra で、zoobot のイメージを前のタグに戻す PR を出します。Recreate なので、新しい Pod は古い Pod が止まってから起動します。
+- **DB**: zoobot のマイグレーションは「追加だけ」にします（列・表の追加。削除・名前変更・型変更をしない）。旧版は、新しい版が適用したマイグレーションを無視して起動します（`set_ignore_missing`）。新しい版が足した列は、旧版からは見えないだけです。DB を戻す操作は要りません。
+- 削除・名前変更が必要になったら、backend の [DB マイグレーション](../../AGENTS.md) の規則と同じく、追加・移行・削除の PR に分け、削除は移行した版が本番に出て、戻す必要がなくなってから行います。
+- 適用済みのマイグレーションファイルは編集・削除しません（`sqlx` が checksum の違いで起動を止めます）。直すときは新しいファイルを足します。
+
+## 運用
+
+### 状態（`/healthz` の `status`、メトリクスの `zoobot_state`）
+
+| `status` | 意味 | 対応 |
+| --- | --- | --- |
+| `disabled` | 接続の設定が無い | 意図したものでなければ Secret・ConfigMap を入れる |
+| `starting` | DB の準備・資格情報の確認中 | 続くなら DB への接続をログで確かめる |
+| `no_credentials` | DB にも bootstrap にも資格情報が無い | トークンを発行して Secret に入れ、起動し直す |
+| `connected` | 接続してイベントを受けている | — |
+| `reconnecting` | 切断され、接続し直している（1 秒から倍にして最大 60 秒） | 長く続くなら Zoo の backend と NetworkPolicy を確かめる |
+| `credentials_invalid` | Zoo が資格情報を拒んだ | 下の「資格情報が失効したとき」 |
+| `app_disabled` | App が無効化されている（403） | 管理者が有効にする。5 分ごとに確かめ直す |
+| `stopping` | 停止中 | — |
+
+`/healthz` は、プロセスが応答できれば常に 200 を返します。資格情報の失効などは再起動では直らないので、liveness を失敗させません。止まっていることの検知は、メトリクスとアラートで行います。
+
+### メトリクス
+
+| 名前 | 内容 |
+| --- | --- |
+| `zoobot_state{state}` | いまの状態（該当するものだけ 1） |
+| `zoobot_socket_connected` | WebSocket が接続中なら 1 |
+| `zoobot_socket_connections_total`・`zoobot_socket_disconnects_total{reason}` | 接続と切断の回数（`reason` は `error`・`closed`） |
+| `zoobot_events_total{type,result}` | 受けた配信（`result` は `acked`・`not_acked`。`type` は既知のイベント名か `other`） |
+| `zoobot_event_redeliveries_total` | 再送（2 回目以降の試行）を ACK した回数 |
+| `zoobot_event_ack_delay_seconds` | イベントの発生から ACK を送るまでの時間（ヒストグラム） |
+| `zoobot_last_ack_timestamp_seconds` | 最後に ACK した時刻 |
+| `zoobot_event_handlers_in_flight` | 処理して ACK をまだ送っていない配信の数 |
+| `zoobot_credentials_valid` | 最後の確認で Zoo が資格情報を受け付けたなら 1 |
+| `zoobot_credential_refresh_expires_timestamp_seconds` | 更新トークンが切れる見込みの時刻（受け取ってから 30 日） |
+| `zoobot_credential_refreshes_total{result}` | 更新（`refreshed`・`adopted`・`rejected`・`error`） |
+| `zoobot_credential_checks_total{result}` | 定期確認（`ok`・`unauthorized`・`forbidden`・`error`） |
+| `zoobot_build_info{version}` | 版 |
+
+アラートの例（zoo2-infra の PrometheusRule に置く）:
+
+- 停止: `zoobot_socket_connected == 0` が 10 分続く、または `up{job="zoobot"} == 0`。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
+- 資格情報: `zoobot_credentials_valid == 0`、または `zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled"} == 1`。
+- 更新トークンの残り: `zoobot_credential_refresh_expires_timestamp_seconds - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。
+- ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。
+
+ログは、イベント ID・種類・チャンネル ID・操作者 ID だけを出し、本文・`data` の値・トークンは出しません。
+
+### 資格情報が失効したとき
+
+App の無効化・再承認（manifest の変更）、更新トークンの期限（30 日）切れ、zoobot の外での更新トークンの使用では、Zoo が資格情報を拒みます。zoobot は DB に「拒否」を記録し（`rejected_at`）、`credentials_invalid` で待ちます（以後、同じ更新トークンを Zoo に送りません）。
+
+1. 管理者が App の「トークンを発行」で新しいトークンを作る。
+2. zoo2-infra の `zoobot` Secret の bootstrap の 2 つを差し替え、Flux で反映し、Pod を起動し直す（Secret の変更だけでは Pod は起動し直さないので、Deployment の注釈を変えるなど、zoo2-infra の手順に従う）。
+3. zoobot は、拒否の記録と Secret の指紋の違いを見て、新しい値に置き換える。`/healthz` が `connected` になれば完了。
+
+更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）も、更新トークンは使用済みになっているため、同じ手順が要ります（zoobot は保存できなかった資格情報を使いません）。Zoo 側に「同じ更新トークンの再送に同じ結果を返す」短い猶予を足すかは、検討中です。
+
+### 鍵を変えるとき
+
+`ZOOBOT_TOKEN_ENCRYPTION_KEY` を変えると、DB の資格情報を読めなくなり、起動時の資格情報の読み込みが失敗し続けます。鍵を変えるときは、新しいトークンを発行して bootstrap も差し替え、zoobot の DB の `zoobot_credentials` の行を消してから起動します（DB の操作は zoo2-infra の運用手順に従います）。
+
+## SQL の探索上限
+
+`zoobot_credentials` は、主キーが `singleton boolean CHECK (singleton)` の 1 行だけの表です。zoobot の SQL（読み込み・`FOR UPDATE` でのロック・更新・挿入）はすべて、この 1 行の主キー検索で、走査する行数は常に 1 行です。履歴や利用者の数に比例する走査はありません。行ロックを待つのは、同時に更新しようとした処理だけです（更新は 1 時間に 1 回程度）。マイグレーションは `sqlx` の advisory lock で直列化されます。表を足す PR（リマインダーなど）では、[クエリ設計](../../docs/query-design.md) に従って、索引・探索上限・実行計画を書きます。
+
+## 検証
+
+```sh
+make zoobot-check   # fmt・clippy（-D warnings）・単体テスト（DB・backend なし）
+make zoobot-it      # 実際の backend と Postgres を docker compose で起動し、統合テストまで行う
+```
+
+`make zoobot-it` は、`apps/zoobot/compose.test.yaml` で、backend（`infra/Dockerfile-backend-deploy`、開発用の認証）・Zoo の Postgres とマイグレーション・zoobot 専用の Postgres を起動し、`cargo test -- --include-ignored` を実行します。統合テストは次を確かめます。
+
+- 実際の backend で App を作って承認し、発行したトークンで起動して、WebSocket で受けた配信を ACK する（Zoo の側でも滞留が 0 になる）。
+- アクセストークンが切れた状態で起動し直すと、DB の更新トークンで更新して保存する。元の更新トークンは Zoo が拒み、保存した新しい資格情報は使える。
+- 2 つのプロセス（別の接続プール）が同時に 401 を受けても、Zoo での交換は 1 回で、両方が同じ新しい資格情報を使う（行ロックを外すとこのテストは失敗する）。
+- App を無効化すると、定期確認で検知して `credentials_invalid` になり、DB に拒否を記録する。
+- DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。
+- マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
+
+手で動かすときは、`make zoobot-it` と同じ compose で backend を起動し、開発用の認証で App を作ってトークンを発行し、環境変数を渡して `cargo run` します。CI は [CI zoobot](../../.github/workflows/ci-zoobot.yaml) です（check は DB なし、integration は Docker で上の統合テストと、配布するイメージの起動を確かめます）。
