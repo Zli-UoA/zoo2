@@ -1,6 +1,6 @@
 //! App API のクライアント（TypeScript の SDK の `ZooApp`）。
 
-use crate::error::{BoxError, Error, Result, ZooError};
+use crate::error::{BoxError, Error, Result, SharedError, ZooError};
 use crate::events::{Dedup, EventStore, SocketEvent};
 use crate::types::{AuthInfo, Created, Credentials, PostMessage, Shape, SocketTicket, Surface};
 use futures_util::future::BoxFuture;
@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 use zoo_components::Document;
@@ -73,11 +74,18 @@ pub(crate) struct Inner {
     /// 末尾の `/` を除いた origin（とパス）。
     pub(crate) base: String,
     pub(crate) http: reqwest::Client,
+    /// Shape の継続購読（`live=true`・`live_sse=true`）用。応答を待ち続け、本文を読み続けるので、
+    /// 全体の時間制限を付けない。単発の読み取りは `http`（全体 30 秒）を使う。
+    shape_http: reqwest::Client,
     credentials: RwLock<Credentials>,
     /// 更新できたが保存に失敗した資格情報。次の API 呼び出しで保存をやり直す。
     unsaved: Mutex<Option<Credentials>>,
     /// 更新は単回使用なので、同時に 1 つだけ走らせる（保存のやり直しも、この中で行う）。
     refresh_lock: tokio::sync::Mutex<()>,
+    /// 終わった更新の数（成功・失敗とも）。更新を待っている間に終わった更新があるかを見分ける。
+    refreshes: AtomicU64,
+    /// 最後の更新の失敗。その更新を待っていた呼び出しに同じ失敗を返す（同じ更新を繰り返さない）。
+    refresh_failure: Mutex<Option<RefreshFailure>>,
     save: Option<Arc<SaveFn>>,
     refresher: Option<Arc<RefreshFn>>,
     pub(crate) observer: Option<Arc<ObserverFn>>,
@@ -143,8 +151,10 @@ impl ZooAppBuilder {
     /// 401 を受けると、そのとき使っていた資格情報（`stale`）と [`TokenExchange`] を渡して呼ぶ。
     /// 返した資格情報を以後の呼び出しに使う。プロセス内では、これまでどおり同時に 1 回だけ呼ぶ。
     /// 設定すると [`ZooAppBuilder::save_credentials`] は呼ばない（保存もこの処理が行う）。
-    /// 保存などの失敗は [`Error::Refresh`] で返す。失敗したときは古い資格情報のままにし、
-    /// 保存のやり直しは行わない。
+    /// 保存先の失敗など、Zoo の応答以外の失敗は [`Error::RefreshWith`] で返す（Zoo が交換を拒んだ
+    /// ときは [`TokenExchange::exchange`] の [`Error::Api`] をそのまま返す）。失敗したときは古い
+    /// 資格情報のままにし、保存のやり直しは行わない。失敗は、同じ更新を待っていた呼び出しにも
+    /// 返す（[`Error::Api`] はそのまま、それ以外は [`Error::Refresh`] に包む）。
     pub fn refresh_with<F, Fut>(mut self, refresh: F) -> Self
     where
         F: Fn(Credentials, TokenExchange) -> Fut + Send + Sync + 'static,
@@ -172,7 +182,10 @@ impl ZooAppBuilder {
         self
     }
 
-    /// 使う HTTP クライアント（既定は接続 10 秒・全体 30 秒の時間制限）。
+    /// 使う HTTP クライアント。既定では、API と Shape の単発の読み取りは接続 10 秒・全体 30 秒、
+    /// Shape の継続購読（`live=true`・`live_sse=true`）は応答と本文を待ち続けるので接続 10 秒だけの
+    /// 時間制限にする。指定したクライアントは継続購読にも使うので、継続購読をするなら全体の時間制限
+    /// （`timeout`）を付けないでおく。
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http = Some(client);
         self
@@ -186,21 +199,30 @@ impl ZooAppBuilder {
         {
             return Err(Error::Invalid("base_url"));
         }
-        let http = match self.http {
-            Some(http) => http,
-            None => reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(Error::http)?,
+        let (http, shape_http) = match self.http {
+            Some(http) => (http.clone(), http),
+            None => {
+                let builder =
+                    || reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+                (
+                    builder()
+                        .timeout(Duration::from_secs(30))
+                        .build()
+                        .map_err(Error::http)?,
+                    builder().build().map_err(Error::http)?,
+                )
+            }
         };
         Ok(ZooApp {
             inner: Arc::new(Inner {
                 base: self.base_url.trim_end_matches('/').to_owned(),
                 http,
+                shape_http,
                 credentials: RwLock::new(self.credentials),
                 unsaved: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
+                refreshes: AtomicU64::new(0),
+                refresh_failure: Mutex::new(None),
                 save: self.save,
                 refresher: self.refresher,
                 observer: self.observer,
@@ -278,11 +300,13 @@ impl ZooApp {
         Err(Error::RetryLimit)
     }
 
-    /// 資格情報を更新する。同時に呼ばれても更新は 1 回だけ行う。呼び出し側が取り消されても、
-    /// 更新（単回使用）と保存は最後まで行う。
+    /// 資格情報を更新する。同時に呼ばれても更新は 1 回だけ行い、その結果（失敗も）を待っていた
+    /// 呼び出しで共有する。呼び出し側が取り消されても、更新（単回使用）と保存は最後まで行う。
     async fn refresh(&self, used_access: String) -> Result<()> {
         let inner = self.inner.clone();
-        tokio::spawn(async move { inner.refresh(&used_access).await })
+        // 更新の順番を待つ前に数えておき、待っている間に終わった更新の結果を使う。
+        let seen = inner.refreshes.load(Ordering::SeqCst);
+        tokio::spawn(async move { inner.refresh(&used_access, seen).await })
             .await
             .map_err(|_| Error::RefreshAborted)?
     }
@@ -386,14 +410,21 @@ impl ZooApp {
     }
 
     /// Shape（Electric の読み取り）を 1 回読む。401 では 1 回だけ更新してやり直す。
+    ///
+    /// 単発の読み取りは、既定のクライアントでは API と同じく全体 30 秒で打ち切る。継続購読
+    /// （`live=true`・`live_sse=true`）は応答と本文を待ち続けられるよう、全体の時間制限を付けない
+    /// （接続 10 秒だけ）。継続購読に期限が要るなら呼び出し側で付ける。
     pub async fn shape(&self, shape: Shape, params: &[(&str, &str)]) -> Result<reqwest::Response> {
         let url = format!("{}/api/apps/v1/shapes/{}", self.inner.base, shape.as_str());
+        let http = if is_live(params) {
+            &self.inner.shape_http
+        } else {
+            &self.inner.http
+        };
         self.retry_save().await;
         for attempt in 0..2 {
             let access = self.inner.current().access_token;
-            let response = self
-                .inner
-                .http
+            let response = http
                 .get(&url)
                 .query(params)
                 .bearer_auth(&access)
@@ -426,35 +457,65 @@ impl Inner {
             .clone()
     }
 
-    async fn refresh(&self, used_access: &str) -> Result<()> {
+    /// `seen` は、更新の順番を待ち始める前に終わっていた更新の数。
+    async fn refresh(&self, used_access: &str, seen: u64) -> Result<()> {
         let _guard = self.refresh_lock.lock().await;
         let current = self.current();
         // 待っている間に別の呼び出しが更新していれば、それを使う。
         if current.access_token != used_access {
             return Ok(());
         }
+        // 待っている間に終わった更新が失敗していれば、同じ失敗を返す。その更新の後に来た呼び出しは
+        // 更新をやり直す。
+        if self.refreshes.load(Ordering::SeqCst) != seen
+            && let Some(failure) = self.last_refresh_failure()
+        {
+            return Err(failure.error());
+        }
         let exchange = TokenExchange {
             http: self.http.clone(),
             base: self.base.clone(),
         };
-        if let Some(refresher) = &self.refresher {
+        let refreshed = match &self.refresher {
             // 交換と保存は refresher が行う。失敗したら古い資格情報のままにする。
-            let credentials = refresher(current, exchange).await?;
-            self.set(credentials);
-            return Ok(());
-        }
-        let credentials = exchange.exchange(&current.refresh_token).await?;
-        // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
-        self.set(credentials.clone());
-        self.save(credentials).await
+            Some(refresher) => refresher(current, exchange).await,
+            None => exchange.exchange(&current.refresh_token).await,
+        };
+        let failure = match refreshed {
+            Ok(credentials) => {
+                *self
+                    .credentials
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = credentials.clone();
+                self.finish_refresh(None);
+                self.set_pending_save(None);
+                if self.refresher.is_some() {
+                    return Ok(());
+                }
+                // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
+                return self.save(credentials).await;
+            }
+            Err(Error::Api(error)) => RefreshFailure::Api(error),
+            Err(error) => RefreshFailure::Other(SharedError(Arc::new(error))),
+        };
+        self.finish_refresh(Some(failure.clone()));
+        Err(failure.error())
     }
 
-    fn set(&self, credentials: Credentials) {
+    /// 更新の結果を記録する。更新の順番を持ったまま呼ぶ。
+    fn finish_refresh(&self, failure: Option<RefreshFailure>) {
         *self
-            .credentials
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = credentials;
-        self.set_pending_save(None);
+            .refresh_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = failure;
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn last_refresh_failure(&self) -> Option<RefreshFailure> {
+        self.refresh_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn pending_save(&self) -> Option<Credentials> {
@@ -491,6 +552,39 @@ impl Inner {
             None => Ok(()),
         }
     }
+}
+
+/// 更新の失敗。待っていた呼び出しにも同じものを返せるよう、複製できる形で持つ。
+#[derive(Clone)]
+enum RefreshFailure {
+    Api(Box<ZooError>),
+    Other(SharedError),
+}
+
+impl RefreshFailure {
+    fn error(&self) -> Error {
+        match self {
+            Self::Api(error) => Error::Api(error.clone()),
+            Self::Other(error) => Error::Refresh(error.clone()),
+        }
+    }
+}
+
+/// Shape の継続購読（`live`・`live_sse` のどちらかが `false` 以外）か。
+///
+/// バックエンドはクエリを `HashMap` で受け、同じキーが複数あれば最後の値を使う。判定を合わせるため、
+/// それぞれのキーの最後の値だけを見る。
+fn is_live(params: &[(&str, &str)]) -> bool {
+    let last = |name: &str| {
+        params
+            .iter()
+            .rev()
+            .find(|&&(key, _)| key == name)
+            .map(|&(_, value)| value)
+    };
+    ["live", "live_sse"]
+        .into_iter()
+        .any(|name| last(name).is_some_and(|value| value != "false"))
 }
 
 fn to_value<T: serde::Serialize>(value: &T) -> Result<Value> {
@@ -558,7 +652,121 @@ fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::encode;
+    use super::*;
+    use crate::types::Credentials;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn tells_live_subscriptions_from_single_reads() {
+        assert!(!is_live(&[("offset", "-1")]));
+        assert!(!is_live(&[("offset", "-1"), ("live", "false")]));
+        assert!(is_live(&[("offset", "0_0"), ("live", "true")]));
+        assert!(is_live(&[("offset", "0_0"), ("live_sse", "true")]));
+    }
+
+    /// 同じキーが複数あるときは、バックエンドと同じく最後の値で判定する。
+    #[test]
+    fn uses_the_last_value_of_duplicated_live_keys() {
+        assert!(!is_live(&[
+            ("offset", "-1"),
+            ("live", "true"),
+            ("live", "false")
+        ]));
+        assert!(!is_live(&[
+            ("offset", "-1"),
+            ("live_sse", "true"),
+            ("live_sse", "false"),
+        ]));
+        assert!(is_live(&[
+            ("offset", "0_0"),
+            ("live", "false"),
+            ("live", "true")
+        ]));
+        assert!(is_live(&[
+            ("offset", "0_0"),
+            ("live", "true"),
+            ("live", "false"),
+            ("live_sse", "true"),
+        ]));
+    }
+
+    /// 単発の読み取り（`offset=-1`）はすぐ返し、それ以外（`offset=now`）は応答を止める Shape。
+    /// 止まった応答は Mock のサーバー側（実時間）で 1 時間待つ。
+    async fn stalling_shape_server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("offset", "-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("offset", "now"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("[]")
+                    .set_delay(Duration::from_secs(3600)),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn app(server: &MockServer) -> ZooApp {
+        ZooApp::new(
+            server.uri(),
+            Credentials {
+                access_token: "zat_test".into(),
+                refresh_token: "zrt_test".into(),
+                expires_in: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// 接続を作ってから時間を止める（止めた時間の中で接続を待つと、接続の期限が先に切れる）。
+    async fn warm_up(app: &ZooApp, live: &[(&str, &str)]) {
+        let params = [&[("offset", "-1")], live].concat();
+        let response = app.shape(Shape::Channels, &params).await.unwrap();
+        response.bytes().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_single_shape_read_times_out_after_30_seconds() {
+        let server = stalling_shape_server().await;
+        let app = app(&server);
+        warm_up(&app, &[]).await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(60),
+            app.shape(Shape::Channels, &[("offset", "now")]),
+        )
+        .await
+        .expect("a single read has a deadline")
+        .unwrap_err();
+        assert!(
+            matches!(&error, Error::Http(e) if e.is_timeout()),
+            "{error:?}"
+        );
+        assert!(started.elapsed() >= Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn a_live_shape_subscription_has_no_overall_deadline() {
+        let server = stalling_shape_server().await;
+        let app = app(&server);
+        warm_up(&app, &[("live", "true")]).await;
+        tokio::time::pause();
+        let waiting = tokio::time::timeout(
+            Duration::from_secs(600),
+            app.shape(Shape::Channels, &[("offset", "now"), ("live", "true")]),
+        )
+        .await;
+        assert!(waiting.is_err(), "a live subscription keeps waiting");
+    }
 
     #[test]
     fn encodes_path_segments_like_encode_uri_component() {

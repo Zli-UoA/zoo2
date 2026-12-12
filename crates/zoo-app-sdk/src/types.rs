@@ -210,7 +210,8 @@ pub struct AppEvent {
     pub occurred_at: String,
     #[serde(default)]
     pub data: Map<String, Value>,
-    /// 変更前の値（`message.updated` など）。
+    /// イベント直下の変更前の値（スキーマが許す形）。現行の Zoo は `data.previous` に入れるので、
+    /// 読むときは両方を見る [`AppEvent::previous_data`] を使う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Value>,
 }
@@ -219,6 +220,16 @@ impl AppEvent {
     /// `data` の文字列の値。
     pub fn data_str(&self, key: &str) -> Option<&str> {
         self.data.get(key).and_then(Value::as_str)
+    }
+
+    /// 変更前の値（`message.updated` など）。現行の Zoo が入れる `data.previous` を優先し、
+    /// 無ければイベント直下の `previous` を返す。どちらも無いか `null` なら `None`。
+    pub fn previous_data(&self) -> Option<&Value> {
+        let present = |value: &&Value| !value.is_null();
+        self.data
+            .get("previous")
+            .filter(present)
+            .or_else(|| self.previous.as_ref().filter(present))
     }
 }
 

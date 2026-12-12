@@ -281,6 +281,79 @@ async fn reports_a_failed_refresh_with_its_status() {
     );
 }
 
+fn token_requests(requests: &[Request]) -> usize {
+    requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/oauth/token")
+        .count()
+}
+
+#[tokio::test]
+async fn shares_a_failed_refresh_with_the_calls_waiting_for_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_json(json!({ "error": "unavailable" }))
+                .set_delay(Duration::from_millis(300)),
+        )
+        .mount(&server)
+        .await;
+    mount_messages(&server).await;
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+
+    // 同時に 401 を受けた 10 件は、1 回の更新の失敗を共有する（同じ更新を 10 回繰り返さない）。
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.post_message(PostMessage::new("c", format!("{i}")))
+                    .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.status(), Some(503), "{error:?}");
+    }
+    assert_eq!(
+        token_requests(&server.received_requests().await.unwrap()),
+        1
+    );
+
+    // 失敗した更新が終わった後の呼び出しは、更新をやり直す。
+    let error = app
+        .post_message(PostMessage::new("c", "later"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(503));
+    assert_eq!(
+        token_requests(&server.received_requests().await.unwrap()),
+        2
+    );
+}
+
+#[tokio::test]
+async fn reports_an_unreadable_refresh_response_as_a_refresh_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_messages(&server).await;
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+    let error = app
+        .post_message(PostMessage::new("c", "hello"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Refresh(_)), "{error:?}");
+    assert_eq!(app.credentials(), old());
+    server.verify().await;
+}
+
 #[tokio::test]
 async fn a_custom_refresher_replaces_the_exchange_and_the_save() {
     let server = MockServer::start().await;
@@ -350,7 +423,9 @@ async fn a_failing_custom_refresher_keeps_the_old_credentials() {
     mount_messages(&server).await;
     let app = ZooApp::builder(server.uri(), old())
         .refresh_with(|_, _| async {
-            Err(Error::Refresh(Box::new(std::io::Error::other("db down"))))
+            Err(Error::RefreshWith(Box::new(std::io::Error::other(
+                "db down",
+            ))))
         })
         .build()
         .unwrap();
@@ -358,7 +433,52 @@ async fn a_failing_custom_refresher_keeps_the_old_credentials() {
         .post_message(PostMessage::new("c", "hello"))
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::Refresh(_)), "{error:?}");
+    // 待っていた呼び出しと共有するため、置き換えた更新の失敗は `Error::Refresh` に包んで返す。
+    let Error::Refresh(shared) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(
+            shared.0.downcast_ref::<Error>(),
+            Some(Error::RefreshWith(_))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(app.credentials(), old());
+}
+
+#[tokio::test]
+async fn shares_a_failed_custom_refresh_with_the_calls_waiting_for_it() {
+    let server = MockServer::start().await;
+    mount_messages(&server).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = ZooApp::builder(server.uri(), old())
+        .refresh_with(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Err(Error::RefreshWith(Box::new(std::io::Error::other(
+                    "db down",
+                ))))
+            }
+        })
+        .build()
+        .unwrap();
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.post_message(PostMessage::new("c", format!("{i}")))
+                    .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        let error = task.await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Refresh(_)), "{error:?}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(app.credentials(), old());
 }
 
