@@ -107,6 +107,19 @@ struct ChatPresentationTests {
         #expect(attachment.message_id == "m")
     }
 
+    @Test("デコード・再生できない形式は、インラインのメディアにせず一般の添付として扱う", arguments: [
+        ("image/png", true, false), ("image/jpeg; charset=binary", true, false), ("IMAGE/HEIC", true, false),
+        ("image/svg+xml", false, false), ("image/SVG+XML; charset=utf-8", false, false),
+        ("video/mp4", false, true), ("video/quicktime", false, true),
+        ("video/webm", false, false), ("video/x-matroska", false, false), ("video/x-msvideo", false, false),
+        ("application/pdf", false, false)
+    ])
+    func inlineMediaKinds(_ type: String, _ image: Bool, _ video: Bool) {
+        let attachment = MessageAttachment(id: "a", file_name: "f", content_type: type)
+        #expect(attachment.isImage == image)
+        #expect(attachment.isVideo == video)
+    }
+
     @Test("添付を JSONB の文字列・オブジェクトから復号する", arguments: [false, true])
     func attachments(string: Bool) throws {
         let raw = #"{"attachments":[{"id":"a","file_name":"画像.png","content_type":"image/png","width":640,"is_sensitive":true}]}"#
