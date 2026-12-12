@@ -20,6 +20,15 @@ out="$(cd "$out" && pwd)"
 work="$(cd "$work" && pwd)"
 derived="$work/DerivedData"
 result="$work/ScreenCapture.xcresult"
+# 前回の結果バンドルは撮影の前に消す。出力先がその中にあると既存の画像も消えるので、実パス（リンクを解決したもの）で比べて止める。
+out_real="$(cd "$out" && pwd -P)"
+result_real="$(cd "$work" && pwd -P)/ScreenCapture.xcresult"
+case "$out_real/" in
+  "$result_real/"*)
+    echo "出力先 $out が結果バンドル $result の中にあります。結果バンドルは撮影のたびに消すため、別の出力先を指定してください。" >&2
+    exit 1
+    ;;
+esac
 # ScreenCaptureUITests が書き出す画像。
 names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
   06-notifications 07-profile 08-settings)
