@@ -694,7 +694,7 @@
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile", "Settings"]
+      "states": ["Default", "Mobile", "Settings", "PrerenderedInEnglish"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
@@ -1694,7 +1694,8 @@
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
-      "story": "src/components/layout/ShellSkeleton.stories.tsx"
+      "story": "src/components/layout/ShellSkeleton.stories.tsx",
+      "reason": "Default と Mobile で認証確認中のレール、Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定を確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",

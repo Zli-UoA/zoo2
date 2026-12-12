@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ClientOnly, HeadContent, Scripts, createRootRoute } from "@tanstack/react-router";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import { TanStackDevtools } from "@tanstack/react-devtools";
-import { I18nextProvider } from "react-i18next";
 
 import { RouteAccess } from "@/components/auth/RouteAccess";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
@@ -10,9 +9,8 @@ import { themeInitScript } from "@/components/theme/theme";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { ShellSkeleton } from "../components/layout/ShellSkeleton";
+import { InitialShell } from "../components/layout/ShellSkeleton";
 import { resolvePublicConfig } from "../lib/config";
-import { createI18n } from "../lib/i18n";
 import { localeInitScript } from "../lib/i18n/locale";
 import { LocaleProvider } from "../components/i18n/LocaleProvider";
 import { installBrowserTelemetry } from "../lib/telemetry/capture";
@@ -53,15 +51,6 @@ export const Route = createRootRoute({
   }),
   shellComponent: RootDocument,
 });
-
-function InitialShell() {
-  const [i18n] = useState(() => createI18n());
-  return (
-    <I18nextProvider i18n={i18n}>
-      <ShellSkeleton prerendered />
-    </I18nextProvider>
-  );
-}
 
 function RootDocument({ children }: { children: React.ReactNode }) {
   useEffect(() => {

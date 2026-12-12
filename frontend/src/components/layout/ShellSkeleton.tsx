@@ -1,7 +1,11 @@
 import { cn } from "cn";
 import { useRouterState } from "@tanstack/react-router";
+import { useState } from "react";
+import { I18nextProvider } from "react-i18next";
 
 import { isUuid } from "../../lib/api/path";
+import { createI18n } from "../../lib/i18n";
+import { DEFAULT_LOCALE } from "../../lib/i18n/locale";
 import { AppAvatar } from "../chat/AppIdentity";
 import { Skeleton } from "../ui/skeleton";
 import { PaneHeader } from "./PaneHeader";
@@ -13,6 +17,16 @@ import {
 } from "./RailNavigation";
 
 const SIDEBAR_ROWS = [0, 1, 2, 3, 4, 5];
+
+/** 事前生成した HTML はすべてのロケールで共有する。 */
+export function InitialShell() {
+  const [i18n] = useState(() => createI18n(DEFAULT_LOCALE));
+  return (
+    <I18nextProvider i18n={i18n}>
+      <ShellSkeleton prerendered />
+    </I18nextProvider>
+  );
+}
 
 /** シェルのデータ購読が始まるまでのプレースホルダ。3ペインの形だけをなぞる。 */
 export function ShellSkeleton({
@@ -43,6 +57,7 @@ export function ShellSkeleton({
     <div
       data-app-shell
       data-startup-shell={startup ? "" : undefined}
+      lang={prerendered ? DEFAULT_LOCALE : undefined}
       className="flex h-dvh w-full overflow-hidden bg-background text-foreground"
     >
       {pathname === "/settings" ? null : (

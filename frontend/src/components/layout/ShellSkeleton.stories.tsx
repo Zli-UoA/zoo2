@@ -3,8 +3,8 @@ import { expect, screen, within } from "storybook/test";
 
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { createI18n } from "../../lib/i18n";
-import { isLocale } from "../../lib/i18n/locale";
-import { ShellSkeleton } from "./ShellSkeleton";
+import { DEFAULT_LOCALE, isLocale } from "../../lib/i18n/locale";
+import { InitialShell, ShellSkeleton } from "./ShellSkeleton";
 
 const meta = {
   title: "Pages/Skeleton",
@@ -48,5 +48,16 @@ export const Settings: Story = {
   parameters: { router: { initialEntries: ["/settings"] } },
   play: playForImplementation(async () => {
     await expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  }),
+};
+
+export const PrerenderedInEnglish: Story = {
+  render: () => <InitialShell />,
+  globals: { locale: "en" },
+  play: playForImplementation(async () => {
+    const i18n = createI18n(DEFAULT_LOCALE);
+    const link = screen.getByRole("link", { name: i18n.t("notifications.title") });
+    await expect(document.documentElement).toHaveAttribute("lang", "en");
+    await expect(link.closest("[lang]")).toHaveAttribute("lang", DEFAULT_LOCALE);
   }),
 };
