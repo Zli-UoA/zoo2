@@ -15,6 +15,10 @@ BEGIN
  RETURN NULL;
 END $$;
 -- 既存の承認済み App の Bot を埋める。apps の行数（App の数）だけ主キーで引く。
+-- users の更新はトリガー app_user_events が bot.changed として App に配る（updated_at 以外の列の変化を見る）。この列は
+-- 配るデータに含まれず、App から見て何も変わらないので、このトランザクションでは配らない（users の排他ロック中に、Bot ごとに
+-- 購読先を調べる app_emit を動かさない）。SET LOCAL なのでトランザクションの終わりで戻る。
+SET LOCAL zoo.suppress_app_events = 'on';
 UPDATE users u SET bot_dm_enabled=true,updated_at=CURRENT_TIMESTAMP FROM apps a
  WHERE a.bot_user_id=u.id AND a.status='installed'
   AND NOT COALESCE((a.manifest::jsonb->>'notification_only')::boolean,false)
