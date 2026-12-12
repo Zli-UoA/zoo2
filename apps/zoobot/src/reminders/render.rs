@@ -189,7 +189,9 @@ pub fn quiet_broadcasts(text: &str) -> String {
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
             .collect();
-        let word = word.trim_end_matches(['.', '-', '_']);
+        // Zoo（`backend/src/notifications.rs`）と同じく、末尾の句読点だけを外して比べる。名前に使える文字のうち
+        // 句読点は `.` だけで、`-`・`_` は外さない（`@here_`・`@channel-` は利用者へのメンション）。
+        let word = word.trim_end_matches('.');
         if word.eq_ignore_ascii_case("channel") || word.eq_ignore_ascii_case("here") {
             out.push('\u{2060}');
         }
@@ -410,6 +412,12 @@ mod tests {
             "@\u{2060}channel と @\u{2060}HERE. と @alice、a@\u{2060}here"
         );
         assert_eq!(super::quiet_broadcasts("@channels @"), "@channels @");
+        // `-`・`_` で終わる名前は利用者（Zoo は外さない）。末尾の `.` は句読点として外す。
+        assert_eq!(
+            super::quiet_broadcasts("@here_ @channel- @here__"),
+            "@here_ @channel- @here__"
+        );
+        assert_eq!(super::quiet_broadcasts("@here."), "@\u{2060}here.");
     }
 
     #[test]

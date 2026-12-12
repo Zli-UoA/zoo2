@@ -504,7 +504,14 @@ impl Reminders {
             },
             Command::Create { target, rest } => {
                 let text = self.create(app, event, actor, target, &rest, &zone, now).await?;
-                reply(text).await
+                // 再送用に記録する返事には本文を入れない（作成の確認は本文の先頭を含む。削除・退会の後も
+                // 記録は 31 日残る）。作れたなら番号だけの文面を、断ったなら理由（本文を含まない）を記録する。
+                let record = match self.store.created_number(&event.id).await? {
+                    Some(number) => created_replay_text(number),
+                    None => text.clone(),
+                };
+                store.set_operation_reply(&event.id, &record).await?;
+                self.reply(app, event, actor, "reply", &text, None).await
             }
         }
     }

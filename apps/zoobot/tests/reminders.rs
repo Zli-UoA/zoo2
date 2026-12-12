@@ -2408,3 +2408,43 @@ async fn redeliveries_are_answered_before_rate_limits_and_grant_refetches() {
     assert!(reply.contains("#1 は作成済み"), "{reply}");
     assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn recorded_creation_replies_do_not_keep_the_content() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let create = command("me 秘密の本文 1時間後", "dm-alice", Some("Asia/Tokyo"));
+    bot.handle(&app, &create).await.unwrap();
+    let first = posts(&server).await.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // 最初の確認には本文を出す。
+    assert!(first.contains("秘密の本文"), "{first}");
+    // 削除した後も残る操作の記録には、本文を残さない。
+    bot.handle(&app, &command("delete 1", "dm-alice", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    let recorded: Vec<String> =
+        sqlx::query_scalar("SELECT reply FROM reminder_operations WHERE reply IS NOT NULL")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded.iter().all(|r| !r.contains("秘密")), "{recorded:?}");
+    // 再送には、番号だけで作成済みと答える。
+    bot.handle(&app, &create).await.unwrap();
+    let replay = posts(&server).await.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(replay.contains("#1 は作成済み"), "{replay}");
+}
