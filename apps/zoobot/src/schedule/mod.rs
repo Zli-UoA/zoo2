@@ -504,6 +504,11 @@ fn range_before(t: &Text, s: usize) -> bool {
 
 /// 位置 `m` の直前が、日付の語で終わるか（「来月まで」「明日から」「12/31まで」。「総務まで」は違う）。
 fn date_ends_at(t: &Text, m: usize) -> bool {
+    // 日付の語と「から」「まで」の間の空白は読み飛ばす（「来月 まで」）。
+    let mut m = m;
+    while m > 0 && t.at(m - 1) == Some(' ') {
+        m -= 1;
+    }
     // 週・月・年だけの語（「来週まで」「年内まで」）。
     if modifier_before(t, m, Modifies::Period).is_some() {
         return true;

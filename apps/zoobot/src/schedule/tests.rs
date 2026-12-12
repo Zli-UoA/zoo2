@@ -1826,6 +1826,8 @@ fn body_then_datetime_matches_datetime_alone() {
         "明日(金) 9時",
         "next week at 9am",
         "来週 9時",
+        "来月 まで 毎日9時",
+        "明日  から 毎日9時",
         "明日（木）9時",
         "来月(金) 9時",
         "every monday next week at 9am",
@@ -3079,6 +3081,8 @@ fn repeated_spaces_read_as_one() {
         "every 2nd tuesday",
         "tonight at 1am",
         "daily for 2 weeks",
+        "来月 まで 毎日 9時",
+        "毎日 9時 来月 まで",
         "every day 3 times",
         "in the evening",
         "every weekday at 9am",
@@ -3095,6 +3099,68 @@ fn repeated_spaces_read_as_one() {
             };
             if !same {
                 failures.push(format!("{input:?}: {many:?} / 空白 1 つ: {one:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------- 13 回目のレビューで見つかった境界
+
+/// 繰り返しの開始・終了の指定は、日付・「から」「まで」・繰り返しの間の空白（なし・1 つ・複数・全角）によらず
+/// `Unsupported(RepeatRange)`。期限のない繰り返しにしない。
+#[test]
+fn repeat_range_with_any_spacing() {
+    let dates = [
+        "来月",
+        "明日",
+        "来週",
+        "今月",
+        "12/31",
+        "12月31日",
+        "月曜",
+        "来週月曜",
+        "年末",
+        "年内",
+    ];
+    let words = ["から", "まで", "より", "以降"];
+    let recurs = ["毎日9時", "毎週月曜", "毎朝", "every day at 9am"];
+    let spaces = ["", " ", "  ", "\u{3000}"];
+    let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
+    let mut failures = Vec::new();
+    for d in dates {
+        for w in words {
+            for s1 in spaces {
+                for s2 in spaces {
+                    for r in recurs {
+                        // 前に開始・終了: 「来月 まで 毎日9時」
+                        let before = format!("水やり {d}{s1}{w}{s2}{r}");
+                        if r.is_ascii() && s2.is_empty() {
+                            continue;
+                        }
+                        if p(&before) != Err(u.clone()) {
+                            failures.push(format!("{before:?}: {:?}", p(&before)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 後ろに期限: 「毎日9時 来月 まで」
+    for r in ["毎日9時", "毎週月曜", "毎朝"] {
+        for d in ["来月", "来週", "12/31", "月末"] {
+            for s1 in spaces {
+                for s2 in &spaces[1..] {
+                    let after = format!("水やり {r}{s2}{d}{s1}まで");
+                    if p(&after) != Err(u.clone()) {
+                        failures.push(format!("{after:?}: {:?}", p(&after)));
+                    }
+                }
             }
         }
     }
