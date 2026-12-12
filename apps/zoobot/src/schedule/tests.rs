@@ -1072,6 +1072,9 @@ const BASES: &[&str] = &[
     "2027-10-03T01:00:00+10:00[Australia/Sydney]",
     "2027-03-28T00:30:00+00:00[Europe/London]",
     "2026-12-16T10:30:15+00:00[UTC]",
+    // 秒未満を含む基準時刻（間隔の繰り返しの初回が秒未満を持つ）。
+    "2026-12-16T10:30:15.5+09:00[Asia/Tokyo]",
+    "2026-12-16T23:59:59.999999999+09:00[Asia/Tokyo]",
 ];
 
 /// 部品を組み合わせた入力。
@@ -1818,6 +1821,8 @@ fn body_then_datetime_matches_datetime_alone() {
         "every morning at 8am and every evening at 6pm",
         "every day at 9am, noon, and 5pm",
         "every day at 9am&5pm",
+        "on mondays at 9am",
+        "mondays and thursdays at 9am",
         "毎週月曜 と 水曜 9時",
         "every monday & wednesday at 9am",
         "毎朝7時と毎晩10時",
@@ -2463,6 +2468,14 @@ fn listed_weekdays_with_every_connector() {
                 weekly(1, &[Monday, Wednesday]),
             ),
             (
+                format!("standup on mondays{c}wednesdays at 9am"),
+                weekly(1, &[Monday, Wednesday]),
+            ),
+            (
+                format!("standup mondays{c}wednesday{c}fridays at 9am"),
+                weekly(1, &[Monday, Wednesday, Friday]),
+            ),
+            (
                 format!("standup every 2 weeks on monday{c}wednesday{c}friday at 9am"),
                 weekly(2, &[Monday, Wednesday, Friday]),
             ),
@@ -2514,4 +2527,85 @@ fn time_ranges_with_every_connector_are_not_end_only() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ---------------------------------------------------------------- 10 回目のレビューで見つかった境界
+
+/// 複数形の曜日（「on Mondays」）は毎週の繰り返し。単数形（「on Monday」）は今までどおり次のその曜日 1 回。
+#[test]
+fn plural_weekdays_are_weekly() {
+    use Weekday::*;
+    assert_repeat(&[
+        (
+            "standup on Mondays at 9am",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00", "2026-12-28 09:00"],
+            "standup",
+        ),
+        (
+            "standup Mondays at 9am",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00", "2026-12-28 09:00"],
+            "standup",
+        ),
+        (
+            "standup on mondays and thursdays at 9am",
+            weekly(1, &[Monday, Thursday]),
+            &["2026-12-17 09:00", "2026-12-21 09:00"],
+            "standup",
+        ),
+        (
+            "gym on Saturdays",
+            weekly(1, &[Saturday]),
+            &["2026-12-19 09:00", "2026-12-26 09:00"],
+            "gym",
+        ),
+    ]);
+    assert_once(&[
+        ("standup on Monday at 9am", "2026-12-21 09:00", "standup"),
+        ("standup monday at 9am", "2026-12-21 09:00", "standup"),
+    ]);
+}
+
+/// 間隔の繰り返しの次回は、秒未満まで含めて数える（初回 09:00:00.500 なら、09:15:00.100 の次は 09:15:00.500）。
+#[test]
+fn interval_next_after_counts_subseconds() {
+    let tz = TimeZone::get("Asia/Tokyo").unwrap();
+    let base = zoned("2026-12-16T09:00:00+09:00[Asia/Tokyo]").timestamp();
+    let ns = |n: i64| {
+        base.checked_add(jiff::SignedDuration::from_nanos(n))
+            .unwrap()
+    };
+    const S: i64 = 1_000_000_000;
+    for first_ns in [0, 1, S / 2, S - 1, 59 * S + S / 2] {
+        for minutes in [15u32, 60, 1440] {
+            let step = i64::from(minutes) * 60 * S;
+            let first = ns(first_ns).to_zoned(tz.clone());
+            let r = Recurrence::new(Rule::Interval { minutes }, None, first).unwrap();
+            for k in 0..3i64 {
+                let occ = first_ns + k * step;
+                for after in [
+                    occ - S / 2,
+                    occ - 1,
+                    occ,
+                    occ + 1,
+                    occ + S / 2,
+                    occ + step - 1,
+                ] {
+                    if after < first_ns {
+                        continue;
+                    }
+                    // 期待: after より後の最初の回。
+                    let n = (after - first_ns).div_euclid(step) + 1;
+                    let want = ns(first_ns + n * step);
+                    let got = r.next_after(ns(after)).map(|z| z.timestamp());
+                    assert_eq!(
+                        got,
+                        Some(want),
+                        "first+{first_ns}ns every {minutes}min after +{after}ns"
+                    );
+                }
+            }
+        }
+    }
 }
