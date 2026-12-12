@@ -334,6 +334,35 @@ async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn stopping_saves_unsaved_credentials_even_while_the_retry_holds_the_lock() {
+    stop_with_unsaved_credentials_and_a_locked_row(
+        Duration::from_millis(200),
+        Duration::from_millis(500),
+    )
+    .await;
+}
+
+/// 停止のときの最後の保存が行ロックを待ち、ロックが 1 回の待ちの上限（`lock_timeout` の 5 秒）より後
+/// （待ち始めから 6 秒後）に外れても、停止の期限（10 秒）のうちなら試し直して保存し終える。保存のやり直しのタスクは
+/// 動かさない（間隔を長くする）ので、行ロックを待つのは最後の保存だけになる（ほかの待ちの後ろに並ぶと、
+/// 待ちが 2 段になって 1 回の試みが 5 秒を超えて続くため）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn the_final_save_retries_until_the_stop_deadline() {
+    stop_with_unsaved_credentials_and_a_locked_row(
+        Duration::from_secs(600),
+        Duration::from_secs(6),
+    )
+    .await;
+}
+
+/// 保存できていない資格情報を作り、行をロックしたまま止め、保存が行ロックを待ち始めてから
+/// `release_after` 後にロックを外す。
+/// 止まった後の DB に、新しい資格情報が保存されていることを確かめる。`unsaved_retry` は保存のやり直しの
+/// 間隔。
+async fn stop_with_unsaved_credentials_and_a_locked_row(
+    unsaved_retry: Duration,
+    release_after: Duration,
+) {
     let (socket_url, _) = socket_server().await;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -406,7 +435,7 @@ async fn stopping_saves_unsaved_credentials_even_while_the_retry_holds_the_lock(
 
     let mut config = common::config(&server.uri(), &database, None);
     config.shutdown_grace = Duration::from_secs(10);
-    config.unsaved_retry = Duration::from_millis(200);
+    config.unsaved_retry = unsaved_retry;
     let shutdown = CancellationToken::new();
     let running = zoobot::start(config, shutdown.clone()).await.unwrap();
     let addr = running.http_addr;
@@ -431,8 +460,26 @@ async fn stopping_saves_unsaved_credentials_even_while_the_retry_holds_the_lock(
         .unwrap();
     tokio::time::sleep(Duration::from_millis(600)).await;
     shutdown.cancel();
-    // 停止の途中で行ロックを外す（DB は直っている）。
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 停止の途中で、保存が行ロックを待ち始めてから `release_after` 後に行ロックを外す（DB は直っている）。
+    // 停止は ACK の待ちなどの後に最後の保存を始めるので、待ち始めを DB の待ちの一覧で確かめる。
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the save waits for the row lock");
+    tokio::time::sleep(release_after).await;
     holder.rollback().await.unwrap();
     tokio::time::timeout(Duration::from_secs(20), running.wait())
         .await
