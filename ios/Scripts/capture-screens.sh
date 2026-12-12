@@ -29,7 +29,8 @@ unset DEVELOPER_DIR SDKROOT
 
 udid="$(/usr/bin/xcrun simctl list devices available -j | node "$ios/Scripts/pick-simulator.mjs" "${IOS_CAPTURE_DESTINATION:-}")"
 
-# 撮影のたびに時計や電池の表示が変わらないように、状態バーを固定する。終了時（失敗時を含む）に元へ戻す。
+# 撮影のたびに時計や電池の表示が変わらないように、状態バーを固定する。終了時（失敗時を含む）に固定を解除する。
+# simctl は既存の固定を読み出して戻せないため、撮影前に別の固定をしていた場合も、その固定ごと解除する。
 /usr/bin/xcrun simctl boot "$udid" 2>/dev/null || true
 /usr/bin/xcrun simctl bootstatus "$udid" -b
 trap '/usr/bin/xcrun simctl status_bar "$udid" clear || true' EXIT
@@ -74,6 +75,13 @@ for name in "${names[@]}"; do
     exit 1
   fi
 done
+# 置き換えは 2 段階で行う。まず 8 枚すべてを出力先の一時ディレクトリーへコピーし、権限を整える。
+# ここで失敗しても、出力先の画像は変わらない。
+# 次に、既存の画像（リンクならリンクそのもの）を退避ディレクトリーへ移してから新しい画像を置く。
+# 途中で失敗したら（変更禁止のフラグなど）、置いた画像を消して退避した画像を戻し、失敗前の一式に戻す。
+# どちらも出力先と同じディレクトリーの下に作るので、移動は名前の置き換えで済み、リンク先は書き換えない。
+fresh="$(mktemp -d "$out/.capture-new.XXXXXX")"
+backup="$(mktemp -d "$out/.capture-old.XXXXXX")"
 # 新しく作る画像の権限は、実行者の umask に従う。
 new_mode="$(printf '%o' $(( 0666 & ~$(umask) )))"
 for name in "${names[@]}"; do
@@ -81,14 +89,44 @@ for name in "${names[@]}"; do
   # 既存の画像（リンクならリンク先）の権限を引き継ぐ。stat は GNU と BSD（macOS）で書式の指定が違う。
   mode="$new_mode"
   if [[ -f "$dest" ]]; then
-    mode="$(stat -L -c %a "$dest" 2>/dev/null || stat -L -f %Lp "$dest")"
+    mode="$(stat -L -c %a "$dest" 2>/dev/null || stat -L -f %Lp "$dest")" || mode=""
   fi
-  # 同じディレクトリーの一時ファイルにコピーしてから名前を置き換える。
-  # 出力先の同名ファイルがシンボリックリンクでも、リンク先は書き換えない。
-  tmp="$(mktemp "$out/.$name.XXXXXX")"
-  cp "$stage/$name.png" "$tmp"
-  chmod "$mode" "$tmp"
-  mv -f "$tmp" "$dest"
+  if [[ -z "$mode" ]] || ! cp "$stage/$name.png" "$fresh/$name.png" || ! chmod "$mode" "$fresh/$name.png"; then
+    rm -rf "$fresh" "$backup"
+    echo "出力先に画像を用意できませんでした（${name}.png）。出力先は変えていません。" >&2
+    exit 1
+  fi
 done
+
+# 置き換えた画像の名前（戻すときに使う）。空の配列は macOS の bash 3.2 の set -u でも扱えるように展開する。
+moved=()
+placed=()
+restore() {
+  local name failed=0
+  for name in ${placed[@]+"${placed[@]}"}; do
+    rm -f "$out/$name.png" || failed=1
+  done
+  for name in ${moved[@]+"${moved[@]}"}; do
+    mv -f "$backup/$name.png" "$out/$name.png" || failed=1
+  done
+  rm -rf "$fresh"
+  if [[ "$failed" -eq 0 ]]; then
+    rmdir "$backup" 2>/dev/null || rm -rf "$backup"
+    echo "出力先の画像を置き換えられなかったため、元の画像に戻しました（${1}.png）。" >&2
+  else
+    echo "出力先の画像を置き換えられず、元に戻すことにも失敗しました（${1}.png）。元の画像: $backup" >&2
+  fi
+  exit 1
+}
+for name in "${names[@]}"; do
+  dest="$out/$name.png"
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    mv "$dest" "$backup/$name.png" || restore "$name"
+    moved+=("$name")
+  fi
+  mv "$fresh/$name.png" "$dest" || restore "$name"
+  placed+=("$name")
+done
+rm -rf "$fresh" "$backup"
 rm -rf "$stage"
 echo "撮影した画像: ${#names[@]} 枚（${out}）"
