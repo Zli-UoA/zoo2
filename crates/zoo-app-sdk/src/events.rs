@@ -1,6 +1,6 @@
 //! イベントの受信: 重複排除（`dispatch`）と WebSocket での受信・ACK・再接続（`connect`）。
 
-use crate::client::ZooApp;
+use crate::client::{Inner, ZooApp};
 use crate::error::{BoxError, Error, Result, SharedError};
 use crate::types::{AppEvent, Delivery};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -18,9 +18,10 @@ use tokio_util::sync::CancellationToken;
 const SEEN_LIMIT: usize = 1000;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// 届くものが無い間に ping を送る間隔。サーバーは ping に pong を返す。
+/// 接続中に ping を送る間隔。サーバーは ping に pong を返す。
 const PING_INTERVAL: Duration = Duration::from_secs(30);
-/// この間なにも届かなければ（pong も含む）、切れたとみなして接続し直す。
+/// 最後に届いてからこの間なにも届かなければ（pong も含む）、切れたとみなして接続し直す。
+/// ping の間隔とは別に、期限の時刻で判定する。
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// 再起動をまたいでイベントの重複を除く、永続の記録（TypeScript の SDK の `EventStore`）。
@@ -65,10 +66,77 @@ fn shared(error: BoxError) -> SharedError {
     SharedError(Arc::from(error))
 }
 
+/// 処理中の予約。落とすと（成功・失敗・panic のどれでも）予約を外し、成功なら処理済みとして覚える。
+/// 外すのと覚えるのを 1 つのロックの中で行い、どちらにも無い隙間を作らない。
+struct InFlight {
+    inner: Arc<Inner>,
+    key: String,
+    succeeded: bool,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let mut dedup = self
+            .inner
+            .dedup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        dedup.in_flight.remove(&self.key);
+        if self.succeeded {
+            dedup.remember(std::mem::take(&mut self.key));
+        }
+    }
+}
+
+/// 1 件の処理の本体: 処理済みの確認、`EventStore` の確認、ハンドラー、`EventStore` への記録。
+async fn process<F, Fut, E>(
+    inner: &Inner,
+    key: &str,
+    event: AppEvent,
+    handler: F,
+) -> std::result::Result<(), Failure>
+where
+    F: FnOnce(AppEvent) -> Fut,
+    Fut: Future<Output = std::result::Result<(), E>>,
+    E: Into<BoxError>,
+{
+    let seen = inner
+        .dedup
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .seen
+        .contains(key);
+    if seen {
+        return Ok(());
+    }
+    if let Some(store) = &inner.event_store
+        && store
+            .has(key)
+            .await
+            .map_err(|e| Failure::Store(shared(e)))?
+    {
+        return Ok(());
+    }
+    handler(event)
+        .await
+        .map_err(|e| Failure::Handler(shared(e.into())))?;
+    if let Some(store) = &inner.event_store {
+        store
+            .mark(key)
+            .await
+            .map_err(|e| Failure::Store(shared(e)))?;
+    }
+    Ok(())
+}
+
 impl ZooApp {
     /// 1 件の配信を処理する。同じイベント ID の処理は、このクライアントの中で 1 つにまとめる
     /// （同時に届いたものは同じ結果を待つ）。直近 1,000 件と `EventStore` で処理済みのものは、
     /// ハンドラーを呼ばずに成功を返す。HTTP で受けた配信にも使える。
+    ///
+    /// 処理は tokio のタスクで行うので、返る `Future` を途中で捨ててもハンドラーは最後まで動き、
+    /// 成功すれば処理済みとして覚える。ハンドラーが panic したときは [`Error::Handler`] を返し、
+    /// 再送では処理し直す。tokio のランタイムの中で呼ぶ。
     pub async fn dispatch<F, Fut, E>(&self, delivery: &Delivery, handler: F) -> Result<()>
     where
         F: FnOnce(AppEvent) -> Fut + Send + 'static,
@@ -89,46 +157,31 @@ impl ZooApp {
                 Some(pending) => pending.clone(),
                 None => {
                     // 永続の記録を読む前に ID を予約する（遅い・失敗した読み取りも共有する）。
+                    // 予約の解除はタスクの中のガードが行うので、呼び出し側が捨てられても、
+                    // ハンドラーが panic しても残らない。ロックを持ったまま予約するので、
+                    // タスクが先に終わっても解除が予約より先になることはない。
                     let inner = self.inner.clone();
                     let event = delivery.event.clone();
                     let key = id.clone();
-                    let pending = async move {
-                        let result = async {
-                            let seen = inner
-                                .dedup
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .seen
-                                .contains(&key);
-                            if seen {
-                                return Ok(());
-                            }
-                            if let Some(store) = &inner.event_store
-                                && store
-                                    .has(&key)
-                                    .await
-                                    .map_err(|e| Failure::Store(shared(e)))?
-                            {
-                                return Ok(());
-                            }
-                            handler(event)
-                                .await
-                                .map_err(|e| Failure::Handler(shared(e.into())))?;
-                            if let Some(store) = &inner.event_store {
-                                store
-                                    .mark(&key)
-                                    .await
-                                    .map_err(|e| Failure::Store(shared(e)))?;
-                            }
-                            Ok(())
-                        }
-                        .await;
-                        let mut dedup = inner.dedup.lock().unwrap_or_else(PoisonError::into_inner);
-                        if result.is_ok() {
-                            dedup.remember(key.clone());
-                        }
-                        dedup.in_flight.remove(&key);
+                    let task = tokio::spawn(async move {
+                        let mut guard = InFlight {
+                            inner: inner.clone(),
+                            key: key.clone(),
+                            succeeded: false,
+                        };
+                        let result = process(&inner, &key, event, handler).await;
+                        guard.succeeded = result.is_ok();
                         result
+                    });
+                    let pending = async move {
+                        task.await.unwrap_or_else(|error| {
+                            let message = if error.is_panic() {
+                                "event handler panicked"
+                            } else {
+                                "event handler was aborted"
+                            };
+                            Err(Failure::Handler(shared(message.into())))
+                        })
                     }
                     .boxed()
                     .shared();
@@ -213,11 +266,9 @@ impl ZooApp {
                     return Ok(());
                 }
                 Some(ack) = ack_rx.recv() => sink.send(Message::Text(ack.into())).await?,
-                _ = ping.tick() => {
-                    if last_frame.elapsed() >= IDLE_TIMEOUT {
-                        return Err(Error::SocketTimeout);
-                    }
-                    sink.send(Message::Ping(Default::default())).await?;
+                _ = ping.tick() => sink.send(Message::Ping(Default::default())).await?,
+                _ = tokio::time::sleep_until(last_frame + IDLE_TIMEOUT) => {
+                    return Err(Error::SocketTimeout);
                 }
                 frame = stream.next() => {
                     last_frame = Instant::now();
@@ -225,8 +276,7 @@ impl ZooApp {
                         None | Some(Ok(Message::Close(_))) => return Ok(()),
                         Some(Err(error)) => return Err(error.into()),
                         Some(Ok(Message::Text(text))) => {
-                            // hello・goodbye・presence などの制御は配信ではないので読み飛ばす。
-                            let Ok(delivery) = serde_json::from_str::<Delivery>(&text) else {
+                            let Some(delivery) = read_delivery(&text) else {
                                 continue;
                             };
                             let app = self.clone();
@@ -254,6 +304,34 @@ impl ZooApp {
     }
 }
 
+/// 届いた文字のフレームを配信として読む。hello・goodbye・presence などの制御は配信ではないので
+/// 読み飛ばす。`delivery_id` があるのに配信として読めないもの（Zoo との形の食い違い）は、ACK できず
+/// 再送が続くので警告を出す。本文や読み取りのエラーの文は秘密の値を含みうるので出さない。
+fn read_delivery(text: &str) -> Option<Delivery> {
+    let value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(
+                category = ?error.classify(),
+                "Zoo sent a WebSocket frame that is not JSON; ignoring it"
+            );
+            return None;
+        }
+    };
+    let delivery_id = value.get("delivery_id")?.as_str().map(str::to_owned);
+    match serde_json::from_value::<Delivery>(value) {
+        Ok(delivery) => Some(delivery),
+        Err(error) => {
+            tracing::warn!(
+                delivery_id = delivery_id.as_deref().unwrap_or("<not a string>"),
+                category = ?error.classify(),
+                "Zoo sent a delivery this SDK could not read; it is not acknowledged"
+            );
+            None
+        }
+    }
+}
+
 /// 待ち時間を半分〜そのままの範囲でずらし、多数の App が同時に接続し直さないようにする。
 fn jitter(base: Duration) -> Duration {
     let fraction = (uuid::Uuid::new_v4().as_u128() % 1000) as f64 / 1000.0;
@@ -270,6 +348,13 @@ mod tests {
             let wait = jitter(Duration::from_secs(10));
             assert!(wait >= Duration::from_secs(5) && wait <= Duration::from_secs(10));
         }
+    }
+
+    #[test]
+    fn reads_deliveries_and_skips_control_frames() {
+        assert!(read_delivery(r#"{"type":"hello","version":1}"#).is_none());
+        assert!(read_delivery("not json").is_none());
+        assert!(read_delivery(r#"{"delivery_id":"d","ack_token":"secret"}"#).is_none());
     }
 
     #[test]

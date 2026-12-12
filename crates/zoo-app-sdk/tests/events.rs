@@ -99,6 +99,66 @@ async fn deduplicates_concurrent_deliveries_and_retries_failed_handlers() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn a_dropped_dispatch_lets_the_handler_finish() {
+    let app = app("https://zoo.example");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let event = delivery("dropped", "d1", "a1");
+    let handler = {
+        let calls = calls.clone();
+        move |_: AppEvent| async move {
+            release_rx.await.unwrap();
+            calls.fetch_add(1, Ordering::SeqCst);
+            done_tx.send(()).unwrap();
+            Ok::<_, BoxError>(())
+        }
+    };
+    // ハンドラーの途中で呼び出し側を捨てる（接続の終了・HTTP の要求の取り消しなど）。
+    let dropped =
+        tokio::time::timeout(Duration::from_millis(50), app.dispatch(&event, handler)).await;
+    assert!(dropped.is_err());
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), done_rx)
+        .await
+        .expect("the handler runs to completion")
+        .unwrap();
+    // 処理済みとして覚えているので、再送ではハンドラーを呼ばない（処理中に残っていれば待ち続ける）。
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.dispatch(&event, counting(&calls)),
+    )
+    .await
+    .expect("the redelivery does not wait for a dropped dispatch")
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_panicking_handler_fails_the_delivery_and_permits_a_retry() {
+    let app = app("https://zoo.example");
+    let event = delivery("panics", "d1", "a1");
+    let panicked = app
+        .dispatch(&event, |_| async {
+            if true {
+                panic!("handler bug");
+            }
+            Ok::<_, BoxError>(())
+        })
+        .await;
+    assert!(matches!(panicked, Err(Error::Handler(_))), "{panicked:?}");
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.dispatch(&event, counting(&calls)),
+    )
+    .await
+    .expect("the redelivery is not stuck on the panicked dispatch")
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 /// `has` の回数を数える記録。`fail_first` なら 1 回目の読み取りを、少し待ってから失敗させる。
 /// 2 回目以降の読み取りは遅れて古い値（false）を返す（同じイベントの処理を共有していれば呼ばれない）。
 struct CountingStore {
@@ -465,4 +525,57 @@ async fn cancellation_stops_reconnecting() {
         (2..=4).contains(&attempts),
         "backs off between attempts: {attempts}"
     );
+}
+
+/// 時間を止めたランタイムで、何も返さない（ping にも pong を返さない）サーバーとの接続が、
+/// 最後に届いてから 75 秒で切れたとみなされ、接続し直すことを確かめる。
+#[tokio::test(start_paused = true)]
+async fn reconnects_when_nothing_arrives_for_the_idle_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket_url = format!("ws://{}/socket", listener.local_addr().unwrap());
+    let (accepted_tx, mut accepted) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(
+                json!({"type":"hello","version":1}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+            let _ = accepted_tx.send(tokio::time::Instant::now());
+            // 読まずに持ち続ける（ping に pong を返さない）。
+            held.push(ws);
+        }
+    });
+    let tickets = ticket_server(&socket_url, 200).await;
+    // 止めた時間は、実際の通信を待つ間にも次の時刻へ進む。HTTP の時間制限・接続の再利用の
+    // タイマーが時間を進めないよう、それらの無いクライアントを使う。
+    let http = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .pool_idle_timeout(None)
+        .build()
+        .unwrap();
+    let app = ZooApp::builder(tickets.uri(), Credentials::new("a", "r"))
+        .http_client(http)
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let task = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            app.connect(|_| async { Ok::<_, BoxError>(()) }, cancel)
+                .await
+        })
+    };
+    let first = accepted.recv().await.unwrap();
+    let second = accepted.recv().await.unwrap();
+    let gap = second - first;
+    // 75 秒の期限 + 再接続の待ち（0.25〜0.5 秒）。ping の間隔で判定すると 90 秒になる。
+    assert!(
+        gap >= Duration::from_secs(75) && gap < Duration::from_secs(77),
+        "{gap:?}"
+    );
+    cancel.cancel();
+    task.await.unwrap().unwrap();
 }

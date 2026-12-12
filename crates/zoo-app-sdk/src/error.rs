@@ -59,7 +59,8 @@ pub enum Error {
     /// Zoo が失敗の応答を返した。
     #[error(transparent)]
     Api(Box<ZooError>),
-    /// 更新した資格情報の保存（`save_credentials`）に失敗した。更新結果は使わない。
+    /// 更新した資格情報の保存（`save_credentials`）に失敗した。更新した資格情報はメモリでは使い続け、
+    /// 保存は次の API 呼び出しでやり直す。この呼び出しは更新後の資格情報で送り直していないので、同じ内容でやり直してよい。
     #[error("could not save refreshed app credentials")]
     SaveCredentials(#[source] BoxError),
     /// 通信に失敗した（URL は含めない）。

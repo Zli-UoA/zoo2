@@ -188,22 +188,73 @@ async fn a_cancelled_request_does_not_abandon_the_single_use_refresh() {
 }
 
 #[tokio::test]
-async fn does_not_use_refreshed_credentials_that_could_not_be_saved() {
+async fn keeps_refreshed_credentials_that_could_not_be_saved_and_retries_the_save() {
     let server = MockServer::start().await;
+    // 更新は単回使用なので、2 回目の呼び出しで更新し直してはいけない。
     mount_refresh(&server, Duration::ZERO, 1).await;
     mount_messages(&server).await;
-    let app = ZooApp::builder(server.uri(), old())
-        .save_credentials(|_| async { Err::<(), _>(std::io::Error::other("disk full")) })
-        .build()
-        .unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let saved = Arc::new(Mutex::new(None));
+    let app = {
+        let (attempts, saved) = (attempts.clone(), saved.clone());
+        ZooApp::builder(server.uri(), old())
+            .save_credentials(move |credentials| {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                let saved = saved.clone();
+                async move {
+                    // 1 回目（更新の直後）と 2 回目（次の呼び出しでのやり直し）は失敗する。
+                    if attempt < 2 {
+                        return Err(std::io::Error::other("disk full"));
+                    }
+                    *saved.lock().unwrap() = Some(credentials);
+                    Ok(())
+                }
+            })
+            .build()
+            .unwrap()
+    };
 
     let error = app
-        .post_message(PostMessage::new("c", "hello"))
+        .post_message(PostMessage::new("c", "first").with_id("first"))
         .await
         .unwrap_err();
     assert!(matches!(error, Error::SaveCredentials(_)), "{error:?}");
-    assert_eq!(app.credentials(), old());
     assert!(!format!("{error} {error:?}").contains("rotated"));
+    assert_eq!(app.credentials().access_token, "new");
+    assert_eq!(app.credentials().refresh_token, "rotated");
+
+    // 保存のやり直しが失敗しても、呼び出しは新しい資格情報で成功する。
+    let second = app
+        .post_message(PostMessage::new("c", "second"))
+        .await
+        .unwrap();
+    assert!(uuid_like(&second.id));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(saved.lock().unwrap().is_none());
+
+    // その次の呼び出しで保存できる。保存できた後はやり直さない。
+    app.post_message(PostMessage::new("c", "third"))
+        .await
+        .unwrap();
+    app.post_message(PostMessage::new("c", "fourth"))
+        .await
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(saved.lock().unwrap().clone().unwrap(), app.credentials());
+
+    let authorizations: Vec<_> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/messages")
+        .map(|r| r.headers["authorization"].to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        authorizations,
+        ["Bearer old", "Bearer new", "Bearer new", "Bearer new"]
+    );
+    server.verify().await;
 }
 
 #[tokio::test]

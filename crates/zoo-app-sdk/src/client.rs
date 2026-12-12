@@ -27,7 +27,9 @@ pub(crate) struct Inner {
     pub(crate) base: String,
     pub(crate) http: reqwest::Client,
     credentials: RwLock<Credentials>,
-    /// 更新は単回使用なので、同時に 1 つだけ走らせる。
+    /// 更新できたが保存に失敗した資格情報。次の API 呼び出しで保存をやり直す。
+    unsaved: Mutex<Option<Credentials>>,
+    /// 更新は単回使用なので、同時に 1 つだけ走らせる（保存のやり直しも、この中で行う）。
     refresh_lock: tokio::sync::Mutex<()>,
     save: Option<Arc<SaveFn>>,
     pub(crate) event_store: Option<Arc<dyn EventStore>>,
@@ -66,7 +68,11 @@ impl fmt::Debug for ZooAppBuilder {
 }
 
 impl ZooAppBuilder {
-    /// 更新した資格情報を保存する処理。失敗すると、更新した資格情報を使わずにエラーを返す。
+    /// 更新した資格情報を保存する処理。
+    ///
+    /// 更新した資格情報は、保存の成否にかかわらずメモリに反映する（古いリフレッシュトークンは
+    /// 更新で使い切っているため）。保存に失敗すると、更新のきっかけになった呼び出しは
+    /// [`Error::SaveCredentials`] を返し、保存は次の API 呼び出しの前にやり直す。
     pub fn save_credentials<F, Fut, E>(mut self, save: F) -> Self
     where
         F: Fn(Credentials) -> Fut + Send + Sync + 'static,
@@ -113,6 +119,7 @@ impl ZooAppBuilder {
                 base: self.base_url.trim_end_matches('/').to_owned(),
                 http,
                 credentials: RwLock::new(self.credentials),
+                unsaved: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 save: self.save,
                 event_store: self.event_store,
@@ -155,6 +162,7 @@ impl ZooApp {
             return Err(Error::Invalid("an API path starting with / is required"));
         }
         let url = format!("{}/api/apps/v1{path}", self.inner.base);
+        self.retry_save().await;
         for attempt in 0..ATTEMPTS {
             let access = self.inner.current().access_token;
             let mut request = self
@@ -193,6 +201,19 @@ impl ZooApp {
         tokio::spawn(async move { inner.refresh(&used_access).await })
             .await
             .map_err(|_| Error::RefreshAborted)?
+    }
+
+    /// 前の更新で保存に失敗した資格情報があれば、保存をやり直す。失敗しても呼び出しは続ける
+    /// （メモリの資格情報は有効なので）。次の呼び出しでまたやり直す。
+    async fn retry_save(&self) {
+        if self.inner.pending_save().is_none() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let saved = tokio::spawn(async move { inner.retry_save().await }).await;
+        if let Ok(Err(error)) = saved {
+            tracing::warn!(error = %error, "Could not save refreshed Zoo app credentials; retrying on the next request");
+        }
     }
 
     /// 接続の確認（`GET /auth`）。
@@ -283,6 +304,7 @@ impl ZooApp {
     /// Shape（Electric の読み取り）を 1 回読む。401 では 1 回だけ更新してやり直す。
     pub async fn shape(&self, shape: Shape, params: &[(&str, &str)]) -> Result<reqwest::Response> {
         let url = format!("{}/api/apps/v1/shapes/{}", self.inner.base, shape.as_str());
+        self.retry_save().await;
         for attempt in 0..2 {
             let access = self.inner.current().access_token;
             let response = self
@@ -338,16 +360,48 @@ impl Inner {
             return Err(api_error(response, "Could not refresh app credentials").await);
         }
         let credentials: Credentials = response.json().await.map_err(Error::http)?;
-        if let Some(save) = &self.save {
-            save(credentials.clone())
-                .await
-                .map_err(Error::SaveCredentials)?;
-        }
+        // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
         *self
             .credentials
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = credentials;
+            .unwrap_or_else(PoisonError::into_inner) = credentials.clone();
+        self.set_pending_save(None);
+        self.save(credentials).await
+    }
+
+    fn pending_save(&self) -> Option<Credentials> {
+        self.unsaved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_pending_save(&self, credentials: Option<Credentials>) {
+        *self.unsaved.lock().unwrap_or_else(PoisonError::into_inner) = credentials;
+    }
+
+    /// 保存する。失敗したら、次の呼び出しでやり直すために残す。
+    async fn save(&self, credentials: Credentials) -> Result<()> {
+        let Some(save) = &self.save else {
+            return Ok(());
+        };
+        if let Err(error) = save(credentials.clone()).await {
+            self.set_pending_save(Some(credentials));
+            return Err(Error::SaveCredentials(error));
+        }
         Ok(())
+    }
+
+    async fn retry_save(&self) -> Result<()> {
+        let _guard = self.refresh_lock.lock().await;
+        // 待っている間に、別の呼び出しが保存し直したか、さらに更新していれば何もしない。
+        match self.pending_save() {
+            Some(credentials) => {
+                self.set_pending_save(None);
+                self.save(credentials).await
+            }
+            None => Ok(()),
+        }
     }
 }
 
