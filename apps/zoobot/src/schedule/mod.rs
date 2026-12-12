@@ -203,11 +203,12 @@ fn run(t: &Text, start: usize) -> Option<Run> {
     let mut err = None;
     let mut last: Vec<Tok> = Vec::new();
     while let Some((toks, e)) = token(t, i) {
-        // 「毎日9時、夕方」: 時刻の後に、区切りを挟んで時刻を決める語が続く（時刻の列挙）。
+        // 「毎日9時、夕方」「毎日 夕方、9時」: 時刻を決めた後に、区切りを挟んで時刻を決める語が続く（時刻の列挙）。
+        // 区切りを挟まない「今夜9時」「夕方 5時」は、時間帯を時刻で詳しくしたもの。
         let listed = found && t.lit_any(t.skip_ws(end), &["、", ","]).is_some();
-        if listed && spec.has_time() && fixes_time(&toks) {
+        if listed && spec.fixes_time() && fixes_time(&toks) {
             err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
-            end = time_chain_end(t, e);
+            end = time_chain_end(t, item_end(t, i, e));
             break;
         }
         let mut next = spec;
@@ -228,7 +229,7 @@ fn run(t: &Text, start: usize) -> Option<Run> {
             // 「毎日9時、17時」: 区切りで続く 2 つ目の時刻。続く時刻の終わりまでを並びとする。
             if spec.has_time() && toks.iter().any(|x| matches!(x, Tok::Time(_))) {
                 err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
-                end = time_chain_end(t, e);
+                end = time_chain_end(t, item_end(t, i, e));
                 break;
             }
             // 「毎日 明日から」: 繰り返しに、開始・終了の日付が続く。対応しない指定の終わりまでを並びとする。
@@ -328,7 +329,31 @@ fn fixes_time(toks: &[Tok]) -> bool {
         .any(|x| matches!(x, Tok::Time(_) | Tok::Part(_)))
 }
 
+/// 列挙の項目（`i` から始まり、最初の語が `e` で終わる）の終わり。項目は、そこから始まる日時の語の並び
+/// （「every evening at 6pm」「夕方6時」）で、組み合わせられない語か、次の区切り「、」「,」の手前で終わる。
+/// 長い列挙でも再帰しないよう、`run` を使わずに読む。
+fn item_end(t: &Text, i: usize, e: usize) -> usize {
+    let start = i;
+    let mut spec = Spec::default();
+    let mut end = i;
+    let mut i = i;
+    while let Some((toks, e)) = token(t, i) {
+        if end > start && t.lit_any(t.skip_ws(end), &["、", ","]).is_some() {
+            break;
+        }
+        let mut next = spec;
+        if toks.iter().any(|x| matches!(next.add(*x), Ok(Err(_)))) {
+            break;
+        }
+        spec = next;
+        end = e;
+        i = separator(t, e);
+    }
+    end.max(e)
+}
+
 /// 時刻 `end` の後に「と」「、」「,」「and」で続く時刻の並びの終わり（続かなければ `end`）。
+/// 列挙の各項目は、時刻を決める語から始まる日時の並び全体（「every evening at 6pm」「夕方6時」）。
 fn time_chain_end(t: &Text, end: usize) -> usize {
     let mut j = end;
     loop {
@@ -339,8 +364,9 @@ fn time_chain_end(t: &Text, end: usize) -> usize {
         else {
             break;
         };
-        match token(t, t.skip_ws(e)) {
-            Some((toks, e)) if fixes_time(&toks) => j = e,
+        let k = t.skip_ws(e);
+        match token(t, k) {
+            Some((toks, e)) if fixes_time(&toks) => j = item_end(t, k, e),
             _ => break,
         }
     }

@@ -47,6 +47,11 @@ impl Spec {
         self.time.is_some()
     }
 
+    /// 時刻を決めているか（時刻、または単独で時刻を決める時間帯「夕方」「毎晩」）。
+    pub fn fixes_time(&self) -> bool {
+        self.time.is_some() || self.part.is_some()
+    }
+
     /// 日付・繰り返しを含むか（時刻・時間帯だけではない）。
     pub fn has_date_like(&self) -> bool {
         self.date.is_some() || self.recur.is_some() || self.weekday_check.is_some()
