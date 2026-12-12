@@ -166,6 +166,13 @@ describe("MessageRow", () => {
     expect(continued).toMatch(/datetime="2026-01-02T09:00:00\.000Z"/i);
   });
 
+  it("renders a post whose timestamp cannot be parsed", () => {
+    const item = buildItem({ created_at: "invalid" });
+    expect(() => render(item)).not.toThrow();
+    item.isGroupStart = false;
+    expect(render(item)).toContain("invalid");
+  });
+
   it("never displays a persistent touch toolbar", () => {
     const withoutActions = render(buildItem());
     expect(withoutActions).not.toContain("[@media(hover:none)]:flex");

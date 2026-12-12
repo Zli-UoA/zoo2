@@ -6,6 +6,7 @@ import { expect, screen, userEvent, within, waitFor } from "storybook/test";
 import { http, HttpResponse } from "msw";
 
 import { StoryShell } from "../../../.storybook/shell";
+import { setAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { LeftRail } from "./LeftRail";
 
 const meta = {
@@ -75,6 +76,18 @@ export const ProfileWithoutUserRow: Story = {
   }),
 };
 
+export const ProfileUnavailable: Story = {
+  parameters: {
+    collections: { ...storyCollections, users: [], channelUsers: [] },
+    msw: { handlers: [http.get("*/api/users/me", () => HttpResponse.json(null, { status: 503 }))] },
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const avatar = canvasElement.querySelector('[data-slot="avatar"]');
+    await expect(avatar).toHaveAttribute("title", "user-alice");
+    await expect(avatar?.querySelector('[data-slot="avatar-fallback"] svg')).toBeVisible();
+  }),
+};
+
 export const AboutZoo: Story = {
   beforeEach: () => {
     document.documentElement.dataset.zooBuildSha = "0123456789abcdef0123456789abcdef01234567";
@@ -116,4 +129,25 @@ export const AboutZooUnknownVersion: Story = {
       await expect(within(dialog).getByText("バージョン: 不明", { exact: true })).toBeVisible();
     });
   }),
+};
+
+export const UpdateAvailable: Story = {
+  beforeEach: () => {
+    setAppUpdateAvailable(true);
+    return () => setAppUpdateAvailable(false);
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const update = within(canvasElement).getByRole("button", {
+      name: "新しい版の画面があります - 再読み込み",
+    });
+    await expect(update).toBeVisible();
+    // 下側のグループで、設定リンクの上に並ぶ (ツアーのあるアプリ内ではツアーの上)。
+    const settings = within(canvasElement).getByRole("link", { name: "Zoo設定" });
+    await expect(update.compareDocumentPosition(settings)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  }),
+};
+
+export const UpdateAvailableMobile: Story = {
+  ...UpdateAvailable,
+  globals: { viewport: { value: "mobile" } },
 };

@@ -142,6 +142,25 @@ export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },
 };
 
+export const GroupedPastDay: Story = {
+  args: {
+    item: {
+      ...item,
+      isGroupStart: false,
+      message: { ...item.message, created_at: "2025-01-02T00:04:00.000Z" },
+    },
+  },
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    const time = await canvas.findByText(/^\d{2}:\d{2}$/);
+    // 日付は付けず、ホバー・フォーカスのときだけ出す。
+    await expect(getComputedStyle(time).opacity).toBe("0");
+    canvas.getByRole("button", { name: i18n.t("messages.more") }).focus();
+    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
+  }),
+};
+
 export const GroupedToday: Story = {
   render: (args) => {
     const today = new Date();
@@ -469,6 +488,14 @@ export const ActivityPubGrouped: Story = {
       message: { ...item.message, apub: true, apub_visibility: "public" },
     },
   },
+  // 連投の続きでは、連合の印だけを行の上に残し、時刻はアバターの列にホバーで出す。
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("img", { name: "ActivityPub" })).toBeVisible();
+    const time = canvasElement.querySelector("time")!;
+    await expect(canvasElement.querySelectorAll("time")).toHaveLength(1);
+    await expect(getComputedStyle(time).opacity).toBe("0");
+  }),
 };
 
 export const SensitiveAttachments: Story = {
