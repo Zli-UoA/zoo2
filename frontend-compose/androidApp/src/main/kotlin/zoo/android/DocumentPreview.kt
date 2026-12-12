@@ -286,6 +286,8 @@ internal fun DocumentPreview(
         state = when {
             failed -> DocumentViewerState.Failed
             document == null -> DocumentViewerState.Loading
+            // ページがないと報告された文書は、開けないものとして失敗の画面にする。
+            document.count <= 0 -> DocumentViewerState.Failed
             else -> DocumentViewerState.Ready(document.count)
         },
         ratio = { index -> document?.let { nullOnFailure { it.ratio(index) } } },

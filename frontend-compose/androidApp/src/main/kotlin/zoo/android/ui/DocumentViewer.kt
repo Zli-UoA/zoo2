@@ -220,28 +220,51 @@ private fun DocumentPages(
  */
 @Composable
 private fun PageBar(count: Int, list: LazyListState, colors: AndroidColors, modifier: Modifier) {
+    if (count <= 0) return
     val scope = rememberCoroutineScope()
-    val current = list.firstVisibleItemIndex.coerceIn(0, count - 1)
+    // ボタンや番号で選んだページ。最終ページのように上端まで寄せられないページでも、次の移動の基準にする。
+    // 手でスクロールしたら、見えている位置に合わせ直す。
+    var selected by remember { mutableIntStateOf(-1) }
+    var jumping by remember { mutableStateOf(false) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { if (it && !jumping) selected = -1 }
+    }
+    val current = (if (selected >= 0) selected else list.firstVisibleItemIndex).coerceIn(0, count - 1)
     var input by remember(current) { mutableStateOf((current + 1).toString()) }
     fun jump(index: Int) {
-        scope.launch { list.animateScrollToItem(index.coerceIn(0, count - 1)) }
+        val target = index.coerceIn(0, count - 1)
+        scope.launch {
+            jumping = true
+            selected = target
+            try { list.animateScrollToItem(target) } finally { jumping = false }
+        }
+    }
+    // 入力全体を確かめる。数字でなければ今の番号に戻し、範囲外なら 1〜総数に直した番号を欄に戻す。
+    fun commit() {
+        val number = input.trim().toIntOrNull()
+        val page = (number ?: (current + 1)).coerceIn(1, count)
+        input = page.toString()
+        if (number != null) jump(page - 1)
     }
     val previousLabel = androidLabel("attachments.previousPage", "前のページ")
     val nextLabel = androidLabel("attachments.nextPage", "次のページ")
     val pageLabel = androidLabel("attachments.pageNumber", "ページ番号")
+    val active = colors.background
+    // 押せない矢印は、共有・ダウンロードのボタンと同じく色を薄くする。
+    fun arrow(enabled: Boolean) = if (enabled) active else active.copy(alpha = 0.4f)
     Row(modifier.background(colors.foreground.copy(alpha = 0.8f), CircleShape).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        UiIconButton(UiIcon.ChevronLeft, previousLabel, colors.background, { jump(current - 1) },
+        UiIconButton(UiIcon.ChevronLeft, previousLabel, arrow(current > 0), { jump(current - 1) },
             enabled = current > 0, modifier = Modifier.testTag("document-page-previous"))
-        BasicTextField(input, { value -> input = value.filter(Char::isDigit).take(5) },
+        BasicTextField(input, { value -> input = value.take(8) },
             Modifier.width(44.dp).testTag("document-page-number").semantics { contentDescription = pageLabel },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { input.toIntOrNull()?.let { jump(it - 1) } }),
-            textStyle = LocalTextStyle.current.copy(color = colors.background, fontSize = 13.sp, textAlign = TextAlign.Center),
-            cursorBrush = SolidColor(colors.background))
-        Text("/ $count", color = colors.background, fontSize = 13.sp)
-        UiIconButton(UiIcon.Next, nextLabel, colors.background, { jump(current + 1) },
+            keyboardActions = KeyboardActions(onGo = { commit() }),
+            textStyle = LocalTextStyle.current.copy(color = active, fontSize = 13.sp, textAlign = TextAlign.Center),
+            cursorBrush = SolidColor(active))
+        Text("/ $count", color = active, fontSize = 13.sp)
+        UiIconButton(UiIcon.Next, nextLabel, arrow(current < count - 1), { jump(current + 1) },
             enabled = current < count - 1, modifier = Modifier.testTag("document-page-next"))
     }
 }

@@ -212,6 +212,14 @@ class IosParityLayoutSamplesTest {
         ui.onNodeWithTag("document-page-number").performImeAction()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("document-page-next").assertIsNotEnabled()
+        // 範囲外や数字でない入力は、確定したときに欄を有効な番号へ戻す。
+        ui.onNodeWithTag("document-page-number").performTextReplacement("0")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("1.5")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
     }
 
     @Test
