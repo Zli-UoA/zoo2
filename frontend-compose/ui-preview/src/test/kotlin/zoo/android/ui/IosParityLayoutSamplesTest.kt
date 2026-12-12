@@ -220,6 +220,12 @@ class IosParityLayoutSamplesTest {
         ui.onNodeWithTag("document-page-number").performTextReplacement("1.5")
         ui.onNodeWithTag("document-page-number").performImeAction()
         ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("-1")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("12345678x")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
     }
 
     @Test

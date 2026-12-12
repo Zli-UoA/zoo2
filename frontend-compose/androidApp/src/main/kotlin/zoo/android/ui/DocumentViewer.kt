@@ -3,6 +3,7 @@ package zoo.android.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
@@ -104,6 +105,8 @@ internal fun DocumentViewer(
     zoom: DocumentZoom = remember { DocumentZoom() },
     /** 拡大中の横の閲覧位置。 */
     horizontal: ScrollState = rememberScrollState(),
+    /** ボタンや番号で選んだページ。リストと同じく呼び出し側が持てば、ビューアーを外して戻っても、前後の移動の基準を保つ。 */
+    selectedPage: MutableIntState = remember { mutableIntStateOf(-1) },
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
@@ -124,7 +127,7 @@ internal fun DocumentViewer(
                         TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
                     DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal)
+                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal, selectedPage)
                 }
             }
         }
@@ -137,6 +140,7 @@ private fun DocumentPages(
     list: LazyListState,
     zoom: DocumentZoom,
     horizontal: ScrollState,
+    selectedPage: MutableIntState,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewport = constraints.maxWidth
@@ -210,7 +214,7 @@ private fun DocumentPages(
             }
         }
         }
-        PageBar(count, list, colors, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+        PageBar(count, list, selectedPage, colors, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 }
 
@@ -219,15 +223,19 @@ private fun DocumentPages(
  * スクロールに合わせて更新する。
  */
 @Composable
-private fun PageBar(count: Int, list: LazyListState, colors: AndroidColors, modifier: Modifier) {
+private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntState, colors: AndroidColors, modifier: Modifier) {
     if (count <= 0) return
     val scope = rememberCoroutineScope()
     // ボタンや番号で選んだページ。最終ページのように上端まで寄せられないページでも、次の移動の基準にする。
     // 手でスクロールしたら、見えている位置に合わせ直す。
-    var selected by remember { mutableIntStateOf(-1) }
+    var selected by selectedPage
     var jumping by remember { mutableStateOf(false) }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { if (it && !jumping) selected = -1 }
+    }
+    // 自動の移動の途中でも、指で触れてドラッグを始めた時点で、見えている位置の追従に戻す。
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) selected = -1 }
     }
     val current = (if (selected >= 0) selected else list.firstVisibleItemIndex).coerceIn(0, count - 1)
     var input by remember(current) { mutableStateOf((current + 1).toString()) }
@@ -241,7 +249,8 @@ private fun PageBar(count: Int, list: LazyListState, colors: AndroidColors, modi
     }
     // 入力全体を確かめる。数字でなければ今の番号に戻し、範囲外なら 1〜総数に直した番号を欄に戻す。
     fun commit() {
-        val number = input.trim().toIntOrNull()
+        // 符号や小数点など、数字以外が混じる入力は無効として、今の番号に戻す。
+        val number = input.trim().takeIf { text -> text.isNotEmpty() && text.all(Char::isDigit) }?.toIntOrNull()
         val page = (number ?: (current + 1)).coerceIn(1, count)
         input = page.toString()
         if (number != null) jump(page - 1)
@@ -256,7 +265,7 @@ private fun PageBar(count: Int, list: LazyListState, colors: AndroidColors, modi
         verticalAlignment = Alignment.CenterVertically) {
         UiIconButton(UiIcon.ChevronLeft, previousLabel, arrow(current > 0), { jump(current - 1) },
             enabled = current > 0, modifier = Modifier.testTag("document-page-previous"))
-        BasicTextField(input, { value -> input = value.take(8) },
+        BasicTextField(input, { value -> input = value },
             Modifier.width(44.dp).testTag("document-page-number").semantics { contentDescription = pageLabel },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
