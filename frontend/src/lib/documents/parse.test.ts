@@ -228,3 +228,23 @@ it("ignores commented-out charset declarations and cid examples in visible text"
   expect(html).toContain('title="例: url(cid:logo)"');
   expect(html.match(/data:image\/png;base64,/g)).toHaveLength(2);
 });
+
+it("renders a text/plain mail body that is really an HTML document", async () => {
+  const eml = [
+    "From: a@example.com",
+    "Subject: s",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">',
+    "<html><body><p><span>&#22825;&#23527;</span><br>b</p></body></html>",
+  ].join("\r\n");
+  const mail = await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822");
+  expect(mail.sections[0].html).toContain("<body>");
+  expect(mail.sections[0].text).toBe("天寧\nb");
+  const plain = await parseDocument(
+    new TextEncoder().encode("Subject: s\r\nContent-Type: text/plain\r\n\r\nuse <html> tags"),
+    "m.eml",
+    "message/rfc822",
+  );
+  expect(plain.sections[0].html).toBeUndefined();
+});
