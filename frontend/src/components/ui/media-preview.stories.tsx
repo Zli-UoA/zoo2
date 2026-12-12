@@ -114,15 +114,19 @@ export const ZoomedPDF: Story = {
     // 拡大すると、描画の画素数も増える（引き伸ばしてぼやけない）。
     await waitFor(() => expect(canvasWidth()).toBeGreaterThan(pixelsBefore), { timeout: 10_000 });
     for (let i = 0; i < 4; i += 1) await user.click(zoomOut);
+    // 50% では、100% のときの表示幅の半分になる（表示領域が狭くても縮む）。
+    await waitFor(() =>
+      expect(slot(2).getBoundingClientRect().width).toBeLessThan(widthBefore * 0.6),
+    );
     await expect(within(dialog).getByText("50%")).toBeVisible();
     await expect(zoomOut).toBeDisabled();
     // 縮小しても、ページは表示領域の左右中央に残る。
     await waitFor(async () => {
       const region = scrollRegion.getBoundingClientRect();
       const rect = slot(2).getBoundingClientRect();
-      await expect(
-        Math.abs(rect.left + rect.width / 2 - (region.left + region.width / 2)),
-      ).toBeLessThan(4);
+      // 縦スクロールバーを除いた、実際に使える幅の中心と比べる。
+      const center = region.left + scrollRegion.clientLeft + scrollRegion.clientWidth / 2;
+      await expect(Math.abs(rect.left + rect.width / 2 - center)).toBeLessThan(4);
     });
     // 最終ページを縮小しても、そのページが上端にそろう。
     await user.click(pageInput);

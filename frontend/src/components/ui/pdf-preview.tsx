@@ -92,7 +92,7 @@ const PdfPageSlot = memo(function PdfPageSlot({
       style={slotStyle}
       className={
         size
-          ? "relative mx-auto aspect-(--pdf-aspect) w-full max-w-[calc(var(--pdf-width)*var(--pdf-zoom,1))] overflow-hidden rounded-xs bg-white shadow-xs"
+          ? "relative mx-auto aspect-(--pdf-aspect) w-[calc(min(100cqw,var(--pdf-width))*var(--pdf-zoom,1))] shrink-0 overflow-hidden rounded-xs bg-white shadow-xs"
           : "relative mx-auto w-full max-w-full min-h-48 overflow-hidden rounded-xs bg-white shadow-xs"
       }
     >
@@ -950,8 +950,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           onKeyDown={clearProgrammaticAnchor}
           className={
             embedded
-              ? "relative min-h-0 flex-1 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              : "relative max-h-[min(65dvh,calc(100dvh-10rem))] min-h-32 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              ? "@container relative min-h-0 flex-1 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              : "@container relative max-h-[min(65dvh,calc(100dvh-10rem))] min-h-32 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           }
         >
           {loading ? (
@@ -960,7 +960,7 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
             </div>
           ) : null}
           <div
-            className="flex w-[max(100%,calc(var(--pdf-zoom)*100%))] flex-col items-center gap-3 pb-(--pdf-tail)"
+            className="flex w-max min-w-full flex-col items-center gap-3 pb-(--pdf-tail)"
             style={{ "--pdf-zoom": zoom, "--pdf-tail": `${tailPad}px` } as CSSProperties}
           >
             {pageSlots}
