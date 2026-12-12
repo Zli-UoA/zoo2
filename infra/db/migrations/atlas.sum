@@ -1,4 +1,4 @@
-h1:80vIW7z6dSFd0zKvpXfKUcTPug7Bb7U/5WR13HeT/Hg=
+h1:pqIrfY5ndHFX1YTzCFf8Myclz///HyXG5aX2rdg3g4M=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -152,5 +152,5 @@ h1:80vIW7z6dSFd0zKvpXfKUcTPug7Bb7U/5WR13HeT/Hg=
 20261211090002_mcp_oauth_registration_bounds.sql h1:7Kq8k0Ob9n/z85JGnqWyWSBcsVEyP/a6ByiPSaFA4/Y=
 20261211100000_drop_redundant_user_indexes.sql h1:gBpl3CHfMn+X2GBP7w5F+EkMQ1lngWi7aXETGt8xAPE=
 20261211100001_display_scope_apub_reaction_index.sql h1:zZX0HiqJoW8oYbw57iwD4QedMauga7dooOaZ1yTaHYE=
-20261212000000_app_addressed_events.sql h1:z+PyVeT/iGHaY52FPXVjRKp/S89jpNvtDgRGSnewSTc=
-20261212000001_app_addressed_dispatcher_grant.sql h1:PVJ5IE0WUfAi+ylbH/zxZqvSDaSUIltB2YudlB5gQRY=
+20261212000000_app_addressed_events.sql h1:rrCS9DyJLxo1x27CdyGvkR86yXEB2YK3XcnJcD10sZk=
+20261212000001_app_addressed_dispatcher_grant.sql h1:wH4Wqi8maUVTXWqqUgMn3VaDIC/RAGq8JjMnoMutl0Q=

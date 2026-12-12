@@ -911,6 +911,9 @@ ALTER TABLE app_deliveries ADD COLUMN allow_departed boolean NOT NULL DEFAULT fa
 -- 自分宛ての配信（app_addressed_access）は、claim 時にこの利用者が今もチャンネルを見られるかを確かめる。
 -- access_user_id と同じく、ユーザー行のロックで書き込みが詰まらないよう外部キーは付けない。
 ALTER TABLE app_deliveries ADD COLUMN actor_id text;
+-- app.mentioned を積んだとき、本文が明確にその Bot 宛て（is_addressed_mention）だったか。ほかのイベントは NULL。
+-- Bot が参加していないときの配信（app_delivery_allowed）は、true の行だけを渡す。
+ALTER TABLE app_deliveries ADD COLUMN mention_addressed boolean;
 CREATE TABLE app_event_limits(installation_id text NOT NULL REFERENCES app_installations(id),window_start timestamptz NOT NULL,events bigint NOT NULL DEFAULT 0,PRIMARY KEY(installation_id,window_start));
 CREATE TABLE user_event_settings(
  user_id text PRIMARY KEY REFERENCES users(id),preferences text NOT NULL DEFAULT '{}',
@@ -2297,8 +2300,9 @@ BEGIN
   END IF;
   envelope:=jsonb_build_object('id',event_uuid,'version',1,'type',event_name,'occurred_at',now(),'actor_id',actor,'channel_id',channel,'subject_user_id',effective_subject,'data',event_data);
   envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes);
-  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id)
-   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor) ON CONFLICT(installation_id,event_id) DO NOTHING;
+  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,mention_addressed)
+   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor,
+    CASE WHEN event_name='app.mentioned' THEN COALESCE(is_addressed_mention(event_data->>'content',(SELECT user_name FROM users WHERE id=installation.bot_user_id)),false) END) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
 
@@ -5432,6 +5436,10 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
  ORDER BY identity.bot DESC LIMIT 1
 $$;
 
+-- app.mentioned は、Bot が参加している間は is_mention（寛容な判定）で積まれる。配信のときに Bot が参加していなければ、
+-- 積んだときに本文が is_addressed_mention（明確にその Bot 宛て）を満たした行（mention_addressed）だけを渡す。
+-- 参加中に積まれ、オフラインの間に Bot が抜けた行も、判定の結果を持たない既存の行（NULL）も渡さない。
+-- 配信のロール（zoo_dispatcher）はユーザー名を読めないので、判定は積むとき（app_emit）に行う。
 -- チャンネル内の利用者の操作（対話イベント）は、invoke と同じく、暗号化チャンネルでは Bot が参加していても渡さない
 -- （コマンドの文字などが平文で App に届くため）。actor_id のある行は、Bot に加えて操作者も確かめる
 -- （Bot が参加していても、操作者が今もメンバーか、app_addressed_access で見られる公開チャンネルであること）。
@@ -5442,6 +5450,10 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
  delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
  delivery.event_type,delivery.actor_id) IS NOT NULL
+ AND (delivery.event_type<>'app.mentioned' OR delivery.channel_id IS NULL
+  OR EXISTS(SELECT 1 FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN channel_user bot ON bot.user_id=a.bot_user_id
+   WHERE i.id=delivery.installation_id AND bot.channel_id=delivery.channel_id)
+  OR COALESCE(delivery.mention_addressed,false))
  AND (delivery.channel_id IS NULL
   OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
   OR NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=delivery.channel_id AND c.encrypted)
