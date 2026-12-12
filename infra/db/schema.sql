@@ -5558,7 +5558,7 @@ CREATE INDEX workspace_audit_log_actor ON workspace_audit_log(actor_id);
 -- 呼び、その中でインストールの有効な委任資格情報（revoked_at IS NULL AND expires_at>now()）を探す。索引が無いと、
 -- 失効済みを含む全資格情報を毎回走査する（標準 App の Bot は 1 時間ごとの更新で失効済みの行が増え続ける）。
 -- 未失効の行だけを持つ部分索引にし、expires_at を範囲条件で引けるよう 2 列目に置く。
--- マイグレーションでは、標準 App の追加（apps のロックを取る）とは別に CONCURRENTLY で作る（20261212015000）。
+-- マイグレーションでは、標準 App の追加（apps のロックを取る）とは別に CONCURRENTLY で作る（20261212025000）。
 CREATE INDEX app_credentials_live ON app_credentials(installation_id,expires_at) WHERE revoked_at IS NULL;
 -- system_key: 標準 App の識別子（コードが参照する固定の名前）。一般の App は NULL。
 ALTER TABLE apps ADD COLUMN system_key text UNIQUE CHECK (system_key ~ '^[a-z][a-z0-9_]{0,31}$');

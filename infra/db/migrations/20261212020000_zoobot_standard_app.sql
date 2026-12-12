@@ -4,7 +4,7 @@
 -- apps・app_installations は承認・監査で書かれるので、ロック待ちが長引かないよう lock_timeout を付ける。
 SET lock_timeout = '10s';
 -- 有効な資格情報の索引（app_credentials_live）は、ここでロックを待つ間に app_credentials への書き込みを止めないよう、
--- 前のマイグレーション（20261212015000_app_credentials_live_index.sql）で先に作る。
+-- 別のマイグレーション（20261212025000_app_credentials_live_index.sql）で作る。
 -- system_key: 標準 App の識別子（コードが参照する固定の名前）。一般の App は NULL。
 ALTER TABLE apps ADD COLUMN system_key text UNIQUE CHECK (system_key ~ '^[a-z][a-z0-9_]{0,31}$');
 -- インストールごとの App API のレート上限（1 分あたりの要求数）。一般の App は既定の 120。標準 App は
