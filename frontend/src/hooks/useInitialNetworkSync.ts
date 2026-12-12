@@ -41,6 +41,7 @@ type ElectricHeaders = {
 type CollectionWithElectricUtils = {
   utils?: {
     awaitMatch?: (match: (message: unknown) => boolean, timeout?: number) => Promise<boolean>;
+    messageSnapshotStartedAt?: () => number | undefined;
   };
 };
 
@@ -63,6 +64,8 @@ export interface NetworkSyncDemand {
 interface NetworkSyncProgress {
   startedAt: number;
   position?: bigint;
+  /** 位置のない応答を挟んでも、前に確認した位置より古い WAL 位置は採用しない。 */
+  lastPosition?: bigint;
 }
 
 const syncedByCollection = new WeakMap<object, Map<string, NetworkSyncProgress>>();
@@ -79,8 +82,13 @@ function markSynced(
     syncedByCollection.set(collection, demands);
   }
   const previous = demands.get(key);
-  if (!previous || (position !== undefined && position > (previous.position ?? -1n))) {
-    demands.set(key, { startedAt: previous?.startedAt ?? startedAt, position });
+  if (
+    !previous ||
+    (position !== undefined
+      ? position > (previous.lastPosition ?? -1n)
+      : startedAt > previous.startedAt)
+  ) {
+    demands.set(key, { startedAt, position, lastPosition: position ?? previous?.lastPosition });
   }
 }
 
@@ -164,7 +172,8 @@ export function useInitialNetworkSync(
       notifySynced((count) => count + 1);
       return;
     }
-    const awaitMatch = (collection as CollectionWithElectricUtils).utils?.awaitMatch;
+    const utils = (collection as CollectionWithElectricUtils).utils;
+    const awaitMatch = utils?.awaitMatch;
     if (typeof awaitMatch !== "function") return;
 
     const startedAt = performance.timeOrigin + performance.now();
@@ -175,6 +184,7 @@ export function useInitialNetworkSync(
       const isResponse = isResponseRef.current ?? isElectricSyncMessage;
       let snapshotPosition: bigint | undefined;
       let position: bigint | undefined;
+      let observedStart = startedAt;
       let matched = false;
       let listening = false;
       const match = (message: unknown) => {
@@ -196,11 +206,20 @@ export function useInitialNetworkSync(
         if (headers?.control === "subset-end") {
           const candidate = snapshotPosition;
           snapshotPosition = undefined;
-          if (
-            !isResponse(message) ||
-            (previous && (candidate === undefined || candidate <= (previous.position ?? -1n)))
-          )
-            return false;
+          if (!isResponse(message)) return false;
+          const requestStart = utils?.messageSnapshotStartedAt?.();
+          if (previous) {
+            if (candidate !== undefined) {
+              if (candidate <= (previous.lastPosition ?? -1n)) return false;
+            } else {
+              // 過去ページの応答では、最新ページの控えの優先順位を更新しない。
+              const isOlderPage =
+                typeof headers.where === "string" && /\bcreated_at\b/i.test(headers.where);
+              if (requestStart === undefined || requestStart <= previous.startedAt || isOlderPage)
+                return false;
+            }
+          }
+          observedStart = requestStart ?? startedAt;
           position = candidate;
           matched = true;
           return true;
@@ -208,21 +227,19 @@ export function useInitialNetworkSync(
         if (headers?.control === "up-to-date" && liveChanges) {
           liveChanges = false;
           position = walPosition(headers.global_last_seen_lsn);
-          matched = !!previous && position !== undefined && position > (previous.position ?? -1n);
+          observedStart = previous?.startedAt ?? startedAt;
+          matched =
+            !!previous && position !== undefined && position > (previous.lastPosition ?? -1n);
           return matched;
         }
         return false;
       };
-      const pending = awaitMatch.call(
-        (collection as CollectionWithElectricUtils).utils,
-        match,
-        10_000,
-      );
+      const pending = awaitMatch.call(utils, match, 10_000);
       listening = true;
       void pending.then(
         () => {
           if (cancelled) return;
-          markSynced(collection, key, startedAt, position);
+          markSynced(collection, key, observedStart, position);
           notifySynced((count) => count + 1);
           // 同じ接続で届く次の同期位置を受け取る。追加の Shape 要求は送らない。
           if (matched) watch();

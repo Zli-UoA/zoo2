@@ -194,7 +194,8 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     if (live.length > 0 && confirmed.length === 0) return;
     void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE, {
       source: feedCacheSource(messageCollection),
-      ...progress,
+      startedAt: progress.startedAt,
+      position: progress.position,
     });
   }, [
     canSaveCache,

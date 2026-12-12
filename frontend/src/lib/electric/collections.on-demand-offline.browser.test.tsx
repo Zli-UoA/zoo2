@@ -449,3 +449,64 @@ it("別タブの保存後も、同じコレクションで受け取った新着�
     await cleanup(first);
   }
 });
+
+it("別タブを閉じた後、同じコレクションの再同期が WAL 位置なしでも控えを更新する", async () => {
+  state.online = true;
+  const fromOther = { ...rows[0]!, id: "other-tab", created_at: "2026-01-02 00:00:00.000" };
+  const newest = { ...rows[0]!, id: "after-reopen", created_at: "2026-01-03 00:00:00.000" };
+  const snapshot: SnapshotHandle = { rows: [], position: "10", streams: [] };
+  vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
+  const config = resolveConfig({ DEV: true, VITE_SHAPE_MODE: "proxy", VITE_DEV_USER_ID: "u1" });
+  const options = { persistence: null, namespace: demandNamespace };
+  const first = getCollections(config, options);
+  const source = first.messages(channelId);
+  const open = (bundle: CollectionsBundle) =>
+    renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  const expectSaved = async (id: string) => {
+    let saved: Awaited<ReturnType<typeof loadFeedCache<MessageRow>>> = null;
+    await waitFor(
+      async () => {
+        saved = await loadFeedCache<MessageRow>(demandNamespace, channelId);
+        expect(saved?.rows.at(-1)?.id).toBe(id);
+      },
+      { timeout: 10_000 },
+    );
+    return saved!;
+  };
+
+  const firstOpen = open(first);
+  try {
+    const initial = await expectSaved(rows.at(-1)!.id);
+    firstOpen.unmount();
+    await cleanup(first);
+    snapshot.rows = [fromOther];
+    snapshot.position = "20";
+    const second = getCollections({ ...config }, options);
+    const tabB = open(second);
+    let other;
+    try {
+      other = await expectSaved(fromOther.id);
+    } finally {
+      tabB.unmount();
+      await cleanup(second);
+    }
+
+    snapshot.rows = [fromOther, newest];
+    // SDK が空文字を受理する形式で、比較できる WAL 位置がない応答を再現する。
+    snapshot.position = "";
+    const reopened = open(first);
+    try {
+      expect(first.messages(channelId)).toBe(source);
+      await waitFor(() => expect(reopened.result.current.data?.at(-1)?.id).toBe(newest.id));
+      const saved = await expectSaved(newest.id);
+      expect(saved.observation?.source).toBe(initial.observation?.source);
+      expect(saved.observation?.position).toBeUndefined();
+      expect(saved.observation?.startedAt).toBeGreaterThanOrEqual(other.observation!.observedAt);
+    } finally {
+      reopened.unmount();
+    }
+  } finally {
+    firstOpen.unmount();
+    await cleanup(first);
+  }
+});
