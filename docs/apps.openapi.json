@@ -7785,7 +7785,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope, or a user token (only the app's bot token can list post grants)"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7821,7 +7821,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200,
-              "default": 50
+              "default": 100
             }
           }
         ]
@@ -7861,7 +7861,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants)"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -8519,7 +8519,7 @@
             ]
           },
           "context": {
-            "$ref": "#/components/schemas/PostContext"
+            "$ref": "#/components/schemas/SurfaceContext"
           }
         }
       },
@@ -8884,7 +8884,29 @@
             "format": "uuid",
             "description": "POST /api/apps/v1/post-grants で作った投稿許可。作った人を投稿制限の対象とし、回数の上限はない。"
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "event_id"
+            ],
+            "not": {
+              "required": [
+                "grant_id"
+              ]
+            }
+          },
+          {
+            "required": [
+              "grant_id"
+            ],
+            "not": {
+              "required": [
+                "event_id"
+              ]
+            }
+          }
+        ]
       },
       "MessageUpdateInput": {
         "type": "object",
@@ -8965,6 +8987,21 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "SurfaceContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、15 分以内に配信した command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "対象の利用者がそのチャンネルで起こしたイベントの ID。"
           }
         }
       }

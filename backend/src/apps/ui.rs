@@ -205,6 +205,12 @@ async fn publish(
             "Cannot publish private UI for another user".into(),
         ));
     }
+    // 表示の根拠は利用者の操作のイベントだけ（投稿グラントは投稿用で、表示には使えない）。
+    if b.context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
+        return Err(AppError::BadRequest(
+            "context for surfaces takes only event_id".into(),
+        ));
+    }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
@@ -216,25 +222,40 @@ async fn publish(
             // Bot が参加していないチャンネル: messages:read.addressed の App で、相手がそのチャンネルを見られ
             // （app_addressed_access）、相手自身の操作に答えるときだけ。モーダルは下の trigger_id（相手と
             // チャンネルに結び付く）が、一時メッセージは context.event_id が、その操作を示す。
+            //
+            // 根拠（一時メッセージのイベント・モーダルの trigger）を、チャンネルの状態より先に確かめる。根拠の
+            // 無い要求は、チャンネルの有無・公開範囲・暗号化・相手が見られるかに関わらず、同じ 404 にする
+            // （応答の違いからチャンネルを探らせない）。ホームはチャンネルを持たないので、ここには来させない。
             Err(AppError::NotFound(_)) if !p.delegated => {
+                let hidden = || AppError::NotFound("Channel not found".into());
+                match b.kind.as_str() {
+                    "ephemeral" => {
+                        let event = b
+                            .context
+                            .as_ref()
+                            .and_then(|c| c.event_id.as_deref())
+                            .ok_or_else(hidden)?;
+                        super::grants::require_interaction(
+                            &mut tx,
+                            &p.installation_id,
+                            event,
+                            channel,
+                            &b.user_id,
+                        )
+                        .await?;
+                    }
+                    "modal" => {
+                        let trigger = b.trigger_id.as_deref().unwrap_or_default();
+                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
+                        if found.is_empty() {
+                            return Err(hidden());
+                        }
+                    }
+                    _ => return Err(hidden()),
+                }
                 let access = one(&mut tx,"SELECT json_build_object('ok',app_addressed_access($1,$2,$3,'command.invoked'))::text",&[&p.installation_id,channel,&b.user_id]).await?;
                 if access["ok"] != true {
-                    return Err(AppError::NotFound("Channel not found".into()));
-                }
-                if b.kind == "ephemeral" {
-                    let event = b
-                        .context
-                        .as_ref()
-                        .and_then(|c| c.event_id.as_deref())
-                        .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
-                    super::grants::require_interaction(
-                        &mut tx,
-                        &p.installation_id,
-                        event,
-                        channel,
-                        &b.user_id,
-                    )
-                    .await?;
+                    return Err(hidden());
                 }
             }
             Err(err) => return Err(err),
@@ -372,11 +393,12 @@ async fn invoke(
     lock_app_installation(&mut tx, &id).await?;
     let app=one(&mut tx,"SELECT json_build_object('installation',i.id,'bot',a.bot_user_id,'manifest',i.manifest::jsonb)::text FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE a.id=$1 AND a.status='installed' AND i.active",&[&id]).await?;
     if let Some(channel) = &b.channel_id {
+        // 暗号化チャンネルは、Bot が参加していても受け付けない（コマンドの文字や入力が平文で App に届くため）。
         // Bot と本人が参加しているチャンネル（これまでどおり）か、command_availability が workspace の App で、
         // 本人が見られる公開チャンネル（ゲストはメンバーのときだけ。非公開・暗号化・DM・アーカイブ済み・削除済みを
         // 除く。判定は app_addressed_access）。
         // 主キーで引く行が数件だけで、履歴の件数に依存しない。
-        let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
+        let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
         if access["ok"] != true {
             return Err(AppError::NotFound("Channel not found".into()));
         }
@@ -805,15 +827,21 @@ async fn blocks(
         crate::components::app(&b, crate::components::Context::AppMessage, "app_message")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let m = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
+    // 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
+    let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
     let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
         Ok(()) => None,
         Err(AppError::NotFound(_)) if context.is_some() => {
             Some(super::grants::unjoined(&p, context.unwrap())?)
         }
+        Err(AppError::NotFound(_)) => return Err(super::message_not_found()),
         Err(err) => return Err(err),
     };
     if m.user_id != p.user_id || m.deleted_at.is_some() {
+        // 参加していないチャンネルでは、他人の投稿も 404（Bot が見られないチャンネルの投稿の有無を知らせない）。
+        if unjoined.is_some() {
+            return Err(super::message_not_found());
+        }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
     if let Some(unjoined) = &unjoined {
@@ -1046,10 +1074,13 @@ async fn commands(
     human(&mut tx, &actor).await?;
     // Use approved installations and the same membership/scope checks as invocation: the bot and the
     // caller share the channel, or a workspace-available app (app_addressed_access) in a public channel
-    // the caller can see (private channels need the bot). The `command_availability` test before the call only skips joined-only apps cheaply;
+    // the caller can see (private channels need the bot). Encrypted, archived and deleted channels are
+    // excluded even when the bot has joined, as in invoke. The `command_availability` test before the call only skips joined-only apps cheaply;
     // app_addressed_access stays the authority. Each workspace-available installation costs a few
     // primary-key probes (bounded by the number of installed apps, not by channel or message history).
-    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
+    // Apps that do not subscribe to command.invoked are left out (invoke would answer 403), using the
+    // same app_event_matches check as invoke, so they never hide another app's command of the same name.
+    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
     Ok(Json(json!(rows)))
 }
 
@@ -1072,7 +1103,7 @@ async fn command(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked'))",&[&b.channel_id,&actor.id,&name]).await?;
+    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id)",&[&b.channel_id,&actor.id,&name]).await?;
     if apps.len() != 1 {
         return Err(if apps.is_empty() {
             AppError::NotFound("Command not installed in this channel".into())

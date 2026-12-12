@@ -368,7 +368,7 @@ pub(crate) async fn check_idempotent_existing_message(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn idempotent_existing_message_in_snapshot(
+pub(crate) async fn idempotent_existing_message_in_snapshot(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
     auth_user_id: &str,
@@ -1360,7 +1360,12 @@ pub(crate) async fn update_message(
             }
         })?;
 
-    if message.deleted_at.is_some() {
+    // Bot が参加していないチャンネルへの編集（App API が app_unjoined を入れる）では、他人の投稿を、無い投稿と
+    // 同じ 404 にする。チャンネルを読む前に判定し、Bot が見られないチャンネルの投稿の有無やチャンネルの ID を、
+    // 403 と 404 の違いや文言で知らせない。自分の投稿だけ、下の authorize が文脈とチャンネルの状態で判定する。
+    if message.deleted_at.is_some()
+        || (payload.app_unjoined.is_some() && message.user_id != auth_user.id)
+    {
         return Err(AppError::NotFound(format!("Message not found: {id}")));
     }
 
@@ -1381,7 +1386,20 @@ pub(crate) async fn update_message(
         )));
     }
 
-    if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
+    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
+    // 所属の確認より先に行い、チャンネルが非公開・暗号化に変わったときも、投稿・部品の差し替えと同じ
+    // 拒否理由（UNJOINED_CHANNEL_UNSUPPORTED・E2EE_APPS_FORBIDDEN）を返す。文脈がこのチャンネルを
+    // 指さないときは authorize が 404 にする（他人の投稿は上で 404 にした）。
+    if let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::authorize(
+            &mut tx,
+            unjoined,
+            &message.channel_id,
+            crate::apps::grants::Write::Edit,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()
@@ -1401,17 +1419,6 @@ pub(crate) async fn update_message(
         return Err(AppError::Forbidden(
             "Only the message author can edit this message".into(),
         ));
-    }
-    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
-    if let Some(unjoined) = &payload.app_unjoined {
-        crate::apps::grants::authorize(
-            &mut tx,
-            unjoined,
-            &message.channel_id,
-            crate::apps::grants::Write::Edit,
-            state.config.dev_auth_enabled,
-        )
-        .await?;
     }
 
     // Webhook と Slack の取り込みの部品は、本文が部品の代わりの文字なので編集させない。

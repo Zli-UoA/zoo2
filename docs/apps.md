@@ -129,22 +129,22 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 
 scope `messages:read.addressed` を持つ App は、Bot が参加していない**公開チャンネル**でも、**自分宛てのイベント**だけを受け取れます。非公開チャンネルでは、メンションもコマンドも、Bot を招待（参加）したときだけ動きます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
 
-- **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
-- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。
+- **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。メンションは `@ユーザー名` の形だけで、アカウント絵文字の `:@ユーザー名:`（[account-emojis.md](account-emojis.md)）はメンションとみなしません。`@ユーザー名@ホスト` はリモートアカウント宛てで、同じ名前のローカルの Bot には届きません（表示のメンションと同じく、末尾の `.` と `@` は除いて比べます。Bot が参加しているチャンネルでも同じです）。Bot が参加していないチャンネルでは、本文を渡すので、さらに保守的に判定します（`is_addressed_mention`）。**MFM の記法を含む投稿は、参加していない App には届きません**。具体的には、`` ` ``・`<`・`>`・`[`・`]`・`\`・`$[`・`://` のどれかを含む投稿（コード、URL、リンク、`<plain>`・`<center>` などのタグ、`$[...]` の関数、引用、数式）と、行末が「検索」「Search」の投稿（検索の記法）です。そのほかの投稿でも、`@` の直前が行頭・空白・`(`・`（`・`「`・`『`・`、`・`。` のときだけメンションとみなします（`**@ユーザー名**` のような装飾の中は、表示ではメンションでも届きません）。届かなかったときは、記法を使わずにメンションし直すか、Bot をチャンネルに追加してください。Bot が参加している間に積まれたメンションも、配信までに Bot がチャンネルを抜けていれば、積んだときにこの判定を満たしたもの（`app_deliveries.mention_addressed`）だけを配信します。投稿したのがゲストなら、ゲストが今もそのチャンネルのメンバーである間だけ配信します。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
+- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。コマンドの一覧と名前での実行（`/api/apps/commands`）は、`command.invoked` を購読していない App を候補に入れません（実行しても 403 になるため。同じ名前のコマンドを持つ別の App を妨げません）。
 
 次のチャンネルでは、Bot が参加していない限り、サーバーが常に拒否します（一覧に出さず、実行・`invoke` は 404、配信もしません）。
 
 - 非公開チャンネル（Bot を招待すれば、これまでどおり Bot と利用者の両方が参加しているチャンネルとして使えます）
-- 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）
+- 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）。暗号化チャンネルでは、Bot を招待（`e2ee:device` の許可）していても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けず、待っている操作のイベントも配信しません
 - 人間同士の DM・グループ DM（Bot との DM は、Bot が当事者なので、これまでどおり使えます）
 - アーカイブ済み・削除済みのチャンネル
 
-配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
+配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。Bot が参加しているチャンネルでも、チャンネル内の操作（コマンド・ショートカット・部品の操作・モーダルの送信・選択肢の要求）は、`invoke` と同じく操作した利用者も確かめ直します（今もメンバーであるか、`app_addressed_access` の条件で見られる公開チャンネルであること）。
 
 この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
 
 - `response_path`（`/api/app-responses/{token}`）での一時メッセージと、`/api/app-surfaces` への表示
-- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。そのチャンネルで、その利用者の `command.invoked` が配信済み（`app_addressed_access`）であることが条件です。一時メッセージには、さらに `context.event_id`（下記）が必要です。モーダルは、これまでどおり `trigger_id` で確かめます。
+- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。そのチャンネルで、その利用者の `command.invoked` が配信済み（`app_addressed_access`）であることが条件です。一時メッセージには、さらに `context` に `{"event_id":"…"}` が必要です（その利用者がそのチャンネルで起こし、15 分以内に配信した操作かメンションのイベント。投稿許可の `grant_id` は表示の根拠にならず 400）。モーダルは、これまでどおり `trigger_id` で確かめます。この根拠（イベント・`trigger_id`）をチャンネルの状態より先に確かめ、根拠が無い要求は、チャンネルが公開・非公開・暗号化のどれでも、存在しなくても、同じ 404 にします。ホームはチャンネルを持たないので、Bot が参加していないチャンネルの `channel_id` を付けると 404 です。
 
 参加していないチャンネルへの通常の投稿には、下の `messages:write.unjoined` が要ります。メッセージの読み取りは、引き続き Bot の参加が必要です。
 
@@ -159,20 +159,22 @@ scope `messages:write.unjoined`（`messages:write` も必要。無いと manifes
 | `{"event_id":"…"}` | 同じチャンネルで配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` | 最初の配信（claim）から 15 分、1 イベントにつき投稿・編集・部品の差し替えの合計 3 回 | イベントを起こした利用者 |
 | `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
 
-- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、15 分以内に配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。
+- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、15 分以内に配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、既定 100 件・最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。作成・一覧・取り消しは Bot のトークンだけで、ユーザー代理トークンは 403 です（許可はインストール単位なので、代理トークンに他の利用者の許可を見せない）。作成は App の承認・無効化と直列にし、作成の時点で App が有効で scope があることを確かめ直します。
 - **「15 分・3 回」が効く範囲**: 利用者の操作（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`）は、1 回で投稿許可を作れます。許可は 400 日、回数の上限なく使えるので、操作を根拠にした投稿では、15 分・3 回の制限は実質的に App の自主的な選択です。この制限が必ず効くのは、投稿許可を作れない `app.mentioned` だけです。投稿許可は利用者の 1 回の操作で成立する設計で、承認画面の警告にもこの点を書いています。
 - **件数の上限**: 取り消していない投稿許可は、1 インストールにつき 1,000 件までです（期限切れで、まだ失効の処理をしていないものを含む）。超えると 409 `APP_GRANT_LIMIT`（`limit` に上限）で、要らなくなった許可を `DELETE` で取り消すと作れます。同じイベントからの要求は、上限に達していても既存の許可を返します。上限は、App を無効にしたときや scope を外したときに一括で取り消す行数の上限にもなります。
 - **期限切れと削除**: 期限（400 日）を過ぎた許可は、毎分の保守処理が取り消し済みにします（1 回 1,000 件まで。上限の枠もここで空きます）。取り消しから 30 日を過ぎた許可は削除し、その `grant_id` は 403 `APP_GRANT_REVOKED` ではなく 404 になります。
 - **投稿制限**: Bot ではなく、上の表の利用者で `posting_policy` などの投稿制限を確かめます（403 `POSTING_RESTRICTED`）。その利用者が Bot・停止中のときや、ゲストがチャンネルのメンバーでなくなったときは 403 `APP_CONTEXT_USER_FORBIDDEN` です。
 - **通知**: 本文の `@channel`・`@here` は、Bot が参加しているチャンネルへの投稿と同じように、チャンネルのメンバーへの通知になります。`@channel`・`@here` だけを制限する設定は無く、投稿できるかどうか（上の投稿制限）だけで決まります。通知を出したくない App は、本文に書かないでください。
 - **対象のチャンネル**: 公開チャンネルだけです。非公開チャンネル・DM・グループ DM は 403 `UNJOINED_CHANNEL_UNSUPPORTED`、暗号化チャンネルは 403 `E2EE_APPS_FORBIDDEN`、アーカイブ済みは 400、削除済みは 404 です。判定は書き込みのたびに行います。チャンネルが暗号化されると（暗号化は戻せません）、そのチャンネルの投稿許可は使えなくなります。非公開にしたチャンネルを公開に戻すと、取り消していない投稿許可は再び使えます。
-- **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。
+- **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。投稿先が非公開・暗号化に変わった後の編集も、投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。
+- **再送**: `id` を指定した再送でも、保存済みの投稿を返す前にチャンネルの状態と `context` を確かめ直します（使用回数は数えません）。そのため、チャンネルが暗号化された後や、イベント文脈の期限（15 分）を過ぎた後の再送は、投稿済みでも 403 になります。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。投稿先が非公開・暗号化に変わった後は、削除も投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。
+- **存在を隠す**: Bot が参加していないチャンネルの他人の投稿、存在しない投稿、Bot が見られないチャンネルの投稿への編集・部品の差し替え・削除は、`context` の有無や内容に関わらず、どれも同じ 404（同じ文言）です。チャンネルの状態に応じた理由（403）を返すのは、Bot 自身の投稿と、`context` がそのチャンネルを指すときだけです。
 - **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベント（承認が App の行を書き換えた時刻 `authorized_at` より前に配信したもの。時刻はトランザクションの開始ではなく書き換えた時点の `clock_timestamp()`）は 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
 - **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。設定を変えると、変えた管理者と時刻を `workspace_audit_log`（`app_settings.unjoined_posts enabled:true|false`）に残します。今と同じ値を送ったときは記録しません。この記録は消しません。
-- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に `unjoined.` で始まる action で残します（`unjoined.posted`・`unjoined.edited`・`unjoined.components`・`unjoined.deleted`・`unjoined.grant_created`・`unjoined.grant_revoked`）。操作主体は上の表の利用者（削除と取り消しは Bot）で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します。削除の記録は削除と同じトランザクションで書きます。取り消しの記録は、取り消していなかった許可を取り消したときだけ書き、期限切れの失効は記録しません。
+- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に `unjoined.` で始まる action で残します（`unjoined.posted`・`unjoined.edited`・`unjoined.components`・`unjoined.deleted`・`unjoined.grant_created`・`unjoined.grant_revoked`）。操作主体は上の表の利用者（削除と取り消しは Bot）で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します（取り消しも `unjoined.grant_revoked grant:… channel:…`）。削除の記録は削除と同じトランザクションで書きます。取り消しの記録は、取り消していなかった許可を取り消したときだけ書き、期限切れの失効は記録しません。
 - **監査の表示と保持**: AppConsole の「監査履歴」（`GET /api/apps/{id}/records/audit`）は管理操作だけを新しい順に 100 件表示し、投稿の記録は別の一覧「参加していないチャンネルへの投稿の記録」（`?category=posts`、新しい順に 100 件、続きは最後の行の `created_at`・`id` を `before_at`・`before_id` に渡す keyset）に出します。投稿の記録がどれだけ増えても、管理操作の履歴は押し出されません。投稿の記録は、利用者の操作の回数に比例して増えるので、作成から 90 日で消します（毎分の保守処理、1 回 1,000 件まで）。管理操作の記録は消しません。
 
-**通知を出さない投稿**: `POST /api/apps/v1/messages` に `"silent": true` を付けると、通知を送りません。Bot と 1 人だけの DM に限ります（それ以外は 403 `SILENT_TARGET_UNSUPPORTED`）。
+**通知を出さない投稿**: `POST /api/apps/v1/messages` に `"silent": true` を付けると、通知を送りません。Bot と人間 1 人だけの DM に限ります（Bot 同士の DM などそれ以外は 403 `SILENT_TARGET_UNSUPPORTED`）。
 
 メンションやコマンドに答える方法は、`messages:write.unjoined` を使う、Bot との DM（`dm:write`）を使う、Bot をチャンネルに追加する、のいずれかです。
 

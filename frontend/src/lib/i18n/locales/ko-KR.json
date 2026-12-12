@@ -1516,7 +1516,7 @@
       "availability_joined": "Bot이 참가한 채널",
       "availability_joinedHelp": "Bot과 이용자가 모두 참가한 채널에서만 사용할 수 있습니다.",
       "availability_workspace": "이용자가 볼 수 있는 모든 공개 채널",
-      "availability_workspaceHelp": "Bot이 참가하지 않은 공개 채널에서도 사용할 수 있습니다(게스트는 멤버인 채널만). 비공개 채널에서는 Bot을 초대해야 하며, 암호화 채널과 DM에서는 사용할 수 없습니다. messages:read.addressed가 필요합니다. 관리자의 승인 화면에 경고가 표시됩니다."
+      "availability_workspaceHelp": "Bot이 참가하지 않은 공개 채널에서도 사용할 수 있습니다(게스트는 멤버인 채널만). 비공개 채널에서는 Bot을 초대해야 하며, 암호화 채널과 사람 사이의 DM·그룹 DM에서는 사용할 수 없습니다(Bot과의 DM에서는 사용할 수 있습니다). messages:read.addressed가 필요합니다. 관리자의 승인 화면에 경고가 표시됩니다."
     },
     "home": {
       "title": "App 홈",
@@ -1535,7 +1535,7 @@
       "consentHelp": "사용자 대리 작업에서 내가 허용한 권한을 취소합니다.",
       "warnings": "이 설정에서는 Bot이 참가하지 않은 채널에서도 App이 동작합니다",
       "warning_addressed": "messages:read.addressed: Bot이 참가하지 않았어도 공개 채널에서 Bot에 대한 멘션을 받습니다(메시지 본문 포함).",
-      "warning_workspaceCommands": "명령어를 사용할 수 있는 채널이 \"이용자가 볼 수 있는 모든 공개 채널\"입니다: Bot이 참가하지 않았어도 명령어, 단축키, 버튼 조작(입력한 문자 포함)을 받습니다. 비공개 채널에서는 Bot을 초대해야 합니다. 암호화 채널과 DM에서는 사용할 수 없습니다.",
+      "warning_workspaceCommands": "명령어를 사용할 수 있는 채널이 \"이용자가 볼 수 있는 모든 공개 채널\"입니다: Bot이 참가하지 않았어도 명령어, 단축키, 버튼 조작(입력한 문자 포함)을 받습니다. 비공개 채널에서는 Bot을 초대해야 합니다. 암호화 채널과 사람 사이의 DM·그룹 DM에서는 사용할 수 없습니다(Bot과의 DM에서는 사용할 수 있습니다).",
       "warning_unjoined": "messages:write.unjoined: 이용자의 명령어·버튼 조작이나 멘션에 응답하여, Bot이 참가하지 않은 공개 채널에도 게시합니다(@channel·@here 알림도 보낼 수 있습니다). 멘션에 응답할 때는 조작 후 15분, 조작 1회당 3건까지입니다. 명령어·바로 가기·버튼·폼 조작 1회로 게시 허가를 만들면, 그 채널에 400일 동안 횟수 제한 없이 게시할 수 있습니다(리마인더 등). 관리자는 모든 App에 대해 이 게시를 중지할 수 있습니다.",
       "rateLimit": "App API 한도: 분당 {{limit}}회 요청"
     },

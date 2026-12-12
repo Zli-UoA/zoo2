@@ -98,6 +98,24 @@ fn coded(status: StatusCode, code: &'static str, message: &str) -> AppError {
         extra: serde_json::Map::new(),
     }
 }
+/// 投稿グラントの作成・一覧・取り消しと、参加していないチャンネルへの書き込みは、委任でない Bot のトークンだけ
+/// （ユーザー代理トークンは 403）。グラントはインストール単位なので、代理トークンに他の利用者のグラントを見せない。
+fn require_bot_token(p: &Principal) -> Result<(), AppError> {
+    if p.delegated || p.user_id != p.bot_user_id {
+        return Err(AppError::Forbidden(
+            "Only the app's bot token can write to channels it has not joined".into(),
+        ));
+    }
+    Ok(())
+}
+/// 非公開チャンネル・DM・グループ DM への、参加していない Bot の書き込み（403）。
+pub fn unsupported_channel() -> AppError {
+    coded(
+        StatusCode::FORBIDDEN,
+        "UNJOINED_CHANNEL_UNSUPPORTED",
+        "Apps can only write to public channels they have not joined; reply in the bot's DM",
+    )
+}
 fn not_found() -> AppError {
     AppError::NotFound("Channel not found".into())
 }
@@ -108,11 +126,7 @@ pub fn unjoined(p: &Principal, context: PostContext) -> Result<Unjoined, AppErro
     p.require("messages:write")?;
     p.require(UNJOINED_SCOPE)?;
     // ユーザー代理トークンでは使えない（403。docs/apps.md）。
-    if p.delegated || p.user_id != p.bot_user_id {
-        return Err(AppError::Forbidden(
-            "Only the app's bot token can write to channels it has not joined".into(),
-        ));
-    }
+    require_bot_token(p)?;
     let valid_id = |v: &Option<String>| {
         v.as_deref()
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
@@ -173,6 +187,43 @@ pub async fn authorize(
     write: Write,
     dev: bool,
 ) -> Result<String, AppError> {
+    let (user, delivery) = verify(tx, u, channel, dev).await?;
+    if let Some(delivery) = &delivery {
+        let sql = format!(
+            "INSERT INTO app_context_uses(delivery_id,uses) VALUES($1,1) ON CONFLICT(delivery_id) DO UPDATE SET uses=app_context_uses.uses+1 WHERE app_context_uses.uses<{EVENT_CONTEXT_MAX_USES} RETURNING json_build_object('uses',uses)::text"
+        );
+        if query(tx, &sql, &[delivery]).await?.is_empty() {
+            return Err(coded(
+                StatusCode::FORBIDDEN,
+                "APP_CONTEXT_LIMIT",
+                "The event context was already used for the maximum number of writes",
+            ));
+        }
+    }
+    let source = match (&u.context.event_id, &u.context.grant_id) {
+        (Some(event), _) => format!("event:{event}"),
+        (_, Some(grant)) => format!("grant:{grant}"),
+        _ => unreachable!("checked by unjoined()"),
+    };
+    audit(
+        tx,
+        &u.app_id,
+        &user,
+        &format!("{} {source} channel:{channel}", write.audit_name()),
+    )
+    .await?;
+    Ok(user)
+}
+
+/// [`authorize`] の判定だけ（使用回数を数えず、監査も書かない）。同じ投稿 ID の再送に保存済みの投稿を返す前に、
+/// チャンネルの状態と文脈が今も有効かを確かめるのに使う（成功済みの再送で回数を二重に消費しない）。
+/// 文脈の利用者と、イベント文脈なら配信の行の ID を返す。
+pub async fn verify(
+    tx: &mut toasty::Transaction<'_>,
+    u: &Unjoined,
+    channel: &str,
+    dev: bool,
+) -> Result<(String, Option<String>), AppError> {
     let c = query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[channel]).await?;
     let c = c.into_iter().next().ok_or_else(not_found)?;
     // 文脈の行。チャンネルが合わないものは、根拠がないので存在を隠す。
@@ -219,31 +270,7 @@ pub async fn authorize(
     check_channel(tx, &c).await?;
     check_user(tx, &user, channel).await?;
     super::events::posting(tx, &user, channel, dev).await?;
-    if let Some(delivery) = &delivery {
-        let sql = format!(
-            "INSERT INTO app_context_uses(delivery_id,uses) VALUES($1,1) ON CONFLICT(delivery_id) DO UPDATE SET uses=app_context_uses.uses+1 WHERE app_context_uses.uses<{EVENT_CONTEXT_MAX_USES} RETURNING json_build_object('uses',uses)::text"
-        );
-        if query(tx, &sql, &[delivery]).await?.is_empty() {
-            return Err(coded(
-                StatusCode::FORBIDDEN,
-                "APP_CONTEXT_LIMIT",
-                "The event context was already used for the maximum number of writes",
-            ));
-        }
-    }
-    let source = match (&u.context.event_id, &u.context.grant_id) {
-        (Some(event), _) => format!("event:{event}"),
-        (_, Some(grant)) => format!("grant:{grant}"),
-        _ => unreachable!("checked by unjoined()"),
-    };
-    audit(
-        tx,
-        &u.app_id,
-        &user,
-        &format!("{} {source} channel:{channel}", write.audit_name()),
-    )
-    .await?;
-    Ok(user)
+    Ok((user, delivery))
 }
 
 /// `event` が、`user` が `channel` で起こした利用者の操作かメンションで、このインストールに 15 分以内に
@@ -292,11 +319,7 @@ async fn check_channel(tx: &mut toasty::Transaction<'_>, c: &Value) -> Result<()
         return Err(crate::routes::e2ee_channels::apps_forbidden());
     }
     if c["private"] == true || c["dm"] == true {
-        return Err(coded(
-            StatusCode::FORBIDDEN,
-            "UNJOINED_CHANNEL_UNSUPPORTED",
-            "Apps can only write to public channels they have not joined; reply in the bot's DM",
-        ));
+        return Err(unsupported_channel());
     }
     if c["archived"] == true {
         return Err(AppError::BadRequest(
@@ -333,7 +356,7 @@ async fn check_user(
     Ok(())
 }
 
-/// `silent: true` の投稿先が、Bot と利用者 1 人の DM か（Bot が当事者の DM だけ、通知を作らずに投稿できる）。
+/// `silent: true` の投稿先が、Bot と利用者（人間）1 人の DM か。Bot 同士の DM は対象外（Bot が当事者の DM だけ、通知を作らずに投稿できる）。
 /// DM のメンバーは最大 10 人なので、数える行は 10 行まで。
 pub async fn require_silent_target(
     state: &AppState,
@@ -347,7 +370,7 @@ pub async fn require_silent_target(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channels c WHERE c.id=$1 AND c.is_dm AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM channel_user WHERE channel_id=c.id AND user_id=$2) AND (SELECT count(*) FROM channel_user WHERE channel_id=c.id)=2))::text",&[channel,&p.bot_user_id]).await?;
+    let row = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channels c WHERE c.id=$1 AND c.is_dm AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM channel_user WHERE channel_id=c.id AND user_id=$2) AND (SELECT count(*) FROM channel_user WHERE channel_id=c.id)=2 AND EXISTS(SELECT 1 FROM channel_user cu JOIN users u ON u.id=cu.user_id WHERE cu.channel_id=c.id AND cu.user_id<>$2 AND NOT u.is_bot)))::text",&[channel,&p.bot_user_id]).await?;
     tx.commit().await?;
     if row["ok"] != true {
         return Err(coded(
@@ -383,6 +406,11 @@ async fn create_grant(
     )?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
+    // イベントを読む前に、インストールの行を FOR NO KEY UPDATE でロックし（承認・無効化の UPDATE と直列になる）、
+    // 資格情報・インストールが今も有効で scope を持つことを確かめる。無効化・再承認が先に終わっていれば、
+    // その後の authorized_at と scope で判定し、後なら、このグラントもその失効トリガーの対象になる。
+    // 同じインストールの作成同士も、このロックで直列になる（件数の上限の確認と追加の間に割り込まない）。
+    p.authorize_locked(&mut tx, UNJOINED_SCOPE).await?;
     let sql = format!(
         "SELECT json_build_object('channel',d.channel_id,'actor',d.actor_id,'kind',d.event_type IN({GRANT_EVENTS}),'fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>now()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2"
     );
@@ -412,14 +440,6 @@ async fn create_grant(
     let actor = event["actor"].as_str().unwrap().to_owned();
     check_channel(&mut tx, &c).await?;
     check_user(&mut tx, &actor, &channel).await?;
-    // 同じインストールの作成を直列にし、上限の確認と追加の間に別の作成が割り込まないようにする（行ロックではなく
-    // advisory lock にして、承認・配信が読む app_installations の行とは競合させない）。
-    one(
-        &mut tx,
-        "SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended('app_post_grants:'||$1,0)) IS NULL)::text",
-        &[&u.installation_id],
-    )
-    .await?;
     // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
     let existing = query(
         &mut tx,
@@ -481,6 +501,7 @@ async fn list_grants(
     Query(q): Query<GrantPage>,
 ) -> Result<Json<Value>, AppError> {
     p.require(UNJOINED_SCOPE)?;
+    require_bot_token(&p)?;
     let limit = q.limit.unwrap_or(100).clamp(1, 200).to_string();
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
@@ -500,17 +521,21 @@ async fn revoke_grant(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     p.require(UNJOINED_SCOPE)?;
+    require_bot_token(&p)?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let changed = query(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=now() WHERE id=$1 AND installation_id=$2 AND revoked_at IS NULL RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
     let row =
         match changed.into_iter().next() {
             Some(row) => {
+                // 作成の監査（90 日）とグラントの行（取り消しから 30 日）が消えた後も、どのチャンネルへの許可かが
+                // 分かるよう、チャンネルを記録する。
+                let channel = row["channel_id"].as_str().unwrap_or_default().to_owned();
                 audit(
                     &mut tx,
                     &p.app_id,
                     &p.bot_user_id,
-                    &format!("unjoined.grant_revoked grant:{id}"),
+                    &format!("unjoined.grant_revoked grant:{id} channel:{channel}"),
                 )
                 .await?;
                 row
