@@ -2748,7 +2748,7 @@
     "/api/apps/{id}/invoke": {
       "post": {
         "operationId": "post_api_apps_id_invoke",
-        "summary": "POST /api/apps/{id}/invoke",
+        "summary": "Send a command, shortcut, home, action, submit or options interaction to an app",
         "security": [
           {
             "humanBearer": []
@@ -2807,11 +2807,77 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "command",
+                      "shortcut",
+                      "home",
+                      "action",
+                      "submit",
+                      "options"
+                    ]
+                  },
+                  "channel_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "surface_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "message_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "action_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "values": {},
+                  "client_timezone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
+                  },
+                  "client_locale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
+                  }
+                }
               }
             }
           }
@@ -3006,7 +3072,7 @@
     "/api/apps/commands/{name}": {
       "post": {
         "operationId": "post_api_apps_commands_name",
-        "summary": "POST /api/apps/commands/{name}",
+        "summary": "Run a slash command in a channel",
         "security": [
           {
             "humanBearer": []
@@ -3035,13 +3101,13 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "An app available to the caller in the channel declares the command, but none of them subscribes to `command.invoked` (the same answer as `invoke`)"
           },
           "404": {
-            "description": "Missing or inaccessible resource"
+            "description": "No app available to the caller in the channel declares the command. Web takes this as \"not a command\" and posts the input as a normal message"
           },
           "409": {
-            "description": "Revision or idempotency conflict"
+            "description": "Several apps subscribed to `command.invoked` provide the command; choose one in Apps & integrations"
           },
           "429": {
             "description": "Installation rate limit",
@@ -3065,15 +3131,46 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "channel_id"
+                ],
+                "properties": {
+                  "channel_id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "default": ""
+                  },
+                  "client_timezone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
+                  },
+                  "client_locale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
+                  }
+                }
               }
             }
           }
-        }
+        },
+        "description": "Runs the only approved command with this name that is available to the caller in the channel (see `GET /api/apps/commands`). Only apps subscribed to `command.invoked` are candidates. 404 when no app that the caller can use in the channel declares the command (clients treat 404 as \"not a command\" and may post the text as a message). 403 when such apps exist but none subscribes to `command.invoked` (the same answer as `invoke`). 409 when several subscribed apps provide it."
       }
     },
     "/api/apps/v1/messages/{id}/unfurls": {
@@ -6483,7 +6580,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Approved active commands from installed Apps whose bot and current user belong to the channel.",
+            "description": "Approved active commands from installed Apps whose bot and the current user belong to the channel, plus commands of Apps with `command_availability: \"workspace\"` in a public channel the current user can see (guests only in public channels they belong to; not private, encrypted, a DM, archived or deleted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7487,6 +7584,86 @@
           }
         ]
       }
+    },
+    "/api/emojis/sync": {
+      "post": {
+        "operationId": "post_api_emojis_sync",
+        "summary": "POST /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_api_emojis_sync",
+        "summary": "GET /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "delete_api_emojis_sync",
+        "summary": "DELETE /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -7514,6 +7691,7 @@
               "enum": [
                 "messages:read",
                 "messages:write",
+                "messages:read.addressed",
                 "reactions:write",
                 "channels:read",
                 "channels:manage",
@@ -7849,6 +8027,15 @@
           "user_connections": {
             "type": "boolean",
             "default": false
+          },
+          "command_availability": {
+            "type": "string",
+            "enum": [
+              "joined",
+              "workspace"
+            ],
+            "default": "joined",
+            "description": "Where commands, shortcuts and component actions are accepted. `joined`: channels the bot and the caller both belong to. `workspace`: any public channel the caller can see (guests only in public channels they belong to), even if the bot has not joined; requires `messages:read.addressed`. Private channels (until the bot is invited), encrypted channels, DMs between people, archived and deleted channels are always refused for non-member bots."
           }
         }
       },

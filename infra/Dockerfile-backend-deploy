@@ -11,6 +11,9 @@ COPY backend/ /app
 COPY crates/zoo-crypto/ /crates/zoo-crypto
 # メッセージ部品のモデル（../crates/zoo-components）。
 COPY crates/zoo-components/ /crates/zoo-components
+# テストだけが使う dev-dependency（../client-types。メンション判定を表示の MFM パーサーと突き合わせる）。
+# --locked のビルドでも、Cargo は dev-dependency の manifest を読むので置いておく。
+COPY client-types/ /client-types
 # events.rs embeds this public contract at compile time.
 COPY docs/slack-event-coverage.json /docs/slack-event-coverage.json
 

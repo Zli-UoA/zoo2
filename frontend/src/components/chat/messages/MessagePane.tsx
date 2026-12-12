@@ -5,6 +5,7 @@ import {
 } from "../../../lib/electric/threads";
 import { isThreadJoinRequired, useThreadMembership } from "../../../hooks/useThreadMembership";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
+import { appClientContext } from "../../../lib/appClientContext";
 import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
@@ -649,12 +650,13 @@ export function MessagePane({
               name: command[1],
               channel_id: channelId,
               values: { text: command[2] ?? "" },
+              ...appClientContext(locale),
             },
           });
         } else {
           await appClient.request(apiPath`/api/apps/commands/${command[1]}`, {
             method: "POST",
-            body: { channel_id: channelId, text: command[2] ?? "" },
+            body: { channel_id: channelId, text: command[2] ?? "", ...appClientContext(locale) },
           });
         }
         refreshAppSurfaces();
@@ -665,7 +667,7 @@ export function MessagePane({
         return false;
       }
     },
-    [appClient, channelId, t],
+    [appClient, channelId, locale, t],
   );
 
   const handleSend = useCallback(

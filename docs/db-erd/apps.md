@@ -47,6 +47,8 @@ erDiagram
       text subject_user_id FK
       text access_user_id
       boolean allow_departed
+      text actor_id
+      boolean mention_addressed
       timestamptz first_delivered_at
     }
     app_deliveries }o--o| channels : app_deliveries_channel_id_fkey

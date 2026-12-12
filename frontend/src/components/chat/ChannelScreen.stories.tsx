@@ -101,6 +101,9 @@ export const CommandCompletion: Story = {
         name: "echo",
         channel_id: "00000000-0000-4000-8000-000000000001",
         values: { text: "hello" },
+        // The app reads dates in the person's own zone and language (docs/apps.md).
+        client_timezone: expect.any(String),
+        client_locale: expect.any(String),
       }),
     );
     await expect(commandLookup).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001");

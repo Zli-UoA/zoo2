@@ -3374,7 +3374,9 @@ async fn delivery_role_runs_the_dispatch_path_but_cannot_read_messages_or_creden
 -> anyhow::Result<()> {
     let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
     let f = fixture().await?;
-    reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created","app.rate_limited"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
+    // messages:read.addressed と command_availability: workspace は、Bot が参加していないチャンネルへの
+    // 配信の判定（app_addressed_access）を、このロールで確かめるため。
+    reconfigure(&f,json!({"scopes":["messages:read","messages:read.addressed"],"command_availability":"workspace","events":["message.created","app.rate_limited","command.invoked"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
     post_messages(&f, 3).await;
     // zoo_dispatcher 自体は NOLOGIN のまま。接続のため、そのロールのメンバーである使い捨てのロールを作る。
     // パスワードは短時間で失効させる（テストが途中で落ちても、既知のパスワードのログインが残らない）。
@@ -3477,6 +3479,56 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         rate_limited_rows(f).await?,
         before + 1,
         "app_emit must INSERT into app_deliveries as the delivery role"
+    );
+    // 汎用の実行計画（plan_cache_mode=force_generic_plan）でも、app_emit の共通の INSERT が、このロールの読めない列
+    // （users.user_name など）を参照しないこと。カスタム計画では定数畳み込みで消える分岐も、汎用計画には残る。
+    // app.rate_limited は 1 時間に 1 件へまとめられるので、前の行を消してから INSERT まで届かせる。
+    {
+        let mut admin = f.state.db.clone();
+        let mut tx = admin.transaction().await?;
+        apps::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
+        tx.commit().await?;
+    }
+    let mut tx = role_db.transaction().await?;
+    apps::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
+    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert_eq!(
+        rate_limited_rows(f).await?,
+        1,
+        "app_emit must INSERT as the delivery role even with a generic plan"
+    );
+
+    // Bot が参加していない公開チャンネルへの、利用者の操作（自分宛てのイベント）の配信行。判定は
+    // app_addressed_access が channels の encrypted・archive_at などを読む（20261212000001 の権限）。
+    // 配信の取り出しに混ざらないよう、行は ACK 済みにしておき、判定だけをこのロールで呼ぶ。
+    let unjoined = ok(
+        &f.app,
+        "POST",
+        "/api/channels",
+        &f.owner,
+        json!({"channel_name":format!("unjoined_{}",Uuid::new_v4().simple()),"is_private":false}),
+    )
+    .await["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let addressed = Uuid::new_v4().to_string();
+    {
+        let mut admin = f.state.db.clone();
+        let mut tx = admin.transaction().await?;
+        let row = apps::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
+        assert_eq!(row["bot"], false, "the bot must not be a member");
+        apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
+        tx.commit().await?;
+    }
+    let mut role_db = db.clone();
+    let mut tx = role_db.transaction().await?;
+    let row = apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[&addressed]).await?;
+    tx.commit().await?;
+    assert_eq!(
+        row["allowed"], true,
+        "the delivery role must reach addressed deliveries in channels the bot has not joined"
     );
 
     // 配信に要らないものは読み書きできない。存在しない列などで失敗していないことも確かめる。

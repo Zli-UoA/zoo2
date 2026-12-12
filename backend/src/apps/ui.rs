@@ -272,7 +272,56 @@ struct Invoke {
     action_id: Option<String>,
     #[serde(default)]
     values: Value,
+    /// 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。イベントの `data.client_timezone` に入る
+    #[serde(default)]
+    client_timezone: Option<String>,
+    /// 利用者の表示言語（BCP 47。例 `ja`）。イベントの `data.client_locale` に入る
+    #[serde(default)]
+    client_locale: Option<String>,
 }
+
+/// 操作の種類ごとのイベント名（`app_addressed_access` に渡す名前と同じ）。
+fn invocation_event(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "command" => "command.invoked",
+        "shortcut" => "shortcut.invoked",
+        "home" => "home.opened",
+        "action" => "action.invoked",
+        "submit" => "view.submitted",
+        "options" => "options.requested",
+        _ => return None,
+    })
+}
+
+/// クライアントが添えるタイムゾーン（IANA 名）と言語（BCP 47）。空は「送らなかった」とみなす。
+/// 中身の正しさ（実在するタイムゾーンか）は App が確かめる。ここでは形だけを確かめて 400 にする。
+fn client_context(
+    timezone: Option<&str>,
+    locale: Option<&str>,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let timezone = timezone.filter(|v| !v.is_empty());
+    let locale = locale.filter(|v| !v.is_empty());
+    if let Some(tz) = timezone
+        && (tz.len() > 64
+            || tz.starts_with('/')
+            || tz.contains("..")
+            || !tz
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'+')))
+    {
+        return Err(bad("Invalid client_timezone"));
+    }
+    if let Some(locale) = locale
+        && (locale.len() > 35
+            || !locale
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    {
+        return Err(bad("Invalid client_locale"));
+    }
+    Ok((timezone.map(str::to_owned), locale.map(str::to_owned)))
+}
+
 async fn invoke(
     State(s): State<AppState>,
     actor: AuthUser,
@@ -282,19 +331,32 @@ async fn invoke(
     if b.values.to_string().len() > 32768 {
         return Err(AppError::BadRequest("Input too large".into()));
     }
+    let (client_timezone, client_locale) =
+        client_context(b.client_timezone.as_deref(), b.client_locale.as_deref())?;
+    let invoked = invocation_event(&b.kind).ok_or_else(|| bad("Unknown invocation"))?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
     lock_app_installation(&mut tx, &id).await?;
     let app=one(&mut tx,"SELECT json_build_object('installation',i.id,'bot',a.bot_user_id,'manifest',i.manifest::jsonb)::text FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE a.id=$1 AND a.status='installed' AND i.active",&[&id]).await?;
     if let Some(channel) = &b.channel_id {
-        one(&mut tx,"SELECT '{}'::text FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL",&[channel,&actor.id,app["bot"].as_str().unwrap()]).await?;
+        // 暗号化チャンネルは、Bot が参加していても受け付けない（コマンドの文字や入力が平文で App に届くため）。
+        // Bot と本人が参加しているチャンネル（これまでどおり）か、command_availability が workspace の App で、
+        // 本人が見られる公開チャンネル（ゲストはメンバーのときだけ。非公開・暗号化・DM・アーカイブ済み・削除済みを
+        // 除く。判定は app_addressed_access）。
+        // 主キーで引く行が数件だけで、履歴の件数に依存しない。
+        let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
+        if access["ok"] != true {
+            return Err(AppError::NotFound("Channel not found".into()));
+        }
     }
     let manifest: Manifest = serde_json::from_value(app["manifest"].clone())
         .map_err(|e| AppError::Internal(e.into()))?;
     // action_id（custom_id）ごとの部品の番号（イベントの component_type）
     let mut component_kind: std::collections::HashMap<String, u16> =
         std::collections::HashMap::new();
+    // メッセージのショートカットの対象。本文は渡さない（Bot が参加していないチャンネルでも使えるため）
+    let mut shortcut_message: Option<Value> = None;
     let event_type = match b.kind.as_str() {
         "command" => {
             if b.channel_id.is_none()
@@ -325,7 +387,9 @@ async fn invoke(
                 let channel = b.channel_id.as_deref().ok_or_else(|| {
                     AppError::BadRequest("Message shortcuts need channel_id".into())
                 })?;
-                one(&mut tx,"SELECT '{}'::text FROM messages WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL",&[message,channel]).await?;
+                let mut target = one(&mut tx,"SELECT json_build_object('id',id,'channel_id',channel_id,'user_id',user_id,'created_at',created_at)::text FROM messages WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL",&[message,channel]).await?;
+                target["link"] = json!(format!("/channels/{channel}?message={message}"));
+                shortcut_message = Some(target);
             }
             "shortcut.invoked"
         }
@@ -428,6 +492,7 @@ async fn invoke(
         }
         _ => return Err(AppError::BadRequest("Unknown invocation".into())),
     };
+    debug_assert_eq!(event_type, invoked);
     let allowed = one(
         &mut tx,
         "SELECT json_build_object('ok',app_event_matches($1,$2,NULLIF($3,''),$4,$5))::text",
@@ -468,8 +533,23 @@ async fn invoke(
         .action_id
         .as_deref()
         .and_then(|a| component_kind.get(a).copied());
-    let payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}")}});
-    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$2,$3,NULLIF($4,''),$5,$6)").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).exec(&mut tx).await?;
+    // 操作した利用者が管理者か（App が管理者向けの操作を、Zoo の API で調べ直さずに判断できるように）
+    let is_admin =
+        crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
+            .await?;
+    let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale}});
+    // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので、配信行に messages:read を
+    // 保存する。app_delivery_allowed が再送のときも今の承認の scope と照らし合わせる（再承認で外れたら渡さない）。
+    let required_scope = if shortcut_message.is_some() {
+        "messages:read"
+    } else {
+        ""
+    };
+    if let Some(message) = shortcut_message {
+        payload["data"]["message"] = message;
+    }
+    // actor_id: Bot が参加していないチャンネルへの配信は、claim のときにこの利用者のアクセスを確かめ直す
+    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,NULLIF($8,''))").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).bind(actor.id.as_str()).bind(required_scope).exec(&mut tx).await?;
     if b.kind == "submit"
         && let Some(surface) = &b.surface_id
     {
@@ -916,8 +996,15 @@ async fn commands(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    // Use approved installations and the same membership/scope checks as invocation.
-    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN channel_user bot ON bot.user_id=a.bot_user_id JOIN channel_user me ON me.channel_id=bot.channel_id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE bot.channel_id=$1 AND me.user_id=$2 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
+    // Use approved installations and the same membership/scope checks as invocation: the bot and the
+    // caller share the channel, or a workspace-available app (app_addressed_access) in a public channel
+    // the caller can see (private channels need the bot). Encrypted, archived and deleted channels are
+    // excluded even when the bot has joined, as in invoke. The `command_availability` test before the call only skips joined-only apps cheaply;
+    // app_addressed_access stays the authority. Each workspace-available installation costs a few
+    // primary-key probes (bounded by the number of installed apps, not by channel or message history).
+    // Apps that do not subscribe to command.invoked are left out (invoke would answer 403), using the
+    // same app_event_matches check as invoke, so they never hide another app's command of the same name.
+    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
     Ok(Json(json!(rows)))
 }
 
@@ -926,6 +1013,10 @@ struct CommandInput {
     channel_id: String,
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    client_timezone: Option<String>,
+    #[serde(default)]
+    client_locale: Option<String>,
 }
 async fn command(
     State(s): State<AppState>,
@@ -936,9 +1027,15 @@ async fn command(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN channel_user bot ON bot.user_id=a.bot_user_id JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND me.user_id=$2 AND a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read'",&[&b.channel_id,&actor.id,&name]).await?;
+    // Apps that declare the command but do not subscribe to command.invoked are not candidates (they never
+    // shadow another app's command), yet they still answer 403 as invoke would, not 404: a 404 tells the
+    // client the text is not a command, and the client would post `/name args` as a plain message.
+    let rows=query(&mut tx,"SELECT json_build_object('id',a.id,'subscribed',app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id))::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked'))",&[&b.channel_id,&actor.id,&name]).await?;
+    let apps: Vec<&Value> = rows.iter().filter(|r| r["subscribed"] == true).collect();
     if apps.len() != 1 {
-        return Err(if apps.is_empty() {
+        return Err(if apps.is_empty() && !rows.is_empty() {
+            AppError::Forbidden("App does not subscribe to this interaction".into())
+        } else if apps.is_empty() {
             AppError::NotFound("Command not installed in this channel".into())
         } else {
             AppError::Conflict(
@@ -960,6 +1057,8 @@ async fn command(
             message_id: None,
             action_id: None,
             values: json!({"text":b.text}),
+            client_timezone: b.client_timezone,
+            client_locale: b.client_locale,
         }),
     )
     .await

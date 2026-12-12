@@ -11,6 +11,7 @@ import { useShell } from "../layout/shell-context";
 import { Button } from "../ui/button";
 import type { FeedMessage } from "./messages/messageFormat";
 import { apiPath } from "../../lib/api/path";
+import { appClientContext } from "../../lib/appClientContext";
 // 部品の描画は MFM やリンクの描画を伴うので、部品のある画面になったときだけ読み込む
 const ComponentTree = lazy(() =>
   import("./components/ComponentTree").then((m) => ({ default: m.ComponentTree })),
@@ -92,7 +93,8 @@ function LegacyBlocks({
   submit?: boolean;
   onDone?: () => void;
 }) {
-  const { t } = useTranslation();
+  // i18next's language is the LocaleProvider's locale (the same value AppsDialog sends).
+  const { t, i18n } = useTranslation();
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -115,6 +117,7 @@ function LegacyBlocks({
             ...values,
             ...(actionId ? { [actionId]: value ?? values[actionId] ?? "" } : {}),
           },
+          ...appClientContext(i18n.language),
         },
       });
       refreshAppSurfaces();

@@ -30,7 +30,7 @@ API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app
 
 App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に列挙しています。各イベントの必要な scope は [対応表](slack-event-coverage.md) で確認できます。
 
-管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエストに制限し、超過時は429と `Retry-After: 60` を返します。
+管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます（自分宛てのイベントの例外は[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエストに制限し、超過時は429と `Retry-After: 60` を返します。
 
 アクセストークンは1時間、更新トークンは発行から30日間です。更新は単回使用で、旧アクセストークンも失効します。外部プログラムは更新後の認証情報を安全な永続ストアへ保存してください。SDKの `saveCredentials` で更新を受け取れます。
 
@@ -76,13 +76,43 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 
 ## 対話画面・ファイル・リンク
 
-`GET /api/apps/commands?channel_id=...` は、そのチャンネルで実行可能な承認済みコマンドを `app_id`・`app_name`・`name` の配列で返します。通常投稿・スレッド返信で `/` を入力すると補完候補を表示し、同名コマンドはApp名で選択できます。スレッドからも現在のチャンネルでコマンドを実行します。
+`GET /api/apps/commands?channel_id=...` は、そのチャンネルで実行可能な承認済みコマンドを `app_id`・`app_name`・`name` の配列で返します。Bot と本人が参加しているチャンネルのコマンドに加えて、`command_availability: "workspace"` の App のコマンドを、本人が見られるチャンネルで返します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。通常投稿・スレッド返信で `/` を入力すると補完候補を表示し、同名コマンドはApp名で選択できます。スレッドからも現在のチャンネルでコマンドを実行します。
 
-`commands` に登録したコマンドはチャンネルで `/コマンド 引数` として実行できます。同名コマンドが複数のAppにある場合はApp詳細から選択します。`shortcuts` はApp詳細から実行します。`message_shortcuts` はメッセージのApp操作ボタンから実行でき、対象メッセージのIDをイベントへ渡します。メッセージ用ショートカットには `messages:read` が必要です。
+`commands` に登録したコマンドはチャンネルで `/コマンド 引数` として実行できます。同名コマンドが複数のAppにある場合はApp詳細から選択します。`shortcuts` はApp詳細から実行します。`message_shortcuts` はメッセージのApp操作ボタンから実行でき、対象メッセージのIDをイベントへ渡します。メッセージ用ショートカットには `messages:read` が必要です。`shortcut.invoked` の `data.message` には、対象メッセージの `id`・`channel_id`・`user_id`（投稿者）・`created_at` と、`link`（Zoo の origin からの相対パス。例 `/channels/{channel}?message={id}`）だけが入り、本文は入りません。
 
 対話画面は宣言型の[メッセージ部品](#メッセージ部品)で構成し、任意HTML・JavaScriptを実行しません。メッセージの `components` API（旧名 `blocks`）と、Appホーム・モーダル・本人だけに表示する一時メッセージの `surfaces` APIで共用します。操作はApp・本人・元の画面／メッセージ・チャンネルに紐づきます。
 
 モーダルの起動には対話イベントで受け取る `trigger_id` が必要です。3秒・単回使用で、対象ユーザーとチャンネルを変更できません。イベントの `response_path` は15分・単回使用の非同期応答用で、元のユーザー・チャンネルへの一時メッセージだけを作成できます。これらの値は秘密情報として扱ってください。個人向けの画面は共有Shape・オフラインキャッシュへ保存しません。
+
+### 対話イベントの共通の値
+
+`invoke`（コマンド・ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）で起きるイベントの `data` には、次の値も入ります。
+
+| キー | 内容 |
+| --- | --- |
+| `actor` | 操作した利用者 `{"id": "...", "is_admin": true}`。`is_admin` はワークスペースの管理者か。App が管理者向けの操作を、Zoo の API で調べ直さずに判断できます（実行時の権限は App 側でも確かめてください） |
+| `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（TUI・Android・iOS・古い Web）からは `null` です。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
+| `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です |
+
+クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。Web は、コマンドの実行と、すべての種類の `invoke`（ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）に添えます（端末のタイムゾーンが分からないときは `client_timezone` を省きます）。省略・`null`・空の文字列は「送らなかった」として扱います。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
+
+### 参加していないチャンネルでのコマンド
+
+scope `messages:read.addressed` を持つ App は、Bot が参加していない**公開チャンネル**でも、**自分宛てのイベント**だけを受け取れます。非公開チャンネルでは、メンションもコマンドも、Bot を招待（参加）したときだけ動きます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
+
+- **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。メンションは `@ユーザー名` の形だけで、アカウント絵文字の `:@ユーザー名:`（[account-emojis.md](account-emojis.md)）はメンションとみなしません。`@ユーザー名@ホスト` はリモートアカウント宛てで、同じ名前のローカルの Bot には届きません（表示のメンションと同じく、末尾の `.` と `@` は除いて比べます。Bot が参加しているチャンネルでも同じです）。Bot が参加していないチャンネルでは、本文を渡すので、さらに保守的に判定します（`is_addressed_mention`）。**MFM の記法を含む投稿は、参加していない App には届きません**。具体的には、Bot 自身の `@ユーザー名` を除いた本文に、記法を始めうる ASCII の記号（`` ` ``・`<`・`>`・`[`・`]`・`\`・`$`・`*`・`~`・`#`・`:`・`/`・`|`・`{`・`}`・`^`・`=`・`+`・`&`・`%`・`;`・`_`）のどれかを含む投稿（コード、URL、リンク、`<plain>`・`<center>` などのタグ、`$[...]` の関数、引用、数式、ハッシュタグ、絵文字、太字・斜体・取り消し線など）と、行末が「検索」「Search」の投稿（検索の記法）です。この判定は、表示の MFM パーサー（`client-types/src/mfm.rs`）でメンションにならない投稿に一致しないことを、記法の組み合わせのコーパスで突き合わせてテストしています。そのほかの投稿でも、`@` の直前が行頭・空白・`(`・`（`・`「`・`『`・`、`・`。` のときだけ、表示と同じくメンションの文字列（英数字と `._-@` の続く限り）を取り出し、末尾の `.` と `@` を除いたものが Bot のユーザー名全体と一致するときだけメンションとみなします（末尾が `.` のユーザー名は、表示でもメンションにならないので届きません）（`**@ユーザー名**` のような装飾の中は、表示ではメンションでも届きません）。届かなかったときは、記法を使わずにメンションし直すか、Bot をチャンネルに追加してください。Bot が参加している間に積まれたメンションも、配信までに Bot がチャンネルを抜けていれば、積んだときにこの判定を満たしたもの（`app_deliveries.mention_addressed`）だけを配信します。投稿したのがゲストなら、ゲストが今もそのチャンネルのメンバーである間だけ配信します。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
+- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。コマンドの一覧と名前での実行（`/api/apps/commands`）は、`command.invoked` を購読していない App を候補に入れません（同じ名前のコマンドを持つ別の App を妨げません）。購読していない App だけがその名前のコマンドを持つときは、名前での実行は `invoke` と同じく 403 を返します（404 だとクライアントはコマンドではないとみなし、入力をメッセージとして投稿するため）。
+
+次のチャンネルでは、Bot が参加していない限り、サーバーが常に拒否します（一覧に出さず、実行・`invoke` は 404、配信もしません）。
+
+- 非公開チャンネル（Bot を招待すれば、これまでどおり Bot と利用者の両方が参加しているチャンネルとして使えます）
+- 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）。暗号化チャンネルでは、Bot を招待（`e2ee:device` の許可）していても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けず、待っている操作のイベントも配信しません
+- 人間同士の DM・グループ DM（Bot との DM は、Bot が当事者なので、これまでどおり使えます）
+- アーカイブ済み・削除済みのチャンネル
+
+配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。Bot が参加しているチャンネルでも、チャンネル内の操作（コマンド・ショートカット・部品の操作・モーダルの送信・選択肢の要求）は、`invoke` と同じく操作した利用者も確かめ直します（無効化されておらず今もメンバーであるか、`app_addressed_access` の条件で見られる公開チャンネルであること）。暗号化チャンネルでは、チャンネルを指定した `home.opened` も配信しません。
+
+この scope は**受け取り**だけを広げます。参加していないチャンネルへの投稿、メッセージの読み取り、`response_path` での一時メッセージ、チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）は、まだ Bot の参加が必要です（後続の変更で、非メンバー投稿の権限として足す予定です）。メンションやコマンドに答えるには、Bot との DM（`dm:write`）を使うか、Bot をチャンネルに追加してください。
 
 ファイルはS3互換ストレージを使用します。`APP_S3_ENDPOINT`（HTTPS origin）、`APP_S3_BUCKET`、`APP_S3_REGION`、`APP_S3_ACCESS_KEY_ID`、`APP_S3_SECRET_ACCESS_KEY` を設定します。バケットを非公開にし、ブラウザからPUTする場合はZoo origin・PUT・Content-Type・If-None-MatchをCORSで許可します。アップロードは5分、ダウンロードは60秒の署名付きURLです。25 MiBまでで、サイズ・Content-Type・上書き禁止条件を署名します。アップロード後にcomplete APIが実サイズを確認します。未完了オブジェクトはバケットのライフサイクルルールで削除してください。
 
@@ -244,7 +274,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 公式一覧との全件対応・例外理由は [Slack イベント対応表](slack-event-coverage.md)、機械可読の一覧は [slack-event-coverage.json](slack-event-coverage.json) です。`GET /api/apps/events` でも取得できます。Slack のイベント名も購読名として指定でき、対応する Zoo のイベント名で届きます。公開／非公開／DM／グループ DM の区別を保ちます。既存 Slack SDK のペイロードとは互換ではありません。
 
-新しい scope は `users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
+新しい scope は `messages:read.addressed`（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）、`users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
 
 ### 状態を変更する API
 
@@ -301,7 +331,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ### DB ロール
 
-`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
+`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
 
 **dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、そのマイグレーションのファイルを `psql -f` で流せば権限が戻ります。
 
@@ -311,7 +341,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ## 認可・配信の境界
 
-チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
+チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。例外は `messages:read.addressed` の自分宛てのイベント（公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の対話イベント）で、配信時に同じ条件と、操作した利用者のアクセスを確かめ直します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
 
 `link.shared` は投稿 ID と登録ドメインに一致する `links` 配列だけを渡します。本文は `messages:read`、metadata は `metadata:read` が必要です。metadata のない資格情報には、通常の投稿イベント・変更前の値・返信・Shape のいずれからも metadata を返しません。
 

@@ -1511,7 +1511,12 @@
       "link_domains": "展開連結嘅網域",
       "link_domainsHelp": "每行輸入一個接收 link.shared 嘅網域。",
       "functions": "函式",
-      "functionsHelp": "每行輸入一個函式名，需要 functions:execute。"
+      "functionsHelp": "每行輸入一個函式名，需要 functions:execute。",
+      "availability": "用得指令嘅頻道",
+      "availability_joined": "Bot 已經加入嘅頻道",
+      "availability_joinedHelp": "淨係喺 Bot 同用戶都加入咗嘅頻道用得。",
+      "availability_workspace": "用戶睇得到嘅所有公開頻道",
+      "availability_workspaceHelp": "Bot 未加入嘅公開頻道都用得（訪客只限自己係成員嘅頻道）。私人頻道要邀請 Bot，加密頻道同人與人之間嘅 DM、群組 DM 用唔到（同 Bot 嘅 DM 照樣用得）。需要 messages:read.addressed。管理員嘅批准畫面會顯示警告。"
     },
     "home": {
       "title": "App 主頁",
@@ -1527,7 +1532,10 @@
       "stopped": "設定改咗，重新批准之前停咗",
       "waiting": "等緊管理員批准。",
       "consent": "我嘅存取許可",
-      "consentHelp": "撤銷你授權呢個 App 代表你做嘅權限。"
+      "consentHelp": "撤銷你授權呢個 App 代表你做嘅權限。",
+      "warnings": "喺呢個設定之下，就算係 Bot 未加入嘅頻道，App 都會收到事件",
+      "warning_addressed": "messages:read.addressed：就算 Bot 未加入，都會收到公開頻道入面提及 Bot 嘅訊息（包括訊息內文）。",
+      "warning_workspaceCommands": "用得指令嘅頻道係「用戶睇得到嘅所有公開頻道」：就算 Bot 未加入，都會收到指令、捷徑同按鈕操作（包括輸入嘅文字）。私人頻道要邀請 Bot。加密頻道同人與人之間嘅 DM、群組 DM 用唔到（同 Bot 嘅 DM 照樣用得）。"
     },
     "deliveries": {
       "help": "最近 100 個事件傳送。未送到嘅可以重新傳送。",

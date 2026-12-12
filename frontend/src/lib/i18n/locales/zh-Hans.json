@@ -1511,7 +1511,12 @@
       "link_domains": "展开链接的域名",
       "link_domainsHelp": "每行输入一个接收 link.shared 的域名。",
       "functions": "函数",
-      "functionsHelp": "每行输入一个函数名，需要 functions:execute。"
+      "functionsHelp": "每行输入一个函数名，需要 functions:execute。",
+      "availability": "可使用命令的频道",
+      "availability_joined": "Bot 已加入的频道",
+      "availability_joinedHelp": "仅可在 Bot 和用户都已加入的频道中使用。",
+      "availability_workspace": "用户可见的所有公开频道",
+      "availability_workspaceHelp": "在 Bot 未加入的公开频道中也可使用（访客仅限其为成员的频道）。私有频道需要邀请 Bot，加密频道以及用户之间的 DM、群组 DM 中不可用（与 Bot 的 DM 中可用）。需要 messages:read.addressed。管理员的批准界面会显示警告。"
     },
     "home": {
       "title": "App 主页",
@@ -1527,7 +1532,10 @@
       "stopped": "设置已更改，在重新批准前停止运行",
       "waiting": "正在等待管理员批准。",
       "consent": "我的访问授权",
-      "consentHelp": "撤销你授权此 App 代表你执行的权限。"
+      "consentHelp": "撤销你授权此 App 代表你执行的权限。",
+      "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会收到事件",
+      "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也会收到公开频道中对 Bot 的提及（包括消息正文）。",
+      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有公开频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。私有频道需要邀请 Bot。加密频道以及用户之间的 DM、群组 DM 中不可用（与 Bot 的 DM 中可用）。"
     },
     "deliveries": {
       "help": "最近 100 条事件投递。未送达的可以重新投递。",

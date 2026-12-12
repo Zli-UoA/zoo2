@@ -1511,7 +1511,12 @@
       "link_domains": "련결을 펼칠 령역",
       "link_domainsHelp": "link.shared를 받을 령역을 한 줄에 하나씩 입력합니다.",
       "functions": "함수",
-      "functionsHelp": "함수이름을 한 줄에 하나씩 입력합니다. functions:execute가 필요합니다."
+      "functionsHelp": "함수이름을 한 줄에 하나씩 입력합니다. functions:execute가 필요합니다.",
+      "availability": "빗금명령을 쓸수 있는 통로",
+      "availability_joined": "로보트가 참가한 통로",
+      "availability_joinedHelp": "로보트와 사용자가 모두 참가한 통로에서만 쓸수 있습니다.",
+      "availability_workspace": "사용자가 볼수 있는 모든 공개통로",
+      "availability_workspaceHelp": "로보트가 참가하지 않은 공개통로에서도 쓸수 있습니다(손님은 성원인 통로만). 비공개통로에서는 로보트를 초대해야 하며, 암호화통로와 사람들사이의 DM·그룹 DM에서는 쓸수 없습니다(로보트와의 DM에서는 쓸수 있습니다). messages:read.addressed가 필요합니다. 관리자의 승인화면에 경고가 나타납니다."
     },
     "home": {
       "title": "App 홈",
@@ -1527,7 +1532,10 @@
       "stopped": "설정이 바뀌여 재승인될 때까지 정지중",
       "waiting": "관리자의 승인을 기다리고 있습니다.",
       "consent": "자신의 접근허가",
-      "consentHelp": "사용자 대리조작에서 자신이 허가한 권한을 취소합니다."
+      "consentHelp": "사용자 대리조작에서 자신이 허가한 권한을 취소합니다.",
+      "warnings": "이 설정에서는 로보트가 참가하지 않은 통로에서도 App에 사건이 전달됩니다",
+      "warning_addressed": "messages:read.addressed: 로보트가 참가하지 않았어도 공개 통로에서 로보트에 대한 언급을 받습니다(통보문 본문 포함).",
+      "warning_workspaceCommands": "빗금명령을 쓸수 있는 통로가 《사용자가 볼수 있는 모든 공개통로》입니다: 로보트가 참가하지 않았어도 빗금명령, 빠른 조작, 단추조작(입력한 문자 포함)을 받습니다. 비공개통로에서는 로보트를 초대해야 합니다. 암호화통로와 사람들사이의 DM·그룹 DM에서는 쓸수 없습니다(로보트와의 DM에서는 쓸수 있습니다)."
     },
     "deliveries": {
       "help": "최근 100건의 사건 전달입니다. 전달되지 않은것은 다시 보낼수 있습니다.",
