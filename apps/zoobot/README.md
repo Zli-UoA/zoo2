@@ -87,6 +87,7 @@ App の準備（Zoo の管理画面で行う）:
 | `reconnecting` | 切断され、接続し直している（1 秒から倍にして最大 60 秒） | 長く続くなら Zoo の backend と NetworkPolicy を確かめる |
 | `credentials_invalid` | Zoo が資格情報を拒んだ | 下の「資格情報が失効したとき」 |
 | `app_disabled` | App が無効化されている（403） | 管理者が有効にする。5 分ごとに確かめ直す |
+| `storage_error` | zoobot の DB に、待っても直らない問題がある（適用済みのマイグレーションの checksum の不一致、`ZOOBOT_TOKEN_ENCRYPTION_KEY` の変更で資格情報を復号できない） | ログを確かめる。checksum の不一致は、編集した適用済みのマイグレーションを元に戻す（直すときは新しいファイルを足す）。復号の失敗は下の「鍵を変えるとき」。直るまで、状態を変えずに最大 60 秒の間隔で試し直す |
 | `stopping` | 停止中 | — |
 
 `/healthz` は、プロセスが応答できれば常に 200 を返します。資格情報の失効などは再起動では直らないので、liveness を失敗させません。止まっていることの検知は、メトリクスとアラートで行います。
@@ -98,21 +99,22 @@ App の準備（Zoo の管理画面で行う）:
 | `zoobot_state{state}` | いまの状態（該当するものだけ 1） |
 | `zoobot_socket_connected` | WebSocket が接続中なら 1 |
 | `zoobot_socket_connections_total`・`zoobot_socket_disconnects_total{reason}` | 接続と切断の回数（`reason` は `error`・`closed`） |
-| `zoobot_events_total{type,result}` | 受けた配信（`result` は `acked`・`not_acked`。`type` は既知のイベント名か `other`） |
+| `zoobot_events_total{type,result}` | 受けた配信（`result` は `acked`・`not_acked`・`ack_dropped`（処理したが ACK の前に切断した。Zoo が再送する）。`type` は既知のイベント名か `other`） |
 | `zoobot_event_redeliveries_total` | 再送（2 回目以降の試行）を ACK した回数 |
 | `zoobot_event_ack_delay_seconds` | イベントの発生から ACK を送るまでの時間（ヒストグラム） |
 | `zoobot_last_ack_timestamp_seconds` | 最後に ACK した時刻 |
-| `zoobot_event_handlers_in_flight` | 処理して ACK をまだ送っていない配信の数 |
+| `zoobot_event_handlers_in_flight` | 処理して ACK をまだ送っていない配信の数（ACK を送るか、切断で捨てると減る） |
 | `zoobot_credentials_valid` | 最後の確認で Zoo が資格情報を受け付けたなら 1 |
 | `zoobot_credential_refresh_expires_timestamp_seconds` | 更新トークンが切れる見込みの時刻（受け取ってから 30 日） |
-| `zoobot_credential_refreshes_total{result}` | 更新（`refreshed`・`adopted`・`rejected`・`error`） |
+| `zoobot_credentials_unsaved` | Zoo で更新した資格情報を DB に保存できていないなら 1（メモリで使い続け、30 秒ごとに保存をやり直す） |
+| `zoobot_credential_refreshes_total{result}` | 更新（`refreshed`・`unsaved`・`adopted`・`rejected`・`error`） |
 | `zoobot_credential_checks_total{result}` | 定期確認（`ok`・`unauthorized`・`forbidden`・`error`） |
 | `zoobot_build_info{version}` | 版 |
 
 アラートの例（zoo2-infra の PrometheusRule に置く）:
 
-- 停止: `zoobot_socket_connected == 0` が 10 分続く、または `up{job="zoobot"} == 0`。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
-- 資格情報: `zoobot_credentials_valid == 0`、または `zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled"} == 1`。
+- 停止: `zoobot_socket_connected == 0 and on() zoobot_state{state="disabled"} == 0` が 10 分続く、または `up{job="zoobot"} == 0`（接続の設定が無い `disabled` は、意図して接続していないので除く）。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
+- 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
 - 更新トークンの残り: `zoobot_credential_refresh_expires_timestamp_seconds - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。
 - ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。
 
@@ -126,11 +128,15 @@ App の無効化・再承認（manifest の変更）、更新トークンの期�
 2. zoo2-infra の `zoobot` Secret の bootstrap の 2 つを差し替え、Flux で反映し、Pod を起動し直す（Secret の変更だけでは Pod は起動し直さないので、Deployment の注釈を変えるなど、zoo2-infra の手順に従う）。
 3. zoobot は、拒否の記録と Secret の指紋の違いを見て、新しい値に置き換える。`/healthz` が `connected` になれば完了。
 
-更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）も、更新トークンは使用済みになっているため、同じ手順が要ります（zoobot は保存できなかった資格情報を使いません）。Zoo 側に「同じ更新トークンの再送に同じ結果を返す」短い猶予を足すかは、検討中です。
+更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）は、別の接続で数回やり直し、それでも保存できなければ、新しい資格情報をメモリで使い続けます（`zoobot_credentials_unsaved` が 1）。保存は 30 秒ごと・次の更新の前・次の接続の前にやり直し、DB の行が交換に使った資格情報のままなら上書きします（その間に別のプロセスが使用済みの更新トークンを送って `rejected_at` を記録していても上書きします）。保存できないまま zoobot のプロセスが止まると、メモリの資格情報は失われ、上の手順が要ります。
+
+**標準 App の再承認（後続の PR）との関係**: 後続の PR で、`system_key` の標準 App は、scope を狭めない再承認では資格情報を失効させないようにします。ただし再承認の待ち（`pending`）の間は、更新（`POST /api/apps/oauth/token`）が 401 になります（`backend/src/apps/oauth.rs` の更新は `a.status='installed'` の App だけを対象にする）。この 401 では更新トークンは使用済みにならず、承認の後なら使えるままですが、zoobot は 401 を「拒否」として `rejected_at` を記録し、以後その更新トークンを送らずに `credentials_invalid` で待ちます。manifest を変えるときは、`pending` の間にアクセストークンの期限（1 時間）が切れて更新が起きると、承認の後に新しいトークンを発行して bootstrap を差し替える手順が要ります（承認が期限より前に終われば、更新は起きず影響しません）。
 
 ### 鍵を変えるとき
 
-`ZOOBOT_TOKEN_ENCRYPTION_KEY` を変えると、DB の資格情報を読めなくなり、起動時の資格情報の読み込みが失敗し続けます。鍵を変えるときは、新しいトークンを発行して bootstrap も差し替え、zoobot の DB の `zoobot_credentials` の行を消してから起動します（DB の操作は zoo2-infra の運用手順に従います）。
+`ZOOBOT_TOKEN_ENCRYPTION_KEY` を変えると、DB の資格情報を読めなくなります。bootstrap が無ければ `storage_error` になり、最大 60 秒の間隔で試し直し続けます。鍵を変えるときは、新しいトークンを発行して bootstrap も差し替えてから起動し直します。zoobot は、読めない行を bootstrap で置き換えます（DB の手作業は要りません）。bootstrap が使用済みの古い値のままだと、置き換えた後に Zoo が拒み、`credentials_invalid` になります。
+
+鍵を誤って変えたときは、bootstrap を差し替える前に鍵を元に戻せば、DB の資格情報をそのまま使えます。bootstrap があると読めない行を置き換えるので、置き換えた後に鍵を戻しても、前の資格情報は戻りません。
 
 ## SQL の探索上限
 
@@ -149,7 +155,9 @@ make zoobot-it      # 実際の backend と Postgres を docker compose で起�
 - アクセストークンが切れた状態で起動し直すと、DB の更新トークンで更新して保存する。元の更新トークンは Zoo が拒み、保存した新しい資格情報は使える。
 - 2 つのプロセス（別の接続プール）が同時に 401 を受けても、Zoo での交換は 1 回で、両方が同じ新しい資格情報を使う（行ロックを外すとこのテストは失敗する）。
 - App を無効化すると、定期確認で検知して `credentials_invalid` になり、DB に拒否を記録する。
-- DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。
+- DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。鍵を変えて読めない行も、bootstrap で置き換える。
+- Zoo での交換の後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する（別のプロセスが記録した `rejected_at` も上書きする）。
+- 処理中の配信がある状態で停止すると、残りの ACK を Zoo に届けてから、上限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`）より早く止まる（モックの Zoo）。
 - マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
 
 手で動かすときは、`make zoobot-it` と同じ compose で backend を起動し、開発用の認証で App を作ってトークンを発行し、環境変数を渡して `cargo run` します。CI は [CI zoobot](../../.github/workflows/ci-zoobot.yaml) です（check は DB なし、integration は Docker で上の統合テストと、配布するイメージの起動を確かめます）。

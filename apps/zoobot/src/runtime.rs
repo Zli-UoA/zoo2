@@ -6,6 +6,7 @@
 //! 4. `GET /auth` で確かめてから WebSocket で接続し、イベントをログとメトリクスに記録して ACK する。
 //!    資格情報の更新は DB の行ロックで直列化する（[`Store::refresh`]）。定期的に `GET /auth` で確かめる。
 //! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、処理中の配信の ACK を待ってから切断する。
+//!    待つ間も受信を続ける（ACK の送信・pong の受信を止めない）。
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -20,12 +21,14 @@ use crate::config::{Config, Connection};
 use crate::crypto::Cipher;
 use crate::metrics::Metrics;
 use crate::state::{State, Status};
-use crate::store::{REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store};
+use crate::store::{Flushed, REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store, StoreError};
 
 /// 人の対応を待つ状態（資格情報なし・失効・App の無効化）で、DB と Zoo を確かめ直す間隔。
 const RECHECK: Duration = Duration::from_secs(300);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Zoo で更新したが DB に保存できなかった資格情報の、保存をやり直す間隔。
+const UNSAVED_RETRY: Duration = Duration::from_secs(30);
 
 /// 起動した zoobot。
 pub struct Running {
@@ -151,7 +154,7 @@ impl Supervisor {
             match attempt.await {
                 Ok(store) => break store,
                 Err(error) => {
-                    tracing::warn!(error = %error, "zoobot could not prepare its database; retrying");
+                    self.storage_failed(&error, State::Starting);
                     if !self.wait(backoff).await {
                         return Ok(());
                     }
@@ -159,12 +162,43 @@ impl Supervisor {
                 }
             }
         };
+        let saver = tokio::spawn(save_unsaved_credentials(
+            store.clone(),
+            self.metrics().clone(),
+        ));
         let result = self.sessions(&store).await;
+        saver.abort();
         store.close().await;
         result
     }
 
-    async fn prepare(&self, store: &Store) -> Result<Prepared, crate::store::StoreError> {
+    /// DB の失敗を記録する。待っても直らない失敗（checksum の不一致・復号の失敗）は `storage_error` に、
+    /// それ以外は `otherwise` にする。どちらも呼び出し側が間隔（最大 60 秒）を空けて試し直す。
+    fn storage_failed(&self, error: &StoreError, otherwise: State) {
+        if error.needs_operator() {
+            tracing::error!(
+                error = %error,
+                "zoobot cannot use its database until an operator fixes it (see apps/zoobot/README.md); retrying"
+            );
+            self.status.set(State::StorageError);
+        } else {
+            tracing::warn!(error = %error, "zoobot could not use its database; retrying");
+            self.status.set(otherwise);
+        }
+    }
+
+    async fn prepare(&self, store: &Store) -> Result<Prepared, StoreError> {
+        // 前の接続で更新して保存できなかった資格情報があれば、先に保存する。保存できなければ、DB の値
+        // （交換済みで使えない）ではなく、メモリの資格情報で接続する。
+        if let Err(error) = store.flush_unsaved().await
+            && let Some(credentials) = store.unsaved_credentials().await
+        {
+            tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials; using them from memory");
+            return Ok(Prepared::Ready(
+                credentials,
+                now_unix() + REFRESH_TOKEN_TTL_SECONDS,
+            ));
+        }
         if let Some(bootstrap) = &self.connection.bootstrap {
             match store.seed(bootstrap).await? {
                 Seeded::Inserted => {
@@ -173,6 +207,9 @@ impl Supervisor {
                 Seeded::Replaced => {
                     tracing::info!("replaced rejected app credentials with a new bootstrap token")
                 }
+                Seeded::ReplacedUnreadable => tracing::warn!(
+                    "the stored app credentials could not be decrypted with ZOOBOT_TOKEN_ENCRYPTION_KEY; replaced them with the bootstrap token"
+                ),
                 Seeded::DifferentSecretIgnored => tracing::warn!(
                     "the bootstrap token differs from the stored credentials, but those are still valid; using the stored credentials (revoke the old credential to switch)"
                 ),
@@ -192,12 +229,19 @@ impl Supervisor {
     async fn sessions(&self, store: &Store) -> anyhow::Result<()> {
         let mut backoff = INITIAL_BACKOFF;
         while !self.shutdown.is_cancelled() {
-            self.status.set(State::Starting);
+            // `storage_error` は、試し直しの間も（直るまで）変えない。
+            if self.status.get() != State::StorageError {
+                self.status.set(State::Starting);
+            }
             let prepared = match self.prepare(store).await {
-                Ok(prepared) => prepared,
+                Ok(prepared) => {
+                    if self.status.get() == State::StorageError {
+                        self.status.set(State::Starting);
+                    }
+                    prepared
+                }
                 Err(error) => {
-                    tracing::warn!(error = %error, "zoobot could not read its credentials; retrying");
-                    self.status.set(State::Reconnecting);
+                    self.storage_failed(&error, State::Reconnecting);
                     if !self.wait(backoff).await {
                         break;
                     }
@@ -340,14 +384,24 @@ impl Supervisor {
             _ = self.shutdown.cancelled() => {
                 self.status.set(State::Stopping);
                 stopping.cancel();
-                if !in_flight.drain(self.shutdown_grace).await {
-                    tracing::warn!(
-                        pending = in_flight.len(),
-                        "zoobot stopped before acknowledging every event; Zoo will redeliver them"
-                    );
+                // 待つ間も接続を動かし続ける（受信の期限・pong・送信のタスクの結果を見る）。接続が先に
+                // 終わったら（切断）、残りの ACK は送られないので待たない。
+                let ended = tokio::select! {
+                    drained = in_flight.drain(self.shutdown_grace) => {
+                        if !drained {
+                            tracing::warn!(
+                                pending = in_flight.len(),
+                                "zoobot stopped before acknowledging every event; Zoo will redeliver them"
+                            );
+                        }
+                        false
+                    }
+                    _ = &mut connect => true,
+                };
+                if !ended {
+                    connect_cancel.cancel();
+                    let _ = connect.await;
                 }
-                connect_cancel.cancel();
-                let _ = connect.await;
                 End::Shutdown
             }
         };
@@ -375,8 +429,19 @@ impl Supervisor {
                                     metrics
                                         .refresh_expires
                                         .set(now_unix() + REFRESH_TOKEN_TTL_SECONDS);
+                                    metrics.credentials_unsaved.set(0);
                                     tracing::info!("zoobot refreshed its app credentials");
                                     "refreshed"
+                                }
+                                Refreshed::Unsaved => {
+                                    metrics
+                                        .refresh_expires
+                                        .set(now_unix() + REFRESH_TOKEN_TTL_SECONDS);
+                                    metrics.credentials_unsaved.set(1);
+                                    tracing::error!(
+                                        "zoobot refreshed its app credentials but could not save them; keeping them in memory and retrying the save"
+                                    );
+                                    "unsaved"
                                 }
                                 Refreshed::Adopted => "adopted",
                             };
@@ -469,6 +534,18 @@ fn observe(status: &Status, in_flight: &InFlight, event: SocketEvent) {
                 .with_label_values(&[Metrics::event_label(&event_type), "not_acked"])
                 .inc();
         }
+        // 処理したが、ACK の前に接続が切れた（切断後に終わったハンドラーを含む）。Zoo が再送する。
+        SocketEvent::AckDropped {
+            event_id,
+            event_type,
+            ..
+        } => {
+            in_flight.remove(&event_id, metrics);
+            metrics
+                .events
+                .with_label_values(&[Metrics::event_label(&event_type), "ack_dropped"])
+                .inc();
+        }
         _ => {}
     }
 }
@@ -506,6 +583,32 @@ async fn credential_checks(app: ZooApp, interval: Duration, metrics: Metrics) ->
                     tracing::warn!(error = %error, "zoobot could not check its app credentials");
                 }
             },
+        }
+    }
+}
+
+/// Zoo で更新したが DB に保存できなかった資格情報の保存を、間隔を空けてやり直す。
+async fn save_unsaved_credentials(store: Store, metrics: Metrics) {
+    let mut ticker =
+        tokio::time::interval_at(tokio::time::Instant::now() + UNSAVED_RETRY, UNSAVED_RETRY);
+    loop {
+        ticker.tick().await;
+        match store.flush_unsaved().await {
+            Ok(Flushed::Nothing) => {}
+            Ok(Flushed::Saved) => {
+                metrics.credentials_unsaved.set(0);
+                tracing::info!("zoobot saved its refreshed app credentials");
+            }
+            Ok(Flushed::Superseded) => {
+                metrics.credentials_unsaved.set(0);
+                tracing::warn!(
+                    "the stored app credentials were replaced while zoobot could not save its refreshed ones; the stored ones are used from the next connection"
+                );
+            }
+            Err(error) => {
+                metrics.credentials_unsaved.set(1);
+                tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
+            }
         }
     }
 }
@@ -557,5 +660,42 @@ impl InFlight {
         })
         .await
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 切断後に終わったハンドラーの配信は、ACK を捨てた通知で「ACK 待ち」から外す。
+    #[test]
+    fn dropped_acks_leave_no_handlers_in_flight() {
+        let status = Status::new(Metrics::new(), State::Connected);
+        let in_flight = InFlight::default();
+        observe(
+            &status,
+            &in_flight,
+            SocketEvent::Disconnected { error: None },
+        );
+        // 切断の後に動いたハンドラー。
+        in_flight.insert("late", status.metrics());
+        assert_eq!(status.metrics().handlers_in_flight.get(), 1);
+        observe(
+            &status,
+            &in_flight,
+            SocketEvent::AckDropped {
+                event_id: "late".into(),
+                event_type: "message.created".into(),
+                attempt: 1,
+            },
+        );
+        assert_eq!(in_flight.len(), 0);
+        assert_eq!(status.metrics().handlers_in_flight.get(), 0);
+        assert!(
+            status
+                .metrics()
+                .render()
+                .contains("zoobot_events_total{result=\"ack_dropped\",type=\"message.created\"} 1")
+        );
     }
 }

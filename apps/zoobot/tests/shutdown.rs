@@ -1,0 +1,130 @@
+//! 停止（SIGTERM）のとき、処理中の配信の ACK を Zoo に届けてから、上限より早く止まる。
+//!
+//! モックの Zoo（wiremock の API と、テストの中で立てる WebSocket）と、実際の Postgres を使う。
+//! `ZOOBOT_TEST_DATABASE_URL` が要るので `#[ignore]` にしている。`cargo test -- --include-ignored` で実行する。
+
+mod common;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// 一度に送る配信の数。SDK は ACK と ping を 1.1 秒に 19 フレームまでに抑えるので、残りの ACK は
+/// 停止を始めた後に送られる（停止の間も ACK を送り続けることを確かめる）。
+const DELIVERIES: usize = 40;
+const GRACE: Duration = Duration::from_secs(20);
+
+type Acks = Arc<Mutex<Vec<(Instant, String)>>>;
+
+/// 接続すると配信を [`DELIVERIES`] 件まとめて送り、届いた ACK を記録する WebSocket。
+async fn socket_server() -> (String, Acks) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/socket", listener.local_addr().unwrap());
+    let acks: Acks = Arc::default();
+    let recorded = acks.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello = json!({"type": "hello", "version": 1, "installation_id": "i"});
+                ws.send(Message::Text(hello.to_string().into()))
+                    .await
+                    .unwrap();
+                for n in 0..DELIVERIES {
+                    let delivery = json!({
+                        "delivery_id": format!("d{n}"),
+                        "ack_token": format!("t{n}"),
+                        "attempt": 1,
+                        "event": {
+                            "id": format!("e{n}"), "version": 1, "type": "message.created",
+                            "actor_id": "user", "channel_id": "c1",
+                            "occurred_at": "2026-12-12T00:00:00Z", "data": {}
+                        }
+                    });
+                    ws.send(Message::Text(delivery.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                while let Some(Ok(message)) = ws.next().await {
+                    if let Message::Text(text) = message {
+                        let ack: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let id = ack["ack"].as_str().unwrap_or_default().to_owned();
+                        recorded.lock().unwrap().push((Instant::now(), id));
+                    }
+                }
+            });
+        }
+    });
+    (url, acks)
+}
+
+async fn zoo(socket_url: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"app_id": "a", "installation_id": "i", "user_id": "bot", "bot_user_id": "bot"}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/socket-ticket"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"ticket": "zoo_ws_ticket", "expires_in": 30, "path": socket_url}),
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn stopping_delivers_the_pending_acks_before_the_grace_period() {
+    let (socket_url, acks) = socket_server().await;
+    let zoo = zoo(&socket_url).await;
+    let database = common::fresh_database().await;
+    let mut config = common::config(&zoo.uri(), &database, Some(("zoo_at_boot", "zoo_rt_boot")));
+    config.shutdown_grace = GRACE;
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(config, shutdown.clone()).await.unwrap();
+    let addr = running.http_addr;
+    common::wait_for_status(addr, "connected").await;
+
+    // 最初の窓の ACK が届いた（残りは送信の間隔の制御で待っている）ところで止める。
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while acks.lock().unwrap().len() < 19 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first ACKs arrive");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pending = DELIVERIES - acks.lock().unwrap().len();
+    assert!(pending > 0, "some ACKs are still waiting to be sent");
+    let stopping = Instant::now();
+    shutdown.cancel();
+    tokio::time::timeout(GRACE * 2, running.wait())
+        .await
+        .expect("zoobot stops")
+        .unwrap();
+    let took = stopping.elapsed();
+
+    let acks = acks.lock().unwrap().clone();
+    let mut ids: Vec<_> = acks.iter().map(|(_, id)| id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), DELIVERIES, "every handled event is acknowledged");
+    assert!(
+        acks.iter().filter(|(at, _)| *at >= stopping).count() >= pending,
+        "the ACKs waiting at the stop reach Zoo"
+    );
+    // 上限（20 秒）いっぱいは待たない。残りの ACK は 1.1 秒の窓 1〜2 つで送り終わる。
+    assert!(took < Duration::from_secs(5), "stopping took {took:?}");
+}
