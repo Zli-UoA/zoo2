@@ -29,9 +29,6 @@ export const Route = createRootRoute({
         name: "viewport",
         content: "width=device-width, initial-scale=1",
       },
-      {
-        title: "Zoo",
-      },
       { property: "og:title", content: "Zoo" },
       { property: "og:type", content: "website" },
       { property: "og:image", content: "https://zli.chat/icons/icon-512.png" },
@@ -81,6 +78,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         <meta name="theme-color" content="#FFD600" media="(prefers-color-scheme: light)" />
         <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
         <script dangerouslySetInnerHTML={{ __html: localeInitScript }} />
+        {!publicInfo && <title>Zoo</title>}
         <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>

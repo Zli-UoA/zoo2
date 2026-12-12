@@ -1024,7 +1024,7 @@
     },
     {
       "file": "src/components/public/PublicInfo.stories.tsx",
-      "states": ["Support", "Privacy", "MobileSupport", "MobilePrivacy"]
+      "states": ["Support", "Privacy", "MobileSupport", "MobilePrivacy", "EnglishPrivacy"]
     },
     {
       "file": "src/components/public/PublicProfile.stories.tsx",
