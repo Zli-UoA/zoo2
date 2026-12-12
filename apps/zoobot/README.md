@@ -61,7 +61,7 @@ zoobot のイメージは `ghcr.io/zli-uoa/zoo2-zoobot` です。Publish images�
 - Deployment `zoobot`: `replicas: 1`、`strategy: {type: Recreate}`、非 root（イメージは `nonroot`）、`terminationGracePeriodSeconds: 30`、`envFrom` で上の Secret と ConfigMap、`livenessProbe` は `GET /healthz`（ポート 8080）。`readinessProbe` は付けなくてよい（受ける通信がない）。
 - Service（任意）: メトリクスの収集用に 8080。ServiceMonitor（または既存の収集設定）で `/metrics` を集める。
 - CNPG: 同じクラスタに managed role `zoobot`（`zoobot-db` を参照）と、`owner: zoobot` の Database `zoobot`。
-- NetworkPolicy: 外向きは、Zoo の backend の Service と DB だけ。内向きは、メトリクスの収集だけ。
+- NetworkPolicy: 外向きは、Zoo の backend の Service と DB、それらの名前を引くクラスタ DNS（kube-dns の 53 番、UDP と TCP）だけ。名前空間で DNS を既に許可していなければ、DNS の許可も入れる（無いと名前を引けず、`starting` や `reconnecting` のままになる）。内向きは、メトリクスの収集だけ。
 - ConfigMap: `ZOO_URL`。
 - Secret: 上の表。
 
@@ -163,12 +163,13 @@ make zoobot-it      # 実際の backend と Postgres を docker compose で起�
 - App を無効化すると、定期確認で検知して `credentials_invalid` になり、DB に拒否を記録する。
 - DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。鍵を変えて読めない行も、bootstrap で置き換える。
 - Zoo での交換の後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する（別のプロセスが記録した `rejected_at` も上書きする）。
+- 後から保存した資格情報の `obtained_at` は、交換した時刻のままにする。保存のコミットが成功していれば（応答だけ失っても）保存できたとして扱い、やり直しの間に行が置き換えられたら DB の値に従う。
 - 処理中の配信がある状態で停止すると、残りの ACK を Zoo に届けてから、上限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`）より早く止まる（モックの Zoo）。
 - 別のトランザクションが資格情報の行をロックしたまま起動しても、停止の通知ですぐに止まる。
 - 保存できていない資格情報を Zoo が拒んだら、以後は送り直さず、DB が直ったら拒否を記録する。
 - DB に保存済みの更新トークンを Zoo が拒み、拒否の記録が失敗しても、送り直さず、DB が直ったら記録する。
 - Zoo での交換が始まった後に停止しても、新しい資格情報を保存し終えてから止まる。
-- 更新が行ロックを待っている間に停止すると、ロックが外れても Zoo での交換を始めない。
+- 更新が行ロックを待っている間に停止すると、ロックが外れても Zoo での交換を始めない。停止の通知を受けた時点で、新しい交換を始めない。
 - マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
 
 手で動かすときは、`make zoobot-it` と同じ compose で backend を起動し、開発用の認証で App を作ってトークンを発行し、環境変数を渡して `cargo run` します。CI は [CI zoobot](../../.github/workflows/ci-zoobot.yaml) です（check は DB なし、integration は Docker で上の統合テストと、配布するイメージの起動を確かめます）。

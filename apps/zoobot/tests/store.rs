@@ -12,7 +12,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use zoo_app_sdk::{Credentials, TokenExchange};
 use zoobot::config::Bootstrap;
 use zoobot::crypto::Cipher;
-use zoobot::store::{Flushed, Refreshed, Seeded, Store};
+use zoobot::store::{Flushed, REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store};
 
 async fn store() -> (Store, String) {
     let url = common::fresh_database().await;
@@ -524,5 +524,162 @@ async fn the_unsaved_gauge_follows_every_save_path() {
     assert!(!store.has_unsaved());
     assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Nothing);
     assert_eq!(gauge.get(), 0);
+    server.verify().await;
+}
+
+/// 資格情報の書き換えだけを、`zoobot_test_switch` の値で失敗させる（同じトランザクションで切り替えられる）。
+async fn fail_credential_writes(pool: &sqlx::PgPool) {
+    for statement in [
+        "CREATE TABLE zoobot_test_switch (fail boolean NOT NULL)",
+        "INSERT INTO zoobot_test_switch VALUES (true)",
+        "CREATE FUNCTION zoobot_test_switch_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF NEW.access_token IS DISTINCT FROM OLD.access_token AND (SELECT fail FROM zoobot_test_switch) \
+         THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$",
+        "CREATE TRIGGER zoobot_test_switch_fail BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_switch_fail()",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+}
+
+/// 障害を止めると同時に（同じトランザクションで）、行を `access`・`refresh` に書き換える。
+async fn replace_row_and_recover(pool: &sqlx::PgPool, access: &str, refresh: &str) {
+    let cipher = Cipher::new(common::key());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE zoobot_test_switch SET fail = false")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2 WHERE singleton",
+    )
+    .bind(cipher.encrypt("access", access))
+    .bind(cipher.encrypt("refresh", refresh))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// 後から保存した資格情報の `obtained_at` は、保存した時刻ではなく Zoo で交換した時刻にする
+/// （更新トークンの期限の見込みを延ばさない）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_late_save_keeps_the_time_the_credentials_were_exchanged() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    fail_credential_writes(&pool).await;
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (_, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    let (_, expires_at) = store.unsaved_with_expiry().await.unwrap();
+    let exchanged_at = expires_at - REFRESH_TOKEN_TTL_SECONDS;
+
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    sqlx::query("UPDATE zoobot_test_switch SET fail = false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    assert_eq!(stored.obtained_at, exchanged_at);
+    assert!(stored.obtained_at <= jiff::Timestamp::now().as_second() - 2);
+    server.verify().await;
+}
+
+/// 保存のコミットが DB では成功していて（応答だけ失った）、行が新しい資格情報になっていれば、
+/// 置き換えられた（`Superseded`）ではなく保存できたとして扱う。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_save_already_committed_counts_as_saved() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    fail_credential_writes(&pool).await;
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (_, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    replace_row_and_recover(&pool, "zoo_at_new", "zoo_rt_new").await;
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    assert!(!store.has_unsaved());
+    server.verify().await;
+}
+
+/// 交換の後の保存をやり直す間に、行が別の資格情報に置き換えられたら（bootstrap での置き換えなど）、
+/// 交換した資格情報ではなく DB の値に従う。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_row_replaced_during_the_save_retries_is_adopted() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    fail_credential_writes(&pool).await;
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    let refreshing = {
+        let store = store.clone();
+        let exchange = exchange.clone();
+        tokio::spawn(async move {
+            let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+            store.refresh(&stale, &exchange).await
+        })
+    };
+    // 交換を待ってから置き換える。更新が行ロックを持っている間は、置き換えは待たされる
+    // （最初の保存が失敗して行ロックを放した後に入る）。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    replace_row_and_recover(&pool, "zoo_at_other", "zoo_rt_other").await;
+
+    let (credentials, outcome) = tokio::time::timeout(Duration::from_secs(10), refreshing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, Refreshed::Adopted);
+    assert_eq!(credentials.access_token, "zoo_at_other");
+    assert_eq!(credentials.refresh_token, "zoo_rt_other");
+    assert!(!store.has_unsaved());
+    server.verify().await;
+}
+
+/// 停止の通知（`with_stop_token`）を受けた後は、`stop_exchanges` を待たずに交換を始めない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_cancelled_stop_token_prevents_new_exchanges() {
+    let (store, _url) = store().await;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let store = store.with_stop_token(stop.clone());
+    store.seed(&bootstrap(1)).await.unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 0).await;
+
+    stop.cancel();
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    assert!(store.refresh(&stale, &exchange).await.is_err());
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
     server.verify().await;
 }
