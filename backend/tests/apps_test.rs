@@ -1676,6 +1676,14 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     )
     .await?;
     assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
+    // A message shortcut carries the target message (author, time, link), so it needs messages:read at
+    // delivery too: an approval that drops the scope stops the queued event, even if it is resent.
+    let row = sql(&state,"SELECT json_build_object('scope',required_scope)::text FROM app_deliveries WHERE event_id=$1",&[&shortcut_event]).await?;
+    assert_eq!(row[0]["scope"], "messages:read");
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'messages:read')::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, false);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
     // ...or an approval without the scope.
     let (status, later) = req(
         &router,
@@ -1861,6 +1869,10 @@ async fn apps_without_the_addressed_scope_still_need_the_bot_in_the_channel() ->
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
     Ok(())
 }
+
+/// The workspace switch for posts to unjoined channels is global. The test that turns it off holds the write
+/// side while it is off; tests that post to unjoined channels hold the read side, so they never see it off.
+static UNJOINED_SWITCH: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 /// Marks an event as delivered (and acknowledged) to its installation, as a socket claim would.
 async fn delivered(state: &AppState, installation: &str, event: &str) -> anyhow::Result<()> {
@@ -2391,6 +2403,8 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
         .as_str()
         .unwrap()
         .to_owned();
+    // Other tests post to unjoined channels in parallel; keep them out while the switch is off.
+    let switched_off = UNJOINED_SWITCH.write().await;
     let (status, v) = switch(admin.to_string(), false).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     let (status, v) = post(json!({"grant_id":grant_id}), public.clone()).await;
@@ -2405,6 +2419,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     .await;
     let deleted = status;
     let restored = switch(admin.to_string(), true).await.0;
+    drop(switched_off);
     assert_eq!(
         disabled,
         (StatusCode::FORBIDDEN, "UNJOINED_POSTS_DISABLED".to_owned())
@@ -2806,6 +2821,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
 /// Disabling an app revokes its post grants (the trigger on app_installations).
 #[tokio::test]
 async fn disabling_an_app_revokes_its_post_grants() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
     let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
     let command = format!("grant{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (app_id, installation, _bot) = approved_app(&router,&state,&owner,"Grant bot",json!({"scopes":["messages:write","messages:write.unjoined","commands:read","messages:read.addressed"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
@@ -2929,6 +2945,7 @@ async fn delivered_command(
 /// and maintenance revokes expired grants and deletes old revoked grants and old post audits.
 #[tokio::test]
 async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
     let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
     let (app_id, installation, access, public, command) =
         unjoined_app(&router, &state, &owner, "Capped bot").await?;
@@ -3015,6 +3032,7 @@ async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
 /// lands (with its audit row) before the revocation or fails, and nothing fails with a server error.
 #[tokio::test]
 async fn revocation_races_with_unjoined_posts() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
     let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
     let admin = backend::auth::DEFAULT_DEV_USER_ID;
     for reapprove in [false, true] {
@@ -3212,6 +3230,12 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         (format!("how to use @{silent_bot} 検索"), 2),
         (format!("foo@{silent_bot}"), 2),
         (format!("**@{silent_bot}**"), 2),
+        // The whole `#tag（@bot）` is one hashtag on screen.
+        (format!("社内メモ #tag（@{silent_bot}）"), 2),
+        (format!("~~@{silent_bot}~~"), 2),
+        (format!("_see @{silent_bot}_"), 2),
+        // Any markup character keeps the post from unjoined bots, even when the mention is real.
+        (format!("10:00 @{silent_bot}"), 2),
         (format!("@{silent_bot} at the start"), 3),
         (format!("(@{silent_bot})"), 4),
         (format!("「@{silent_bot}」お願い"), 5),
@@ -3420,7 +3444,7 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         assert_eq!(status, StatusCode::NOT_FOUND, "{path} {v}");
     }
 
-    for app in [&silent, &runner] {
+    for app in [&runner, &silent] {
         let (status, v) = req(
             &router,
             "POST",
@@ -3430,6 +3454,173 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
+        if app == &runner {
+            // Only the app that does not subscribe to command.invoked declares the command now: running it
+            // by name answers 403 like invoke, not 404 (which clients take as "not a command" and post
+            // the text as a message).
+            let (status, v) = req(
+                &router,
+                "POST",
+                &format!("/api/apps/commands/{command}"),
+                &owner,
+                json!({"channel_id":joined_channel,"text":"x"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        }
+    }
+    Ok(())
+}
+
+/// `is_addressed_mention` (the mention check for apps whose bot has not joined) never matches a post
+/// in which the display (client-types/src/mfm.rs, the same reading as the Web's mfm-js) does not
+/// render `@bot` as a mention. Runs a corpus of MFM contexts, alone and in pairs, through both.
+#[tokio::test]
+async fn addressed_mentions_never_match_what_the_display_does_not_render_as_a_mention()
+-> anyhow::Result<()> {
+    use zoo2_client_types::mfm::{Tone, parse};
+    let (state, _router, _owner, _stranger, _id, _access, _channel) = fixture().await?;
+    const TEMPLATES: &[&str] = &[
+        "{m}",
+        "hi {m}",
+        "{m} please",
+        "({m})",
+        "（{m}）",
+        "「{m}」",
+        "『{m}』",
+        "、{m}。",
+        "{m}.",
+        "{m}!",
+        "{m}?",
+        "{m}:",
+        "{m},",
+        "line\n{m}",
+        "{m}\nnext",
+        "x{m}",
+        "1{m}",
+        "{m}x",
+        "{m}_x",
+        "{m}-x",
+        "{m}.x",
+        "{m}@host",
+        "{m}@host.example",
+        "@x{m}",
+        "{m}@",
+        ":{m}:",
+        "#{m}",
+        "#tag（{m}）",
+        "#tag {m}",
+        "`{m}`",
+        "``{m}``",
+        "```\n{m}\n```",
+        "```\n{m}",
+        "**{m}**",
+        "*{m}*",
+        "_{m}_",
+        "__{m}__",
+        "~~{m}~~",
+        "<b>{m}</b>",
+        "<i>{m}</i>",
+        "<small>{m}</small>",
+        "<center>{m}</center>",
+        "<plain>{m}</plain>",
+        "<plain> {m}</plain>",
+        "<plain>\n {m}\n</plain>",
+        "<plain>\n{m}",
+        "$[x2 {m}]",
+        "$[unknown {m}]",
+        "$[spin.speed=2s {m}]",
+        "> {m}",
+        ">{m}",
+        "[{m}](https://a.example)",
+        "?[{m}](https://a.example)",
+        "[x](https://a.example/{m})",
+        "https://a.example/{m}",
+        "http://a.example/?q={m}",
+        "a.example/{m}",
+        "\\({m}\\)",
+        "\\[{m}\\]",
+        "{m} 検索",
+        "{m} Search",
+        "{m} [検索]",
+        "{m} [search]",
+        "10:00 {m}",
+        "a|{m}",
+        "{{m}}",
+        "'{m}'",
+        "\"{m}\"",
+        "[{m}]",
+        "<{m}>",
+        "{m}　",
+        "　{m}",
+        "\t{m}",
+        "😀{m}",
+        "😀 {m}",
+        ":smile: {m}",
+        "a & {m}",
+        "{m}%",
+    ];
+    // Names may use lowercase letters, digits, `.`, `-` and `_` anywhere (backend/src/validation.rs), so a
+    // registered name can end with `.`, which the display always trims as punctuation.
+    for bot in [
+        "bot1",
+        "re.mind",
+        "a_b-c",
+        "reviewer.",
+        "a.b.",
+        "a-",
+        "a_",
+        "a..b",
+        "-a",
+        "_a",
+        ".a",
+        "a.",
+    ] {
+        let mention = format!("@{bot}");
+        let mut corpus: Vec<String> = Vec::new();
+        for first in TEMPLATES {
+            corpus.push(first.replace("{m}", &mention));
+            for second in TEMPLATES {
+                for glue in [" ", "\n", ""] {
+                    corpus.push(format!(
+                        "{}{glue}{}",
+                        first.replace("{m}", &mention),
+                        second.replace("{m}", &mention)
+                    ));
+                }
+            }
+        }
+        let matched = sql(
+            &state,
+            "SELECT COALESCE(json_agg(is_addressed_mention(c,$2) ORDER BY o),'[]')::text FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY t(c,o)",
+            &[&serde_json::to_string(&corpus)?, bot],
+        )
+        .await?;
+        let matched = matched[0].as_array().unwrap();
+        assert_eq!(matched.len(), corpus.len());
+        let mut positives = 0;
+        for (content, matched) in corpus.iter().zip(matched) {
+            if matched != true {
+                continue;
+            }
+            positives += 1;
+            let rendered = parse(content, None).iter().any(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.style.tone == Tone::Mention && span.content == mention)
+            });
+            assert!(
+                rendered,
+                "is_addressed_mention matched {content:?} for {bot}, but the display does not render {mention} as a mention"
+            );
+        }
+        // Not vacuous: plain mentions still match, except for names the display never renders as a
+        // mention (a trailing `.` is punctuation there).
+        if bot.ends_with('.') {
+            assert_eq!(positives, 0, "{bot}");
+        } else {
+            assert!(positives > 100, "{bot}: only {positives} matches");
+        }
     }
     Ok(())
 }
@@ -3439,6 +3630,7 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
 /// proof before the channel is looked at; only the bot's own posts get the channel's reason.
 #[tokio::test]
 async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
     let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
     let command = format!("oracle{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (_app_id, installation, _bot) = approved_app(&router,&state,&owner,"Oracle bot",json!({"scopes":["messages:write","messages:write.unjoined","commands:read","messages:read.addressed","ui:write"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
@@ -3503,44 +3695,126 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
             v["error"].as_str().unwrap_or_default().replace(id, "<id>"),
         )
     };
-    for with_context in [true, false] {
-        let mut answers = Vec::new();
-        for id in [&hidden, &others, &missing] {
-            let mut edit = json!({"content":"edited"});
-            let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
-            if with_context {
-                edit["context"] = context.clone();
-                parts["context"] = context.clone();
+    // A token without messages:write.unjoined (only messages:write) must not tell the posts apart either.
+    let (narrow_app, _narrow_installation, _narrow_bot) = approved_app(
+        &router,
+        &state,
+        &owner,
+        "Narrow bot",
+        json!({"scopes":["messages:write","ui:write"],"events":[],"transport":"websocket"}),
+    )
+    .await?;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{narrow_app}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let narrow = token["access_token"].as_str().unwrap().to_owned();
+    // Someone else's deleted post.
+    let removed = human_post(public.clone()).await;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/messages/{removed}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // Every (token, context) pair: edit, components and delete answer the same for a hidden post, someone
+    // else's post in a public channel, a deleted post and a missing post.
+    for token in [&access, &narrow] {
+        for context in [
+            None,
+            Some(context.clone()),
+            Some(json!({})),
+            Some(json!({"event_id":"not-a-uuid"})),
+            Some(json!({"event_id":Uuid::new_v4(),"grant_id":Uuid::new_v4()})),
+        ] {
+            let mut answers = Vec::new();
+            for id in [&hidden, &others, &removed, &missing] {
+                let mut edit = json!({"content":"edited"});
+                let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
+                if let Some(context) = &context {
+                    edit["context"] = context.clone();
+                    parts["context"] = context.clone();
+                }
+                let path = format!("/api/apps/v1/messages/{id}");
+                answers.push((
+                    same(id, req(&router, "PATCH", &path, token, edit).await),
+                    same(
+                        id,
+                        req(&router, "POST", &format!("{path}/components"), token, parts).await,
+                    ),
+                    same(id, req(&router, "DELETE", &path, token, Value::Null).await),
+                ));
             }
-            let path = format!("/api/apps/v1/messages/{id}");
-            answers.push((
-                same(id, req(&router, "PATCH", &path, &access, edit).await),
-                same(
-                    id,
-                    req(
-                        &router,
-                        "POST",
-                        &format!("{path}/components"),
-                        &access,
-                        parts,
-                    )
-                    .await,
-                ),
-                same(
-                    id,
-                    req(&router, "DELETE", &path, &access, Value::Null).await,
-                ),
-            ));
+            assert!(
+                answers.iter().all(|a| a == &answers[0]),
+                "{context:?} {answers:?}"
+            );
+            assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
+            assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
+            assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
         }
-        assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
-        assert!(
-            answers.iter().all(|a| a == &answers[0]),
-            "{with_context} {answers:?}"
-        );
-        assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
-        assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
     }
 
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
+    // Posting with a context that does not point at the target: a missing channel, a deleted channel, a
+    // private channel, an encrypted channel and another public channel answer the same (with and without a
+    // post ID), so the text does not tell whether the channel exists or what kind it is.
+    let deleted = channel(false).await;
+    sql(
+        &state,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&deleted],
+    )
+    .await?;
+    let encrypted = channel(true).await;
+    sql(
+        &state,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&encrypted],
+    )
+    .await?;
+    let elsewhere = channel(false).await;
+    let nowhere = Uuid::new_v4().to_string();
+    for with_id in [false, true] {
+        let mut answers = Vec::new();
+        for target in [&nowhere, &deleted, &private, &encrypted, &elsewhere] {
+            let mut body = json!({"channel_id":target,"content":"probe","context":context});
+            if with_id {
+                body["id"] = json!(Uuid::new_v4());
+            }
+            let (status, v) = req(&router, "POST", "/api/apps/v1/messages", &access, body).await;
+            answers.push((status, v["error"].clone(), v["code"].clone()));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert!(
+            answers.iter().all(|a| a == &answers[0]),
+            "{with_id} {answers:?}"
+        );
+    }
+
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // The bot's own post gets the channel's reason, for delete as for edit.
     let own = Uuid::new_v4().to_string();
     let (status, v) = req(
@@ -3636,6 +3910,65 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let (status, v) = pending.await?;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["data"]["id"], own.as_str(), "{v}");
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
+    // Concurrent posts with the same ID and a grant: the ones that lose the insert race read the stored post
+    // back after checking the grant in the same transaction. After the grant is revoked, no retry (single or
+    // concurrent) hands the stored post back.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, second) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let raced = Uuid::new_v4().to_string();
+    let body = json!({"id":raced,"channel_id":public,"content":"raced","context":{"grant_id":second["id"]}});
+    let burst = || {
+        futures_util::future::join_all((0..6).map(|_| {
+            let router = router.clone();
+            let access = access.clone();
+            let body = body.clone();
+            async move { req(&router, "POST", "/api/apps/v1/messages", &access, body).await }
+        }))
+    };
+    let first = burst().await;
+    assert!(
+        first
+            .iter()
+            .all(|(status, v)| *status == StatusCode::OK && v["data"]["id"] == raced.as_str()),
+        "{first:?}"
+    );
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!(
+            "/api/apps/v1/post-grants/{}",
+            second["id"].as_str().unwrap()
+        ),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let after = burst().await;
+    assert!(
+        after
+            .iter()
+            .all(|(status, v)| *status == StatusCode::FORBIDDEN && code(v) == "APP_GRANT_REVOKED"),
+        "{after:?}"
+    );
+
     // Once encrypted, neither the retry nor the delete hands anything back.
     sql(
         &state,
@@ -3655,6 +3988,14 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     .await;
     assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
 
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // Surfaces in channels the bot has not joined need their own proof before the channel is looked at:
     // a home surface, an ephemeral message without its event or a modal without its trigger answer the same
     // 404 whether the channel is public, private or missing. A post grant is not proof for a surface (400).

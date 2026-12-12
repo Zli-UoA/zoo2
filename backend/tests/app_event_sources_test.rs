@@ -3480,6 +3480,24 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         before + 1,
         "app_emit must INSERT into app_deliveries as the delivery role"
     );
+    // 汎用の実行計画（plan_cache_mode=force_generic_plan）でも、app_emit の共通の INSERT が、このロールの読めない列
+    // （users.user_name など）を参照しないこと。カスタム計画では定数畳み込みで消える分岐も、汎用計画には残る。
+    // app.rate_limited は 1 時間に 1 件へまとめられるので、前の行を消してから INSERT まで届かせる。
+    {
+        let mut admin = f.state.db.clone();
+        let mut tx = admin.transaction().await?;
+        apps::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
+        tx.commit().await?;
+    }
+    let mut tx = role_db.transaction().await?;
+    apps::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
+    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert_eq!(
+        rate_limited_rows(f).await?,
+        1,
+        "app_emit must INSERT as the delivery role even with a generic plan"
+    );
 
     // Bot が参加していない公開チャンネルへの、利用者の操作（自分宛てのイベント）の配信行。判定は
     // app_addressed_access が channels の encrypted・archive_at などを読む（20261212000001 の権限）。
