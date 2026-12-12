@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -41,6 +41,21 @@ const state = { online: true };
 interface SnapshotHandle {
   /** 次の subset snapshot で Electric が配信する追加行（同期で確定した行）。 */
   rows: Array<Record<string, unknown>>;
+  position?: string;
+  streams?: Array<ReadableStreamDefaultController<Uint8Array>>;
+}
+
+function electricRow(row: Record<string, unknown>, operation: "insert" | "update" = "insert") {
+  return {
+    key: row.id,
+    value: Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [
+        key,
+        value === null ? null : String(value as string | number | boolean),
+      ]),
+    ),
+    headers: { operation, relation: ["public", "messages"] },
+  };
 }
 
 /**
@@ -59,9 +74,27 @@ function shapeFetch(
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
       });
-    const live = url.searchParams.get("live") === "true" || url.searchParams.has("live_sse");
-    if (live) return hang();
     if (!online.online) return hang();
+    const live = url.searchParams.get("live") === "true" || url.searchParams.has("live_sse");
+    const messageShape = url.pathname.endsWith("/messages");
+    const messageHeaders = {
+      "electric-handle": "h-messages",
+      "electric-offset": "0_0",
+      "electric-cursor": "test-cursor",
+      "electric-schema": JSON.stringify({ id: { type: "text" } }),
+    };
+    const streams = messageShape ? snapshot?.streams : undefined;
+    if (live) {
+      if (!streams) return hang();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streams.push(controller);
+          },
+        }),
+        { headers: { ...messageHeaders, "content-type": "text/event-stream" } },
+      );
+    }
     if (!url.pathname.endsWith("/messages")) {
       const users = url.pathname.endsWith("/users")
         ? Object.fromEntries(
@@ -88,7 +121,10 @@ function shapeFetch(
       );
     }
     if (!url.searchParams.has("subset__where") && !url.searchParams.has("subset__limit")) {
-      return hang();
+      if (!streams) return hang();
+      return new Response(JSON.stringify([{ headers: { control: "up-to-date" } }]), {
+        headers: { ...messageHeaders, "content-type": "application/json" },
+      });
     }
     const params = JSON.parse(url.searchParams.get("subset__params") ?? "{}") as Record<
       string,
@@ -110,31 +146,19 @@ function shapeFetch(
     const limit = Number(url.searchParams.get("subset__limit") ?? out.length);
     // 別の要求 (例: キャッチアップの 150 件) の応答を止めて、要求ごとの同期を検証する。
     if (limit > maxLimit) return hang();
-    const data = out.slice(0, limit).map((row) => ({
-      key: row.id,
-      value: Object.fromEntries(
-        Object.entries(row).map(([key, value]) => [
-          key,
-          value === null ? null : String(value as string | number | boolean),
-        ]),
-      ),
-      headers: { operation: "insert", relation: ["public", "messages"] },
-    }));
-    return Promise.resolve(
-      new Response(
-        JSON.stringify({
-          metadata: { xmin: "1", xmax: "1", xip_list: [], snapshot_mark: 1, database_lsn: "1" },
-          data,
-        }),
-        {
-          headers: {
-            "content-type": "application/json",
-            "electric-handle": "h-messages",
-            "electric-offset": "0_0",
-            "electric-schema": JSON.stringify({ id: { type: "text" } }),
-          },
+    const data = out.slice(0, limit).map((row) => electricRow(row));
+    return new Response(
+      JSON.stringify({
+        metadata: {
+          xmin: "1",
+          xmax: "1",
+          xip_list: [],
+          snapshot_mark: 1,
+          database_lsn: snapshot?.position ?? "1",
         },
-      ),
+        data,
+      }),
+      { headers: { ...messageHeaders, "content-type": "application/json" } },
     );
   });
 }
@@ -362,3 +386,66 @@ it.each([MESSAGE_PAGE_SIZE, 150])(
     await cleanup(reloaded);
   },
 );
+
+it("別タブの保存後も、同じコレクションで受け取った新着と削除を控えに反映する", async () => {
+  state.online = true;
+  const fromOther = { ...rows[0]!, id: "other-tab", created_at: "2026-01-02 00:00:00.000" };
+  const newest = { ...rows[0]!, id: "incoming", created_at: "2026-01-03 00:00:00.000" };
+  const snapshot: SnapshotHandle = { rows: [], position: "10", streams: [] };
+  vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
+  const config = resolveConfig({ DEV: true, VITE_SHAPE_MODE: "proxy", VITE_DEV_USER_ID: "u1" });
+  const options = { persistence: null, namespace: demandNamespace };
+  const first = getCollections(config, options);
+  const open = (bundle: CollectionsBundle) =>
+    renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  const expectSaved = (id: string, position: bigint) =>
+    waitFor(
+      async () => {
+        const saved = await loadFeedCache<MessageRow>(demandNamespace, channelId);
+        expect(saved?.rows.at(-1)?.id).toBe(id);
+        expect(saved?.observation?.position).toBe(position);
+      },
+      { timeout: 10_000 },
+    );
+  const tabA = open(first);
+  try {
+    await expectSaved(rows.at(-1)!.id, 10n);
+    await waitFor(() => expect(snapshot.streams).toHaveLength(1));
+    const liveA = snapshot.streams![0]!;
+    snapshot.rows = [fromOther];
+    snapshot.position = "20";
+    const second = getCollections({ ...config }, options);
+    const tabB = open(second);
+    try {
+      await expectSaved(fromOther.id, 20n);
+    } finally {
+      tabB.unmount();
+      await cleanup(second);
+    }
+
+    const send = async (position: string, changes: ReturnType<typeof electricRow>[]) => {
+      await act(async () => {
+        const events = [
+          ...changes,
+          { headers: { control: "up-to-date", global_last_seen_lsn: position } },
+        ];
+        liveA.enqueue(
+          new TextEncoder().encode(
+            events.map((item) => `data: ${JSON.stringify(item)}\n\n`).join(""),
+          ),
+        );
+      });
+    };
+    await send("30", [electricRow(fromOther), electricRow(newest)]);
+    await waitFor(() => expect(tabA.result.current.data?.at(-1)?.id).toBe(newest.id));
+    await expectSaved(newest.id, 30n);
+
+    await send("40", [electricRow({ ...newest, deleted_at: "2026-01-04 00:00:00.000" }, "update")]);
+    await waitFor(() => expect(tabA.result.current.data?.at(-1)?.id).toBe(fromOther.id));
+    tabA.unmount();
+    await expectSaved(fromOther.id, 40n);
+  } finally {
+    tabA.unmount();
+    await cleanup(first);
+  }
+});

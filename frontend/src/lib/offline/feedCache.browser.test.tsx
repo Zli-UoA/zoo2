@@ -92,6 +92,20 @@ describe("feed cache", () => {
     expect((await loadFeedCache(NAMESPACE, "general"))?.rows).toEqual([latest]);
   });
 
+  it("lets an already open tab save new server updates and deletions after another tab", async () => {
+    const first = { source: "first-tab", startedAt: performance.timeOrigin };
+    const other = { source: "second-tab", startedAt: performance.timeOrigin };
+    const old = { id: "old" };
+    const latest = { id: "latest" };
+    await saveFeedCache(NAMESPACE, "general", [old], 50, { ...first, position: 10n });
+    await saveFeedCache(NAMESPACE, "general", [old, latest], 50, { ...other, position: 20n });
+    await saveFeedCache(NAMESPACE, "general", [old], 50, { ...first, position: 15n });
+    expect((await loadFeedCache(NAMESPACE, "general"))?.rows).toEqual([old, latest]);
+    await saveFeedCache(NAMESPACE, "general", [], 50, { ...first, position: 30n });
+    await saveFeedCache(NAMESPACE, "general", [old, latest], 50, { ...other, position: 20n });
+    expect(await loadFeedCache(NAMESPACE, "general")).toBeNull();
+  });
+
   it("discards a save still opening IndexedDB when the account signs out and in again", async () => {
     const saving = saveFeedCache(NAMESPACE, "general", [{ id: "old-session" }], 50);
     blockFeedCache(NAMESPACE);

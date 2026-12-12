@@ -1,3 +1,4 @@
+import { TimeoutWaitingForMatchError } from "@tanstack/electric-db-collection";
 import { useEffect, useRef, useState } from "react";
 
 /**
@@ -28,10 +29,13 @@ import { useEffect, useRef, useState } from "react";
 
 type ElectricHeaders = {
   operation?: unknown;
+  event?: unknown;
   control?: unknown;
   where?: unknown;
   params?: unknown;
   limit?: unknown;
+  database_lsn?: unknown;
+  global_last_seen_lsn?: unknown;
 };
 
 type CollectionWithElectricUtils = {
@@ -56,20 +60,40 @@ export interface NetworkSyncDemand {
  * 残らない。旧来の「コレクション 1 つで同期済み」という WeakSet とは異なり、ここでは
  * 要求 (parentId + pageSize) ごとに分けて記録する。
  */
-const syncedByCollection = new WeakMap<object, Map<string, number>>();
+interface NetworkSyncProgress {
+  startedAt: number;
+  position?: bigint;
+}
 
-function markSynced(collection: object, key: string, startedAt: number): void {
+const syncedByCollection = new WeakMap<object, Map<string, NetworkSyncProgress>>();
+
+function markSynced(
+  collection: object,
+  key: string,
+  startedAt: number,
+  position: bigint | undefined,
+): void {
   let demands = syncedByCollection.get(collection);
   if (!demands) {
     demands = new Map();
     syncedByCollection.set(collection, demands);
   }
-  if (!demands.has(key)) demands.set(key, startedAt);
+  const previous = demands.get(key);
+  if (!previous || (position !== undefined && position > (previous.position ?? -1n))) {
+    demands.set(key, { startedAt: previous?.startedAt ?? startedAt, position });
+  }
 }
 
-/** この要求を確定したネットワーク同期待ちの開始時刻。 */
-export function networkSyncStartedAt(collection: object, key: string): number | undefined {
+/** 初回同期の根拠と、その後 messages Shape が確認した WAL 位置。 */
+export function networkSyncProgress(
+  collection: object,
+  key: string,
+): NetworkSyncProgress | undefined {
   return syncedByCollection.get(collection)?.get(key);
+}
+
+function walPosition(value: unknown): bigint | undefined {
+  return typeof value === "string" && /^\d+$/.test(value) ? BigInt(value) : undefined;
 }
 
 function headersOf(message: unknown): ElectricHeaders | null {
@@ -126,6 +150,7 @@ export function collectionDemand(namespace: string, name: string): NetworkSyncDe
 export function useInitialNetworkSync(
   collection: object | null | undefined,
   demand: NetworkSyncDemand | null,
+  observeFeedProgress = false,
 ): boolean {
   const key = demand?.key ?? null;
   const [, notifySynced] = useState(0);
@@ -135,7 +160,7 @@ export function useInitialNetworkSync(
 
   useEffect(() => {
     if (!collection || !key) return;
-    if (networkSyncStartedAt(collection, key) !== undefined) {
+    if (!observeFeedProgress && networkSyncProgress(collection, key) !== undefined) {
       notifySynced((count) => count + 1);
       return;
     }
@@ -145,28 +170,77 @@ export function useInitialNetworkSync(
     const startedAt = performance.timeOrigin + performance.now();
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let liveChanges = false;
     const watch = () => {
       const isResponse = isResponseRef.current ?? isElectricSyncMessage;
-      void awaitMatch
-        .call((collection as CollectionWithElectricUtils).utils, isResponse, 10_000)
-        .then(
-          () => {
-            if (cancelled) return;
-            markSynced(collection, key, startedAt);
-            notifySynced((count) => count + 1);
-          },
-          () => {
-            // オフラインやスリープで待機が切れても、まだ同期していない。再び待つ。
-            if (!cancelled) retry = setTimeout(watch, 2_000);
-          },
-        );
+      let snapshotPosition: bigint | undefined;
+      let position: bigint | undefined;
+      let matched = false;
+      let listening = false;
+      const match = (message: unknown) => {
+        if (cancelled) return false;
+        if (!observeFeedProgress) return isResponse(message);
+        // awaitMatch は登録時に、既に通過した変更メッセージも matcher に渡す。
+        if (!listening) return false;
+        const headers = headersOf(message);
+        if (typeof headers?.operation === "string" || headers?.event === "move-out") {
+          liveChanges = true;
+          return false;
+        }
+        if (headers?.control === "snapshot-end") {
+          liveChanges = false; // このバッチの変更行は snapshot に含まれていた。
+          snapshotPosition = walPosition(headers.database_lsn);
+          return false;
+        }
+        const previous = networkSyncProgress(collection, key);
+        if (headers?.control === "subset-end") {
+          const candidate = snapshotPosition;
+          snapshotPosition = undefined;
+          if (
+            !isResponse(message) ||
+            (previous && (candidate === undefined || candidate <= (previous.position ?? -1n)))
+          )
+            return false;
+          position = candidate;
+          matched = true;
+          return true;
+        }
+        if (headers?.control === "up-to-date" && liveChanges) {
+          liveChanges = false;
+          position = walPosition(headers.global_last_seen_lsn);
+          matched = !!previous && position !== undefined && position > (previous.position ?? -1n);
+          return matched;
+        }
+        return false;
+      };
+      const pending = awaitMatch.call(
+        (collection as CollectionWithElectricUtils).utils,
+        match,
+        10_000,
+      );
+      listening = true;
+      void pending.then(
+        () => {
+          if (cancelled) return;
+          markSynced(collection, key, startedAt, position);
+          notifySynced((count) => count + 1);
+          // 同じ接続で届く次の同期位置を受け取る。追加の Shape 要求は送らない。
+          if (matched) watch();
+        },
+        (error: unknown) => {
+          if (cancelled) return;
+          // 同期済みの接続では、無通信で待機が切れたときにそのまま次の通知を待つ。
+          if (observeFeedProgress && error instanceof TimeoutWaitingForMatchError) watch();
+          else retry = setTimeout(watch, 2_000);
+        },
+      );
     };
     watch();
     return () => {
       cancelled = true;
       if (retry) clearTimeout(retry);
     };
-  }, [collection, key]);
+  }, [collection, key, observeFeedProgress]);
 
-  return !!collection && !!key && networkSyncStartedAt(collection, key) !== undefined;
+  return !!collection && !!key && networkSyncProgress(collection, key) !== undefined;
 }

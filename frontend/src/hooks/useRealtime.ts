@@ -21,7 +21,7 @@ import { useCurrentUser } from "./useCurrentUser";
 import {
   collectionDemand,
   messageFeedDemand,
-  networkSyncStartedAt,
+  networkSyncProgress,
   useInitialNetworkSync,
 } from "./useInitialNetworkSync";
 import { useAnyWritePending } from "./useWriteRunner";
@@ -126,7 +126,10 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     () => messageFeedDemand(namespace, channelId, parentId, pageSize),
     [namespace, channelId, parentId, pageSize],
   );
-  const demandSynced = useInitialNetworkSync(messageCollection, demand);
+  const cacheable = parentId === null;
+  const canSaveCache = cacheable && (!options.prefetch || pageSize === MESSAGE_PAGE_SIZE);
+  const demandSynced = useInitialNetworkSync(messageCollection, demand, cacheable);
+  const progress = networkSyncProgress(messageCollection, demand.key);
   // クエリは新しい順。画面は古い順に並べる。
   const oldestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
   const live = oldestFirst as FeedRow[];
@@ -149,8 +152,6 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     setConfirmedEmptyKeys((prev) => (prev.has(demandKey) ? prev : new Set(prev).add(demandKey)));
   }, [loadedEmpty, isWritePending, demandKey]);
   const emptyConfirmed = confirmedEmptyKeys.has(demandKey);
-  const cacheable = parentId === null;
-  const canSaveCache = cacheable && (!options.prefetch || pageSize === MESSAGE_PAGE_SIZE);
   const [cached, setCached] = useState<{
     namespace: string;
     channelId: string;
@@ -182,35 +183,28 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       ? cached.rows
       : null;
 
+  // 本文の保存は messages の状態で判断する。空の確定だけは users の結合失敗も除外する。
+  const cacheReady =
+    live.length === 0 ? loadedEmpty : !query.isLoading && !messageCollection.health?.hasErrors;
   // 確定した最新ページをすぐ書き始める。画面を離れても IndexedDB の書き込みは続く。
   useEffect(() => {
-    if (
-      !canSaveCache ||
-      !isOnline ||
-      !demandSynced ||
-      hasError ||
-      query.isLoading ||
-      isWritePending
-    )
+    if (!canSaveCache || !isOnline || !demandSynced || !cacheReady || isWritePending || !progress)
       return;
-    const startedAt = networkSyncStartedAt(messageCollection, demandKey);
-    if (startedAt === undefined) return;
     const confirmed = confirmedRows(live, messageCollection);
     if (live.length > 0 && confirmed.length === 0) return;
     void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE, {
       source: feedCacheSource(messageCollection),
-      startedAt,
+      ...progress,
     });
   }, [
     canSaveCache,
     isOnline,
     demandSynced,
-    hasError,
-    query.isLoading,
+    cacheReady,
     isWritePending,
     namespace,
     channelId,
-    demandKey,
+    progress,
     live,
     messageCollection,
   ]);

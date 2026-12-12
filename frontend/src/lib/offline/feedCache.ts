@@ -34,6 +34,7 @@ export function feedCacheSource(collection: object): string {
 interface FeedCacheObservation {
   source: string;
   startedAt: number;
+  position?: bigint;
 }
 
 /** ログアウトの削除に入る前に呼ぶ。以後、その名前空間への保存を拒否する。 */
@@ -47,17 +48,30 @@ export function enableFeedCache(namespace: string): void {
   blocked.delete(namespace);
 }
 
+type FeedCacheWrite = FeedCacheObservation & { observedAt: number; sequence: number };
+
 export interface FeedCacheEntry<Row> {
   channelId: string;
   savedAt: number;
   rows: Row[];
   /** 同じコレクションの表示・先読みは同じ保存元として扱う。 */
-  observation?: FeedCacheObservation & { observedAt: number; sequence: number };
+  observation?: FeedCacheWrite;
   /**
    * このチャンネルの保存済みページで一度でも暗号文を確認したか（本文を含まない格下げ検知履歴）。
    * `localStorage` が容量上限等で書けない環境でも、上書き・消去後に再読み込みして格下げ検知を維持する。
    */
   seenCiphertext?: boolean;
+}
+
+function isStaleWrite(incoming?: FeedCacheWrite, cached?: FeedCacheWrite): boolean {
+  if (!incoming || !cached) return false;
+  const sameSource = incoming.source === cached.source;
+  if (incoming.position !== undefined && cached.position !== undefined) {
+    if (incoming.position !== cached.position) return incoming.position < cached.position;
+    if (!sameSource) return true;
+  }
+  // 位置がない応答では、別タブで控えが保存された時点より前の同期待ちを区別する。
+  return sameSource ? incoming.sequence < cached.sequence : incoming.startedAt < cached.observedAt;
 }
 
 export type FeedCacheCiphertextCheckResult =
@@ -138,17 +152,7 @@ export async function saveFeedCache<Row>(
           const previous = request.result as FeedCacheEntry<Row> | undefined;
           const seenCiphertext = nextHasCiphertext || entryHasCiphertext(previous);
           if (seenCiphertext) noteEncryptedChannel(channelId);
-          const incoming = entry.observation;
-          const cached = previous?.observation;
-          // 別タブの同期が以前の控えを見て始まっていた場合、その後で保存された確定結果を保つ。
-          // 同じコレクションからは、削除で末尾が古くなった場合も観測順に反映する。
-          const stale =
-            incoming &&
-            cached &&
-            (incoming.source === cached.source
-              ? incoming.sequence < cached.sequence
-              : incoming.startedAt < cached.observedAt);
-          if (stale) {
+          if (isStaleWrite(entry.observation, previous?.observation)) {
             if (previous && seenCiphertext && !entryHasCiphertext(previous)) {
               store.put({ ...previous, seenCiphertext: true });
             }
