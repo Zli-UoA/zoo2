@@ -591,11 +591,18 @@ async fn invoke(
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
             .await?;
     let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale}});
+    // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので、配信行に messages:read を
+    // 保存する。app_delivery_allowed が再送のときも今の承認の scope と照らし合わせる（再承認で外れたら渡さない）。
+    let required_scope = if shortcut_message.is_some() {
+        "messages:read"
+    } else {
+        ""
+    };
     if let Some(message) = shortcut_message {
         payload["data"]["message"] = message;
     }
     // actor_id: Bot が参加していないチャンネルへの配信は、claim のときにこの利用者のアクセスを確かめ直す
-    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7)").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).bind(actor.id.as_str()).exec(&mut tx).await?;
+    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,NULLIF($8,''))").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).bind(actor.id.as_str()).bind(required_scope).exec(&mut tx).await?;
     if b.kind == "submit"
         && let Some(surface) = &b.surface_id
     {
