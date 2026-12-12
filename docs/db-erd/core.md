@@ -628,6 +628,7 @@ erDiagram
       text app_id FK
       text avatar_url
       boolean bot_mentionable
+      boolean bot_dm_enabled
       boolean is_guest
       text guest_kind
       boolean is_deactivated

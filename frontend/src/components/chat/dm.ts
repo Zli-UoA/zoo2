@@ -80,22 +80,45 @@ export function formatDmDisplayName(resolved: DmDisplayName, t: TFunction): stri
     : names;
 }
 
-export interface DmCandidateFilter<
-  T extends Pick<UserRow, "id" | "display_name" | "user_name" | "is_bot">,
-> {
+type DmCandidateUser = Pick<
+  UserRow,
+  "id" | "display_name" | "user_name" | "is_bot" | "is_deactivated" | "bot_dm_enabled"
+>;
+
+export interface DmCandidateFilter<T extends DmCandidateUser> {
   users: T[];
   currentUserId: string | null;
   selectedIds: Iterable<string>;
   query: string;
+  /** 暗号化 DM を作るとき。暗号化 DM には Bot を入れない（docs/e2ee.md、#358）。 */
+  encrypted?: boolean;
 }
 
-export function filterDmCandidates<
-  T extends Pick<UserRow, "id" | "display_name" | "user_name" | "is_bot" | "is_deactivated">,
->({ users, currentUserId, selectedIds, query }: DmCandidateFilter<T>): T[] {
+/**
+ * 新規 DM の宛先にできるか。無効化済みの利用者は除く。Bot は、承認済みで DM を受け付ける App の Bot
+ * （`bot_dm_enabled`。`POST /api/dms` の判定と同じ条件をトリガーが入れる）だけを、暗号化しない DM で選べる。
+ */
+export function canStartDmWith(
+  user: Pick<UserRow, "is_bot" | "is_deactivated" | "bot_dm_enabled">,
+  encrypted = false,
+): boolean {
+  if (user.is_deactivated) {
+    return false;
+  }
+  return !user.is_bot || (!encrypted && user.bot_dm_enabled === true);
+}
+
+export function filterDmCandidates<T extends DmCandidateUser>({
+  users,
+  currentUserId,
+  selectedIds,
+  query,
+  encrypted = false,
+}: DmCandidateFilter<T>): T[] {
   const selected = new Set(selectedIds);
   const needle = query.trim().toLowerCase();
   return users
-    .filter((user) => !user.is_bot && !user.is_deactivated)
+    .filter((user) => canStartDmWith(user, encrypted))
     .filter((user) => user.id !== currentUserId && !selected.has(user.id))
     .filter((user) => {
       if (!needle) {

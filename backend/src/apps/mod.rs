@@ -69,6 +69,10 @@ pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
 /// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
 /// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
 pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
+/// App API のレート上限（インストールごと、1 分あたりの要求数）の既定値（`app_installations.rate_limit_per_minute`
+/// の既定値と同じ）。標準 App（`apps.system_key`）の上限は DB の `app_system_rate_limit` が持ち、インストールの行を
+/// 書くたびにトリガーが入れる（docs/apps.md の「標準 App」）。
+pub const DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 120;
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -577,13 +581,16 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
+        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
         let v = rows
             .first()
             .ok_or_else(|| AppError::Unauthorized("Invalid or expired app token".into()))?;
         let count=one(&mut tx,"INSERT INTO app_rate_limits(installation_id,window_start,requests) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests+1 RETURNING json_build_object('requests',requests)::text",&[v["installation_id"].as_str().unwrap()]).await?;
         tx.commit().await?;
-        if count["requests"].as_u64().unwrap_or(0) > 120 {
+        let limit = v["rate_limit"]
+            .as_u64()
+            .unwrap_or(u64::from(DEFAULT_RATE_LIMIT_PER_MINUTE));
+        if count["requests"].as_u64().unwrap_or(0) > limit {
             return Err(AppError::RateLimited);
         }
         Ok(Self {

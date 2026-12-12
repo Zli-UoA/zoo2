@@ -1536,7 +1536,8 @@
       "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會運作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
       "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有公開頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。私人頻道需要邀請 Bot。加密頻道以及使用者之間的 DM、群組 DM 中無法使用（與 Bot 的 DM 中可以使用）。",
-      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（也可以傳送 @channel、@here 通知）。回覆提及時，限操作後 15 分鐘內、每次操作最多 3 則。透過一次指令、捷徑、按鈕或表單操作建立發文授權後，可在 400 天內不限次數地在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。"
+      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（也可以傳送 @channel、@here 通知）。回覆提及時，限操作後 15 分鐘內、每次操作最多 3 則。透過一次指令、捷徑、按鈕或表單操作建立發文授權後，可在 400 天內不限次數地在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。",
+      "rateLimit": "App API 上限：每分鐘 {{limit}} 次請求"
     },
     "deliveries": {
       "help": "最近 100 筆事件傳遞。未送達的項目可以重新傳遞。",
@@ -1567,6 +1568,12 @@
       "list": "此 App 的 Webhook",
       "hidden_one": "另有 {{count}} 個（不顯示你無法管理之頻道的 Webhook）。",
       "hidden_other": "另有 {{count}} 個（不顯示你無法管理之頻道的 Webhook）。"
+    },
+    "standard": {
+      "label": "標準 App",
+      "notice": "這是 Zoo 內建的標準 App。名稱、說明、權限等設定由 Zoo 管理，無法在此變更。",
+      "approvalHelp": "標準 App 無法刪除，但可以停用。若設定更新沒有縮小權限，重新核准後已核發的權杖仍可繼續使用。",
+      "disableHelp": "停用後，此 App 的功能（如提醒）將停止，Bot 會離開所有頻道和私訊。已核發的憑證將失效，再次使用需要核准並重新核發權杖。"
     }
   },
   "e2ee": {
@@ -1694,7 +1701,7 @@
     "encryptChannelHelp": "只有成員已驗證的裝置才能讀取訊息。加密之後無法取消。",
     "encryptChannelPrivateOnly": "只有私人頻道可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。",
+    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。無法加入機器人（App）。",
     "undecryptable": {
       "keyMissing": "解密此訊息的金鑰尚未送達。",
       "locked": "在此裝置上解鎖加密後即可讀取此訊息。",

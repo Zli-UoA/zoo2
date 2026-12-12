@@ -1,4 +1,4 @@
-h1:fgBVwcTh3aIGiaHitwAbJoowlmmtOZn+XZCJrY6o1FI=
+h1:H7ztD+iOHMsoXMrLfUs+Gx0rfDcZlvgUcultpN+0CdQ=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -155,3 +155,6 @@ h1:fgBVwcTh3aIGiaHitwAbJoowlmmtOZn+XZCJrY6o1FI=
 20261212000000_app_addressed_events.sql h1:DrTvns/95fF+uaTe/v9EBSste+kO7w66LKw+tnAhlzk=
 20261212000001_app_addressed_dispatcher_grant.sql h1:AnwAOBRVNihFmZbUCdHDEEzBya6RLdPs/QrejdwY6vc=
 20261212010000_app_unjoined_posts.sql h1:XyF2q+9yVuTdu8T/6YGQ2ZHMOLj5TCRlDDY0tGmgX2E=
+20261212020000_zoobot_standard_app.sql h1:CajpDvzrYKpS9JzFtkBA+PcDY5cs2oNEvmek1mgpzwU=
+20261212025000_app_credentials_live_index.sql h1:XmZqvRyb5JC8A/KisK3acdSP3IyTRlHHekH40kvNBhs=
+20261212030000_bot_dm_enabled.sql h1:4VS1BPgdn1Yl79cI2SSZZAfkfBkNaUGmHI+4xmoB/CE=

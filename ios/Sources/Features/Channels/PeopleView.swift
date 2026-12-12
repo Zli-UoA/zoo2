@@ -10,13 +10,20 @@ struct PeopleView: View {
     @State private var encrypted = false
     @State private var error: String?
 
+    /// 宛先にできるか。Bot は、DM を受け付ける App の Bot（`bot_dm_enabled`）だけを、暗号化しない新規 DM で選べる
+    /// （暗号化 DM には Bot を入れない）。暗号化に切り替えると、選んであった Bot は `eligibleIDs` の変化で外れる。
+    private func eligible(_ person: Person) -> Bool {
+        guard person.id != workspace.user.id, !person.is_deactivated else { return false }
+        return !person.is_bot || (draftContent == nil && !encrypted && person.bot_dm_enabled)
+    }
+
     private var eligibleIDs: Set<String> {
-        Set(workspace.directoryPeople.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }.map(\.id))
+        Set(workspace.directoryPeople.filter { eligible($0) }.map(\.id))
     }
 
     private var candidates: [Person] {
         workspace.directoryPeople.filter {
-            $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated &&
+            eligible($0) &&
             (recipients.contains($0.id) || search.isEmpty || $0.name.localizedStandardContains(search) ||
              $0.user_name.localizedStandardContains(search))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

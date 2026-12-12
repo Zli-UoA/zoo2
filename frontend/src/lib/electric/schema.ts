@@ -96,6 +96,7 @@ export const USER_SCHEMA: ShapeSchema<UserRow> = {
     app_id: "text",
     avatar_url: "text",
     bot_mentionable: "bool",
+    bot_dm_enabled: "bool",
     created_at: "timestamp",
     updated_at: "timestamp",
   },
