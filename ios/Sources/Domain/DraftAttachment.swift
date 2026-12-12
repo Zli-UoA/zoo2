@@ -100,9 +100,12 @@ final class AttachmentFile: Sendable {
     init(url: URL) { self.url = url }
     deinit { try? FileManager.default.removeItem(at: url) }
 
+    /// `pathExtension` は、`AVPlayer` のようにファイルの拡張子から形式を判断する再生用に付ける。
     @concurrent
-    static func write(_ data: Data) async throws -> AttachmentFile {
-        let file = AttachmentFile(url: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+    static func write(_ data: Data, pathExtension: String? = nil) async throws -> AttachmentFile {
+        var name = UUID().uuidString
+        if let pathExtension, !pathExtension.isEmpty { name += "." + pathExtension }
+        let file = AttachmentFile(url: FileManager.default.temporaryDirectory.appending(path: name))
         try Task.checkCancellation()
         try data.write(to: file.url, options: .atomic)
         try Task.checkCancellation()

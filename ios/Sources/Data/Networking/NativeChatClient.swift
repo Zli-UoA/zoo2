@@ -322,7 +322,9 @@ struct NativeChatClient: ChatClient {
         if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
         let file: AttachmentFile
         if attachment.encryptedFileID != nil {
-            file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID))
+            // 動画は、拡張子のないファイルでは `AVPlayer` が形式を判断できず再生できない。
+            file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID),
+                                                  pathExtension: attachment.temporaryPathExtension)
         } else if attachment.isImage || attachment.isPDF {
             file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID))
         } else {

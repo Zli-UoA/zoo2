@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct MessageScrollState: Equatable {
     let followingLatest: Bool
@@ -52,6 +53,14 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash
+    }
+
+    /// 一時ファイルに付ける拡張子。名前の拡張子（英数字だけ）を使い、なければ MIME から求める。
+    var temporaryPathExtension: String? {
+        let named = (file_name as NSString).pathExtension.lowercased()
+        if !named.isEmpty, named.count <= 8, named.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { return named }
+        let type = content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+        return UTType(mimeType: type)?.preferredFilenameExtension
     }
 
     var isImage: Bool { content_type.lowercased().hasPrefix("image/") }
