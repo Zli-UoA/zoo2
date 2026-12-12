@@ -144,3 +144,55 @@ it("reads ODT without an extension when the MIME type says OpenDocument", async 
   const result = await parseDocument(odt, "document", "application/vnd.oasis.opendocument.text");
   expect(result.sections[0].text).toBe("本文です");
 });
+
+const ODS_NS = `xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"`;
+const ods = (rows: string) =>
+  zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": strToU8(
+      `<office:document-content ${ODS_NS}><office:body><office:spreadsheet><table:table>${rows}</table:table></office:spreadsheet></office:body></office:document-content>`,
+    ),
+  });
+
+it("tells ODS apart by the MIME type when the archive has no mimetype entry or extension", async () => {
+  const bytes = zipSync({
+    "content.xml": strToU8(
+      `<office:document-content ${ODS_NS}><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+    ),
+  });
+  const result = await parseDocument(
+    bytes,
+    "sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+  );
+  expect(result.sections[0].text).toBe("A\tB");
+});
+
+it("keeps ODS cell text written as CDATA", async () => {
+  const bytes = ods(
+    "<table:table-row><table:table-cell><text:p><![CDATA[a < b]]></text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("a < b");
+});
+
+it("refuses an ODS value beyond column 1024 instead of dropping it", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell table:number-columns-repeated="1024"/><table:table-cell><text:p>far</text:p></table:table-cell></table:table-row>',
+  );
+  await expect(
+    parseDocument(bytes, "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
+});
+
+it("checks the ODS output size before expanding repeated cells", async () => {
+  const note = "x".repeat(100_000);
+  const bytes = ods(
+    `<table:table-row><table:table-cell table:number-columns-repeated="1000"><text:p>${note}</text:p></table:table-cell></table:table-row>`,
+  );
+  await expect(
+    parseDocument(bytes, "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
+});

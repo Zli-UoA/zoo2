@@ -12,6 +12,8 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useDesktopSave } from "../../../hooks/useDesktopSave";
+import { AttachmentDownloadError } from "../../../lib/api/attachments";
+import { DownloadProgressButton } from "../../desktop/DownloadProgressButton";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
@@ -495,23 +497,56 @@ function Container({ c }: { c: Component }) {
  * Web と古いアプリでは今までどおり別タブで開く。
  */
 function AppFileLink({ file }: { file: { id: string; name: string } }) {
+  const { t } = useTranslation();
   const { download, resolveFileUrl } = useCtx();
-  const { pending, download: save } = useDesktopSave({
+  // 配信元が CORS で GET を許可していないと、アプリ内の保存は本文を取得できない。その後は、
+  // 今までどおり署名付き URL を別タブで開く操作に切り替える。
+  const [useLink, setUseLink] = useState(false);
+  const {
+    state,
+    pending,
+    download: save,
+    cancel,
+  } = useDesktopSave({
     id: `app-file:${file.id}`,
     fileName: file.name,
     source: { kind: "url", resolveUrl: () => resolveFileUrl(file.id) },
     fallback: () => download(file.id),
+    describeError: (error) =>
+      error instanceof AttachmentDownloadError && error.reason === "network"
+        ? { message: t("attachments.previewSaveUnsupported") }
+        : undefined,
+    onFailure: (error) => {
+      if (error instanceof AttachmentDownloadError && error.reason === "network") setUseLink(true);
+    },
   });
+  const busy = pending || state !== undefined;
   return (
-    <Button
-      type="button"
-      variant="link"
-      className="h-auto justify-start"
-      disabled={pending}
-      onClick={() => void save()}
-    >
-      {file.name}
-    </Button>
+    <span className="inline-flex items-center gap-1">
+      <Button
+        type="button"
+        variant="link"
+        className="h-auto justify-start"
+        disabled={busy && !useLink}
+        onClick={() => (useLink ? void download(file.id) : void save())}
+      >
+        {file.name}
+      </Button>
+      {busy && !useLink ? (
+        <DownloadProgressButton
+          state={state}
+          pending={pending}
+          downloadLabel={t("attachments.download", { name: file.name })}
+          downloadShortLabel={t("attachments.downloadShort")}
+          cancelLabel={t("attachments.cancelDownload", { name: file.name })}
+          cancelShortLabel={t("attachments.cancelDownloadShort")}
+          finishingLabel={t("attachments.saving")}
+          progressLabel={t("attachments.downloading")}
+          onDownload={() => {}}
+          onCancel={cancel}
+        />
+      ) : null}
+    </span>
   );
 }
 
