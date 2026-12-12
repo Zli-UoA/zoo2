@@ -1920,6 +1920,12 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         (format!("how to use @{silent_bot} 検索"), 2),
         (format!("foo@{silent_bot}"), 2),
         (format!("**@{silent_bot}**"), 2),
+        // The whole `#tag（@bot）` is one hashtag on screen.
+        (format!("社内メモ #tag（@{silent_bot}）"), 2),
+        (format!("~~@{silent_bot}~~"), 2),
+        (format!("_see @{silent_bot}_"), 2),
+        // Any markup character keeps the post from unjoined bots, even when the mention is real.
+        (format!("10:00 @{silent_bot}"), 2),
         (format!("@{silent_bot} at the start"), 3),
         (format!("(@{silent_bot})"), 4),
         (format!("「@{silent_bot}」お願い"), 5),
@@ -2128,7 +2134,7 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         assert_eq!(status, StatusCode::NOT_FOUND, "{path} {v}");
     }
 
-    for app in [&silent, &runner] {
+    for app in [&runner, &silent] {
         let (status, v) = req(
             &router,
             "POST",
@@ -2138,6 +2144,153 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
+        if app == &runner {
+            // Only the app that does not subscribe to command.invoked declares the command now: running it
+            // by name answers 403 like invoke, not 404 (which clients take as "not a command" and post
+            // the text as a message).
+            let (status, v) = req(
+                &router,
+                "POST",
+                &format!("/api/apps/commands/{command}"),
+                &owner,
+                json!({"channel_id":joined_channel,"text":"x"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        }
+    }
+    Ok(())
+}
+
+/// `is_addressed_mention` (the mention check for apps whose bot has not joined) never matches a post
+/// in which the display (client-types/src/mfm.rs, the same reading as the Web's mfm-js) does not
+/// render `@bot` as a mention. Runs a corpus of MFM contexts, alone and in pairs, through both.
+#[tokio::test]
+async fn addressed_mentions_never_match_what_the_display_does_not_render_as_a_mention()
+-> anyhow::Result<()> {
+    use zoo2_client_types::mfm::{Tone, parse};
+    let (state, _router, _owner, _stranger, _id, _access, _channel) = fixture().await?;
+    const TEMPLATES: &[&str] = &[
+        "{m}",
+        "hi {m}",
+        "{m} please",
+        "({m})",
+        "（{m}）",
+        "「{m}」",
+        "『{m}』",
+        "、{m}。",
+        "{m}.",
+        "{m}!",
+        "{m}?",
+        "{m}:",
+        "{m},",
+        "line\n{m}",
+        "{m}\nnext",
+        "x{m}",
+        "1{m}",
+        "{m}x",
+        "{m}_x",
+        "{m}-x",
+        "{m}.x",
+        "{m}@host",
+        "{m}@host.example",
+        "@x{m}",
+        "{m}@",
+        ":{m}:",
+        "#{m}",
+        "#tag（{m}）",
+        "#tag {m}",
+        "`{m}`",
+        "``{m}``",
+        "```\n{m}\n```",
+        "```\n{m}",
+        "**{m}**",
+        "*{m}*",
+        "_{m}_",
+        "__{m}__",
+        "~~{m}~~",
+        "<b>{m}</b>",
+        "<i>{m}</i>",
+        "<small>{m}</small>",
+        "<center>{m}</center>",
+        "<plain>{m}</plain>",
+        "<plain> {m}</plain>",
+        "<plain>\n {m}\n</plain>",
+        "<plain>\n{m}",
+        "$[x2 {m}]",
+        "$[unknown {m}]",
+        "$[spin.speed=2s {m}]",
+        "> {m}",
+        ">{m}",
+        "[{m}](https://a.example)",
+        "?[{m}](https://a.example)",
+        "[x](https://a.example/{m})",
+        "https://a.example/{m}",
+        "http://a.example/?q={m}",
+        "a.example/{m}",
+        "\\({m}\\)",
+        "\\[{m}\\]",
+        "{m} 検索",
+        "{m} Search",
+        "{m} [検索]",
+        "{m} [search]",
+        "10:00 {m}",
+        "a|{m}",
+        "{{m}}",
+        "'{m}'",
+        "\"{m}\"",
+        "[{m}]",
+        "<{m}>",
+        "{m}　",
+        "　{m}",
+        "\t{m}",
+        "😀{m}",
+        "😀 {m}",
+        ":smile: {m}",
+        "a & {m}",
+        "{m}%",
+    ];
+    for bot in ["bot1", "re.mind", "a_b-c"] {
+        let mention = format!("@{bot}");
+        let mut corpus: Vec<String> = Vec::new();
+        for first in TEMPLATES {
+            corpus.push(first.replace("{m}", &mention));
+            for second in TEMPLATES {
+                for glue in [" ", "\n", ""] {
+                    corpus.push(format!(
+                        "{}{glue}{}",
+                        first.replace("{m}", &mention),
+                        second.replace("{m}", &mention)
+                    ));
+                }
+            }
+        }
+        let matched = sql(
+            &state,
+            "SELECT COALESCE(json_agg(is_addressed_mention(c,$2) ORDER BY o),'[]')::text FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY t(c,o)",
+            &[&serde_json::to_string(&corpus)?, bot],
+        )
+        .await?;
+        let matched = matched[0].as_array().unwrap();
+        assert_eq!(matched.len(), corpus.len());
+        let mut positives = 0;
+        for (content, matched) in corpus.iter().zip(matched) {
+            if matched != true {
+                continue;
+            }
+            positives += 1;
+            let rendered = parse(content, None).iter().any(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.style.tone == Tone::Mention && span.content == mention)
+            });
+            assert!(
+                rendered,
+                "is_addressed_mention matched {content:?} for {bot}, but the display does not render {mention} as a mention"
+            );
+        }
+        // Not vacuous: plain mentions still match.
+        assert!(positives > 100, "{bot}: only {positives} matches");
     }
     Ok(())
 }
