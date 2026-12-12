@@ -1108,9 +1108,15 @@ async fn command(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id)",&[&b.channel_id,&actor.id,&name]).await?;
+    // Apps that declare the command but do not subscribe to command.invoked are not candidates (they never
+    // shadow another app's command), yet they still answer 403 as invoke would, not 404: a 404 tells the
+    // client the text is not a command, and the client would post `/name args` as a plain message.
+    let rows=query(&mut tx,"SELECT json_build_object('id',a.id,'subscribed',app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id))::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked'))",&[&b.channel_id,&actor.id,&name]).await?;
+    let apps: Vec<&Value> = rows.iter().filter(|r| r["subscribed"] == true).collect();
     if apps.len() != 1 {
-        return Err(if apps.is_empty() {
+        return Err(if apps.is_empty() && !rows.is_empty() {
+            AppError::Forbidden("App does not subscribe to this interaction".into())
+        } else if apps.is_empty() {
             AppError::NotFound("Command not installed in this channel".into())
         } else {
             AppError::Conflict(
