@@ -174,6 +174,16 @@ describe("isBlockedAttachment", () => {
     expect(isBlockedAttachment(file("notes.txt", "text/plain"))).toBe(false);
     expect(isBlockedAttachment(file("archive.zip", "application/zip"))).toBe(false);
   });
+  it("sees a blocked extension split by bidi controls", () => {
+    expect(isBlockedAttachment(file("setup.e\u202Axe", "application/octet-stream"))).toBe(true);
+    expect(isBlockedAttachment(file("setup.ex\u200Fe\u202E . ", ""))).toBe(true);
+  });
+  it("trims a long run of dots and spaces without rescanning it", () => {
+    const name = `a${". ".repeat(50_000)}b.txt`;
+    const started = performance.now();
+    expect(isBlockedAttachment(file(name, "text/plain"))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
   it("replaces bidi controls with underscores", () => {
     expect(replaceBidiControls("a\u202Eb\u200Fc\u2066d")).toBe("a_b_c_d");
   });

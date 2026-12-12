@@ -200,7 +200,12 @@ export function replaceBidiControls(name: string): string {
  * （Windows が無視する）と、双方向の制御文字は無視して拡張子を調べる。
  */
 export function isBlockedAttachment(file: Pick<File, "type" | "name">): boolean {
-  const name = replaceBidiControls(file.name).replace(/[\s.]+$/, "");
+  // 判定には制御文字を除いた名前を使う（`.ex\u202Ee` のように挟まれても、実際の拡張子で判定する）。
+  const stripped = file.name.replace(BIDI_CONTROLS, "");
+  let end = stripped.length;
+  // 末尾の空白とピリオドは、後ろから 1 回だけ走査して切り詰める（正規表現の再走査を避ける）。
+  while (end > 0 && /[\s.]/.test(stripped[end - 1])) end -= 1;
+  const name = stripped.slice(0, end);
   return resolveAttachmentContentType({ name, type: file.type }) === null;
 }
 

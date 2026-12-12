@@ -116,6 +116,9 @@ function ContainedFile({
   const [url, setUrl] = useState<string | null>(null);
   // ZIP・メールの中の実行ファイルなどは、直接の添付と同じく、プレビューも保存もさせない。
   const blocked = isBlockedAttachment({ name: file.name, type: file.type });
+  // 表示・保存には、双方向の制御文字を `_` に置き換えた名前を使う（拡張子の並びが違って見えないように）。
+  const safeName = replaceBidiControls(file.name);
+  const safeFile = safeName === file.name ? file : { ...file, name: safeName };
   useEffect(() => {
     if (blocked) return;
     // URLs exist only in the mounted viewer and are revoked on close/account changes.
@@ -126,19 +129,19 @@ function ContainedFile({
   if (blocked)
     return (
       <div className="rounded border p-2">
-        <span className="break-all text-sm">{replaceBidiControls(file.name)}</span>
+        <span className="break-all text-sm">{safeName}</span>
         <p className="text-xs text-muted-foreground">{t("e2ee.attachments.blocked")}</p>
       </div>
     );
   return (
     <div className="rounded border p-2">
       {url && renderFile ? (
-        renderFile(file, url)
+        renderFile(safeFile, url)
       ) : (
-        <span className="break-all text-sm">{file.name}</span>
+        <span className="break-all text-sm">{safeName}</span>
       )}
       {url && !renderFile ? (
-        <PreviewDownloadButton name={file.name} src={url} className="ml-2 text-xs text-link" />
+        <PreviewDownloadButton name={safeName} src={url} className="ml-2 text-xs text-link" />
       ) : null}
     </div>
   );
