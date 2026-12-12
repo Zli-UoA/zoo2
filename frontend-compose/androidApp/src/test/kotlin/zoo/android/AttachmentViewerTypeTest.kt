@@ -17,6 +17,10 @@ class AttachmentViewerTypeTest {
         assertEquals("application/octet-stream", attachmentViewerType("請求書", "text/html"))
         assertEquals("application/octet-stream", attachmentViewerType("report.htm", "application/xhtml+xml"))
         assertEquals("application/octet-stream", attachmentViewerType("図", "image/svg+xml"))
+        // 拡張子があれば、アプリ内では描かない SVG・TIFF も正しい型で外部のビューアーへ渡す。
+        assertEquals("image/svg+xml", attachmentViewerType("図.svg", "image/svg+xml"))
+        assertEquals("image/tiff", attachmentViewerType("scan.tiff", "image/x-tiff"))
+        assertEquals("image/tiff", attachmentViewerType("scan", "image/x-tiff"))
         assertEquals("application/octet-stream", attachmentViewerType("blocked.exe", "text/plain"))
     }
 
