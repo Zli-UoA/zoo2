@@ -157,12 +157,19 @@ jobs:
           test "$(docker image inspect -f '{{.Config.User}}' zoo-zoobot:ci)" = "nonroot:nonroot"
           id=$(docker run -d zoo-zoobot:ci)
           trap 'docker rm -f "$id" >/dev/null 2>&1 || true' EXIT
+          healthy=false
           for _ in $(seq 1 30); do
             if docker run --rm --network "container:$id" curlimages/curl:8.10.1 -fsS http://127.0.0.1:8080/healthz | grep -q '"status":"disabled"'; then
+              healthy=true
               break
             fi
             sleep 1
           done
+          if [ "$healthy" != true ]; then
+            echo "::error::/healthz did not report disabled within 30 seconds"
+            docker logs "$id" || true
+            exit 1
+          fi
           docker run --rm --network "container:$id" curlimages/curl:8.10.1 -fsS http://127.0.0.1:8080/metrics | grep -q '^zoobot_state{state="disabled"} 1$'
           docker stop -t 20 "$id"
           test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0

@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -27,8 +27,6 @@ use crate::store::{Flushed, REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store,
 const RECHECK: Duration = Duration::from_secs(300);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// Zoo で更新したが DB に保存できなかった資格情報の、保存をやり直す間隔。
-const UNSAVED_RETRY: Duration = Duration::from_secs(30);
 
 /// 起動した zoobot。
 pub struct Running {
@@ -77,6 +75,8 @@ pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Resul
                     shutdown,
                     shutdown_grace: config.shutdown_grace,
                     credential_check: config.credential_check,
+                    unsaved_retry: config.unsaved_retry,
+                    stop_deadline: OnceLock::new(),
                 }
                 .run()
                 .await
@@ -127,9 +127,19 @@ struct Supervisor {
     shutdown: CancellationToken,
     shutdown_grace: Duration,
     credential_check: Duration,
+    unsaved_retry: Duration,
+    /// 停止を待つ期限（停止の通知を最初に扱ったときから `shutdown_grace`）。ACK の待ちと、交換中の
+    /// 資格情報の保存の待ちで共有する。
+    stop_deadline: OnceLock<tokio::time::Instant>,
 }
 
 impl Supervisor {
+    fn stop_deadline(&self) -> tokio::time::Instant {
+        *self
+            .stop_deadline
+            .get_or_init(|| tokio::time::Instant::now() + self.shutdown_grace)
+    }
+
     fn metrics(&self) -> &Metrics {
         self.status.metrics()
     }
@@ -147,11 +157,18 @@ impl Supervisor {
         let mut backoff = INITIAL_BACKOFF;
         let store = loop {
             let attempt = async {
-                let store = Store::connect(&self.connection.database_url, cipher.clone()).await?;
+                let store = Store::connect(&self.connection.database_url, cipher.clone())
+                    .await?
+                    .with_unsaved_gauge(self.metrics().credentials_unsaved.clone());
                 store.migrate().await?;
                 Ok::<_, crate::store::StoreError>(store)
             };
-            match attempt.await {
+            // 接続・マイグレーション（advisory lock を待つことがある）の途中でも、停止で抜ける。
+            let attempted = tokio::select! {
+                _ = self.shutdown.cancelled() => return Ok(()),
+                attempted = attempt => attempted,
+            };
+            match attempted {
                 Ok(store) => break store,
                 Err(error) => {
                     self.storage_failed(&error, State::Starting);
@@ -162,13 +179,60 @@ impl Supervisor {
                 }
             }
         };
-        let saver = tokio::spawn(save_unsaved_credentials(
-            store.clone(),
-            self.metrics().clone(),
-        ));
+        let saver = tokio::spawn(save_unsaved_credentials(store.clone(), self.unsaved_retry));
+        // 停止の通知を受けたら、すぐに新しい交換を止める。SDK の更新は呼び出し元の終了後も別のタスクで
+        // 続くので、行ロックを待っていた更新が、停止の後に交換を始めないようにする。
+        let stop_exchanges = {
+            let store = store.clone();
+            let shutdown = self.shutdown.clone();
+            tokio::spawn(async move {
+                shutdown.cancelled().await;
+                store.stop_exchanges();
+            })
+        };
         let result = self.sessions(&store).await;
+        // 保存のやり直しのタスクが終わる（`unsaved` のロックを放す）まで待ってから、最後の保存を試す。
         saver.abort();
-        store.close().await;
+        let _ = saver.await;
+        stop_exchanges.abort();
+        store.stop_exchanges();
+        // 停止の前に交換を始めた更新は、SDK のタスクで続いている。古い更新トークンは使い切っているので、
+        // 停止の期限までは、新しい資格情報を保存し終えるのを待つ。
+        let deadline = self.stop_deadline();
+        if tokio::time::timeout_at(deadline, store.wait_for_exchange())
+            .await
+            .is_err()
+        {
+            tracing::error!(
+                "zoobot stopped while saving its refreshed app credentials; a new token may be required"
+            );
+        }
+        // 保存できていない資格情報があれば、止まる前に、停止の期限まで保存を試す（保存のやり直しの
+        // タスクは止めた）。有無はロックを待たずに見るので、ほかの処理がロックを持っていても見落とさない。
+        // 未保存があるときにロックを持てるのは、交換しない（停止の印で止まる）更新だけで、その保存の
+        // 試みは `lock_timeout` で終わる。
+        if store.has_unsaved() {
+            match tokio::time::timeout_at(deadline, store.flush_unsaved()).await {
+                Ok(Ok(Flushed::Saved)) => {
+                    tracing::info!("zoobot saved its refreshed app credentials before stopping")
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::error!(
+                    error = %error,
+                    "zoobot stopped without saving its refreshed app credentials; a new token may be required"
+                ),
+                Err(_) => tracing::error!(
+                    "zoobot stopped while saving its refreshed app credentials; a new token may be required"
+                ),
+            }
+        }
+        // 停止で途中で捨てた問い合わせ（ロック待ちなど）の接続があっても、閉じるのを待ち続けない。
+        if tokio::time::timeout(Duration::from_secs(5), store.close())
+            .await
+            .is_err()
+        {
+            tracing::warn!("zoobot stopped before its database connections closed");
+        }
         result
     }
 
@@ -189,15 +253,19 @@ impl Supervisor {
 
     async fn prepare(&self, store: &Store) -> Result<Prepared, StoreError> {
         // 前の接続で更新して保存できなかった資格情報があれば、先に保存する。保存できなければ、DB の値
-        // （交換済みで使えない）ではなく、メモリの資格情報で接続する。
-        if let Err(error) = store.flush_unsaved().await
-            && let Some(credentials) = store.unsaved_credentials().await
-        {
-            tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials; using them from memory");
-            return Ok(Prepared::Ready(
-                credentials,
-                now_unix() + REFRESH_TOKEN_TTL_SECONDS,
-            ));
+        // （交換済みで使えない）ではなく、メモリの資格情報で接続する（Zoo が拒んだものなら失効として待つ）。
+        if let Err(error) = store.flush_unsaved().await {
+            if store.unsaved_rejected().await {
+                tracing::warn!(error = %error, "zoobot cannot save that Zoo rejected its unsaved app credentials yet");
+                return Ok(Prepared::Invalid);
+            }
+            if let Some(credentials) = store.unsaved_credentials().await {
+                tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials; using them from memory");
+                return Ok(Prepared::Ready(
+                    credentials,
+                    now_unix() + REFRESH_TOKEN_TTL_SECONDS,
+                ));
+            }
         }
         if let Some(bootstrap) = &self.connection.bootstrap {
             match store.seed(bootstrap).await? {
@@ -233,7 +301,12 @@ impl Supervisor {
             if self.status.get() != State::StorageError {
                 self.status.set(State::Starting);
             }
-            let prepared = match self.prepare(store).await {
+            // 行ロックの待ち（別のトランザクションが資格情報の行を持ったまま）の途中でも、停止で抜ける。
+            let prepared = tokio::select! {
+                _ = self.shutdown.cancelled() => break,
+                prepared = self.prepare(store) => prepared,
+            };
+            let prepared = match prepared {
                 Ok(prepared) => {
                     if self.status.get() == State::StorageError {
                         self.status.set(State::Starting);
@@ -387,7 +460,9 @@ impl Supervisor {
                 // 待つ間も接続を動かし続ける（受信の期限・pong・送信のタスクの結果を見る）。接続が先に
                 // 終わったら（切断）、残りの ACK は送られないので待たない。
                 let ended = tokio::select! {
-                    drained = in_flight.drain(self.shutdown_grace) => {
+                    drained = in_flight.drain(
+                        self.stop_deadline().saturating_duration_since(tokio::time::Instant::now()),
+                    ) => {
                         if !drained {
                             tracing::warn!(
                                 pending = in_flight.len(),
@@ -429,7 +504,6 @@ impl Supervisor {
                                     metrics
                                         .refresh_expires
                                         .set(now_unix() + REFRESH_TOKEN_TTL_SECONDS);
-                                    metrics.credentials_unsaved.set(0);
                                     tracing::info!("zoobot refreshed its app credentials");
                                     "refreshed"
                                 }
@@ -437,7 +511,6 @@ impl Supervisor {
                                     metrics
                                         .refresh_expires
                                         .set(now_unix() + REFRESH_TOKEN_TTL_SECONDS);
-                                    metrics.credentials_unsaved.set(1);
                                     tracing::error!(
                                         "zoobot refreshed its app credentials but could not save them; keeping them in memory and retrying the save"
                                     );
@@ -588,25 +661,22 @@ async fn credential_checks(app: ZooApp, interval: Duration, metrics: Metrics) ->
 }
 
 /// Zoo で更新したが DB に保存できなかった資格情報の保存を、間隔を空けてやり直す。
-async fn save_unsaved_credentials(store: Store, metrics: Metrics) {
-    let mut ticker =
-        tokio::time::interval_at(tokio::time::Instant::now() + UNSAVED_RETRY, UNSAVED_RETRY);
+/// `zoobot_credentials_unsaved` は、Store が保存の経路によらず更新する。
+async fn save_unsaved_credentials(store: Store, interval: Duration) {
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     loop {
         ticker.tick().await;
         match store.flush_unsaved().await {
             Ok(Flushed::Nothing) => {}
             Ok(Flushed::Saved) => {
-                metrics.credentials_unsaved.set(0);
                 tracing::info!("zoobot saved its refreshed app credentials");
             }
             Ok(Flushed::Superseded) => {
-                metrics.credentials_unsaved.set(0);
                 tracing::warn!(
                     "the stored app credentials were replaced while zoobot could not save its refreshed ones; the stored ones are used from the next connection"
                 );
             }
             Err(error) => {
-                metrics.credentials_unsaved.set(1);
                 tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
             }
         }

@@ -135,10 +135,15 @@ internal suspend fun timelineImage(
         fun canUseCached(): Boolean = !access.isDenied(id) && access.accessVersion(id) == previewVersion
         fun canConfirm(): Boolean = session.env.online && session.env.visible
 
-        suspend fun verify(): Result<AttachmentImageLinks> {
-            snapshotFlow { canConfirm() }.first { it }
+        // 直近（AttachmentLinks.RECONFIRM_AFTER_MILLIS 以内）に確かめた添付は、オンライン・表示中なら、スクロールで
+        // 再マウントしても `/url` を呼び直さない（#945）。再試行・確認の失敗のあとの確認と、オフラインでの再表示
+        // （再接続を待って確かめる）は、必ず取り直す。
+        suspend fun verify(
+            force: Boolean = retry || !canConfirm() || !access.recentlyConfirmed(id),
+        ): Result<AttachmentImageLinks> {
+            if (force) snapshotFlow { canConfirm() }.first { it }
             return try {
-                Result.success(access.getLinks(id, force = true))
+                Result.success(access.getLinks(id, force = force))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -173,7 +178,7 @@ internal suspend fun timelineImage(
             (result.exceptionOrNull() as? Exception)?.isTemporaryImageFailure() == true
         ) {
             withTimeoutOrNull(retryDelay) { snapshotFlow { canConfirm() }.first { !it } }
-            result = verify()
+            result = verify(force = true)
             retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
         }
         val links = result.getOrNull()

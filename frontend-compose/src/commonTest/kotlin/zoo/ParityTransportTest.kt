@@ -28,6 +28,14 @@ class ParityTransportTest {
 
         override suspend fun readCache(key: String): String? = if (":channels:" in key) channelCache else cache[key]
 
+        /** 端末の暗号化の記録を読めない場合を再現する。 */
+        var historyUnreadable = false
+
+        override suspend fun readEncryptionHistory(key: String): String? {
+            if (historyUnreadable) error("history unreadable")
+            return readCache(key)
+        }
+
         override suspend fun writeCache(key: String, value: String) { cache[key] = value }
 
         override fun uuid() = "id-${++sequence}"
@@ -50,6 +58,27 @@ class ParityTransportTest {
             if (name == "bubbleExit") exits += json.parseToJsonElement(payload).jsonObject
             return "{}"
         }
+    }
+
+    @Test
+    fun requirePlaintextChannelReadsSavedHistoryAndRejectsWhenItCannot() = runTest {
+        // 通知からの返信の送る直前の確認に使う。行の `encrypted` が無くても、保存した記録で止める。
+        val platform = Browser().apply { channelCache = """[{"id":"secret"},{"id":"plain"}]""" }
+        val client = HttpClient(MockEngine { error("No request is expected") })
+        val connection = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session() = Session(Repository(connection, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = session()
+        first.rememberEncryptedChannel("secret")
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.isEncryptedChannel("secret"), "Before loading, only the row is known")
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("secret") }
+        reopened.requirePlaintextChannel("plain")
+        reopened.close()
+        platform.historyUnreadable = true
+        val unreadable = session()
+        assertFails { unreadable.requirePlaintextChannel("plain") }
+        unreadable.close()
     }
 
     @Test

@@ -86,6 +86,7 @@ body {
   --color-foreground: var(--foreground);
   --color-background: var(--background);
   --color-link: var(--link);
+  --color-document: var(--document);
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-muted: var(--brand-muted);
@@ -133,6 +134,8 @@ body {
   --accent-foreground: #424242;
   --destructive: oklch(0.51 0.21 27.325);
   --link: #1d4ed8;
+  /* 添付HTMLなど、白い紙を前提にした文書の背景。暗色テーマでも白のまま */
+  --document: #ffffff;
   /* Secondary accents stay neutral; saturated yellow is reserved for primary actions. */
   --brand: #626262;
   --brand-foreground: #ffffff;
@@ -192,6 +195,7 @@ body {
   --accent-foreground: #ffffff;
   --destructive: oklch(0.704 0.191 22.216);
   --link: #8ab4ff;
+  --document: #ffffff;
   --brand: #d9d9d9;
   --brand-foreground: #000000;
   --brand-muted: #303030;
