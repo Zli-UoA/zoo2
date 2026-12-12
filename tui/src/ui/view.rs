@@ -1099,7 +1099,7 @@ fn draw_shortcuts(frame: &mut Frame, picker: &mut ShortcutPicker) {
             usize::from(frame.area().height),
         );
         picker.confirming = Some(scroll);
-        // 確定のキーの案内をいま出しているときだけ、Enter で実行できる（上に戻ったら、Enter は続き）。
+        // 文書の最後の行が見えているときだけ、Enter で実行できる（上に戻ったら、Enter は続き）。
         picker.confirm_read = end_shown;
         draw_popup(frame, "このショートカットを実行しますか", lines);
         return;
@@ -1213,11 +1213,19 @@ fn shortcut_selected_lines(
     lines
 }
 
-/// 確かめてから実行する画面の行。本文と、最後の確定のキーの案内（`Enter: …`）を 1 つの文書にして、枠の
-/// 内側に入る分だけ `scroll` 行目から出す。入りきらず余裕があれば、下に送り方の案内（`j: 続き`）を残す。
-/// 返すのは、行と、画面に合わせて詰めたスクロール位置と、確定のキーの案内をいま出しているか（出して
-/// いるときだけ、Enter で確定する。案内は先頭から順に送らないと出ないので、出たときには本文を読み
-/// 終えている）。枠の内側に 1 行あれば、どの高さでも案内まで送れる。
+/// 確かめてから実行する画面（投稿の確認・ショートカットの確認）の行。本文と、最後の確定のキーの案内
+/// （`Enter: …`）を 1 つの文書にして、枠の内側に入る分だけ `scroll` 行目から出す。返すのは、行と、
+/// 画面に合わせて詰めたスクロール位置と、確定できる状態か。
+///
+/// | 状態 | 条件 | 表示 | Enter | `j` `k` |
+/// |---|---|---|---|---|
+/// | 読んでいる | 文書の最後の行が見えていない | 文書の一部。余裕があれば下に `j: 続き` | 1 行送る（確定しない） | 送る・戻す |
+/// | 確定できる | 文書の最後の行（確定のキーの案内の最後）が見えていて、枠の内側に 1 行以上ある | 文書の末尾。`j: 続き` は出さない | 確定する | 戻すと「読んでいる」 |
+/// | 読めない | 枠の内側が 1 行もない（高さ 2 行以下） | 枠だけ | 1 行送る（確定しない） | 送る・戻す |
+///
+/// 文書は先頭から順に送らないと末尾が出ないので、確定できるときには本文と確定のキーの案内を読み終えて
+/// いる。`j: 続き` を出しているときは必ず「読んでいる」（Enter で確定しない）。状態は描画のたびに決め
+/// 直し、キーで送ったら次の描画までは確定させない（呼び出し側）。
 fn confirm_page(
     mut doc: Vec<Line<'static>>,
     keys: &'static str,
@@ -1226,8 +1234,8 @@ fn confirm_page(
     inner: usize,
     height: usize,
 ) -> (Vec<Line<'static>>, usize, bool) {
-    let body_len = doc.len();
-    // 確定のキーの案内は 1 行に収める（狭ければ、Enter だけの短い案内にする）。
+    // 確定のキーの案内は、なるべく 1 行に収める（狭ければ、Enter だけの短い案内にする。それでも
+    // 折り返すなら、その最後の行まで送る）。
     let mut keys_lines = timeline::wrap(Line::styled(keys, DIM), inner);
     if keys_lines.len() > 1 {
         keys_lines = timeline::wrap(Line::styled(short_keys, DIM), inner);
@@ -1237,16 +1245,13 @@ fn confirm_page(
     let rows = height.saturating_sub(2).max(1);
     let sticky = doc.len() > rows && rows >= hint.len() + 2;
     let page = if sticky { rows - hint.len() } else { rows };
-    // 確定のキーの案内の先頭より後ろへは送らない（案内が見えないまま止まらないように）。
-    let scroll = scroll.min(doc.len().saturating_sub(page)).min(body_len);
-    let keys_shown = scroll + page > body_len;
+    let scroll = scroll.min(doc.len().saturating_sub(page));
     let at_end = scroll + page >= doc.len();
     let mut lines: Vec<Line<'static>> = doc.into_iter().skip(scroll).take(page).collect();
     if sticky && !at_end {
         lines.extend(hint);
     }
-    // 枠の内側が 1 行もない高さでは、読めないので確定させない。
-    (lines, scroll, height >= 3 && keys_shown)
+    (lines, scroll, height >= 3 && at_end)
 }
 
 /// 実行する前に、選択中のショートカットの操作名と App を全文で見せる画面の行（[`confirm_page`]）。
@@ -1268,8 +1273,8 @@ fn shortcut_confirm_lines(
 }
 
 /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる（[`confirm_page`]）。入り
-/// きらなければ `j` `k`（と、確定のキーの案内を出すまでの Enter）で送る。確定のキーの案内をいま出して
-/// いるかを `confirm.read` に書く（出していなければ Enter で投稿しない）。
+/// きらなければ `j` `k`（と、確定できるまでの Enter）で送る。確定できる状態（文書の最後の行が見えて
+/// いる）かを `confirm.read` に書く（でなければ Enter で投稿しない）。
 fn draw_command_post(frame: &mut Frame, confirm: &mut CommandPostConfirm) {
     let width = frame.area().width.min(POPUP_WIDTH);
     let inner = usize::from(width.saturating_sub(2)).max(1);
@@ -1289,7 +1294,7 @@ fn draw_command_post(frame: &mut Frame, confirm: &mut CommandPostConfirm) {
         usize::from(frame.area().height),
     );
     confirm.scroll = scroll;
-    // 確定のキーの案内をいま出しているときだけ、Enter で投稿できる（上に戻ったら、Enter は続き）。
+    // 文書の最後の行が見えているときだけ、Enter で投稿できる（上に戻ったら、Enter は続き）。
     confirm.read = at_end;
     draw_popup(frame, "本文として投稿しますか", lines);
 }
@@ -2643,63 +2648,176 @@ mod tests {
         screen
     }
 
+    /// 確かめてから実行する画面（[`confirm_page`]）を 1 回描いて、状態ごとの不変条件を確かめる。
+    /// `state` は描画後の（スクロール位置, 確定できるか）。見えた本文の行を、文書の行番号に置く。
+    fn check_confirm_frame(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &str,
+        ends: &[&str],
+        state: fn(&App) -> Option<(usize, bool)>,
+        doc: &mut Vec<Option<String>>,
+    ) -> (usize, bool) {
+        let screen = render_sized(app, width, height);
+        let (scroll, read) = state(app).unwrap_or_else(|| panic!("{width}x{height}: 閉じない"));
+        // 枠の内側の行（題の行から下の枠まで）。
+        let rows: Vec<String> = screen
+            .lines()
+            .skip_while(|row| !row.starts_with(&format!("╭ {title}")))
+            .skip(1)
+            .take_while(|row| !row.starts_with('╰'))
+            .filter_map(|row| row.strip_prefix('│').and_then(|r| r.strip_suffix('│')))
+            .map(|row| row.trim_end().to_owned())
+            .collect();
+        let hint = rows.iter().position(|row| row.starts_with("j:"));
+        // 読めない: 枠の内側が 1 行もなければ、確定できない。
+        if height <= 2 {
+            assert!(!read, "{width}x{height}: 枠だけなら確定しない\n{screen}");
+        }
+        // 読んでいる: `j: 続き` を出しているときは、確定できない。
+        if hint.is_some() {
+            assert!(
+                !read,
+                "{width}x{height}: 続きがあるのに確定できる\n{screen}"
+            );
+        }
+        // 確定できる: 文書の最後の行（確定のキーの案内の最後）が、枠の内側の最後に見えている。
+        if read {
+            let last = rows.iter().rev().find(|row| !row.trim().is_empty());
+            assert!(
+                last.is_some_and(|row| ends.iter().any(|end| row.replace(' ', "").ends_with(end))),
+                "{width}x{height}: 末尾が見えていないのに確定できる\n{screen}"
+            );
+        }
+        for (i, row) in rows[..hint.unwrap_or(rows.len())].iter().enumerate() {
+            if doc.len() <= scroll + i {
+                doc.resize(scroll + i + 1, None);
+            }
+            doc[scroll + i] = Some(row.clone());
+        }
+        (scroll, read)
+    }
+
+    /// 確かめてから実行する画面を、確定せずに読み進め、戻り、最後に確定する（全状態を通る）。
+    /// 返すのは、読めた文書（空白を除いてつなげたもの）。
+    fn walk_confirm(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &str,
+        ends: &[&str],
+        state: fn(&App) -> Option<(usize, bool)>,
+    ) -> String {
+        let mut doc = Vec::new();
+        // 読んでいる → 確定できる: Enter は、確定できるまで 1 行ずつ送る（確定しない）。
+        let mut last = (0, false);
+        for _ in 0..200 {
+            last = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+            if last.1 {
+                break;
+            }
+            press(app, KeyCode::Enter);
+        }
+        assert!(last.1, "{width}x{height}: 末尾まで送れる");
+        // 確定できる → 読んでいる: 1 画面に入らず送ったときは、上に戻ると、Enter・y で確定しない。
+        if last.0 > 0 {
+            press(app, KeyCode::Char('k'));
+            // 次の描画の前でも、送ったら確定しない。
+            press(app, KeyCode::Char('y'));
+            assert!(state(app).is_some(), "{width}x{height}");
+            let (_, read) = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+            assert!(!read, "{width}x{height}: 上に戻ったら確定できない");
+            press(app, KeyCode::Char('y'));
+            assert!(
+                state(app).is_some(),
+                "{width}x{height}: 上に戻ったら y で確定しない"
+            );
+            // `j` で末尾に戻ると、また確定できる。
+            for _ in 0..200 {
+                press(app, KeyCode::Char('j'));
+                if check_confirm_frame(app, width, height, title, ends, state, &mut doc).1 {
+                    break;
+                }
+            }
+        }
+        let (_, read) = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+        assert!(read, "{width}x{height}");
+        // 確定できる: Enter で確定して閉じる。
+        press(app, KeyCode::Enter);
+        assert!(state(app).is_none(), "{width}x{height}: 末尾で確定する");
+        assert!(
+            doc.iter().all(Option::is_some),
+            "{width}x{height}: 飛ばした行がある {doc:?}"
+        );
+        doc.into_iter()
+            .flatten()
+            .collect::<String>()
+            .replace(' ', "")
+    }
+
+    /// 枠だけの高さ（読めない）では、何を押しても確定しない。
+    fn never_confirm_without_room(
+        app: &mut App,
+        title: &str,
+        state: fn(&App) -> Option<(usize, bool)>,
+    ) {
+        let mut doc = Vec::new();
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('j'),
+            KeyCode::Char('y'),
+            KeyCode::Enter,
+        ]
+        .into_iter()
+        .cycle()
+        .take(40)
+        {
+            check_confirm_frame(app, 20, 2, title, &[], state, &mut doc);
+            press(app, code);
+            assert!(state(app).is_some(), "20x2: {code:?} で確定しない");
+        }
+    }
+
+    /// 確かめる画面の大きさ。画面の幅いっぱいに出る大きさで、確定のキーの案内が折り返す幅（8・10）と、
+    /// 1 行だけ出る高さ（3）、`j: 続き` を残す高さ（5 以上）を含める。
+    const CONFIRM_SIZES: [(u16, u16); 12] = [
+        (8, 4),
+        (8, 7),
+        (10, 3),
+        (10, 5),
+        (10, 7),
+        (20, 3),
+        (20, 4),
+        (20, 5),
+        (20, 7),
+        (30, 10),
+        (56, 24),
+        (56, 40),
+    ];
+
     #[tokio::test]
-    async fn the_post_confirmation_can_be_read_to_the_end_at_any_height() {
+    async fn the_post_confirmation_follows_its_states_at_any_size() {
         use crate::ui::app::commands::{CommandPostConfirm, EncryptedCommandWarning};
-        // 画面の幅いっぱいに出る大きさ（枠の内側の行を拾ってつなげ、全文を読めたか見る）。
-        for (width, height) in [(20, 3), (20, 4), (20, 5), (20, 7), (30, 10), (56, 24)] {
-            let mut app = app();
+        fn state(app: &App) -> Option<(usize, bool)> {
+            match &app.mode {
+                Mode::ConfirmCommandPost(confirm) => Some((confirm.scroll, confirm.read)),
+                _ => None,
+            }
+        }
+        let open = |app: &mut App| {
             app.mode = Mode::ConfirmCommandPost(CommandPostConfirm {
                 warning: EncryptedCommandWarning::new("c1", "/remind 秘密の引数").unwrap(),
                 scroll: 0,
                 read: false,
             });
-            let mut rows: Vec<String> = Vec::new();
-            for _ in 0..100 {
-                for row in render_sized(&mut app, width, height).lines() {
-                    if let Some(inside) = row.strip_prefix('│').and_then(|r| r.strip_suffix('│'))
-                        // 下に残す送り方の案内は、本文に数えない。
-                        && !inside.starts_with("j: 続き")
-                        && !rows.iter().any(|seen| seen == inside)
-                    {
-                        rows.push(inside.to_owned());
-                    }
-                }
-                let Mode::ConfirmCommandPost(confirm) = &app.mode else {
-                    panic!("{width}x{height}: 読み終えるまでは閉じない");
-                };
-                if confirm.read {
-                    break;
-                }
-                // 読み終えるまでの Enter は、投稿せずに続きを出す。
-                press(&mut app, KeyCode::Enter);
-            }
-            let Mode::ConfirmCommandPost(confirm) = &app.mode else {
-                unreachable!();
-            };
-            assert!(confirm.read, "{width}x{height}: 末尾まで送れる");
-            // 全文が 1 画面に入らなければ、末尾から上に戻ると、Enter はまた続きを出す（投稿しない）。
-            let scrolled = confirm.scroll > 0;
-            if scrolled {
-                press(&mut app, KeyCode::Char('k'));
-                let screen = render_sized(&mut app, width, height);
-                assert!(
-                    matches!(&app.mode, Mode::ConfirmCommandPost(c) if !c.read),
-                    "{width}x{height}"
-                );
-                assert!(
-                    !screen.contains("Enter: 投稿"),
-                    "{width}x{height}\n{screen}"
-                );
-                press(&mut app, KeyCode::Enter);
-                press(&mut app, KeyCode::Char('y'));
-                assert!(
-                    matches!(&app.mode, Mode::ConfirmCommandPost(_)),
-                    "{width}x{height}: 上に戻ったら Enter・y で投稿しない"
-                );
-            }
+        };
+        for (width, height) in CONFIRM_SIZES {
+            let mut app = app();
+            open(&mut app);
+            let joined = walk_confirm(&mut app, width, height, "本文", &["投稿", "やめる"], state);
+            assert!(matches!(app.mode, Mode::Insert), "{width}x{height}");
             // 送り先（チャンネルの参加者）、App に送らないこと、確定のキーを、すべて読める。
-            let joined: String = rows.concat().replace(' ', "");
             for expected in [
                 "App",
                 "送りません",
@@ -2713,62 +2831,46 @@ mod tests {
                 );
             }
         }
-        // 枠の内側が 1 行もなければ、確定させない。
         let mut app = app();
-        app.mode = Mode::ConfirmCommandPost(CommandPostConfirm {
-            warning: EncryptedCommandWarning::new("c1", "/remind 秘密の引数").unwrap(),
-            scroll: usize::MAX,
-            read: false,
-        });
-        render_sized(&mut app, 20, 2);
-        assert!(matches!(&app.mode, Mode::ConfirmCommandPost(c) if !c.read));
+        open(&mut app);
+        never_confirm_without_room(&mut app, "本文", state);
     }
 
     #[tokio::test]
-    async fn the_shortcut_confirmation_can_be_read_to_the_end_at_any_height() {
+    async fn the_shortcut_confirmation_follows_its_states_at_any_size() {
         use zoo2_client_core::api::MessageShortcut;
+        fn state(app: &App) -> Option<(usize, bool)> {
+            match &app.mode {
+                Mode::Shortcuts(picker) => picker
+                    .confirming
+                    .map(|scroll| (scroll, picker.confirm_read)),
+                _ => None,
+            }
+        }
         let long = vec![MessageShortcut {
             app_id: "a1".into(),
             app_name: "Team".into(),
             name: format!("{}末尾", "長い操作名".repeat(10)),
         }];
-        for (width, height) in [(20, 3), (20, 4), (30, 10)] {
-            let mut app = app();
+        let open = |app: &mut App| {
             let mut picker = ShortcutPicker::loaded(long.clone(), 0);
             picker.confirming = Some(0);
             app.mode = Mode::Shortcuts(picker);
-            let mut seen = String::new();
-            for _ in 0..100 {
-                seen.push_str(&render_sized(&mut app, width, height));
-                let Mode::Shortcuts(picker) = &app.mode else {
-                    panic!("{width}x{height}: 読み終えるまでは実行しない");
-                };
-                if picker.confirm_read {
-                    break;
-                }
-                press(&mut app, KeyCode::Enter);
-            }
-            assert!(
-                matches!(&app.mode, Mode::Shortcuts(p) if p.confirm_read),
-                "{width}x{height}: 末尾まで送れる"
-            );
-            // 1 画面に入らず送ったときは、末尾から上に戻ると、Enter はまた続きを出す（実行しない）。
-            if matches!(&app.mode, Mode::Shortcuts(p) if p.confirming > Some(0)) {
-                press(&mut app, KeyCode::Char('k'));
-                let screen = render_sized(&mut app, width, height);
+        };
+        for (width, height) in CONFIRM_SIZES {
+            let mut app = app();
+            open(&mut app);
+            let joined = walk_confirm(&mut app, width, height, "この", &["実行", "戻る"], state);
+            for expected in ["末尾", "Team", "Enter:実行"] {
                 assert!(
-                    !screen.contains("Enter: 実行"),
-                    "{width}x{height}\n{screen}"
-                );
-                press(&mut app, KeyCode::Enter);
-                assert!(
-                    matches!(&app.mode, Mode::Shortcuts(p) if p.confirming.is_some()),
-                    "{width}x{height}: 上に戻ったら Enter で実行しない"
+                    joined.contains(expected),
+                    "{width}x{height}: {expected}\n{joined}"
                 );
             }
-            assert!(seen.contains("末尾"), "{width}x{height}");
-            assert!(seen.contains("Enter: 実行"), "{width}x{height}");
         }
+        let mut app = app();
+        open(&mut app);
+        never_confirm_without_room(&mut app, "この", state);
     }
 
     #[tokio::test]
