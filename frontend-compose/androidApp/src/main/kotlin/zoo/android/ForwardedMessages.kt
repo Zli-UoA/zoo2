@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
 import kotlin.time.TimeSource
@@ -145,6 +146,7 @@ internal fun createForwardedMessages(session: Session) = ForwardedMessages(reque
 internal fun rememberForwardedMessages(
     session: Session,
     resolver: ForwardedMessages,
+    lists: ChannelLinkLists,
     enabled: Boolean,
     open: (ChannelLinkTarget, String?) -> Unit,
 ): ForwardedMessageContent {
@@ -155,51 +157,43 @@ internal fun rememberForwardedMessages(
             onDispose(stop)
         }
         when (val result = resolver.result(id).takeIf { enabled }) {
-            null -> ForwardNotice(session.t(if (enabled) "messages.forwardLoading" else "messages.forwardLoadError"), colors)
-            ForwardedMessages.Result.Deleted -> ForwardNotice(session.t("messages.forwardDeleted"), colors)
-            ForwardedMessages.Result.Unavailable -> ForwardNotice(session.t("messages.forwardUnavailable"), colors)
+            null -> ForwardNotice(session.t(if (enabled) "channelLink.loading" else "channelLink.loadFailed"), colors)
+            ForwardedMessages.Result.Deleted, ForwardedMessages.Result.Unavailable ->
+                ForwardNotice(session.t("channelLink.messageUnavailable"), colors)
             ForwardedMessages.Result.Failed -> ForwardNotice(
-                session.t("messages.forwardLoadError"), colors, session.t("attachments.retry"),
+                session.t("channelLink.loadFailed"), colors, session.t("attachments.retry"),
             ) { resolver.retry(id) }
             is ForwardedMessages.Result.Found -> {
                 val row = result.row
-                val view = remember(session, row, session.env.locale) { forwardMessageView(session, row) }
-                ChannelLinkCardContent(view, colors, menu = menu, textSize = entryTextSize) {
-                    if (menu != null) open(ChannelLinkTarget(row.text("channel_id"), row.text("id")), view.parentId)
+                val channelId = row.text("channel_id")
+                val channel = linkedChannel(listOfNotNull(lists.channels.value[channelId]), channelId)
+                if (channel == null) ForwardNotice(session.t(if (lists.synchronized.value) "channelLink.messageUnavailable" else "channelLink.loading"), colors)
+                else {
+                    val view = forwardMessageView(session, forwardRow(row), channel, lists.users.value)
+                    ChannelLinkCardContent(view, colors, menu = menu) {
+                        if (menu != null) open(ChannelLinkTarget(channel.id, row.text("id")), row.text("parent_id").ifBlank { null })
+                    }
                 }
             }
         }
     }
 }
 
-internal fun forwardDmName(row: Row, userId: String): String =
-    row.array("dm_participants").rows()
-        .filter { it.text("id") != userId }
-        .map { it.text("display_name").ifBlank { it.text("user_name") } }
-        .filter { it.isNotBlank() }
-        .joinToString(", ")
-
-private fun forwardMessageView(session: Session, row: Row): ChannelLinkView.Message {
+/** 一括解決の応答を、本文のリンクと同じ表示判定に渡す。転送元の Shape は開かない。 */
+internal fun forwardRow(row: Row): Row {
     val author = row.nested("author")
-    val parent = row.text("parent_id").takeIf { it.isNotBlank() }
-    val channel = if (row.flag("is_dm")) {
-        forwardDmName(row, session.config.userId).ifBlank { session.t("dms.title") }
-    } else "#${row.text("channel_name")}"
-    val appMessage = isAppMessage(row)
-    val excerpt = if (appMessage) "" else messageExcerpt(row.text("content"))
-    val attachmentCount = row.array("attachments").size
-    val body = listOfNotNull(
-        if (appMessage) session.t("channelLink.appMessage") else excerpt.takeIf { it.isNotBlank() },
-        if (attachmentCount > 0) session.t("channelLink.attachments", "count" to attachmentCount.toString()) else null,
-        if (row.flag("has_forwards")) session.t("messages.forwardNestedCompact") else null,
-    ).joinToString("\n")
-    return ChannelLinkView.Message(
-        inlineLabel = "",
-        author = author.text("display_name").ifBlank { author.text("user_name").ifBlank { row.text("user_id") } },
-        time = session.platform.time(row.text("created_at")),
-        channel = session.t(if (parent == null) "messages.forwardSourceChannel" else "messages.forwardSourceThread", "channel" to channel),
-        body = body.takeIf { it.isNotBlank() }?.let { ChannelLinkBody(it) },
-        parentId = parent,
-        avatar = timelineAvatarUrl(session.config.apiBaseUrl, author),
+    return JsonObject(row + obj(
+        "display_data" to obj("author" to author, "attachments" to row.array("attachments")),
+        "display_name" to author.text("display_name").ifBlank { author.text("user_name") },
+    ))
+}
+
+@Composable
+internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, users: Map<String, Row>): ChannelLinkView {
+    val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+    val info = resolveChannelLink(
+        ChannelLinkTarget(channel.id, row.text("id")), channel, true, LinkedMessageState(LinkedRow.Found(row)),
+        session.isEncryptedChannel(channel.id), records, users, hidesContent = ::isAppMessage,
     )
+    return channelLinkView(session, info)
 }

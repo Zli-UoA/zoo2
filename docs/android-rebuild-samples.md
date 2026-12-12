@@ -60,6 +60,7 @@
 | 全文検索・古い月が残る | [ライト](images/android-design/rebuild/search-older-light.png) | [ダーク](images/android-design/rebuild/search-older-dark.png) |
 | 全文検索・エラー | [ライト](images/android-design/rebuild/search-error-light.png) | [ダーク](images/android-design/rebuild/search-error-dark.png) |
 | 外部記事のプレビュー | [ライト](images/android-design/rebuild/article-preview-light.png) | [ダーク](images/android-design/rebuild/article-preview-dark.png) |
+| メッセージの転送確認とコメント入力 | [ライト](images/android-design/rebuild/forward-confirmation-light.png) | [ダーク](images/android-design/rebuild/forward-confirmation-dark.png) |
 | チャンネル内の投稿リンク | [ライト](images/android-design/rebuild/channel-link-light.png) | [ダーク](images/android-design/rebuild/channel-link-dark.png) |
 | チャンネルの連携カード・添付・メンション | [ライト](images/android-design/rebuild/channel-cards-attachments-mention-light.png) | [ダーク](images/android-design/rebuild/channel-cards-attachments-mention-dark.png) |
 | チャンネルのリアクションなし | [ライト](images/android-design/rebuild/channel-without-reactions-light.png) | [ダーク](images/android-design/rebuild/channel-without-reactions-dark.png) |

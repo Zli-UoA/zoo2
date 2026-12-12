@@ -2025,6 +2025,44 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun forwardMessageFromActionsToChannel() {
+        var dark by mutableStateOf(false)
+        val item = TimelineItem("m1", "みずき", "展示のお知らせです。", "12:05", canForward = true)
+        val channel = ChannelItem("dev", "開発")
+        val preview = ChannelLinkView.Message("", item.author, "12:05", "#お知らせ", ChannelLinkBody(item.body), null)
+        var action by mutableStateOf<EntryOperation?>(null)
+        var destination by mutableStateOf<String?>(null)
+        var comment by mutableStateOf("")
+        var submitted: String? = null
+        ui.setContent {
+            val colors = AndroidColors(dark)
+            AndroidScreens(AndroidScreen.Thread("お知らせ", item, emptyList(), InputState()), dark, true, {}) { _, _ -> }
+            when {
+                action == null -> EntryActionSheet(item, colors, {}, null) { op, _ -> action = op }
+                action == EntryOperation.Forward && destination == null -> ShareDestinationSheet(
+                    "ja", "", 0, listOf(ChannelSection("参加中", listOf(channel))), colors, false, null, {},
+                    preview = { ChannelLinkCardContent(preview, colors, open = null) }, forwarding = true,
+                    select = { destination = it },
+                )
+                destination == channel.id -> ForwardConfirmation(channel, preview, comment, colors, busy = false,
+                    failed = false, length = comment.length, canSend = true, change = { comment = it },
+                    back = { destination = null }, submit = { submitted = comment })
+                else -> Unit
+            }
+        }
+        ui.onNodeWithText("メッセージを転送…").performClick()
+        ui.onNodeWithText("ホーム").assertDoesNotExist()
+        ui.onNodeWithText("開発").performClick()
+        ui.onAllNodes(hasSetTextAction()).onLast().performTextInput("準備をお願いします。")
+        capture("forward-confirmation-light", bottomDialog = true)
+        ui.runOnIdle { dark = true }
+        ui.waitForIdle()
+        capture("forward-confirmation-dark", bottomDialog = true)
+        ui.onNodeWithText("転送する").performClick()
+        ui.runOnIdle { assertEquals("準備をお願いします。", submitted) }
+    }
+
+    @Test
     fun shareDestinationPreviewUsesTheSameShellInBothThemes() {
         var dark by mutableStateOf(false)
         var destination: String? = null

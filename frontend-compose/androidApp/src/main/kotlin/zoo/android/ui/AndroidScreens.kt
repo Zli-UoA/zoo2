@@ -122,7 +122,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
+internal enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
@@ -138,6 +138,7 @@ internal data class TimelineItem(
     val media: List<TimelineMedia> = emptyList(),
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
     val postHeader: PostHeaderData? = null,
+    val canForward: Boolean = false,
     val forwardedIds: List<String> = emptyList(),
     val richContent: EntryRichContent = EntryRichContent(),
     val linkCard: EntryCard? = null,
@@ -1846,7 +1847,7 @@ private fun Timeline(
                                 entry.forwardedIds.forEach { id ->
                                     key(id) {
                                         if (forwardedMessage == null) {
-                                            ForwardNotice(androidLabel("messages.forwardLoadError", "転送されたメッセージを取得できませんでした"), colors)
+                                            ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
                                         } else {
                                             forwardedMessage(id, colors, if (confirmed) { { menuId = entry.id } } else null)
                                         }

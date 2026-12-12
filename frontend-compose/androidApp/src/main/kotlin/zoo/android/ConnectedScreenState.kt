@@ -302,6 +302,7 @@ internal class ConnectedScreenState(
     var encryptedDm by mutableStateOf(false)
     var threadDetails by mutableStateOf<Row>(obj())
         private set
+    var forwardingId by mutableStateOf<String?>(null)
     var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
     var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
@@ -936,6 +937,9 @@ internal class ConnectedScreenState(
         val id = action.item.id.encodeURLParameter()
         val path = if (post) "/api/home/$id" else "/api/messages/$id"
         when (action.operation) {
+            EntryOperation.Forward -> if (!post && !encrypted && action.item.canForward && action.item.delivery == null) {
+                forwardingId = action.item.id
+            }
             EntryOperation.Edit -> if (action.item.editable) {
                 returnOverlay = overlay
                 editing = action

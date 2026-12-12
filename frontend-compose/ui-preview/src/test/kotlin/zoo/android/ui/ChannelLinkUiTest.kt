@@ -101,7 +101,7 @@ class ChannelLinkCardTest {
         ),
         "locked" to reply.copy(channel = "#秘密", body = ChannelLinkBody("このメッセージは暗号化されています", UiIcon.Lock, true),
             parentId = null),
-        "gone" to ChannelLinkView.Notice(UiIcon.VisibilityOff, "メッセージを表示できません"),
+        "gone" to ChannelLinkView.Notice(UiIcon.VisibilityOff, "メッセージが見つかりません"),
         "wait" to ChannelLinkView.Loading("リンク先を読み込み中"),
         "channel" to ChannelLinkView.Channel("#お知らせ", "非公開チャンネル", "全体への連絡"),
     )
@@ -146,7 +146,7 @@ class ChannelLinkCardTest {
         show(listOf(entry("e1", "${url("gone")} ${url("wait")}", listOf(url("gone"), url("wait")))))
         // 見られない行き先と読み込み中は、URL のまま。
         ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()
-        ui.onNodeWithText("メッセージを表示できません").assertDoesNotExist()
+        ui.onNodeWithText("メッセージが見つかりません").assertIsDisplayed().assertHasNoClickAction()
         ui.onNodeWithContentDescription("リンク先を読み込み中").assertHasNoClickAction()
     }
 

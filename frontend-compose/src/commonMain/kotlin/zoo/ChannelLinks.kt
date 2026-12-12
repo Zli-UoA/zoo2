@@ -266,6 +266,6 @@ internal fun linkedMessage(
         avatar = row.nested("display_data").nested("author").text("avatar_url")
             .ifBlank { row.text("avatar_url") }.ifBlank { users[userId]?.text("avatar_url").orEmpty() }
             .ifBlank { null },
-        forwarded = kind != LinkedMessageKind.Encrypted && row.array("forwarded_message_ids").isNotEmpty(),
+        forwarded = kind != LinkedMessageKind.Encrypted && (row.flag("has_forwards") || row.array("forwarded_message_ids").isNotEmpty()),
     )
 }
