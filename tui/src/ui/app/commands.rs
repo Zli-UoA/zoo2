@@ -119,6 +119,13 @@ impl EncryptedCommandWarning {
 
 /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿する前の確認の状態。App 宛てのつもりの引数を、
 /// 投稿先を見せないままチャンネルに投稿しない。
+///
+/// | 状態 | 付くとき | 消えるとき |
+/// |---|---|---|
+/// | `typed` | 暗号化チャンネルで、本文にコマンドの語がない状態から 1 文字ずつの入力で `/` を書いた | 本文からコマンドの語が消えた・チャンネルが変わった・1 文字ずつの入力のほかで本文が変わった |
+/// | `confirmed` | `typed` の下書きで補完の案内を描画で最後まで出した／確かめる画面を末尾まで出して `Enter`・`y` を押した | 送信で使った・コマンドの語かチャンネルが変わった・1 文字ずつの入力のほか（選択範囲の削除、貼り付け、`Ctrl+Y`、取り消し・やり直し、書式、改行、補完での確定）で本文が変わった・入力欄を置き換えた（送信・下書きの復元）・別のチャンネルを開いた |
+///
+/// `confirmed` のない下書きを送ると、`Mode::ConfirmCommandPost` で確かめる。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EncryptedCommandState {
     /// 暗号化チャンネルで、`/` から 1 文字ずつ書き始めた下書きのチャンネル。補完の案内を見せただけで
@@ -1481,6 +1488,81 @@ mod tests {
         );
         app.open_channel("c2".into());
         assert_eq!(app.encrypted_command, Default::default());
+    }
+
+    /// 暗号化チャンネルで書いた、確認済みの下書き（`/remind 秘密`）を用意する。
+    fn confirmed_draft(app: &mut App) {
+        app.replace_composer(super::super::new_composer());
+        type_text(app, "/remind 秘密");
+        app.encrypted_command.confirmed = EncryptedCommandWarning::new("c1", "/remind 秘密");
+    }
+
+    #[tokio::test]
+    async fn the_confirmation_is_dropped_by_every_edit_other_than_typing() {
+        let server = MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", true);
+        let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        // 1 文字ずつの入力・削除（選択なし）では、コマンドの名前が同じなら保つ。
+        confirmed_draft(&mut app);
+        type_text(&mut app, "の予定");
+        app.on_terminal_event(key(KeyCode::Backspace));
+        app.on_terminal_event(key(KeyCode::Left));
+        app.on_terminal_event(key(KeyCode::Delete));
+        assert!(app.encrypted_command.confirmed.is_some());
+        // そのほかの編集では、内容が変わったら消す。
+        let edits: Vec<(&str, Vec<Event>)> = vec![
+            ("取り消し (Ctrl+U)", vec![ctrl('u')]),
+            (
+                "Alt+Enter の改行",
+                vec![Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))],
+            ),
+            (
+                "Shift+Enter の改行",
+                vec![Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::SHIFT,
+                ))],
+            ),
+            (
+                "書式 (Ctrl+T → b)",
+                vec![ctrl('t'), key(KeyCode::Char('b'))],
+            ),
+            ("単語の削除 (Ctrl+W)", vec![ctrl('w')]),
+            ("端末の貼り付け", vec![Event::Paste("x".into())]),
+        ];
+        for (label, events) in edits {
+            confirmed_draft(&mut app);
+            for event in events {
+                app.on_terminal_event(event);
+            }
+            assert_ne!(
+                app.composer.lines(),
+                ["/remind 秘密"],
+                "{label}: 本文が変わる"
+            );
+            assert!(app.encrypted_command.confirmed.is_none(), "{label}");
+        }
+        // 確かめる画面は、`n`・`q`・`Esc` で投稿せずに閉じ、`y` で（読み終えたあと）投稿を選ぶ。
+        for cancel in [KeyCode::Char('n'), KeyCode::Char('q'), KeyCode::Esc] {
+            app.replace_composer(super::super::new_composer());
+            app.on_terminal_event(Event::Paste("/remind 秘密".into()));
+            app.on_terminal_event(key(KeyCode::Enter));
+            assert!(matches!(app.mode, Mode::ConfirmCommandPost(_)));
+            render(&mut app);
+            app.on_terminal_event(key(cancel));
+            assert_eq!(app.mode, Mode::Insert);
+            assert_eq!(app.composer.lines(), ["/remind 秘密"]);
+            assert!(app.encrypted_command.confirmed.is_none());
+        }
+        app.on_terminal_event(key(KeyCode::Enter));
+        render(&mut app);
+        app.on_terminal_event(key(KeyCode::Char('y')));
+        assert_eq!(app.mode, Mode::Insert);
+        // 投稿に進み、確認済みは使い切る（次のコマンドでは確かめ直す）。
+        assert!(app.encrypted_command.confirmed.is_none());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(requests(&server).await.is_empty(), "App には送らない");
     }
 
     #[tokio::test]

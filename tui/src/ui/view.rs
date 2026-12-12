@@ -1097,7 +1097,6 @@ fn draw_shortcuts(frame: &mut Frame, picker: &mut ShortcutPicker) {
             scroll,
             inner,
             usize::from(frame.area().height),
-            picker.confirm_read,
         );
         picker.confirming = Some(scroll);
         // 末尾まで一度でも出せたら、Enter で実行できる。
@@ -1214,68 +1213,71 @@ fn shortcut_selected_lines(
     lines
 }
 
-/// 実行する前に、選択中のショートカットの操作名と App を全文で見せる画面の行。入りきらなければ `j` `k`
-/// で送る。返すのは、行と、画面に合わせて詰めたスクロール位置と、末尾まで出せたか（`read` は、前に
-/// 末尾まで出せたか。出せるまでは Enter で実行しない）。
+/// 確かめてから実行する画面の行。本文と、最後の操作の案内（`Enter: …`）を 1 つの文書にして、枠の内側に
+/// 入る分だけ `scroll` 行目から出す。入りきらず余裕があれば、下に送り方の案内（`j: 続き`）を残す。
+/// 返すのは、行と、画面に合わせて詰めたスクロール位置と、文書の末尾（確定のキーの案内）まで出せたか。
+/// 枠の内側に 1 行あれば、どの高さでも末尾まで送れる。
+fn confirm_page(
+    mut doc: Vec<Line<'static>>,
+    keys: &'static str,
+    scroll: usize,
+    inner: usize,
+    height: usize,
+) -> (Vec<Line<'static>>, usize, bool) {
+    doc.extend(timeline::wrap(Line::styled(keys, DIM), inner));
+    let hint = timeline::wrap(Line::styled("j: 続き", DIM), inner);
+    let rows = height.saturating_sub(2).max(1);
+    let sticky = doc.len() > rows && rows >= hint.len() + 2;
+    let page = if sticky { rows - hint.len() } else { rows };
+    let scroll = scroll.min(doc.len().saturating_sub(page));
+    let at_end = scroll + page >= doc.len();
+    let mut lines: Vec<Line<'static>> = doc.into_iter().skip(scroll).take(page).collect();
+    if sticky && !at_end {
+        lines.extend(hint);
+    }
+    // 枠の内側が 1 行もない高さでは、読めないので末尾まで出したとみなさない。
+    (lines, scroll, height >= 3 && at_end)
+}
+
+/// 実行する前に、選択中のショートカットの操作名と App を全文で見せる画面の行（[`confirm_page`]）。
 fn shortcut_confirm_lines(
     shortcuts: &[zoo2_client_core::api::MessageShortcut],
     index: usize,
     scroll: usize,
     inner: usize,
     height: usize,
-    read: bool,
 ) -> (Vec<Line<'static>>, usize, bool) {
-    let body = shortcut_selected_lines(shortcuts, index, inner);
-    // 枠と操作の案内の分を除いた行に、操作名と App を出す。
-    let room = height.saturating_sub(3).max(1);
-    let overflow = body.len() > room;
-    let scroll = scroll.min(body.len().saturating_sub(room));
-    // 枠と案内も入る高さで、最後の行まで出したか。
-    let end_shown = height >= 4 && scroll + room >= body.len();
-    let keys = match (overflow, read || end_shown) {
-        (false, true) => "Enter: 実行 / Esc: 戻る",
-        (true, true) => "j k: 送る / Enter: 実行 / Esc: 戻る",
-        // 末尾を見るまでは Enter で実行しない（Enter でも続きを出す）。
-        (_, false) => "j: 続き / Esc: 戻る",
-    };
-    let mut lines: Vec<Line<'static>> = body.into_iter().skip(scroll).take(room).collect();
-    lines.push(Line::styled(truncate_width(keys, inner), DIM));
-    (lines, scroll, end_shown)
+    confirm_page(
+        shortcut_selected_lines(shortcuts, index, inner),
+        "Enter: 実行 / Esc: 戻る",
+        scroll,
+        inner,
+        height,
+    )
 }
 
-/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる。案内は折り返して、入り
-/// きらなければ `j` `k` で送る。末尾まで出せたら `confirm.read` に書く（それまで Enter で投稿しない）。
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる（[`confirm_page`]）。入り
+/// きらなければ `j` `k`（と、読み終えるまでの Enter）で送る。確定のキーの案内まで出せたら
+/// `confirm.read` に書く（それまで Enter で投稿しない）。
 fn draw_command_post(frame: &mut Frame, confirm: &mut CommandPostConfirm) {
     let width = frame.area().width.min(POPUP_WIDTH);
     let inner = usize::from(width.saturating_sub(2)).max(1);
-    let height = usize::from(frame.area().height);
-    let body = timeline::wrap(
+    let doc = timeline::wrap(
         Line::styled(
             super::app::commands::ENCRYPTED_COMMAND_POST,
             Style::new().fg(Color::Yellow),
         ),
         inner,
     );
-    // 操作の案内は、読み終えたかで変わる（狭ければ折り返す）。枠と案内の分を除いた行に本文を出す。
-    let keys_for = |read: bool| {
-        timeline::wrap(
-            Line::styled(
-                if read {
-                    "Enter: 投稿 / Esc: やめる"
-                } else {
-                    "j: 続き / Esc: やめる"
-                },
-                DIM,
-            ),
-            inner,
-        )
-    };
-    let keys_rows = keys_for(true).len().max(keys_for(false).len());
-    let room = height.saturating_sub(2 + keys_rows).max(1);
-    confirm.scroll = confirm.scroll.min(body.len().saturating_sub(room));
-    confirm.read |= height > 2 + keys_rows && confirm.scroll + room >= body.len();
-    let mut lines: Vec<Line<'static>> = body.into_iter().skip(confirm.scroll).take(room).collect();
-    lines.extend(keys_for(confirm.read));
+    let (lines, scroll, at_end) = confirm_page(
+        doc,
+        "Enter: 投稿 / Esc: やめる",
+        confirm.scroll,
+        inner,
+        usize::from(frame.area().height),
+    );
+    confirm.scroll = scroll;
+    confirm.read |= at_end;
     draw_popup(frame, "本文として投稿しますか", lines);
 }
 
@@ -2626,6 +2628,100 @@ mod tests {
             picker.confirming = None;
         }
         screen
+    }
+
+    #[tokio::test]
+    async fn the_post_confirmation_can_be_read_to_the_end_at_any_height() {
+        use crate::ui::app::commands::{CommandPostConfirm, EncryptedCommandWarning};
+        // 画面の幅いっぱいに出る大きさ（枠の内側の行を拾ってつなげ、全文を読めたか見る）。
+        for (width, height) in [(20, 3), (20, 4), (20, 5), (20, 7), (30, 10), (56, 24)] {
+            let mut app = app();
+            app.mode = Mode::ConfirmCommandPost(CommandPostConfirm {
+                warning: EncryptedCommandWarning::new("c1", "/remind 秘密の引数").unwrap(),
+                scroll: 0,
+                read: false,
+            });
+            let mut rows: Vec<String> = Vec::new();
+            for _ in 0..100 {
+                for row in render_sized(&mut app, width, height).lines() {
+                    if let Some(inside) = row.strip_prefix('│').and_then(|r| r.strip_suffix('│'))
+                        // 下に残す送り方の案内は、本文に数えない。
+                        && !inside.starts_with("j: 続き")
+                        && !rows.iter().any(|seen| seen == inside)
+                    {
+                        rows.push(inside.to_owned());
+                    }
+                }
+                let Mode::ConfirmCommandPost(confirm) = &app.mode else {
+                    panic!("{width}x{height}: 読み終えるまでは閉じない");
+                };
+                if confirm.read {
+                    break;
+                }
+                // 読み終えるまでの Enter は、投稿せずに続きを出す。
+                press(&mut app, KeyCode::Enter);
+            }
+            let Mode::ConfirmCommandPost(confirm) = &app.mode else {
+                unreachable!();
+            };
+            assert!(confirm.read, "{width}x{height}: 末尾まで送れる");
+            // 送り先（チャンネルの参加者）、App に送らないこと、確定のキーを、すべて読める。
+            let joined: String = rows.concat().replace(' ', "");
+            for expected in [
+                "App",
+                "送りません",
+                "引数を含む",
+                "参加者に投稿します",
+                "Enter:投稿",
+            ] {
+                assert!(
+                    joined.contains(expected),
+                    "{width}x{height}: {expected}\n{joined}"
+                );
+            }
+        }
+        // 枠の内側が 1 行もなければ、確定させない。
+        let mut app = app();
+        app.mode = Mode::ConfirmCommandPost(CommandPostConfirm {
+            warning: EncryptedCommandWarning::new("c1", "/remind 秘密の引数").unwrap(),
+            scroll: usize::MAX,
+            read: false,
+        });
+        render_sized(&mut app, 20, 2);
+        assert!(matches!(&app.mode, Mode::ConfirmCommandPost(c) if !c.read));
+    }
+
+    #[tokio::test]
+    async fn the_shortcut_confirmation_can_be_read_to_the_end_at_any_height() {
+        use zoo2_client_core::api::MessageShortcut;
+        let long = vec![MessageShortcut {
+            app_id: "a1".into(),
+            app_name: "Team".into(),
+            name: format!("{}末尾", "長い操作名".repeat(10)),
+        }];
+        for (width, height) in [(20, 3), (20, 4), (30, 10)] {
+            let mut app = app();
+            let mut picker = ShortcutPicker::loaded(long.clone(), 0);
+            picker.confirming = Some(0);
+            app.mode = Mode::Shortcuts(picker);
+            let mut seen = String::new();
+            for _ in 0..100 {
+                seen.push_str(&render_sized(&mut app, width, height));
+                let Mode::Shortcuts(picker) = &app.mode else {
+                    panic!("{width}x{height}: 読み終えるまでは実行しない");
+                };
+                if picker.confirm_read {
+                    break;
+                }
+                press(&mut app, KeyCode::Enter);
+            }
+            assert!(
+                matches!(&app.mode, Mode::Shortcuts(p) if p.confirm_read),
+                "{width}x{height}: 末尾まで送れる"
+            );
+            assert!(seen.contains("末尾"), "{width}x{height}");
+            assert!(seen.contains("Enter: 実行"), "{width}x{height}");
+        }
     }
 
     #[tokio::test]
