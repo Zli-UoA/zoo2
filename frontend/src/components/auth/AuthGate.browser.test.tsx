@@ -1,3 +1,10 @@
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
@@ -18,20 +25,37 @@ const mocks = vi.hoisted(() => ({
   client: {
     hasSession: true,
     getSavedViewer: () => null,
-    isCallbackUrl: () => false,
+    isCallbackUrl: vi.fn(() => false),
+    handleCallback: vi.fn<() => Promise<never>>(),
     getAccessToken: vi.fn<() => Promise<string | null>>(),
     setReauthorizeHandler: vi.fn(),
     resetSession: vi.fn(),
     login: vi.fn(async () => "https://id.example/authorize"),
   },
-  router: { history: { replace: vi.fn() }, load: vi.fn(async () => {}) },
 }));
-vi.mock("@tanstack/react-router", () => ({ useRouter: () => mocks.router }));
 vi.mock("../../lib/oidc/session", () => ({ getOidcClient: () => mocks.client }));
 vi.mock("../../lib/config", async (original) => ({
   ...(await original<typeof import("../../lib/config")>()),
   resolveConfig: () => ({ oidc: { issuer: "https://id.example", clientId: "zoo" } }),
 }));
+
+async function renderAuthGate(children: ReactNode) {
+  const routeTree = createRootRoute({
+    component: () => <AuthGate>{children}</AuthGate>,
+  });
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  await act(async () => {
+    render(
+      <LocaleProvider>
+        <RouterProvider router={router} />
+      </LocaleProvider>,
+    );
+  });
+}
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -42,14 +66,19 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+it("shows the rail without navigation while checking authentication", async () => {
+  mocks.client.isCallbackUrl.mockReturnValueOnce(true);
+  mocks.client.handleCallback.mockReturnValueOnce(new Promise(() => {}));
+  await renderAuthGate(<button>Cached history</button>);
+  const notifications = await screen.findByRole("link", { name: "通知" });
+  expect(notifications).toHaveAttribute("aria-disabled", "true");
+  expect(notifications).not.toHaveAttribute("href");
+  expect(notifications.querySelector("svg")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Cached history" })).toBeNull();
+});
+
 it("does not restart login when an in-flight request returns 401 after logout", async () => {
-  render(
-    <LocaleProvider>
-      <AuthGate>
-        <button>Cached history</button>
-      </AuthGate>
-    </LocaleProvider>,
-  );
+  await renderAuthGate(<button>Cached history</button>);
   await screen.findByRole("button", { name: "Cached history" });
   await act(async () => {
     markLoggedOut(sessionStorage);
@@ -62,13 +91,7 @@ it("does not restart login when an in-flight request returns 401 after logout", 
 
 it.each(["token", null])("rechecks a restored session on reconnect (token: %s)", async (token) => {
   mocks.client.getAccessToken.mockResolvedValue(token);
-  render(
-    <LocaleProvider>
-      <AuthGate>
-        <button>Cached history</button>
-      </AuthGate>
-    </LocaleProvider>,
-  );
+  await renderAuthGate(<button>Cached history</button>);
   await screen.findByRole("button", { name: "Cached history" });
   await act(async () => {
     window.dispatchEvent(new Event("online"));
@@ -96,13 +119,7 @@ it.each([
   resetDesktopForTest();
   mocks.client.hasSession = false;
   try {
-    render(
-      <LocaleProvider>
-        <AuthGate>
-          <button>Cached history</button>
-        </AuthGate>
-      </LocaleProvider>,
-    );
+    await renderAuthGate(<button>Cached history</button>);
     await screen.findByRole("heading", { name: "デスクトップ版の更新が必要です" });
     expect(screen.getByRole("button", { name: "再読み込み" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Cached history" })).toBeNull();
@@ -117,13 +134,7 @@ it.each([
 it("forgets the push recipient when the session expires (401) so the next user never sees it", async () => {
   // Service Worker は、この宛先と一致する Push だけを復号する（docs/e2ee.md の「Web Push の復号」）。
   await rememberPushRecipient("00000000-0000-4000-8000-00000000000a");
-  render(
-    <LocaleProvider>
-      <AuthGate>
-        <button>Cached history</button>
-      </AuthGate>
-    </LocaleProvider>,
-  );
+  await renderAuthGate(<button>Cached history</button>);
   await screen.findByRole("button", { name: "Cached history" });
   await act(async () => {
     notifyUnauthorized();
@@ -149,13 +160,7 @@ it("clears only the desktop session's saved read positions before logging out on
   win.__TAURI_INTERNALS__ = { invoke, transformCallback: vi.fn() };
   resetDesktopForTest();
   try {
-    render(
-      <LocaleProvider>
-        <AuthGate>
-          <button>Desktop session</button>
-        </AuthGate>
-      </LocaleProvider>,
-    );
+    await renderAuthGate(<button>Desktop session</button>);
     await screen.findByRole("button", { name: "Desktop session" });
     await act(async () => notifyUnauthorized());
     expect(invoke).toHaveBeenCalledWith("zoo_logout", undefined);

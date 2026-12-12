@@ -1,4 +1,4 @@
-import { BotIcon } from "lucide-react";
+import { BotIcon, UserRoundIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { initials } from "./format";
 import type { FeedMessage } from "./messages/messageFormat";
@@ -16,7 +16,7 @@ export function AppAvatar({
   title,
   "aria-hidden": ariaHidden,
 }: {
-  label: string;
+  label?: string;
   isBot?: boolean;
   src?: string | null;
   size?: "sm" | "default";
@@ -24,13 +24,18 @@ export function AppAvatar({
   title?: string;
   "aria-hidden"?: boolean;
 }) {
+  const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
   return (
     <Avatar size={size} className={className} title={title} aria-hidden={ariaHidden}>
       {src?.startsWith("https://") ? (
         <AvatarImage src={src} alt="" referrerPolicy="no-referrer" />
       ) : null}
       <AvatarFallback>
-        {isBot ? <BotIcon className="size-4" aria-hidden="true" /> : initials(label)}
+        {isBot || label === undefined ? (
+          <FallbackIcon className="size-4" aria-hidden="true" />
+        ) : (
+          initials(label)
+        )}
       </AvatarFallback>
     </Avatar>
   );
