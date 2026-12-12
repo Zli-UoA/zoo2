@@ -21,6 +21,7 @@ pub struct Metrics {
     pub handlers_in_flight: IntGauge,
     pub credentials_valid: IntGauge,
     pub refresh_expires: IntGauge,
+    pub credentials_unsaved: IntGauge,
     pub refreshes: IntCounterVec,
     pub credential_checks: IntCounterVec,
 }
@@ -50,7 +51,7 @@ impl Metrics {
         let state = IntGaugeVec::new(
             Opts::new(
                 "zoobot_state",
-                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・app_disabled は人の対応が要る",
+                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・app_disabled・storage_error は人の対応が要る",
             ),
             &["state"],
         )
@@ -77,7 +78,7 @@ impl Metrics {
         let events = IntCounterVec::new(
             Opts::new(
                 "zoobot_events_total",
-                "受け取った配信（result=acked は ACK した、not_acked は処理に失敗して ACK しなかった）",
+                "受け取った配信（result=acked は ACK した、not_acked は処理に失敗して ACK しなかった、ack_dropped は処理したが ACK の前に切断した）",
             ),
             &["type", "result"],
         )
@@ -122,10 +123,16 @@ impl Metrics {
         )
         .unwrap();
         register(Box::new(refresh_expires.clone()));
+        let credentials_unsaved = IntGauge::new(
+            "zoobot_credentials_unsaved",
+            "Zoo で更新した資格情報を DB に保存できていないなら 1（メモリで使い続け、保存をやり直している）",
+        )
+        .unwrap();
+        register(Box::new(credentials_unsaved.clone()));
         let refreshes = IntCounterVec::new(
             Opts::new(
                 "zoobot_credential_refreshes_total",
-                "資格情報の更新（result=refreshed は Zoo で交換、adopted は別のプロセスの更新を DB から採用、rejected は Zoo が拒否、error はそのほかの失敗）",
+                "資格情報の更新（result=refreshed は Zoo で交換、unsaved は交換したが DB に保存できなかった、adopted は別のプロセスの更新を DB から採用、rejected は Zoo が拒否、error はそのほかの失敗）",
             ),
             &["result"],
         )
@@ -154,6 +161,7 @@ impl Metrics {
             handlers_in_flight,
             credentials_valid,
             refresh_expires,
+            credentials_unsaved,
             refreshes,
             credential_checks,
         }

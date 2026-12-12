@@ -12,7 +12,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use zoo_app_sdk::{Credentials, TokenExchange};
 use zoobot::config::Bootstrap;
 use zoobot::crypto::Cipher;
-use zoobot::store::{Refreshed, Seeded, Store};
+use zoobot::store::{Flushed, Refreshed, Seeded, Store};
 
 async fn store() -> (Store, String) {
     let url = common::fresh_database().await;
@@ -192,4 +192,125 @@ async fn a_failed_exchange_leaves_the_row_unchanged() {
     let stored = store.load().await.unwrap().unwrap();
     assert!(!stored.rejected);
     assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+}
+
+fn token(refresh: &str, access_out: &str, refresh_out: &str) -> Mock {
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .and(body_partial_json(
+            json!({"grant_type": "refresh_token", "refresh_token": refresh}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"access_token": access_out, "refresh_token": refresh_out, "expires_in": 3600}),
+        ))
+}
+
+/// Zoo での交換に成功した後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する。
+/// その間に別のプロセスが DB の古い（使用済みの）更新トークンを送って記録した `rejected_at` も上書きする。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn an_exchange_that_cannot_be_saved_keeps_the_new_credentials_and_saves_them_later() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    // 資格情報の書き換えだけを失敗させる（`rejected_at` の記録は通す）。
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF NEW.access_token IS DISTINCT FROM OLD.access_token THEN RAISE EXCEPTION 'injected'; END IF; \
+         RETURN NEW; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    token("zoo_rt_boot1", "zoo_at_new", "zoo_rt_new")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    token("zoo_rt_new", "zoo_at_newer", "zoo_rt_newer")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // 使用済みの更新トークンは拒む。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "consumed"})))
+        .mount(&server)
+        .await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (credentials, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    assert_eq!(credentials.access_token, "zoo_at_new");
+    assert_eq!(credentials.refresh_token, "zoo_rt_new");
+    assert_eq!(store.unsaved_credentials().await, Some(credentials.clone()));
+    assert_eq!(
+        store
+            .load()
+            .await
+            .unwrap()
+            .unwrap()
+            .credentials
+            .refresh_token,
+        "zoo_rt_boot1"
+    );
+
+    // 別のプロセスが DB の古い更新トークンで更新しようとして拒まれ、`rejected_at` を記録する。
+    let other = Store::connect(&url, Cipher::new(common::key()))
+        .await
+        .unwrap();
+    let error = other.refresh(&stale, &exchange).await.unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert!(store.load().await.unwrap().unwrap().rejected);
+
+    // DB が使えないままでも、メモリの資格情報で次の更新を続ける。
+    assert!(store.flush_unsaved().await.is_err());
+    let (newer, outcome) = store.refresh(&credentials, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    assert_eq!(newer.refresh_token, "zoo_rt_newer");
+
+    // DB が直ったら保存し、別のプロセスが記録した `rejected_at` も消す。
+    sqlx::query("DROP TRIGGER zoobot_test_fail ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.access_token, newer.access_token);
+    assert_eq!(stored.credentials.refresh_token, newer.refresh_token);
+    assert!(!stored.rejected);
+    assert_eq!(store.unsaved_credentials().await, None);
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Nothing);
+    server.verify().await;
+}
+
+/// 鍵を変えて読めなくなった行は、bootstrap があれば置き換える（DB の手作業を要らなくする）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn replaces_credentials_that_the_current_key_cannot_decrypt() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let rotated = Store::connect(&url, Cipher::new([9; 32])).await.unwrap();
+    let Err(error) = rotated.load().await else {
+        panic!("a different key cannot decrypt the stored credentials");
+    };
+    assert!(error.needs_operator());
+    assert_eq!(
+        rotated.seed(&bootstrap(2)).await.unwrap(),
+        Seeded::ReplacedUnreadable
+    );
+    let stored = rotated.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.access_token, "zoo_at_boot2");
+    assert!(!stored.rejected);
 }

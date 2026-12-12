@@ -5,6 +5,7 @@
 
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Postgres, Row, Transaction};
+use std::sync::Arc;
 use std::time::Duration;
 use zoo_app_sdk::{Credentials, Error as SdkError, TokenExchange, ZooError};
 
@@ -15,6 +16,16 @@ const ACCESS: &str = "access";
 const REFRESH: &str = "refresh";
 /// 更新トークンの有効期間（Zoo の `REFRESH_TOKEN_TTL`）。メトリクスの見込みにだけ使う。
 pub const REFRESH_TOKEN_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Zoo で交換した資格情報を保存できなかったとき、別の接続でやり直すまでの待ち時間（回数分）。
+/// それでも保存できなければ、新しい資格情報をメモリで使い続け、保存は後からやり直す。
+const SAVE_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+];
+
+const UPDATE_CREDENTIALS: &str = "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2, \
+     obtained_at = now(), rejected_at = NULL, updated_at = now() WHERE singleton";
 
 const SELECT_FOR_UPDATE: &str = "SELECT access_token, refresh_token, bootstrap_fingerprint, \
      extract(epoch FROM obtained_at)::bigint AS obtained_at, rejected_at IS NOT NULL AS rejected \
@@ -44,6 +55,29 @@ pub enum Refreshed {
     Exchanged,
     /// 別の呼び出し（別のプロセス）が先に更新していたので、DB の値を使った。
     Adopted,
+    /// Zoo で交換したが、DB に保存できなかった。新しい資格情報をメモリで使い続け、保存は
+    /// [`Store::flush_unsaved`] で後からやり直す（古い更新トークンは交換で使い切っているため）。
+    Unsaved,
+}
+
+/// [`Store::flush_unsaved`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flushed {
+    /// 保存できていない資格情報は無い。
+    Nothing,
+    /// 保存した。
+    Saved,
+    /// DB の行が、交換に使った資格情報から別の値に変わっていた（bootstrap での置き換えなど）ので、
+    /// 保存をやめて DB の値に任せた。
+    Superseded,
+}
+
+/// Zoo で交換したが、まだ DB に保存できていない資格情報。
+#[derive(Clone)]
+struct Unsaved {
+    /// 交換に使った（DB の行にあるはずの）更新トークン。行がこの値のままのときだけ上書きする。
+    replaces: String,
+    credentials: Credentials,
 }
 
 /// bootstrap（Secret）の扱いの結果。
@@ -59,6 +93,8 @@ pub enum Seeded {
     DifferentSecretIgnored,
     /// DB の資格情報は拒まれていて、Secret も同じ（使用済み）なので、使えるものが無い。
     Exhausted,
+    /// DB の資格情報をいまの鍵で復号できなかった（鍵を変えた）ので、bootstrap で置き換えた。
+    ReplacedUnreadable,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -71,10 +107,24 @@ pub enum StoreError {
     Decrypt(#[from] crate::crypto::DecryptError),
 }
 
+impl StoreError {
+    /// 待っても直らない（人の対応が要る）失敗か。適用済みのマイグレーションの checksum の不一致など、
+    /// マイグレーションの通信以外の失敗と、資格情報の復号の失敗（`ZOOBOT_TOKEN_ENCRYPTION_KEY` の変更）。
+    pub fn needs_operator(&self) -> bool {
+        match self {
+            StoreError::Db(_) => false,
+            StoreError::Migrate(sqlx::migrate::MigrateError::Execute(_)) => false,
+            StoreError::Migrate(_) | StoreError::Decrypt(_) => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
     cipher: Cipher,
+    /// Zoo で交換したが保存できていない資格情報。更新と保存のやり直しは、このロックの下で順に行う。
+    unsaved: Arc<tokio::sync::Mutex<Option<Unsaved>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -90,7 +140,11 @@ impl Store {
             .acquire_timeout(Duration::from_secs(10))
             .connect(database_url)
             .await?;
-        Ok(Self { pool, cipher })
+        Ok(Self {
+            pool,
+            cipher,
+            unsaved: Arc::default(),
+        })
     }
 
     pub fn cipher(&self) -> &Cipher {
@@ -148,7 +202,19 @@ impl Store {
     pub async fn seed(&self, bootstrap: &Bootstrap) -> Result<Seeded, StoreError> {
         let fingerprint = self.cipher.fingerprint(&bootstrap.refresh_token);
         let mut tx = self.pool.begin().await?;
-        let outcome = match self.lock(&mut tx).await? {
+        let stored = match self.lock(&mut tx).await {
+            Ok(stored) => stored,
+            // いまの鍵で読めない行（`ZOOBOT_TOKEN_ENCRYPTION_KEY` を変えた）。どの処理も使えないので、
+            // bootstrap で置き換える（README の「鍵を変えるとき」）。
+            // 行ロックは取れている（復号は読み取りの後）。
+            Err(StoreError::Decrypt(_)) => {
+                self.replace_with(&mut tx, bootstrap, &fingerprint).await?;
+                tx.commit().await?;
+                return Ok(Seeded::ReplacedUnreadable);
+            }
+            Err(error) => return Err(error),
+        };
+        let outcome = match stored {
             None => {
                 sqlx::query(
                     "INSERT INTO zoobot_credentials \
@@ -170,16 +236,7 @@ impl Store {
                 }
             }
             Some(stored) if stored.rejected => {
-                sqlx::query(
-                    "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2, \
-                     bootstrap_fingerprint = $3, obtained_at = now(), rejected_at = NULL, updated_at = now() \
-                     WHERE singleton",
-                )
-                .bind(self.cipher.encrypt(ACCESS, &bootstrap.access_token))
-                .bind(self.cipher.encrypt(REFRESH, &bootstrap.refresh_token))
-                .bind(&fingerprint)
-                .execute(&mut *tx)
-                .await?;
+                self.replace_with(&mut tx, bootstrap, &fingerprint).await?;
                 Seeded::Replaced
             }
             Some(_) => Seeded::DifferentSecretIgnored,
@@ -188,21 +245,118 @@ impl Store {
         Ok(outcome)
     }
 
+    async fn replace_with(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bootstrap: &Bootstrap,
+        fingerprint: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2, \
+             bootstrap_fingerprint = $3, obtained_at = now(), rejected_at = NULL, updated_at = now() \
+             WHERE singleton",
+        )
+        .bind(self.cipher.encrypt(ACCESS, &bootstrap.access_token))
+        .bind(self.cipher.encrypt(REFRESH, &bootstrap.refresh_token))
+        .bind(fingerprint)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Zoo で交換したが保存できていない資格情報（あれば）。DB の値は交換済みで使えないので、こちらを使う。
+    pub async fn unsaved_credentials(&self) -> Option<Credentials> {
+        self.unsaved
+            .lock()
+            .await
+            .as_ref()
+            .map(|unsaved| unsaved.credentials.clone())
+    }
+
+    /// 保存できていない資格情報があれば、保存をやり直す。DB の行が交換に使った資格情報のままなら、
+    /// 別のプロセスが記録した `rejected_at`（使い切った更新トークンを送って拒まれた）があっても上書きする。
+    /// 失敗したら資格情報は保存できていないまま残る。
+    pub async fn flush_unsaved(&self) -> Result<Flushed, StoreError> {
+        let mut unsaved = self.unsaved.lock().await;
+        let Some(pending) = unsaved.as_ref() else {
+            return Ok(Flushed::Nothing);
+        };
+        let flushed = self.save_unsaved(pending).await?;
+        *unsaved = None;
+        Ok(flushed)
+    }
+
+    async fn save_unsaved(&self, unsaved: &Unsaved) -> Result<Flushed, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        // 行ロックを持ったまま止まった接続があっても、待ち続けない（後でやり直す）。
+        sqlx::query("SET LOCAL lock_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+        let flushed = match self.lock(&mut tx).await? {
+            Some(stored) if stored.credentials.refresh_token == unsaved.replaces => {
+                self.write(&mut tx, &unsaved.credentials).await?;
+                Flushed::Saved
+            }
+            _ => Flushed::Superseded,
+        };
+        tx.commit().await?;
+        Ok(flushed)
+    }
+
+    async fn write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        credentials: &Credentials,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(UPDATE_CREDENTIALS)
+            .bind(self.cipher.encrypt(ACCESS, &credentials.access_token))
+            .bind(self.cipher.encrypt(REFRESH, &credentials.refresh_token))
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
     /// 資格情報を更新する。行をロックしてから、DB の値が `stale`（401 を受けた値）のままなら Zoo で交換して
     /// 同じトランザクションで保存し、別の値に変わっていれば（別のプロセスが更新済み）それを使う。
     ///
     /// Zoo が更新トークンを拒んだ（401）ときは `rejected_at` を記録する。以後は Zoo に送らず 401 を返す。
+    ///
+    /// 交換した後に保存できなかったときは、行ロックを放して別の接続で数回やり直し、それでも保存できなければ
+    /// 新しい資格情報を返して（[`Refreshed::Unsaved`]）動作を続ける。古い更新トークンは交換で使い切っている
+    /// ので、新しい資格情報を捨てると、手作業で発行し直すしかなくなるため。保存は [`Store::flush_unsaved`]
+    /// （と次の更新の前）でやり直す。
     pub async fn refresh(
         &self,
         stale: &Credentials,
         exchange: &TokenExchange,
     ) -> Result<(Credentials, Refreshed), SdkError> {
-        let failed = |error: StoreError| SdkError::Refresh(Box::new(error));
+        let failed = |error: StoreError| SdkError::RefreshWith(Box::new(error));
+        let mut unsaved = self.unsaved.lock().await;
+        // 前の更新で保存できなかった資格情報があれば、先に保存する。DB の値は交換済みで使えない。
+        if let Some(pending) = unsaved.clone() {
+            match self.save_unsaved(&pending).await {
+                Ok(_) => *unsaved = None,
+                Err(error) => {
+                    tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
+                    // DB が使えないまま。メモリの資格情報で更新を続ける（保存先の行は変わっていない）。
+                    if pending.credentials.access_token != stale.access_token {
+                        return Ok((pending.credentials, Refreshed::Adopted));
+                    }
+                    let credentials = exchange
+                        .exchange(&pending.credentials.refresh_token)
+                        .await?;
+                    *unsaved = Some(Unsaved {
+                        replaces: pending.replaces,
+                        credentials: credentials.clone(),
+                    });
+                    return Ok((credentials, Refreshed::Unsaved));
+                }
+            }
+        }
         let mut tx = self.pool.begin().await.map_err(|e| failed(e.into()))?;
-        let stored =
-            self.lock(&mut tx).await.map_err(failed)?.ok_or_else(|| {
-                SdkError::Refresh("the stored app credentials are missing".into())
-            })?;
+        let stored = self.lock(&mut tx).await.map_err(failed)?.ok_or_else(|| {
+            SdkError::RefreshWith("the stored app credentials are missing".into())
+        })?;
         if stored.rejected {
             return Err(rejected());
         }
@@ -212,19 +366,33 @@ impl Store {
         }
         match exchange.exchange(&stored.credentials.refresh_token).await {
             Ok(credentials) => {
-                sqlx::query(
-                    "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2, \
-                     obtained_at = now(), rejected_at = NULL, updated_at = now() WHERE singleton",
-                )
-                .bind(self.cipher.encrypt(ACCESS, &credentials.access_token))
-                .bind(self.cipher.encrypt(REFRESH, &credentials.refresh_token))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| failed(e.into()))?;
-                // ここで失敗すると、Zoo では交換済み（古い更新トークンは使えない）なのに保存できていない。
-                // 新しい資格情報は使わずにエラーにする（README の「資格情報を失ったとき」）。
-                tx.commit().await.map_err(|e| failed(e.into()))?;
-                Ok((credentials, Refreshed::Exchanged))
+                let saved = match self.write(&mut tx, &credentials).await {
+                    Ok(()) => tx.commit().await,
+                    Err(error) => {
+                        let _ = tx.rollback().await;
+                        Err(error)
+                    }
+                };
+                let Err(error) = saved else {
+                    return Ok((credentials, Refreshed::Exchanged));
+                };
+                // Zoo では交換済み（古い更新トークンは使えない）。行ロックを放した後、別の接続でやり直す。
+                tracing::warn!(error = %error, "zoobot could not save its refreshed app credentials; retrying");
+                let pending = Unsaved {
+                    replaces: stored.credentials.refresh_token,
+                    credentials: credentials.clone(),
+                };
+                for delay in SAVE_RETRY_DELAYS {
+                    tokio::time::sleep(delay).await;
+                    match self.save_unsaved(&pending).await {
+                        Ok(_) => return Ok((credentials, Refreshed::Exchanged)),
+                        Err(error) => {
+                            tracing::warn!(error = %error, "zoobot could not save its refreshed app credentials")
+                        }
+                    }
+                }
+                *unsaved = Some(pending);
+                Ok((credentials, Refreshed::Unsaved))
             }
             Err(error) if error.status() == Some(401) => {
                 sqlx::query(

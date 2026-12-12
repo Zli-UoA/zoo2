@@ -22,12 +22,16 @@ pub enum State {
     CredentialsInvalid,
     /// App が無効化されている（403）。管理者が有効にするまで、間隔を空けて確かめ直す。
     AppDisabled,
+    /// 保存先（zoobot の DB）に、待っても直らない問題がある（適用済みのマイグレーションの checksum の
+    /// 不一致、`ZOOBOT_TOKEN_ENCRYPTION_KEY` の変更による資格情報の復号の失敗）。最大 60 秒の間隔で
+    /// 試し直し続ける。
+    StorageError,
     /// 停止中（SIGTERM を受けた）。
     Stopping,
 }
 
 impl State {
-    pub const ALL: [State; 8] = [
+    pub const ALL: [State; 9] = [
         State::Disabled,
         State::Starting,
         State::NoCredentials,
@@ -35,6 +39,7 @@ impl State {
         State::Reconnecting,
         State::CredentialsInvalid,
         State::AppDisabled,
+        State::StorageError,
         State::Stopping,
     ];
 
@@ -47,6 +52,7 @@ impl State {
             State::Reconnecting => "reconnecting",
             State::CredentialsInvalid => "credentials_invalid",
             State::AppDisabled => "app_disabled",
+            State::StorageError => "storage_error",
             State::Stopping => "stopping",
         }
     }

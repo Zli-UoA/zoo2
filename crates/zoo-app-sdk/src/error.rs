@@ -69,7 +69,8 @@ pub enum Error {
     /// WebSocket の接続・送受信に失敗した。
     #[error("WebSocket connection to Zoo failed")]
     WebSocket(#[source] Box<tokio_tungstenite::tungstenite::Error>),
-    /// 一定時間、サーバーから何も届かなかった（ping への pong も含む）。
+    /// WebSocket の接続の確立（Upgrade の応答）が期限までに終わらなかったか、接続後に一定時間、
+    /// サーバーから何も届かなかった（ping への pong も含む）。
     #[error("WebSocket connection to Zoo timed out")]
     SocketTimeout,
     /// 応答の JSON を読めなかった。
@@ -81,9 +82,15 @@ pub enum Error {
     /// 401・429 の再試行を使い切った。
     #[error("Zoo API retry limit reached")]
     RetryLimit,
+    /// 資格情報の更新の通信、または応答の読み取りに失敗した。同じ更新を待っていた呼び出しにも
+    /// 同じものを返す（Zoo が失敗の応答を返したときは [`Error::Api`]）。`refresh_with` で置き換えた
+    /// 更新の失敗（[`Error::RefreshWith`]）も、これに包んで返す。
+    #[error("could not refresh app credentials")]
+    Refresh(#[source] SharedError),
     /// `refresh_with` で置き換えた更新の処理が、Zoo の応答以外の理由（保存先の失敗など）で失敗した。
+    /// 置き換えた処理の中で作って返す。
     #[error("credential refresh failed")]
-    Refresh(#[source] BoxError),
+    RefreshWith(#[source] BoxError),
     /// 資格情報の更新の処理が途中で止まった（ランタイムの停止など）。
     #[error("credential refresh was aborted")]
     RefreshAborted,

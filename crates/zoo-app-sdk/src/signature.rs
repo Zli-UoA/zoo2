@@ -9,6 +9,7 @@ const TOLERANCE_SECS: u64 = 300;
 
 /// JSON として読む前の生の本文を検証する。`x-zoo-timestamp`・`x-zoo-signature` を渡す。
 /// 署名は `v1:<timestamp>:<raw body>` の HMAC-SHA256 で、時刻は 5 分のずれまで許す。
+/// `secret` が空なら（設定の漏れ）、だれでも署名を作れるので常に `false` を返す。
 pub fn verify_signature(secret: &str, timestamp: &str, body: &[u8], signature: &str) -> bool {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -24,6 +25,9 @@ pub fn verify_signature_at(
     signature: &str,
     now: u64,
 ) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     if timestamp.is_empty() || !timestamp.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
@@ -101,5 +105,12 @@ mod tests {
         assert!(!check("100", &sig.to_uppercase()));
         assert!(!check("100", &sig[3..]));
         assert!(!check("100", &format!("{sig}00")));
+    }
+
+    #[test]
+    fn rejects_an_empty_secret_even_with_a_matching_signature() {
+        let (ts, body) = ("100", b"{}");
+        let sig = sign("", ts, body);
+        assert!(!verify_signature_at("", ts, body, &sig, 100));
     }
 }
