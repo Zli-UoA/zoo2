@@ -192,6 +192,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 送る側の件数（`heavy`、20 行） | `reminders_sent` | 4 | 4 |
 | 受け取る件数（`target`、50 行） | `reminders_received` | 4 | 4 |
 | 一覧（`heavy`、100 行） | `reminders_active_by_creator` | 4 | 6 |
+| 完了の発火の取り消し（発火の最も多い 1 行、2,881 件） | `reminder_fires` の主キー・`reminder_fires_pending`（BitmapAnd） | 31 | 29 |
 | 投稿許可の差し替え（`heavy`・`c1`） | `reminder_grants` の主キー | 5 | 5 |
 | 投稿許可の解放（`heavy`・`c1`、509 行が残る） | `reminder_grants` の主キー・`reminders_channel_grant` | 4 | 3 |
 | ブロックで完了（25 行） | `reminders_received`（2 列が一致） | 439 | 449 |

@@ -1037,4 +1037,29 @@ mod tests {
             Err(ScheduleError::NotFound)
         );
     }
+
+    /// #1023 の境界の規則（漢数字の日付、日時ではない語の途中から読み直さない、終わりのある繰り返し）も、
+    /// 仮の本文を前に置く読み方で、そのまま効く。
+    #[test]
+    fn dates_alone_follow_the_schedule_boundary_rules() {
+        use crate::schedule::Unsupported;
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let now: Timestamp = "2026-12-13T01:00:00Z".parse().unwrap();
+        let at = parse_when("十二月二十五日午後三時", now, &tz).unwrap();
+        assert_eq!(
+            at.strftime("%Y-%m-%d %H:%M").to_string(),
+            "2026-12-25 15:00"
+        );
+        for phrase in ["深夜", "昨夜", "先月末", "14:05:00", "10-11時"] {
+            assert_eq!(
+                parse_when(phrase, now, &tz),
+                Err(ScheduleError::NotFound),
+                "{phrase}"
+            );
+        }
+        assert_eq!(
+            parse_when("every day until friday at 5pm", now, &tz),
+            Err(ScheduleError::Unsupported(Unsupported::RepeatRange))
+        );
+    }
 }
