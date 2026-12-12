@@ -23,7 +23,7 @@ iPhoneとiPadはアプリのテスト用ワークスペースで撮影した。W
 | 投稿と利用者の安全 | 公開候補のiOS画面では、不適切な投稿を通報する操作と相手をブロックする操作を確認できなかった。投稿をフィルタリングする方法、通報の受付と対応体制、ユーザーをブロックする方法、公開連絡先を実際のサービスで確認し、不足分を実装する。[ガイドライン1.2](https://developer.apple.com/app-store/review/guidelines/#user-generated-content) |
 | アカウント削除 | アプリは既存のZliアカウントで認証するが、初回ログインでZooのユーザーを作る。設定で確認できたのはログアウト。Zooのデータと共通アカウントのどちらを削除するか明確にし、利用者がアプリ内から削除を開始できる手順を検証する。[初回ログインの実装方針](../../../docs/default-channels.md)・[Appleのアカウント削除要件](https://developer.apple.com/support/offering-account-deletion-in-your-app/) |
 | 審査用ログイン | 審査担当者自身の端末でログインできる専用アカウントと、投稿・返信・通話を試せるデータを用意する。運営者のパスキーを要求しない手順を、初期状態の実機で検証する。スクリーンショット用の起動引数はDebug限定。[ガイドライン2.1](https://developer.apple.com/app-store/review/guidelines/#app-completeness) |
-| プライバシー申告 | Apple側はデータ収集の質問票に未回答。アプリのマニフェストはメッセージ、写真・動画、その他のユーザーコンテンツ、デバイスIDをアカウントに関連付けると宣言している。ユーザーID・表示名、認証に使う情報、接続ログ、通話、委託先による収集も実態に照らして回答する。通話のリアルタイム転送と保存は個別に確認する。[Appleのデータ分類](https://developer.apple.com/app-store/app-privacy-details/) |
+| プライバシー申告 | [データの分類と申告案](プライバシー申告.md)を本番のログ、認証・通話・連携先の運用、提出用ビルドと照合し、App Store Connectで回答する。 |
 | ストア設定 | 日本語がプライマリ言語。初回確認時は主カテゴリ・年齢制限指定・価格・配信地域が未設定。チャットとユーザー投稿があることを踏まえて年齢制限の質問に回答する。配信地域は暗号申告の前提に合わせて日本を設定する。配信方法は「公開」、審査通過後は自動リリースが選択されていた。審査提出前に価格・著作権者・公開タイミングを確定する。[価格と配信状況](https://appstoreconnect.apple.com/apps/6836791230/distribution/pricing)・[既存の暗号申告](../../../docs/e2ee.md) |
 | 実機確認 | 公開用の認証経路、APNsの通常通知と着信、2台での音声通話、iPhoneとWatch間の通知を提出候補で確認する。Watch通知からの着信応答には既知の不具合があり、掲載文で案内するWatch機能は通知の確認に限った。[Watchの着信応答の既知の不具合](https://github.com/Zli-UoA/zoo2/issues/674) |
 
@@ -34,3 +34,19 @@ iPhoneとiPadはアプリのテスト用ワークスペースで撮影した。W
 12月3日に候補コミットから固定版Rustで暗号ライブラリを再生成し、Xcode 27.2で1.0（35）のReleaseアーカイブを作成した。本体、通知拡張、通話表示拡張、Watchアプリのバージョンと開発署名を検証した。ビルド35はローカルの候補で、Apple側で番号を予約した状態ではない。審査対応後のビルドを配布用に署名してアップロードし、Appleの処理が終わって1.0の選択画面で指定できることを確認する。
 
 同じソースと再生成した暗号ライブラリで、iPadOS 27.0シミュレーターの単体テストと、2列表示で会話・スレッドを切り替えるUIテストを実行した。Xcodeの集計は828件成功、失敗・スキップともに0件。ローカルのアーカイブとテスト結果は `ios/.build/app-store-1.0/` に保存した。
+
+### アップロード前の照合
+
+リポジトリのルートで `node --test ios/Scripts/app-store.test.mjs` を実行すると、本体のプライバシー申告を検査する。アーカイブを作ったら、そのパスと予定したビルド番号を両方指定する。次の例のパスと番号は手元の候補に合わせて変更する。
+
+```sh
+ZOO_IOS_ARCHIVE=ios/.build/Zoo.xcarchive ZOO_IOS_BUILD_NUMBER=35 node --test ios/Scripts/app-store.test.mjs
+```
+
+アーカイブの配布情報、本体、通知拡張、通話表示拡張、WatchアプリのIDと1.0のビルド番号、署名の整合性を検査する。本体はプライバシーマニフェストの一致と[日本向けの暗号申告](../../../docs/e2ee.md)も照合する。WebRTCの収集項目やトラッキングの申告が変わった場合も検出する。
+
+通知については、本体の `Info.plist` の `APNSEnvironment` が `production` であることを検査し、署名の [`aps-environment`](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment) を別に表示する。開発署名の `development` でも検査は通る。配布用に署名したアプリは、書き出したIPAを展開し、次のコマンドで本体の `aps-environment` が `production` であることを確かめる。番号の空きと審査用ビルドとして選択できるかはApp Store Connectで確認する。
+
+```sh
+codesign --display --entitlements - --xml Payload/Zoo.app | plutil -extract aps-environment raw -o - -- -
+```
