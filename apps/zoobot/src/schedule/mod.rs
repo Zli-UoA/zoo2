@@ -587,7 +587,11 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
         };
         return Start::Skip(word_end(t, s, r.end));
     }
-    if range_before(t, s) || modified_weekday(t, s) || attached_weekday_check(t, s) {
+    if range_before(t, s)
+        || modified_weekday(t, s)
+        || attached_weekday_check(t, s)
+        || period_before(t, s)
+    {
         let Some(r) = run(t, s) else {
             return Start::Skip(s + 1);
         };
@@ -600,6 +604,73 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
         return Start::Skip(word_end(t, s, r.end));
     }
     Start::Candidate
+}
+
+/// 週・月・年だけを指す語（日付としては読まない）。
+const PERIOD_WORDS: &[&str] = &[
+    "来週",
+    "今週",
+    "先週",
+    "再来週",
+    "先々週",
+    "来月",
+    "今月",
+    "先月",
+    "再来月",
+    "先々月",
+    "来年",
+    "今年",
+    "去年",
+    "昨年",
+    "再来年",
+    "週末",
+    "next week",
+    "this week",
+    "last week",
+    "next month",
+    "this month",
+    "last month",
+    "next year",
+    "this year",
+    "last year",
+    "weekend",
+];
+
+/// `s` の直前（空白・「の」「に」を挟んでもよい）が、週・月・年だけを指す語か（「来週 9時」「next week at 9am」
+/// 「来月の18日」）。その語は日付として読めなかった（読めれば、その前から読み始めている）ので、後ろの日時だけを
+/// 読むと、別の週・月・年の予定になる。
+fn period_before(t: &Text, s: usize) -> bool {
+    let mut m = s;
+    loop {
+        while m > 0 && t.at(m - 1) == Some(' ') {
+            m -= 1;
+        }
+        if m > 0 && matches!(t.at(m - 1), Some('の' | 'に')) {
+            m -= 1;
+        } else {
+            break;
+        }
+    }
+    if PERIOD_WORDS.iter().any(|w| {
+        let n = w.chars().count();
+        m.checked_sub(n)
+            .is_some_and(|k| t.lit(k, w) == Some(m) && (!w.is_ascii() || t.is_word_start(k)))
+    }) {
+        return true;
+    }
+    // 週・月・年の語に、日付の語が続いて 1 語になったもの（「先週月曜 9時」「再来月の18日 9時」）。
+    // 続きが日付として読めない語なら本文の語（「来週MTG 明日09:00」）。
+    let mut w0 = m;
+    while w0 > 0 && t.at(w0 - 1) != Some(' ') {
+        w0 -= 1;
+    }
+    PERIOD_WORDS.iter().any(|w| {
+        let Some(e) = t.lit(w0, w) else {
+            return false;
+        };
+        let k = t.lit_any(e, &["の", "に"]).unwrap_or(e);
+        k < m && run(t, k).is_some_and(|r| r.end >= m)
+    })
 }
 
 /// `s` の括弧の曜日が、暦の単位の語に直接付いているか（「来月(金)」「来週(金)」「1月(金)」）。

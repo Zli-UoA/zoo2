@@ -1824,6 +1824,8 @@ fn body_then_datetime_matches_datetime_alone() {
         "on mondays at 9am",
         "next mondays at 9am",
         "明日(金) 9時",
+        "next week at 9am",
+        "来週 9時",
         "明日（木）9時",
         "来月(金) 9時",
         "every monday next week at 9am",
@@ -2865,3 +2867,108 @@ const JA_WEEKDAY_CHARS: &[(char, Weekday)] = &[
     ('土', Weekday::Saturday),
     ('日', Weekday::Sunday),
 ];
+
+// ---------------------------------------------------------------- 週・月・年だけの修飾語
+
+/// 週・月・年だけを指す語（日付としては読まない）の直後の日時は、読み始める位置にしない。
+/// 後ろの日時だけを読むと、別の週・月・年の予定になる。
+#[test]
+fn period_words_before_datetime_are_not_dropped() {
+    use ScheduleError::NotFound;
+    assert_err(&[
+        ("standup next week at 9am", NotFound),
+        ("standup 来週 9時", NotFound),
+        ("standup 来月の 9時", NotFound),
+        ("standup next month at 9am", NotFound),
+        ("standup 来年 明日9時", NotFound),
+        ("standup this weekend at 10am", NotFound),
+        ("standup 週末 10時", NotFound),
+        ("standup 先週月曜 9時", NotFound),
+        ("standup 再来月の18日 9時", NotFound),
+    ]);
+    assert_once(&[
+        ("MTG 来週月曜 10:00", "2026-12-21 10:00", "MTG"),
+        ("MTG 来週の月曜 9時", "2026-12-21 09:00", "MTG"),
+        (
+            "standup monday next week at 9am",
+            "2026-12-21 09:00",
+            "standup",
+        ),
+        ("来週MTG 明日09:00", "2026-12-17 09:00", "来週MTG"),
+    ]);
+}
+
+/// 総当たり: 週・月・年だけの修飾語 × つなぎ（空白・の・に・なし）× 日時。予定になるなら、修飾語ごと
+/// 日時として読んだもの（本文は「standup」だけ）。
+#[test]
+fn period_word_combinations() {
+    let periods = [
+        "来週",
+        "今週",
+        "先週",
+        "再来週",
+        "来月",
+        "今月",
+        "先月",
+        "再来月",
+        "来年",
+        "今年",
+        "去年",
+        "再来年",
+        "週末",
+        "next week",
+        "this week",
+        "last week",
+        "next month",
+        "this month",
+        "last month",
+        "next year",
+        "this year",
+        "last year",
+        "this weekend",
+        "next weekend",
+    ];
+    let joins = [" ", "の", "に", "", " の "];
+    let datetimes = [
+        "9時",
+        "21:00",
+        "at 9am",
+        "9am",
+        "明日9時",
+        "tomorrow at 9am",
+        "月曜 9時",
+        "monday at 9am",
+        "金曜",
+        "18日 9時",
+        "12/18 9時",
+        "毎日9時",
+        "every day at 9am",
+        "夕方",
+        "in the evening",
+        "30分後",
+        "in 2 hours",
+    ];
+    let mut failures = Vec::new();
+    for pw in periods {
+        for j in joins {
+            for d in datetimes {
+                // 英語の語に空白なしで続けたもの（「next weekat」）は、別の語になる。
+                if pw.is_ascii() && j.is_empty() {
+                    continue;
+                }
+                let input = format!("standup {pw}{j}{d}");
+                if let Ok(parsed) = p(&input)
+                    && parsed.message != "standup"
+                {
+                    failures.push(format!("{input:?}: {parsed:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
