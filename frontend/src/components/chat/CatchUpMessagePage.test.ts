@@ -3,6 +3,7 @@ import { createElement, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { MessageReactionRow } from "../../lib/electric/types";
+import { ShellContext, type ShellContextValue } from "../layout/shell-context";
 import { CatchUpMessagePage } from "./CatchUpMessagePage";
 
 const mocks = vi.hoisted(() => ({
@@ -359,6 +360,47 @@ it("保存済み行を同期中と表示し、完了後の最新行を既読境�
     expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
   );
   expect(onBoundaryMessage).toHaveBeenCalledWith("m2", expect.any(Number));
+});
+
+it("チャンネル一覧の同期バナーが消えてから本文の同期中表示を出す", () => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
+  mocks.feedInitialSyncLoading = true;
+  const onBoundaryMessage = vi.fn();
+  const shell: ShellContextValue = {
+    pane: "chat",
+    showSidebar: vi.fn(),
+    showChat: vi.fn(),
+    membersOpen: false,
+    setMembersOpen: vi.fn(),
+    toggleMembers: vi.fn(),
+    threadRootId: null,
+    openThread: vi.fn(),
+    closeThread: vi.fn(),
+    selectedChannelId: null,
+  };
+  const page = createElement(CatchUpMessagePage, {
+    channelId: "c1",
+    firstUnreadAt: null,
+    onBoundaryMessage,
+  });
+  const view = render(
+    createElement(ShellContext.Provider, { value: { ...shell, isChannelListSyncing: true } }, page),
+  );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
+
+  view.rerender(
+    createElement(
+      ShellContext.Provider,
+      { value: { ...shell, isChannelListSyncing: false } },
+      page,
+    ),
+  );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: true }),
+  );
+  expect(onBoundaryMessage).not.toHaveBeenCalled();
 });
 
 it.each([

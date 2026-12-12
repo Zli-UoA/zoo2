@@ -1456,7 +1456,7 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。"
+      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。上部バナーから本文への同期中表示の切り替えは CatchUpMessagePage.test.ts で確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",

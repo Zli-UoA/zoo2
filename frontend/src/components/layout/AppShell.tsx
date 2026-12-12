@@ -68,6 +68,12 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const { persistenceStatus } = useOfflineStatus();
   const channelsQuery = useActiveChannels();
   const channels = channelsQuery.data ?? [];
+  const isChannelListSyncing =
+    persistenceStatus === "ready" &&
+    channels.length > 0 &&
+    channelsQuery.isInitialSyncLoading &&
+    !channelsQuery.isSyncError &&
+    !channelsQuery.isCrashed;
 
   const isSettings = useRouterState({ select: (state) => state.location.pathname === "/settings" });
   const isHome = useRouterState({ select: (state) => state.location.pathname === "/" });
@@ -158,6 +164,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
       openThread,
       closeThread,
       selectedChannelId,
+      isChannelListSyncing,
     }),
     [
       pane,
@@ -168,6 +175,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
       openThread,
       closeThread,
       selectedChannelId,
+      isChannelListSyncing,
     ],
   );
 
@@ -207,15 +215,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
                 >
                   {t("a11y.skipToContent")}
                 </a>
-                <OfflineBanner
-                  syncing={
-                    persistenceStatus === "ready" &&
-                    channels.length > 0 &&
-                    channelsQuery.isInitialSyncLoading &&
-                    !channelsQuery.isSyncError &&
-                    !channelsQuery.isCrashed
-                  }
-                />
+                <OfflineBanner syncing={isChannelListSyncing} />
                 <AppUpdateNotice />
                 <AppSurfaceHost />
                 <div className={isSettings ? "hidden" : "contents"}>

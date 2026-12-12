@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { parseUtcTimestamp } from "../../lib/timestamps";
@@ -22,6 +22,7 @@ import { hasLegacyDisplayRows } from "../../lib/electric/legacyDisplay";
 import { useChannelReactions } from "./messages/useChannelReactions";
 import type { FeedMessage } from "./messages/messageFormat";
 import { MAX_UNREAD_PAGES } from "./messages/messageUnreadBoundary";
+import { ShellContext } from "../layout/shell-context";
 
 /** How many pages back we look for the unread divider before leaving it to scrolling. */
 /** 未読の範囲を少ない往復で覆うため、通常の投稿一覧より大きいページを使う。 */
@@ -64,6 +65,7 @@ export function CatchUpMessagePage({
   const messages = feed.data as FeedMessage[];
   const usersQuery = useUsers();
   const { isOnline, sessionSync } = useOfflineStatus();
+  const isChannelListSyncing = useContext(ShellContext)?.isChannelListSyncing;
   const isFeedError = feed.isLoadingError || feed.isCrashed;
   const {
     reactionGroups,
@@ -237,6 +239,7 @@ export function CatchUpMessagePage({
           isSyncing={
             isOnline &&
             !sessionSync &&
+            !isChannelListSyncing &&
             feed.isInitialSyncLoading &&
             !isFeedError &&
             !feed.isSyncError
