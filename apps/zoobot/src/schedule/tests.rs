@@ -1822,6 +1822,12 @@ fn body_then_datetime_matches_datetime_alone() {
         "every day at 9am, noon, and 5pm",
         "every day at 9am&5pm",
         "on mondays at 9am",
+        "next mondays at 9am",
+        "明日(金) 9時",
+        "明日（木）9時",
+        "来月(金) 9時",
+        "every monday next week at 9am",
+        "monday and wednesday at 9am",
         "mondays and thursdays at 9am",
         "毎週月曜 と 水曜 9時",
         "every monday & wednesday at 9am",
@@ -2609,3 +2615,253 @@ fn interval_next_after_counts_subseconds() {
         }
     }
 }
+// ---------------------------------------------------------------- 曜日の修飾・複数形・列挙の組み合わせ
+
+/// 修飾された曜日・複数形・曜日の列挙は、全体を読めるときだけ予定にする。読めない部分を本文に残して、
+/// 後ろの曜日・時刻だけの予定（別の日・別の回数）にしない。
+#[test]
+fn modified_weekdays_are_read_whole_or_rejected() {
+    use ScheduleError::{Conflict, NotFound};
+    use Weekday::*;
+    assert_err(&[
+        ("standup next mondays at 9am", Conflict),
+        ("standup this mondays at 9am", Conflict),
+        ("standup on next mondays at 9am", Conflict),
+        ("standup next mondays", Conflict),
+        ("standup mondays next week at 9am", Conflict),
+        ("standup mondays this week at 9am", Conflict),
+        ("standup mondays and wednesdays next week at 9am", Conflict),
+        ("standup every monday next week at 9am", Conflict),
+        ("standup every other monday this week at 9am", Conflict),
+        ("standup every 月曜 9時", NotFound),
+        ("standup on 月曜 9時", NotFound),
+        ("standup last monday at 9am", NotFound),
+        ("standup last mondays at 9am", NotFound),
+        ("standup the mondays at 9am", NotFound),
+        ("standup previous monday at 9am", NotFound),
+        ("standup monday and wednesday at 9am", NotFound),
+        ("standup monday and wednesdays at 9am", NotFound),
+        ("standup next monday and wednesdays at 9am", NotFound),
+        ("MTG 先週 月曜 9時", NotFound),
+        ("MTG 先週の月曜 9時", NotFound),
+        ("MTG 月曜と水曜 9時", NotFound),
+        ("MTG 月曜と 水曜 9時", NotFound),
+    ]);
+    assert_once(&[
+        ("standup next monday at 9am", "2026-12-21 09:00", "standup"),
+        ("MTG 来週の月曜 9時", "2026-12-21 09:00", "MTG"),
+        ("MTG 月曜 明日9時", "2026-12-17 09:00", "MTG 月曜"),
+    ]);
+    assert_repeat(&[(
+        "standup every mondays at 9am",
+        weekly(1, &[Monday]),
+        &["2026-12-21 09:00", "2026-12-28 09:00"],
+        "standup",
+    )]);
+}
+
+/// 総当たり: 修飾語 × 曜日（単数・複数・略称・日本語）× 列挙の区切り × 時刻の有無。予定になるとき、本文が
+/// 修飾語・列挙の区切り・複数形の曜日で終わらない（句の途中で切って、後ろの曜日・時刻だけの予定にしない）。
+/// 本文が単独の曜日で終わるもの（「MTG 月曜 明日9時」）と、読まない語「next week」で終わるものは、本文の語として許す。
+#[test]
+fn modified_weekday_combinations_never_leave_date_words_in_body() {
+    let modifiers = [
+        "",
+        "on ",
+        "this ",
+        "next ",
+        "last ",
+        "the ",
+        "previous ",
+        "coming ",
+        "on next ",
+        "on this ",
+        "every ",
+        "先週 ",
+        "先週の",
+        "来週の",
+        "今週 ",
+    ];
+    let days = ["monday", "mondays", "mon", "月曜", "月曜日"];
+    let seconds = ["", "wednesday", "wednesdays", "水曜"];
+    let tails = ["", " at 9am", " 9時", " next week at 9am"];
+    let mut failures = Vec::new();
+    for m in modifiers {
+        for d in days {
+            for w in seconds {
+                let conns: &[&str] = if w.is_empty() { &[""] } else { LIST_CONNECTORS };
+                for c in conns {
+                    for tail in tails {
+                        let input = format!("standup {m}{d}{c}{w}{tail}");
+                        if let Ok(parsed) = p(&input)
+                            && cut_inside_phrase(&parsed.message)
+                        {
+                            failures.push(format!("{input:?}: {parsed:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 本文の終わりが、修飾語・列挙の区切り・複数形の曜日か（日時の句の途中で切った）。
+fn cut_inside_phrase(message: &str) -> bool {
+    let m = message.trim_end().to_lowercase();
+    let words = [
+        "this",
+        "next",
+        "last",
+        "the",
+        "previous",
+        "coming",
+        "on",
+        "every",
+        "and",
+        "&",
+        ",",
+        "、",
+        "と",
+        "の",
+        "先週",
+        "今週",
+        "来週",
+        "mondays",
+        "wednesdays",
+    ];
+    words.iter().any(|w| {
+        m.ends_with(w)
+            && (!w.chars().all(|c| c.is_ascii_alphabetic())
+                || !m[..m.len() - w.len()]
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric()))
+    })
+}
+
+// ---------------------------------------------------------------- 括弧の曜日
+
+/// 日付の後の括弧の曜日は、どの日付の書き方でも解決した日付と照合する（相対の「明日（金）」も）。
+/// 食い違えば `WeekdayMismatch`。括弧の曜日だけを読み直して、別の日の予定にしない。
+#[test]
+fn weekday_check_after_any_date() {
+    use Weekday::*;
+    assert_err(&[
+        (
+            "会議 明日（金）9時",
+            ScheduleError::WeekdayMismatch {
+                expected: Friday,
+                actual: Thursday,
+            },
+        ),
+        (
+            "会議 月曜(金) 9時",
+            ScheduleError::WeekdayMismatch {
+                expected: Friday,
+                actual: Monday,
+            },
+        ),
+        ("会議 毎週月曜(金) 9時", ScheduleError::Conflict),
+        ("会議 毎日(金) 9時", ScheduleError::Conflict),
+        ("会議 12/18(金)(木) 9時", ScheduleError::Conflict),
+        ("会議 来月(金) 9時", ScheduleError::NotFound),
+    ]);
+    assert_once(&[
+        ("会議 明日（木）9時", "2026-12-17 09:00", "会議"),
+        ("会議 明後日(金) 9時", "2026-12-18 09:00", "会議"),
+        ("会議 来週月曜(月) 9時", "2026-12-21 09:00", "会議"),
+        ("会議 (金) 9時", "2026-12-18 09:00", "会議"),
+    ]);
+}
+
+/// 総当たり: 日付の書き方 × 括弧の 7 曜日 × 時刻の有無。予定になるなら、その日の曜日は括弧の曜日と同じで、
+/// 本文は「会議」だけ。繰り返しに括弧の曜日を付けたものは予定にしない。
+#[test]
+fn weekday_check_combinations() {
+    let dates = [
+        "今日",
+        "明日",
+        "明後日",
+        "3日後",
+        "1週間後",
+        "来月",
+        "月末",
+        "来月末",
+        "12/18",
+        "12月18日",
+        "18日",
+        "来月18日",
+        "来週月曜",
+        "今週金曜",
+        "金曜",
+        "今夜",
+        "2027/1/1",
+    ];
+    let recurs = ["毎日", "毎週月曜", "毎月18日", "平日"];
+    let checks = [
+        "(月)",
+        "(火)",
+        "(水)",
+        "(木)",
+        "(金)",
+        "(土)",
+        "(日)",
+        "（金曜日）",
+        "(金曜)",
+    ];
+    let tails = ["", " 9時", "9時", " 21時"];
+    let mut failures = Vec::new();
+    for c in checks {
+        let expected = c
+            .chars()
+            .find_map(|x| {
+                JA_WEEKDAY_CHARS
+                    .iter()
+                    .find(|(k, _)| *k == x)
+                    .map(|(_, w)| *w)
+            })
+            .unwrap();
+        for tail in tails {
+            for d in dates {
+                let input = format!("会議 {d}{c}{tail}");
+                match p(&input) {
+                    Ok(parsed)
+                        if parsed.schedule.first().date().weekday() != expected
+                            || parsed.message != "会議" =>
+                    {
+                        failures.push(format!("{input:?}: {parsed:?}"))
+                    }
+                    _ => {}
+                }
+            }
+            for r in recurs {
+                let input = format!("会議 {r}{c}{tail}");
+                if let Ok(parsed) = p(&input) {
+                    failures.push(format!("{input:?}: {parsed:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+const JA_WEEKDAY_CHARS: &[(char, Weekday)] = &[
+    ('月', Weekday::Monday),
+    ('火', Weekday::Tuesday),
+    ('水', Weekday::Wednesday),
+    ('木', Weekday::Thursday),
+    ('金', Weekday::Friday),
+    ('土', Weekday::Saturday),
+    ('日', Weekday::Sunday),
+];

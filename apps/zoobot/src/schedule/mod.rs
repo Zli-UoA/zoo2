@@ -22,7 +22,7 @@ use jiff::{Timestamp, Zoned};
 
 pub use rule::{Recurrence, Rule, WeekdaySet};
 
-use grammar::{RANGE_CONNECTORS, Tok, list_connector, separator, token, trailing};
+use grammar::{RANGE_CONNECTORS, Tok, list_connector, separator, token, trailing, weekday_word};
 use resolve::{Spec, resolve};
 use text::Text;
 
@@ -225,6 +225,14 @@ fn run(t: &Text, start: usize) -> Option<Run> {
                 }
             }
         }
+        if conflict && !found {
+            // 1 つの語の中で組み合わせられない（「next mondays」は毎週と特定の週の両方）。
+            // 続く並び（「at 9am」）までを指定とみなす（途中から読み直さない）。
+            err.get_or_insert(ScheduleError::Conflict);
+            found = true;
+            end = run(t, separator(t, e)).map_or(e, |r| r.end.max(e));
+            break;
+        }
         if conflict {
             // 「毎日9時、17時」: 区切りで続く 2 つ目の時刻。続く時刻の終わりまでを並びとする。
             if spec.has_time() && toks.iter().any(|x| matches!(x, Tok::Time(_))) {
@@ -239,9 +247,14 @@ fn run(t: &Text, start: usize) -> Option<Run> {
             {
                 err.get_or_insert(ScheduleError::Unsupported(Unsupported::RepeatRange));
                 end = r;
-            } else if (spec.has_recur() && toks.iter().any(|x| matches!(x, Tok::Date(_))))
+            } else if (spec.has_recur()
+                && toks
+                    .iter()
+                    .any(|x| matches!(x, Tok::Date(_) | Tok::WeekdayCheck(_))))
                 || (spec.has_date() && toks.iter().any(|x| matches!(x, Tok::Recur(_))))
+                || (spec.has_date_like() && toks.iter().any(|x| matches!(x, Tok::WeekdayCheck(_))))
             {
+                // 「毎週月曜(金)」「明日(木)(金)」: 括弧の曜日は直前の指定の一部。後ろの「(金)」だけを読み直さない。
                 // 「毎日 月曜 9時」「明日 毎日9時」: 繰り返しと日付が隣り合う。続く並びの終わりまでを並びとする
                 // （後ろの「月曜 9時」だけを読み直さない）。
                 err.get_or_insert(ScheduleError::Conflict);
@@ -574,7 +587,7 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
         };
         return Start::Skip(word_end(t, s, r.end));
     }
-    if range_before(t, s) {
+    if range_before(t, s) || modified_weekday(t, s) || attached_weekday_check(t, s) {
         let Some(r) = run(t, s) else {
             return Start::Skip(s + 1);
         };
@@ -587,6 +600,77 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
         return Start::Skip(word_end(t, s, r.end));
     }
     Start::Candidate
+}
+
+/// `s` の括弧の曜日が、暦の単位の語に直接付いているか（「来月(金)」「来週(金)」「1月(金)」）。
+/// その語は日付として読めなかった（読めれば、その前から読み始めている）ので、括弧の曜日だけを読み直して
+/// 次に来る金曜の予定にしない。
+fn attached_weekday_check(t: &Text, s: usize) -> bool {
+    s > 0 && t.at(s) == Some('(') && matches!(t.at(s - 1), Some('月' | '週' | '年' | '日'))
+}
+
+/// `s` の曜日が、読まない語に修飾されているか（読み始める位置にしない）。
+///
+/// - 対応しない修飾語の後: 「last monday」「the mondays」「previous monday」「先週 月曜」「先々週の月曜」。
+///   後ろの曜日だけを読むと、別の日（次に来る月曜）になる。
+/// - 曜日の列挙の途中: 「monday and wednesdays」「月曜と 水曜」。並びの先頭から読めなかった列挙の、
+///   後ろの曜日だけを読むと、回数が変わる。
+fn modified_weekday(t: &Text, s: usize) -> bool {
+    if weekday_word(t, s).is_none() {
+        return false;
+    }
+    let mut m = s;
+    while m > 0 && t.at(m - 1) == Some(' ') {
+        m -= 1;
+    }
+    let before = |w: &str| {
+        let n = w.chars().count();
+        m.checked_sub(n).is_some_and(|k| {
+            t.lit(k, w) == Some(m)
+                && (!w.chars().all(|c| c.is_ascii_alphabetic()) || t.is_word_start(k))
+        })
+    };
+    const EN: &[&str] = &[
+        "last",
+        "the",
+        "previous",
+        "past",
+        "this",
+        "next",
+        "coming",
+        "following",
+        // 「on」「every」「other」の後は、そこから読み始めた並びが全体を読めなかったもの（「every 月曜」「on 月曜」）。
+        "on",
+        "every",
+        "other",
+    ];
+    if EN.iter().any(|w| before(w)) {
+        return true;
+    }
+    // 日本語の修飾語は「の」を挟んでもよい。
+    let mut m2 = if m > 0 && t.at(m - 1) == Some('の') {
+        m - 1
+    } else {
+        m
+    };
+    while m2 > 0 && t.at(m2 - 1) == Some(' ') {
+        m2 -= 1;
+    }
+    if ["先週", "先々週", "前週", "今週", "来週", "再来週"]
+        .iter()
+        .any(|w| {
+            m2.checked_sub(w.chars().count())
+                .is_some_and(|k| t.lit(k, w) == Some(m2))
+        })
+    {
+        return true;
+    }
+    // 曜日の列挙の途中（直前が列挙の区切りで、その前が曜日）。
+    (m.saturating_sub(16)..m).any(|k| {
+        t.is_word_start(k)
+            && weekday_word(t, k)
+                .is_some_and(|e| list_connector(t, t.skip_ws(e)).is_some_and(|c| t.skip_ws(c) == s))
+    })
 }
 
 /// `s` から、`limit` か語の終わり（空白・`、` `,` `。`）の早い方まで。

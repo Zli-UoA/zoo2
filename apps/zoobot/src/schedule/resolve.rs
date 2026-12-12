@@ -79,7 +79,8 @@ impl Spec {
                 }
             }
             Tok::WeekdayCheck(wd) => match (self.date, self.weekday_check) {
-                (Some(DateTok::Absolute { .. } | DateTok::DayOfMonth { .. }), None) => {
+                // 日付の後の「(金)」は、解決した日付の曜日と照合する（「12/25(金)」「明日(金)」「来週月曜(月)」）。
+                (Some(_), None) => {
                     self.weekday_check = Some(wd);
                     true
                 }
@@ -341,9 +342,12 @@ fn once(spec: Spec, now: &Zoned) -> Result<Zoned, ScheduleError> {
             if n > MAX_DAYS_AHEAD {
                 return Err(ScheduleError::OutOfRange);
             }
-            in_past(zoned(tz, shift(add_days(today, i64::from(n))?)?, time)?)
+            let d = add_days(today, i64::from(n))?;
+            check(d)?;
+            in_past(zoned(tz, shift(d)?, time)?)
         }
         DateTok::Tonight => {
+            check(today)?;
             // 今夜の 0〜4 時は、日付が変わった後の時刻。
             let d = if late_night || time.hour() < 5 {
                 add_days(today, 1)?
@@ -359,7 +363,9 @@ fn once(spec: Spec, now: &Zoned) -> Result<Zoned, ScheduleError> {
             if n > MAX_DAYS_AHEAD / 28 {
                 return Err(ScheduleError::OutOfRange);
             }
-            in_past(zoned(tz, shift(add_months(today, i64::from(n))?)?, time)?)
+            let d = add_months(today, i64::from(n))?;
+            check(d)?;
+            in_past(zoned(tz, shift(d)?, time)?)
         }
         DateTok::Absolute {
             year: Some(y),
@@ -429,9 +435,19 @@ fn once(spec: Spec, now: &Zoned) -> Result<Zoned, ScheduleError> {
         }
         DateTok::EndOfMonth { months_ahead } => {
             let d = add_months(today.first_of_month(), i64::from(months_ahead))?.last_of_month();
+            check(d)?;
             in_past(zoned(tz, shift(d)?, time)?)
         }
         DateTok::Weekday { weekday, week } => {
+            // 「月曜(金)」: 曜日の指定どうしが食い違う。
+            if let Some(expected) = spec.weekday_check
+                && expected != weekday
+            {
+                return Err(ScheduleError::WeekdayMismatch {
+                    expected,
+                    actual: weekday,
+                });
+            }
             let monday = monday_of(today);
             let in_week =
                 |k: i64| add_days(monday, k * 7 + i64::from(weekday.to_monday_zero_offset()));
