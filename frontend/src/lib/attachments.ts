@@ -187,7 +187,7 @@ export function mediaPreviewKind(
 }
 
 /** 表示や保存の向きを変える双方向の制御文字（U+202E などで拡張子を偽装させない）。 */
-const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /** 双方向の制御文字を `_` に置き換える。 */
 export function replaceBidiControls(name: string): string {

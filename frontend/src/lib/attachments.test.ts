@@ -174,6 +174,10 @@ describe("isBlockedAttachment", () => {
     expect(isBlockedAttachment(file("notes.txt", "text/plain"))).toBe(false);
     expect(isBlockedAttachment(file("archive.zip", "application/zip"))).toBe(false);
   });
+  it("treats U+061C (Arabic letter mark) like the other bidi controls", () => {
+    expect(isBlockedAttachment(file("setup.exe\u061C", "application/octet-stream"))).toBe(true);
+    expect(replaceBidiControls("a\u061Cb")).toBe("a_b");
+  });
   it("sees a blocked extension split by bidi controls", () => {
     expect(isBlockedAttachment(file("setup.e\u202Axe", "application/octet-stream"))).toBe(true);
     expect(isBlockedAttachment(file("setup.ex\u200Fe\u202E . ", ""))).toBe(true);
