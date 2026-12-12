@@ -7785,7 +7785,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope, or a user token (only the app's bot token can list post grants)"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7821,7 +7821,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200,
-              "default": 50
+              "default": 100
             }
           }
         ]
@@ -7861,7 +7861,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants)"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -8884,7 +8884,29 @@
             "format": "uuid",
             "description": "POST /api/apps/v1/post-grants で作った投稿許可。作った人を投稿制限の対象とし、回数の上限はない。"
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "event_id"
+            ],
+            "not": {
+              "required": [
+                "grant_id"
+              ]
+            }
+          },
+          {
+            "required": [
+              "grant_id"
+            ],
+            "not": {
+              "required": [
+                "event_id"
+              ]
+            }
+          }
+        ]
       },
       "MessageUpdateInput": {
         "type": "object",

@@ -1381,7 +1381,25 @@ pub(crate) async fn update_message(
         )));
     }
 
-    if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
+    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
+    // 所属の確認より先に行い、チャンネルが非公開・暗号化に変わったときも、投稿・部品の差し替えと同じ
+    // 拒否理由（UNJOINED_CHANNEL_UNSUPPORTED・E2EE_APPS_FORBIDDEN）を返す。文脈がこのチャンネルを
+    // 指さないときは authorize が 404 にする。
+    if let Some(unjoined) = &payload.app_unjoined {
+        if message.user_id != auth_user.id {
+            return Err(AppError::Forbidden(
+                "Only the message author can edit this message".into(),
+            ));
+        }
+        crate::apps::grants::authorize(
+            &mut tx,
+            unjoined,
+            &message.channel_id,
+            crate::apps::grants::Write::Edit,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()
@@ -1401,17 +1419,6 @@ pub(crate) async fn update_message(
         return Err(AppError::Forbidden(
             "Only the message author can edit this message".into(),
         ));
-    }
-    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
-    if let Some(unjoined) = &payload.app_unjoined {
-        crate::apps::grants::authorize(
-            &mut tx,
-            unjoined,
-            &message.channel_id,
-            crate::apps::grants::Write::Edit,
-            state.config.dev_auth_enabled,
-        )
-        .await?;
     }
 
     // Webhook と Slack の取り込みの部品は、本文が部品の代わりの文字なので編集させない。
