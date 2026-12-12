@@ -16,19 +16,24 @@ out="${1:-${ZOO_IOS_CAPTURE_DIR:-$ios/.build/screenshots}}"
 work="${IOS_CAPTURE_WORK_DIR:-$ios/.build/capture}"
 mkdir -p "$out" "$work"
 # 相対パスでも、xcodebuild を実行する ios/ からではなく、呼び出したディレクトリーを基準にする。
-out="$(cd "$out" && pwd)"
+# 出力先はリンクを解決した実パスにする。途中のリンクが消されても（結果バンドル内のリンクなど）、確かめた場所に保存する。
+out="$(cd "$out" && pwd -P)"
 work="$(cd "$work" && pwd)"
 derived="$work/DerivedData"
 result="$work/ScreenCapture.xcresult"
-# 前回の結果バンドルは撮影の前に消す。出力先がその中にあると既存の画像も消えるので、実パス（リンクを解決したもの）で比べて止める。
-out_real="$(cd "$out" && pwd -P)"
-result_real="$(cd "$work" && pwd -P)/ScreenCapture.xcresult"
-case "$out_real/" in
-  "$result_real/"*)
-    echo "出力先 $out が結果バンドル $result の中にあります。結果バンドルは撮影のたびに消すため、別の出力先を指定してください。" >&2
-    exit 1
-    ;;
-esac
+# 前回の結果バンドルは撮影の前に消す。出力先がその中にあると既存の画像も消えるので、出力先から親をたどり、
+# 結果バンドルと同じディレクトリー（-ef。大文字・小文字を区別しないボリュームでの別の綴りも含む）があれば止める。
+if [[ -e "$result" ]]; then
+  dir="$out"
+  while :; do
+    if [[ "$dir" -ef "$result" ]]; then
+      echo "出力先 $out が結果バンドル $result の中にあります。結果バンドルは撮影のたびに消すため、別の出力先を指定してください。" >&2
+      exit 1
+    fi
+    [[ "$dir" == / ]] && break
+    dir="$(dirname "$dir")"
+  done
+fi
 # ScreenCaptureUITests が書き出す画像。
 names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
   06-notifications 07-profile 08-settings)
