@@ -511,9 +511,94 @@ export function DeliveriesSection(props: SectionProps) {
 type Version = { revision: number; manifest: Partial<AppManifest>; created_at: string };
 type AuditEntry = { id: string; actor_id: string; action: string; created_at: string };
 
+/** Page size of `records/audit` (the server returns at most this many entries, newest first). */
+const AUDIT_PAGE = 100;
+
+function AuditList({ entries }: { entries: AuditEntry[] }) {
+  const { i18n } = useTranslation();
+  const people = useAllUsers().data ?? [];
+  return (
+    <ul className="divide-y rounded-lg border empty:hidden">
+      {entries.map((entry) => (
+        <li key={entry.id} className="flex flex-wrap gap-x-2 p-3 text-xs">
+          <span className="font-mono">{entry.action}</span>
+          <span className="text-muted-foreground">
+            {people.find((user) => user.id === entry.actor_id)?.display_name ?? entry.actor_id}
+          </span>
+          <span className="text-muted-foreground">
+            {formatTime(entry.created_at, i18n.language)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Records of posts to channels the bot has not joined (`messages:write.unjoined`, kept for 90 days).
+ * They are listed apart from the administrative audit log so that many posts never push administrative
+ * actions out of it; older pages load on demand with the server's keyset (`before_at`, `before_id`).
+ */
+function PostAuditSection(props: SectionProps & { base: string }) {
+  const { t } = useTranslation();
+  const latest = useAppResource<AuditEntry[]>(
+    props,
+    `${props.base}/records/audit?category=posts`,
+    [],
+  );
+  const [older, setOlder] = useState<{ entries: AuditEntry[]; done: boolean }>({
+    entries: [],
+    done: false,
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  useEffect(() => {
+    setOlder({ entries: [], done: false });
+    setMoreFailed(false);
+  }, [latest.value]);
+  const entries = [...latest.value, ...older.entries];
+  const last = entries.at(-1);
+  const canLoadMore =
+    !latest.loading && !older.done && last !== undefined && entries.length % AUDIT_PAGE === 0;
+  const loadMore = () => {
+    if (!last) return;
+    setLoadingMore(true);
+    setMoreFailed(false);
+    const query = new URLSearchParams({
+      category: "posts",
+      before_at: last.created_at,
+      before_id: last.id,
+    });
+    props.client
+      .get<AuditEntry[]>(`${props.base}/records/audit?${query}`)
+      .then((next) =>
+        setOlder((current) => ({
+          entries: [...current.entries, ...next],
+          done: next.length < AUDIT_PAGE,
+        })),
+      )
+      .catch(() => setMoreFailed(true))
+      .finally(() => setLoadingMore(false));
+  };
+  if (!latest.loading && !latest.failed && entries.length === 0) return null;
+  return (
+    <SettingsSection
+      title={t("appConsole.history.posts")}
+      description={t("appConsole.history.postsHelp")}
+    >
+      <LoadState loading={latest.loading} failed={latest.failed} onRetry={latest.reload} />
+      <AuditList entries={entries} />
+      {canLoadMore || moreFailed ? (
+        <Button variant="outline" size="sm" disabled={loadingMore} onClick={loadMore}>
+          {moreFailed ? t("apps.retry") : t("appConsole.history.loadMore")}
+        </Button>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
 export function HistorySection(props: SectionProps) {
   const { t, i18n } = useTranslation();
-  const people = useAllUsers().data ?? [];
   const base = `/api/apps/${encodeURIComponent(props.detail.id)}`;
   const versions = useAppResource<Version[]>(props, `${base}/records/versions`, []);
   const audit = useAppResource<AuditEntry[]>(props, `${base}/records/audit`, []);
@@ -550,20 +635,9 @@ export function HistorySection(props: SectionProps) {
       </SettingsSection>
       <SettingsSection title={t("appConsole.history.audit")}>
         <LoadState loading={audit.loading} failed={audit.failed} onRetry={audit.reload} />
-        <ul className="divide-y rounded-lg border empty:hidden">
-          {audit.value.map((entry) => (
-            <li key={entry.id} className="flex flex-wrap gap-x-2 p-3 text-xs">
-              <span className="font-mono">{entry.action}</span>
-              <span className="text-muted-foreground">
-                {people.find((user) => user.id === entry.actor_id)?.display_name ?? entry.actor_id}
-              </span>
-              <span className="text-muted-foreground">
-                {formatTime(entry.created_at, i18n.language)}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <AuditList entries={audit.value} />
       </SettingsSection>
+      <PostAuditSection {...props} base={base} />
     </>
   );
 }

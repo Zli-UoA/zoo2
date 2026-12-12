@@ -1566,6 +1566,17 @@ pub(crate) async fn delete_message(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
+    delete_message_audited(state, auth_user, id, None).await
+}
+
+/// App の監査（`app_id`, `action`）を、削除と同じトランザクションで書く削除（App API の参加していない
+/// チャンネルの投稿の削除。`crate::apps::grants`）。
+pub(crate) async fn delete_message_audited(
+    state: AppState,
+    auth_user: AuthUser,
+    id: String,
+    app_audit: Option<(&str, String)>,
+) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
 
@@ -1656,6 +1667,9 @@ pub(crate) async fn delete_message(
         .exec(&mut tx)
         .await?;
 
+    if let Some((app_id, action)) = &app_audit {
+        crate::apps::audit(&mut tx, app_id, &auth_user.id, action).await?;
+    }
     let deleted_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     // 暗号文は DB のトリガーが消している。
     let response = with_e2ee_fields(&mut tx, MessageResponse::from(deleted_message)).await?;

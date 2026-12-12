@@ -535,7 +535,7 @@ describe("App console", () => {
       await screen.findByRole("radio", { name: /Bot が参加しているチャンネル/ }),
     ).toBeChecked();
     await userEvent.click(
-      screen.getByRole("radio", { name: /利用者が見られるすべてのチャンネル/ }),
+      screen.getByRole("radio", { name: /利用者が見られるすべての公開チャンネル/ }),
     );
     const bar = screen.getByRole("region", { name: "未保存の変更" });
     expect(bar.textContent).toContain("権限");
@@ -574,7 +574,7 @@ describe("App console", () => {
     const list = within(warning.parentElement!.parentElement!).getAllByRole("listitem");
     expect(list.map((item) => item.textContent)).toEqual([
       expect.stringContaining("messages:read.addressed"),
-      expect.stringContaining("利用者が見られるすべてのチャンネル"),
+      expect.stringContaining("利用者が見られるすべての公開チャンネル"),
       expect.stringContaining("messages:write.unjoined"),
     ]);
     expect(
@@ -766,6 +766,43 @@ describe("App console", () => {
       search: { section: "events" },
       replace: true,
     });
+  });
+
+  it("lists unjoined-channel posts apart from the audit log and loads older pages", async () => {
+    const entry = (id: string, action: string, minute: number) => ({
+      id,
+      actor_id: "me",
+      action,
+      created_at: `2026-11-07T00:${String(minute % 60).padStart(2, "0")}:00Z`,
+    });
+    const posts = Array.from({ length: 100 }, (_, index) =>
+      entry(`post-${index}`, `unjoined.posted grant:g${index} channel:c`, 59 - (index % 60)),
+    );
+    api.get.mockImplementation((path: string) => {
+      if (path === "/api/apps/echo") return Promise.resolve(current);
+      if (path === "/api/apps/events") return Promise.resolve(catalog);
+      if (path === "/api/apps/echo/records/audit")
+        return Promise.resolve([entry("admin", "app.installed", 0)]);
+      if (path === "/api/apps/echo/records/audit?category=posts") return Promise.resolve(posts);
+      if (path.startsWith("/api/apps/echo/records/audit?category=posts&"))
+        return Promise.resolve([entry("older", "unjoined.deleted message:m channel:c", 1)]);
+      return Promise.resolve([]);
+    });
+    open("history");
+    await screen.findByText("app.installed");
+    await screen.findByText("参加していないチャンネルへの投稿の記録");
+    expect(screen.getAllByText(/^unjoined\.posted/)).toHaveLength(100);
+    fireEvent.click(screen.getByRole("button", { name: "さらに読み込む" }));
+    await screen.findByText("unjoined.deleted message:m channel:c");
+    const last = posts[99]!;
+    const query = new URLSearchParams({
+      category: "posts",
+      before_at: last.created_at,
+      before_id: last.id,
+    });
+    expect(api.get).toHaveBeenCalledWith(`/api/apps/echo/records/audit?${query}`);
+    // A short page ends the list.
+    expect(screen.queryByRole("button", { name: "さらに読み込む" })).toBeNull();
   });
 
   it("confirms deletion and returns to the app list", async () => {

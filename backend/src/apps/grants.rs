@@ -24,6 +24,16 @@ pub const EVENT_CONTEXT_TTL: &str = "15 minutes";
 pub const EVENT_CONTEXT_MAX_USES: i64 = 3;
 /// 投稿グラントの有効期間。
 pub const GRANT_TTL: &str = "400 days";
+/// インストールごとの、失効していない投稿グラントの上限（期限切れで、まだ失効させていないものを含む）。
+/// 無効化・scope を外す再承認のトリガー（`app_post_grants_revoke`）が書き換える行数の上限にもなる。
+/// 期限切れは保守処理（[`expire_grants`]）が失効させるので、使われなくなった許可は 400 日で枠を空ける。
+pub const MAX_LIVE_GRANTS: i64 = 1000;
+/// 失効した投稿グラントを消すまでの期間（取り消しの直後の 403 `APP_GRANT_REVOKED` を返せるよう、すぐには消さない）。
+pub const REVOKED_GRANT_RETENTION: &str = "30 days";
+/// 参加していないチャンネルへの投稿の監査（action が `unjoined.`）を残す期間。管理操作の監査は消さない。
+pub const POST_AUDIT_RETENTION: &str = "90 days";
+/// 保守処理の 1 回で失効・削除する行の上限（それぞれ）。
+const MAINTENANCE_BATCH: i64 = 1000;
 /// イベント文脈にできるイベント（利用者の操作とメンション）。
 const CONTEXT_EVENTS: &str =
     "'command.invoked','shortcut.invoked','action.invoked','view.submitted','app.mentioned'";
@@ -97,6 +107,7 @@ fn not_found() -> AppError {
 pub fn unjoined(p: &Principal, context: PostContext) -> Result<Unjoined, AppError> {
     p.require("messages:write")?;
     p.require(UNJOINED_SCOPE)?;
+    // ユーザー代理トークンでは使えない（403。docs/apps.md）。
     if p.delegated || p.user_id != p.bot_user_id {
         return Err(AppError::Forbidden(
             "Only the app's bot token can write to channels it has not joined".into(),
@@ -401,33 +412,53 @@ async fn create_grant(
     let actor = event["actor"].as_str().unwrap().to_owned();
     check_channel(&mut tx, &c).await?;
     check_user(&mut tx, &actor, &channel).await?;
+    // 同じインストールの作成を直列にし、上限の確認と追加の間に別の作成が割り込まないようにする（行ロックではなく
+    // advisory lock にして、承認・配信が読む app_installations の行とは競合させない）。
+    one(
+        &mut tx,
+        "SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended('app_post_grants:'||$1,0)) IS NULL)::text",
+        &[&u.installation_id],
+    )
+    .await?;
+    // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
+    let existing = query(
+        &mut tx,
+        &format!(
+            "SELECT {GRANT_JSON} FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2"
+        ),
+        &[&u.installation_id, &b.event_id],
+    )
+    .await?;
+    if let Some(grant) = existing.into_iter().next() {
+        tx.commit().await?;
+        return Ok(Json(grant));
+    }
+    // 上限の確認は、索引 app_post_grants_live の範囲を最大 MAX_LIVE_GRANTS 件だけ読む。
+    let live = one(&mut tx,&format!("SELECT json_build_object('n',count(*))::text FROM (SELECT 1 FROM app_post_grants WHERE installation_id=$1 AND revoked_at IS NULL LIMIT {MAX_LIVE_GRANTS}) g"),&[&u.installation_id]).await?;
+    if live["n"].as_i64().unwrap_or(0) >= MAX_LIVE_GRANTS {
+        let mut extra = serde_json::Map::new();
+        extra.insert("limit".into(), json!(MAX_LIVE_GRANTS));
+        return Err(AppError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "APP_GRANT_LIMIT",
+            message: format!(
+                "The app already has {MAX_LIVE_GRANTS} post grants; revoke grants it no longer needs"
+            ),
+            extra,
+        });
+    }
     let id = uuid::Uuid::new_v4().to_string();
-    let inserted = query(&mut tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') ON CONFLICT(installation_id,source_event_id) DO NOTHING RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&b.event_id]).await?;
-    let grant = match inserted.into_iter().next() {
-        Some(grant) => {
-            audit(
-                &mut tx,
-                &u.app_id,
-                &actor,
-                &format!(
-                    "post_grant.created grant:{id} event:{} channel:{channel}",
-                    b.event_id
-                ),
-            )
-            .await?;
-            grant
-        }
-        None => {
-            one(
-                &mut tx,
-                &format!(
-                    "SELECT {GRANT_JSON} FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2"
-                ),
-                &[&u.installation_id, &b.event_id],
-            )
-            .await?
-        }
-    };
+    let grant = one(&mut tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&b.event_id]).await?;
+    audit(
+        &mut tx,
+        &u.app_id,
+        &actor,
+        &format!(
+            "unjoined.grant_created grant:{id} event:{} channel:{channel}",
+            b.event_id
+        ),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(grant))
 }
@@ -462,6 +493,7 @@ async fn list_grants(
 }
 
 /// `DELETE /api/apps/v1/post-grants/{id}`: グラントを失効させる（リマインダーの削除など）。何度呼んでもよい。
+/// 監査は、失効していなかったグラントを失効させたときだけ書く（繰り返しの呼び出しで履歴を増やさない）。
 async fn revoke_grant(
     State(s): State<AppState>,
     p: Principal,
@@ -470,16 +502,51 @@ async fn revoke_grant(
     p.require(UNJOINED_SCOPE)?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let row = one(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 AND installation_id=$2 RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
-    audit(
-        &mut tx,
-        &p.app_id,
-        &p.bot_user_id,
-        &format!("post_grant.revoked grant:{id}"),
-    )
-    .await?;
+    let changed = query(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=now() WHERE id=$1 AND installation_id=$2 AND revoked_at IS NULL RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
+    let row =
+        match changed.into_iter().next() {
+            Some(row) => {
+                audit(
+                    &mut tx,
+                    &p.app_id,
+                    &p.bot_user_id,
+                    &format!("unjoined.grant_revoked grant:{id}"),
+                )
+                .await?;
+                row
+            }
+            None => one(
+                &mut tx,
+                &format!(
+                    "SELECT {GRANT_JSON} FROM app_post_grants WHERE id=$1 AND installation_id=$2"
+                ),
+                &[&id, &p.installation_id],
+            )
+            .await?,
+        };
     tx.commit().await?;
     Ok(Json(row))
+}
+
+/// 保守処理（[`super::delivery::cleanup_expired`]、毎分）: 期限切れのグラントを失効させ、失効から
+/// [`REVOKED_GRANT_RETENTION`] を過ぎたグラントと、[`POST_AUDIT_RETENTION`] を過ぎた投稿の監査を消す。
+/// それぞれ部分索引を古い順に最大 [`MAINTENANCE_BATCH`] 件だけ読み、残りは次の回に回す。
+/// 期限切れの失効は監査に書かない（グラントの行に revoked_at と expires_at が残る）。
+pub async fn expire_grants(tx: &mut toasty::Transaction<'_>) -> Result<(), AppError> {
+    for sql in [
+        format!(
+            "UPDATE app_post_grants SET revoked_at=now() WHERE id IN(SELECT id FROM app_post_grants WHERE revoked_at IS NULL AND expires_at<=now() ORDER BY expires_at LIMIT {MAINTENANCE_BATCH} FOR UPDATE SKIP LOCKED)"
+        ),
+        format!(
+            "DELETE FROM app_post_grants WHERE id IN(SELECT id FROM app_post_grants WHERE revoked_at IS NOT NULL AND revoked_at<now()-interval '{REVOKED_GRANT_RETENTION}' ORDER BY revoked_at LIMIT {MAINTENANCE_BATCH} FOR UPDATE SKIP LOCKED)"
+        ),
+        format!(
+            "DELETE FROM app_audit_log WHERE id IN(SELECT id FROM app_audit_log WHERE action LIKE 'unjoined.%' AND created_at<now()-interval '{POST_AUDIT_RETENTION}' ORDER BY created_at LIMIT {MAINTENANCE_BATCH} FOR UPDATE SKIP LOCKED)"
+        ),
+    ] {
+        toasty::sql::statement(sql.as_str()).exec(tx).await?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -523,13 +590,25 @@ async fn update_workspace_settings(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
-    let row = one(&mut tx,"UPDATE workspace_settings SET apps_unjoined_posts=$1::boolean WHERE id='workspace' RETURNING json_build_object('unjoined_posts_enabled',apps_unjoined_posts)::text",&[if b.unjoined_posts_enabled {"true"} else {"false"}]).await?;
+    let enabled = if b.unjoined_posts_enabled {
+        "true"
+    } else {
+        "false"
+    };
+    // 値が変わったときだけ、誰がいつ変えたかを workspace_audit_log に同じトランザクションで残す。
+    let changed = query(&mut tx,"UPDATE workspace_settings SET apps_unjoined_posts=$1::boolean WHERE id='workspace' AND apps_unjoined_posts IS DISTINCT FROM $1::boolean RETURNING '{}'::text",&[enabled]).await?;
+    if !changed.is_empty() {
+        toasty::sql::statement(
+            "INSERT INTO workspace_audit_log(id,actor_id,action) VALUES($1,$2,$3)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string().as_str())
+        .bind(user.id.as_str())
+        .bind(format!("app_settings.unjoined_posts enabled:{enabled}").as_str())
+        .exec(&mut tx)
+        .await?;
+    }
+    let row = one(&mut tx,"SELECT json_build_object('unjoined_posts_enabled',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace'",&[]).await?;
     tx.commit().await?;
-    tracing::info!(
-        admin = %user.id,
-        enabled = b.unjoined_posts_enabled,
-        "workspace app setting changed: unjoined posts"
-    );
     Ok(Json(row))
 }
 
@@ -557,23 +636,39 @@ mod tests {
         };
         let full = ["messages:write", UNJOINED_SCOPE];
         assert!(unjoined(&principal(false, &full), event.clone()).is_ok());
-        assert!(unjoined(&principal(true, &full), event.clone()).is_err());
-        assert!(unjoined(&principal(false, &["messages:write"]), event.clone()).is_err());
+        // ユーザー代理トークンは 403、scope が無いのも 403（docs/apps.md）。
+        assert!(matches!(
+            unjoined(&principal(true, &full), event.clone()),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            unjoined(&principal(false, &["messages:write"]), event.clone()),
+            Err(AppError::Forbidden(_))
+        ));
         let both = PostContext {
             event_id: Some(id.clone()),
             grant_id: Some(id.clone()),
         };
-        assert!(unjoined(&principal(false, &full), both).is_err());
+        assert!(matches!(
+            unjoined(&principal(false, &full), both),
+            Err(AppError::BadRequest(_))
+        ));
         let neither = PostContext {
             event_id: None,
             grant_id: None,
         };
-        assert!(unjoined(&principal(false, &full), neither).is_err());
+        assert!(matches!(
+            unjoined(&principal(false, &full), neither),
+            Err(AppError::BadRequest(_))
+        ));
         let not_uuid = PostContext {
             event_id: Some("x".into()),
             grant_id: None,
         };
-        assert!(unjoined(&principal(false, &full), not_uuid).is_err());
+        assert!(matches!(
+            unjoined(&principal(false, &full), not_uuid),
+            Err(AppError::BadRequest(_))
+        ));
         assert!(
             serde_json::from_value::<PostContext>(json!({"event_id":id,"channel_id":"c"})).is_err()
         );

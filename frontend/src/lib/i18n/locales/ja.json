@@ -440,11 +440,18 @@
     "documentSummary": "本文・セルの簡易表示です。書式・レイアウトは原本と異なる場合があります。",
     "previewLimit": "プレビューのサイズ・件数・処理時間の上限を超えました。ファイルをダウンロードして確認してください。",
     "emptyPreview": "内容がありません",
+    "htmlRendered": "表示",
+    "htmlSource": "ソース",
+    "htmlText": "テキスト",
+    "htmlFrameTitle": "HTMLの表示",
+    "htmlNotice": "スクリプト・フォーム・リンク、外部の画像・フォント・スタイルは無効です。",
     "containedFiles": "含まれるファイル",
     "previousPage": "前のページ",
     "nextPage": "次のページ",
     "pageNumber": "ページ番号",
     "pdfPages": "PDFページ一覧",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
     "pdfPage": "PDF {{page}}ページ",
     "mail": {
       "subject": "件名",
@@ -1508,8 +1515,8 @@
       "availability": "コマンドを使えるチャンネル",
       "availability_joined": "Bot が参加しているチャンネル",
       "availability_joinedHelp": "Bot と利用者の両方が参加しているチャンネルでだけ使えます。",
-      "availability_workspace": "利用者が見られるすべてのチャンネル",
-      "availability_workspaceHelp": "Bot が参加していないチャンネルでも使えます（暗号化チャンネルと DM を除く）。messages:read.addressed が必要です。管理者の承認画面に警告が出ます。"
+      "availability_workspace": "利用者が見られるすべての公開チャンネル",
+      "availability_workspaceHelp": "Bot が参加していない公開チャンネルでも使えます（ゲストはメンバーのチャンネルだけ）。非公開チャンネルでは Bot の招待が必要で、暗号化チャンネルと DM では使えません。messages:read.addressed が必要です。管理者の承認画面に警告が出ます。"
     },
     "home": {
       "title": "App ホーム",
@@ -1528,8 +1535,8 @@
       "consentHelp": "ユーザー代理操作で自分が許可した権限を取り消します。",
       "warnings": "この設定では、Bot が参加していないチャンネルでも App が動作します",
       "warning_addressed": "messages:read.addressed: 公開チャンネルで Bot へのメンションを、Bot が参加していなくても受け取ります（メッセージの本文を含みます）。",
-      "warning_workspaceCommands": "コマンドを使えるチャンネルが「利用者が見られるすべてのチャンネル」です: Bot が参加していなくても、コマンド・ショートカット・ボタンの操作（入力した文字を含みます）を受け取ります。暗号化チャンネルと DM では使えません。",
-      "warning_unjoined": "messages:write.unjoined: 利用者のコマンド・ボタンの操作やメンションに答えて、Bot が参加していない公開チャンネルにも投稿します（操作から 15 分、1 回の操作につき 3 件まで）。操作から作る投稿グラントがあれば、そのチャンネルへ後からも投稿できます（リマインダーなど）。管理者は全 App についてこの投稿を止められます。"
+      "warning_workspaceCommands": "コマンドを使えるチャンネルが「利用者が見られるすべての公開チャンネル」です: Bot が参加していなくても、コマンド・ショートカット・ボタンの操作（入力した文字を含みます）を受け取ります。非公開チャンネルでは Bot の招待が必要です。暗号化チャンネルと DM では使えません。",
+      "warning_unjoined": "messages:write.unjoined: 利用者のコマンド・ボタンの操作やメンションに答えて、Bot が参加していない公開チャンネルにも投稿します（@channel・@here の通知も送れます）。メンションに答えるときは、操作から 15 分、1 回の操作につき 3 件までです。コマンド・ショートカット・ボタン・フォームの操作 1 回から投稿グラントを作ると、そのチャンネルへ 400 日間、回数の上限なく投稿できます（リマインダーなど）。管理者は全 App についてこの投稿を止められます。"
     },
     "deliveries": {
       "help": "直近 100 件のイベント配信です。未配信のものは再送できます。",
@@ -1541,7 +1548,10 @@
       "versions": "設定のリビジョン",
       "versionsHelp": "App 設定を変更した履歴です。前のリビジョンから変わった項目を表示します。",
       "approved": "承認済み",
-      "audit": "監査履歴"
+      "audit": "監査履歴",
+      "posts": "参加していないチャンネルへの投稿の記録",
+      "postsHelp": "Bot が参加していないチャンネルへの投稿・編集・削除と、投稿グラントの作成・取り消しの記録です。90 日で消えます。",
+      "loadMore": "さらに読み込む"
     },
     "manifest": {
       "help": "各項目と同じ設定を JSON で編集します。「反映」でフォームに反映し、画面下の「保存」で保存します。",

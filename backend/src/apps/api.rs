@@ -341,20 +341,14 @@ async fn delete_message(
         }
         Err(err) => return Err(err),
     };
-    let deleted = m::delete_message(State(s.clone()), p.actor(), Path(id.clone())).await?;
-    if let Some(channel) = unjoined_channel {
-        let mut db = s.db.clone();
-        let mut tx = db.transaction().await?;
-        audit(
-            &mut tx,
-            &p.app_id,
-            &p.bot_user_id,
-            &format!("unjoined.deleted message:{id} channel:{channel}"),
+    // 監査は削除と同じトランザクションで書く（削除だけが残る、監査だけが残る、を起こさない）。
+    let app_audit = unjoined_channel.map(|channel| {
+        (
+            p.app_id.as_str(),
+            format!("unjoined.deleted message:{id} channel:{channel}"),
         )
-        .await?;
-        tx.commit().await?;
-    }
-    Ok(deleted)
+    });
+    m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
 }
 /// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン。公開チャンネルだけで、
 /// 暗号化チャンネルは 403）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。

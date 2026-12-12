@@ -12,12 +12,12 @@ ALTER TABLE app_deliveries ADD COLUMN actor_id text;
 CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,event_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT 1 FROM app_installations i JOIN channels c ON c.id=channel
   WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
-  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm
-  AND (event_name='app.mentioned' AND NOT c.is_private
+  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
+  AND (event_name='app.mentioned'
    OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
     AND i.manifest::jsonb->>'command_availability'='workspace'
     AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
-     AND (NOT c.is_private AND NOT u.is_guest
+     AND (NOT u.is_guest
       OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
 $$;
 
@@ -100,11 +100,4 @@ BEGIN
  END LOOP;
 END $$;
 
-DO $$
-BEGIN
- IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN
-  GRANT SELECT (encrypted, archive_at) ON channels TO zoo_dispatcher;
- ELSE
-  RAISE NOTICE 'role zoo_dispatcher does not exist yet; create it (CNPG managed role), then run this file again (psql -f) to grant privileges';
- END IF;
-END $$;
+RESET lock_timeout;
