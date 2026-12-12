@@ -445,6 +445,8 @@
     "nextPage": "次のページ",
     "pageNumber": "ページ番号",
     "pdfPages": "PDFページ一覧",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
     "pdfPage": "PDF {{page}}ページ",
     "mail": {
       "subject": "件名",

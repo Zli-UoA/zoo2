@@ -1152,6 +1152,7 @@
         "Thumbnail",
         "PDF",
         "MultiPagePDF",
+        "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
@@ -2100,7 +2101,7 @@
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプを確認する。",
+      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
       "checks": [
         "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",

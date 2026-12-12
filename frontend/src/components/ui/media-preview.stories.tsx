@@ -88,6 +88,29 @@ export const MultiPagePDF: Story = {
     );
   },
 };
+export const ZoomedPDF: Story = {
+  args: { src: pdfUrl, name: "sample.pdf", contentType: "application/pdf", initialOpen: true },
+  play: async ({ canvasElement }) => {
+    await assertPdfPainted(canvasElement);
+    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
+    const user = userEvent.setup();
+    const pageInput = within(dialog).getByRole("textbox", { name: "ページ番号" });
+    await user.click(within(dialog).getByRole("button", { name: "次のページ" }));
+    await waitFor(() => expect(pageInput).toHaveValue("2"), { timeout: 10_000 });
+    const zoomIn = within(dialog).getByRole("button", { name: "拡大" });
+    const slot = () => dialog.querySelector('[data-pdf-page="2"]') as HTMLElement;
+    const before = slot().getBoundingClientRect().width;
+    await user.click(zoomIn);
+    await user.click(zoomIn);
+    await expect(within(dialog).getByText("150%")).toBeVisible();
+    await waitFor(() => expect(slot().getBoundingClientRect().width).toBeGreaterThan(before));
+    await expect(pageInput).toHaveValue("2");
+    const zoomOut = within(dialog).getByRole("button", { name: "縮小" });
+    for (let i = 0; i < 8; i += 1) await user.click(zoomOut);
+    await expect(within(dialog).getByText("50%")).toBeVisible();
+    await expect(zoomOut).toBeDisabled();
+  },
+};
 export const Video: Story = {
   args: { src: videoUrl, name: "sample.webm", contentType: "video/webm" },
 };

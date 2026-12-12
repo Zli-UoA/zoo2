@@ -10,6 +10,7 @@ import {
   type CSSProperties,
 } from "react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { MinusIcon, PlusIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { fetchPreviewBytes } from "../../lib/documents/fetch";
 import { Button } from "./button";
@@ -22,6 +23,9 @@ const RENDER_BUFFER_PAGES = 2;
 const PAGE_TIMEOUT_MS = 15_000;
 // 全ページ分の枠を並べるため、ページ数に上限を設ける。
 const MAX_PDF_PREVIEW_PAGES = 1_000;
+const PDF_ZOOM_MIN = 0.5;
+const PDF_ZOOM_MAX = 3;
+const PDF_ZOOM_STEP = 0.25;
 
 export function parsePdfPageNumber(raw: string, total: number): number | null {
   if (total < 1) return null;
@@ -85,7 +89,7 @@ const PdfPageSlot = memo(function PdfPageSlot({
       style={slotStyle}
       className={
         size
-          ? "relative mx-auto aspect-(--pdf-aspect) w-full max-w-(--pdf-width) overflow-hidden rounded-xs bg-white shadow-xs"
+          ? "relative mx-auto aspect-(--pdf-aspect) w-full max-w-[calc(var(--pdf-width)*var(--pdf-zoom,1))] overflow-hidden rounded-xs bg-white shadow-xs"
           : "relative mx-auto w-full max-w-full min-h-48 overflow-hidden rounded-xs bg-white shadow-xs"
       }
     >
@@ -152,6 +156,7 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
   const [primaryReady, setPrimaryReady] = useState(false);
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
+  const [zoom, setZoom] = useState(1);
   const [defaultSize, setDefaultSize] = useState<PageSize | null>(null);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
   const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
@@ -160,6 +165,7 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
   });
 
   const pageRef = useRef(page);
+  const zoomRef = useRef(1);
   pageRef.current = page;
 
   const totalPages = document?.numPages ?? 1;
@@ -323,6 +329,23 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
       inputRef.current?.select();
     }
   }, [pageInput]);
+
+  // 拡大・縮小しても、いま見ているページを画面の上端に保つ（枠の高さが変わるので、整列し直して測り直す）。
+  const changeZoom = useCallback((next: number) => {
+    const clamped = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, next));
+    if (clamped === zoomRef.current) return;
+    zoomRef.current = clamped;
+    pendingAnchorRef.current = pageRef.current;
+    setZoom(clamped);
+  }, []);
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (anchor === null || !document) return;
+    const container = scrollRef.current;
+    if (container) container.scrollLeft = (container.scrollWidth - container.clientWidth) / 2;
+    alignScrollToPage(anchor);
+    measureViewport(false);
+  }, [zoom, alignScrollToPage, document, measureViewport]);
 
   const commitPageInput = useCallback(() => {
     dirtyInputRef.current = false;
@@ -849,6 +872,33 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
         >
           {t("attachments.nextPage")}
         </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={t("attachments.zoomOut")}
+            title={t("attachments.zoomOut")}
+            disabled={!document || failed || zoom <= PDF_ZOOM_MIN}
+            onClick={() => changeZoom(zoom - PDF_ZOOM_STEP)}
+          >
+            <MinusIcon aria-hidden="true" />
+          </Button>
+          <span className="w-10 text-center text-sm tabular-nums" aria-live="polite">
+            {Math.round(zoom * 100)}%
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={t("attachments.zoomIn")}
+            title={t("attachments.zoomIn")}
+            disabled={!document || failed || zoom >= PDF_ZOOM_MAX}
+            onClick={() => changeZoom(zoom + PDF_ZOOM_STEP)}
+          >
+            <PlusIcon aria-hidden="true" />
+          </Button>
+        </div>
         <span className="sr-only" aria-live="polite">
           {document ? t("attachments.pdfPage", { page }) : ""}
         </span>
@@ -879,7 +929,12 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
               <Spinner label={t("attachments.loading")} />
             </div>
           ) : null}
-          <div className="flex flex-col items-center gap-3">{pageSlots}</div>
+          <div
+            className="flex w-[calc(var(--pdf-zoom)*100%)] flex-col items-center gap-3"
+            style={{ "--pdf-zoom": zoom } as CSSProperties}
+          >
+            {pageSlots}
+          </div>
         </div>
       )}
     </div>

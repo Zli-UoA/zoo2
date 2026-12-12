@@ -444,6 +444,8 @@
     "nextPage": "下一頁",
     "pageNumber": "頁碼",
     "pdfPages": "PDF 頁面列表",
+    "zoomIn": "放大",
+    "zoomOut": "縮小",
     "pdfPage": "PDF 第{{page}}頁",
     "mail": {
       "subject": "主旨",

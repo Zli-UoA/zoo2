@@ -445,6 +445,8 @@
     "nextPage": "Next page",
     "pageNumber": "Page number",
     "pdfPages": "PDF pages",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
     "pdfPage": "PDF page {{page}}",
     "mail": {
       "subject": "Subject",
