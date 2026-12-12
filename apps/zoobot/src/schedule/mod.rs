@@ -407,11 +407,12 @@ fn range_before(t: &Text, s: usize) -> bool {
         j -= 1;
     }
     let connectors = ["~", "-", "から", "to", "until", "till", "through"];
-    let Some(m) = connectors.iter().find_map(|c| {
+    let Some((m, symbol)) = connectors.iter().find_map(|c| {
         let n = c.chars().count();
         let k = j.checked_sub(n)?;
         let ascii_word = c.chars().all(|x| x.is_ascii_alphabetic());
-        (t.lit(k, c) == Some(j) && (!ascii_word || t.is_word_start(k))).then_some(k)
+        (t.lit(k, c) == Some(j) && (!ascii_word || t.is_word_start(k)))
+            .then_some((k, matches!(*c, "~" | "-")))
     }) else {
         return false;
     };
@@ -420,7 +421,8 @@ fn range_before(t: &Text, s: usize) -> bool {
         m -= 1;
     }
     // 数だけの始まり（「10〜11時」の「10」）。単独の数で（「B2」「v1.2」の末尾でない）、
-    // 終わりが時刻のときだけ範囲とみなす（「会議室B2から 明日9時」は範囲でない）。
+    // 区切りが記号（`〜` `-`）なら終わりによらず、「から」などの語なら終わりが時刻・時間帯のときだけ範囲とみなす
+    // （「10〜明日」は範囲、「会議室 2から 明日9時」「会議室B2から 明日9時」は範囲でない）。
     let mut d = m;
     while d > 0 && t.at(d - 1).is_some_and(|c| c.is_ascii_digit()) {
         d -= 1;
@@ -430,9 +432,12 @@ fn range_before(t: &Text, s: usize) -> bool {
             || !t
                 .at(d - 1)
                 .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
-        let ends_with_time =
-            token(t, s).is_some_and(|(toks, _)| toks.iter().any(|x| matches!(x, Tok::Time(_))));
-        if standalone && ends_with_time {
+        // 終わりが時刻か、単独で時刻を決める時間帯の語（「10〜夕方」）。
+        let ends_with_time = token(t, s).is_some_and(|(toks, _)| {
+            toks.iter()
+                .any(|x| matches!(x, Tok::Time(_) | Tok::Part(_)))
+        });
+        if standalone && (symbol || ends_with_time) {
             return true;
         }
     }
@@ -457,22 +462,15 @@ fn date_ends_at(t: &Text, m: usize) -> bool {
 
 /// `from` 以降で、末尾まで日時の語だけが続く最も前の位置から読む。
 ///
-/// 探索の下限は設けない（入力は `MAX_INPUT_CHARS` 文字まで）。長い曜日の並び
-/// （`every 2 weeks on monday, …, sunday at 9am`）も、最も前の `every` から読む。
+/// 読み始めてよい位置は `start_kind` で決める。探索の下限は設けない（入力は `MAX_INPUT_CHARS` 文字まで）。
 /// 曖昧な語・対応しない語を含む並びが末尾に届くときは、その理由を返す（途中の「17時」だけを読み直さない）。
 /// 末尾に届かない、対応しない並び（本文の中の「9時と17時」など）は、その終わりまで飛ばす。
 fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     let len = t.len();
     let mut start = from;
     while start < len {
-        if t.at(start) == Some(' ') {
-            start += 1;
-            continue;
-        }
-        // 語・数の途中や範囲の終わりからは読まず、そこから続く並び全体を飛ばす
-        // （「10時〜午後3時」の「午後3時」の途中の「3時」からも読み直さない）。
-        if start > from && (!boundary_before(t, start) || range_before(t, start)) {
-            start = run(t, start).map_or(start + 1, |r| r.end.max(start + 1));
+        if let Start::Skip(next) = start_kind(t, from, start) {
+            start = next;
             continue;
         }
         let Some(r) = run(t, start) else {
@@ -494,12 +492,57 @@ fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     Ok(None)
 }
 
-/// 末尾の日時が `i` から始まってよいか。次の途中からは始めない。
+/// 末尾の日時を読み始めてよい位置か。
+enum Start {
+    /// 読み始めてよい（日時の並びが無ければ、次の文字へ進む）。
+    Candidate,
+    /// 読み始めない。次はこの位置から探す。
+    Skip(usize),
+}
+
+/// 末尾の日時を読み始める位置の規則。次の 3 つ以外は候補にする。
+///
+/// 1. 空白。
+/// 2. 語の途中（`inside_word`）: 英数字の語・数の途中、数と数の間の記号の後（「1.5」「14:05:00」「10-11」）、
+///    日時の語に付いて別の語を作る漢字の後（「徹夜」「先月末」「毎晩」）。そこから読める日時の並びは
+///    本文の語の一部なので、並びの終わりか語の終わり（空白・`、` `,` `。`）の早い方まで飛ばす。
+///    語の終わりより後ろの独立した日時（「徹夜 明日9時」）は読み、詰めて書いた日時（「徹夜明日9時」）は読まない。
+/// 3. 範囲の終わり（`range_before`）: 「10時〜11時」「10時から午後3時」「10am to 11am」「10〜夕方」の、区切りの後。
+///    範囲は対応しないので、終わりの日時の並び全体を飛ばす（「午後3時」の途中の「3時」からも読まない）。
+fn start_kind(t: &Text, from: usize, s: usize) -> Start {
+    if t.at(s) == Some(' ') {
+        return Start::Skip(s + 1);
+    }
+    if s == from {
+        return Start::Candidate;
+    }
+    if inside_word(t, s) {
+        // ここから読める日時の並びを、語の終わり（空白・区切り）までで切って飛ばす。
+        let Some(r) = run(t, s) else {
+            return Start::Skip(s + 1);
+        };
+        let mut e = s + 1;
+        while e < r.end && !matches!(t.at(e), Some(' ' | '、' | ',' | '。')) {
+            e += 1;
+        }
+        return Start::Skip(e);
+    }
+    if range_before(t, s) {
+        return Start::Skip(run(t, s).map_or(s + 1, |r| r.end.max(s + 1)));
+    }
+    Start::Candidate
+}
+
+/// `i` が語の途中か。
 ///
 /// - 英数字の語・数の途中。
-/// - 数と数の間の記号の後（小数「1.5」、秒付きの時刻「14:05:00」、「10-11時」「2026/12/25/10」）。
-/// - 日時ではない語の途中（「深夜」「昨夜」の「夜」、「先月末」の「月末」、「先週月曜」の「月曜」、「毎晩」の「晩」）。
+/// - 数と数の間の記号の後（小数「1.5」、秒付きの時刻「14:05:00」、「10-11時」「10〜11時」「2026/12/25/10」）。
+/// - 日時ではない語の途中（「深夜」「昨夜」「徹夜」の「夜」、「先月末」の「月末」、「先週月曜」の「月曜」、「毎晩」の「晩」）。
 ///   直前の文字が、日時の語に付いて別の語を作る漢字のとき。
+fn inside_word(t: &Text, i: usize) -> bool {
+    !boundary_before(t, i)
+}
+
 fn boundary_before(t: &Text, i: usize) -> bool {
     let (Some(prev), Some(cur)) = (t.at(i - 1), t.at(i)) else {
         return true;
