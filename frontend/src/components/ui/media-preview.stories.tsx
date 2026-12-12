@@ -108,7 +108,10 @@ export const Narrow: Story = {
 
 export const Email: Story = {
   args: { src: emailUrl, name: "sample.eml", contentType: "message/rfc822", initialOpen: true },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Hello from email."),
+  play: async ({ canvasElement }) => {
+    await showMailText(within(canvasElement.ownerDocument.body));
+    await assertPreviewText(canvasElement, "Hello from email.");
+  },
 };
 export const Outlook: Story = {
   args: {
@@ -183,6 +186,12 @@ export const JPEG2000PDF: Story = {
   args: { src: jpxUrl, name: "jpx.pdf", contentType: "application/pdf", initialOpen: true },
   play: async ({ canvasElement }) => assertPdfPainted(canvasElement),
 };
+/** The mail's HTML body opens in a sandboxed frame; switch to its text form to read it. */
+async function showMailText(scope: ReturnType<typeof within>) {
+  const button = await scope.findByRole("button", { name: /テキスト|Text/ }, { timeout: 10_000 });
+  await expect(scope.getByTitle(/HTML/).getAttribute("sandbox")).toBe("");
+  await userEvent.click(button);
+}
 async function assertPdfPainted(canvasElement: HTMLElement) {
   const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
   await waitFor(
@@ -199,6 +208,7 @@ export const EmbeddedEmail: Story = {
   args: { src: emailUrl, name: "sample.eml", contentType: "message/rfc822", embedded: true },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    await showMailText(canvas);
     await waitFor(
       async () => {
         await expect(canvas.getByText("Hello from email.", { exact: false })).toBeVisible();
