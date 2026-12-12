@@ -76,6 +76,18 @@ export const ProfileWithoutUserRow: Story = {
   }),
 };
 
+export const ProfileUnavailable: Story = {
+  parameters: {
+    collections: { ...storyCollections, users: [], channelUsers: [] },
+    msw: { handlers: [http.get("*/api/users/me", () => HttpResponse.json(null, { status: 503 }))] },
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const avatar = canvasElement.querySelector('[data-slot="avatar"]');
+    await expect(avatar).toHaveAttribute("title", "user-alice");
+    await expect(avatar?.querySelector('[data-slot="avatar-fallback"] svg')).toBeVisible();
+  }),
+};
+
 export const AboutZoo: Story = {
   beforeEach: () => {
     document.documentElement.dataset.zooBuildSha = "0123456789abcdef0123456789abcdef01234567";

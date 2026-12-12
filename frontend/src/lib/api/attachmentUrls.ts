@@ -1,5 +1,11 @@
 import { attachmentUrlExpiresAt, shouldRefreshAttachmentUrl } from "../attachments";
 import type { ApiClient } from "./client";
+import {
+  forgetAttachmentImages,
+  isCachedAttachmentImageType,
+  openAttachmentImageSession,
+  rememberIssuedAttachmentUrls,
+} from "../pwa/attachment-image-cache";
 import type { AttachmentUrlResponse } from "./types";
 
 /**
@@ -38,19 +44,45 @@ export function requestAttachmentUrl(
   const requests = scoped(urlRequests, scope);
   let pending = requests.get(attachmentId);
   if (!pending) {
-    pending = client
-      .requestWithTx<AttachmentUrlResponse>(
-        `/api/attachments/${encodeURIComponent(attachmentId)}/url`,
-        { method: "GET" },
+    // 要求の前に、今のログイン中のキャッシュを控える（応答を待つ間のアカウント切替に備える。#945）。
+    const session = openAttachmentImageSession();
+    pending = session
+      .then(() =>
+        client.requestWithTx<AttachmentUrlResponse>(
+          `/api/attachments/${encodeURIComponent(attachmentId)}/url`,
+          { method: "GET" },
+        ),
       )
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         const value = {
           url: data.download_url,
           thumbnailUrl: data.thumbnail_url,
           expiresAt: attachmentUrlExpiresAt(data.download_url),
         };
+        // 画像を読み込む前に、Service Worker がこの URL にだけ覚えた画像を返せるよう記録する（#945）。
+        // SW が覚えるのは画像だけなので、原本はその種類のときだけ記録する（サムネイルは常に画像）。
+        // 原本をまだ上書きできる添付（アップロード用 URL の有効期間内）は記録しない。同じパスの本体が
+        // 差し替わりうるので、SW は覚えも返しもせず、毎回ストレージから取る。
+        if (data.immutable === true)
+          await rememberIssuedAttachmentUrls(
+            await session,
+            attachmentId,
+            [
+              isCachedAttachmentImageType(data.content_type) ? value.url : undefined,
+              value.thumbnailUrl,
+            ],
+            value.expiresAt,
+          );
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
+      })
+      .catch(async (error: unknown) => {
+        // 退出・削除などで見られなくなった添付は、Service Worker が覚えた画像も消す（#945）。
+        // 要求の前に控えたキャッシュから消し、その後に切り替えた別のアカウントの画像には触れない。
+        const status = (error as { status?: unknown } | null)?.status;
+        if (status === 403 || status === 404)
+          void forgetAttachmentImages(attachmentId, await session);
+        throw error;
       })
       .finally(() => requests.delete(attachmentId));
     requests.set(attachmentId, pending);

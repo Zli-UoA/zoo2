@@ -218,7 +218,7 @@ CREATE INDEX idx_messages_thread_channel_archived ON messages (channel_id, threa
 CREATE INDEX idx_messages_thread_idle ON messages (thread_activity_at, id)
   WHERE deleted_at IS NULL AND thread_archive_at IS NULL AND thread_activity_at IS NOT NULL;
 CREATE INDEX idx_message_reactions_message_id ON message_reactions (message_id);
--- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
+-- display_scope_batch が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
 CREATE INDEX message_reactions_user_message ON message_reactions (user_id, message_id);
 
 CREATE TABLE notifications (
@@ -2573,7 +2573,7 @@ CREATE TABLE slack_user_links (
 
 -- Slack アカウント連携の付け替え (slack::link::move_content) は、プレースホルダの投稿・添付を
 -- 投稿者で引き、Home の返信先も付け替える。連携済みユーザーごとに投稿テーブルを全件走査しないよう、インデックスを足す。
--- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
+-- 表示の再構築（display_scope_batch）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
 CREATE INDEX messages_user_id_id ON messages (user_id, id);
 CREATE INDEX idx_slack_files_uploader_id ON slack_files (uploader_id);
 CREATE INDEX idx_home_posts_reply_user_id ON home_posts (reply_user_id) WHERE reply_user_id IS NOT NULL;
@@ -2925,11 +2925,11 @@ CREATE FUNCTION enqueue_emoji_display_scopes(changes jsonb) RETURNS void LANGUAG
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
-RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
+CREATE FUNCTION display_scope_batch(scope_kind text,scope_target text,after_id text,batch integer)
+RETURNS TABLE(row_kind text,row_id text,present boolean) LANGUAGE sql STABLE AS $$
   -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
   -- リアクション側は投稿IDごとに索引を引き直すため、同じ投稿に絵文字が多くても読む行数は batch 行で済む。
-  SELECT 'message'::text,t.id FROM (
+  SELECT 'message'::text,t.id,true FROM (
     (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
       ORDER BY m.id LIMIT batch)
     UNION
@@ -2942,16 +2942,25 @@ RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
      SELECT id FROM r WHERE id IS NOT NULL)
   ) t
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
+  SELECT 'message'::text,m.id,true FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
       SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji_image' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)
+  -- emoji_image / actor は apub_reactions の索引から after_id より後の「候補の投稿ID」を batch 件までだけ取る。
+  -- ホーム投稿のように messages に行がない候補は present=false で返す（呼び出し側はキューに積まず、
+  -- 調べた候補としてカーソルと件数に数える）。これで messages にない投稿が続いても探索量は batch で止まる。
+  -- emoji_image は同じ投稿に複数の連合ユーザーが付けるため、投稿IDごとに索引を引き直して重複を避ける。
+  SELECT 'message'::text,t.id,EXISTS(SELECT 1 FROM messages m WHERE m.id=t.id) FROM (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>after_id
+         ORDER BY x.post_id LIMIT 1),1 WHERE scope_kind='emoji_image'
+       UNION ALL
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>r.id
+         ORDER BY x.post_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL) t
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='actor' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target)
+  SELECT 'message'::text,t.id,EXISTS(SELECT 1 FROM messages m WHERE m.id=t.id) FROM (SELECT r.post_id AS id FROM apub_reactions r
+      WHERE scope_kind='actor' AND r.actor_id=scope_target AND r.post_id>after_id ORDER BY r.post_id LIMIT batch) t
   UNION ALL
-  SELECT 'notification',n.id FROM notification_events n WHERE n.source='channel' AND (
+  SELECT 'notification',n.id,true FROM notification_events n WHERE n.source='channel' AND (
     (scope_kind='user_notifications' AND n.actor_id=scope_target) OR
     (scope_kind='channel' AND n.channel_id=scope_target));
 $$;
@@ -2963,9 +2972,12 @@ BEGIN
     WHERE kind NOT IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
-  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target,job.cursor_id,128)
+  -- present=false（messages に行がない候補）は積まないが、調べた候補としてカーソルと件数には数える。
+  FOR item IN SELECT * FROM display_scope_batch(job.kind,job.target,job.cursor_id,128)
     WHERE row_id>job.cursor_id ORDER BY row_id LIMIT 128 LOOP
-    INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
+    IF item.present THEN
+      INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
+    END IF;
     last_id := item.row_id;
     processed := processed+1;
   END LOOP;
@@ -4375,6 +4387,9 @@ ALTER TABLE apub_repost_recipients ADD COLUMN post_id text NOT NULL DEFAULT '';
 ALTER TABLE apub_repost_recipients ADD COLUMN private_counted boolean NOT NULL DEFAULT false;
 CREATE INDEX apub_blocked_actors ON apub_actors(id) WHERE blocked;
 CREATE INDEX apub_reaction_owner_post ON apub_reactions(post_id,user_id) WHERE user_id IS NOT NULL;
+-- 表示の再構築（display_scope_batch）が actor_id / 絵文字画像ID 単位で post_id>cursor のキーセットを引く索引。
+CREATE INDEX apub_reaction_actor_post ON apub_reactions(actor_id,post_id);
+CREATE INDEX apub_reaction_image_post ON apub_reactions((emoji->>'image_id'),post_id) WHERE (emoji->>'image_id') IS NOT NULL;
 CREATE INDEX apub_repost_owner_post ON apub_reposts(user_id,post_id) WHERE user_id IS NOT NULL;
 
 -- Explicit UTF-8 keeps keys independent of client_encoding; JSONB canonically

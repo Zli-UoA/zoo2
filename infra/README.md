@@ -258,6 +258,13 @@ POSTGRES_PASSWORD=staging-test-password \
   DROP INDEX CONCURRENTLY public.slack_channel_syncs_team_due_order;
   ```
 
+  `20261211100001_display_scope_apub_reaction_index.sql` の `CREATE INDEX CONCURRENTLY`
+  （`apub_reaction_actor_post` と `apub_reaction_image_post`）が失敗した場合も同じ流れで復旧します。
+  `migrate status` とログで停止した文を確認し、他の apply が動いていない状態で、停止した文のインデックスだけを
+  `DROP INDEX CONCURRENTLY public.<名前>;` で削除してから Atlas を再実行します（先に完了した方は削除しません）。
+  後続の関数の更新は `CREATE OR REPLACE` なので、どの文の後から再開しても通ります。
+  `IF NOT EXISTS` は INVALID インデックスを残したまま成功するため使いません。
+
   `20261210000001_display_scope_user_messages_index.sql` の `CREATE INDEX CONCURRENTLY`
   （`messages_user_id_id` と `message_reactions_user_message`）が失敗した場合も同じ流れで復旧します。
   この migration は `-- atlas:txmode none` のため、再実行は失敗した `CREATE INDEX` から始まり、

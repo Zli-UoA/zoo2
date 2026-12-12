@@ -159,12 +159,14 @@ pub(super) fn separator(t: &Text, i: usize) -> usize {
     }
 }
 
-/// 日時の後ろに付く助詞など（本文の始まりから除く。「明日は休み」の「は」も）。
+/// 日時の後ろに付く助詞など（本文の始まりから除く）。
+///
+/// 「に」「には」「は」は、日時に直接付くときだけ除く（「明日は休み」→「休み」）。空白の後なら本文の語の始まり
+/// とみなして残す（「明日 にんじんを買う」「明日 はさみを買う」）。
 pub(super) fn trailing(t: &Text, i: usize) -> usize {
-    let j = t.skip_ws(i);
-    let j = t
-        .lit_any(j, &["には", "に", "は", "、", ",", ":", "。"])
-        .unwrap_or(j);
+    let j = t.lit_any(i, &["には", "に", "は"]).unwrap_or(i);
+    let j = t.skip_ws(j);
+    let j = t.lit_any(j, &["、", ",", ":", "。"]).unwrap_or(j);
     t.skip_ws(j)
 }
 
@@ -1424,6 +1426,19 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         if end > d.end
             && let Some((_, e)) = en_weekday(t, t.skip_ws(end), true)
         {
+            let k = t.skip_ws(e);
+            let e = t
+                .word_any(
+                    k,
+                    &[
+                        "of every month",
+                        "of each month",
+                        "of the month",
+                        "every month",
+                        "each month",
+                    ],
+                )
+                .unwrap_or(e);
             consider(one(Tok::Unsupported(Unsupported::NthWeekday), e));
             continue;
         }

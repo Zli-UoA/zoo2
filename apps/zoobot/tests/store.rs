@@ -314,3 +314,215 @@ async fn replaces_credentials_that_the_current_key_cannot_decrypt() {
     assert_eq!(stored.credentials.access_token, "zoo_at_boot2");
     assert!(!stored.rejected);
 }
+
+/// DB に保存できていない資格情報を Zoo が拒んだら、以後は Zoo に送り直さず、DB が直ったら拒否を記録する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_rejected_unsaved_credential_is_not_retried_and_is_recorded_later() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    // 行の書き換えをすべて失敗させる（DB の障害）。
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_all() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_all BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_all()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    token("zoo_rt_boot1", "zoo_at_new", "zoo_rt_new")
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // App の無効化などで、メモリの更新トークンを拒む（1 回だけ送られる）。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "disabled"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (credentials, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    let error = store.refresh(&credentials, &exchange).await.unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert!(store.unsaved_rejected().await);
+    assert_eq!(store.unsaved_credentials().await, None);
+    // 拒まれた後は、Zoo に送らずに 401 を返す。
+    let again = store.refresh(&credentials, &exchange).await.unwrap_err();
+    assert_eq!(again.status(), Some(401));
+
+    sqlx::query("DROP TRIGGER zoobot_test_fail_all ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert!(stored.rejected);
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    assert!(!store.unsaved_rejected().await);
+    server.verify().await;
+}
+
+/// DB に保存済みの更新トークンを Zoo が拒み、拒否の記録だけが失敗しても、拒否をメモリに残して
+/// 送り直さず、DB が直ったら同じ更新トークンの行に拒否を記録する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_rejection_that_cannot_be_recorded_is_kept_in_memory() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    // 行の読み取りとロックは通し、書き換えだけを失敗させる。
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_reject BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_reject()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "disabled"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let error = store.refresh(&stale, &exchange).await.unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert!(store.unsaved_rejected().await);
+    assert!(!store.load().await.unwrap().unwrap().rejected);
+    // 再接続のたびの更新でも、Zoo に送らずに 401 を返す。
+    for _ in 0..2 {
+        let again = store.refresh(&stale, &exchange).await.unwrap_err();
+        assert_eq!(again.status(), Some(401));
+    }
+
+    sqlx::query("DROP TRIGGER zoobot_test_fail_reject ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert!(stored.rejected);
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+    server.verify().await;
+}
+
+/// 行ロックを待っている間に停止を始めた更新は、ロックが外れた後も Zoo での交換を始めない（更新トークンを
+/// 使い切らない）。停止は、交換していない更新を待たない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 0).await;
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let refreshing = {
+        let store = store.clone();
+        let exchange = exchange.clone();
+        tokio::spawn(async move {
+            let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+            store.refresh(&stale, &exchange).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !refreshing.is_finished(),
+        "the refresh waits for the row lock"
+    );
+    store.stop_exchanges();
+    tokio::time::timeout(Duration::from_secs(1), store.wait_for_exchange())
+        .await
+        .expect("stopping does not wait for a refresh that has not exchanged");
+    holder.rollback().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), refreshing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_err(), "the refresh gives up without exchanging");
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+    assert!(!stored.rejected);
+    server.verify().await;
+}
+
+/// `zoobot_credentials_unsaved` は、保存の経路（更新・接続の前の保存・保存のやり直し）によらず、
+/// 保存できていない資格情報の有無に合わせて 1・0 になる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn the_unsaved_gauge_follows_every_save_path() {
+    let (store, url) = store().await;
+    let gauge = prometheus::IntGauge::new("unsaved", "test").unwrap();
+    let store = store.with_unsaved_gauge(gauge.clone());
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_gauge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_gauge BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_gauge()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    assert_eq!(gauge.get(), 0);
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (_, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    assert_eq!(gauge.get(), 1);
+    assert!(store.has_unsaved());
+    // 保存に失敗している間は 1 のまま。
+    assert!(store.flush_unsaved().await.is_err());
+    assert_eq!(gauge.get(), 1);
+
+    // DB が直った後、接続の前の保存（`flush_unsaved`）で保存できたら 0 に戻る。
+    sqlx::query("DROP TRIGGER zoobot_test_fail_gauge ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    assert_eq!(gauge.get(), 0);
+    assert!(!store.has_unsaved());
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Nothing);
+    assert_eq!(gauge.get(), 0);
+    server.verify().await;
+}

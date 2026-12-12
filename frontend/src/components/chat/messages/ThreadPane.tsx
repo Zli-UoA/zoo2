@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -38,21 +39,22 @@ import { useMessageItems } from "./messageGrouping";
 import { isNearBottom } from "./messageScroll";
 import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
 
-type ReplyListProps = {
+type ThreadListProps = {
   calendar: ReturnType<typeof useLocalCalendar>;
   onPositionRestored: (scroll: HTMLElement) => void;
-  firstReplyId: string;
-  lastReplyId: string;
+  rootId: string;
+  firstReplyId: string | undefined;
+  lastReplyId: string | undefined;
   children: ReactNode;
 };
 
-type ReplyAnchor = "top" | "bottom" | { row: Element; offset: number };
+type ThreadAnchor = "top" | "bottom" | { row: Element; offset: number };
 
-// 日付変更や古い返信の追加に先立って、画面上端の返信とその位置を記録する。
-class ThreadReplyList extends Component<ReplyListProps> {
+// 日付変更や古い返信の追加に先立って、画面上端のメッセージとその位置を記録する。
+class ThreadMessageList extends Component<ThreadListProps> {
   private list = createRef<HTMLDivElement>();
 
-  getSnapshotBeforeUpdate(previous: ReplyListProps): ReplyAnchor | null {
+  getSnapshotBeforeUpdate(previous: ThreadListProps): ThreadAnchor | null {
     const prepended =
       previous.firstReplyId !== this.props.firstReplyId &&
       previous.lastReplyId === this.props.lastReplyId;
@@ -63,15 +65,21 @@ class ThreadReplyList extends Component<ReplyListProps> {
     const maxScroll = scroll.scrollHeight - scroll.clientHeight;
     if (!prepended && maxScroll > 0 && scroll.scrollTop <= 0) return "top";
     if (maxScroll - scroll.scrollTop <= 1) return "bottom";
-    const top = scroll.getBoundingClientRect().top;
+    const { top, bottom } = scroll.getBoundingClientRect();
+    let visibleRoot: ThreadAnchor | null = null;
     for (const row of list.children) {
       const bounds = row.getBoundingClientRect();
-      if (bounds.bottom > top) return { row, offset: bounds.top - top };
+      if (bounds.bottom <= top) continue;
+      if (bounds.top >= bottom) break;
+      const anchor = { row, offset: bounds.top - top };
+      // 古い返信は親の直後に入る。親と返信が両方見えていれば、返信の位置を保つ。
+      if (!prepended || row.getAttribute("data-message-id") !== previous.rootId) return anchor;
+      visibleRoot = anchor;
     }
-    return null;
+    return visibleRoot;
   }
 
-  componentDidUpdate(_previous: ReplyListProps, _state: unknown, anchor: ReplyAnchor | null) {
+  componentDidUpdate(_previous: ThreadListProps, _state: unknown, anchor: ThreadAnchor | null) {
     const scroll = this.list.current?.parentElement;
     if (!scroll || !anchor) return;
     if (anchor === "top" || anchor === "bottom") {
@@ -258,7 +266,13 @@ export function ThreadPane({
   // 狭幅（sm 未満）は absolute のオーバーレイ。ダイアログとして扱うのはこのときだけ。
   // 広幅の sm:static なサイドペインは従来どおりインラインのままにする。
   const isWidePane = useMediaQuery("(min-width: 640px)");
-  const items = useMessageItems(replies);
+  const messages = useMemo(
+    () => (rootDeleted ? replies : [root, ...replies]),
+    [rootDeleted, root, replies],
+  );
+  // 親と同じ投稿者でも、最初の返信から新しいまとまりを始める。
+  const firstReplyId = replies[0]?.id;
+  const items = useMessageItems(messages, firstReplyId);
   const paneRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // チャンネルと同様、参加してから返信する。返信がまだないメッセージも同じで、最初の返信の前に参加する
@@ -316,6 +330,8 @@ export function ThreadPane({
         : null;
   const calendar = useLocalCalendar();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const firstReplyRef = useRef<HTMLDivElement>(null);
+  const requestedBeforeRef = useRef<string | undefined>(undefined);
   const hasTargetInReplies = Boolean(
     targetMessageId && replies.some((reply) => reply.id === targetMessageId),
   );
@@ -342,6 +358,7 @@ export function ThreadPane({
   useLayoutEffect(() => {
     if (prevRootIdRef.current !== root.id) {
       prevRootIdRef.current = root.id;
+      requestedBeforeRef.current = undefined;
       restoredScrollTop.current = null;
       savedScrollTopRef.current = null;
       scrolledTarget.current = undefined;
@@ -355,6 +372,7 @@ export function ThreadPane({
       !isActive ||
       !element ||
       element.clientHeight <= 0 ||
+      !lastReplyId ||
       !atBottomRef.current ||
       (hasTargetInReplies && scrolledTarget.current !== targetMessageId)
     ) {
@@ -370,12 +388,12 @@ export function ThreadPane({
     if (hasTargetInReplies && scrolledTarget.current !== targetMessageId) return;
     const element = scrollRef.current;
     if (!element || element.clientHeight <= 0) return;
-    if (atBottomRef.current) {
+    if (lastReplyId && atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     } else if (savedScrollTopRef.current !== null) {
       element.scrollTop = savedScrollTopRef.current;
     }
-  }, [isActive, hasTargetInReplies, targetMessageId]);
+  }, [isActive, lastReplyId, hasTargetInReplies, targetMessageId]);
 
   useLayoutEffect(() => {
     if (!targetMessageId) {
@@ -559,45 +577,6 @@ export function ThreadPane({
           ) : null}
         </div>
       ) : null}
-      <div className="max-h-60 shrink-0 overflow-y-auto border-b bg-muted/30 px-2 py-2">
-        {rootDeleted ? (
-          <p className="px-2 py-1 text-xs text-muted-foreground">{t("threads.rootDeleted")}</p>
-        ) : (
-          <MessageRow
-            item={{ message: root, isGroupStart: true, isGroupEnd: true, showDateSeparator: false }}
-            mentionUserId={mentionUserId}
-            isOwn={!!currentUserId && root.user_id === currentUserId}
-            canDelete={canModerate || (!!currentUserId && root.user_id === currentUserId)}
-            isEditing={editingId === root.id}
-            editingText={editingText}
-            onEditingTextChange={onEditingTextChange}
-            onStartEdit={() => onStartEdit(root.id, root.content)}
-            onCancelEdit={onCancelEdit}
-            onSaveEdit={onSaveEdit}
-            onRequestDelete={() => onRequestDelete(root.id)}
-            reactions={
-              root.display_data
-                ? (groupReactions(root.display_data.reactions, currentUserId).get(root.id) ?? [])
-                : (reactions.get(root.id) ?? [])
-            }
-            attachments={root.display_data?.attachments ?? attachments?.get(root.id) ?? []}
-            onForward={
-              onForward
-                ? () =>
-                    onForward(
-                      root,
-                      root.display_data?.attachments ?? attachments?.get(root.id) ?? [],
-                    )
-                : undefined
-            }
-            kitchenCatalog={kitchenCatalog}
-            canReact={canReact}
-            onReaction={(emoji) => onReaction(root.id, emoji)}
-            onPickReaction={() => onPickReaction(root.id)}
-          />
-        )}
-      </div>
-
       <div
         ref={scrollRef}
         data-scroll-restoration-id={`thread-scroll:${root.id}`}
@@ -605,16 +584,90 @@ export function ThreadPane({
         onScroll={(event) => {
           const element = event.currentTarget;
           if (!isActive || element.clientHeight <= 0) return;
+          const previousTop = savedScrollTopRef.current;
           savedScrollTopRef.current = element.scrollTop;
-          if (element.scrollTop !== restoredScrollTop.current) {
-            restoredScrollTop.current = null;
-            updateBottomPosition(element);
-          }
-          if (element.scrollTop <= 48 && hasOlder && !isLoadingOlder) {
-            onLoadOlder?.();
+          if (element.scrollTop === restoredScrollTop.current) return;
+          restoredScrollTop.current = null;
+          updateBottomPosition(element);
+
+          // 返信リンクで読み込み範囲内から始めても、上にスクロールしたら一度だけ読み足す。
+          const firstReply = firstReplyRef.current;
+          if (!firstReply || !hasOlder || !onLoadOlder) return;
+          const loadAt = firstReply.offsetTop - element.offsetTop + 48;
+          if (element.scrollTop > loadAt) {
+            requestedBeforeRef.current = undefined;
+          } else if (
+            !isLoadingOlder &&
+            requestedBeforeRef.current !== firstReplyId &&
+            (previousTop === null || previousTop > element.scrollTop)
+          ) {
+            requestedBeforeRef.current = firstReplyId;
+            onLoadOlder();
           }
         }}
       >
+        {rootDeleted ? (
+          <p className="px-2 py-1 text-xs text-muted-foreground">{t("threads.rootDeleted")}</p>
+        ) : null}
+        <ThreadMessageList
+          key={root.id}
+          rootId={root.id}
+          calendar={calendar}
+          onPositionRestored={(element) => {
+            // 復元による scroll イベントで、停止中の末尾追従を再開しない。
+            restoredScrollTop.current = element.scrollTop;
+            if (atBottomRef.current) updateBottomPosition(element);
+          }}
+          firstReplyId={firstReplyId}
+          lastReplyId={lastReplyId}
+        >
+          {items.map((item) => {
+            const { message } = item;
+            const replyCount =
+              message.id === root.id ? 0 : (message.display_data?.reply_count ?? 0);
+            const files = message.display_data?.attachments ?? attachments?.get(message.id) ?? [];
+            return (
+              <div
+                key={message.id}
+                ref={message.id === firstReplyId ? firstReplyRef : undefined}
+                data-message-id={message.id}
+                role="listitem"
+              >
+                <MessageRow
+                  item={item}
+                  highlightRun={targetFlashRun(message.id)}
+                  mentionUserId={mentionUserId}
+                  isOwn={!!currentUserId && message.user_id === currentUserId}
+                  canDelete={canModerate || (!!currentUserId && message.user_id === currentUserId)}
+                  isEditing={editingId === message.id}
+                  editingText={editingText}
+                  onEditingTextChange={onEditingTextChange}
+                  onStartEdit={() => onStartEdit(message.id, message.content)}
+                  onCancelEdit={onCancelEdit}
+                  onSaveEdit={onSaveEdit}
+                  onRequestDelete={() => onRequestDelete(message.id)}
+                  replyCount={replyCount}
+                  onOpenThread={
+                    replyCount > 0 && onOpenThread ? () => onOpenThread(message.id) : undefined
+                  }
+                  reactions={
+                    message.display_data
+                      ? (groupReactions(message.display_data.reactions, currentUserId).get(
+                          message.id,
+                        ) ?? [])
+                      : (reactions.get(message.id) ?? [])
+                  }
+                  attachments={files}
+                  onForward={onForward ? () => onForward(message, files) : undefined}
+                  kitchenCatalog={kitchenCatalog}
+                  canReact={canReact}
+                  onReaction={(emoji) => onReaction(message.id, emoji)}
+                  onPickReaction={() => onPickReaction(message.id)}
+                />
+              </div>
+            );
+          })}
+        </ThreadMessageList>
         {isLoading && replies.length === 0 ? (
           <p className="p-3 text-xs text-muted-foreground">{t("threads.repliesLoading")}</p>
         ) : isOffline && replies.length === 0 ? (
@@ -637,73 +690,7 @@ export function ThreadPane({
           </div>
         ) : replies.length === 0 ? (
           <p className="p-3 text-xs text-muted-foreground">{t("threads.empty")}</p>
-        ) : (
-          <ThreadReplyList
-            key={root.id}
-            calendar={calendar}
-            onPositionRestored={(element) => {
-              // 復元による scroll イベントで、停止中の末尾追従を再開しない。
-              restoredScrollTop.current = element.scrollTop;
-              if (atBottomRef.current) updateBottomPosition(element);
-            }}
-            firstReplyId={replies[0].id}
-            lastReplyId={replies[replies.length - 1].id}
-          >
-            {items.map((item) => (
-              <div key={item.message.id} data-message-id={item.message.id} role="listitem">
-                <MessageRow
-                  item={item}
-                  highlightRun={targetFlashRun(item.message.id)}
-                  mentionUserId={mentionUserId}
-                  isOwn={!!currentUserId && item.message.user_id === currentUserId}
-                  canDelete={
-                    canModerate || (!!currentUserId && item.message.user_id === currentUserId)
-                  }
-                  isEditing={editingId === item.message.id}
-                  editingText={editingText}
-                  onEditingTextChange={onEditingTextChange}
-                  onStartEdit={() => onStartEdit(item.message.id, item.message.content)}
-                  onCancelEdit={onCancelEdit}
-                  onSaveEdit={onSaveEdit}
-                  onRequestDelete={() => onRequestDelete(item.message.id)}
-                  replyCount={item.message.display_data?.reply_count ?? 0}
-                  onOpenThread={
-                    (item.message.display_data?.reply_count ?? 0) > 0 && onOpenThread
-                      ? () => onOpenThread(item.message.id)
-                      : undefined
-                  }
-                  reactions={
-                    item.message.display_data
-                      ? (groupReactions(item.message.display_data.reactions, currentUserId).get(
-                          item.message.id,
-                        ) ?? [])
-                      : (reactions.get(item.message.id) ?? [])
-                  }
-                  attachments={
-                    item.message.display_data?.attachments ??
-                    attachments?.get(item.message.id) ??
-                    []
-                  }
-                  onForward={
-                    onForward
-                      ? () =>
-                          onForward(
-                            item.message,
-                            item.message.display_data?.attachments ??
-                              attachments?.get(item.message.id) ??
-                              [],
-                          )
-                      : undefined
-                  }
-                  kitchenCatalog={kitchenCatalog}
-                  canReact={canReact}
-                  onReaction={(emoji) => onReaction(item.message.id, emoji)}
-                  onPickReaction={() => onPickReaction(item.message.id)}
-                />
-              </div>
-            ))}
-          </ThreadReplyList>
-        )}
+        ) : null}
       </div>
 
       {!readOnly ? (

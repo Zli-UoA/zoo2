@@ -23,6 +23,7 @@ pub const PUBLIC_URL: &str = "ZOOBOT_PUBLIC_URL";
 
 const DEFAULT_HTTP_ADDR: &str = "0.0.0.0:8080";
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
+const DEFAULT_UNSAVED_RETRY: Duration = Duration::from_secs(30);
 /// 資格情報の確認（`GET /auth`）の間隔。アクセストークンは 1 時間なので、確認のついでに更新され、
 /// 更新トークン（30 日）も入れ替わり続ける。
 const DEFAULT_CREDENTIAL_CHECK: Duration = Duration::from_secs(600);
@@ -87,6 +88,9 @@ pub struct Config {
     pub http_addr: SocketAddr,
     pub shutdown_grace: Duration,
     pub credential_check: Duration,
+    /// Zoo で更新したが DB に保存できなかった資格情報の、保存をやり直す間隔（環境変数では変えない。
+    /// テストで短くする）。
+    pub unsaved_retry: Duration,
     pub json_logs: bool,
     /// クライアントからタイムゾーンが届かないときに使う IANA 名（既定 `Asia/Tokyo`）。
     pub default_time_zone: String,
@@ -178,6 +182,7 @@ impl Config {
             http_addr,
             shutdown_grace: seconds(SHUTDOWN_GRACE_SECONDS, DEFAULT_SHUTDOWN_GRACE)?,
             credential_check: seconds(CREDENTIAL_CHECK_SECONDS, DEFAULT_CREDENTIAL_CHECK)?,
+            unsaved_retry: DEFAULT_UNSAVED_RETRY,
             json_logs: get(LOG_FORMAT).is_some_and(|format| format.eq_ignore_ascii_case("json")),
             default_time_zone,
             public_url,

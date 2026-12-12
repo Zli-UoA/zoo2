@@ -6,6 +6,7 @@
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Postgres, Row, Transaction};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zoo_app_sdk::{Credentials, Error as SdkError, TokenExchange, ZooError};
 
@@ -78,6 +79,9 @@ struct Unsaved {
     /// 交換に使った（DB の行にあるはずの）更新トークン。行がこの値のままのときだけ上書きする。
     replaces: String,
     credentials: Credentials,
+    /// DB が使えない間に、Zoo がこの資格情報の更新トークンを拒んだ（401）。以後は Zoo に送らず、
+    /// 保存のときに `rejected_at` を記録する。
+    rejected: bool,
 }
 
 /// bootstrap（Secret）の扱いの結果。
@@ -125,6 +129,18 @@ pub struct Store {
     cipher: Cipher,
     /// Zoo で交換したが保存できていない資格情報。更新と保存のやり直しは、このロックの下で順に行う。
     unsaved: Arc<tokio::sync::Mutex<Option<Unsaved>>>,
+    /// Zoo での交換を始めてから保存（やり直しを含む）を終えるまで持つ。停止のときに、使い切った更新
+    /// トークンの代わりの資格情報を保存し終えるまで待つ（[`Store::wait_for_exchange`]）。
+    exchanging: Arc<tokio::sync::Mutex<()>>,
+    /// 停止を始めた（[`Store::stop_exchanges`]）。このロックを取った後に見て、立っていれば交換を始めない。
+    /// 停止の側は、これを立ててから `exchanging` を待つので、確かめた後に始めた交換は必ず待たれる。
+    stopping: Arc<AtomicBool>,
+    /// `unsaved` が空でないか。`unsaved` を変えるとき（[`Store::put`]）に、ロックの下でそろえる。
+    /// 更新が `unsaved` のロックを持っている間も、待たずに見られる。
+    has_unsaved: Arc<AtomicBool>,
+    /// `unsaved` に合わせて 1・0 にするゲージ（`zoobot_credentials_unsaved`）。保存のどの経路でも
+    /// 同じ場所で変えるので、保存できた後に 1 のまま残らない。
+    unsaved_gauge: Option<prometheus::IntGauge>,
 }
 
 impl std::fmt::Debug for Store {
@@ -145,12 +161,33 @@ impl Store {
             pool,
             cipher,
             unsaved: Arc::default(),
+            exchanging: Arc::default(),
+            stopping: Arc::default(),
+            has_unsaved: Arc::default(),
+            unsaved_gauge: None,
         })
     }
 
     /// リマインダーなど、同じ DB を使う機能の接続プール。
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// 保存できていない資格情報の有無を、このゲージにも反映する。
+    pub fn with_unsaved_gauge(mut self, gauge: prometheus::IntGauge) -> Self {
+        gauge.set(i64::from(self.has_unsaved.load(Ordering::SeqCst)));
+        self.unsaved_gauge = Some(gauge);
+        self
+    }
+
+    /// `unsaved` を変える（`unsaved` のロックを持ったまま呼ぶ）。有無の印とゲージもそろえる。
+    fn put(&self, slot: &mut Option<Unsaved>, value: Option<Unsaved>) {
+        let present = value.is_some();
+        *slot = value;
+        self.has_unsaved.store(present, Ordering::SeqCst);
+        if let Some(gauge) = &self.unsaved_gauge {
+            gauge.set(i64::from(present));
+        }
     }
 
     pub fn cipher(&self) -> &Cipher {
@@ -271,12 +308,52 @@ impl Store {
     }
 
     /// Zoo で交換したが保存できていない資格情報（あれば）。DB の値は交換済みで使えないので、こちらを使う。
+    /// Zoo が拒んだもの（[`Store::unsaved_rejected`]）は返さない。
     pub async fn unsaved_credentials(&self) -> Option<Credentials> {
         self.unsaved
             .lock()
             .await
             .as_ref()
+            .filter(|unsaved| !unsaved.rejected)
             .map(|unsaved| unsaved.credentials.clone())
+    }
+
+    /// 以後、Zoo での交換を始めない（停止のとき）。行ロックの待ちなど、交換の前にいる更新は、待ちの後に
+    /// 交換をせずに失敗する（Zoo に要求を送らないので、更新トークンは使い切らない）。
+    pub fn stop_exchanges(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Zoo での交換を始めた更新があれば、その保存（やり直しを含む）が終わるまで待つ。交換を始める前の
+    /// 更新（行ロックの待ちなど）は待たない。[`Store::stop_exchanges`] の後に呼ぶと、以後の交換は無い。
+    pub async fn wait_for_exchange(&self) {
+        drop(self.exchanging.lock().await);
+    }
+
+    /// 交換を始める。停止を始めていれば始めず、エラーを返す。返したガードを、保存を終えるまで持つ。
+    async fn begin_exchange(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, SdkError> {
+        let guard = self.exchanging.lock().await;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(SdkError::RefreshWith(
+                "zoobot is stopping; the app credentials were not exchanged".into(),
+            ));
+        }
+        Ok(guard)
+    }
+
+    /// 保存できていない資格情報があるか（`unsaved` のロックを待たずに見る。更新や保存のやり直しが
+    /// ロックを持っている間も、その時点の有無を返す）。
+    pub fn has_unsaved(&self) -> bool {
+        self.has_unsaved.load(Ordering::SeqCst)
+    }
+
+    /// 保存できていない資格情報を、Zoo が拒んだ（新しい bootstrap が要る）か。
+    pub async fn unsaved_rejected(&self) -> bool {
+        self.unsaved
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|unsaved| unsaved.rejected)
     }
 
     /// 保存できていない資格情報があれば、保存をやり直す。DB の行が交換に使った資格情報のままなら、
@@ -288,7 +365,7 @@ impl Store {
             return Ok(Flushed::Nothing);
         };
         let flushed = self.save_unsaved(pending).await?;
-        *unsaved = None;
+        self.put(&mut unsaved, None);
         Ok(flushed)
     }
 
@@ -301,6 +378,13 @@ impl Store {
         let flushed = match self.lock(&mut tx).await? {
             Some(stored) if stored.credentials.refresh_token == unsaved.replaces => {
                 self.write(&mut tx, &unsaved.credentials).await?;
+                if unsaved.rejected {
+                    sqlx::query(
+                        "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 Flushed::Saved
             }
             _ => Flushed::Superseded,
@@ -341,20 +425,42 @@ impl Store {
         // 前の更新で保存できなかった資格情報があれば、先に保存する。DB の値は交換済みで使えない。
         if let Some(pending) = unsaved.clone() {
             match self.save_unsaved(&pending).await {
-                Ok(_) => *unsaved = None,
+                Ok(_) => self.put(&mut unsaved, None),
                 Err(error) => {
                     tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
                     // DB が使えないまま。メモリの資格情報で更新を続ける（保存先の行は変わっていない）。
+                    // Zoo が拒んだ後は、同じ更新トークンを送り直さない。
+                    if pending.rejected {
+                        return Err(rejected());
+                    }
                     if pending.credentials.access_token != stale.access_token {
                         return Ok((pending.credentials, Refreshed::Adopted));
                     }
-                    let credentials = exchange
-                        .exchange(&pending.credentials.refresh_token)
-                        .await?;
-                    *unsaved = Some(Unsaved {
-                        replaces: pending.replaces,
-                        credentials: credentials.clone(),
-                    });
+                    let _exchanging = self.begin_exchange().await?;
+                    let credentials =
+                        match exchange.exchange(&pending.credentials.refresh_token).await {
+                            Ok(credentials) => credentials,
+                            Err(error) => {
+                                if error.status() == Some(401) {
+                                    self.put(
+                                        &mut unsaved,
+                                        Some(Unsaved {
+                                            rejected: true,
+                                            ..pending
+                                        }),
+                                    );
+                                }
+                                return Err(error);
+                            }
+                        };
+                    self.put(
+                        &mut unsaved,
+                        Some(Unsaved {
+                            replaces: pending.replaces,
+                            credentials: credentials.clone(),
+                            rejected: false,
+                        }),
+                    );
                     return Ok((credentials, Refreshed::Unsaved));
                 }
             }
@@ -370,6 +476,8 @@ impl Store {
             tx.commit().await.map_err(|e| failed(e.into()))?;
             return Ok((stored.credentials, Refreshed::Adopted));
         }
+        // 停止を始めていれば、交換せずに返す（トランザクションは捨てて、行は変えない）。
+        let _exchanging = self.begin_exchange().await?;
         match exchange.exchange(&stored.credentials.refresh_token).await {
             Ok(credentials) => {
                 let saved = match self.write(&mut tx, &credentials).await {
@@ -387,6 +495,7 @@ impl Store {
                 let pending = Unsaved {
                     replaces: stored.credentials.refresh_token,
                     credentials: credentials.clone(),
+                    rejected: false,
                 };
                 for delay in SAVE_RETRY_DELAYS {
                     tokio::time::sleep(delay).await;
@@ -397,17 +506,35 @@ impl Store {
                         }
                     }
                 }
-                *unsaved = Some(pending);
+                self.put(&mut unsaved, Some(pending));
                 Ok((credentials, Refreshed::Unsaved))
             }
             Err(error) if error.status() == Some(401) => {
-                sqlx::query(
+                let recorded = match sqlx::query(
                     "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
                 )
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| failed(e.into()))?;
-                tx.commit().await.map_err(|e| failed(e.into()))?;
+                {
+                    Ok(_) => tx.commit().await,
+                    Err(error) => {
+                        let _ = tx.rollback().await;
+                        Err(error)
+                    }
+                };
+                // 記録できなくても、拒否はメモリに残して同じ更新トークンを送り直さない。DB が直ったら、
+                // 行がこの更新トークンのままなら拒否を記録する（[`Store::flush_unsaved`]）。
+                if let Err(db) = recorded {
+                    tracing::warn!(error = %db, "zoobot could not record that Zoo rejected its app credentials; keeping it in memory");
+                    self.put(
+                        &mut unsaved,
+                        Some(Unsaved {
+                            replaces: stored.credentials.refresh_token.clone(),
+                            credentials: stored.credentials,
+                            rejected: true,
+                        }),
+                    );
+                }
                 Err(error)
             }
             // 通信の失敗などはロールバックして（行は変えずに）そのまま返す。
