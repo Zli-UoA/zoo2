@@ -1138,12 +1138,12 @@ async fn blocking_cancels_fires_waiting_for_a_retry() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     assert_eq!(fires.len(), 1);
-    assert!(!store.cancel_if_blocked(&fires[0]).await.unwrap());
+    assert!(!store.skip_before_post(&fires[0]).await.unwrap());
     sqlx::query("INSERT INTO reminder_blocks (user_id, blocked_user_id) VALUES ('bob', 'alice')")
         .execute(store.pool())
         .await
         .unwrap();
-    assert!(store.cancel_if_blocked(&fires[0]).await.unwrap());
+    assert!(store.skip_before_post(&fires[0]).await.unwrap());
     assert_eq!(fire_state(&store, claimed.id).await, "cancelled");
     // 取り消した発火は、投稿の結果で上書きしない。
     store.fire_posted(&fires[0]).await.unwrap();
@@ -1680,4 +1680,117 @@ async fn channel_reminders_need_neither_channels_read_nor_the_bot_dm() {
             .any(|b| b.contains("リマインダー #1") && b.contains("参加していないと届きません")),
         "{responses:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn claimed_fires_are_not_posted_after_completion_or_deletion() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .expect(0)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let limits = Limits::default();
+    let completed = new("alice", past(5));
+    let mut deleted = new("alice", past(5));
+    deleted.source_event_id = Some("e-deleted".into());
+    let mut channel = new("alice", past(5));
+    channel.source_event_id = Some("e-channel".into());
+    channel.kind = TargetKind::Channel;
+    channel.target_user_id = None;
+    channel.target_channel_id = Some("general".into());
+    for r in [&completed, &deleted, &channel] {
+        store.create(r, &limits).await.unwrap();
+    }
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    // 同じバッチで取り出した後（前の投稿を待つ間）に、完了・削除された。
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires.len(), 3);
+    store.complete(completed.id).await.unwrap();
+    store.delete(deleted.id).await.unwrap();
+    sqlx::query(
+        "UPDATE reminder_fires SET state = 'cancelled', finished_at = now() WHERE reminder_id = $1",
+    )
+    .bind(channel.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for fire in &fires {
+        fire::post(&bot, &app, fire).await.unwrap();
+    }
+    assert_eq!(fire_state(&store, completed.id).await, "cancelled");
+    assert_eq!(fire_state(&store, channel.id).await, "cancelled");
+    server.verify().await;
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn shortcuts_keep_the_message_id_as_zoo_stored_it() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // Zoo は大文字・ハイフンなしの UUID も、受け取った表記のまま保存する。
+    let message = "0E2F6C2A9B7D4E5F8A1B2C3D4E5F6A7B";
+    let channel = "AB1C2D3E-4F50-4612-8734-95A6B7C8D9E0";
+    bot.handle(
+        &app,
+        &event(
+            "shortcut.invoked",
+            "alice",
+            channel,
+            json!({ "name": "remind_me", "message": {
+                "id": message, "channel_id": channel, "user_id": "bob",
+                "created_at": "2026-12-13T00:00:00Z", "link": "/channels/x"
+            }}),
+        ),
+    )
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let link = format!("/channels/{channel}?message={message}");
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.url.path() == "/api/apps/v1/messages"
+                && String::from_utf8_lossy(&r.body).contains(&link)),
+        "the choice message links to the original id"
+    );
+    let choice: Value = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/components"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .unwrap();
+    let choice = choice["components"][0]["components"][1]["custom_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    bot.handle(
+        &app,
+        &event(
+            "action.invoked",
+            "alice",
+            "dm-alice",
+            json!({ "action_id": choice, "message_id": "m1", "client_timezone": "Asia/Tokyo" }),
+        ),
+    )
+    .await
+    .unwrap();
+    let list = store.list_active("alice", 10).await.unwrap();
+    assert_eq!(list[0].content, format!("[このメッセージ]({link})"));
+    assert_eq!(list[0].source_message_id.as_deref(), Some(message));
+    assert_eq!(list[0].source_channel_id.as_deref(), Some(channel));
 }

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! /remind [me|here|@user] <本文> <日時> 作成（日時は末尾。宛先を省くと自分）
-//! /remind list                           一覧
+//! /remind list [ページ]                 一覧
 //! /remind done <番号>                    完了
 //! /remind snooze <番号> <日時>           スヌーズ（次の 1 回だけ）
 //! /remind delete <番号>                  削除
@@ -20,7 +20,8 @@ use super::model::Target;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
-    List,
+    /// ページ（1 から）。
+    List(u32),
     Done(u32),
     Snooze {
         number: u32,
@@ -96,8 +97,13 @@ pub fn parse(text: &str) -> Command {
     if is(word, HELP) && rest.is_empty() {
         return Command::Help;
     }
-    if is(word, LIST) && rest.is_empty() {
-        return Command::List;
+    if is(word, LIST) {
+        if rest.is_empty() {
+            return Command::List(1);
+        }
+        if let Some(page) = only_number(rest) {
+            return Command::List(page);
+        }
     }
     if is(word, DONE)
         && let Some(n) = only_number(rest)
@@ -182,8 +188,9 @@ mod tests {
         assert_eq!(parse(""), Command::Help);
         assert_eq!(parse("help"), Command::Help);
         assert_eq!(parse("ヘルプ"), Command::Help);
-        assert_eq!(parse("list"), Command::List);
-        assert_eq!(parse(" 一覧 "), Command::List);
+        assert_eq!(parse("list"), Command::List(1));
+        assert_eq!(parse(" 一覧 "), Command::List(1));
+        assert_eq!(parse("list 2"), Command::List(2));
         assert_eq!(parse("done 3"), Command::Done(3));
         assert_eq!(parse("完了 #12"), Command::Done(12));
         assert_eq!(parse("完了 ３"), Command::Done(3));

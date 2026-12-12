@@ -1018,19 +1018,24 @@ impl ReminderStore {
         Ok(())
     }
 
-    /// 投稿の直前に、受け取る人が作成者をブロックしていないかを確かめる。ブロックしていれば発火を
-    /// 取り消す。取り消した（または、ブロックのトランザクションで取り消し済みの）とき true。
-    pub async fn cancel_if_blocked(&self, fire: &Fire) -> Result<bool, sqlx::Error> {
-        let Some(target) = fire.target_user_id.as_deref() else {
-            return Ok(false);
+    /// 投稿の直前に、この発火を投稿してよいかを確かめる。投稿しないとき true。
+    ///
+    /// 取り出した後（同じバッチの前の投稿を待つ間など）に、完了（`cancelled`）・削除（行が無い）・
+    /// 投稿済みになったものは投稿しない。メンバー宛てで、受け取る人が作成者をブロックしていれば、
+    /// ここで取り消す。主キーで 1 行と、ブロックの主キーで 1 行を見るだけ。
+    pub async fn skip_before_post(&self, fire: &Fire) -> Result<bool, sqlx::Error> {
+        let target = match fire.kind {
+            TargetKind::User => fire.target_user_id.as_deref(),
+            _ => None,
         };
         sqlx::query_scalar(concat!(
             "WITH c AS (UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'blocked' ",
-            "WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            "WHERE $3::text IS NOT NULL AND reminder_id = $1 AND state = 'pending' AND fire_at = ",
             ts!("$2"),
             " AND EXISTS (SELECT 1 FROM reminder_blocks WHERE user_id = $3 AND blocked_user_id = $4) RETURNING 1) ",
-            "SELECT EXISTS (SELECT 1 FROM c) OR EXISTS (SELECT 1 FROM reminder_fires WHERE reminder_id = $1 ",
-            "AND state = 'cancelled' AND fire_at = ",
+            // 同じ文の中では、外側の SELECT は更新の前の行を見る（取り消したものは c で分かる）。
+            "SELECT EXISTS (SELECT 1 FROM c) OR NOT EXISTS (SELECT 1 FROM reminder_fires WHERE reminder_id = $1 ",
+            "AND state = 'pending' AND fire_at = ",
             ts!("$2"),
             ")"
         ))

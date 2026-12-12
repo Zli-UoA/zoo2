@@ -1,7 +1,7 @@
 //! 利用者に見せる文と部品（純粋な関数）。日時は必ず年・月・日・曜日を出す。
 
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use uuid::Uuid;
 use zoo_app_sdk::components::{ActionRow, Button, Component, TextDisplay, button_style};
 use zoo_app_sdk::{Document, plain};
@@ -19,7 +19,7 @@ pub const HELP: &str = "\
 - `/remind me 資料を送る 明日 9時` … 自分に（Bot との DM に届きます。`me` は省けます）
 - `/remind here 水やり 毎日 9時` … このチャンネルに
 - `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
-- `/remind list` … 一覧（番号付き）
+- `/remind list` … 一覧（番号付き。長いときは `/remind list 2` で続き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
 - `/remind snooze 3 30分後` … 次の 1 回だけずらす
 - `/remind tz Asia/Tokyo` … タイムゾーンを決める（`/remind tz reset` で端末に合わせる）
@@ -59,44 +59,90 @@ pub fn created(
     lines.join("\n")
 }
 
-/// 一覧。
-pub fn list(reminders: &[Reminder], tz: &TimeZone, now: Timestamp) -> String {
+/// Zoo の 1 つの文字の部品（一時メッセージ・ボタンを置き換える行）の上限（文字数）。
+pub const MAX_TEXT_CHARS: usize = 4000;
+
+/// 一覧の 1 ページの文字数の目安（見出しと続きの案内を足しても `MAX_TEXT_CHARS` に収める）。
+const LIST_PAGE_CHARS: usize = 3600;
+
+/// `max` 文字に収める（超えるなら切って「…」を付ける）。
+pub fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// 一覧の `page` ページ目（1 から）。1 ページは `MAX_TEXT_CHARS` 文字に収め（DM に送れず一時メッセージで
+/// 返すときも、上限で断られない）、続きがあれば `/remind list <次のページ>` を案内する。
+pub fn list(reminders: &[Reminder], tz: &TimeZone, now: Timestamp, page: u32) -> String {
     if reminders.is_empty() {
         return "有効なリマインダーはありません。".into();
     }
     let now = in_zone(now, tz);
-    let mut lines = vec![format!("有効なリマインダー（{} 件）", reminders.len())];
-    for r in reminders {
-        let when = r
-            .due_at
-            .map(|t| format_short(&in_zone(t, tz), &now))
-            .unwrap_or_else(|| "—".into());
-        // 規則どおりの次回があるときだけ繰り返しと出す（完了済みを 1 回だけスヌーズで戻したものは
-        // `next_fire_at` が NULL で、あと 1 回だけ）。
-        let repeat = r
-            .rule
-            .as_ref()
-            .filter(|_| r.next_fire_at.is_some())
-            .and_then(|s| s.to_recurrence())
-            .map(|rec| format!(" [{}]", describe_rule(&rec)))
-            .unwrap_or_default();
-        let snoozed = if r.snoozed_until.is_some() {
-            "（スヌーズ中）"
-        } else {
-            ""
-        };
-        let label = match r.kind {
-            TargetKind::SelfDm => "自分".to_owned(),
-            TargetKind::Channel => "チャンネル".to_owned(),
-            TargetKind::User => "メンバー".to_owned(),
-        };
-        lines.push(format!(
-            "#{} {when}{snoozed}{repeat} → {label}: {}",
-            r.number,
-            plain(&summary(&r.content, 60))
-        ));
+    let lines: Vec<String> = reminders.iter().map(|r| list_line(r, tz, &now)).collect();
+    // 行を順に詰めてページに分ける（1 行は本文を 60 文字に切るので、1 ページに必ず 1 行以上入る）。
+    let mut pages: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut used = 0;
+    for line in &lines {
+        let n = line.chars().count() + 1;
+        if used + n > LIST_PAGE_CHARS && !pages.last().is_some_and(Vec::is_empty) {
+            pages.push(Vec::new());
+            used = 0;
+        }
+        used += n;
+        pages.last_mut().expect("a page").push(line);
     }
-    lines.join("\n")
+    let total = pages.len();
+    let index = (page.max(1) as usize).min(total) - 1;
+    let mut out = if total == 1 {
+        vec![format!("有効なリマインダー（{} 件）", reminders.len())]
+    } else {
+        vec![format!(
+            "有効なリマインダー（{} 件、{}/{} ページ）",
+            reminders.len(),
+            index + 1,
+            total
+        )]
+    };
+    out.extend(pages[index].iter().map(|l| (*l).to_owned()));
+    if index + 1 < total {
+        out.push(format!("続き: `/remind list {}`", index + 2));
+    }
+    fit(&out.join("\n"), MAX_TEXT_CHARS)
+}
+
+fn list_line(r: &Reminder, tz: &TimeZone, now: &Zoned) -> String {
+    let when = r
+        .due_at
+        .map(|t| format_short(&in_zone(t, tz), now))
+        .unwrap_or_else(|| "—".into());
+    // 規則どおりの次回があるときだけ繰り返しと出す（完了済みを 1 回だけスヌーズで戻したものは
+    // `next_fire_at` が NULL で、あと 1 回だけ）。
+    let repeat = r
+        .rule
+        .as_ref()
+        .filter(|_| r.next_fire_at.is_some())
+        .and_then(|s| s.to_recurrence())
+        .map(|rec| format!(" [{}]", describe_rule(&rec)))
+        .unwrap_or_default();
+    let snoozed = if r.snoozed_until.is_some() {
+        "（スヌーズ中）"
+    } else {
+        ""
+    };
+    let label = match r.kind {
+        TargetKind::SelfDm => "自分",
+        TargetKind::Channel => "チャンネル",
+        TargetKind::User => "メンバー",
+    };
+    format!(
+        "#{} {when}{snoozed}{repeat} → {label}: {}",
+        r.number,
+        plain(&summary(&r.content, 60))
+    )
 }
 
 /// 発火の本文（確定時に決めて保存する）。
@@ -219,12 +265,13 @@ pub const SHORTCUT_CHOICES: &[(&str, &str, &str)] = &[
     ("nw", "来週月曜 9時", "来週月曜 9時"),
 ];
 
-pub fn shortcut_buttons(message: Uuid, channel: Uuid) -> Document {
+/// ショートカットの選択肢。ID はイベントの表記のまま入れる（Zoo は表記を正規化しない）。
+pub fn shortcut_buttons(message: &str, channel: &str) -> Document {
     let buttons = SHORTCUT_CHOICES
         .iter()
         .map(|(key, label, _)| {
             button(
-                &format!("rs:{key}:{}:{}", message.simple(), channel.simple()),
+                &format!("rs:{key}:{message}:{channel}"),
                 label,
                 button_style::PRIMARY,
             )
@@ -412,7 +459,11 @@ mod tests {
                 .to_json()
                 .contains("rm:block")
         );
-        let shortcut = shortcut_buttons(Uuid::from_u128(1), Uuid::from_u128(2));
+        // 最も長い表記（ハイフン付き 36 文字）でも、custom_id の上限に収まる。
+        let shortcut = shortcut_buttons(
+            "AAAAAAAA-0000-0000-0000-000000000001",
+            "BBBBBBBB-0000-0000-0000-000000000002",
+        );
         shortcut
             .validate(zoo_app_sdk::components::Context::AppMessage)
             .unwrap();
@@ -429,12 +480,12 @@ mod tests {
     fn lists_show_the_date_weekday_and_number() {
         let now: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
         let tz = TimeZone::get("Asia/Tokyo").unwrap();
-        let text = list(&[reminder(TargetKind::SelfDm)], &tz, now);
+        let text = list(&[reminder(TargetKind::SelfDm)], &tz, now, 1);
         assert!(
             text.contains("#3 12/14(月) 09:00 → 自分: 資料を送る"),
             "{text}"
         );
-        assert_eq!(list(&[], &tz, now), "有効なリマインダーはありません。");
+        assert_eq!(list(&[], &tz, now, 1), "有効なリマインダーはありません。");
     }
 
     #[test]
@@ -447,12 +498,59 @@ mod tests {
         };
         let mut r = reminder(TargetKind::SelfDm);
         r.rule = Some(super::super::model::StoredRule::from_recurrence(rec));
-        assert!(list(std::slice::from_ref(&r), &tz, now).contains("[毎日"));
+        assert!(list(std::slice::from_ref(&r), &tz, now, 1).contains("[毎日"));
         // 完了済みを 1 回だけスヌーズで戻したもの: 規則どおりの次回は無く、あと 1 回だけ。
         r.next_fire_at = None;
         r.snoozed_until = r.due_at;
-        let text = list(&[r], &tz, now);
+        let text = list(&[r], &tz, now, 1);
         assert!(!text.contains("毎日"), "{text}");
         assert!(text.contains("（スヌーズ中）"), "{text}");
+    }
+
+    /// 本文の長いものが多くても、1 ページは一時メッセージの上限に収まり、続きのページで全部を見られる。
+    #[test]
+    fn long_lists_are_paged_within_the_text_limit() {
+        let now: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let rows: Vec<Reminder> = (1..=100)
+            .map(|n| {
+                let mut r = reminder(TargetKind::Channel);
+                r.number = n;
+                // `plain` でエスケープされる記号を含む 60 文字の本文。
+                r.content = "*_`[".repeat(15);
+                r
+            })
+            .collect();
+        let first = list(&rows, &tz, now, 1);
+        let total: usize = first
+            .lines()
+            .next()
+            .and_then(|h| h.split('/').nth(1))
+            .and_then(|t| t.split(' ').next())
+            .and_then(|t| t.parse().ok())
+            .unwrap();
+        assert!(total > 1, "{first}");
+        let mut seen = Vec::new();
+        for page in 1..=total as u32 {
+            let text = list(&rows, &tz, now, page);
+            assert!(text.chars().count() <= MAX_TEXT_CHARS, "page {page}");
+            assert!(!text.ends_with('…'), "page {page} was cut");
+            assert_eq!(
+                text.contains(&format!("`/remind list {}`", page + 1)),
+                (page as usize) < total
+            );
+            seen.extend(
+                text.lines()
+                    .filter_map(|l| l.strip_prefix('#'))
+                    .filter_map(|l| l.split(' ').next()?.parse::<i32>().ok()),
+            );
+        }
+        assert_eq!(seen, (1..=100).collect::<Vec<_>>());
+        // 範囲の外は最後のページ。
+        assert_eq!(
+            list(&rows, &tz, now, 99),
+            list(&rows, &tz, now, total as u32)
+        );
+        assert_eq!(fit("あいう", 2), "あ…");
     }
 }

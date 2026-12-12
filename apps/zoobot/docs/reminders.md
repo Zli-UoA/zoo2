@@ -20,7 +20,7 @@ manifest（標準 App の seed）には、`commands:read`・`ui:write`・`dm:wri
 
 ```text
 /remind [me|here|@user] <本文> <日時> 作成（日時は末尾。宛先を省くと自分）
-/remind list                           有効なものの一覧（番号順）
+/remind list [ページ]                  有効なものの一覧（番号順。1 ページは 4,000 文字以内）
 /remind done <番号>                    完了
 /remind snooze <番号> <日時>           日時だけを書く。次の 1 回だけずらす（完了済みなら、その 1 回だけ有効に戻す）
 /remind delete <番号>                  削除
@@ -38,7 +38,7 @@ manifest（標準 App の seed）には、`commands:read`・`ui:write`・`dm:wri
 - 本文は 1〜1000 文字です。
 - 作成の確認には、必ず日付と曜日を出します（`日時: 2026年12月14日(月) 09:00`）。繰り返しは規則（`毎週月・水曜 10:00`）と次の 3 回、加えてタイムゾーンを出します。
 - 完了（コマンド・ボタン）は、同じトランザクションで、その行の未投稿の発火（再試行待ちを含む）を `cancelled` にします（完了の返事の後に通知が届かない）。期限で自動的に完了する 1 回の予定は、その回を投稿します。
-- 一覧は、規則どおりの次回があるときだけ繰り返しの規則を出します（完了済みを 1 回だけスヌーズで戻したものは、あと 1 回だけなので出さない）。
+- 一覧は 1 ページを 4,000 文字以内にし（DM に送れず一時メッセージで返すときも上限で断られない）、続きがあれば `/remind list 2` のように案内します。規則どおりの次回があるときだけ繰り返しの規則を出します（完了済みを 1 回だけスヌーズで戻したものは、あと 1 回だけなので出さない）。
 - スヌーズ（コマンド・ボタン）は、有効なものなら規則どおりの回を変えずに次の 1 回を足します。完了済みのものは、その 1 回だけ有効に戻します。繰り返しの規則は再開しない（`next_fire_at` を NULL にする）ので、古い規則の回がすぐに発火することはなく、発火したらまた完了になります。戻すときは、作成と同じ advisory lock の中で、有効な件数（100）と、メンバー宛てならブロック・送る側（20）・受け取る側（50）の上限を確かめ直し、超えるなら戻しません。
 
 ### 宛先
@@ -81,14 +81,14 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 
 ## ショートカット
 
-メッセージショートカットのイベントには本文が無く、メッセージの ID・チャンネル・作成者・リンクだけがあります。zoobot も本文を読まず、DM に「このメッセージをいつ知らせますか」とリンクと選択肢のボタンを出し、選ぶと本文が `[このメッセージ](<リンク>)` の自分宛てのリマインダーを作ります。リンクは `ZOOBOT_PUBLIC_URL` があれば絶対 URL、無ければ相対パス（`/channels/…?message=…`）です。Android・TUI は絶対 URL だけをリンクにするので、本番では `ZOOBOT_PUBLIC_URL`（Zoo の公開 URL）を設定します。未設定なら起動時に警告を出します。ボタンの `custom_id` に、メッセージとチャンネルの ID を入れます（Zoo は `custom_id` を保存したドキュメントと照らすので、書き換えられない）。
+メッセージショートカットのイベントには本文が無く、メッセージの ID・チャンネル・作成者・リンクだけがあります。zoobot も本文を読まず、DM に「このメッセージをいつ知らせますか」とリンクと選択肢のボタンを出し、選ぶと本文が `[このメッセージ](<リンク>)` の自分宛てのリマインダーを作ります。リンクは `ZOOBOT_PUBLIC_URL` があれば絶対 URL、無ければ相対パス（`/channels/…?message=…`）です。Android・TUI は絶対 URL だけをリンクにするので、本番では `ZOOBOT_PUBLIC_URL`（Zoo の公開 URL）を設定します。未設定なら起動時に警告を出します。ボタンの `custom_id` に、メッセージとチャンネルの ID を入れます（Zoo は `custom_id` を保存したドキュメントと照らすので、書き換えられない）。メッセージとチャンネルの ID は、イベントの表記のまま（大文字・ハイフンなしも）リンクと選択肢のボタンに使います（Zoo は ID の表記を正規化せずに保存するため）。
 
 ## 発火
 
 ### 2 段の処理
 
 1. **確定**: 期限の来た `reminders`（`status = 'active' AND due_at <= now`）を `FOR UPDATE SKIP LOCKED` で最大 100 行取り、行ごとに `reminder_fires` への INSERT（`ON CONFLICT DO NOTHING`）と、次回（`next_fire_at`）・スヌーズ・状態の更新を、1 つのトランザクションで行います。本文（`rendered_content`）とメッセージ ID は、ここで決めて保存します。止まっていて過ぎた回は、まとめて 1 回にし、次回は今より後にします（遅れが 10 分を超えたら「… の予定でした」を添える）。
-2. **投稿**: `reminder_fires` の `pending` で `next_attempt_at <= now` のものを `FOR UPDATE SKIP LOCKED` で最大 20 行取り、リース（2 分）を `next_attempt_at` に入れてから投稿します。成功したら `posted`。試行の回数（`attempts`）は、投稿を試して結果が出たとき（成功・失敗）に数えます。取り出した後、停止で投稿しなかったものは数えません。
+2. **投稿**: `reminder_fires` の `pending` で `next_attempt_at <= now` のものを `FOR UPDATE SKIP LOCKED` で最大 20 行取り、リース（2 分）を `next_attempt_at` に入れてから投稿します。各投稿を始める直前に、発火の行がまだあり `pending` かを主キーで確かめ、取り出した後（同じバッチの前の投稿を待つ間など）に完了・削除されたものは投稿しません（メンバー宛ては、ブロックもここで確かめて取り消す）。成功したら `posted`。試行の回数（`attempts`）は、投稿を試して結果が出たとき（成功・失敗）に数えます。取り出した後、停止で投稿しなかったものは数えません。
 
 メッセージ ID は `reminder_id` と予定の時刻から決める UUID v5 で、本文も確定時に保存したものを送るので、リースが切れて試し直しても、Zoo は同じ ID・同じ内容の再送として既存のメッセージを返します（409 にならない。`backend/src/routes/messages.rs` の冪等の判定）。DM 宛ての投稿先チャンネルは最初の試行で保存し、再試行でも同じチャンネルに送ります。保存した DM への投稿が 403・404 なら、DM を開き直して 1 回だけ送り直し、発火の行の投稿先とメッセージ ID（前の ID と新しいチャンネルから UUID v5 で決める）を新しいものに移します。その後の再試行も、新しいチャンネルに同じ ID で送ります。
 
@@ -149,7 +149,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 作成・スヌーズ: ブロック | `(user_id, blocked_user_id)` | 主キー | 1 行 |
 | 作成: 番号 | `zoobot_users` の `last_reminder_number` を `INSERT … ON CONFLICT DO UPDATE`（`max(number)` と比べる） | 主キー・`reminders_number_key` を逆順 | 1 行＋1 行 |
 | ブロック: 未投稿の発火の取り消し | `reminders (target_user_id, creator_id, kind='user')` と `reminder_fires` を主キーで結合、`state='pending'` | `reminders_target_user (target_user_id, creator_id)`・`reminder_fires` の主キー | その作成者からその人宛ての行（完了済みを含む、`≤ R_u`）。プランナーが pending の索引から引く計画を選んだときは、そのときの pending の行数 |
-| 投稿の直前のブロックの確認・いまの許可 | 主キー | 主キー | 1 行 |
+| 投稿の直前の確認（発火がまだ `pending` か、メンバー宛てはブロック）・いまの許可 | 主キー | 主キー | 1 行 |
 | 一覧 | `creator_id AND active ORDER BY number LIMIT 100` | `reminders_active_by_creator` | 100 行 |
 | 完了（未投稿の発火の取り消しを含む） | 主キーで 1 行、`reminder_fires` は `reminder_id = $1 AND state = 'pending'` | 主キー・`reminder_fires` の主キーの先頭 | 1 行＋その行の発火 `F_r`（保持期間の中の数） |
 | 番号・ID で引く・完了・スヌーズ | `(creator_id, number)`・`id` | 一意索引・主キー | 1 行 |
@@ -184,7 +184,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 取り出し（停止明け、期限の来た pending 20,000 行） | 同上（20 行で止まる） | 565 | 566 |
 | 番号の発行（`heavy`） | `zoobot_users` の主キー・`reminders_number_key` | 11 | 11 |
 | ブロック: 未投稿の発火の取り消し（`target` ← `heavy`） | 300k は `reminder_fires_pending` から、1M は `reminders_target_user`（1,525 行）から | 77 | 6,201 |
-| 投稿の直前のブロックの確認 | 主キー | 10 | 10 |
+| 投稿の直前の確認（`pending` とブロック） | 主キー | 10 | 10 |
 | 次の時刻 | 2 つの索引の先頭 | 6 | 7 |
 | 冪等・番号・ID で引く | 一意索引 | 4 | 4 |
 | 有効な件数（`heavy`、100 行） | `reminders_active_by_creator`（Index Only） | 6 | 7 |

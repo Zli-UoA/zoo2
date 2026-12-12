@@ -188,8 +188,9 @@ pub fn backoff_seconds(attempts: i32) -> i64 {
 pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
     let store = reminders.store();
     let metrics = reminders.metrics();
-    // 受け取る人が作成者をブロックした後は、再試行待ちのものも届けない。
-    if fire.kind == TargetKind::User && store.cancel_if_blocked(fire).await? {
+    // 取り出した後に完了・削除されたもの、受け取る人が作成者をブロックしたものは届けない（どの宛先でも、
+    // 投稿を始める直前に確かめる）。
+    if store.skip_before_post(fire).await? {
         metrics
             .reminder_fires
             .with_label_values(&["cancelled"])

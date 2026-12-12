@@ -265,7 +265,12 @@ impl Reminders {
                 );
                 // DM に送れなくても、コマンドを実行したチャンネルに一時メッセージで結果を出す（任意）。
                 if let Some(path) = event.data_str("response_path")
-                    && let Err(error) = app.respond(path, &render::status(text)).await
+                    && let Err(error) = app
+                        .respond(
+                            path,
+                            &render::status(&render::fit(text, render::MAX_TEXT_CHARS)),
+                        )
+                        .await
                 {
                     tracing::debug!(
                         status = error.status().unwrap_or(0),
@@ -360,9 +365,9 @@ impl Reminders {
             |text: String| async move { self.reply(app, event, actor, "reply", &text, None).await };
         match command {
             Command::Help => reply(render::HELP.to_owned()).await,
-            Command::List => {
+            Command::List(page) => {
                 let list = self.store.list_active(actor, self.settings.limits.active_per_creator).await?;
-                reply(render::list(&list, &zone.tz, now)).await
+                reply(render::list(&list, &zone.tz, now, page)).await
             }
             Command::Done(n) => match self.store.by_number(actor, n as i32).await? {
                 Some(r) if self.store.complete(r.id).await? => reply(format!("✅ #{n} を完了にしました。")).await,
@@ -679,10 +684,7 @@ impl Reminders {
         let channel = message
             .and_then(|m| m.get("channel_id"))
             .and_then(Value::as_str);
-        let (Some(id), Some(channel)) = (
-            id.and_then(|s| Uuid::parse_str(s).ok()),
-            channel.and_then(|s| Uuid::parse_str(s).ok()),
-        ) else {
+        let (Some(id), Some(channel)) = (id.and_then(zoo_id), channel.and_then(zoo_id)) else {
             return self
                 .reply(
                     app,
@@ -694,7 +696,7 @@ impl Reminders {
                 )
                 .await;
         };
-        let link = self.link(&channel.to_string(), &id.to_string());
+        let link = self.link(channel, id);
         let text = format!("⏰ [このメッセージ]({link}) をいつ知らせますか？");
         self.reply(
             app,
@@ -768,12 +770,12 @@ impl Reminders {
         message_id: &str,
         channel_id: &str,
     ) -> Result<String, HandleError> {
-        let (Some((_, _, phrase)), Ok(message), Ok(channel)) = (
+        let (Some((_, _, phrase)), Some(message), Some(channel)) = (
             render::SHORTCUT_CHOICES
                 .iter()
                 .find(|(key, _, _)| *key == choice),
-            Uuid::parse_str(message_id),
-            Uuid::parse_str(channel_id),
+            zoo_id(message_id),
+            zoo_id(channel_id),
         ) else {
             return Ok("⚠️ この選択肢は使えません。".into());
         };
@@ -783,7 +785,7 @@ impl Reminders {
             Ok(at) => at,
             Err(error) => return Ok(render::when_error(&error, &zone.tz)),
         };
-        let link = self.link(&channel.to_string(), &message.to_string());
+        let link = self.link(channel, message);
         let new = NewReminder {
             id: Uuid::new_v4(),
             creator_id: actor.to_owned(),
@@ -794,8 +796,8 @@ impl Reminders {
             creator_name: None,
             content: format!("[このメッセージ]({link})"),
             source_event_id: Some(event.id.clone()),
-            source_channel_id: Some(channel.to_string()),
-            source_message_id: Some(message.to_string()),
+            source_channel_id: Some(channel.to_owned()),
+            source_message_id: Some(message.to_owned()),
             rule: None,
             time_zone: zone.name.clone(),
             first_fire_at: at.timestamp(),
@@ -907,6 +909,16 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
     }
 }
 
+/// メッセージ・チャンネルの ID（UUID の表記）。Zoo は受け取った表記（大文字・ハイフンなしも）のまま
+/// 保存するので、正規化せずに元の文字列を使う（リンクとボタンの `custom_id` に入れるので、16 進数と
+/// ハイフンだけに限る）。
+fn zoo_id(s: &str) -> Option<&str> {
+    (s.len() <= 36
+        && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        && Uuid::parse_str(s).is_ok())
+    .then_some(s)
+}
+
 /// 再送しても直らない Zoo の拒否（権限・相手の状態・入力）。
 fn is_refusal(error: &SdkError) -> bool {
     matches!(error.status(), Some(400 | 403 | 404 | 410 | 422))
@@ -957,7 +969,7 @@ pub async fn revoke_grants(app: &ZooApp, grants: &[String]) {
 fn command_label(command: &Command) -> &'static str {
     match command {
         Command::Help => "help",
-        Command::List => "list",
+        Command::List(_) => "list",
         Command::Done(_) => "done",
         Command::Snooze { .. } => "snooze",
         Command::Delete(_) => "delete",
