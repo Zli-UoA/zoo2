@@ -2153,6 +2153,25 @@ impl App {
     }
 
     fn on_insert_key(&mut self, key: KeyEvent) {
+        // 1 文字ずつの入力と削除のほかで本文が変わったら（`Ctrl+Y` の貼り付け・取り消し・やり直し・
+        // 書式・Enter の改行など）、前に見せた暗号化の案内は効かせない（送るときに案内し直す）。
+        let typing = !self.format_bar
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && matches!(
+                key.code,
+                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+            );
+        let before = (!typing && self.encrypted_command_warned.is_some())
+            .then(|| self.composer.lines().to_vec());
+        self.on_insert_key_inner(key);
+        if before.is_some_and(|before| before != self.composer.lines()) {
+            self.encrypted_command_warned = None;
+        }
+    }
+
+    fn on_insert_key_inner(&mut self, key: KeyEvent) {
         if self.format_bar {
             // ツールバーを開いている間は、書式のキーか閉じるキーだけを受ける。
             self.format_bar = false;
@@ -2384,6 +2403,7 @@ impl App {
         self.composer = composer;
         self.format_undo = None;
         self.format_redo = None;
+        self.encrypted_command_warned = None;
         self.drop_stale_command_choice();
     }
 
@@ -2412,15 +2432,9 @@ impl App {
         if self.mode != Mode::Insert {
             return;
         }
-        // 先頭（コマンドの `/`）を含む範囲を貼り付けで置き換えたか、先頭に貼り付けたら、前のコマンドで
-        // 見せた暗号化の案内は効かせない（貼り付けたコマンドでは、最初の送信で案内し直す）。
-        let start = self
-            .composer
-            .selection_range()
-            .map_or(self.composer.cursor(), |(from, _)| from);
-        if start == (0, 0) {
-            self.encrypted_command_warned = None;
-        }
+        // 貼り付けたら、前に見せた暗号化の案内は効かせない（貼り付けた本文がコマンドなら、最初の送信で
+        // 案内し直す）。
+        self.encrypted_command_warned = None;
         // 端末によっては改行を CR だけで送ってくる。
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.composer.insert_str(text) {

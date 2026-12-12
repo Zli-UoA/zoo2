@@ -402,8 +402,8 @@ impl App {
             self.command_choice = None;
         }
         // 暗号化の案内は、案内したときに書いていたコマンドにだけ効かせる。コマンドを消したか、別の
-        // コマンドに書き換えた（貼り付けを含む）か、入力欄を置き換えた（送信・下書きの復元）か、別の
-        // チャンネルへ移ったら、次のコマンドでは案内し直す。
+        // コマンドに書き換えたか、別のチャンネルへ移ったら、次のコマンドでは案内し直す（貼り付け・
+        // 入力欄の置き換えなど、1 文字ずつの入力のほかで本文が変わったときは、呼び出し側で消す）。
         if self
             .encrypted_command_warned
             .as_ref()
@@ -510,18 +510,22 @@ impl App {
         content: String,
     ) {
         if let Some(reason) = self.app_unavailable(&channel_id, ENCRYPTED_FALLBACK) {
-            if reason == ENCRYPTED_FALLBACK {
-                // 本文として投稿することは、この案内で見せた。
-                self.encrypted_command_warned = EncryptedCommandWarning::new(&channel_id, &content);
-            }
             self.on_app_event(AppEvent::RestoreDraft {
-                channel_id,
+                channel_id: channel_id.clone(),
                 target,
-                content,
+                content: content.clone(),
                 edit_base: None,
                 command: None,
                 reason: Some(reason.to_owned()),
             });
+            // 本文として投稿することは、この案内で見せた（入力欄に戻せたときだけ。保存した下書きは、
+            // 戻して送るときに案内し直す）。
+            if reason == ENCRYPTED_FALLBACK
+                && self.current.as_deref() == Some(channel_id.as_str())
+                && self.composer.lines().join("\n") == content
+            {
+                self.encrypted_command_warned = EncryptedCommandWarning::new(&channel_id, &content);
+            }
             return;
         }
         tokio::spawn(super::send_plain(
@@ -1262,6 +1266,27 @@ mod tests {
         app.composer.select_all();
         app.on_terminal_event(Event::Paste("/remind 別の予定".into()));
         assert!(app.encrypted_command_warned.is_none());
+        // 入力欄のコピー（`Ctrl+Y`）で、同じ名前のコマンドに置き換えても引き継がない。
+        app.replace_composer(super::super::new_composer());
+        app.composer.set_yank_text("/remind 秘密の予定");
+        type_text(&mut app, "/remind");
+        app.encrypted_command_warned = warn("/remind");
+        app.composer.select_all();
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
+        assert!(app.encrypted_command_warned.is_none());
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        // 先頭に空白のある下書きで、`/` から末尾までを貼り付けで置き換えても引き継がない。
+        app.replace_composer(super::super::new_composer());
+        type_text(&mut app, " /remind");
+        app.encrypted_command_warned = warn(" /remind");
+        app.on_terminal_event(Event::Paste(" 秘密".into()));
+        assert!(app.encrypted_command_warned.is_none());
         // 通常の本文を送ったあと（入力欄の置き換え）にも引き継がない。
         app.encrypted_command_warned = warn("/remind");
         app.replace_composer(super::super::new_composer());
@@ -1598,6 +1623,11 @@ mod tests {
             app.notice.as_ref().unwrap().0.contains(ENCRYPTED_FALLBACK),
             "{:?}",
             app.notice
+        );
+        // この案内で本文として投稿することを見せたので、もう一度の送信で投稿する。
+        assert_eq!(
+            app.encrypted_command_warned,
+            EncryptedCommandWarning::new("c1", "/shrug やれやれ")
         );
     }
 
