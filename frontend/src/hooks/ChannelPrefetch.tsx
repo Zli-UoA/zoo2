@@ -65,7 +65,7 @@ function PrefetchChannel({
   onDone: (channelId: string, ok: boolean) => void;
   onLeave: (channelId: string, synced: boolean) => void;
 }) {
-  const feed = useMessageFeed(channelId, { pageSize });
+  const feed = useMessageFeed(channelId, { pageSize, prefetch: true });
   // 初回同期が済んだら終える。取得した行は端末に保存されるので、購読は外してよい。
   // 初回の取得失敗 (isLoadingError / isCrashed / isSyncError) でも終える (枠を空けて後続を始める)。
   // ただし失敗したものは `ok` を偽にして、本表示へ引き継がず解放する。

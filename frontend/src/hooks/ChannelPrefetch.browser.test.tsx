@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./useRealtime", () => ({
   useActiveChannels: () => ({ data: mocks.channels, isInitialSyncLoading: mocks.channelsLoading }),
-  useMessageFeed: (channelId: string, options: { pageSize: number }) => {
+  useMessageFeed: (channelId: string, options: { pageSize: number; prefetch: boolean }) => {
     mocks.feed(channelId, options);
     return {
       isInitialSyncLoading: mocks.syncing,
@@ -71,42 +71,57 @@ describe("channel prefetch", () => {
 
   it("syncs each channel with the requested page size so the real view reuses the same demand", async () => {
     render(<ChannelPrefetcher channelIds={["a", "b"]} pageSize={150} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 150 }), {
-      timeout: 5000,
-    });
-    expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 150 });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 150, prefetch: true }),
+      {
+        timeout: 5000,
+      },
+    );
+    expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 150, prefetch: true });
   });
 
   it("syncs at most two at a time, and releases a channel once its initial sync is done", async () => {
     const view = render(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50 }), {
-      timeout: 5000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 5000,
+      },
+    );
     await new Promise((resolve) => setTimeout(resolve, 1000));
     // a・b が同期中の間は、c・d は始まらない。
     expect(mocks.feed.mock.calls.some(([id]) => id === "c")).toBe(false);
     mocks.syncing = false;
     view.rerender(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
-      timeout: 8000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 8000,
+      },
+    );
   });
 
   it("frees the slot when the initial load fails, so later channels still start", async () => {
     mocks.loadingError = true;
     render(<ChannelPrefetcher channelIds={["a", "b", "c"]} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("c", { pageSize: 50 }), {
-      timeout: 8000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("c", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 8000,
+      },
+    );
   });
 
   it("keeps only the nearest channels subscribed after their sync, and closes the rest", async () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d", "e", "f"];
     const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
-      timeout: 10000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 10000,
+      },
+    );
     mocks.feed.mockClear();
     view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["a", "b", "c", "d"]);
@@ -116,9 +131,12 @@ describe("channel prefetch", () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d"];
     const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
-      timeout: 8000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 8000,
+      },
+    );
     act(() => setVisibility("hidden"));
     view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
     mocks.feed.mockClear();
@@ -136,9 +154,12 @@ describe("channel prefetch", () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d", "e", "f"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
-      timeout: 10000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 10000,
+      },
+    );
     first.unmount();
     mocks.feed.mockClear();
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
@@ -153,9 +174,12 @@ describe("channel prefetch", () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
-      timeout: 8000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 8000,
+      },
+    );
     first.unmount();
     mocks.feed.mockClear();
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
@@ -167,9 +191,12 @@ describe("channel prefetch", () => {
     mocks.syncing = true; // 同期が終わらないまま購読が外れる
     const ids = ["a", "b"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50 }), {
-      timeout: 5000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 5000,
+      },
+    );
     first.unmount();
     mocks.feed.mockClear();
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
@@ -181,16 +208,22 @@ describe("channel prefetch", () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d", "e", "f"];
     const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
-      timeout: 10000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 10000,
+      },
+    );
     first.unmount();
     mocks.feed.mockClear();
     mocks.scope = {};
     render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
-      timeout: 10000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 10000,
+      },
+    );
   });
 
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {
@@ -202,9 +235,12 @@ describe("channel prefetch", () => {
     view.rerender(<ChannelPrefetcher channelIds={["a"]} pageSize={50} />);
     expect(mocks.feed).not.toHaveBeenCalled();
     act(() => setVisibility("visible"));
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50 }), {
-      timeout: 5000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 5000,
+      },
+    );
   });
 
   it("prefetches a limited number of the most recently read unread channels and skips the active one", async () => {
@@ -275,9 +311,12 @@ describe("channel prefetch", () => {
     mocks.persistence = "unavailable";
     mocks.syncing = false;
     render(<ChannelPrefetcher channelIds={["a", "b", "c", "d", "e", "f"]} pageSize={50} />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
-      timeout: 5000,
-    });
+    await vi.waitFor(
+      () => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50, prefetch: true }),
+      {
+        timeout: 5000,
+      },
+    );
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).has("e")).toBe(false);
   });

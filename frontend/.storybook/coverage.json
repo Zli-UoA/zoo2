@@ -1152,6 +1152,7 @@
         "Thumbnail",
         "PDF",
         "MultiPagePDF",
+        "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
@@ -2093,14 +2094,14 @@
       "file": "src/components/ui/document-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。",
+      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。HTML添付とメールのHTML本文は、sandbox付きの「表示」とテキスト／ソースの切り替えをブラウザーテストで確認する。",
       "checks": ["src/components/ui/document-preview.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプを確認する。",
+      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
       "checks": [
         "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",

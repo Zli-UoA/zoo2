@@ -328,6 +328,16 @@ function messagesCollection(
   persistence?: PersistedCollectionPersistence | null,
 ) {
   const writes = createMessageWrites(dependencies);
+  const shape = shapeOptions("messages", config, { channelId });
+  let snapshotStartedAt: number | undefined;
+  const fetchClient: typeof fetch = (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    // Electric は同じコレクションの subset 要求を直列に処理する。
+    if (url.searchParams.has("subset__limit")) {
+      snapshotStartedAt = performance.timeOrigin + performance.now();
+    }
+    return shape.fetchClient(input, init);
+  };
   const collection = createCollection(
     withPersistence(
       electricCollectionOptions<MessageRow>({
@@ -338,7 +348,7 @@ function messagesCollection(
         // (`messageFeedQuery` の `orderBy(created_at desc).limit(N)`)。新着・編集・削除は、同期している
         // 範囲について live で届く。詳細は docs/offline-windowed-messages.md。
         syncMode: "on-demand",
-        shapeOptions: shapeOptions("messages", config, { channelId }),
+        shapeOptions: { ...shape, fetchClient },
         onInsert: writes.onInsert,
         onUpdate: writes.onUpdate,
         onDelete: writes.onDelete,
@@ -347,6 +357,7 @@ function messagesCollection(
       (row: MessageRow) => row.id,
     ),
   );
+  Object.assign(collection.utils, { messageSnapshotStartedAt: () => snapshotStartedAt });
   collection.createIndex((row) => row.id);
   // 並びの `created_at` は文字列なので、`lexical` の比較に合わせたインデックスが要る。ないと、TanStack DB は
   // ページ単位の取得をやめて、チャンネルの全行を取るフォールバックに黙って切り替わる。
