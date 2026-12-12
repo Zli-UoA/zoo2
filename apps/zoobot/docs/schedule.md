@@ -42,8 +42,9 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 - **末尾の日時が曖昧・非対応なら、その理由を返します。** 本文の中に別の日時の語があっても、それで補いません（「明日 会議の開始 午前12時」は `Ambiguous(TwelveOClock)`、「水やり 毎日9時と17時」は `Unsupported(MultipleTimes)`、「水やり 3日おき」は `Ambiguous(DaysOki)`、「休憩 1.5時間後」は `NotFound`、「水やり 毎日9時 全3回」は `Unsupported(RepeatRange)`）。
 - 繰り返しの直前の「から」「まで」は、その前が日付の語のとき（「来月まで 毎日」「明日から 毎日9時」「12/31まで 毎日」）だけ `Unsupported(RepeatRange)` です。本文が「まで」で終わるだけなら（「問い合わせは総務まで 毎日9時」）、本文として残します。`until` `till` `through` の期限は、続く日時の並びの終わりまで（`until friday at 5pm`）を期限として読みます。
 - 漢数字の日付に時刻を続けて書けます（「十二月二十五日午後三時」）。
+- 繰り返しと日付が隣り合うとき（「水やり 毎日 月曜 9時」「水やり 明日 毎日9時」）は、後ろの日付だけの予定にせず `Conflict` を返します。日付と日付が隣り合うとき（「MTG 月曜 明日9時」）は、後ろを日時、前を本文にします。
 - **本文が空なら `EmptyMessage` です**（「明日 9時」「21:00」だけ）。日時の誤り（`InvalidTime` など）があれば、そちらを先に返します。
-- 末尾の日時は、前から順に読み、末尾まで続く最も前の並びを使います（「会議 来週月曜 10:00」は「来週月曜 10:00」全体）。探す範囲に下限は無く（入力は 4000 文字まで）、長い曜日の並び（`every 2 weeks on monday, …, sunday at 9am`）も全体を読みます。次の位置からは読み直しません: 対応しない並びの途中（「9時と17時」「9時、17時」の「17時」）、数と数の間の記号の後（「1.5時間後」の「5時間後」、「14:05:00」の「05:00」、「10-11時」の「11時」）、日時ではない語の途中（「深夜」「昨夜」の「夜」、「先月末」の「月末」、「先週月曜」の「月曜」）。どれも、末尾が日時として成り立たないので `NotFound` です。
+- 末尾の日時は、前から順に読み、末尾まで続く最も前の並びを使います（「会議 来週月曜 10:00」は「来週月曜 10:00」全体）。探す範囲に下限は無く（入力は 4000 文字まで）、長い曜日の並び（`every 2 weeks on monday, …, sunday at 9am`）も全体を読みます。次の位置からは読み直しません: 対応しない並びの途中（「9時と17時」「9時、13時、17時」の「17時」）、数と数の間の記号の後（「1.5時間後」の「5時間後」、「14:05:00」の「05:00」、「10-11時」「10〜11時」の「11時」）、範囲の区切り（`〜` `-` `から` `to` `until` など）の後で、その前が日時のとき（「10時〜11時」「10時から11時」「10am to 11am」「月曜〜金曜」。範囲の終わりだけを予定にしない）、日時ではない語の途中（「深夜」「昨夜」の「夜」、「先月末」の「月末」、「先週月曜」の「月曜」）。どれも、末尾が日時として成り立たないので `NotFound` です。
 - 日時に直接付く「に」「には」「は」（「出発 明日9時には」）と、日時の前後の空白・`、` `,` は本文に含めません。本文の先頭の「に」「は」はそのまま残ります（「にんじんを買う 明日」）。
 
 **先頭に日時を書く形（「明日 9時 通院」）は読みません。** 末尾に日時が無いときだけ先頭を読む後方互換も検討しましたが、次の理由で削除しました。
@@ -111,7 +112,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `隔日` `1日おき` `1日置き` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
 | `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` | `Weeks { every: 1, days }` |
 | `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
-| `隔週金曜` `2週間ごと` | `every other friday` `every 2 weeks on monday` `every other week` | `Weeks { every: n, days }` |
+| `隔週金曜` `2週間ごと` `2週間ごとの月曜` `2週間おきに月・木` | `every other friday` `every 2 weeks on monday` `every other week` `every other week on monday` | `Weeks { every: n, days }` |
 | `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
 | `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `on the 1st of every month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
 | `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` | `MonthLast` |
@@ -146,7 +147,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `InvalidTime` | 「25時」「9時65分」「午後13時」「13pm」「毎日24時」 |
 | `InvalidAmount` | 「0分後」「0日ごと」 |
 | `OutOfRange` | 約 10 年（3660 日）より先 |
-| `Conflict` | 組み合わせられない指定（「毎時 9時」） |
+| `Conflict` | 組み合わせられない指定（「毎時 9時」「水やり 毎日 月曜 9時」「水やり 明日 毎日9時」） |
 | `WeekdayMismatch` | 「12/25(木)」（2026-12-25 は金曜） |
 | `IntervalTooShort` | 15 分より短い間隔（「10分ごと」「every 5 minutes」） |
 | `Ambiguous(TwelveOClock)` | 「午前12時」「午後12時」（正午か深夜か、読みが分かれる。「0時」「12時」「正午」と書いてもらう） |
