@@ -30,9 +30,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// この時間より長く続いた接続が切れたときだけ、バックオフを初めに戻す。接続してすぐ切られる
 /// 状態（Upgrade 後のセッションの確認の失敗など）が続くときは、待ち時間を延ばし続ける。
 const STABLE_CONNECTION: Duration = Duration::from_secs(30);
-/// 送るフレーム（ACK・ping）の間隔の下限。Zoo は 1 秒に 20 を超えるフレームを受けると接続を閉じる
-/// （`backend/src/apps/delivery.rs` の `FrameBudget`）。この間隔なら 1 秒に 16 フレームまでになる。
-const FRAME_INTERVAL: Duration = Duration::from_micros(62_500);
+/// どの [`FRAME_WINDOW`] をとっても、送るフレーム（ACK と ping の合計）をこの数までにする。上限までは
+/// 間を空けずに送り、超える分だけ待たせる。Zoo は 1 秒に 20 を超えるフレームを受けると接続を閉じる
+/// （`backend/src/apps/delivery.rs` の `FrameBudget`）ので、1 フレームの余裕を残す。
+const FRAME_LIMIT: usize = 19;
+/// フレームを数える窓。Zoo の窓（1 秒）より 100 ミリ秒長くし、届くまでの揺れで受信の時刻が詰まっても
+/// Zoo の 1 秒に [`FRAME_LIMIT`] を超えて入らないようにする。1 秒あたり約 17.3 フレームを送れるので、
+/// Zoo が 1 秒に最大 16 件を配信し続けても、その ACK と ping（30 秒ごと）の待ち行列は伸びない。
+const FRAME_WINDOW: Duration = Duration::from_millis(1100);
 /// 止めるときに Close を送るのを待つ上限。
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -341,7 +346,40 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// ACK と ping を送る。フレームの間を [`FRAME_INTERVAL`] 以上空ける（Zoo の受信の上限を超えない）。
+/// 送ったフレームの時刻（直近 [`FRAME_WINDOW`] の分）。上限に達するまでは待たずに送り、超える分だけ
+/// 窓の中で最も古いフレームが [`FRAME_WINDOW`] 前になるまで待たせる。
+#[derive(Default)]
+struct FrameBudget {
+    sent: VecDeque<Instant>,
+}
+
+impl FrameBudget {
+    /// 次のフレームを送ってよい時刻。
+    fn next_slot(&mut self, now: Instant) -> Instant {
+        while self
+            .sent
+            .front()
+            .is_some_and(|&at| at + FRAME_WINDOW <= now)
+        {
+            self.sent.pop_front();
+        }
+        match self.sent.front() {
+            Some(&oldest) if self.sent.len() >= FRAME_LIMIT => oldest + FRAME_WINDOW,
+            _ => now,
+        }
+    }
+
+    /// 送り終えた時刻を記録する（送り始めより遅いので、受け手での間隔を短く見積もらない）。
+    fn record(&mut self, at: Instant) {
+        self.sent.push_back(at);
+        while self.sent.len() > FRAME_LIMIT {
+            self.sent.pop_front();
+        }
+    }
+}
+
+/// ACK と ping を送る。どの [`FRAME_WINDOW`] も [`FRAME_LIMIT`] フレームまでにする（Zoo の受信の上限を
+/// 超えない）。
 /// `stop` で止めると、送信の途中でなければ Close を送って（[`CLOSE_TIMEOUT`] まで）終わる。
 async fn write_frames<S>(
     mut sink: S,
@@ -353,15 +391,16 @@ where
 {
     let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut next_send = Instant::now();
+    let mut budget = FrameBudget::default();
     loop {
         let message = tokio::select! {
             _ = stop.cancelled() => break,
             Some(ack) = acks.recv() => Message::Text(ack.into()),
             _ = ping.tick() => Message::Ping(Default::default()),
         };
+        let slot = budget.next_slot(Instant::now());
         let send = async {
-            tokio::time::sleep_until(next_send).await;
+            tokio::time::sleep_until(slot).await;
             sink.send(message).await
         };
         tokio::select! {
@@ -369,7 +408,7 @@ where
             _ = stop.cancelled() => return Ok(()),
             sent = send => sent?,
         }
-        next_send = Instant::now() + FRAME_INTERVAL;
+        budget.record(Instant::now());
     }
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
     Ok(())
@@ -488,6 +527,128 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(started.elapsed() <= CLOSE_TIMEOUT);
+    }
+
+    type Sent = Arc<std::sync::Mutex<Vec<(Instant, Message)>>>;
+
+    /// 送ったフレームと、その時刻を記録する送信先。
+    fn recording_sink() -> (impl Sink<Message, Error = tungstenite::Error> + Unpin, Sent) {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Box::pin(futures_util::sink::unfold(
+            sent.clone(),
+            |sent, message: Message| async move {
+                sent.lock().unwrap().push((Instant::now(), message));
+                Ok::<_, tungstenite::Error>(sent)
+            },
+        ));
+        (sink, sent)
+    }
+
+    /// どの `FRAME_WINDOW` の窓にも `FRAME_LIMIT` を超えるフレームが無いことを確かめる。
+    fn assert_within_budget(times: &[Instant]) {
+        for (i, &start) in times.iter().enumerate() {
+            let in_window = times[i..]
+                .iter()
+                .take_while(|&&at| at < start + FRAME_WINDOW)
+                .count();
+            assert!(
+                in_window <= FRAME_LIMIT,
+                "{in_window} frames within 1 second"
+            );
+        }
+    }
+
+    /// Zoo が滞留を 1 秒に 16 件ずつ配信し続けても、その ACK と ping の待ち行列が伸びず、
+    /// どの ACK も 3 秒のリースのうちに送れる。
+    #[tokio::test(start_paused = true)]
+    async fn acks_keep_up_with_the_full_delivery_rate() {
+        let (sink, sent) = recording_sink();
+        let (acks, ack_rx) = mpsc::unbounded_channel();
+        let stop = CancellationToken::new();
+        let writer = tokio::spawn(write_frames(sink, ack_rx, stop.clone()));
+        let start = Instant::now();
+        let mut queued = HashMap::new();
+        // ping（30 秒ごと）が 2 回入る 65 秒の間、毎秒 16 件の ACK を出す。
+        for second in 0..65u64 {
+            tokio::time::sleep_until(start + Duration::from_secs(second)).await;
+            for i in 0..16 {
+                let ack = format!("{second}-{i}");
+                queued.insert(ack.clone(), Instant::now());
+                acks.send(ack).unwrap();
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        stop.cancel();
+        writer.await.unwrap().unwrap();
+
+        let sent = sent.lock().unwrap();
+        let frames: Vec<_> = sent
+            .iter()
+            .filter(|(_, message)| !matches!(message, Message::Close(_)))
+            .collect();
+        let pings = frames
+            .iter()
+            .filter(|(_, message)| matches!(message, Message::Ping(_)))
+            .count();
+        assert_eq!(pings, 2);
+        let mut slowest = Duration::ZERO;
+        let mut slowest_at_the_end = Duration::ZERO;
+        for (at, message) in &frames {
+            if let Message::Text(ack) = message {
+                let delay = *at - queued[ack.as_str()];
+                slowest = slowest.max(delay);
+                if *at - start >= Duration::from_secs(60) {
+                    slowest_at_the_end = slowest_at_the_end.max(delay);
+                }
+            }
+        }
+        assert_eq!(frames.len() - pings, 65 * 16, "every ACK is sent");
+        // 窓の上限まで間を空けずに送るので、待つのは 1 秒ごとの塊の一部だけで、1 秒を超えない。
+        assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+        // 遅れは積み上がらない（最後の数秒も初めと同じ範囲に収まる）。
+        assert!(
+            slowest_at_the_end < Duration::from_secs(1),
+            "{slowest_at_the_end:?}"
+        );
+        assert_within_budget(&frames.iter().map(|(at, _)| *at).collect::<Vec<_>>());
+    }
+
+    /// 上限を超える分だけを待たせ、どの 1 秒も上限までにする。
+    #[tokio::test(start_paused = true)]
+    async fn frames_over_the_budget_wait_for_the_window() {
+        let (sink, sent) = recording_sink();
+        let (acks, ack_rx) = mpsc::unbounded_channel();
+        let stop = CancellationToken::new();
+        let writer = tokio::spawn(write_frames(sink, ack_rx, stop.clone()));
+        let start = Instant::now();
+        for i in 0..40 {
+            acks.send(i.to_string()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        stop.cancel();
+        writer.await.unwrap().unwrap();
+
+        let sent = sent.lock().unwrap();
+        let times: Vec<_> = sent
+            .iter()
+            .filter(|(_, message)| matches!(message, Message::Text(_)))
+            .map(|(at, _)| *at)
+            .collect();
+        assert_eq!(times.len(), 40);
+        let after = |window: u32| {
+            times
+                .iter()
+                .filter(|&&at| at - start >= FRAME_WINDOW * window)
+                .count()
+        };
+        assert_eq!(
+            times.len() - after(1),
+            FRAME_LIMIT,
+            "the first window is sent at once"
+        );
+        assert_eq!(after(1) - after(2), FRAME_LIMIT, "the next window waits");
+        assert_eq!(after(2), 40 - 2 * FRAME_LIMIT);
+        assert_within_budget(&times);
     }
 
     #[test]

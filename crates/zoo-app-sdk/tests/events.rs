@@ -790,7 +790,7 @@ async fn keeps_backing_off_while_connections_close_right_away() {
 }
 
 /// 一度に多くの配信が届いても、ACK を Zoo の受信の上限（1 秒に 20 フレーム）を超えない間隔で送る。
-/// 受信側の時刻で数えるので、実時間で測る（約 1.5 秒かかる）。
+/// 受信側の時刻で数えるので、実時間で測る（約 1.1 秒かかる）。
 #[tokio::test]
 async fn paces_acknowledgements_below_the_frame_limit() {
     const DELIVERIES: usize = 24;
@@ -799,13 +799,18 @@ async fn paces_acknowledgements_below_the_frame_limit() {
     let (ack_tx, mut acks) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        for i in 0..DELIVERIES {
-            let frame = frame(&format!("e{i}"), &format!("d{i}"), &format!("t{i}")).unwrap();
-            ws.send(Message::Text(frame.to_string().into()))
-                .await
-                .unwrap();
-        }
+        let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        // 配信を送りながら ACK を読む（送り終えてから読むと、先に届いた ACK を読むのが遅れ、受信の時刻が詰まる）。
+        let (mut sink, mut ws) = ws.split();
+        tokio::spawn(async move {
+            for i in 0..DELIVERIES {
+                let frame = frame(&format!("e{i}"), &format!("d{i}"), &format!("t{i}")).unwrap();
+                sink.send(Message::Text(frame.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            std::future::pending::<()>().await;
+        });
         while let Some(Ok(message)) = ws.next().await {
             if let Message::Text(_) = message {
                 let _ = ack_tx.send(std::time::Instant::now());
@@ -829,8 +834,9 @@ async fn paces_acknowledgements_below_the_frame_limit() {
             .count();
         assert!(within_a_second <= 20, "{within_a_second} ACKs within 1s");
     }
-    // 間を空けているので、24 件の ACK は 1 秒より長くかかる（62.5 ミリ秒 × 23 ≒ 1.44 秒）。
-    assert!(times[DELIVERIES - 1] - times[0] >= Duration::from_millis(1400));
+    // 1.1 秒に 19 フレームまでなので、20 件目からの ACK は最初の ACK の 1.1 秒後まで待つ（届くまでの
+    // 揺れの分を差し引いて確かめる）。
+    assert!(times[DELIVERIES - 1] - times[0] >= Duration::from_secs(1));
     cancel.cancel();
     tokio::time::timeout(Duration::from_secs(5), task)
         .await

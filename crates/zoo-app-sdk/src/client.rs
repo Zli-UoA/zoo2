@@ -27,7 +27,8 @@ pub(crate) struct Inner {
     /// 末尾の `/` を除いた origin（とパス）。
     pub(crate) base: String,
     pub(crate) http: reqwest::Client,
-    /// Shape の読み取り用。継続購読（`live=true`）の本文を読み続けるので、全体の時間制限を付けない。
+    /// Shape の継続購読（`live=true`・`live_sse=true`）用。応答を待ち続け、本文を読み続けるので、
+    /// 全体の時間制限を付けない。単発の読み取りは `http`（全体 30 秒）を使う。
     shape_http: reqwest::Client,
     credentials: RwLock<Credentials>,
     /// 更新できたが保存に失敗した資格情報。次の API 呼び出しで保存をやり直す。
@@ -99,9 +100,10 @@ impl ZooAppBuilder {
         self
     }
 
-    /// 使う HTTP クライアント。既定では、API は接続 10 秒・全体 30 秒、Shape は継続購読の本文を
-    /// 読み続けるので接続 10 秒だけの時間制限にする。指定したクライアントは Shape にも使うので、
-    /// 継続購読をするなら全体の時間制限（`timeout`）を付けないでおく。
+    /// 使う HTTP クライアント。既定では、API と Shape の単発の読み取りは接続 10 秒・全体 30 秒、
+    /// Shape の継続購読（`live=true`・`live_sse=true`）は応答と本文を待ち続けるので接続 10 秒だけの
+    /// 時間制限にする。指定したクライアントは継続購読にも使うので、継続購読をするなら全体の時間制限
+    /// （`timeout`）を付けないでおく。
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http = Some(client);
         self
@@ -323,16 +325,20 @@ impl ZooApp {
 
     /// Shape（Electric の読み取り）を 1 回読む。401 では 1 回だけ更新してやり直す。
     ///
-    /// 継続購読（`live=true`・`live_sse=true`）の本文を読み続けられるよう、既定のクライアントでは
-    /// 全体の時間制限を付けない（接続 10 秒だけ）。期限が要るなら呼び出し側で付ける。
+    /// 単発の読み取りは、既定のクライアントでは API と同じく全体 30 秒で打ち切る。継続購読
+    /// （`live=true`・`live_sse=true`）は応答と本文を待ち続けられるよう、全体の時間制限を付けない
+    /// （接続 10 秒だけ）。継続購読に期限が要るなら呼び出し側で付ける。
     pub async fn shape(&self, shape: Shape, params: &[(&str, &str)]) -> Result<reqwest::Response> {
         let url = format!("{}/api/apps/v1/shapes/{}", self.inner.base, shape.as_str());
+        let http = if is_live(params) {
+            &self.inner.shape_http
+        } else {
+            &self.inner.http
+        };
         self.retry_save().await;
         for attempt in 0..2 {
             let access = self.inner.current().access_token;
-            let response = self
-                .inner
-                .shape_http
+            let response = http
                 .get(&url)
                 .query(params)
                 .bearer_auth(&access)
@@ -481,6 +487,13 @@ impl RefreshFailure {
     }
 }
 
+/// Shape の継続購読（`live`・`live_sse` が `false` 以外）か。
+fn is_live(params: &[(&str, &str)]) -> bool {
+    params
+        .iter()
+        .any(|&(key, value)| matches!(key, "live" | "live_sse") && value != "false")
+}
+
 fn to_value<T: serde::Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(Error::Decode)
 }
@@ -546,7 +559,95 @@ fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::encode;
+    use super::*;
+    use crate::types::Credentials;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn tells_live_subscriptions_from_single_reads() {
+        assert!(!is_live(&[("offset", "-1")]));
+        assert!(!is_live(&[("offset", "-1"), ("live", "false")]));
+        assert!(is_live(&[("offset", "0_0"), ("live", "true")]));
+        assert!(is_live(&[("offset", "0_0"), ("live_sse", "true")]));
+    }
+
+    /// 単発の読み取り（`offset=-1`）はすぐ返し、それ以外（`offset=now`）は応答を止める Shape。
+    /// 止まった応答は Mock のサーバー側（実時間）で 1 時間待つ。
+    async fn stalling_shape_server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("offset", "-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("offset", "now"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("[]")
+                    .set_delay(Duration::from_secs(3600)),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn app(server: &MockServer) -> ZooApp {
+        ZooApp::new(
+            server.uri(),
+            Credentials {
+                access_token: "zat_test".into(),
+                refresh_token: "zrt_test".into(),
+                expires_in: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// 接続を作ってから時間を止める（止めた時間の中で接続を待つと、接続の期限が先に切れる）。
+    async fn warm_up(app: &ZooApp, live: &[(&str, &str)]) {
+        let params = [&[("offset", "-1")], live].concat();
+        let response = app.shape(Shape::Channels, &params).await.unwrap();
+        response.bytes().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_single_shape_read_times_out_after_30_seconds() {
+        let server = stalling_shape_server().await;
+        let app = app(&server);
+        warm_up(&app, &[]).await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(60),
+            app.shape(Shape::Channels, &[("offset", "now")]),
+        )
+        .await
+        .expect("a single read has a deadline")
+        .unwrap_err();
+        assert!(
+            matches!(&error, Error::Http(e) if e.is_timeout()),
+            "{error:?}"
+        );
+        assert!(started.elapsed() >= Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn a_live_shape_subscription_has_no_overall_deadline() {
+        let server = stalling_shape_server().await;
+        let app = app(&server);
+        warm_up(&app, &[("live", "true")]).await;
+        tokio::time::pause();
+        let waiting = tokio::time::timeout(
+            Duration::from_secs(600),
+            app.shape(Shape::Channels, &[("offset", "now"), ("live", "true")]),
+        )
+        .await;
+        assert!(waiting.is_err(), "a live subscription keeps waiting");
+    }
 
     #[test]
     fn encodes_path_segments_like_encode_uri_component() {
