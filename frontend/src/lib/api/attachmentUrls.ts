@@ -61,15 +61,18 @@ export function requestAttachmentUrl(
         };
         // 画像を読み込む前に、Service Worker がこの URL にだけ覚えた画像を返せるよう記録する（#945）。
         // SW が覚えるのは画像だけなので、原本はその種類のときだけ記録する（サムネイルは常に画像）。
-        await rememberIssuedAttachmentUrls(
-          await session,
-          attachmentId,
-          [
-            isCachedAttachmentImageType(data.content_type) ? value.url : undefined,
-            value.thumbnailUrl,
-          ],
-          value.expiresAt,
-        );
+        // 原本をまだ上書きできる添付（アップロード用 URL の有効期間内）は記録しない。同じパスの本体が
+        // 差し替わりうるので、SW は覚えも返しもせず、毎回ストレージから取る。
+        if (data.immutable === true)
+          await rememberIssuedAttachmentUrls(
+            await session,
+            attachmentId,
+            [
+              isCachedAttachmentImageType(data.content_type) ? value.url : undefined,
+              value.thumbnailUrl,
+            ],
+            value.expiresAt,
+          );
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
       })

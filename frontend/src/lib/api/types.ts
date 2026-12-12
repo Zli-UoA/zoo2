@@ -178,6 +178,11 @@ export type AttachmentUrlResponse = import("../imageMetadata").ImageMetadata & {
   file_name: string;
   file_size: number;
   content_type: string;
+  /**
+   * 原本（とサムネイル）をもう上書きできないとき true。古いバックエンドでは返らない（上書きできる
+   * ものとして扱う）。
+   */
+  immutable?: boolean;
 };
 
 export interface UpdateMessageRequest {

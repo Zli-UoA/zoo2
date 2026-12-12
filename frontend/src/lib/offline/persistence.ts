@@ -152,7 +152,7 @@ export async function removeOfflineDatabase(namespace: string): Promise<void> {
   const [cache, opfs, images] = await Promise.allSettled([
     deleteFeedCacheDatabase(namespace),
     removeOpfsDatabase(namespace),
-    clearAttachmentImageCache(),
+    clearAttachmentImageCache(namespace),
   ]);
   const failure = [cache, opfs, images].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",

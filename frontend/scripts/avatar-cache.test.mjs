@@ -501,6 +501,29 @@ try {
     1,
     "a 403/404 from before an account switch does not forget the new account's image",
   );
+  // 別のアカウント（bob）に切り替えた後で、古いタブのアカウント（alice）がログアウトしても、bob の
+  // 画像と所有者の印は消さない。bob 自身のログアウトでは消す。
+  await pageCall("clearAttachmentImageCache", "alice");
+  assert.equal(
+    await cachedAttachments(),
+    1,
+    "logging out an account that no longer owns the cache keeps the current owner's images",
+  );
+  assert.equal(
+    await page.evaluate(async () =>
+      (
+        await (
+          await caches.open("zoo-attachment-images-v1")
+        ).match("https://zoo-attachment-images.invalid/owner")
+      )?.text(),
+    ),
+    "bob",
+  );
+  await pageCall("clearAttachmentImageCache", "bob");
+  assert.equal(await cachedAttachments(), 0, "logging out the owner clears its images");
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
+  assert.equal(await loadIssued(signed(otherPath, "bob-after-logout")), 96);
+  await waitForCached(1);
   // CORS を許可しない配信元には、CORS での取得を 1 回だけ試し、以降は元の画像要求だけを送る。
   const noCorsPath = `/no-cors/attachments/11111111-1111-4111-8111-111111111111/77777777-7777-4777-8777-777777777777`;
   assert.equal(await loadIssued(signed(noCorsPath, "first")), 96);
@@ -680,7 +703,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it, with a capped wait for a slow first attempt), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it, with a capped wait for a slow first attempt), size cap, logout race, old-tab refill, account-switch clear, logout of a former owner, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();

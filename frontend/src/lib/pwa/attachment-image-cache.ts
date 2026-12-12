@@ -3,6 +3,7 @@
  * ページから消す。
  *
  * - ログアウト（`removeOfflineDatabase`）とアカウント切替（`forgetAttachmentImagesOfOtherAccount`）では全部。
+ *   ただしログアウトは、キャッシュの所有者がそのアカウントのとき（または所有者の印がないとき）だけ。
  * - `GET /api/attachments/{id}/url` が 403/404 を返した添付（退出・削除・権限の喪失）は、その添付の分。
  *
  * 署名付き URL を得られない添付は SW のキャッシュからも読まれないが、端末に残さないよう消す。
@@ -58,8 +59,28 @@ let tabOwner: string | null = null;
  * 覚えている添付画像を全部消す。消せなかったときは失敗を返す（ログアウトの再試行に使う）。
  * `caches` を読めない（SecurityError など）ときも失敗を返し、削除待ちの印を残させる。
  */
-export function clearAttachmentImageCache(): Promise<void> {
-  return withAttachmentImageLock(clearUnlocked);
+export function clearAttachmentImageCache(namespace?: string): Promise<void> {
+  return withAttachmentImageLock(() =>
+    namespace === undefined ? clearUnlocked() : clearOwnedUnlocked(namespace),
+  );
+}
+
+/**
+ * ログアウトしたアカウント（`namespace`）の画像を消す。キャッシュの所有者が別のアカウントなら
+ * （別タブが切り替えた後に、古いタブでログアウトした）、消さない。切り替えのときに、前のアカウント
+ * の画像は全部消してあり、残っているのは今のアカウントの画像と印なので。
+ */
+async function clearOwnedUnlocked(namespace: string): Promise<void> {
+  if (typeof caches === "undefined") return;
+  if (await caches.has(ATTACHMENT_IMAGE_CACHE)) {
+    const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
+    const owner = await (await cache.match(OWNER_MARK))?.text();
+    if (owner && owner !== namespace) {
+      if (tabOwner === namespace) tabOwner = null;
+      return;
+    }
+  }
+  await clearUnlocked();
 }
 
 async function clearUnlocked(): Promise<void> {

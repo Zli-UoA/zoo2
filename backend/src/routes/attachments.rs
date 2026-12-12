@@ -43,6 +43,12 @@ pub struct AttachmentUrlResponse {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub blurhash: Option<String>,
+    /// Whether the original object (and so its thumbnail) can no longer be replaced
+    /// ([`original_is_immutable`]). Only then may a client reuse a body it saved under an earlier
+    /// signed URL of the same path (the Web Service Worker, #945). Omitted while it can still
+    /// change, so older clients and responses read as "do not reuse".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
 }
 
 pub fn router() -> Router<AppState> {
@@ -412,6 +418,7 @@ async fn get_attachment_url(
     .await?;
 
     use super::home_images::{THUMBNAIL_EDGE, THUMBNAIL_MIME, cached_stored_thumbnail_key};
+    let immutable = original_is_immutable(&attachment, now_utc_millis());
     let thumbnail = if attachment
         .width
         .unwrap_or_default()
@@ -422,7 +429,7 @@ async fn get_attachment_url(
             &state.s3_client,
             &state.config.s3.bucket,
             &attachment.storage_key,
-            original_is_immutable(&attachment, now_utc_millis()),
+            immutable,
         )
         .await
     } else {
@@ -455,6 +462,7 @@ async fn get_attachment_url(
             width: attachment.width,
             height: attachment.height,
             blurhash: attachment.blurhash,
+            immutable,
         },
         None,
     )))
@@ -525,6 +533,26 @@ mod tests {
             &attachment("home-images/x", created),
             created
         ));
+    }
+
+    #[test]
+    fn url_response_reports_immutable_only_when_true() {
+        let response = |immutable| AttachmentUrlResponse {
+            id: "a".into(),
+            download_url: "https://storage.test/a".into(),
+            thumbnail_url: None,
+            file_name: "photo.png".into(),
+            file_size: 1,
+            content_type: "image/png".into(),
+            width: None,
+            height: None,
+            blurhash: None,
+            immutable,
+        };
+        let replaceable = serde_json::to_value(response(false)).unwrap();
+        assert!(replaceable.get("immutable").is_none());
+        let fixed = serde_json::to_value(response(true)).unwrap();
+        assert_eq!(fixed["immutable"], serde_json::json!(true));
     }
 
     #[test]

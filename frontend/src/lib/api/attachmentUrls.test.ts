@@ -95,6 +95,7 @@ describe("requestAttachmentUrl and the attachment image cache (#945)", () => {
           download_url: signed(id),
           thumbnail_url: thumbnail,
           content_type: contentType,
+          immutable: true,
         },
       }));
     await requestAttachmentUrl(urls("image/png"), {}, id);
@@ -111,6 +112,24 @@ describe("requestAttachmentUrl and the attachment image cache (#945)", () => {
       [undefined, signed(`${id}.thumbnail.webp`)],
       expect.any(Number),
     );
+  });
+
+  it("does not record URLs of an attachment whose original can still be replaced", async () => {
+    for (const immutable of [false, undefined]) {
+      await requestAttachmentUrl(
+        client(async () => ({
+          data: {
+            download_url: signed(id),
+            thumbnail_url: signed(`${id}.thumbnail.webp`),
+            content_type: "image/png",
+            immutable,
+          },
+        })),
+        {},
+        id,
+      );
+    }
+    expect(cache.remember).not.toHaveBeenCalled();
   });
 
   it("forgets a 403/404 attachment in the cache captured before the request", async () => {
