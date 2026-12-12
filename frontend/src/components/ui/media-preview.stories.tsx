@@ -186,11 +186,18 @@ export const JPEG2000PDF: Story = {
   args: { src: jpxUrl, name: "jpx.pdf", contentType: "application/pdf", initialOpen: true },
   play: async ({ canvasElement }) => assertPdfPainted(canvasElement),
 };
-/** The mail's HTML body opens in a sandboxed frame; switch to its text form to read it. */
+/**
+ * The mail's HTML body opens in a sandboxed frame; switch to its text form to read it.
+ * The toggle is found by `aria-pressed` (second of the pair) so this works in every locale.
+ */
 async function showMailText(scope: ReturnType<typeof within>) {
-  const button = await scope.findByRole("button", { name: /テキスト|Text/ }, { timeout: 10_000 });
-  await expect(scope.getByTitle(/HTML/).getAttribute("sandbox")).toBe("");
-  await userEvent.click(button);
+  const frame = await scope.findByTitle(/HTML/, {}, { timeout: 10_000 });
+  await expect(frame.getAttribute("sandbox")).toBe("");
+  const toggles = scope
+    .getAllByRole("button")
+    .filter((b: HTMLElement) => b.hasAttribute("aria-pressed"));
+  await expect(toggles).toHaveLength(2);
+  await userEvent.click(toggles[1]);
 }
 async function assertPdfPainted(canvasElement: HTMLElement) {
   const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
