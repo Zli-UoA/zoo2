@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   cachedAttachmentUrl,
@@ -7,6 +7,32 @@ import {
   resolveAttachmentUrl,
 } from "./attachmentUrls";
 import type { ApiClient } from "./client";
+
+const cache = vi.hoisted(() => ({
+  session: { cache: {} as Cache, owner: "alice" },
+  remember: vi.fn(async () => {}),
+  forget: vi.fn(async () => {}),
+}));
+
+vi.mock("../pwa/attachment-image-cache", async (importActual) => ({
+  ...(await importActual<typeof import("../pwa/attachment-image-cache")>()),
+  openAttachmentImageSession: async () => cache.session,
+  rememberIssuedAttachmentUrls: cache.remember,
+  forgetAttachmentImages: cache.forget,
+}));
+
+const id = "22222222-2222-4222-8222-222222222222";
+const signed = (name: string) =>
+  `https://files.test/bucket/attachments/c/${name}?X-Amz-Date=20261212T000000Z&X-Amz-Expires=300&X-Amz-Signature=s`;
+
+function client(response: () => Promise<unknown>) {
+  return { requestWithTx: vi.fn(response) } as unknown as ApiClient;
+}
+
+beforeEach(() => {
+  cache.remember.mockClear();
+  cache.forget.mockClear();
+});
 
 function clientReturning(urls: string[]) {
   const requestWithTx = vi.fn(async () => ({
@@ -58,5 +84,38 @@ describe("attachment URL cache", () => {
     expect(cachedAttachmentUrl(scope, "a")).toBeUndefined();
     await resolveAttachmentUrl(client, scope, "a");
     expect(requestWithTx).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("requestAttachmentUrl and the attachment image cache (#945)", () => {
+  it("records the original URL only for image types the Service Worker keeps", async () => {
+    const urls = (contentType: string, thumbnail?: string) =>
+      client(async () => ({
+        data: {
+          download_url: signed(id),
+          thumbnail_url: thumbnail,
+          content_type: contentType,
+        },
+      }));
+    await requestAttachmentUrl(urls("image/png"), {}, id);
+    expect(cache.remember).toHaveBeenLastCalledWith(
+      cache.session,
+      [signed(id), undefined],
+      expect.any(Number),
+    );
+    await requestAttachmentUrl(urls("video/mp4", signed(`${id}.thumbnail.webp`)), {}, id);
+    expect(cache.remember).toHaveBeenLastCalledWith(
+      cache.session,
+      [undefined, signed(`${id}.thumbnail.webp`)],
+      expect.any(Number),
+    );
+  });
+
+  it("forgets a 403/404 attachment in the cache captured before the request", async () => {
+    const denied = client(async () => {
+      throw Object.assign(new Error("forbidden"), { status: 403 });
+    });
+    await expect(requestAttachmentUrl(denied, {}, id)).rejects.toThrow("forbidden");
+    expect(cache.forget).toHaveBeenCalledWith(id, cache.session);
   });
 });

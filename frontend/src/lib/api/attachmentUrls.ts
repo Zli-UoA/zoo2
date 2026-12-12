@@ -2,6 +2,7 @@ import { attachmentUrlExpiresAt, shouldRefreshAttachmentUrl } from "../attachmen
 import type { ApiClient } from "./client";
 import {
   forgetAttachmentImages,
+  isCachedAttachmentImageType,
   openAttachmentImageSession,
   rememberIssuedAttachmentUrls,
 } from "../pwa/attachment-image-cache";
@@ -59,18 +60,24 @@ export function requestAttachmentUrl(
           expiresAt: attachmentUrlExpiresAt(data.download_url),
         };
         // 画像を読み込む前に、Service Worker がこの URL にだけ覚えた画像を返せるよう記録する（#945）。
+        // SW が覚えるのは画像だけなので、原本はその種類のときだけ記録する（サムネイルは常に画像）。
         await rememberIssuedAttachmentUrls(
           await session,
-          [value.url, value.thumbnailUrl],
+          [
+            isCachedAttachmentImageType(data.content_type) ? value.url : undefined,
+            value.thumbnailUrl,
+          ],
           value.expiresAt,
         );
         scoped(urlCaches, scope).set(attachmentId, value);
         return value;
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         // 退出・削除などで見られなくなった添付は、Service Worker が覚えた画像も消す（#945）。
+        // 要求の前に控えたキャッシュから消し、その後に切り替えた別のアカウントの画像には触れない。
         const status = (error as { status?: unknown } | null)?.status;
-        if (status === 403 || status === 404) void forgetAttachmentImages(attachmentId);
+        if (status === 403 || status === 404)
+          void forgetAttachmentImages(attachmentId, await session);
         throw error;
       })
       .finally(() => requests.delete(attachmentId));

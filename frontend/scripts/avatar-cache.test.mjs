@@ -274,6 +274,12 @@ try {
       },
       [name, args],
     );
+  // `/url` が 403/404 を返したときのように、要求の前に控えたキャッシュから消す。
+  const forget = (id) =>
+    page.evaluate(async (value) => {
+      const module = await import("/attachment-image-cache.js");
+      await module.forgetAttachmentImages(value, await module.openAttachmentImageSession());
+    }, id);
   const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
   // 要求がストレージに届くまで待つ（届かなければ失敗させる）。
   const waitForRequest = async (path) => {
@@ -301,7 +307,7 @@ try {
     "a URL that /url did not issue is not served from the cache",
   );
   // `/url` が 403/404 を返した添付は、覚えた画像を消し、その後も覚えない。
-  await pageCall("forgetAttachmentImages", attachmentId);
+  await forget(attachmentId);
   assert.equal(await cachedAttachments(), 0);
   // その添付の発行の印も消す（削除の印が期限でなくなっても、本体を保存し直さないように）。
   assert.equal(
@@ -348,7 +354,7 @@ try {
   await issue(forgottenUrl);
   const forgottenLoad = loadImage(forgottenUrl);
   await waitForRequest(forgottenPath);
-  await pageCall("forgetAttachmentImages", slowIds.forget);
+  await forget(slowIds.forget);
   releaseSlow(slowIds.forget);
   assert.equal(await forgottenLoad, 96);
   await settle();
@@ -430,6 +436,39 @@ try {
   // 同じアカウントのままなら消さない。
   await pageCall("forgetAttachmentImagesOfOtherAccount", "bob");
   assert.equal(await cachedAttachments(), 1, "the same account keeps its images");
+  // 前のアカウントのまま要求した `/url` の 403/404 では、切り替えた後のアカウントの画像を消さない。
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "alice");
+  assert.ok(
+    await page.evaluate(async () => {
+      const module = await import("/attachment-image-cache.js");
+      window.staleSession = await module.openAttachmentImageSession();
+      await module.forgetAttachmentImagesOfOtherAccount("bob");
+      return window.staleSession !== null;
+    }),
+  );
+  assert.equal(await loadIssued(signed(otherPath, "bob-again")), 96);
+  await waitForCached(1);
+  await page.evaluate(async () => {
+    const module = await import("/attachment-image-cache.js");
+    await module.forgetAttachmentImages(
+      "66666666-6666-4666-8666-666666666666",
+      window.staleSession,
+    );
+  });
+  assert.equal(
+    await cachedAttachments(),
+    1,
+    "a 403/404 from before an account switch does not forget the new account's image",
+  );
+  // CORS を許可しない配信元には、CORS での取得を 1 回だけ試し、以降は元の画像要求だけを送る。
+  const noCorsPath = `/no-cors/attachments/11111111-1111-4111-8111-111111111111/77777777-7777-4777-8777-777777777777`;
+  assert.equal(await loadIssued(signed(noCorsPath, "first")), 96);
+  assert.equal(await loadIssued(signed(noCorsPath, "second")), 96);
+  assert.equal(
+    requestsFor(noCorsPath),
+    3,
+    "a source without CORS gets one CORS attempt, then only the image requests",
+  );
   // 2 つのタブが同時に別のアカウントで所有者を置いても、端末の記録（localStorage）と印が食い違わない。
   const tabB = await context.newPage();
   await tabB.goto(`http://127.0.0.1:${appServer.address().port}/`);
@@ -462,9 +501,12 @@ try {
   const lockless = await context.newPage();
   await lockless.goto(`http://127.0.0.1:${appServer.address().port}/`);
   await lockless.evaluate(async (id) => {
-    Object.defineProperty(navigator, "locks", { value: undefined });
     const module = await import("/attachment-image-cache.js");
-    await module.forgetAttachmentImages(id);
+    // ログイン中のタブとして所有者を確かめ、`/url` の要求前にキャッシュを控えてから、Web Locks を外す。
+    await module.forgetAttachmentImagesOfOtherAccount("frank");
+    const session = await module.openAttachmentImageSession();
+    Object.defineProperty(navigator, "locks", { value: undefined });
+    await module.forgetAttachmentImages(id, session);
   }, slowIds.noLockForget);
   releaseSlow(slowIds.noLockForget);
   assert.equal(await noLockForgetLoad, 96);
@@ -517,7 +559,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight and after an account switch), no-CORS source, size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();

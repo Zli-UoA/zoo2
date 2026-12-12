@@ -85,22 +85,43 @@ function withAttachmentImageLock<T>(work: () => Promise<T>): Promise<T> {
   return locks ? locks.request(ATTACHMENT_IMAGE_LOCK, work) : work();
 }
 
-/** 1 件の添付の画像（原本とサムネイル）を消す。失敗しても投げない。 */
-export function forgetAttachmentImages(attachmentId: string): Promise<void> {
+/**
+ * 1 件の添付の画像（原本とサムネイル）を消す。失敗しても投げない。
+ * `session` は、403/404 を返した `/url` を要求した時点のキャッシュ（[openAttachmentImageSession]）。
+ * その後にほかのタブが別のアカウントへ切り替えていたら、新しい所有者のキャッシュには触れない
+ * （その利用者が閲覧できる同じ添付の画像まで消さない）。
+ */
+export function forgetAttachmentImages(
+  attachmentId: string,
+  session: AttachmentImageSession | null,
+): Promise<void> {
+  if (!session) return Promise.resolve();
   // Web Locks がなければ、SW の保存と直列にできないので、キャッシュごと消す（SW の保存は消した
   // キャッシュに書かれ、残らない）。
-  if (!lockManager()) return clearUnlocked().catch(() => undefined);
-  return withAttachmentImageLock(() => forgetAttachmentImagesUnlocked(attachmentId)).catch(
+  if (!lockManager())
+    return (async () => {
+      if (await ownedBy(session)) await clearUnlocked();
+    })().catch(() => undefined);
+  return withAttachmentImageLock(() => forgetAttachmentImagesUnlocked(attachmentId, session)).catch(
     () => undefined,
   );
 }
 
-async function forgetAttachmentImagesUnlocked(attachmentId: string): Promise<void> {
+/** 控えたキャッシュの所有者の印が、控えたときのままか。 */
+async function ownedBy({ cache, owner }: AttachmentImageSession) {
+  return (await (await cache.match(OWNER_MARK))?.text()) === owner;
+}
+
+async function forgetAttachmentImagesUnlocked(
+  attachmentId: string,
+  session: AttachmentImageSession,
+): Promise<void> {
   const storage = cacheStorage();
   if (!storage || !/^[0-9a-f-]{36}$/i.test(attachmentId)) return;
   try {
-    if (!(await storage.has(ATTACHMENT_IMAGE_CACHE))) return;
-    const cache = await storage.open(ATTACHMENT_IMAGE_CACHE);
+    // 所有者が変わった（ログアウト・アカウント切替で消された）キャッシュは、もう消すものがない。
+    if (!(await ownedBy(session))) return;
+    const { cache } = session;
     const id = attachmentId.toLowerCase();
     // 先に印を置き、取得中の画像が消したあとに保存されないようにする。印を書けない（容量不足など）
     // ときは、キャッシュごと消す（取得中の保存先も、削除済みのキャッシュになる）。
@@ -190,6 +211,14 @@ async function pruneExpiredAttachmentImages(cache: Cache) {
   }
 }
 
+/**
+ * SW が覚える画像の種類（public/sw.js の handleAttachmentImage と同じ）。原本の URL は、この種類の
+ * ときだけ発行の印を置く（動画・音声などの URL を記録しない）。
+ */
+export function isCachedAttachmentImageType(contentType: string | undefined) {
+  return /^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(contentType ?? "");
+}
+
 /** `/url` を要求した時点のログイン中のキャッシュ（[openAttachmentImageSession]）。 */
 export type AttachmentImageSession = { cache: Cache; owner: string };
 
@@ -223,8 +252,8 @@ export async function rememberIssuedAttachmentUrls(
 ): Promise<void> {
   if (!session || !(expiresAt > Date.now())) return;
   try {
-    const { cache, owner } = session;
-    if ((await (await cache.match(OWNER_MARK))?.text()) !== owner) return;
+    const { cache } = session;
+    if (!(await ownedBy(session))) return;
     for (const url of urls)
       if (url) await cache.put(issuedKey(url), mark("", { "x-zoo-expires-at": String(expiresAt) }));
   } catch {

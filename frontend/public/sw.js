@@ -566,6 +566,17 @@ const ATTACHMENT_IMAGE_FORGOTTEN = `${ATTACHMENT_IMAGE_META}forgotten/`;
 const ATTACHMENT_IMAGE_ISSUED = `${ATTACHMENT_IMAGE_META}issued?url=`;
 const ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS = 60 * 60 * 1000;
 let attachmentImagesPrunedAt = 0;
+/**
+ * CORS で読めなかった配信元（オリジンと先頭のパス = パス形式のバケット）と、その時刻。1 時間は
+ * CORS での取得を試さず、元の画像要求だけを送る（失敗する GET を画像ごとに重ねない）。
+ */
+const ATTACHMENT_IMAGE_NO_CORS_TTL_MS = 60 * 60 * 1000;
+const attachmentImageNoCorsSources = new Map();
+
+function attachmentImageSource(url) {
+  const parsed = new URL(url);
+  return `${parsed.origin}/${parsed.pathname.split("/")[1] ?? ""}`;
+}
 
 function attachmentImageId(key) {
   return new URL(key).pathname
@@ -722,14 +733,24 @@ async function handleAttachmentImage(request, key, keepAlive) {
     return fetch(request);
   const previous = await cache.match(key);
   if (previous && isFreshAttachmentImage(previous, Date.now())) return previous;
+  const source = attachmentImageSource(request.url);
+  const noCorsAt = attachmentImageNoCorsSources.get(source);
+  if (noCorsAt !== undefined && Date.now() - noCorsAt < ATTACHMENT_IMAGE_NO_CORS_TTL_MS)
+    return fetch(request);
   const response = await fetch(request.url, {
     mode: "cors",
     credentials: "omit",
     referrerPolicy: "no-referrer",
     redirect: "error",
   }).catch(() => null);
-  // CORS で読めないときは、覚えずにそのまま取る。
-  if (!response) return fetch(request);
+  if (!response) {
+    // CORS で読めないときは、覚えずにそのまま取る。元の要求が届いた（通信の失敗ではない）なら、
+    // その配信元は CORS を許可していないとみなし、しばらく CORS での取得を試さない。
+    const fallback = await fetch(request);
+    attachmentImageNoCorsSources.set(source, Date.now());
+    return fallback;
+  }
+  attachmentImageNoCorsSources.delete(source);
   if (
     response.ok &&
     /^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(response.headers.get("content-type") || "")
