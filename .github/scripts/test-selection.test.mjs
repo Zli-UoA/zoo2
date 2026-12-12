@@ -459,12 +459,15 @@ test('iOS screen capture runs only for app inputs; the toolchain check keeps its
     'ios/Zoo.xcodeproj/project.pbxproj', 'ios/Scripts/capture-screens.sh', 'ios/Sources/Preview/PreviewChatClient.swift']) {
     assert.deepEqual(ios('pull_request', [path]), { check: false, capture: true }, path);
   }
-  for (const path of ['crates/zoo-crypto-ffi/src/lib.rs', 'rust-toolchain.toml', 'flake.lock', '.github/workflows/ci-ios.yaml']) {
+  for (const path of ['crates/zoo-crypto-ffi/src/lib.rs', 'rust-toolchain.toml', 'flake.lock', '.github/workflows/ci-ios.yaml',
+    'ios/Sources/Resources/PrivacyInfo.xcprivacy']) {
     assert.deepEqual(ios('pull_request', [path]), { check: true, capture: true }, path);
   }
-  for (const path of ['ios/ci_scripts/ci_post_clone.sh', 'ios/Scripts/prepare-cloud-build.sh', 'ios/Scripts/cloud-release.test.mjs']) {
+  for (const path of ['ios/ci_scripts/ci_post_clone.sh', 'ios/Scripts/prepare-cloud-build.sh', 'ios/Scripts/cloud-release.test.mjs',
+    'ios/Scripts/app-store.test.mjs']) {
     assert.deepEqual(ios('pull_request', [path]), { check: true, capture: false }, path);
   }
+  assert.deepEqual(ios('pull_request', ['ios/Scripts/app-store.test.mjs', 'ios/project.yml']), { check: true, capture: true });
   // 説明・画像・App Store の文言は、ci-ios.yaml の paths でも除外する（それだけの変更では ci-ios 自体が動かない）。
   for (const path of ['ios/README.md', 'ios/docs/architecture.md', 'ios/artifacts/ios-screenshots-2026-11-19/02-channels.png', 'ios/app-store/1.0/description.txt']) {
     assert.deepEqual(ios('pull_request', [path, 'ios/ci_scripts/ci_post_clone.sh']), { check: true, capture: false }, path);
