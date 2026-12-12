@@ -419,9 +419,22 @@ fn range_before(t: &Text, s: usize) -> bool {
     while m > 0 && t.at(m - 1) == Some(' ') {
         m -= 1;
     }
-    // 日時の並びが、ちょうど `m` で終わる（「10〜11時」の「10」のような数だけも含む）。
-    if m > 0 && t.at(m - 1).is_some_and(|c| c.is_ascii_digit()) {
-        return true;
+    // 数だけの始まり（「10〜11時」の「10」）。単独の数で（「B2」「v1.2」の末尾でない）、
+    // 終わりが時刻のときだけ範囲とみなす（「会議室B2から 明日9時」は範囲でない）。
+    let mut d = m;
+    while d > 0 && t.at(d - 1).is_some_and(|c| c.is_ascii_digit()) {
+        d -= 1;
+    }
+    if d < m {
+        let standalone = d == 0
+            || !t
+                .at(d - 1)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
+        let ends_with_time =
+            token(t, s).is_some_and(|(toks, _)| toks.iter().any(|x| matches!(x, Tok::Time(_))));
+        if standalone && ends_with_time {
+            return true;
+        }
     }
     (m.saturating_sub(24)..m).any(|k| run(t, k).is_some_and(|r| r.end == m))
 }
@@ -452,10 +465,14 @@ fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     let len = t.len();
     let mut start = from;
     while start < len {
-        if t.at(start) == Some(' ')
-            || (start > from && (!boundary_before(t, start) || range_before(t, start)))
-        {
+        if t.at(start) == Some(' ') {
             start += 1;
+            continue;
+        }
+        // 語・数の途中や範囲の終わりからは読まず、そこから続く並び全体を飛ばす
+        // （「10時〜午後3時」の「午後3時」の途中の「3時」からも読み直さない）。
+        if start > from && (!boundary_before(t, start) || range_before(t, start)) {
+            start = run(t, start).map_or(start + 1, |r| r.end.max(start + 1));
             continue;
         }
         let Some(r) = run(t, start) else {
