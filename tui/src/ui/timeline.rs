@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     e2ee::store::SenderTrust,
-    electric::rows::Message,
+    electric::rows::{Attachment, Message},
     mfm,
     store::{ReactionGroup, Store},
 };
@@ -137,6 +137,48 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
     timeline
 }
 
+/// ファイル名を表示用にする。制御文字と、表示の向きを変える双方向の制御文字（U+202E など。拡張子を偽装できる）は `_` にする。
+fn display_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn format_file_size(bytes: i64) -> String {
+    const KIB: f64 = 1024.0;
+    let bytes = bytes.max(0) as f64;
+    if bytes < KIB {
+        format!("{bytes:.0} B")
+    } else if bytes < KIB * KIB {
+        format!("{:.1} KiB", bytes / KIB)
+    } else if bytes < KIB * KIB * KIB {
+        format!("{:.1} MiB", bytes / KIB / KIB)
+    } else {
+        format!("{:.1} GiB", bytes / KIB / KIB / KIB)
+    }
+}
+
+fn plain_attachment_label(attachment: &Attachment) -> String {
+    let sensitive = if attachment.is_sensitive {
+        "センシティブ、"
+    } else {
+        ""
+    };
+    format!(
+        "📎 {}（{sensitive}{}。TUI では開けません）",
+        display_file_name(&attachment.file_name),
+        format_file_size(attachment.file_size)
+    )
+}
+
 fn message_lines(
     message: &Message,
     created: Option<&Zoned>,
@@ -229,6 +271,13 @@ fn message_lines(
             {
                 lines.push(Line::from(Span::styled("メッセージを転送しました", DIM)));
             }
+            // 添付は、メッセージの行に同梱された `display_attachments` から出す（別の購読や取得はしない）。
+            // TUI では開けないので、名前・大きさ・種類だけを示す。
+            if message.deleted_at.is_none() {
+                for attachment in message.display_attachments.iter().flatten() {
+                    lines.push(Line::styled(plain_attachment_label(attachment), DIM));
+                }
+            }
             // ボタン・select・入力欄は文字にならない（ボタンだけの部品では何も出ない）ので、Web 版で操作できることを示す
             if doc
                 .as_ref()
@@ -259,7 +308,7 @@ fn message_lines(
                 lines.push(Line::styled(
                     format!(
                         "📎 {}（暗号化した添付。TUI では開けません）",
-                        attachment.name
+                        display_file_name(&attachment.name)
                     ),
                     DIM,
                 ));
@@ -592,6 +641,50 @@ mod tests {
                 .unwrap_or_else(|| "本文".into());
             assert_eq!(lines.last().unwrap().trim(), expected);
         }
+    }
+
+    #[test]
+    fn lists_plain_attachments_from_the_message_row_without_opening_them() {
+        let message: Message = serde_json::from_value(json!({
+            "id": "m1", "user_id": "u1", "channel_id": "c1", "content": "資料です",
+            "created_at": "2026-11-01 00:00:00",
+            "display_attachments": [
+                { "id": "a1", "message_id": "m1", "uploader_id": "u1", "channel_id": "c1",
+                  "file_name": "report\u{202e}fdp.exe", "file_size": 1536, "content_type": "application/pdf",
+                  "storage_key": "k", "is_sensitive": true, "created_at": "2026-11-01 00:00:00" },
+                { "id": "a2", "message_id": "m1", "uploader_id": "u1", "channel_id": "c1",
+                  "file_name": "会議\t資料\n1.txt", "file_size": 12, "content_type": "text/plain",
+                  "storage_key": "k", "created_at": "2026-11-01 00:00:00" }
+            ],
+        }))
+        .unwrap();
+        let store = Store::default();
+        let decryptions = Decryptions::default();
+        let ctx = Context {
+            store: &store,
+            me_name: "alice",
+            me_id: "u1",
+            decryptions: &decryptions,
+            encrypted: false,
+            encrypted_since: None,
+            selected: None,
+            reply_counts: None,
+            reactions: &HashMap::new(),
+            links: None,
+        };
+        let timeline = build(&[&message], &ctx, 80);
+        let lines: Vec<String> = timeline.lines.iter().map(ToString::to_string).collect();
+        assert!(lines.iter().any(|line| line.contains("資料です")));
+        assert!(
+            lines.iter().any(|line| line.trim()
+                == "📎 report_fdp.exe（センシティブ、1.5 KiB。TUI では開けません）")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.trim() == "📎 会議_資料_1.txt（12 B。TUI では開けません）")
+        );
+        assert!(!lines.iter().any(|line| line.contains('\u{202e}')));
     }
 
     #[test]
