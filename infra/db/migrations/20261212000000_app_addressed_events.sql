@@ -97,13 +97,15 @@ $$;
 -- app_addressed_access で見られる公開チャンネルであること）。
 -- 対話イベントは、invoke が受け付けたときに求めた scope（コマンドは commands:read、ホーム・操作・送信・選択肢は
 -- ui:write、メッセージのショートカットは messages:read）を配信行の required_scope に保存し、再送のときも今の承認の
--- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める。
+-- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める
+-- （旧バックエンドのメッセージのショートカットは data.message を持たず data.message_id だけを持つので、どちらかで判別する）。
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT app_event_access(delivery.installation_id,
  COALESCE(delivery.required_scope,
   CASE WHEN delivery.event_type='command.invoked' THEN 'commands:read'
    WHEN delivery.event_type IN('home.opened','action.invoked','view.submitted','options.requested') THEN 'ui:write'
-   WHEN delivery.event_type='shortcut.invoked' AND jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object' THEN 'messages:read' END,
+   WHEN delivery.event_type='shortcut.invoked' AND (jsonb_typeof(delivery.payload::jsonb #> '{data,message_id}')='string'
+    OR jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object') THEN 'messages:read' END,
   (SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
  delivery.channel_id,delivery.subject_user_id,
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
