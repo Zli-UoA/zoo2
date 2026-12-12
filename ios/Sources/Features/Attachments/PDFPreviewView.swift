@@ -32,12 +32,31 @@ enum PDFPreviewError: LocalizedError, Equatable {
     }
 }
 
+/// 全画面のPDFで、表示中のページと、前後・番号入力による移動を橋渡しする。
+@MainActor @Observable
+final class PDFPageState {
+    private(set) var count: Int
+    /// 表示中のページ（1始まり）。
+    private(set) var current = 1
+    @ObservationIgnored var jump: ((Int) -> Void)?
+
+    init(count: Int) { self.count = count }
+
+    func clamped(_ page: Int) -> Int { min(max(page, 1), max(count, 1)) }
+    func go(to page: Int) { jump?(clamped(page)) }
+    func go(by offset: Int) { go(to: current + offset) }
+    fileprivate func show(_ page: Int) { current = clamped(page) }
+}
+
 struct PDFPreviewView: UIViewRepresentable {
     let document: PDFDocument
+    let pages: PDFPageState
     var onDismiss: () -> Void
 
     func makeUIView(context: Context) -> AttachmentPDFView {
-        AttachmentPDFView(document: document, onDismiss: onDismiss)
+        let view = AttachmentPDFView(document: document, onDismiss: onDismiss)
+        view.bind(pages)
+        return view
     }
 
     func updateUIView(_ view: AttachmentPDFView, context: Context) {
@@ -67,6 +86,19 @@ final class AttachmentPDFView: PDFView {
 
     required init?(coder: NSCoder) { nil }
 
+    func bind(_ pages: PDFPageState) {
+        pages.jump = { [weak self] page in
+            guard let self, let target = document?.page(at: page - 1) else { return }
+            go(to: target)
+        }
+        NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: self, queue: .main) { [weak self, weak pages] _ in
+            MainActor.assumeIsolated {
+                guard let self, let pages, let document, let page = currentPage else { return }
+                pages.show(document.index(for: page) + 1)
+            }
+        }
+    }
+
     var canDismissByDragging: Bool {
         guard scaleFactor <= scaleFactorForSizeToFit * 1.01 else { return false }
         // PDFKitの非公開クラス名に依存せず、文書を保持するスクロール領域を探す。
@@ -78,5 +110,73 @@ final class AttachmentPDFView: PDFView {
             ancestor = view.superview
         }
         return false
+    }
+}
+
+/// 前後のページへのボタンと、ページ番号の入力（Web版のPDFプレビューと同じ操作）。
+struct PDFPageControls: View {
+    let pages: PDFPageState
+    @State private var input = "1"
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { pages.go(by: -1) } label: { Image(systemName: "chevron.left") }
+                .disabled(pages.current <= 1)
+                .accessibilityLabel("前のページ")
+                .accessibilityIdentifier("pdf-page-previous")
+            TextField("ページ番号", text: $input)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .frame(width: 56)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .accessibilityLabel("ページ番号")
+                .accessibilityIdentifier("pdf-page-input")
+                .onSubmit(commit)
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("移動", action: commit)
+                    }
+                }
+            Text("/ \(pages.count)").foregroundStyle(.secondary)
+                .accessibilityLabel("全\(pages.count)ページ")
+                .accessibilityIdentifier("pdf-page-count")
+            Button { pages.go(by: 1) } label: { Image(systemName: "chevron.right") }
+                .disabled(pages.current >= pages.count)
+                .accessibilityLabel("次のページ")
+                .accessibilityIdentifier("pdf-page-next")
+        }
+        .font(.callout)
+        .padding(8)
+        .onChange(of: pages.current) { if !focused { input = String(pages.current) } }
+        .onChange(of: focused) { if !focused { input = String(pages.current) } }
+    }
+
+    private func commit() {
+        if let page = Int(input) { pages.go(to: page) }
+        focused = false
+        input = String(pages.clamped(Int(input) ?? pages.current))
+    }
+}
+
+/// PDF本体とページ操作。文書ごとに状態を作り直す。
+struct PDFPreviewContent: View {
+    let document: PDFDocument
+    var onDismiss: () -> Void
+    @State private var pages: PDFPageState
+
+    init(document: PDFDocument, onDismiss: @escaping () -> Void) {
+        self.document = document
+        self.onDismiss = onDismiss
+        _pages = State(initialValue: PDFPageState(count: document.pageCount))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PDFPreviewView(document: document, pages: pages, onDismiss: onDismiss)
+            PDFPageControls(pages: pages)
+        }
     }
 }
