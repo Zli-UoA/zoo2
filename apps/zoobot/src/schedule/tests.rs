@@ -346,11 +346,18 @@ fn ja_recurrence() {
             &["2026-12-23 09:00", "2026-12-30 09:00"],
             "",
         ),
+        // 曜日を省いた「毎週」は、直後が区切り・時刻・終わりのときだけ基準日の曜日で補う。
         (
-            "毎週水やり",
+            "毎週 水やり",
             weekly(1, &[Wednesday]),
             &["2026-12-23 09:00"],
             "水やり",
+        ),
+        (
+            "毎週10時",
+            weekly(1, &[Wednesday]),
+            &["2026-12-23 10:00"],
+            "",
         ),
         (
             "隔週金曜 15時",
@@ -790,7 +797,6 @@ fn errors() {
 fn explicit_past_is_an_error() {
     assert_in_past(&[
         "今日 9時",
-        "今日",
         "12月16日 9時",
         "2025/1/1 9:00",
         "今週月曜",
@@ -1220,7 +1226,11 @@ fn invariants_hold_for_examples_at_every_base() {
             match parse(input, base.timestamp(), base.time_zone()) {
                 Ok(parsed) => check_invariants(input, &base, &parsed),
                 // 過去・範囲外は、明示した日付が基準時刻によっては過ぎているときだけ。
-                Err(ScheduleError::InPast { .. } | ScheduleError::OutOfRange) => {}
+                Err(
+                    ScheduleError::InPast { .. }
+                    | ScheduleError::NeedsTime { .. }
+                    | ScheduleError::OutOfRange,
+                ) => {}
                 Err(e) => panic!("{input:?} @ {base}: {e:?}"),
             }
         }
@@ -1354,7 +1364,8 @@ fn documented_edge_cases() {
             "",
         ),
     ]);
-    // 日曜・月曜の「next monday」は、次に来る月曜と来週の月曜が同じ日なので曖昧にならない。
+    // 「next monday」は、次に来る月曜（今日を含む。時刻が過ぎていれば来週）が来週にあるとき、曖昧にならない。
+    // 日曜 10:00 は明日の月曜、月曜 10:00 は（今日の 9:00 が過ぎているので）来週の月曜。
     assert_once_at(
         "2026-12-20T10:00:00+09:00[Asia/Tokyo]",
         &[("next monday", "2026-12-21 09:00", "")],
@@ -1368,4 +1379,243 @@ fn documented_edge_cases() {
         ("next week", ScheduleError::NotFound),
         ("30秒後", ScheduleError::NotFound),
     ]);
+}
+
+// ---------------------------------------------------------------- レビューで見つかった境界
+
+#[test]
+fn weekday_list_stops_before_message() {
+    use Weekday::*;
+    // 区切りの後の 1 文字の曜日が語の続きなら（「日報」の「日」）、直前の曜日までを並びとする。
+    assert_repeat(&[
+        (
+            "毎週金曜、日報を出す",
+            weekly(1, &[Friday]),
+            &["2026-12-18 09:00", "2026-12-25 09:00"],
+            "日報を出す",
+        ),
+        (
+            "毎週月曜、月次レポート",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00"],
+            "月次レポート",
+        ),
+        (
+            "毎週金曜,土産を買う",
+            weekly(1, &[Friday]),
+            &["2026-12-18 09:00"],
+            "土産を買う",
+        ),
+        (
+            "毎週月曜と日程調整",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00"],
+            "と日程調整",
+        ),
+        // 1 文字の曜日を続けて並べる書き方。
+        (
+            "毎週土日 10時",
+            weekly(1, &[Saturday, Sunday]),
+            &["2026-12-19 10:00", "2026-12-20 10:00", "2026-12-26 10:00"],
+            "",
+        ),
+        (
+            "毎週月水金 9時 ジム",
+            weekly(1, &[Monday, Wednesday, Friday]),
+            &["2026-12-18 09:00", "2026-12-21 09:00"],
+            "ジム",
+        ),
+    ]);
+}
+
+#[test]
+fn unsupported_forms_are_errors() {
+    use Unsupported::*;
+    let u = ScheduleError::Unsupported;
+    assert_err(&[
+        ("毎年1月1日", u(Yearly)),
+        ("毎年 誕生日", u(Yearly)),
+        ("every year", u(Yearly)),
+        ("毎月第2火曜 10時", u(NthWeekday)),
+        ("第1日曜 掃除", u(NthWeekday)),
+        ("会議 毎月第3水曜", u(NthWeekday)),
+        ("every 2nd tuesday", u(NthWeekday)),
+        ("the 1st monday of every month", u(NthWeekday)),
+        ("来週から毎日", u(RepeatRange)),
+        ("明日から毎日 9時", u(RepeatRange)),
+        ("来月まで毎日", u(RepeatRange)),
+        ("毎日 明日から", u(RepeatRange)),
+        ("毎週月曜から", u(RepeatRange)),
+        ("毎日 9時と17時", u(MultipleTimes)),
+        ("明日 9時と17時に", u(MultipleTimes)),
+        ("every day at 9am and 5pm", u(MultipleTimes)),
+        // 曜日・日を省いた「毎週」「毎月」は、直後が語の続きなら基準日で補わない。
+        ("毎週水やり", ScheduleError::NotFound),
+        ("毎月払う", ScheduleError::NotFound),
+    ]);
+    // 時刻の後の「から」は、これまでどおり本文に残す。
+    assert_repeat(&[(
+        "毎日9時から朝会",
+        Rule::Days { every: 1 },
+        &["2026-12-17 09:00"],
+        "から朝会",
+    )]);
+}
+
+#[test]
+fn ambiguous_words_in_message_keep_leading_date() {
+    // 先頭に日時があれば、本文の中の「N日おき」はエラーにしない。
+    assert_once(&[
+        (
+            "明日 9時 薬を3日おきに飲む",
+            "2026-12-17 09:00",
+            "薬を3日おきに飲む",
+        ),
+        ("明日 水やり 2日おき", "2026-12-17 09:00", "水やり 2日おき"),
+    ]);
+    // 先頭に日時が無く、末尾まで届く並びなら、その理由を返す。
+    assert_err(&[
+        (
+            "水やり 3日おき",
+            ScheduleError::Ambiguous(Ambiguity::DaysOki { n: 3 }),
+        ),
+        (
+            "水やり 3日おき 9時",
+            ScheduleError::Ambiguous(Ambiguity::DaysOki { n: 3 }),
+        ),
+    ]);
+    // 末尾まで届かないなら、日時が無い。
+    assert_err(&[("薬を3日おきに飲む", ScheduleError::NotFound)]);
+}
+
+#[test]
+fn tonight_with_am_is_late_night() {
+    assert_once(&[
+        ("tonight at 1am", "2026-12-17 01:00", ""),
+        ("tonight at 12am", "2026-12-17 00:00", ""),
+        ("tonight at 4:30am", "2026-12-17 04:30", ""),
+    ]);
+    assert_err(&[("tonight at 9am", ScheduleError::InvalidTime)]);
+}
+
+#[test]
+fn zero_month_day_is_invalid() {
+    assert_err(&[
+        ("every month on the 0th", ScheduleError::InvalidDate),
+        ("毎月0日", ScheduleError::InvalidDate),
+    ]);
+}
+
+#[test]
+fn day_count_words_are_not_dates() {
+    assert_err(&[
+        ("3日間 休む", ScheduleError::NotFound),
+        ("1日1回 薬を飲む", ScheduleError::NotFound),
+        ("2日目の準備", ScheduleError::NotFound),
+        ("3日前に連絡", ScheduleError::NotFound),
+    ]);
+    assert_once(&[("25日10時 振込", "2026-12-25 10:00", "振込")]);
+    assert_repeat(&[(
+        "1日置き",
+        Rule::Days { every: 2 },
+        &["2026-12-17 09:00"],
+        "",
+    )]);
+}
+
+#[test]
+fn topic_particle_is_not_message() {
+    assert_once(&[
+        ("明日は休み", "2026-12-17 09:00", "休み"),
+        ("金曜は 定例なし", "2026-12-18 09:00", "定例なし"),
+    ]);
+}
+
+#[test]
+fn invalid_rules_do_not_panic() {
+    let first = zoned(BASE);
+    for rule in [
+        Rule::Days { every: 0 },
+        Rule::Weeks {
+            every: 0,
+            days: WeekdaySet::single(Weekday::Monday),
+        },
+        Rule::Weeks {
+            every: 1,
+            days: WeekdaySet::EMPTY,
+        },
+        Rule::MonthDay { day: 0 },
+        Rule::MonthDay { day: 32 },
+        Rule::Interval { minutes: 0 },
+    ] {
+        assert!(!rule.is_valid(), "{rule:?}");
+        let time = (!matches!(rule, Rule::Interval { .. })).then(|| jiff::civil::time(9, 0, 0, 0));
+        assert!(
+            Recurrence::new(rule, time, first.clone()).is_err(),
+            "{rule:?}"
+        );
+        // フィールドを直接組み立てても、panic せず None を返す。
+        let r = Recurrence {
+            rule,
+            time,
+            first: first.clone(),
+        };
+        assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
+    }
+    let ok = Recurrence::new(
+        Rule::Days { every: 1 },
+        Some(jiff::civil::time(9, 0, 0, 0)),
+        first.clone(),
+    );
+    assert!(ok.is_ok());
+    assert!(
+        Recurrence::new(
+            Rule::Interval { minutes: 60 },
+            Some(jiff::civil::time(9, 0, 0, 0)),
+            first
+        )
+        .is_err()
+    );
+    assert_eq!(WeekdaySet::from_bits(0b0110_0000), Some(weekly_set()));
+    assert_eq!(WeekdaySet::from_bits(0b1000_0000), None);
+}
+
+fn weekly_set() -> WeekdaySet {
+    WeekdaySet::single(Weekday::Saturday).with(Weekday::Sunday)
+}
+
+#[test]
+fn next_weekday_is_ambiguous_unless_coming_one_is_next_week() {
+    // 水曜: 次に来る月曜（12/21）は来週なので曖昧でない。日曜（12/20）は今週なので曖昧。
+    assert_once(&[("next monday", "2026-12-21 09:00", "")]);
+    assert_err(&[(
+        "next sunday",
+        ScheduleError::Ambiguous(Ambiguity::NextWeekday {
+            coming: jiff::civil::date(2026, 12, 20),
+            next_week: jiff::civil::date(2026, 12, 27),
+        }),
+    )]);
+    // 月曜 8:00: 次に来る月曜は今日（9:00 がまだ）なので曖昧。
+    assert_err_at(
+        "2026-12-21T08:00:00+09:00[Asia/Tokyo]",
+        &[(
+            "next monday",
+            ScheduleError::Ambiguous(Ambiguity::NextWeekday {
+                coming: jiff::civil::date(2026, 12, 21),
+                next_week: jiff::civil::date(2026, 12, 28),
+            }),
+        )],
+    );
+}
+
+#[test]
+fn date_only_today_needs_time() {
+    let today = jiff::civil::date(2026, 12, 16);
+    assert_err(&[
+        ("今日", ScheduleError::NeedsTime { date: today }),
+        ("today 資料", ScheduleError::NeedsTime { date: today }),
+        ("12月16日", ScheduleError::NeedsTime { date: today }),
+    ]);
+    // 時間帯を書いたとき・別の日のときは、これまでどおり InPast。
+    assert_in_past(&["今朝", "今日 9時", "今週月曜"]);
 }

@@ -38,6 +38,11 @@ impl WeekdaySet {
         self.0
     }
 
+    /// `bits()` の値から作り直す。曜日に当たらないビット（7 ビット目）が立っていれば `None`。
+    pub fn from_bits(bits: u8) -> Option<Self> {
+        (bits & 0b1000_0000 == 0).then_some(Self(bits))
+    }
+
     /// 月曜から順に。
     pub fn iter(self) -> impl Iterator<Item = Weekday> {
         (0..7i8)
@@ -63,6 +68,20 @@ pub enum Rule {
     Interval { minutes: u32 },
 }
 
+impl Rule {
+    /// 値が範囲内か（間隔が 0 でない、曜日が空でない、日が 1〜31）。`parse` が返す規則は常に範囲内。
+    /// 保存した値から作り直すときは、`Recurrence::new` でこれを確かめる。
+    pub fn is_valid(self) -> bool {
+        match self {
+            Rule::Days { every } => every > 0,
+            Rule::Weeks { every, days } => every > 0 && !days.is_empty(),
+            Rule::Weekdays | Rule::MonthLast => true,
+            Rule::MonthDay { day } => (1..=31).contains(&day),
+            Rule::Interval { minutes } => minutes > 0,
+        }
+    }
+}
+
 /// 繰り返し。`first` は最初の回で、タイムゾーンは `first` が持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recurrence {
@@ -76,12 +95,29 @@ pub struct Recurrence {
 const SEARCH_DAYS: i32 = 800;
 
 impl Recurrence {
+    /// 保存した値から作り直す。規則の値が範囲外（0 日ごと・0 分ごと・曜日なし・0 日など）か、
+    /// 時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）ときはエラー。
+    pub fn new(rule: Rule, time: Option<Time>, first: Zoned) -> Result<Self, super::ScheduleError> {
+        if !rule.is_valid() {
+            return Err(super::ScheduleError::InvalidAmount);
+        }
+        if matches!(rule, Rule::Interval { .. }) != time.is_none() {
+            return Err(super::ScheduleError::InvalidTime);
+        }
+        Ok(Self { rule, time, first })
+    }
+
     pub fn time_zone(&self) -> &TimeZone {
         self.first.time_zone()
     }
 
     /// `after` より後（等しいものは含まない）の最初の回。
+    ///
+    /// 規則の値が範囲外（フィールドを直接組み立てた `Days { every: 0 }` など）なら `None`。
     pub fn next_after(&self, after: Timestamp) -> Option<Zoned> {
+        if !self.rule.is_valid() {
+            return None;
+        }
         if after < self.first.timestamp() {
             return Some(self.first.clone());
         }
@@ -136,12 +172,14 @@ impl Recurrence {
 /// 日付 `d` が規則に合うか。`anchor`（最初の回の日付）が `None` なら、周期（N 日・N 週ごと）を見ない。
 pub(super) fn matches(rule: Rule, d: Date, anchor: Option<Date>) -> bool {
     match rule {
-        Rule::Days { every } => anchor.is_none_or(|a| days_between(a, d) % i64::from(every) == 0),
+        Rule::Days { every } => {
+            anchor.is_none_or(|a| days_between(a, d).checked_rem(i64::from(every)) == Some(0))
+        }
         Rule::Weeks { every, days } => {
             days.contains(d.weekday())
                 && anchor.is_none_or(|a| {
                     let weeks = days_between(monday_of(a), monday_of(d)) / 7;
-                    weeks % i64::from(every) == 0
+                    weeks.checked_rem(i64::from(every)) == Some(0)
                 })
         }
         Rule::Weekdays => WeekdaySet::WEEKDAYS.contains(d.weekday()),

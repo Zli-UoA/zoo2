@@ -24,7 +24,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `MonthLast` | 毎月の末日 | |
 | `Interval { minutes }` | `minutes` 分ごと | 経過時間。最初の回からの倍数 |
 
-壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回（または次回の UTC）を残せば、`Recurrence` を作り直せます（保存の形は、リマインダーの PR で決めます）。
+壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回（または次回の UTC）を残せば、`Recurrence::new(rule, time, first)` で作り直せます（保存の形は、リマインダーの PR で決めます）。`Recurrence::new` は、規則の値が範囲外（`Days { every: 0 }`・`Weeks { every: 0 }`・曜日なしの `Weeks`・`MonthDay { day: 0 }`・`Interval { minutes: 0 }` など。`Rule::is_valid`）なら `InvalidAmount`、時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）なら `InvalidTime` を返します。フィールドを直接組み立てた範囲外の規則でも、`next_after` は panic せず `None` を返します。曜日の集合は `WeekdaySet::bits()` と `WeekdaySet::from_bits()` で保存・復元します。
 
 ## 読む場所
 
@@ -36,7 +36,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 - 先頭から読むとき、同じ項目が 2 回出たら（「明日 月曜の会議」の「月曜」）、そこで日時の終わりとみなし、残りを本文にします。
 - 日時の直後が「の」で本文へ続くとき（「明日の会議」「明日9時の会議」）は、日時として使い、日時の語も本文に残します。
 - 英語で先頭に日時があるとき、本文の先頭の `to` を除きます（「in 20 minutes to call mom」→「call mom」）。
-- 日時の後ろの「に」「には」「、」は本文に含めません。
+- 日時の後ろの「に」「には」「は」「、」は本文に含めません（「明日は休み」→「休み」）。
+- 先頭に日時があるとき、本文の中や末尾にある曖昧な語・対応しない語（「明日 9時 薬を3日おきに飲む」の「3日おき」）は本文として扱います。エラーにするのは、先頭に日時が無く、その語を含む並びが入力の末尾まで続くとき（「水やり 3日おき」）だけです。
 
 語と語の間には、空白・「の」・「に」・「、」を置けます。全角の英数字・記号・空白は半角として読みます。英字の大文字・小文字は区別しません。
 
@@ -59,11 +60,11 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `3日後` `2週間後` `1か月後`（`ヶ月` `カ月` なども可） | `in 3 days` `in 2 weeks` `in 1 month` | 壁時計の日付で n 日・週・月後。月は、無い日なら月末（1/31 の 1 か月後は 2/28） |
 | `2026/12/25` `2026-12-25` `2026年12月25日` | `2026-12-25` `december 25, 2027` | その日 |
 | `12/25` `12月25日` `十二月二十五日` | `dec 25` `december 25th` `25 dec` `25th of december` | 今年のその日がまだ来ていなければ今年、過ぎていれば来年。`2/29` は次のうるう年 |
-| `25日` | `the 25th` `on the 25th` | 今月のその日がまだ来ていなければ今月、過ぎていれば、その日がある次の月 |
+| `25日` | `the 25th` `on the 25th` | 今月のその日がまだ来ていなければ今月、過ぎていれば、その日がある次の月。「3日間」「1日中」「2日目」「3日前」「1日1回」のように語が続くときは日付として読みません |
 | `今月20日` `来月1日` `来月の15日` | | 今月・来月のその日（無い日はエラー） |
 | `月末` `今月末` `来月末` | `end of month` `end of the month` `end of next month` | 月の末日 |
 | `月曜` `月曜日` `(金)` | `monday` `on monday` `on mon` | 今日を含めて、次に来るその曜日（今日でも時刻が過ぎていれば来週） |
-| `今週金曜` `今週の日曜` | `this friday` `friday this week` | 今週（月曜始まり）のその曜日 |
+| `今週金曜` `今週の日曜` | `this friday` `friday this week` | 今週（月曜始まり）のその曜日。週は月曜に始まるので、日曜の「今週の月曜」は 6 日前（過ぎている） |
 | `来週の月曜` `来週水曜` | `friday next week` | 来週（月曜始まり）のその曜日 |
 | `再来週の金曜` | | 再来週のその曜日 |
 | | `next monday` | 来週のその曜日。ただし「次に来るその曜日」と違う日なら曖昧（下の「曖昧なとき」） |
@@ -83,7 +84,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `正午` | `noon` | 12:00 |
 | `24時` | `midnight`（日付が無ければ次の 0:00） | 翌日の 0:00 |
 | `朝` `昼` `夕方` `夜`（単独） | `morning` `evening` `at night` | 9:00、12:00、17:00、20:00 |
-| `今夜` `今晩` | `tonight` | 今日の 20:00。時刻を付けると夜として読み、0〜4 時は日付が変わった後 |
+| `今夜` `今晩` | `tonight` | 今日の 20:00。時刻を付けると夜として読み、0〜4 時（`tonight at 1am` `tonight at 12am` も）は日付が変わった後。0 時台に「今夜1時」と書くと、その日の 1 時ではなく翌日の 1 時（約 1 日後）になります |
 | `今朝` | `this morning` | 今日の 9:00 |
 
 時刻だけで日付が無いときは、今日のその時刻がまだ来ていなければ今日、過ぎていれば明日です（「9時」を 10 時に入力すると明日の 9:00）。
@@ -94,16 +95,18 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | --- | --- | --- |
 | `毎日` `毎日18時` | `every day` `everyday` `daily` | `Days { every: 1 }` |
 | `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` | `Days { every: 1 }` |
-| `隔日` `1日おき` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
-| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` | `every monday` `every mon, wed and fri` `weekly on friday` | `Weeks { every: 1, days }` |
+| `隔日` `1日おき` `1日置き` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
+| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` | `Weeks { every: 1, days }` |
 | `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
 | `隔週金曜` `2週間ごと` | `every other friday` `every 2 weeks on monday` `every other week` | `Weeks { every: n, days }` |
 | `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
-| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `on the 1st of every month` `monthly` | `MonthDay { day }` |
+| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `on the 1st of every month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
 | `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` | `MonthLast` |
 | `毎時` `2時間ごと` `30分おき` | `every hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
 
 最初の回は、今日から規則に合う最初の日で、基準時刻より後のものです（隔日・隔週の周期は、その最初の回から数えます）。
+
+曜日・日を省いた「毎週」「隔週」「毎月」を基準日の曜日・日で補うのは、直後が区切り（空白・`、` `,` `。`）・時刻・時間帯・入力の終わりのときだけです（「毎週 水やり」「毎週10時」は補い、「毎週水やり」「毎月払う」は `NotFound`）。曜日の並びの最後が 1 文字の曜日で、その直後が語の続きのとき（「毎週金曜、日報を出す」の「日」）は、直前の曜日までを並びとし、残りを本文にします（毎週金曜・「日報を出す」）。
 
 ## DST・月末・うるう年・タイムゾーン
 
@@ -123,7 +126,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `Empty` | 空・空白だけ |
 | `TooLong { max }` | 4000 文字を超える |
 | `NotFound` | 日時が無い（「資料を送る」「来週」「9」「一時的に止める」） |
-| `InPast { at }` | 明示した日時が過ぎている（10 時に「今日 9時」「12月16日 9時」「今週月曜」「2025/1/1」）。翌日・来年へ勝手にずらしません |
+| `InPast { at }` | 明示した日時が過ぎている（10 時に「今日 9時」「12月16日 9時」「今朝」「今週月曜」「2025/1/1」）。翌日・来年へ勝手にずらしません |
+| `NeedsTime { date }` | 時刻・時間帯を書かずに今日を指定し、既定の 9:00 が過ぎている（10 時に「今日」「today」「12月16日」）。時刻を書いてもらう |
 | `InvalidDate` | 「2/30」「13月1日」「2027/2/29」「32日」「来月31日」（来月が 30 日まで） |
 | `InvalidTime` | 「25時」「9時65分」「午後13時」「13pm」「毎日24時」 |
 | `InvalidAmount` | 「0分後」「0日ごと」 |
@@ -133,19 +137,23 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `IntervalTooShort` | 15 分より短い間隔（「10分ごと」「every 5 minutes」） |
 | `Ambiguous(TwelveOClock)` | 「午前12時」「午後12時」（正午か深夜か、読みが分かれる。「0時」「12時」「正午」と書いてもらう） |
 | `Ambiguous(LateNightWithDate)` | 「明日の夜1時」「明日の深夜2時」（明日の 1 時か、明日の夜が明けた後か） |
-| `Ambiguous(NextWeekday)` | 水曜に「next friday」（今週の金曜か来週の金曜か）。月曜・日曜は一致するので曖昧になりません |
+| `Ambiguous(NextWeekday)` | 次に来るその曜日（今日を含む。今日で時刻が過ぎていれば来週）が来週（月曜始まり）に無いとき。水曜の「next friday」「next sunday」（今週の金曜・日曜か来週か）、月曜 9:00 より前の「next monday」（今日か来週か）。水曜の「next monday」は次に来る月曜が来週なので曖昧になりません |
 | `Ambiguous(DaysOki)` | 「2日おき」（2 日ごとか 3 日ごとか。「1日おき」は隔日として読む） |
+| `Unsupported(Yearly)` | 「毎年1月1日」「every year」「yearly」 |
+| `Unsupported(NthWeekday)` | 「毎月第2火曜」「第1日曜」「every 2nd tuesday」「the 1st monday of every month」 |
+| `Unsupported(RepeatRange)` | 「来週から毎日」「明日から毎日」「来月まで毎日」「毎週月曜から」 |
+| `Unsupported(MultipleTimes)` | 「毎日 9時と17時」「every day at 9am and 5pm」 |
 
 ## 対応しないもの
 
-- 年の繰り返し（毎年）、第 N 曜日（第 2 火曜）、祝日（平日は月〜金で、祝日も含む）。
-- 終わりのある繰り返し（「来月まで毎日」「3回」）、開始日のある繰り返し（「来週から毎日」）。
-- 1 つの指定での複数の時刻（「毎日 9時と17時」）。
+- 年の繰り返し（毎年）、第 N 曜日（第 2 火曜）: 日時の語として現れたら `Unsupported` を返します。祝日（平日は月〜金で、祝日も含む）。
+- 終わりのある繰り返し（「来月まで毎日」「3回」）、開始日のある繰り返し（「来週から毎日」）: 繰り返しに「から」「まで」が付いた日付が隣り合うと `Unsupported(RepeatRange)` を返します。
+- 1 つの指定での複数の時刻（「毎日 9時と17時」）: `Unsupported(MultipleTimes)` を返します。
 - 「来週」「来月」だけ（曜日・日が無い）。「next week」「next month」も同じ。
 - 漢数字の単独の「N日」（「一日」は「一日中」と区別できないため。「1日」と書く）。
 - 英語の数詞（`two hours`）、小数（`1.5 hours`）、`MM/DD/YYYY`・`DD/MM`（`12/25` は月/日として読む）。
 - `午前` `午後` `深夜` の単独（時刻が要る）。
-- 「から」「まで」（「9時から会議」の「から」は本文に残る）。
+- 「から」「まで」（「9時から会議」「毎日9時から朝会」の、時刻の後の「から」は本文に残る）。
 - 相対の秒（「30秒後」）。
 
 ## 検証

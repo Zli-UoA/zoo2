@@ -5,9 +5,9 @@
 
 use jiff::civil::Weekday;
 
-use super::Ambiguity;
 use super::rule::WeekdaySet;
 use super::text::{Num, Text};
+use super::{Ambiguity, Unsupported};
 
 /// 時間帯。時刻に付いて午前・午後を決めるか、単独で既定の時刻を決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,8 +96,8 @@ pub(super) enum RecurTok {
         days: WeekdaySet,
     },
     Weekdays,
-    /// 0 なら基準日の日。
-    MonthDay(u32),
+    /// `None` なら基準日の日（「毎月」「monthly」）。
+    MonthDay(Option<u32>),
     MonthLast,
     Interval {
         minutes: u32,
@@ -118,6 +118,8 @@ pub(super) enum Tok {
     Recur(RecurTok),
     /// 書式は日時だが、解釈が 1 つに決まらない（本文には回さない）。
     Ambiguous(Ambiguity),
+    /// 対応しない書き方（「毎年」「第2火曜」）。別の予定として読まないよう、エラーにする。
+    Unsupported(Unsupported),
 }
 
 /// 位置 `i` から読める語の列（1 つの語が 2 つの意味を持つことがある: 今夜 = 今日 + 夜）と、その終わり。
@@ -157,11 +159,11 @@ pub(super) fn separator(t: &Text, i: usize) -> usize {
     }
 }
 
-/// 日時の後ろに付く助詞など（本文の始まりから除く）。
+/// 日時の後ろに付く助詞など（本文の始まりから除く。「明日は休み」の「は」も）。
 pub(super) fn trailing(t: &Text, i: usize) -> usize {
     let j = t.skip_ws(i);
     let j = t
-        .lit_any(j, &["には", "に", "、", ",", ":", "。"])
+        .lit_any(j, &["には", "に", "は", "、", ",", ":", "。"])
         .unwrap_or(j);
     t.skip_ws(j)
 }
@@ -421,7 +423,7 @@ fn ja_numeric(t: &Text, i: usize) -> Option<Match> {
         if let Some(e) = t.lit_any(e, &["ごと", "毎"]) {
             return one(Tok::Recur(RecurTok::Days(v)), e);
         }
-        if let Some(e) = t.lit(e, "おき") {
+        if let Some(e) = t.lit_any(e, &["おき", "置き"]) {
             // 「1日おき」は隔日（2 日ごと）。2 以上は「N日ごと」と取り違えやすいので曖昧とする。
             let tok = if v == 1 {
                 Tok::Recur(RecurTok::Days(2))
@@ -430,7 +432,7 @@ fn ja_numeric(t: &Text, i: usize) -> Option<Match> {
             };
             return one(tok, e);
         }
-        if !n.kanji {
+        if !n.kanji && day_of_month_end(t, e) {
             return one(
                 Tok::Date(DateTok::DayOfMonth {
                     day: v,
@@ -521,6 +523,27 @@ fn ja_numeric(t: &Text, i: usize) -> Option<Match> {
     one(Tok::Time(time), end)
 }
 
+/// 算用数字の「N日」の後が、日付として読める続きか。「3日間」「1日中」「2日目」「1日1回」は日付ではない。
+fn day_of_month_end(t: &Text, e: usize) -> bool {
+    match t.at(e) {
+        Some('間' | '中' | '目' | '前' | '以' | '分' | '程' | '当' | '連') => false,
+        // 数が続くなら、時刻（「25日10時」）のときだけ。
+        Some(c) if c.is_ascii_digit() => ja_clock(t, e).is_some(),
+        _ => true,
+    }
+}
+
+/// 「第2火曜」「第1日曜日」（第 N 曜日。対応しない）。
+fn ja_nth_weekday(t: &Text, i: usize) -> Option<usize> {
+    let e = t.lit(i, "第")?;
+    let n = t.number(e)?;
+    if let Some((_, e)) = ja_weekday_full(t, n.end) {
+        return Some(e);
+    }
+    let _ = ja_weekday_char(t.at(n.end)?)?;
+    ja_boundary(t, n.end + 1).then_some(n.end + 1)
+}
+
 /// 「12/25」「2026/12/25」「2026-12-25」。
 fn slash_date(t: &Text, i: usize) -> Option<Match> {
     if !t.is_word_start(i) {
@@ -588,43 +611,45 @@ fn ja_weekday_full(t: &Text, i: usize) -> Option<(Weekday, usize)> {
     Some((wd, e))
 }
 
-/// 曜日の並び: 「月曜」「月・水・金曜」「月曜と木曜」「月、水」。1 文字の曜日は、並びの中だけで許す。
+/// 曜日の並び: 「月曜」「月・水・金曜」「月曜と木曜」「月、水」「土日」「月水金」。
+/// 1 文字の曜日は、並びの中だけで許す。
+///
+/// 並びの最後が 1 文字の曜日で、その直後が語の続きなら（「金曜、日報」の「日」）、その曜日は本文の始まりとみなし、
+/// 直前の曜日までを並びとする。
 fn ja_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
     let mut set = WeekdaySet::EMPTY;
     let mut j = i;
     let mut count = 0;
-    let mut bare_last;
+    // 並びとして終われる位置のうち、最も後ろのもの。
+    let mut best = None;
     loop {
         let (wd, e, bare) = match ja_weekday_full(t, j) {
             Some((wd, e)) => (wd, e, false),
-            None => {
-                let wd = ja_weekday_char(t.at(j)?)?;
-                (wd, j + 1, true)
-            }
+            None => match t.at(j).and_then(ja_weekday_char) {
+                Some(wd) => (wd, j + 1, true),
+                None => break,
+            },
         };
         set = set.with(wd);
         count += 1;
-        bare_last = bare;
         j = e;
-        // 次の曜日が続くか
-        let Some(sep) = t.lit_any(j, &["・", "、", ",", "と", "/"]) else {
-            break;
+        // 1 文字だけの曜日（「毎週水やり」の「水」）は、並びとして終われない。
+        // 1 文字の曜日で終わるなら、直後が語の続きでないこと。
+        if !bare || (count > 1 && ja_boundary(t, j)) {
+            best = Some((set, j));
+        }
+        // 次の曜日が続くか（区切りを挟むか、1 文字の曜日が続けて並ぶ「土日」）。
+        let next = match t.lit_any(j, &["・", "、", ",", "と", "/"]) {
+            Some(sep) => t.skip_ws(sep),
+            None if bare => j,
+            None => break,
         };
-        let next = t.skip_ws(sep);
-        let continues = t.at(next).and_then(ja_weekday_char).is_some();
-        if !continues {
+        if t.at(next).and_then(ja_weekday_char).is_none() {
             break;
         }
         j = next;
     }
-    // 1 文字だけの曜日（「毎週水やり」の「水」）は曜日として読まない。並びの最後が 1 文字のとき（「月・水」）は許す。
-    if count == 1 && bare_last {
-        return None;
-    }
-    if bare_last && !ja_boundary(t, j) {
-        return None;
-    }
-    Some((set, j))
+    best
 }
 
 /// 「月曜」「今週の金曜」「来週の月曜日」「(金)」。
@@ -725,6 +750,13 @@ fn ja_recur(t: &Text, i: usize) -> Option<Match> {
             }
         }
     }
+    // 毎年・第N曜日（対応しない）
+    if let Some(end) = t.lit(i, "毎年") {
+        consider((vec![Tok::Unsupported(Unsupported::Yearly)], end));
+    }
+    if let Some(end) = ja_nth_weekday(t, i) {
+        consider((vec![Tok::Unsupported(Unsupported::NthWeekday)], end));
+    }
     // 毎週・隔週（曜日は省略可）
     for (pat, every) in [("毎週", 1u32), ("隔週", 2)] {
         if let Some(e) = t.lit(i, pat) {
@@ -733,28 +765,44 @@ fn ja_recur(t: &Text, i: usize) -> Option<Match> {
                 Some((days, end)) => {
                     consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end)?)
                 }
-                None => consider(one(
+                None if fills_base_day(t, e) => consider(one(
                     Tok::Recur(RecurTok::Weeks {
                         every,
                         days: WeekdaySet::EMPTY,
                     }),
                     e,
                 )?),
+                None => {}
             }
         }
     }
-    // 毎月N日・毎月（日は省略可）
+    // 毎月N日・毎月（日は省略可）・毎月第N曜日（対応しない）
     if let Some(e) = t.lit(i, "毎月") {
         let j = t.skip_ws(t.lit(t.skip_ws(e), "の").unwrap_or(e));
-        if let Some(d) = t.number(j)
+        if let Some(end) = ja_nth_weekday(t, j) {
+            consider((vec![Tok::Unsupported(Unsupported::NthWeekday)], end));
+        } else if let Some(d) = t.number(j)
             && let Some(end) = t.lit(d.end, "日")
         {
-            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), end)?);
-        } else {
-            consider(one(Tok::Recur(RecurTok::MonthDay(0)), e)?);
+            consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), end)?);
+        } else if fills_base_day(t, e) {
+            consider(one(Tok::Recur(RecurTok::MonthDay(None)), e)?);
         }
     }
     best
+}
+
+/// 曜日・日を省いた「毎週」「毎月」を基準日で補ってよいか。直後が区切り・時刻・入力の終わりのときだけ
+/// （「毎週 水やり」「毎週10時」は補い、「毎週水やり」「毎月第2火曜」は補わない）。
+fn fills_base_day(t: &Text, e: usize) -> bool {
+    if matches!(t.at(e), None | Some(' ' | '、' | ',' | '。')) {
+        return true;
+    }
+    let j = separator(t, e);
+    j == t.len()
+        || ja_clock(t, j).is_some()
+        || ja_time_with_part(t, j).is_some()
+        || ja_part(t, j).is_some()
 }
 
 // ---------------------------------------------------------------- 英語
@@ -1275,8 +1323,11 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             &[Tok::Recur(RecurTok::Interval { minutes: 60 })],
         ),
         ("hourly", &[Tok::Recur(RecurTok::Interval { minutes: 60 })]),
-        ("every month", &[Tok::Recur(RecurTok::MonthDay(0))]),
-        ("monthly", &[Tok::Recur(RecurTok::MonthDay(0))]),
+        ("every month", &[Tok::Recur(RecurTok::MonthDay(None))]),
+        ("monthly", &[Tok::Recur(RecurTok::MonthDay(None))]),
+        ("every year", &[Tok::Unsupported(Unsupported::Yearly)]),
+        ("yearly", &[Tok::Unsupported(Unsupported::Yearly)]),
+        ("annually", &[Tok::Unsupported(Unsupported::Yearly)]),
         (
             "every month on the last day",
             &[Tok::Recur(RecurTok::MonthLast)],
@@ -1369,9 +1420,16 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         let Some(end) = ordinal_end(t, d) else {
             continue;
         };
+        // 「every 2nd tuesday」「the 2nd tuesday of every month」（第 N 曜日。対応しない）
+        if end > d.end
+            && let Some((_, e)) = en_weekday(t, t.skip_ws(end), true)
+        {
+            consider(one(Tok::Unsupported(Unsupported::NthWeekday), e));
+            continue;
+        }
         let starts_monthly = pre.starts_with("every month") || pre.starts_with("monthly");
         if starts_monthly || (pre == "every" && end > d.end) {
-            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), end));
+            consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), end));
             continue;
         }
         let k = t.skip_ws(end);
@@ -1385,7 +1443,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
                 "each month",
             ],
         ) {
-            consider(one(Tok::Recur(RecurTok::MonthDay(d.value)), e));
+            consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), e));
         }
     }
     // weekly on monday

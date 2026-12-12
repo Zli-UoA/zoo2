@@ -22,7 +22,7 @@ use jiff::{Timestamp, Zoned};
 
 pub use rule::{Recurrence, Rule, WeekdaySet};
 
-use grammar::{separator, token, trailing};
+use grammar::{Tok, separator, token, trailing};
 use resolve::{Spec, resolve};
 use text::Text;
 
@@ -83,6 +83,19 @@ pub enum Ambiguity {
     DaysOki { n: u32 },
 }
 
+/// 対応しない書き方。基準日などで補って別の予定にせず、エラーにする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsupported {
+    /// 年の繰り返し（「毎年」「every year」）。
+    Yearly,
+    /// 第 N 曜日（「毎月第2火曜」「every 2nd tuesday」）。
+    NthWeekday,
+    /// 繰り返しの開始・終了（「来週から毎日」「明日から毎日」「来月まで毎日」）。
+    RepeatRange,
+    /// 1 つの指定での複数の時刻（「毎日 9時と17時」）。
+    MultipleTimes,
+}
+
 /// 解析の失敗。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScheduleError {
@@ -94,6 +107,10 @@ pub enum ScheduleError {
     NotFound,
     #[error("その日時は過ぎています（{at}）")]
     InPast { at: Zoned },
+    /// 日付だけ（時刻・時間帯なし）で、その日が今日、既定の時刻（9:00）が過ぎている（10 時に「今日」）。
+    /// 時刻を書いてもらう。
+    #[error("{date} の既定の時刻（9:00）は過ぎています。時刻を書いてください")]
+    NeedsTime { date: Date },
     #[error("存在しない日付です")]
     InvalidDate,
     #[error("存在しない時刻です")]
@@ -110,6 +127,8 @@ pub enum ScheduleError {
     IntervalTooShort { min_minutes: u32 },
     #[error("解釈が 1 つに決まりません: {0:?}")]
     Ambiguous(Ambiguity),
+    #[error("対応していない書き方です: {0:?}")]
+    Unsupported(Unsupported),
     #[error("タイムゾーン {name} が見つかりません")]
     UnknownTimeZone { name: String },
 }
@@ -143,16 +162,23 @@ pub fn parse(input: &str, now: Timestamp, tz: &TimeZone) -> Result<Parsed, Sched
     let now = now.to_zoned(tz.clone());
     let t = Text::new(input);
 
-    let prefix = run(&t, t.skip_ws(0))?;
+    let prefix = run(&t, t.skip_ws(0));
+    if let Some(e) = prefix.as_ref().and_then(|p| p.err.clone()) {
+        return Err(e);
+    }
     let (spec, message) = match prefix {
         Some(p) => {
             // 「明日の会議」のように、日時の直後が「の」で本文へ続くなら、日時の語も本文に残す。
             let possessive = t.lit(t.skip_ws(p.end), "の").is_some();
             let body_start = trailing(&t, p.end);
-            let rest = suffix(&t, body_start)?;
+            // 先頭に日時があるので、末尾の曖昧な語・対応しない語は本文として扱う（「明日 9時 薬を3日おきに飲む」）。
+            let rest = suffix(&t, body_start, false)?;
             let (spec, body_end) = match rest {
                 Some(s) => match p.spec.merge(s.spec) {
-                    Ok(spec) => (spec, s.start),
+                    Ok(spec) => {
+                        check_range_before(&t, &s, &spec)?;
+                        (spec, s.start)
+                    }
                     Err(_) => (p.spec, t.len()),
                 },
                 None => (p.spec, t.len()),
@@ -164,8 +190,11 @@ pub fn parse(input: &str, now: Timestamp, tz: &TimeZone) -> Result<Parsed, Sched
             };
             (spec, message)
         }
-        None => match suffix(&t, 0)? {
-            Some(s) => (s.spec, t.original(input, 0, s.start)),
+        None => match suffix(&t, 0, true)? {
+            Some(s) => {
+                check_range_before(&t, &s, &s.spec)?;
+                (s.spec, t.original(input, 0, s.start))
+            }
             None => return Err(ScheduleError::NotFound),
         },
     };
@@ -181,53 +210,138 @@ struct Run {
     spec: Spec,
     start: usize,
     end: usize,
+    /// 並びの中の曖昧な語・対応しない語（最初の 1 つ）。並びは、その語の後も読み続ける。
+    err: Option<ScheduleError>,
 }
 
 /// `start` から、日時の語が続く限り読む。1 つも無ければ `None`。
-fn run(t: &Text, start: usize) -> Result<Option<Run>, ScheduleError> {
+fn run(t: &Text, start: usize) -> Option<Run> {
     let mut spec = Spec::default();
     let mut end = start;
     let mut i = start;
     let mut found = false;
+    let mut err = None;
+    let mut last: Vec<Tok> = Vec::new();
     while let Some((toks, e)) = token(t, i) {
         let mut next = spec;
         let mut conflict = false;
-        for tok in toks {
-            if next.add(tok)?.is_err() {
-                conflict = true;
-                break;
+        for tok in &toks {
+            match next.add(*tok) {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    conflict = true;
+                    break;
+                }
+                Err(x) => {
+                    err.get_or_insert(x);
+                }
             }
         }
         if conflict {
+            // 「毎日 明日から」: 繰り返しに、開始・終了の日付が続く。
+            if (spec.has_recur() || toks.iter().any(|x| matches!(x, Tok::Recur(_))))
+                && has_date_like(&toks)
+                && range_word(t, e).is_some()
+            {
+                err.get_or_insert(ScheduleError::Unsupported(Unsupported::RepeatRange));
+            }
             break;
         }
         spec = next;
         found = true;
         end = e;
+        last = toks;
         i = separator(t, e);
     }
-    Ok(found.then_some(Run { spec, start, end }))
+    if !found {
+        return None;
+    }
+    if let Some(u) = unsupported_after(t, &spec, &last, end) {
+        err.get_or_insert(ScheduleError::Unsupported(u));
+    }
+    Some(Run {
+        spec,
+        start,
+        end,
+        err,
+    })
+}
+
+/// 日付・繰り返しの語を含むか（時刻・時間帯だけではない）。
+fn has_date_like(toks: &[Tok]) -> bool {
+    toks.iter()
+        .any(|x| matches!(x, Tok::Date(_) | Tok::Recur(_) | Tok::WeekdayCheck(_)))
+}
+
+/// `i` の後（空白を飛ばして）に「から」「まで」が続くなら、その終わり。
+fn range_word(t: &Text, i: usize) -> Option<usize> {
+    t.lit_any(t.skip_ws(i), &["から", "まで"])
+}
+
+/// 並びの直後に続く、対応しない書き方。
+fn unsupported_after(t: &Text, spec: &Spec, last: &[Tok], end: usize) -> Option<Unsupported> {
+    let k = t.skip_ws(end);
+    // 「9時と17時」「at 9am and 5pm」
+    if last.iter().any(|x| matches!(x, Tok::Time(_)))
+        && let Some(e) = t.lit(k, "と").or_else(|| t.word_any(k, &["and", "&"]))
+        && token(t, t.skip_ws(e))
+            .is_some_and(|(toks, _)| toks.iter().any(|x| matches!(x, Tok::Time(_))))
+    {
+        return Some(Unsupported::MultipleTimes);
+    }
+    // 「明日から毎日」「毎週月曜から」
+    if has_date_like(last)
+        && let Some(e) = range_word(t, end)
+        && (spec.has_recur()
+            || token(t, separator(t, e))
+                .is_some_and(|(toks, _)| toks.iter().any(|x| matches!(x, Tok::Recur(_)))))
+    {
+        return Some(Unsupported::RepeatRange);
+    }
+    None
+}
+
+/// 末尾の繰り返しの直前に「から」「まで」があれば（「来週から毎日」「来月まで毎日」）、対応しない。
+fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleError> {
+    if !spec.has_recur() {
+        return Ok(());
+    }
+    let mut j = s.start;
+    while j > 0 && matches!(t.at(j - 1), Some(' ' | '、' | ',')) {
+        j -= 1;
+    }
+    let ends_with = |w: &str| {
+        let n = w.chars().count();
+        j >= n && t.lit(j - n, w) == Some(j)
+    };
+    if ends_with("から") || ends_with("まで") {
+        return Err(ScheduleError::Unsupported(Unsupported::RepeatRange));
+    }
+    Ok(())
 }
 
 /// `from` 以降で、末尾まで日時の語だけが続く最も前の位置から読む。
-fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
+///
+/// 曖昧な語・対応しない語を含む並びは、`report` のとき（先頭に日時が無いとき）だけ、その理由を返す。
+/// それ以外は本文の一部とみなし、より後ろから始まる並びを探す。
+fn suffix(t: &Text, from: usize, report: bool) -> Result<Option<Run>, ScheduleError> {
     let len = t.len();
     let lo = from.max(len.saturating_sub(SUFFIX_WINDOW));
-    // 曖昧な語（「2日おき」など）があり、ほかに日時が無ければ、NotFound ではなくその理由を返す。
-    let mut first_err = None;
     for start in lo..len {
         if t.at(start) == Some(' ') || (start > from && !boundary_before(t, start)) {
             continue;
         }
-        match run(t, start) {
-            Ok(Some(r)) if trailing(t, r.end) == len => return Ok(Some(r)),
-            Ok(_) => {}
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
+        let Some(r) = run(t, start) else { continue };
+        if trailing(t, r.end) != len {
+            continue;
+        }
+        match r.err {
+            None => return Ok(Some(r)),
+            Some(e) if report => return Err(e),
+            Some(_) => {}
         }
     }
-    first_err.map_or(Ok(None), Err)
+    Ok(None)
 }
 
 /// 末尾の日時が `i` から始まってよいか（英数字の語・数の途中でない）。

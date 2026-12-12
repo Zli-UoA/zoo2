@@ -33,10 +33,15 @@ impl Spec {
             && self.weekday_check.is_none()
     }
 
-    /// 語を足す。曖昧な語はエラー、組み合わせられない語は `Conflict`。
+    pub fn has_recur(&self) -> bool {
+        self.recur.is_some()
+    }
+
+    /// 語を足す。曖昧な語・対応しない語はエラー、組み合わせられない語は `Conflict`。
     pub fn add(&mut self, tok: Tok) -> Result<Result<(), Conflict>, ScheduleError> {
         let ok = match tok {
             Tok::Ambiguous(a) => return Err(ScheduleError::Ambiguous(a)),
+            Tok::Unsupported(u) => return Err(ScheduleError::Unsupported(u)),
             Tok::Relative { minutes } => {
                 if !self.is_empty() {
                     return Ok(Err(Conflict));
@@ -143,6 +148,15 @@ fn clock(tm: TimeTok, outer: Option<DayPart>) -> Result<Clock, ScheduleError> {
     let part = part.or(outer);
     let mut late_night = false;
     let hour = match (en, part) {
+        // 「tonight at 1am」「tonight at 12am」: 夜の 0〜4 時（12am は 0 時）は深夜として読む。
+        (Some(EnMeridiem::Am), Some(DayPart::Night | DayPart::LateNight)) => {
+            late_night = true;
+            match h {
+                12 => 0,
+                1..=4 => h,
+                _ => return Err(InvalidTime),
+            }
+        }
         (Some(mer), part) => {
             let consistent = match (mer, part) {
                 (_, None) => true,
@@ -278,8 +292,14 @@ fn once(spec: Spec, now: &Zoned) -> Result<Zoned, ScheduleError> {
         .map_or_else(|| default_time(spec.part), |c| c.time);
     let next_day = clock.as_ref().is_some_and(|c| c.next_day);
     let late_night = clock.as_ref().is_some_and(|c| c.late_night);
+    // 時刻も時間帯も書いていない（既定の 9:00 を使う）。
+    let default_clock = spec.time.is_none() && spec.part.is_none();
     let in_past = |z: Zoned| -> Result<Zoned, ScheduleError> {
         if z.timestamp() <= now.timestamp() {
+            // 「今日」だけを 9 時以降に書いたときは、過ぎた日時ではなく、時刻が要ることを返す。
+            if default_clock && z.date() == today {
+                return Err(ScheduleError::NeedsTime { date: today });
+            }
             Err(ScheduleError::InPast { at: z })
         } else {
             Ok(z)
@@ -497,11 +517,11 @@ fn recurrence(spec: Spec, r: RecurTok, now: &Zoned) -> Result<Recurrence, Schedu
             Rule::Weeks { every, days }
         }
         RecurTok::Weekdays => Rule::Weekdays,
-        RecurTok::MonthDay(0) => Rule::MonthDay {
+        RecurTok::MonthDay(None) => Rule::MonthDay {
             day: today.day() as u8,
         },
-        RecurTok::MonthDay(d) => {
-            if d > 31 {
+        RecurTok::MonthDay(Some(d)) => {
+            if !(1..=31).contains(&d) {
                 return Err(ScheduleError::InvalidDate);
             }
             Rule::MonthDay { day: d as u8 }
