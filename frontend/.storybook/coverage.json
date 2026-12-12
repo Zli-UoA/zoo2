@@ -1023,6 +1023,10 @@
       ]
     },
     {
+      "file": "src/components/public/PublicInfo.stories.tsx",
+      "states": ["Support", "Privacy", "MobileSupport", "MobilePrivacy", "EnglishPrivacy"]
+    },
+    {
       "file": "src/components/public/PublicProfile.stories.tsx",
       "states": [
         "Default",
@@ -1245,7 +1249,10 @@
     {
       "file": "src/components/auth/RouteAccess.tsx",
       "reason": "ルートの公開・認証境界を切り替える制御層。実際のAuthGateを通る内部リンクのログイン済み・未認証の遷移をブラウザーテストで確認する。",
-      "checks": ["src/components/public/PublicProfile.navigation.browser.test.tsx"]
+      "checks": [
+        "src/components/public/PublicProfile.navigation.browser.test.tsx",
+        "e2e/csp.spec.ts"
+      ]
     },
     {
       "file": "src/components/chat/AppConsent.tsx",
@@ -1952,6 +1959,16 @@
       "story": "src/components/home/HomeScreen.stories.tsx",
       "composed": true,
       "reason": "UserProfile/MobileUserProfile/UserProfileErrorでユーザー情報とフォロー申請・取得失敗を確認する。"
+    },
+    {
+      "file": "src/components/public/PublicPage.tsx",
+      "story": "src/components/public/PublicInfo.stories.tsx",
+      "composed": true,
+      "reason": "公開プロフィールと案内ページで共有するページ幅、ロゴ、カードとホームへのリンクを確認する。"
+    },
+    {
+      "file": "src/components/public/PublicInfo.tsx",
+      "story": "src/components/public/PublicInfo.stories.tsx"
     },
     {
       "file": "src/components/public/PublicProfile.tsx",

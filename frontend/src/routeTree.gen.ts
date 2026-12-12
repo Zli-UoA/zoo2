@@ -10,7 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as ShellRouteImport } from './routes/_shell'
+import { Route as PrivacyDothtmlRouteImport } from './routes/privacy[.]html'
 import { Route as RealtimeRouteImport } from './routes/realtime'
+import { Route as SupportDothtmlRouteImport } from './routes/support[.]html'
 import { Route as ShellIndexRouteImport } from './routes/_shell.index'
 import { Route as ShellSplatRouteImport } from './routes/_shell.$'
 import { Route as ShellAppsAuthorizeRouteImport } from './routes/_shell.apps-authorize'
@@ -31,9 +33,19 @@ const ShellRoute = ShellRouteImport.update({
   id: '/_shell',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacyDothtmlRoute = PrivacyDothtmlRouteImport.update({
+  id: '/privacy.html',
+  path: '/privacy.html',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RealtimeRoute = RealtimeRouteImport.update({
   id: '/realtime',
   path: '/realtime',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SupportDothtmlRoute = SupportDothtmlRouteImport.update({
+  id: '/support.html',
+  path: '/support.html',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ShellIndexRoute = ShellIndexRouteImport.update({
@@ -114,7 +126,9 @@ const ShellHomeUsersActorIdRoute = ShellHomeUsersActorIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof ShellIndexRoute
+  '/privacy.html': typeof PrivacyDothtmlRoute
   '/realtime': typeof RealtimeRoute
+  '/support.html': typeof SupportDothtmlRoute
   '/$': typeof ShellSplatRoute
   '/apps-authorize': typeof ShellAppsAuthorizeRoute
   '/bubble': typeof ShellBubbleRoute
@@ -131,7 +145,9 @@ export interface FileRoutesByFullPath {
   '/home/users/$actorId': typeof ShellHomeUsersActorIdRoute
 }
 export interface FileRoutesByTo {
+  '/privacy.html': typeof PrivacyDothtmlRoute
   '/realtime': typeof RealtimeRoute
+  '/support.html': typeof SupportDothtmlRoute
   '/$': typeof ShellSplatRoute
   '/apps-authorize': typeof ShellAppsAuthorizeRoute
   '/bubble': typeof ShellBubbleRoute
@@ -151,7 +167,9 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_shell': typeof ShellRouteWithChildren
+  '/privacy.html': typeof PrivacyDothtmlRoute
   '/realtime': typeof RealtimeRoute
+  '/support.html': typeof SupportDothtmlRoute
   '/_shell/$': typeof ShellSplatRoute
   '/_shell/apps-authorize': typeof ShellAppsAuthorizeRoute
   '/_shell/bubble': typeof ShellBubbleRoute
@@ -172,7 +190,9 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/privacy.html'
     | '/realtime'
+    | '/support.html'
     | '/$'
     | '/apps-authorize'
     | '/bubble'
@@ -189,7 +209,9 @@ export interface FileRouteTypes {
     | '/home/users/$actorId'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/privacy.html'
     | '/realtime'
+    | '/support.html'
     | '/$'
     | '/apps-authorize'
     | '/bubble'
@@ -208,7 +230,9 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_shell'
+    | '/privacy.html'
     | '/realtime'
+    | '/support.html'
     | '/_shell/$'
     | '/_shell/apps-authorize'
     | '/_shell/bubble'
@@ -228,7 +252,9 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   ShellRoute: typeof ShellRouteWithChildren
+  PrivacyDothtmlRoute: typeof PrivacyDothtmlRoute
   RealtimeRoute: typeof RealtimeRoute
+  SupportDothtmlRoute: typeof SupportDothtmlRoute
   PublicUsersUserIdRoute: typeof PublicUsersUserIdRoute
 }
 
@@ -241,11 +267,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy.html': {
+      id: '/privacy.html'
+      path: '/privacy.html'
+      fullPath: '/privacy.html'
+      preLoaderRoute: typeof PrivacyDothtmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/realtime': {
       id: '/realtime'
       path: '/realtime'
       fullPath: '/realtime'
       preLoaderRoute: typeof RealtimeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/support.html': {
+      id: '/support.html'
+      path: '/support.html'
+      fullPath: '/support.html'
+      preLoaderRoute: typeof SupportDothtmlRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_shell/': {
@@ -394,7 +434,9 @@ const ShellRouteWithChildren = ShellRoute._addFileChildren(ShellRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   ShellRoute: ShellRouteWithChildren,
+  PrivacyDothtmlRoute: PrivacyDothtmlRoute,
   RealtimeRoute: RealtimeRoute,
+  SupportDothtmlRoute: SupportDothtmlRoute,
   PublicUsersUserIdRoute: PublicUsersUserIdRoute,
 }
 export const routeTree = rootRouteImport
