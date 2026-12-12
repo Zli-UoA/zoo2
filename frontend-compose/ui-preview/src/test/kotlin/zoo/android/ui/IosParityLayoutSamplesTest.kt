@@ -201,9 +201,9 @@ class IosParityLayoutSamplesTest {
     fun attachmentRowShowsItsSizeOnlyWhenKnown() {
         var size by mutableStateOf<String?>("1.5 MB")
         ui.setContent { TimelineAttachmentRow("archive.zip", AndroidColors(false), true, preview = {}, download = {}, size = size) }
-        ui.onNodeWithTag("timeline-attachment-size").assertTextEquals("1.5 MB")
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertTextEquals("1.5 MB")
         ui.runOnIdle { size = null }
-        ui.onNodeWithTag("timeline-attachment-size").assertDoesNotExist()
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
