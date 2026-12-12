@@ -29,8 +29,6 @@ CREATE TABLE reminders (
     target_kind text NOT NULL CHECK (target_kind IN ('self', 'user', 'channel')),
     target_user_id text,
     target_channel_id text,
-    -- channel 宛ての投稿許可（POST /api/apps/v1/post-grants）。Bot が参加しているチャンネルでは NULL のこともある。
-    post_grant_id text,
     -- user 宛ての通知に出す作成者の名前（作成時の user_name）。
     creator_name text,
     content text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 4000),
@@ -66,16 +64,17 @@ CREATE TABLE reminders (
 CREATE INDEX reminders_due ON reminders (due_at) WHERE status = 'active';
 -- 一覧と有効な件数の上限（作成者ごと）。
 CREATE INDEX reminders_active_by_creator ON reminders (creator_id, number) WHERE status = 'active';
--- 作成の頻度の上限（作成者ごとの直近 1 分・1 日）。
-CREATE INDEX reminders_created_by_creator ON reminders (creator_id, created_at);
--- 受け取る側の上限・退会の掃除（target_user_id で引く）と、ブロックしたときの完了（creator_id まで引く）。
-CREATE INDEX reminders_target_user ON reminders (target_user_id, status, creator_id)
-    WHERE target_user_id IS NOT NULL;
--- 同じ作成者・同じチャンネルの、有効なリマインダーの投稿許可の使い回し（新しいものから 1 行）。
-CREATE INDEX reminders_channel_grant ON reminders (creator_id, target_channel_id, created_at)
-    WHERE target_kind = 'channel' AND status = 'active' AND post_grant_id IS NOT NULL;
--- 投稿許可がまだ使われているか（完了済みの行も含む。取り消しの判定）。
-CREATE INDEX reminders_post_grant ON reminders (post_grant_id) WHERE post_grant_id IS NOT NULL;
+-- 退会の掃除（その人宛てのものを target_user_id で引く）。
+CREATE INDEX reminders_target_user ON reminders (target_user_id) WHERE target_user_id IS NOT NULL;
+-- メンバー宛ての上限（受け取る側の有効な件数）と、ブロックしたときの完了（creator_id まで引く）。
+-- 条件と同じ部分索引にして、プランナーが期限の索引（reminders_due）を全件たどる計画を選ばないようにする。
+CREATE INDEX reminders_received ON reminders (target_user_id, creator_id)
+    WHERE status = 'active' AND target_kind = 'user';
+-- メンバー宛ての上限（送る側の有効な件数）。
+CREATE INDEX reminders_sent ON reminders (creator_id) WHERE status = 'active' AND target_kind = 'user';
+-- 作成者×チャンネルの投稿許可が、まだ使われているか（完了済みの行も含む。取り消しの判定）。
+CREATE INDEX reminders_channel_grant ON reminders (creator_id, target_channel_id)
+    WHERE target_kind = 'channel';
 -- 保持期間を過ぎた完了済みの削除。
 CREATE INDEX reminders_completed ON reminders (completed_at) WHERE status = 'done';
 
@@ -103,6 +102,29 @@ CREATE TABLE reminder_fires (
 CREATE INDEX reminder_fires_pending ON reminder_fires (next_attempt_at) WHERE state = 'pending';
 -- 保持期間を過ぎた記録の削除。
 CREATE INDEX reminder_fires_finished ON reminder_fires (finished_at) WHERE state <> 'pending';
+
+-- channel 宛ての投稿許可（POST /api/apps/v1/post-grants）。作成者×チャンネルで 1 つにし、作成のたびに
+-- そのイベントから取り直した許可に差し替える（取り消し・期限切れの許可を使い続けない。古い許可は取り消す）。
+-- 行が無いチャンネル宛て（zoobot が参加している非公開チャンネル）は、許可なしで投稿する。
+CREATE TABLE reminder_grants (
+    creator_id text NOT NULL,
+    channel_id text NOT NULL,
+    grant_id text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (creator_id, channel_id)
+);
+
+-- 作成の記録（作成の頻度の上限）。リマインダーを削除しても数が戻らないよう、行とは別に持つ。
+-- 1 日を過ぎた行は保守で消す。
+CREATE TABLE reminder_creations (
+    reminder_id uuid PRIMARY KEY,
+    creator_id text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+-- 作成者ごとの直近 1 分・1 日の件数。
+CREATE INDEX reminder_creations_by_creator ON reminder_creations (creator_id, created_at);
+-- 1 日を過ぎた行の削除。
+CREATE INDEX reminder_creations_created ON reminder_creations (created_at);
 
 -- 「この人からのリマインダーを止める」。user_id が受け取る側、blocked_user_id が止められた作成者。
 CREATE TABLE reminder_blocks (

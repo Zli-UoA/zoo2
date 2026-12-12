@@ -17,7 +17,7 @@ pub const HELP: &str = "\
 **/remind の使い方**
 - `/remind 明日 9時 資料を送る` … 自分に（Bot との DM に届きます）
 - `/remind here 毎週月曜 10時 定例` … このチャンネルに
-- `/remind @alice 金曜 17時 日報` … このチャンネルのメンバーに（相手は止められます）
+- `/remind @alice 金曜 17時 日報` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
 - `/remind list` … 一覧（番号付き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
 - `/remind snooze 3 30分後` … 次の 1 回だけずらす
@@ -107,9 +107,14 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
                 .unwrap_or_else(|| "メンバー".into()),
             r.content
         ),
+        // チャンネル宛ての @channel・@here はメンバー全員への通知になる（参加していない人でも作れる）ので、
+        // 効かないようにする。
         TargetKind::Channel => match &r.creator_name {
-            Some(name) => format!("⏰ リマインダー（{name} さんから）: {}", r.content),
-            None => format!("⏰ リマインダー: {}", r.content),
+            Some(name) => format!(
+                "⏰ リマインダー（{name} さんから）: {}",
+                quiet_broadcasts(&r.content)
+            ),
+            None => format!("⏰ リマインダー: {}", quiet_broadcasts(&r.content)),
         },
     };
     if now.as_second() - fire_at.as_second() > LATE_NOTICE_SECONDS {
@@ -120,6 +125,60 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
         ));
     }
     text
+}
+
+/// `@channel`・`@here`（大文字小文字を問わない）の `@` の後ろに WORD JOINER（U+2060）を入れ、Zoo の
+/// メンション（`@` の直後の英数字）として読まれないようにする。見た目は変わらない。
+pub fn quiet_broadcasts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let word: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .collect();
+        let word = word.trim_end_matches(['.', '-', '_']);
+        if word.eq_ignore_ascii_case("channel") || word.eq_ignore_ascii_case("here") {
+            out.push('\u{2060}');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Zoo が投稿・投稿許可を断った理由を、利用者に見せる日本語にする（エラーコードはログにだけ出す）。
+pub fn zoo_refusal(status: Option<u16>, code: Option<&str>) -> &'static str {
+    match (code, status) {
+        (Some("UNJOINED_POSTS_DISABLED"), _) => {
+            "管理者が、zoobot が参加していないチャンネルへの投稿を止めています"
+        }
+        (Some("E2EE_APPS_FORBIDDEN"), _) => "暗号化されたチャンネルには、App から投稿できません",
+        (Some("UNJOINED_CHANNEL_UNSUPPORTED"), _) => {
+            "zoobot が参加していない非公開チャンネル・DM には投稿できません"
+        }
+        (Some("APP_GRANT_REVOKED"), _) => {
+            "チャンネルへの投稿の許可が取り消されたか、期限が切れました"
+        }
+        (Some("APP_CONTEXT_USER_FORBIDDEN"), _) => {
+            "作成した人が、このチャンネルを見られなくなりました"
+        }
+        (Some("APP_CONTEXT_EXPIRED" | "APP_CONTEXT_INVALID"), _) => {
+            "操作の有効期限が切れました。もう一度実行してください"
+        }
+        (Some("POSTING_RESTRICTED"), _) => "このチャンネルは投稿が制限されています",
+        (Some("APP_GRANT_LIMIT"), _) => {
+            "チャンネル宛ての数が、ワークスペース全体の上限に達しています"
+        }
+        (_, Some(404)) => {
+            "投稿先のチャンネルが見つかりません（削除されたか、見られなくなりました）"
+        }
+        (_, Some(403)) => "zoobot に投稿する権限がありません",
+        (_, Some(409)) => "同じメッセージが消されたため、投稿し直せません",
+        (_, Some(400 | 410 | 422)) => "Zoo が投稿を受け付けませんでした",
+        _ => "何度か試しましたが、Zoo に届きませんでした",
+    }
 }
 
 /// 発火の投稿に付けるボタン。custom_id にリマインダーの ID を入れる（Zoo は custom_id が投稿の部品に
@@ -251,6 +310,22 @@ pub fn default_time_zone_notice(tz_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quiets_channel_wide_mentions_only() {
+        assert_eq!(
+            super::quiet_broadcasts("@channel と @HERE. と @alice、a@here"),
+            "@\u{2060}channel と @\u{2060}HERE. と @alice、a@\u{2060}here"
+        );
+        assert_eq!(super::quiet_broadcasts("@channels @"), "@channels @");
+    }
+
+    #[test]
+    fn explains_zoo_refusals_without_codes() {
+        let text = super::zoo_refusal(Some(403), Some("E2EE_APPS_FORBIDDEN"));
+        assert!(text.contains("暗号化"));
+        assert!(!super::zoo_refusal(Some(403), Some("UNKNOWN_CODE")).contains("UNKNOWN"));
+    }
+
     use super::*;
 
     fn reminder(kind: TargetKind) -> Reminder {

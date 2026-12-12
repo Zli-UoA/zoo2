@@ -29,7 +29,7 @@ use crate::schedule::{self, Schedule};
 use command::Command;
 use directory::Membership;
 use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
-use store::{Created, Limits, NewReminder, ReminderStore};
+use store::{Created, Limits, NewReminder, ReminderStore, Snoozed};
 
 /// コマンド名とショートカット名（manifest の `commands`・`message_shortcuts`）。
 pub const COMMAND: &str = "remind";
@@ -212,6 +212,20 @@ impl Reminders {
         Ok(created.id)
     }
 
+    /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で DM が変わったなど）
+    /// ときに、保存値を捨てて開き直す。開き直したチャンネルが `stale` と同じなら `None`（試し直さない）。
+    pub async fn reopen_dm(
+        &self,
+        app: &ZooApp,
+        user: &str,
+        stale: &str,
+    ) -> Result<Option<String>, HandleError> {
+        self.store.forget_dm_channel(user, stale).await?;
+        let created = app.open_dm(user).await?;
+        self.store.set_dm_channel(user, &created.id).await?;
+        Ok((created.id != stale).then_some(created.id))
+    }
+
     /// 本人の Bot DM に、通知を出さずに返事をする（ID はイベントから決めるので、再送でも 1 回だけ）。
     /// コマンドを別のチャンネルで実行したときは、そのチャンネルの一時メッセージでも知らせる（任意）。
     async fn reply(
@@ -223,17 +237,38 @@ impl Reminders {
         text: &str,
         components: Option<&Document>,
     ) -> Result<(), HandleError> {
-        let dm = self.dm(app, user).await?;
-        let id = reply_message_id(&event.id, part).to_string();
-        let posted = app
-            .post_message(PostMessage::new(&dm, text).with_id(&id).silent())
-            .await;
+        let mut dm = self.dm(app, user).await?;
+        let mut id = reply_message_id(&event.id, part);
+        let post = |dm: &str, id: Uuid| {
+            app.post_message(PostMessage::new(dm, text).with_id(id.to_string()).silent())
+        };
+        let mut posted = post(&dm, id).await;
+        if let Err(error) = &posted
+            && matches!(error.status(), Some(403 | 404))
+            && let Some(reopened) = self.reopen_dm(app, user, &dm).await?
+        {
+            // 別のチャンネルには同じ ID で投稿できない（Zoo が 404 にする）ので、チャンネルから ID を決め直す。
+            id = Uuid::new_v5(&id, reopened.as_bytes());
+            dm = reopened;
+            posted = post(&dm, id).await;
+        }
         match posted {
             Ok(_) => {}
             // 同じ ID の投稿が既にある（再送）。
             Err(error) if error.status() == Some(409) => {}
+            // 開き直しても届かない（App の権限・相手の状態）。再送しても直らないので、記録して終える
+            // （ACK しないと Zoo が再送し続ける）。操作そのもの（作成など）は済んでいる。
+            Err(error) if matches!(error.status(), Some(400 | 403 | 404 | 410 | 422)) => {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    code = error.api().and_then(|e| e.code()).unwrap_or(""),
+                    "zoobot could not reply in the bot DM"
+                );
+                return Ok(());
+            }
             Err(error) => return Err(error.into()),
         }
+        let id = id.to_string();
         if let Some(document) = components {
             app.set_components(&id, document).await?;
         }
@@ -310,9 +345,13 @@ impl Reminders {
                 match schedule::parse(&when, now, &zone.tz) {
                     Ok(parsed) => {
                         let at = parsed.schedule.first().clone();
-                        self.store.snooze(r.id, at.timestamp()).await?;
-                        self.wake.notify_one();
-                        reply(format!("💤 #{number} を {} に知らせます。", model::format_full(&at))).await
+                        match self.store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
+                            Snoozed::Snoozed => {
+                                self.wake.notify_one();
+                                reply(format!("💤 #{number} を {} に知らせます。", model::format_full(&at))).await
+                            }
+                            refused => reply(snooze_refused(refused, &self.settings.limits)).await,
+                        }
                     }
                     Err(error) => reply(render::schedule_error(&error, &zone.tz)).await,
                 }
@@ -337,7 +376,7 @@ impl Reminders {
                     if self.store.block(actor, &user.id, &self.settings.limits).await? {
                         reply(format!("🚫 @{} からのリマインダーを止めました。`/remind unblock @{}` で戻せます。", user.user_name, user.user_name)).await
                     } else {
-                        reply("⚠️ 止められる人数の上限に達しています。`/remind unblock` で整理してください。".into()).await
+                        reply(BLOCK_LIMIT_TEXT.into()).await
                     }
                 }
                 _ => reply(format!("⚠️ @{name} が見つかりません。")).await,
@@ -405,30 +444,38 @@ impl Reminders {
             first_fire_at: parsed.schedule.first().timestamp(),
         };
         let mut label = render::target_label(TargetKind::SelfDm, None);
+        // このイベントで新しく取った投稿許可（断ったときに取り消す）。
+        let mut new_grant: Option<String> = None;
         match target {
             Target::Me => {}
             // Bot との DM で here と書いたら、自分宛て。
             Target::Here if channel.is_empty() || channel == dm => {}
             Target::Here => {
-                let grant = match self.store.reusable_grant(actor, &channel).await? {
-                    Some(grant) => Some(grant),
-                    None => match app.create_post_grant(&event.id).await {
-                        Ok(grant) => Some(grant.id),
-                        Err(error) => match error.api().and_then(|e| e.code()) {
-                            // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
-                            Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
-                            Some("APP_GRANT_LIMIT") => {
-                                return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
-                            }
-                            Some(code)
-                                if error.status() == Some(403) || error.status() == Some(400) =>
-                            {
-                                return Ok(format!(
-                                    "⚠️ このチャンネルには投稿できません（{code}）。自分宛て（`/remind me …`）は作れます。"
-                                ));
-                            }
-                            _ => return Err(error.into()),
-                        },
+                // 許可は毎回このイベントから取り直す（取り消し・期限切れの許可を使い続けない）。作成できたら、
+                // 同じチャンネルの自分のリマインダーをこの許可に寄せ、古い許可を取り消す（下）。
+                let grant = match app.create_post_grant(&event.id).await {
+                    Ok(grant) => {
+                        new_grant = Some(grant.id.clone());
+                        Some(grant.id)
+                    }
+                    Err(error) => match error.api().and_then(|e| e.code()) {
+                        // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
+                        Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
+                        Some("APP_GRANT_LIMIT") => {
+                            return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
+                        }
+                        code if matches!(error.status(), Some(400 | 403 | 404)) => {
+                            tracing::info!(
+                                status = error.status().unwrap_or(0),
+                                code = code.unwrap_or(""),
+                                "zoobot could not get a post grant"
+                            );
+                            return Ok(format!(
+                                "⚠️ このチャンネルには投稿できません（{}）。自分宛て（`/remind me …`）は作れます。",
+                                render::zoo_refusal(error.status(), code)
+                            ));
+                        }
+                        _ => return Err(error.into()),
                     },
                 };
                 new.kind = TargetKind::Channel;
@@ -462,7 +509,7 @@ impl Reminders {
                             ));
                         }
                         Membership::Unknown => {
-                            return Ok("⚠️ このチャンネルのメンバーを確かめられないため、他の人宛ては作れません（zoobot が参加していないチャンネルでは、まだ確かめる方法がありません）。自分宛て・チャンネル宛ては作れます。".into());
+                            return Ok("⚠️ zoobot がこのチャンネルのメンバーを確かめられないため、他の人宛ては作れません（zoobot の権限か、チャンネルへの参加が要ります。管理者に相談してください）。自分宛て・チャンネル宛ては作れます。".into());
                         }
                     }
                     new.kind = TargetKind::User;
@@ -476,6 +523,17 @@ impl Reminders {
             }
         }
         let outcome = self.store.create(&new, &self.settings.limits).await?;
+        match (&outcome, &new_grant) {
+            (Created::Created { .. }, Some(grant)) => {
+                if let Some(old) = self.store.adopt_grant(actor, &channel, grant).await? {
+                    revoke_grants(app, &[old]).await;
+                }
+            }
+            // 同じイベントの再送は、同じ許可を使う作成済みの行がある。
+            (Created::Existing { .. }, _) | (_, None) => {}
+            // 上限で断った: 取った許可を残さない（インストールごとの上限 1000 件を使い切らないため）。
+            (_, Some(grant)) => revoke_grants(app, std::slice::from_ref(grant)).await,
+        }
         let limits = &self.settings.limits;
         let number = match outcome {
             Created::Created { number } | Created::Existing { number } => number,
@@ -705,17 +763,29 @@ impl Reminders {
                 let Some(at) = snooze(phrase) else {
                     return Ok("⚠️ スヌーズできませんでした。".into());
                 };
-                self.store.snooze(r.id, at.timestamp()).await?;
-                self.wake.notify_one();
-                format!(
-                    "💤 {} にもう一度知らせます（{label}）。",
-                    model::format_full(&at)
-                )
+                match self
+                    .store
+                    .snooze(r.id, at.timestamp(), &self.settings.limits)
+                    .await?
+                {
+                    Snoozed::Snoozed => {
+                        self.wake.notify_one();
+                        format!(
+                            "💤 {} にもう一度知らせます（{label}）。",
+                            model::format_full(&at)
+                        )
+                    }
+                    refused => snooze_refused(refused, &self.settings.limits),
+                }
             }
             "block" if r.kind == TargetKind::User => {
-                self.store
+                if !self
+                    .store
                     .block(actor, &r.creator_id, &self.settings.limits)
-                    .await?;
+                    .await?
+                {
+                    return Ok(BLOCK_LIMIT_TEXT.into());
+                }
                 let name = r
                     .creator_name
                     .as_deref()
@@ -727,6 +797,26 @@ impl Reminders {
             }
             _ => "⚠️ この操作は使えません。".into(),
         })
+    }
+}
+
+const BLOCK_LIMIT_TEXT: &str =
+    "⚠️ 止められる人数の上限に達しています。`/remind unblock` で整理してください。";
+
+/// スヌーズを断った理由。
+fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
+    match outcome {
+        Snoozed::Snoozed => String::new(),
+        Snoozed::NotFound => "このリマインダーは削除されています。".into(),
+        Snoozed::ActiveLimit => format!(
+            "⚠️ 有効なリマインダーは {} 件までなので、完了済みのものを戻せません。`/remind list` で整理してください。",
+            limits.active_per_creator
+        ),
+        Snoozed::UserTargetLimit => format!(
+            "⚠️ 他の人宛てのリマインダーは {} 件までなので、戻せません。",
+            limits.user_targets_per_creator
+        ),
+        Snoozed::Blocked | Snoozed::ReceivedLimit => "⚠️ このリマインダーは戻せません。".into(),
     }
 }
 

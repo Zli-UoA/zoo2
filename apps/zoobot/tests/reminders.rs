@@ -15,7 +15,7 @@ use zoo_app_sdk::{AppEvent, Credentials, ZooApp};
 use zoobot::crypto::Cipher;
 use zoobot::metrics::Metrics;
 use zoobot::reminders::model::{StoredRule, TargetKind};
-use zoobot::reminders::store::{Confirmed, Created, Limits, NewReminder, ReminderStore};
+use zoobot::reminders::store::{Confirmed, Created, Limits, NewReminder, ReminderStore, Snoozed};
 use zoobot::reminders::{Reminders, Settings, fire};
 use zoobot::store::Store;
 
@@ -212,7 +212,13 @@ async fn repeats_advance_and_snoozes_fire_once() {
 
     // スヌーズは次の 1 回だけ。規則どおりの回は変えない。
     let snooze = past(1);
-    store.snooze(r.id, snooze).await.unwrap();
+    assert_eq!(
+        store
+            .snooze(r.id, snooze, &Limits::default())
+            .await
+            .unwrap(),
+        Snoozed::Snoozed
+    );
     let row = store.get(r.id).await.unwrap().unwrap();
     assert_eq!(row.next_fire_at, Some(next));
     assert_eq!(
@@ -240,14 +246,15 @@ async fn claimed_fires_are_leased_retried_and_finished() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     assert_eq!(fires.len(), 1);
-    assert_eq!(fires[0].attempts, 1);
+    // 取り出しただけでは試行に数えない。
+    assert_eq!(fires[0].attempts, 0);
     // リースの間は、ほかの処理が取らない。
     assert!(store.claim_fires(10).await.unwrap().is_empty());
     // 再試行は時間をおく。
     assert!(!store.fire_failed(&fires[0], "500", Some(0)).await.unwrap());
     let again = store.claim_fires(10).await.unwrap();
     assert_eq!(again.len(), 1);
-    assert_eq!(again[0].attempts, 2);
+    assert_eq!(again[0].attempts, 1);
     assert_eq!(again[0].message_id, fires[0].message_id);
     store.fire_posted(&again[0]).await.unwrap();
     let state: String = sqlx::query_scalar("SELECT state FROM reminder_fires")
@@ -294,23 +301,33 @@ async fn blocks_and_purges_remove_the_right_rows() {
     channel.target_channel_id = Some("c1".into());
     channel.post_grant_id = Some("g1".into());
     store.create(&channel, &limits).await.unwrap();
+    store.complete(channel.id).await.unwrap();
+    // 許可は作成者×チャンネルで 1 つ。新しく取った許可に差し替えると、完了済みの行も新しい許可になり、
+    // 古い許可を返す（取り消す）。
+    let mut second = channel.clone();
+    second.id = Uuid::new_v4();
+    second.source_event_id = Some("e3".into());
+    second.post_grant_id = Some("g2".into());
+    store.create(&second, &limits).await.unwrap();
     assert_eq!(
         store
-            .reusable_grant("carol", "c1")
+            .adopt_grant("carol", "c1", "g2")
             .await
             .unwrap()
             .as_deref(),
         Some("g1")
     );
-    let mut second = channel.clone();
-    second.id = Uuid::new_v4();
-    second.source_event_id = Some("e3".into());
-    store.create(&second, &limits).await.unwrap();
+    let grant = |id| {
+        let store = store.clone();
+        async move { store.get(id).await.unwrap().unwrap().post_grant_id }
+    };
+    assert_eq!(grant(channel.id).await.as_deref(), Some("g2"));
+    assert_eq!(store.adopt_grant("carol", "c1", "g2").await.unwrap(), None);
     // 同じ許可を使うリマインダーが残っている間は、取り消さない。
     assert_eq!(store.delete(channel.id).await.unwrap(), None);
     assert_eq!(
         store.delete(second.id).await.unwrap().as_deref(),
-        Some("g1")
+        Some("g2")
     );
 
     store.set_dm_channel("alice", "dm-a").await.unwrap();
@@ -340,6 +357,146 @@ async fn blocks_and_purges_remove_the_right_rows() {
     let purged = store.purge_expired(1000).await.unwrap();
     assert_eq!(purged.reminders, 1);
     assert!(store.get(old.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn snoozing_a_finished_reminder_rechecks_limits_and_fires_only_once() {
+    let store = store().await;
+    let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+    // 完了済みの繰り返しを戻しても、古い規則の回では発火せず、スヌーズの 1 回だけにする。
+    let parsed = zoobot::schedule::parse("毎日 9時 薬", past(3 * 86400), &tz).unwrap();
+    let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
+        panic!()
+    };
+    let mut daily = new("alice", rec.first.timestamp());
+    daily.rule = Some(StoredRule::from_recurrence(rec));
+    store.create(&daily, &Limits::default()).await.unwrap();
+    store.complete(daily.id).await.unwrap();
+    let at = future(600);
+    assert_eq!(
+        store
+            .snooze(daily.id, at, &Limits::default())
+            .await
+            .unwrap(),
+        Snoozed::Snoozed
+    );
+    let row = store.get(daily.id).await.unwrap().unwrap();
+    assert!(row.active);
+    assert_eq!(row.next_fire_at, None);
+    // DB はマイクロ秒まで。
+    assert_eq!(
+        row.due_at.map(|t| t.as_microsecond()),
+        Some(at.as_microsecond())
+    );
+    assert_eq!(
+        store
+            .confirm_due(Timestamp::now(), 10, plain_confirm)
+            .await
+            .unwrap(),
+        0,
+        "the stale rule occurrence must not fire"
+    );
+    sqlx::query("UPDATE reminders SET snoozed_until = now() - interval '1 second'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .confirm_due(Timestamp::now(), 10, plain_confirm)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!store.get(daily.id).await.unwrap().unwrap().active);
+
+    // 有効な件数の上限を超えて戻さない。
+    let one = Limits {
+        active_per_creator: 1,
+        ..Limits::default()
+    };
+    let busy = new("alice", future(600));
+    store.create(&busy, &one).await.unwrap();
+    assert_eq!(
+        store.snooze(daily.id, future(60), &one).await.unwrap(),
+        Snoozed::ActiveLimit
+    );
+
+    // ブロックされた作成者のメンバー宛ては戻せない。
+    let mut to_bob = new("carol", future(600));
+    to_bob.kind = TargetKind::User;
+    to_bob.target_user_id = Some("bob".into());
+    store.create(&to_bob, &Limits::default()).await.unwrap();
+    assert!(
+        store
+            .block("bob", "carol", &Limits::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .snooze(to_bob.id, future(60), &Limits::default())
+            .await
+            .unwrap(),
+        Snoozed::Blocked
+    );
+    assert!(!store.get(to_bob.id).await.unwrap().unwrap().active);
+    // 受け取る側の上限も確かめる。
+    store.unblock("bob", "carol").await.unwrap();
+    let mut other = new("dave", future(600));
+    other.kind = TargetKind::User;
+    other.target_user_id = Some("bob".into());
+    store.create(&other, &Limits::default()).await.unwrap();
+    let received_one = Limits {
+        received_per_target: 1,
+        ..Limits::default()
+    };
+    assert_eq!(
+        store
+            .snooze(to_bob.id, future(60), &received_one)
+            .await
+            .unwrap(),
+        Snoozed::ReceivedLimit
+    );
+    assert_eq!(
+        store
+            .snooze(to_bob.id, future(60), &Limits::default())
+            .await
+            .unwrap(),
+        Snoozed::Snoozed
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn deleting_does_not_reset_the_creation_rate() {
+    let store = store().await;
+    let limits = Limits {
+        per_minute: 2,
+        ..Limits::default()
+    };
+    for _ in 0..2 {
+        let r = new("alice", future(600));
+        assert!(matches!(
+            store.create(&r, &limits).await.unwrap(),
+            Created::Created { .. }
+        ));
+        store.delete(r.id).await.unwrap();
+    }
+    assert_eq!(
+        store
+            .create(&new("alice", future(600)), &limits)
+            .await
+            .unwrap(),
+        Created::RateLimit
+    );
+    // 退会では作成の記録も消す。
+    store.purge_user("alice").await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_creations")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 // ---- モックの Zoo に対する、コマンドから発火までの流れ ----
@@ -577,7 +734,11 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
 
     bot.handle(
         &app,
-        &command("here 毎週月曜 10時 定例", "general", Some("Asia/Tokyo")),
+        &command(
+            "here 毎週月曜 10時 @channel 定例",
+            "general",
+            Some("Asia/Tokyo"),
+        ),
     )
     .await
     .unwrap();
@@ -633,7 +794,13 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
         .find(|p| p["channel_id"] == "general")
         .expect("posted to the channel");
     assert_eq!(fire["context"], json!({ "grant_id": "g-1" }));
-    assert!(fire["content"].as_str().unwrap().contains("定例"));
+    // @channel はメンバー全員への通知にならないようにする。
+    assert!(
+        fire["content"]
+            .as_str()
+            .unwrap()
+            .contains("@\u{2060}channel 定例")
+    );
     // 繰り返しなので、次の回が残る。
     assert!(store.list_active("alice", 10).await.unwrap()[0].active);
 }
@@ -768,4 +935,114 @@ async fn shortcuts_and_buttons_create_snooze_and_complete_only_for_the_recipient
     .await
     .unwrap();
     assert!(store.get(id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn stale_bot_dms_are_reopened_and_refused_creations_do_not_keep_grants() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    // 保存した DM（App の無効化と再承認の前のもの）は 404 になる。開き直すと dm-alice。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "dm-old" })))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "not found" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-9", "channel_id": "general", "granted_by": "alice"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = Arc::new(Reminders::new(
+        store.clone(),
+        Settings {
+            default_time_zone: "Asia/Tokyo".into(),
+            public_url: None,
+            limits: Limits {
+                active_per_creator: 1,
+                ..Limits::default()
+            },
+        },
+        Metrics::new(),
+    ));
+    store.set_dm_channel("alice", "dm-old").await.unwrap();
+
+    // 返事: 古い DM が 404 なら開き直して、新しい DM に送る（再送ループにしない）。
+    bot.handle(
+        &app,
+        &command("明日 9時 資料", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.user("alice").await.unwrap().dm_channel_id.as_deref(),
+        Some("dm-alice")
+    );
+    let replies: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "dm-alice")
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0]["content"].as_str().unwrap().contains("#1"));
+
+    // 上限で断ったチャンネル宛ては、このイベントで取った投稿許可を取り消す。
+    bot.handle(
+        &app,
+        &command("here 明日 9時 定例", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+
+    // 発火: 保存した DM がまた古くなっていても、開き直して投稿し、発火の行の投稿先と ID を移す。
+    store.set_dm_channel("alice", "dm-old").await.unwrap();
+    sqlx::query("UPDATE reminders SET next_fire_at = now() - interval '1 second'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone()));
+    for _ in 0..100 {
+        let posted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE state = 'posted'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        if posted == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.cancel();
+    task.await.unwrap();
+    let (channel, message_id, attempts): (String, Uuid, i32) =
+        sqlx::query_as("SELECT channel_id, message_id, attempts FROM reminder_fires")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(channel, "dm-alice");
+    assert_eq!(attempts, 1);
+    let fire = posts(&server)
+        .await
+        .into_iter()
+        .find(|p| p["channel_id"] == "dm-alice" && p.get("silent").is_none())
+        .expect("the fire reached the reopened DM");
+    assert_eq!(fire["id"], message_id.to_string());
 }

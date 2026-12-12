@@ -8,8 +8,12 @@
 //!   取らずに抜け、投稿中のものは終わるまで待つ（呼び出し側が `ZOOBOT_SHUTDOWN_GRACE_SECONDS` で打ち切る）。
 //!   打ち切られた投稿はリース（[`store::LEASE_SECONDS`]）が切れた後に、同じ ID で投稿し直す（冪等）。
 //! - **再試行**: 通信の失敗・5xx・429 は、30 秒から倍にして最大 1 時間の間隔で、最大
-//!   [`store::MAX_ATTEMPTS`] 回。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
+//!   [`store::MAX_ATTEMPTS`] 回。試行の回数は、投稿を試して結果が出たときに数える（取り出しただけで
+//!   停止したものは数えない）。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
 //!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。
+//! - **DM が変わったとき**: 保存した Bot DM への投稿が 403・404 なら、DM を開き直して 1 回だけ試し直す。
+//!   開き直したチャンネルとメッセージ ID（前の ID とチャンネルから決める）を発火の行に保存するので、
+//!   その後の再試行も新しいチャンネルに同じ ID で送る。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -172,7 +176,7 @@ async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sq
         }
         Err(error) => {
             let (reason, retry) = match classify(&error) {
-                Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts))),
+                Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts + 1))),
                 Failure::Permanent(reason) => (reason, None),
             };
             let failed = store.fire_failed(fire, &reason, retry).await?;
@@ -188,7 +192,13 @@ async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sq
                 .with_label_values(&[if failed { "failed" } else { "retry" }])
                 .inc();
             if failed {
-                give_up(reminders, app, fire, &reason).await;
+                let explained = match &error {
+                    HandleError::Zoo(e) => {
+                        render::zoo_refusal(e.status(), e.api().and_then(|a| a.code()))
+                    }
+                    HandleError::Db(_) => render::zoo_refusal(None, None),
+                };
+                give_up(reminders, app, fire, explained).await;
             }
         }
     }
@@ -196,39 +206,48 @@ async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sq
 }
 
 async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), HandleError> {
-    let store = reminders.store();
-    let id = fire.message_id.to_string();
-    let mut message = match fire.kind {
-        TargetKind::Channel => {
-            let channel = fire.target_channel_id.clone().unwrap_or_default();
-            let mut message = PostMessage::new(channel, &fire.content);
-            if let Some(grant) = &fire.post_grant_id {
-                message = message.with_context(PostContext::GrantId(grant.clone()));
-            }
-            message
+    if fire.kind == TargetKind::Channel {
+        let channel = fire.target_channel_id.clone().unwrap_or_default();
+        let mut message =
+            PostMessage::new(channel, &fire.content).with_id(fire.message_id.to_string());
+        if let Some(grant) = &fire.post_grant_id {
+            message = message.with_context(PostContext::GrantId(grant.clone()));
         }
-        TargetKind::SelfDm | TargetKind::User => {
-            let channel = match &fire.channel_id {
-                Some(channel) => channel.clone(),
-                None => {
-                    let user = fire.target_user_id.as_deref().unwrap_or_default();
-                    let channel = reminders.dm(app, user).await?;
-                    store.set_fire_channel(fire, &channel).await?;
-                    channel
-                }
-            };
-            PostMessage::new(channel, &fire.content)
+        app.post_message(message).await?;
+        return Ok(());
+    }
+    let store = reminders.store();
+    let user = fire.target_user_id.as_deref().unwrap_or_default();
+    let channel = match &fire.channel_id {
+        Some(channel) => channel.clone(),
+        None => {
+            let channel = reminders.dm(app, user).await?;
+            store.set_fire_channel(fire, &channel).await?;
+            channel
         }
     };
-    message = message.with_id(&id);
-    match app.post_message(message).await {
-        Ok(_) => {}
+    let id = fire.message_id.to_string();
+    let id = match app
+        .post_message(PostMessage::new(&channel, &fire.content).with_id(&id))
+        .await
+    {
+        Ok(_) => id,
+        Err(error) if matches!(error.status(), Some(403 | 404)) => {
+            // 保存した DM が使えない（App の無効化と再承認で変わったなど）。開き直して 1 回だけ試す。
+            let Some(reopened) = reminders.reopen_dm(app, user, &channel).await? else {
+                return Err(error.into());
+            };
+            let moved = Uuid::new_v5(&fire.message_id, reopened.as_bytes());
+            store.move_fire_channel(fire, &reopened, moved).await?;
+            let moved = moved.to_string();
+            app.post_message(PostMessage::new(&reopened, &fire.content).with_id(&moved))
+                .await?;
+            moved
+        }
         Err(error) => return Err(error.into()),
-    }
-    if fire.kind != TargetKind::Channel {
-        app.set_components(&id, &render::fire_buttons(fire.kind, fire.reminder_id))
-            .await?;
-    }
+    };
+    app.set_components(&id, &render::fire_buttons(fire.kind, fire.reminder_id))
+        .await?;
     Ok(())
 }
 
@@ -242,14 +261,13 @@ async fn give_up(reminders: &Reminders, app: &ZooApp, fire: &Fire, reason: &str)
             if let Err(error) = store.complete(fire.reminder_id).await {
                 tracing::warn!(error = %error, "zoobot could not stop a failing reminder");
             }
-            "チャンネルに投稿できなかったため、このリマインダーを止めました"
+            "チャンネルに投稿できなかったため、止めました"
         }
         TargetKind::User => "相手に届けられませんでした",
     };
     let text = format!(
-        "⚠️ リマインダー #{} を{what}（{}）。`/remind list` で確かめてください。",
-        fire.number,
-        zoo_app_sdk::plain(reason)
+        "⚠️ リマインダー #{}: {what}。理由: {reason}。`/remind list` で確かめてください。",
+        fire.number
     );
     let notice_id = Uuid::new_v5(&fire.message_id, b"failure");
     let result = async {

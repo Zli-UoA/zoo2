@@ -457,7 +457,14 @@ impl Supervisor {
         fire_stop.cancel();
         let deadline =
             shutdown_started.unwrap_or_else(tokio::time::Instant::now) + self.shutdown_grace;
-        if tokio::time::timeout_at(deadline, fire_task).await.is_err() {
+        let mut fire_task = fire_task;
+        if tokio::time::timeout_at(deadline, &mut fire_task)
+            .await
+            .is_err()
+        {
+            // JoinHandle を捨てるだけではタスクが動き続け、次のセッションのループと重なるので、止める。
+            fire_task.abort();
+            let _ = fire_task.await;
             tracing::warn!(
                 "zoobot stopped while posting a reminder; it will be retried with the same id"
             );

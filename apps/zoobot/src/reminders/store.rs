@@ -99,6 +99,19 @@ pub enum Created {
     Blocked,
 }
 
+/// スヌーズの結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Snoozed {
+    Snoozed,
+    NotFound,
+    /// 完了済みを戻すと、有効な件数の上限を超える。
+    ActiveLimit,
+    /// 完了済みのメンバー宛てを戻せない（ブロックされている・件数の上限）。
+    Blocked,
+    UserTargetLimit,
+    ReceivedLimit,
+}
+
 /// リマインダーの行。
 #[derive(Debug, Clone)]
 pub struct Reminder {
@@ -122,7 +135,9 @@ pub struct Reminder {
 }
 
 const REMINDER_COLUMNS: &str = concat!(
-    "id, creator_id, number, target_kind, target_user_id, target_channel_id, post_grant_id, creator_name, ",
+    "id, creator_id, number, target_kind, target_user_id, target_channel_id, ",
+    "(SELECT g.grant_id FROM reminder_grants g WHERE g.creator_id = reminders.creator_id ",
+    "AND g.channel_id = reminders.target_channel_id) AS post_grant_id, creator_name, ",
     "content, source_channel_id, source_message_id, rule, time_zone, status, ",
     us!("next_fire_at"),
     " AS next_us, ",
@@ -283,14 +298,14 @@ impl ReminderStore {
         }
         let minute = Self::count_upto(
             &mut tx,
-            "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE creator_id = $1 AND created_at > now() - interval '1 minute' LIMIT $2) r",
+            "SELECT count(*) FROM (SELECT 1 FROM reminder_creations WHERE creator_id = $1 AND created_at > now() - interval '1 minute' LIMIT $2) r",
             creator,
             limits.per_minute,
         )
         .await?;
         let day = Self::count_upto(
             &mut tx,
-            "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE creator_id = $1 AND created_at > now() - interval '1 day' LIMIT $2) r",
+            "SELECT count(*) FROM (SELECT 1 FROM reminder_creations WHERE creator_id = $1 AND created_at > now() - interval '1 day' LIMIT $2) r",
             creator,
             limits.per_day,
         )
@@ -300,35 +315,11 @@ impl ReminderStore {
         }
         if new.kind == TargetKind::User {
             let target = new.target_user_id.as_deref().unwrap_or_default();
-            let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM reminder_blocks WHERE user_id = $1 AND blocked_user_id = $2)",
-            )
-            .bind(target)
-            .bind(creator)
-            .fetch_one(&mut *tx)
-            .await?;
-            if blocked {
-                return Ok(Created::Blocked);
-            }
-            let sent = Self::count_upto(
-                &mut tx,
-                "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE creator_id = $1 AND status = 'active' AND target_kind = 'user' LIMIT $2) r",
-                creator,
-                limits.user_targets_per_creator,
-            )
-            .await?;
-            if sent >= limits.user_targets_per_creator {
-                return Ok(Created::UserTargetLimit);
-            }
-            let received = Self::count_upto(
-                &mut tx,
-                "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE target_user_id = $1 AND status = 'active' AND target_kind = 'user' LIMIT $2) r",
-                target,
-                limits.received_per_target,
-            )
-            .await?;
-            if received >= limits.received_per_target {
-                return Ok(Created::ReceivedLimit);
+            match Self::user_target_check(&mut tx, creator, target, limits).await? {
+                None => {}
+                Some(Snoozed::Blocked) => return Ok(Created::Blocked),
+                Some(Snoozed::UserTargetLimit) => return Ok(Created::UserTargetLimit),
+                Some(_) => return Ok(Created::ReceivedLimit),
             }
         }
         let number: i32 = sqlx::query_scalar(
@@ -343,9 +334,9 @@ impl ReminderStore {
             .map(|r| serde_json::to_value(r).expect("rules serialize"));
         sqlx::query(concat!(
             "INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, target_channel_id, ",
-            "post_grant_id, creator_name, content, source_event_id, source_channel_id, source_message_id, rule, ",
-            "time_zone, next_fire_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ",
-            ts!("$15"),
+            "creator_name, content, source_event_id, source_channel_id, source_message_id, rule, ",
+            "time_zone, next_fire_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ",
+            ts!("$14"),
             ")"
         ))
         .bind(new.id)
@@ -354,7 +345,6 @@ impl ReminderStore {
         .bind(new.kind.as_str())
         .bind(&new.target_user_id)
         .bind(&new.target_channel_id)
-        .bind(&new.post_grant_id)
         .bind(&new.creator_name)
         .bind(&new.content)
         .bind(&new.source_event_id)
@@ -365,6 +355,25 @@ impl ReminderStore {
         .bind(new.first_fire_at.as_microsecond())
         .execute(&mut *tx)
         .await?;
+        // 許可の行が無ければ作る（あれば、呼び出し側が adopt_grant で新しい許可に差し替える）。
+        if let (TargetKind::Channel, Some(channel), Some(grant)) =
+            (new.kind, &new.target_channel_id, &new.post_grant_id)
+        {
+            sqlx::query(
+                "INSERT INTO reminder_grants (creator_id, channel_id, grant_id) VALUES ($1, $2, $3) \
+                 ON CONFLICT (creator_id, channel_id) DO NOTHING",
+            )
+            .bind(creator)
+            .bind(channel)
+            .bind(grant)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("INSERT INTO reminder_creations (reminder_id, creator_id) VALUES ($1, $2)")
+            .bind(new.id)
+            .bind(creator)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(Created::Created { number })
     }
@@ -421,59 +430,179 @@ impl ReminderStore {
         Ok(done.rows_affected() == 1)
     }
 
-    /// 次の 1 回を `until` にする（完了済みなら有効に戻す）。規則どおりの回は変えない。
-    pub async fn snooze(&self, id: Uuid, until: Timestamp) -> Result<bool, sqlx::Error> {
-        let done = sqlx::query(concat!(
+    /// 次の 1 回を `until` にする。有効なものは規則どおりの回を変えない。完了済みは、その 1 回だけ有効に
+    /// 戻す（規則どおりの回は再開しない: `next_fire_at` を NULL にし、発火したらまた完了になる）。
+    /// 戻すときは、作成と同じ advisory lock の中で、ブロックと有効な件数の上限を確かめ直す。
+    pub async fn snooze(
+        &self,
+        id: Uuid,
+        until: Timestamp,
+        limits: &Limits,
+    ) -> Result<Snoozed, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(row) = sqlx::query(
+            "SELECT creator_id, target_kind, target_user_id, status FROM reminders WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(Snoozed::NotFound);
+        };
+        let creator: String = row.try_get("creator_id")?;
+        let kind: String = row.try_get("target_kind")?;
+        let target: Option<String> = row.try_get("target_user_id")?;
+        let user_target = kind == "user";
+        let mut users = vec![creator.as_str()];
+        if user_target && let Some(target) = &target {
+            users.push(target);
+        }
+        Self::lock_users(&mut tx, &users).await?;
+        // ロックの後に読み直す（ロックを待つ間に変わったかもしれない）。
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM reminders WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(status) = status else {
+            return Ok(Snoozed::NotFound);
+        };
+        if status == "active" {
+            sqlx::query(concat!(
+                "UPDATE reminders SET snoozed_until = ",
+                ts!("$2"),
+                " WHERE id = $1"
+            ))
+            .bind(id)
+            .bind(until.as_microsecond())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(Snoozed::Snoozed);
+        }
+        let active = Self::count_upto(
+            &mut tx,
+            "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE creator_id = $1 AND status = 'active' LIMIT $2) r",
+            &creator,
+            limits.active_per_creator,
+        )
+        .await?;
+        if active >= limits.active_per_creator {
+            return Ok(Snoozed::ActiveLimit);
+        }
+        if user_target {
+            let target = target.as_deref().unwrap_or_default();
+            if let Some(refused) =
+                Self::user_target_check(&mut tx, &creator, target, limits).await?
+            {
+                return Ok(refused);
+            }
+        }
+        sqlx::query(concat!(
             "UPDATE reminders SET snoozed_until = ",
             ts!("$2"),
-            ", status = 'active', completed_at = NULL WHERE id = $1"
+            ", next_fire_at = NULL, status = 'active', completed_at = NULL WHERE id = $1"
         ))
         .bind(id)
         .bind(until.as_microsecond())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(done.rows_affected() == 1)
+        tx.commit().await?;
+        Ok(Snoozed::Snoozed)
+    }
+
+    /// メンバー宛ての条件（ブロック・送る側と受け取る側の件数）。満たさなければ断る理由。
+    async fn user_target_check(
+        tx: &mut Transaction<'_, Postgres>,
+        creator: &str,
+        target: &str,
+        limits: &Limits,
+    ) -> Result<Option<Snoozed>, sqlx::Error> {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM reminder_blocks WHERE user_id = $1 AND blocked_user_id = $2)",
+        )
+        .bind(target)
+        .bind(creator)
+        .fetch_one(&mut **tx)
+        .await?;
+        if blocked {
+            return Ok(Some(Snoozed::Blocked));
+        }
+        let sent = Self::count_upto(
+            tx,
+            "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE creator_id = $1 AND status = 'active' AND target_kind = 'user' LIMIT $2) r",
+            creator,
+            limits.user_targets_per_creator,
+        )
+        .await?;
+        if sent >= limits.user_targets_per_creator {
+            return Ok(Some(Snoozed::UserTargetLimit));
+        }
+        let received = Self::count_upto(
+            tx,
+            "SELECT count(*) FROM (SELECT 1 FROM reminders WHERE target_user_id = $1 AND status = 'active' AND target_kind = 'user' LIMIT $2) r",
+            target,
+            limits.received_per_target,
+        )
+        .await?;
+        if received >= limits.received_per_target {
+            return Ok(Some(Snoozed::ReceivedLimit));
+        }
+        Ok(None)
     }
 
     /// 削除する。使われなくなった投稿許可があれば返す（呼び出し側が Zoo で取り消す）。
     pub async fn delete(&self, id: Uuid) -> Result<Option<String>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query("DELETE FROM reminders WHERE id = $1 RETURNING post_grant_id")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let orphan = match row {
-            Some(row) => {
-                let grant: Option<String> = row.try_get("post_grant_id")?;
-                match grant {
-                    Some(grant) => {
-                        let used = grant_in_use(&mut tx, &grant).await?;
-                        (!used).then_some(grant)
-                    }
-                    None => None,
-                }
+        let row = sqlx::query(
+            "DELETE FROM reminders WHERE id = $1 RETURNING creator_id, target_kind, target_channel_id",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let mut orphan = None;
+        if let Some(row) = row {
+            let kind: String = row.try_get("target_kind")?;
+            let channel: Option<String> = row.try_get("target_channel_id")?;
+            if kind == "channel"
+                && let Some(channel) = channel
+            {
+                let creator: String = row.try_get("creator_id")?;
+                orphan = release_grant(&mut tx, &creator, &channel).await?;
             }
-            None => None,
-        };
+        }
         tx.commit().await?;
         Ok(orphan)
     }
 
-    /// 同じ作成者・同じチャンネルの、使える投稿許可（使い回す）。
-    pub async fn reusable_grant(
+    /// 作成者×チャンネルの投稿許可を `grant`（このイベントから新しく取ったもの）に差し替える。取り消し・
+    /// 期限切れの許可を使い続けないよう、作成のたびに取り直す。差し替えた古い許可を返す（呼び出し側が
+    /// Zoo で取り消す）。行は作成者×チャンネルで 1 行なので、リマインダーの数によらず 1 行の更新で済む。
+    pub async fn adopt_grant(
         &self,
         creator: &str,
         channel: &str,
+        grant: &str,
     ) -> Result<Option<String>, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT post_grant_id FROM reminders WHERE creator_id = $1 AND target_channel_id = $2 \
-             AND target_kind = 'channel' AND status = 'active' AND post_grant_id IS NOT NULL \
-             ORDER BY created_at DESC LIMIT 1",
+        let mut tx = self.pool.begin().await?;
+        let old: Option<String> = sqlx::query_scalar(
+            "SELECT grant_id FROM reminder_grants WHERE creator_id = $1 AND channel_id = $2 FOR UPDATE",
         )
         .bind(creator)
         .bind(channel)
-        .fetch_optional(&self.pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO reminder_grants (creator_id, channel_id, grant_id) VALUES ($1, $2, $3) \
+             ON CONFLICT (creator_id, channel_id) DO UPDATE SET grant_id = EXCLUDED.grant_id, updated_at = now()",
+        )
+        .bind(creator)
+        .bind(channel)
+        .bind(grant)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(old.filter(|old| old != grant))
     }
 
     // ---- 利用者の設定 ----
@@ -598,13 +727,21 @@ impl ReminderStore {
     pub async fn purge_user(&self, user: &str) -> Result<Vec<String>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         Self::lock_users(&mut tx, &[user]).await?;
-        let grants: Vec<Option<String>> = sqlx::query_scalar(
-            "DELETE FROM reminders WHERE creator_id = $1 RETURNING post_grant_id",
+        sqlx::query("DELETE FROM reminders WHERE creator_id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let grants: Vec<String> = sqlx::query_scalar(
+            "DELETE FROM reminder_grants WHERE creator_id = $1 RETURNING grant_id",
         )
         .bind(user)
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM reminders WHERE target_user_id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM reminder_creations WHERE creator_id = $1")
             .bind(user)
             .execute(&mut *tx)
             .await?;
@@ -621,9 +758,6 @@ impl ReminderStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let mut grants: Vec<String> = grants.into_iter().flatten().collect();
-        grants.sort_unstable();
-        grants.dedup();
         Ok(grants)
     }
 
@@ -633,19 +767,28 @@ impl ReminderStore {
         let rows = sqlx::query(
             "DELETE FROM reminders WHERE id IN (SELECT id FROM reminders WHERE status = 'done' \
              AND completed_at < now() - make_interval(days => $1::int) ORDER BY completed_at LIMIT $2) \
-             RETURNING post_grant_id",
+             RETURNING creator_id, target_kind, target_channel_id",
         )
         .bind(RETENTION_DAYS as i32)
         .bind(batch)
         .fetch_all(&mut *tx)
         .await?;
-        let mut orphan_grants = Vec::new();
+        let mut released: Vec<(String, String)> = Vec::new();
         for row in &rows {
-            let grant: Option<String> = row.try_get("post_grant_id")?;
-            if let Some(grant) = grant
-                && !orphan_grants.contains(&grant)
-                && !grant_in_use(&mut tx, &grant).await?
+            let kind: String = row.try_get("target_kind")?;
+            let channel: Option<String> = row.try_get("target_channel_id")?;
+            if kind == "channel"
+                && let Some(channel) = channel
             {
+                let pair = (row.try_get::<String, _>("creator_id")?, channel);
+                if !released.contains(&pair) {
+                    released.push(pair);
+                }
+            }
+        }
+        let mut orphan_grants = Vec::new();
+        for (creator, channel) in &released {
+            if let Some(grant) = release_grant(&mut tx, creator, channel).await? {
                 orphan_grants.push(grant);
             }
         }
@@ -659,6 +802,14 @@ impl ReminderStore {
         .execute(&mut *tx)
         .await?
         .rows_affected();
+        // 作成の頻度の記録は 1 日で要らなくなる。
+        sqlx::query(
+            "DELETE FROM reminder_creations WHERE reminder_id = ANY(ARRAY(SELECT reminder_id FROM reminder_creations \
+             WHERE created_at < now() - interval '1 day' ORDER BY created_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(Purged {
             reminders: rows.len() as u64,
@@ -739,13 +890,14 @@ impl ReminderStore {
         let rows = sqlx::query(concat!(
             "WITH c AS (SELECT reminder_id, fire_at FROM reminder_fires WHERE state = 'pending' ",
             "AND next_attempt_at <= now() ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) ",
-            "UPDATE reminder_fires f SET attempts = f.attempts + 1, ",
+            "UPDATE reminder_fires f SET ",
             "next_attempt_at = now() + make_interval(secs => $2::int) ",
-            "FROM c, reminders r WHERE f.reminder_id = c.reminder_id AND f.fire_at = c.fire_at AND r.id = f.reminder_id ",
+            "FROM c, reminders r LEFT JOIN reminder_grants g ON g.creator_id = r.creator_id ",
+            "AND g.channel_id = r.target_channel_id WHERE f.reminder_id = c.reminder_id AND f.fire_at = c.fire_at AND r.id = f.reminder_id ",
             "RETURNING f.reminder_id, ",
             us!("f.fire_at"),
             " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.attempts, r.target_kind, r.creator_id, ",
-            "r.target_user_id, r.target_channel_id, r.post_grant_id, r.number, r.status"
+            "r.target_user_id, r.target_channel_id, g.grant_id AS post_grant_id, r.number, r.status"
         ))
         .bind(batch)
         .bind(LEASE_SECONDS as i32)
@@ -789,9 +941,42 @@ impl ReminderStore {
         Ok(())
     }
 
+    /// 保存した DM が使えなくなった（開き直した）ので、投稿先とメッセージの ID を移す。ID は前の ID と
+    /// 新しいチャンネルから決める（Zoo は同じ ID の別チャンネルへの投稿を 404 にするため、変える）。
+    pub async fn move_fire_channel(
+        &self,
+        fire: &Fire,
+        channel: &str,
+        message_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(concat!(
+            "UPDATE reminder_fires SET channel_id = $3, message_id = $4 WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            ts!("$2")
+        ))
+        .bind(fire.reminder_id)
+        .bind(fire.fire_at_us)
+        .bind(channel)
+        .bind(message_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 保存した Bot DM を捨てる（その DM に投稿できなかった）。`channel` のままのときだけ。
+    pub async fn forget_dm_channel(&self, user: &str, channel: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE zoobot_users SET dm_channel_id = NULL, updated_at = now() WHERE user_id = $1 AND dm_channel_id = $2",
+        )
+        .bind(user)
+        .bind(channel)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn fire_posted(&self, fire: &Fire) -> Result<(), sqlx::Error> {
         sqlx::query(concat!(
-            "UPDATE reminder_fires SET state = 'posted', finished_at = now(), last_error = NULL \
+            "UPDATE reminder_fires SET state = 'posted', attempts = attempts + 1, finished_at = now(), last_error = NULL \
              WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
             ts!("$2")
         ))
@@ -811,10 +996,10 @@ impl ReminderStore {
         retry_in: Option<i64>,
     ) -> Result<bool, sqlx::Error> {
         let error: String = error.chars().take(200).collect();
-        let give_up = retry_in.is_none() || fire.attempts >= MAX_ATTEMPTS;
+        let give_up = retry_in.is_none() || fire.attempts + 1 >= MAX_ATTEMPTS;
         if give_up {
             sqlx::query(concat!(
-                "UPDATE reminder_fires SET state = 'failed', finished_at = now(), last_error = $3 \
+                "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 \
                  WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
                 ts!("$2")
             ))
@@ -825,7 +1010,7 @@ impl ReminderStore {
             .await?;
         } else {
             sqlx::query(concat!(
-                "UPDATE reminder_fires SET next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3 \
+                "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3 \
                  WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
                 ts!("$2")
             ))
@@ -854,15 +1039,22 @@ impl ReminderStore {
     }
 }
 
-/// ほかのリマインダー（完了済みも含む）がこの投稿許可を使っているか。
-async fn grant_in_use(
+/// 作成者×チャンネルのチャンネル宛てが 1 つも残っていなければ、投稿許可の行を消して許可を返す
+/// （呼び出し側が Zoo で取り消す）。
+async fn release_grant(
     tx: &mut Transaction<'_, Postgres>,
-    grant: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reminders WHERE post_grant_id = $1)")
-        .bind(grant)
-        .fetch_one(&mut **tx)
-        .await
+    creator: &str,
+    channel: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "DELETE FROM reminder_grants WHERE creator_id = $1 AND channel_id = $2 AND NOT EXISTS ( \
+         SELECT 1 FROM reminders WHERE creator_id = $1 AND target_channel_id = $2 AND target_kind = 'channel') \
+         RETURNING grant_id",
+    )
+    .bind(creator)
+    .bind(channel)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 fn const_format_reminder(tail: &str) -> String {
