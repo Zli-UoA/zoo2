@@ -1959,7 +1959,7 @@ internal fun TimelineAttachmentRow(
 ) {
     var revealed by remember(name, sensitive) { mutableStateOf(false) }
     val hidden = sensitive && !revealed
-    val showLabel = androidLabel("android.attachments.showSensitiveFile", "センシティブな添付を表示")
+    val showLabel = androidLabel("attachments.showSensitiveFile", "センシティブな添付を表示")
     Row(
         Modifier.fillMaxWidth().padding(vertical = 4.dp).entryCardSurface(colors),
         verticalAlignment = Alignment.CenterVertically,
@@ -1977,7 +1977,9 @@ internal fun TimelineAttachmentRow(
             Text(if (hidden) showLabel else name, color = colors.foreground, fontSize = entryTextSize,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        UiIconButton(UiIcon.Download, androidLabel("attachments.download", "$name をダウンロード", "name" to name),
+        UiIconButton(UiIcon.Download,
+            if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
+            else androidLabel("attachments.download", "$name をダウンロード", "name" to name),
             colors.secondary, download, enabled = enabled && !hidden)
     }
 }

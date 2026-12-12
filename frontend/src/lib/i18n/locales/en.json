@@ -430,6 +430,7 @@
     "sensitive": "Sensitive image",
     "markSensitive": "Mark images as sensitive",
     "showSensitive": "Show image",
+    "showSensitiveFile": "Show sensitive attachment",
     "hideSensitive": "Hide image",
     "showSensitiveVideo": "Show video",
     "hideSensitiveVideo": "Hide video",

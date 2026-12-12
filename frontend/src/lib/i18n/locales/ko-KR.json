@@ -429,6 +429,7 @@
     "sensitive": "민감한 이미지",
     "markSensitive": "이미지를 민감한 콘텐츠로 표시",
     "showSensitive": "이미지 표시",
+    "showSensitiveFile": "민감한 첨부파일 표시",
     "hideSensitive": "이미지 숨기기",
     "showSensitiveVideo": "동영상 표시",
     "hideSensitiveVideo": "동영상 숨기기",

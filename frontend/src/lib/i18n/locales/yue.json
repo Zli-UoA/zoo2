@@ -429,6 +429,7 @@
     "sensitive": "敏感圖片",
     "markSensitive": "將圖片標記為敏感內容",
     "showSensitive": "顯示圖片",
+    "showSensitiveFile": "顯示敏感附件",
     "hideSensitive": "隱藏圖片",
     "showSensitiveVideo": "顯示影片",
     "hideSensitiveVideo": "隱藏影片",
