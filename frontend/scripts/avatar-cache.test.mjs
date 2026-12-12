@@ -36,6 +36,12 @@ const slowGates = new Map(
   }),
 );
 const releaseSlow = (id) => slowGates.get(id).release();
+// CORS を許可しない配信元で、CORS の取得の後に送る元の画像要求（2 回目）だけを止める。
+const noCorsFallbackId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+let releaseNoCorsFallback = () => {};
+const noCorsFallbackGate = new Promise((resolve) => {
+  releaseNoCorsFallback = resolve;
+});
 const largePicture = Buffer.alloc(3 * 1024 * 1024);
 const imageServer = http.createServer(async (request, response) => {
   imageRequests.push({ url: request.url, cookie: request.headers.cookie });
@@ -47,6 +53,11 @@ const imageServer = http.createServer(async (request, response) => {
     return;
   }
   for (const [id, gate] of slowGates) if (request.url.includes(`/${id}`)) await gate.promise;
+  if (
+    request.url.includes(`/${noCorsFallbackId}`) &&
+    imageRequests.filter((seen) => seen.url.includes(`/${noCorsFallbackId}`)).length >= 2
+  )
+    await noCorsFallbackGate;
   response.setHeader("Content-Type", "image/png");
   response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   if (!request.url.startsWith("/no-cors")) response.setHeader("Access-Control-Allow-Origin", "*");
@@ -513,6 +524,26 @@ try {
     4,
     "parallel images from a new source without CORS share the first CORS attempt",
   );
+  // 最初の画像の元の要求を待つ間に届いた画像も、CORS の取得を重ねない。
+  const slowFirstPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/${noCorsFallbackId}`;
+  const laterPath = `/no-cors-slow/attachments/11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`;
+  await issue(signed(slowFirstPath, "slow"));
+  await issue(signed(laterPath, "later"));
+  const slowFirstLoad = loadImage(signed(slowFirstPath, "slow"));
+  const deadline = Date.now() + 10_000;
+  while (requestsFor(slowFirstPath) < 2) {
+    if (Date.now() > deadline) throw new Error("no fallback request for the first no-CORS image");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const laterLoad = loadImage(signed(laterPath, "later"));
+  await settle();
+  releaseNoCorsFallback();
+  assert.deepEqual(await Promise.all([slowFirstLoad, laterLoad]), [96, 96]);
+  assert.equal(
+    requestsFor(laterPath),
+    1,
+    "an image requested while the first fallback is pending does not repeat the CORS attempt",
+  );
   // 2 つのタブが同時に別のアカウントで所有者を置いても、端末の記録（localStorage）と印が食い違わない。
   const tabB = await context.newPage();
   await tabB.goto(`http://127.0.0.1:${appServer.address().port}/`);
@@ -603,7 +634,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart and in parallel), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();
