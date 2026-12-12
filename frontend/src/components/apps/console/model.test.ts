@@ -206,6 +206,9 @@ describe("app console model", () => {
         command_availability: "workspace",
       }),
     ).toEqual(["addressed", "workspaceCommands"]);
+    expect(approvalWarnings({ scopes: ["messages:write", "messages:write.unjoined"] })).toEqual([
+      "unjoined",
+    ]);
   });
 
   it("rejects manifest fields of the wrong type or unknown keys", () => {

@@ -563,18 +563,19 @@ describe("App console", () => {
       status: "pending",
       manifest: {
         ...current.manifest,
-        scopes: ["messages:write", "messages:read.addressed"],
+        scopes: ["messages:write", "messages:read.addressed", "messages:write.unjoined"],
         command_availability: "workspace",
       },
     };
     open("install");
     const warning = await screen.findByText(
-      "この設定では、Bot が参加していないチャンネルでも App にイベントが届きます",
+      "この設定では、Bot が参加していないチャンネルでも App が動作します",
     );
     const list = within(warning.parentElement!.parentElement!).getAllByRole("listitem");
     expect(list.map((item) => item.textContent)).toEqual([
       expect.stringContaining("messages:read.addressed"),
       expect.stringContaining("利用者が見られるすべてのチャンネル"),
+      expect.stringContaining("messages:write.unjoined"),
     ]);
     expect(
       screen.getByRole("button", { name: /リビジョン 2 を承認してインストール/ }),
@@ -587,9 +588,7 @@ describe("App console", () => {
     open("install");
     await screen.findByRole("button", { name: /リビジョン 2 を承認してインストール/ });
     expect(
-      screen.queryByText(
-        "この設定では、Bot が参加していないチャンネルでも App にイベントが届きます",
-      ),
+      screen.queryByText("この設定では、Bot が参加していないチャンネルでも App が動作します"),
     ).toBeNull();
   });
 

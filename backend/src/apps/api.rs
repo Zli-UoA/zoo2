@@ -152,6 +152,7 @@ async fn create_mcp_message(
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
     user.require("messages:write")?;
     let payload = m::CreateMessageRequest {
+        app_unjoined: None,
         mcp_app_name: Some(user.client_label),
         id: Some(body.id),
         channel_id: body.channel_id,
@@ -218,12 +219,58 @@ async fn message_check(
     let message = crate::models::Message::get_by_id(&mut tx, id).await?;
     p.e2ee_channel(&mut tx, &message.channel_id, true).await
 }
+/// `POST /api/apps/v1/messages` の本文。利用者の投稿の本文に、App だけが使う項目を足したもの。
+#[derive(Deserialize)]
+struct AppMessageRequest {
+    #[serde(flatten)]
+    message: m::CreateMessageRequest,
+    /// Bot が参加していないチャンネルへ投稿するときの文脈（`messages:write.unjoined`。[`super::grants`]）。
+    /// Bot が参加しているチャンネルでは使わない（使用回数も数えない）。
+    #[serde(default)]
+    context: Option<super::grants::PostContext>,
+    /// 通知とプッシュを作らずに投稿する（未読は増える）。Bot と利用者 1 人の DM だけ。
+    #[serde(default)]
+    silent: bool,
+}
+#[derive(Deserialize)]
+struct AppUpdateRequest {
+    #[serde(flatten)]
+    message: m::UpdateMessageRequest,
+    #[serde(default)]
+    context: Option<super::grants::PostContext>,
+}
+
+/// Bot がチャンネルに参加していれば `None`。参加しておらず文脈があれば、参加していないチャンネルへの
+/// 書き込みとして返す（認可は書き込みのトランザクションで行う）。どちらでもなければ、これまでどおりの誤り。
+async fn member_or_unjoined(
+    state: &AppState,
+    p: &Principal,
+    channel: &str,
+    context: Option<super::grants::PostContext>,
+) -> Result<Option<super::grants::Unjoined>, AppError> {
+    match check_e2ee(state, p, channel, "messages:write", true).await {
+        Ok(()) => Ok(None),
+        Err(AppError::NotFound(_)) if context.is_some() => {
+            super::grants::unjoined(p, context.unwrap()).map(Some)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 async fn create_message(
     State(state): State<AppState>,
     p: Principal,
-    Json(body): Json<m::CreateMessageRequest>,
+    Json(body): Json<AppMessageRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    check_e2ee(&state, &p, &body.channel_id, "messages:write", true).await?;
+    let AppMessageRequest {
+        message: mut body,
+        context,
+        silent,
+    } = body;
+    body.app_unjoined = member_or_unjoined(&state, &p, &body.channel_id, context).await?;
+    if silent {
+        super::grants::require_silent_target(&state, &p, &body.channel_id).await?;
+    }
     if body.metadata.is_some() {
         p.require("metadata:write")?;
     }
@@ -258,16 +305,27 @@ async fn create_message(
         }
     }
     let (_, res) =
-        m::create_message_impl(state, p.actor(), body, true, None, None, None, None).await?;
+        m::create_message_impl(state, p.actor(), body, !silent, None, None, None, None).await?;
     Ok(res)
 }
 async fn update_message(
     State(s): State<AppState>,
     p: Principal,
     Path(id): Path<String>,
-    Json(b): Json<m::UpdateMessageRequest>,
+    Json(b): Json<AppUpdateRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    message_check(&s, &p, &id, "messages:write").await?;
+    let AppUpdateRequest {
+        message: mut b,
+        context,
+    } = b;
+    // 参加していないチャンネルの自分の投稿の編集は、投稿と同じ文脈を要求する（認可は update_message の中）。
+    match message_check(&s, &p, &id, "messages:write").await {
+        Ok(()) => {}
+        Err(AppError::NotFound(_)) if context.is_some() => {
+            b.app_unjoined = Some(super::grants::unjoined(&p, context.unwrap())?);
+        }
+        Err(err) => return Err(err),
+    }
     m::update_message(State(s), p.actor(), Path(id), Json(b)).await
 }
 async fn delete_message(
@@ -275,8 +333,52 @@ async fn delete_message(
     p: Principal,
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    message_check(&s, &p, &id, "messages:write").await?;
-    m::delete_message(State(s), p.actor(), Path(id)).await
+    let unjoined_channel = match message_check(&s, &p, &id, "messages:write").await {
+        Ok(()) => None,
+        // 参加していないチャンネルに残る自分の投稿は、文脈なしで消せる（messages:write.unjoined の App だけ）。
+        Err(AppError::NotFound(_)) if p.scopes.iter().any(|s| s == UNJOINED_SCOPE) => {
+            Some(unjoined_own_message(&s, &p, &id).await?)
+        }
+        Err(err) => return Err(err),
+    };
+    let deleted = m::delete_message(State(s.clone()), p.actor(), Path(id.clone())).await?;
+    if let Some(channel) = unjoined_channel {
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await?;
+        audit(
+            &mut tx,
+            &p.app_id,
+            &p.bot_user_id,
+            &format!("unjoined.deleted message:{id} channel:{channel}"),
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(deleted)
+}
+/// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン。公開チャンネルだけで、
+/// 暗号化チャンネルは 403）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+async fn unjoined_own_message(
+    state: &AppState,
+    p: &Principal,
+    id: &str,
+) -> Result<String, AppError> {
+    if p.delegated || p.user_id != p.bot_user_id {
+        return Err(AppError::NotFound("Message not found".into()));
+    }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = query(&mut tx,"SELECT json_build_object('channel',m.channel_id,'encrypted',c.encrypted,'private',c.is_private OR c.is_dm)::text FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
+    let row = row
+        .into_iter()
+        .next()
+        .filter(|row| row["private"] != true)
+        .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+    tx.commit().await?;
+    if row["encrypted"] == true {
+        return Err(crate::routes::e2ee_channels::apps_forbidden());
+    }
+    Ok(row["channel"].as_str().unwrap_or_default().to_owned())
 }
 async fn add_reaction(
     State(s): State<AppState>,

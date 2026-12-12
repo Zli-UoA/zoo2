@@ -287,11 +287,12 @@ export function CredentialsSection(props: SectionProps) {
 const APPROVAL_WARNING_KEYS = {
   addressed: "warning_addressed",
   workspaceCommands: "warning_workspaceCommands",
+  unjoined: "warning_unjoined",
 } as const satisfies Record<ApprovalWarning, string>;
 
 /**
- * The configuration under review lets the app receive events in channels its bot has not joined
- * (`messages:read.addressed`, `command_availability: "workspace"`); say so before an administrator approves.
+ * The configuration under review lets the app work in channels its bot has not joined (`messages:read.addressed`,
+ * `command_availability: "workspace"`, `messages:write.unjoined`); say so before an administrator approves.
  */
 function ApprovalWarnings({ manifest }: { manifest: Partial<AppManifest> }) {
   const { t } = useTranslation();

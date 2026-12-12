@@ -108,6 +108,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(crate::apps::mcp_oauth::consent_routes())
         .merge(crate::apps::delivery::router())
         .merge(crate::apps::ui::router())
+        .merge(crate::apps::grants::router())
         .merge(crate::apps::files::router())
         .merge(crate::apps::events::router())
         .merge(crate::apps::resources::router())

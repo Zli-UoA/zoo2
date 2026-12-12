@@ -111,7 +111,35 @@ scope `messages:read.addressed` を持つ App は、Bot が参加していない
 
 配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作した利用者がチャンネルを抜けた、チャンネルが暗号化された、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
 
-この scope は**受け取り**だけを広げます。参加していないチャンネルへの投稿、メッセージの読み取り、`response_path` での一時メッセージ、チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）は、まだ Bot の参加が必要です（後続の変更で、非メンバー投稿の権限として足す予定です）。メンションやコマンドに答えるには、Bot との DM（`dm:write`）を使うか、Bot をチャンネルに追加してください。
+この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
+
+- `response_path`（`/api/app-responses/{token}`）での一時メッセージと、`/api/app-surfaces` への表示
+- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。そのチャンネルで、その利用者の `command.invoked` が配信済み（`app_addressed_access`）であることが条件です。一時メッセージには、さらに `context.event_id`（下記）が必要です。モーダルは、これまでどおり `trigger_id` で確かめます。
+
+参加していないチャンネルへの通常の投稿には、下の `messages:write.unjoined` が要ります。メッセージの読み取りは、引き続き Bot の参加が必要です。
+
+### 参加していないチャンネルへの投稿
+
+scope `messages:write.unjoined`（`messages:write` も必要。無いと manifest の保存が 400）を持つ App は、Bot が参加していない**公開チャンネル**に、Bot のトークンで投稿できます。承認画面には、この scope の警告が出ます。ユーザー代理トークンでは使えません（400）。
+
+投稿・編集・部品の差し替えには、毎回、本文に `context` を付け、次のどちらか一方だけを指定します（両方・どちらも無い場合は 400、別のチャンネルや別の App のものは 404）。
+
+| `context` | 根拠 | 期限・回数 | 投稿制限の対象 |
+| --- | --- | --- | --- |
+| `{"event_id":"…"}` | 同じチャンネルで配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` | 最初の配信（claim）から 15 分、1 イベントにつき投稿・編集・部品の差し替えの合計 3 回 | イベントを起こした利用者 |
+| `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
+
+- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、15 分以内に配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。
+- **投稿制限**: Bot ではなく、上の表の利用者で `posting_policy` などの投稿制限を確かめます（403 `POSTING_RESTRICTED`）。その利用者が Bot・停止中のときや、ゲストがチャンネルのメンバーでなくなったときは 403 `APP_CONTEXT_USER_FORBIDDEN` です。
+- **対象のチャンネル**: 公開チャンネルだけです。非公開チャンネル・DM・グループ DM は 403 `UNJOINED_CHANNEL_UNSUPPORTED`、暗号化チャンネルは 403 `E2EE_APPS_FORBIDDEN`、アーカイブ済みは 400、削除済みは 404 です。判定は書き込みのたびに行います。チャンネルが暗号化されると（暗号化は戻せません）、そのチャンネルの投稿許可は使えなくなります。非公開にしたチャンネルを公開に戻すと、取り消していない投稿許可は再び使えます。
+- **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。
+- **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベントは 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
+- **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。
+- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に残します。操作主体は上の表の利用者で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します。
+
+**通知を出さない投稿**: `POST /api/apps/v1/messages` に `"silent": true` を付けると、通知を送りません。Bot と 1 人だけの DM に限ります（それ以外は 403 `SILENT_TARGET_UNSUPPORTED`）。
+
+メンションやコマンドに答える方法は、`messages:write.unjoined` を使う、Bot との DM（`dm:write`）を使う、Bot をチャンネルに追加する、のいずれかです。
 
 ファイルはS3互換ストレージを使用します。`APP_S3_ENDPOINT`（HTTPS origin）、`APP_S3_BUCKET`、`APP_S3_REGION`、`APP_S3_ACCESS_KEY_ID`、`APP_S3_SECRET_ACCESS_KEY` を設定します。バケットを非公開にし、ブラウザからPUTする場合はZoo origin・PUT・Content-Type・If-None-MatchをCORSで許可します。アップロードは5分、ダウンロードは60秒の署名付きURLです。25 MiBまでで、サイズ・Content-Type・上書き禁止条件を署名します。アップロード後にcomplete APIが実サイズを確認します。未完了オブジェクトはバケットのライフサイクルルールで削除してください。
 
@@ -273,7 +301,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 公式一覧との全件対応・例外理由は [Slack イベント対応表](slack-event-coverage.md)、機械可読の一覧は [slack-event-coverage.json](slack-event-coverage.json) です。`GET /api/apps/events` でも取得できます。Slack のイベント名も購読名として指定でき、対応する Zoo のイベント名で届きます。公開／非公開／DM／グループ DM の区別を保ちます。既存 Slack SDK のペイロードとは互換ではありません。
 
-新しい scope は `messages:read.addressed`（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）、`users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
+新しい scope は `messages:read.addressed`（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）、`messages:write.unjoined`（[参加していないチャンネルへの投稿](#参加していないチャンネルへの投稿)）、`users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
 
 ### 状態を変更する API
 
@@ -340,7 +368,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ## 認可・配信の境界
 
-チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。例外は `messages:read.addressed` の自分宛てのイベント（公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の対話イベント）で、配信時に同じ条件と、操作した利用者のアクセスを確かめ直します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
+チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。例外は `messages:read.addressed` の自分宛てのイベント（公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の対話イベント）で、配信時に同じ条件と、操作した利用者のアクセスを確かめ直します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。書き込みの例外は `messages:write.unjoined` で、公開チャンネルに限り、配信済みのイベントか投稿許可を根拠に、その利用者の投稿制限で書き込みます（[参加していないチャンネルへの投稿](#参加していないチャンネルへの投稿)）。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
 
 `link.shared` は投稿 ID と登録ドメインに一致する `links` 配列だけを渡します。本文は `messages:read`、metadata は `metadata:read` が必要です。metadata のない資格情報には、通常の投稿イベント・変更前の値・返信・Shape のいずれからも metadata を返しません。
 

@@ -1526,9 +1526,10 @@
       "waiting": "正在等待管理员批准。",
       "consent": "我的访问授权",
       "consentHelp": "撤销你授权此 App 代表你执行的权限。",
-      "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会收到事件",
+      "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会运作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也会收到公开频道中对 Bot 的提及（包括消息正文）。",
-      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。加密频道和 DM 中不可用。"
+      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。加密频道和 DM 中不可用。",
+      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（操作后 15 分钟内，每次操作最多 3 条）。如有由操作创建的发帖授权，之后也可以在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。"
     },
     "deliveries": {
       "help": "最近 100 条事件投递。未送达的可以重新投递。",
@@ -2060,6 +2061,12 @@
     "title": "新账号的默认频道",
     "description": "选择创建账号时自动加入的公开频道。不会影响现有账号。",
     "empty": "没有可用的公开频道。",
+    "saved": "已保存。"
+  },
+  "appPostingSettings": {
+    "title": "App 在 Bot 未加入的频道中发帖",
+    "description": "已批准 messages:write.unjoined 的 App，可以响应用户的操作和提及，在 Bot 未加入的公开频道中发帖。关闭后，所有 App 的此类发帖都会停止。在 Bot 已加入的频道中发帖，以及删除已发送的消息，仍可继续。",
+    "toggle": "允许 App 发帖",
     "saved": "已保存。"
   },
   "androidUpdate": {

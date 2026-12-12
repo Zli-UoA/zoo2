@@ -1526,9 +1526,10 @@
       "waiting": "等緊管理員批准。",
       "consent": "我嘅存取許可",
       "consentHelp": "撤銷你授權呢個 App 代表你做嘅權限。",
-      "warnings": "喺呢個設定之下，就算係 Bot 未加入嘅頻道，App 都會收到事件",
+      "warnings": "喺呢個設定之下，就算係 Bot 未加入嘅頻道，App 都會運作",
       "warning_addressed": "messages:read.addressed：就算 Bot 未加入，都會收到公開頻道入面提及 Bot 嘅訊息（包括訊息內文）。",
-      "warning_workspaceCommands": "用得指令嘅頻道係「用戶睇得到嘅所有頻道」：就算 Bot 未加入，都會收到指令、捷徑同按鈕操作（包括輸入嘅文字）。加密頻道同 DM 用唔到。"
+      "warning_workspaceCommands": "用得指令嘅頻道係「用戶睇得到嘅所有頻道」：就算 Bot 未加入，都會收到指令、捷徑同按鈕操作（包括輸入嘅文字）。加密頻道同 DM 用唔到。",
+      "warning_unjoined": "messages:write.unjoined：回應用戶喺嗰度嘅指令、按鈕操作或者提及，Bot 未加入嘅公開頻道都會發文（操作後 15 分鐘內，每次操作最多 3 則）。有由操作建立嘅發文授權嘅話，之後都可以喺嗰個頻道發文（例如提醒）。管理員可以為所有 App 停用呢種發文。"
     },
     "deliveries": {
       "help": "最近 100 個事件傳送。未送到嘅可以重新傳送。",
@@ -2060,6 +2061,12 @@
     "title": "新帳戶嘅預設頻道",
     "description": "揀建立帳戶時自動加入嘅公開頻道。現有帳戶唔受影響。",
     "empty": "冇可用嘅公開頻道。",
+    "saved": "已儲存。"
+  },
+  "appPostingSettings": {
+    "title": "App 喺 Bot 未加入嘅頻道發文",
+    "description": "批准咗 messages:write.unjoined 嘅 App，可以回應用戶嘅操作同提及，喺 Bot 未加入嘅公開頻道發文。關閉之後，所有 App 都會停止呢種發文。喺 Bot 已加入嘅頻道發文，同埋刪除已發出嘅訊息，可以照常進行。",
+    "toggle": "允許 App 發文",
     "saved": "已儲存。"
   },
   "androidUpdate": {

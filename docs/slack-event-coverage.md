@@ -175,7 +175,7 @@ Zoo固有のイベント名・エンベロープを使用する。Slack名の購
 
 ## Zoo のイベントと必要な権限
 
-`app` は操作先 App 限定、`self` は本人の同意が必要、`channel` は現在のチャンネル権限を適用します。公開チャンネルのメタデータは `channels:read` により発見できますが、メッセージ本文の読み取りには参加が必要です。例外として `messages:read.addressed` を持つ App には、参加していない公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の App の対話イベント（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`options.requested`）を、操作した利用者がそのチャンネルを見られる間だけ配信します（[apps.md](apps.md#参加していないチャンネルでのコマンド)）。
+`app` は操作先 App 限定、`self` は本人の同意が必要、`channel` は現在のチャンネル権限を適用します。公開チャンネルのメタデータは `channels:read` により発見できますが、メッセージ本文の読み取りには参加が必要です。例外として `messages:read.addressed` を持つ App には、参加していない公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の App の対話イベント（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`options.requested`）を、操作した利用者がそのチャンネルを見られる間だけ配信します（[apps.md](apps.md#参加していないチャンネルでのコマンド)）。`messages:write.unjoined` を持つ App は、これらのイベントか投稿許可を根拠に、参加していない公開チャンネルへ投稿できます（[apps.md](apps.md#参加していないチャンネルへの投稿)）。
 
 | Zoo event | Scope | 配信先 |
 | --- | --- | --- |

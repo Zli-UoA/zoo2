@@ -26,6 +26,10 @@ pub struct CreateMessageRequest {
     // Set exclusively by the private MCP listener after authenticating the MCP user.
     #[serde(skip)]
     pub(crate) mcp_app_name: Option<String>,
+    /// Bot が参加していないチャンネルへの App の投稿の文脈。App API が scope を確かめてから入れる
+    /// （`crate::apps::grants`。利用者の API からは入らない）。
+    #[serde(skip)]
+    pub(crate) app_unjoined: Option<crate::apps::grants::Unjoined>,
     pub id: Option<String>,
     pub channel_id: String,
     pub content: String,
@@ -72,6 +76,9 @@ pub struct UpdateMessageRequest {
     /// 暗号化チャンネルでは必須で、今の値 + 1。平文チャンネルでは省略できる（送ったときだけ照合する）。
     #[serde(default)]
     pub revision: Option<i64>,
+    /// Bot が参加していないチャンネルにある、自分の投稿の編集の文脈（App API だけが入れる）。
+    #[serde(skip)]
+    pub(crate) app_unjoined: Option<crate::apps::grants::Unjoined>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -640,10 +647,24 @@ pub(crate) async fn create_message_impl(
         .await?;
 
         if membership.is_none() {
-            return Err(AppError::NotFound(format!(
-                "Channel not found: {}",
-                payload.channel_id
-            )));
+            // 参加していないチャンネルへの App の投稿は、文脈がこのチャンネルを指すときだけ先へ進め、
+            // 残りの判定はトランザクションの中で行う（根拠のない要求には存在を隠す）。
+            match (&payload.app_unjoined, bot_actor) {
+                (Some(unjoined), true) => {
+                    crate::apps::grants::context_matches(&mut db, unjoined, &payload.channel_id)
+                        .await?;
+                    // 新しい scope でも暗号化チャンネルは迂回できない（Principal::channel_with と同じ 403）
+                    if channel.encrypted {
+                        return Err(crate::routes::e2ee_channels::apps_forbidden());
+                    }
+                }
+                _ => {
+                    return Err(AppError::NotFound(format!(
+                        "Channel not found: {}",
+                        payload.channel_id
+                    )));
+                }
+            }
         }
     }
 
@@ -866,6 +887,8 @@ pub(crate) async fn create_message_impl(
 
     // プライベートチャンネルの場合、所属していなければ 404 で存在を隠蔽（アーカイブ確認より前に検証）
     let guest_actor = crate::apps::events::guest(&mut tx, &auth_user.id).await?;
+    // 参加していないチャンネルへの App の投稿は、文脈の利用者で認可し、投稿制限もその利用者で判定する。
+    let mut unjoined_checked = false;
     if channel.is_private || bot_actor || guest_actor {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -878,10 +901,25 @@ pub(crate) async fn create_message_impl(
         .await?;
 
         if membership.is_none() {
-            return Err(AppError::NotFound(format!(
-                "Channel not found: {}",
-                payload.channel_id
-            )));
+            match (&payload.app_unjoined, bot_actor) {
+                (Some(unjoined), true) => {
+                    crate::apps::grants::authorize(
+                        &mut tx,
+                        unjoined,
+                        &payload.channel_id,
+                        crate::apps::grants::Write::Post,
+                        state.config.dev_auth_enabled,
+                    )
+                    .await?;
+                    unjoined_checked = true;
+                }
+                _ => {
+                    return Err(AppError::NotFound(format!(
+                        "Channel not found: {}",
+                        payload.channel_id
+                    )));
+                }
+            }
         }
     }
 
@@ -891,13 +929,15 @@ pub(crate) async fn create_message_impl(
         ));
     }
 
-    crate::apps::events::posting(
-        &mut tx,
-        &auth_user.id,
-        &payload.channel_id,
-        state.config.dev_auth_enabled,
-    )
-    .await?;
+    if !unjoined_checked {
+        crate::apps::events::posting(
+            &mut tx,
+            &auth_user.id,
+            &payload.channel_id,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    }
     // チャンネルの行を FOR SHARE で読み、membership_epoch を増やす処理と直列にしてから epoch を比べる。
     if let Some(sender) = &sender {
         let current = e2ee_channels::lock_channel_epoch(&mut tx, &payload.channel_id).await?;
@@ -1361,6 +1401,17 @@ pub(crate) async fn update_message(
         return Err(AppError::Forbidden(
             "Only the message author can edit this message".into(),
         ));
+    }
+    // Bot が参加していないチャンネルにある自分の投稿は、投稿と同じ文脈で認可する（App API が入れる）。
+    if let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::authorize(
+            &mut tx,
+            unjoined,
+            &message.channel_id,
+            crate::apps::grants::Write::Edit,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
     }
 
     // Webhook と Slack の取り込みの部品は、本文が部品の代わりの文字なので編集させない。

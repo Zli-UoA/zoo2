@@ -667,5 +667,6 @@ erDiagram
       text preferences
       text profile_fields
       jsonb theme_topics
+      boolean apps_unjoined_posts
     }
 ```

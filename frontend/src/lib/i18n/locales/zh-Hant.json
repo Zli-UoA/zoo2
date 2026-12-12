@@ -1526,9 +1526,10 @@
       "waiting": "正在等待管理員核准。",
       "consent": "我的存取權限",
       "consentHelp": "撤銷你授權此 App 代表你執行的權限。",
-      "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會收到事件",
+      "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會運作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
-      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。加密頻道與 DM 中無法使用。"
+      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。加密頻道與 DM 中無法使用。",
+      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（操作後 15 分鐘內，每次操作最多 3 則）。若有由操作建立的發文授權，之後也可以在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。"
     },
     "deliveries": {
       "help": "最近 100 筆事件傳遞。未送達的項目可以重新傳遞。",
@@ -2060,6 +2061,12 @@
     "title": "新帳號的預設頻道",
     "description": "選擇建立帳號時自動加入的公開頻道。不會影響現有帳號。",
     "empty": "沒有可用的公開頻道。",
+    "saved": "已儲存。"
+  },
+  "appPostingSettings": {
+    "title": "App 在 Bot 未加入的頻道中發文",
+    "description": "已批准 messages:write.unjoined 的 App，可以回應使用者的操作與提及，在 Bot 未加入的公開頻道中發文。關閉後，所有 App 的此類發文都會停止。在 Bot 已加入的頻道中發文，以及刪除已送出的訊息，仍可繼續。",
+    "toggle": "允許 App 發文",
     "saved": "已儲存。"
   },
   "androidUpdate": {

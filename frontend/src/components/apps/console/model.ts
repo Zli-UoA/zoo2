@@ -23,6 +23,9 @@ export type CommandAvailability = "joined" | "workspace";
 /** Lets an app receive events addressed to it in channels its bot has not joined (docs/apps.md). */
 export const ADDRESSED_SCOPE = "messages:read.addressed";
 
+/** Lets an app post in public channels its bot has not joined, in reply to people's actions (docs/apps.md). */
+export const UNJOINED_SCOPE = "messages:write.unjoined";
+
 export type AppStatus = "draft" | "pending" | "installed" | "disabled";
 
 /** The approved configuration that deliveries and endpoint checks use until the next approval. */
@@ -70,6 +73,7 @@ export const APP_SCOPES = [
   "messages:read",
   "messages:write",
   "messages:read.addressed",
+  "messages:write.unjoined",
   "reactions:write",
   "channels:read",
   "channels:manage",
@@ -378,13 +382,17 @@ export function revisionChanges(
   return changedManifestKeys(normalizeManifest(previous), normalizeManifest(next));
 }
 
-/** Settings in an approved or pending manifest that widen what the app receives; the approval view warns about each. */
-export type ApprovalWarning = "addressed" | "workspaceCommands";
+/**
+ * Settings in an approved or pending manifest that widen where the app works beyond its bot's channels
+ * (what it receives and where it posts); the approval view warns about each.
+ */
+export type ApprovalWarning = "addressed" | "workspaceCommands" | "unjoined";
 
 export function approvalWarnings(manifest: Partial<AppManifest>): ApprovalWarning[] {
   const normalized = normalizeManifest(manifest);
   const warnings: ApprovalWarning[] = [];
   if (normalized.scopes.includes(ADDRESSED_SCOPE)) warnings.push("addressed");
   if (normalized.command_availability === "workspace") warnings.push("workspaceCommands");
+  if (normalized.scopes.includes(UNJOINED_SCOPE)) warnings.push("unjoined");
   return warnings;
 }

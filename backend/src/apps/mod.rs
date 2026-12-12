@@ -7,6 +7,7 @@ pub mod dispatcher_api;
 pub mod e2ee;
 pub mod events;
 pub mod files;
+pub mod grants;
 pub mod management;
 pub mod mcp_oauth;
 pub mod oauth;
@@ -23,6 +24,7 @@ pub const SCOPES: &[&str] = &[
     "messages:read",
     "messages:write",
     "messages:read.addressed",
+    "messages:write.unjoined",
     "reactions:write",
     "channels:read",
     "channels:manage",
@@ -64,6 +66,9 @@ pub const E2EE_DEVICE_SCOPE: &str = "e2ee:device";
 /// 受け取る scope（docs/apps.md の「参加していないチャンネルでのコマンド」）。判定は DB の
 /// `app_addressed_access` が持つ。
 pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
+/// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
+/// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
+pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -293,6 +298,13 @@ impl Manifest {
         {
             return Err(AppError::BadRequest(
                 "command_availability workspace requires messages:read.addressed".into(),
+            ));
+        }
+        if self.scopes.iter().any(|s| s == UNJOINED_SCOPE)
+            && !self.scopes.iter().any(|s| s == "messages:write")
+        {
+            return Err(AppError::BadRequest(
+                "messages:write.unjoined requires messages:write".into(),
             ));
         }
         if self.dm_enabled && self.notification_only {
@@ -642,5 +654,12 @@ mod tests {
             "workspace"
         );
         assert!(validate_https("http://example.com").is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write.unjoined"]})).unwrap();
+        assert!(m.validate().is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
+                .unwrap();
+        assert!(m.validate().is_ok());
     }
 }

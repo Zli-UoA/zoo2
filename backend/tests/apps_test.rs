@@ -1795,3 +1795,689 @@ async fn apps_without_the_addressed_scope_still_need_the_bot_in_the_channel() ->
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
     Ok(())
 }
+
+/// Marks an event as delivered (and acknowledged) to its installation, as a socket claim would.
+async fn delivered(state: &AppState, installation: &str, event: &str) -> anyhow::Result<()> {
+    let rows = sql(
+        state,
+        "UPDATE app_deliveries SET first_delivered_at=COALESCE(first_delivered_at,now()),acked_at=now() WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",
+        &[installation, event],
+    )
+    .await?;
+    assert_eq!(rows.len(), 1, "{event}");
+    Ok(())
+}
+
+fn code(v: &Value) -> &str {
+    v["code"].as_str().unwrap_or_default()
+}
+
+/// `messages:write.unjoined`: posts, edits and components in public channels the bot has not joined,
+/// on the strength of an event context or a post grant (docs/apps.md「参加していないチャンネルへの投稿」).
+#[tokio::test]
+async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Result<()> {
+    let (state, router, owner, stranger, _fixture_app, _fixture_access, _fixture_channel) =
+        fixture().await?;
+    let admin = backend::auth::DEFAULT_DEV_USER_ID;
+    let tag = Uuid::new_v4().simple().to_string();
+    let command = format!("unjoined{}", &tag[..8]);
+    let manifest = json!({"scopes":["messages:read","messages:write","messages:write.unjoined","messages:read.addressed","ui:write","commands:read","dm:write"],"events":["app.mentioned","command.invoked","action.invoked","view.submitted","shortcut.invoked"],"transport":"websocket","dm_enabled":true,"commands":[command],"command_availability":"workspace"});
+    // messages:write.unjoined needs messages:write.
+    let mut invalid = manifest.clone();
+    invalid["scopes"] = json!(["messages:write.unjoined"]);
+    invalid["events"] = json!([]);
+    invalid["commands"] = json!([]);
+    invalid
+        .as_object_mut()
+        .unwrap()
+        .remove("command_availability");
+    invalid["dm_enabled"] = json!(false);
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Invalid","manifest":invalid}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let (app_id, installation, bot_name) =
+        approved_app(&router, &state, &owner, "Unjoined bot", manifest.clone()).await?;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    let bot = sql(
+        &state,
+        "SELECT json_build_object('id',bot_user_id)::text FROM apps WHERE id=$1",
+        &[&app_id],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut channels = Vec::new();
+    for private in [false, false, true, false, false, false] {
+        let id = Uuid::new_v4().to_string();
+        let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":id,"channel_name":format!("unj_{}",Uuid::new_v4().simple()),"is_private":private})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        channels.push(id);
+    }
+    let [public, other, private, managed, archived, encrypted] =
+        <[String; 6]>::try_from(channels).unwrap();
+    sql(
+        &state,
+        "UPDATE channels SET posting_policy='managers' WHERE id=$1 RETURNING '{}'::text",
+        &[&managed],
+    )
+    .await?;
+    let run = |actor: String, channel: String| {
+        let router = router.clone();
+        let command = command.clone();
+        async move {
+            let (status, v) = req(
+                &router,
+                "POST",
+                &format!("/api/apps/commands/{command}"),
+                &actor,
+                json!({"channel_id":channel,"text":"x"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            v["event_id"].as_str().unwrap().to_owned()
+        }
+    };
+    let post = |context: Value, channel: String| {
+        let router = router.clone();
+        let access = access.clone();
+        async move {
+            req(
+                &router,
+                "POST",
+                "/api/apps/v1/messages",
+                &access,
+                json!({"channel_id":channel,"content":"reply","context":context}),
+            )
+            .await
+        }
+    };
+
+    // An event context works only after delivery, in its own channel.
+    let event = run(owner.clone(), public.clone()).await;
+    let (status, v) = post(json!({"event_id":event}), public.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED");
+    // The socket claim records the first delivery.
+    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+        .await?
+        .expect("the command is delivered");
+    assert_eq!(claimed["event"]["id"], event.as_str());
+    let (status, posted) = post(json!({"event_id":event}), public.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(posted["data"]["user_id"], bot.as_str());
+    let first = posted["data"]["id"].as_str().unwrap().to_owned();
+    // No context, someone else's channel, or an unknown event: the channel stays hidden.
+    for (context, channel) in [
+        (Value::Null, public.clone()),
+        (json!({"event_id":event}), other.clone()),
+        (
+            json!({"event_id":Uuid::new_v4().to_string()}),
+            public.clone(),
+        ),
+        (
+            json!({"grant_id":Uuid::new_v4().to_string()}),
+            public.clone(),
+        ),
+    ] {
+        let (status, v) = post(context.clone(), channel).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{context} {v}");
+    }
+    let (status, v) = post(json!({"event_id":event,"grant_id":event}), public.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    // Editing the bot's own post needs the same context and counts as a write.
+    let (status, v) = req(
+        &router,
+        "PATCH",
+        &format!("/api/apps/v1/messages/{first}"),
+        &access,
+        json!({"content":"edited"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let (status, v) = req(
+        &router,
+        "PATCH",
+        &format!("/api/apps/v1/messages/{first}"),
+        &access,
+        json!({"content":"edited","context":{"event_id":event}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["content"], "edited");
+    let (status, v) = req(&router,"POST",&format!("/api/apps/v1/messages/{first}/components"),&access,json!({"components":[{"type":1,"components":[{"type":2,"style":1,"label":"Done","custom_id":"done"}]}],"context":{"event_id":event}})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // Three writes per event.
+    let (status, v) = post(json!({"event_id":event}), public.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(code(&v), "APP_CONTEXT_LIMIT");
+    // The audit log names the person, the context and the channel.
+    let audit = sql(&state,"SELECT json_build_object('actor',actor_id,'action',action)::text FROM app_audit_log WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at",&[&app_id]).await?;
+    assert_eq!(
+        audit,
+        vec![
+            json!({"actor":owner,"action":format!("unjoined.posted event:{event} channel:{public}")}),
+            json!({"actor":owner,"action":format!("unjoined.edited event:{event} channel:{public}")}),
+            json!({"actor":owner,"action":format!("unjoined.components event:{event} channel:{public}")}),
+        ]
+    );
+
+    // Concurrent writes with one context never exceed the limit.
+    let event = run(owner.clone(), public.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let results = futures_util::future::join_all(
+        (0..6).map(|_| post(json!({"event_id":event}), public.clone())),
+    )
+    .await;
+    let ok = results
+        .iter()
+        .filter(|(status, _)| *status == StatusCode::OK)
+        .count();
+    assert_eq!(ok, 3, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|(status, v)| *status == StatusCode::OK || code(v) == "APP_CONTEXT_LIMIT"),
+        "{results:?}"
+    );
+
+    // The context expires 15 minutes after the first delivery.
+    let event = run(owner.clone(), public.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    sql(&state,"UPDATE app_deliveries SET first_delivered_at=now()-interval '16 minutes' WHERE event_id=$1 RETURNING '{}'::text",&[&event]).await?;
+    let (status, v) = post(json!({"event_id":event}), public.clone()).await;
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+
+    // Posting restrictions apply to the person behind the context, not to the bot.
+    for (actor, expected) in [(&stranger, Some("POSTING_RESTRICTED")), (&owner, None)] {
+        let event = run(actor.clone(), managed.clone()).await;
+        delivered(&state, &installation, &event).await?;
+        let (status, v) = post(json!({"event_id":event}), managed.clone()).await;
+        match expected {
+            Some(expected) => assert_eq!(code(&v), expected, "{status} {v}"),
+            None => assert_eq!(status, StatusCode::OK, "{v}"),
+        }
+    }
+    // Private channels (v1), archived and encrypted channels refuse even with a valid context.
+    let event = run(owner.clone(), private.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, v) = post(json!({"event_id":event}), private.clone()).await;
+    assert_eq!(code(&v), "UNJOINED_CHANNEL_UNSUPPORTED", "{status} {v}");
+    let event = run(owner.clone(), archived.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    sql(
+        &state,
+        "UPDATE channels SET archive_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&archived],
+    )
+    .await?;
+    let (status, v) = post(json!({"event_id":event}), archived.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let event = run(owner.clone(), encrypted.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let encrypted_grant = grant["id"].as_str().unwrap().to_owned();
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&encrypted],
+    )
+    .await?;
+    for context in [
+        json!({"event_id":event}),
+        json!({"grant_id":encrypted_grant}),
+    ] {
+        let (status, v) = post(context.clone(), encrypted.clone()).await;
+        assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{context} {status} {v}");
+    }
+
+    // A guest's context holds while the guest is a member of the channel.
+    let guest = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/users",&guest,json!({"id":guest,"user_name":format!("guest_{}",Uuid::new_v4().simple()),"display_name":"Guest"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE users SET is_guest=true WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+    sql(&state,"INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) RETURNING '{}'::text",&[&guest,&other]).await?;
+    let event = run(guest.clone(), other.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, v) = post(json!({"event_id":event}), other.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",
+        &[&guest, &other],
+    )
+    .await?;
+    let (status, v) = post(json!({"event_id":event}), other.clone()).await;
+    assert_eq!(code(&v), "APP_CONTEXT_USER_FORBIDDEN", "{status} {v}");
+
+    // Post grants: one per event, reusable, checked on every use, revocable.
+    let event = run(stranger.clone(), public.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert_eq!(grant["channel_id"], public.as_str());
+    assert_eq!(grant["granted_by"], stranger.as_str());
+    let grant_id = grant["id"].as_str().unwrap().to_owned();
+    let (status, again) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], grant_id.as_str());
+    for _ in 0..4 {
+        let (status, v) = post(json!({"grant_id":grant_id}), public.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    let (status, v) = post(json!({"grant_id":grant_id}), other.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let (status, page) = req(
+        &router,
+        "GET",
+        "/api/apps/v1/post-grants?limit=200",
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(
+        page["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["id"] == grant_id.as_str()),
+        "{page}"
+    );
+    sql(
+        &state,
+        "UPDATE users SET is_deactivated=true WHERE id=$1 RETURNING '{}'::text",
+        &[&stranger],
+    )
+    .await?;
+    let (status, v) = post(json!({"grant_id":grant_id}), public.clone()).await;
+    assert_eq!(code(&v), "APP_CONTEXT_USER_FORBIDDEN", "{status} {v}");
+    sql(
+        &state,
+        "UPDATE users SET is_deactivated=false WHERE id=$1 RETURNING '{}'::text",
+        &[&stranger],
+    )
+    .await?;
+    // A mention cannot create a grant (only the person's own operations can).
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/messages",
+        &owner,
+        json!({"channel_id":public,"content":format!("@{bot_name} hi")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mention = sql(&state,"SELECT json_build_object('id',event_id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned' ORDER BY created_at DESC LIMIT 1",&[&installation]).await?[0]["id"].as_str().unwrap().to_owned();
+    delivered(&state, &installation, &mention).await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":mention}),
+    )
+    .await;
+    assert_eq!(code(&v), "APP_CONTEXT_INVALID", "{status} {v}");
+    // ...but it can answer the mention.
+    let (status, v) = post(json!({"event_id":mention}), public.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // The administrator's switch stops every app; deleting the bot's own posts still works.
+    let switch = |actor: String, enabled: bool| {
+        let router = router.clone();
+        async move {
+            req(
+                &router,
+                "PATCH",
+                "/api/workspace/app-settings",
+                &actor,
+                json!({"unjoined_posts_enabled":enabled}),
+            )
+            .await
+        }
+    };
+    assert_eq!(switch(owner.clone(), false).await.0, StatusCode::FORBIDDEN);
+    let (status, v) = switch(admin.to_string(), false).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = post(json!({"grant_id":grant_id}), public.clone()).await;
+    let disabled = (status, code(&v).to_owned());
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{first}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    let deleted = status;
+    let restored = switch(admin.to_string(), true).await.0;
+    assert_eq!(
+        disabled,
+        (StatusCode::FORBIDDEN, "UNJOINED_POSTS_DISABLED".to_owned())
+    );
+    assert_eq!(deleted, StatusCode::OK, "{v}");
+    assert_eq!(restored, StatusCode::OK);
+    let (status, v) = req(
+        &router,
+        "GET",
+        "/api/workspace/app-settings",
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"unjoined_posts_enabled":true}));
+
+    // Revoked grants stop working.
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/post-grants/{grant_id}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["revoked_at"].is_string(), "{v}");
+    let (status, v) = post(json!({"grant_id":grant_id}), public.clone()).await;
+    assert_eq!(code(&v), "APP_GRANT_REVOKED", "{status} {v}");
+
+    // silent: only in a DM between the bot and one person; no notification is created.
+    let (status, dm) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/dms",
+        &access,
+        json!({"target_user_ids":[owner]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dm}");
+    let dm = dm["data"]["id"].as_str().unwrap().to_owned();
+    let notified = |message: String| {
+        let state = state.clone();
+        async move {
+            sql(&state,"SELECT json_build_object('n',count(*))::text FROM notifications WHERE message_id=$1",&[&message]).await.unwrap()[0]["n"].as_i64().unwrap()
+        }
+    };
+    let (status, quiet) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":dm,"content":"saved","silent":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{quiet}");
+    assert_eq!(
+        notified(quiet["data"]["id"].as_str().unwrap().to_owned()).await,
+        0
+    );
+    let (status, loud) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":dm,"content":"due"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{loud}");
+    assert_eq!(
+        notified(loud["data"]["id"].as_str().unwrap().to_owned()).await,
+        1
+    );
+    let event = run(owner.clone(), public.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"x","silent":true,"context":{"event_id":event}}),
+    )
+    .await;
+    assert_eq!(code(&v), "SILENT_TARGET_UNSUPPORTED", "{status} {v}");
+
+    // Ephemeral replies where the bot has not joined: response_path, and surfaces with the event.
+    let row = sql(&state,"SELECT json_build_object('path',payload::jsonb->'data'->>'response_path')::text FROM app_deliveries WHERE event_id=$1",&[&event]).await?;
+    let path = row[0]["path"].as_str().unwrap().to_owned();
+    let (status, v) = req(
+        &router,
+        "POST",
+        &path,
+        "",
+        json!({"components":[{"type":10,"content":"Only you can see this"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, surfaces) = req(&router, "GET", "/api/app-surfaces", &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{surfaces}");
+    assert!(
+        surfaces
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == v["id"]),
+        "{surfaces}"
+    );
+    let surface = |context: Value| {
+        let router = router.clone();
+        let access = access.clone();
+        let owner = owner.clone();
+        let public = public.clone();
+        async move {
+            req(&router,"POST","/api/apps/v1/surfaces",&access,json!({"kind":"ephemeral","user_id":owner,"channel_id":public,"components":[{"type":10,"content":"hi"}],"context":context})).await
+        }
+    };
+    assert_eq!(surface(Value::Null).await.0, StatusCode::NOT_FOUND);
+    let (status, v) = surface(json!({"event_id":event})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // Approval: a re-approval that keeps the scope keeps grants but ends older event contexts; one that
+    // drops the scope revokes grants; disabling revokes them too.
+    let event = run(owner.clone(), public.clone()).await;
+    delivered(&state, &installation, &event).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let kept = grant["id"].as_str().unwrap().to_owned();
+    let reapprove = |manifest: Value, revision: i64| {
+        let router = router.clone();
+        let app_id = app_id.clone();
+        let owner = owner.clone();
+        async move {
+            let (status, v) = req(
+                &router,
+                "PATCH",
+                &format!("/api/apps/{app_id}"),
+                &owner,
+                json!({"name":"Unjoined bot","description":"","manifest":manifest}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            for (action, actor, body) in [
+                ("submit", owner.as_str(), Value::Null),
+                ("install", admin, json!({"revision":revision})),
+            ] {
+                let (status, v) = req(
+                    &router,
+                    "POST",
+                    &format!("/api/apps/{app_id}/actions/{action}"),
+                    actor,
+                    body,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{action}: {v}");
+            }
+            let (status, token) = req(
+                &router,
+                "POST",
+                &format!("/api/apps/{app_id}/actions/token"),
+                &owner,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{token}");
+            token["access_token"].as_str().unwrap().to_owned()
+        }
+    };
+    let mut wider = manifest.clone();
+    wider["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("message.created"));
+    let access = reapprove(wider.clone(), 2).await;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"x","context":{"event_id":event}}),
+    )
+    .await;
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"x","context":{"grant_id":kept}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mut narrower = wider.clone();
+    narrower["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s != "messages:write.unjoined");
+    let access = reapprove(narrower, 3).await;
+    let revoked = sql(&state,"SELECT json_build_object('n',count(*))::text FROM app_post_grants WHERE installation_id=$1 AND revoked_at IS NULL",&[&installation]).await?;
+    assert_eq!(revoked[0]["n"], 0);
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"x","context":{"grant_id":kept}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    // Workspace-wide commands show up in every test's channels; take this one away again.
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}
+
+/// Disabling an app revokes its post grants (the trigger on app_installations).
+#[tokio::test]
+async fn disabling_an_app_revokes_its_post_grants() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let command = format!("grant{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (app_id, installation, _bot) = approved_app(&router,&state,&owner,"Grant bot",json!({"scopes":["messages:write","messages:write.unjoined","commands:read","messages:read.addressed"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap();
+    let public = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":public,"channel_name":format!("grant_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/commands/{command}"),
+        &owner,
+        json!({"channel_id":public}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let event = v["event_id"].as_str().unwrap().to_owned();
+    delivered(&state, &installation, &event).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('revoked',revoked_at IS NOT NULL)::text FROM app_post_grants WHERE id=$1",
+        &[grant["id"].as_str().unwrap()],
+    )
+    .await?;
+    assert_eq!(row[0]["revoked"], true);
+    Ok(())
+}
