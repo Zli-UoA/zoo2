@@ -14,6 +14,8 @@ CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,e
   WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
   AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
   AND (event_name='app.mentioned'
+    AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND u.is_guest
+     AND NOT EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id))
    OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
     AND i.manifest::jsonb->>'command_availability'='workspace'
     AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
@@ -115,5 +117,73 @@ END $$;
 CREATE OR REPLACE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
  SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '[.@]*($|[^[:alnum:]_.@-])')
 $$;
+
+-- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
+-- コードブロック・インラインコード・URL を除いた本文で、`@name` の直前が先頭・空白・明確な区切り
+-- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
+-- ないときだけ一致とする。表示（client-types/src/mfm.rs）でメンションにならないものを一致させない
+-- （表示でメンションになるものを見落とすのは許す）。正規表現の走査は本文の長さに比例する。
+CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT regexp_replace(regexp_replace(regexp_replace(content,'```.*?(```|$)',' ','g'),'`[^`]*(`|$)',' ','g'),'https?://[^[:space:]]+',' ','gi')
+  ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
+$$;
+
+-- 参加していないチャンネルの Bot へのメンションは is_addressed_mention でも確かめる（本文は schema.sql の最後の定義と同じ）。
+CREATE OR REPLACE FUNCTION app_message_events_v2() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE data jsonb; row_data jsonb; old_data jsonb; installation record; channel_ref text; encrypted_event text;
+BEGIN
+  IF current_setting('zoo.thread_migration',true)='on' THEN RETURN NULL; END IF;
+ channel_ref:=(CASE WHEN TG_OP='DELETE' THEN OLD.channel_id ELSE NEW.channel_id END);
+ IF EXISTS(SELECT 1 FROM channels WHERE id=channel_ref AND encrypted) THEN
+  row_data:=(CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END);
+  old_data:=(CASE WHEN TG_OP='INSERT' THEN NULL ELSE to_jsonb(OLD) END);
+  encrypted_event:=(CASE
+   WHEN TG_OP='INSERT' THEN 'message.created'
+   WHEN TG_OP='DELETE' OR row_data->>'deleted_at' IS NOT NULL AND old_data->>'deleted_at' IS NULL THEN 'message.deleted'
+   WHEN (row_data->'ciphertext',row_data->'revision',row_data->'epoch') IS DISTINCT FROM (old_data->'ciphertext',old_data->'revision',old_data->'epoch') THEN 'message.updated'
+   ELSE NULL END);
+  IF encrypted_event IS NULL THEN RETURN NULL; END IF;
+  data:=jsonb_build_object('id',row_data->'id','channel_id',row_data->'channel_id','parent_id',row_data->'parent_id',
+   'user_id',row_data->'user_id','message_kind',row_data->'message_kind','epoch',row_data->'epoch','revision',row_data->'revision',
+   'ciphertext',CASE WHEN encrypted_event='message.deleted' THEN 'null'::jsonb ELSE row_data->'ciphertext' END,'encrypted',true,
+   'created_at',row_data->'created_at','updated_at',row_data->'updated_at','deleted_at',row_data->'deleted_at');
+  FOR installation IN SELECT i.id FROM e2ee_bot_grants g JOIN apps a ON a.bot_user_id=g.bot_user_id JOIN app_installations i ON i.app_id=a.id
+   WHERE g.channel_id=channel_ref AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'e2ee:device'
+  LOOP
+   PERFORM app_emit(encrypted_event,data,row_data->>'user_id',channel_ref,NULL,installation.id);
+  END LOOP;
+  RETURN NULL;
+ END IF;
+ row_data:=(CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END)-'display_data';
+ old_data:=(CASE WHEN TG_OP='INSERT' THEN NULL ELSE to_jsonb(OLD) END)-'display_data';
+ data:=row_data||jsonb_build_object('previous',old_data);
+ IF TG_OP='INSERT' THEN
+  PERFORM app_emit('message.created',data,NEW.user_id,NEW.channel_id);
+  IF NEW.parent_id IS NOT NULL THEN PERFORM app_emit('message.replied',jsonb_build_object('parent_id',NEW.parent_id,'reply',row_data),NEW.user_id,NEW.channel_id);END IF;
+  IF NEW.broadcast THEN PERFORM app_emit('message.thread_broadcast',data,NEW.user_id,NEW.channel_id);END IF;
+  IF NEW.message_kind='emote' THEN PERFORM app_emit('message.emote',data,NEW.user_id,NEW.channel_id);END IF;
+  IF NEW.metadata IS NOT NULL THEN PERFORM app_emit('message.metadata_posted',jsonb_build_object('id',NEW.id,'metadata',NEW.metadata::jsonb),NEW.user_id,NEW.channel_id);END IF;
+  FOR installation IN SELECT i.*,a.bot_user_id,u.user_name FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN users u ON u.id=a.bot_user_id WHERE i.active AND a.status='installed'
+  LOOP
+   -- Bot が参加していないチャンネル（messages:read.addressed）では、本文を渡すので is_addressed_mention で保守的に判定する。
+   IF is_mention(NEW.content,installation.user_name)
+    AND (EXISTS(SELECT 1 FROM channel_user WHERE channel_id=NEW.channel_id AND user_id=installation.bot_user_id) OR is_addressed_mention(NEW.content,installation.user_name))
+   THEN PERFORM app_emit('app.mentioned',data,NEW.user_id,NEW.channel_id,NULL,installation.id);END IF;
+   IF EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(installation.manifest::jsonb->'link_domains','[]')) domain WHERE NEW.content ~ ('https://' || replace(domain.value,'.','[.]') || '([/:?#[:space:]]|$)')) THEN
+    PERFORM app_emit('link.shared',data,NEW.user_id,NEW.channel_id,NULL,installation.id);
+   END IF;
+  END LOOP;
+ ELSIF TG_OP='DELETE' OR row_data->>'deleted_at' IS NOT NULL AND old_data->>'deleted_at' IS NULL THEN
+  PERFORM app_emit('message.deleted',data,row_data->>'user_id',row_data->>'channel_id');
+  IF old_data->>'metadata' IS NOT NULL THEN PERFORM app_emit('message.metadata_deleted',jsonb_build_object('id',OLD.id,'previous_metadata',OLD.metadata::jsonb),OLD.user_id,OLD.channel_id);END IF;
+ ELSIF (row_data-'thread_archive_at'-'thread_activity_at') IS DISTINCT FROM (old_data-'thread_archive_at'-'thread_activity_at') THEN
+  PERFORM app_emit('message.updated',data,NEW.user_id,NEW.channel_id);
+  IF NEW.metadata IS DISTINCT FROM OLD.metadata THEN
+   PERFORM app_emit(CASE WHEN NEW.metadata IS NULL THEN 'message.metadata_deleted' WHEN OLD.metadata IS NULL THEN 'message.metadata_posted' ELSE 'message.metadata_updated' END,
+    jsonb_build_object('id',NEW.id,'metadata',NEW.metadata::jsonb,'previous_metadata',OLD.metadata::jsonb),NEW.user_id,NEW.channel_id);
+  END IF;
+ END IF;
+ RETURN NULL;
+END $$;
 
 RESET lock_timeout;

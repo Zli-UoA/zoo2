@@ -1895,6 +1895,19 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         (format!("hi @{silent_bot}"), 1),
         // Both the remote account and the local bot: the local mention still counts.
         (format!("@{silent_bot}@remote.example and @{silent_bot}."), 2),
+        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): nothing
+        // inside URLs, inline code or code blocks, and no mention glued to a preceding character.
+        (format!("profile https://remote.example/@{silent_bot}"), 2),
+        (format!("profile remote.example/@{silent_bot}"), 2),
+        (format!("run `@{silent_bot}` here"), 2),
+        (format!("```\nping @{silent_bot}\n```"), 2),
+        (format!("foo@{silent_bot}"), 2),
+        (format!("**@{silent_bot}**"), 2),
+        (format!("@{silent_bot} at the start"), 3),
+        (format!("(@{silent_bot})"), 4),
+        (format!("「@{silent_bot}」お願い"), 5),
+        (format!("thanks、@{silent_bot}。"), 6),
+        (format!("code `x` then @{silent_bot}"), 7),
     ] {
         let (status, v) = req(
             &router,
@@ -1908,6 +1921,43 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         let rows = sql(&state, mentions, &[&silent_installation]).await?;
         assert_eq!(rows[0]["n"], expected, "{content}");
     }
+
+    // A guest's mention reaches the app that has not joined only while the guest belongs to the channel.
+    let guest = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/users",&guest,json!({"id":guest,"user_name":format!("guest_{}",Uuid::new_v4().simple()),"display_name":"Guest"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE users SET is_guest=true WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) RETURNING '{}'::text",
+        &[&guest, &public],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/messages",
+        &guest,
+        json!({"channel_id":public,"content":format!("hello @{silent_bot}")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let guest_mention = sql(&state,"SELECT to_json(event_id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned' AND actor_id=$2",&[&silent_installation,&guest]).await?;
+    assert_eq!(guest_mention.len(), 1, "{guest_mention:?}");
+    let guest_mention = guest_mention[0].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &guest_mention).await?, true);
+    sql(
+        &state,
+        "DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",
+        &[&guest, &public],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &guest_mention).await?, false);
 
     // Only the app that subscribes to command.invoked is listed and resolved by name.
     let (status, rows) = req(

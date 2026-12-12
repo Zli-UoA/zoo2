@@ -4123,7 +4123,10 @@ BEGIN
   IF NEW.metadata IS NOT NULL THEN PERFORM app_emit('message.metadata_posted',jsonb_build_object('id',NEW.id,'metadata',NEW.metadata::jsonb),NEW.user_id,NEW.channel_id);END IF;
   FOR installation IN SELECT i.*,a.bot_user_id,u.user_name FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN users u ON u.id=a.bot_user_id WHERE i.active AND a.status='installed'
   LOOP
-   IF is_mention(NEW.content,installation.user_name) THEN PERFORM app_emit('app.mentioned',data,NEW.user_id,NEW.channel_id,NULL,installation.id);END IF;
+   -- Bot が参加していないチャンネル（messages:read.addressed）では、本文を渡すので is_addressed_mention で保守的に判定する。
+   IF is_mention(NEW.content,installation.user_name)
+    AND (EXISTS(SELECT 1 FROM channel_user WHERE channel_id=NEW.channel_id AND user_id=installation.bot_user_id) OR is_addressed_mention(NEW.content,installation.user_name))
+   THEN PERFORM app_emit('app.mentioned',data,NEW.user_id,NEW.channel_id,NULL,installation.id);END IF;
    IF EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(installation.manifest::jsonb->'link_domains','[]')) domain WHERE NEW.content ~ ('https://' || replace(domain.value,'.','[.]') || '([/:?#[:space:]]|$)')) THEN
     PERFORM app_emit('link.shared',data,NEW.user_id,NEW.channel_id,NULL,installation.id);
    END IF;
@@ -5366,7 +5369,7 @@ INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM
 
 -- 自分宛てのイベント（scope messages:read.addressed）。docs/apps.md の「参加していないチャンネルでのコマンド」。
 -- Bot が参加していない公開チャンネルで、次のイベントだけを、その App に渡してよいかを決める。
---   * app.mentioned: 公開チャンネルで Bot がメンションされたとき。
+--   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（投稿したゲストが今もメンバーである間だけ）。
 --   * 利用者の操作（command / shortcut / action / view / options）: command_availability が workspace の App で、
 --     操作した利用者（actor）が今もその公開チャンネルを見られる間（ゲストはメンバーであるときだけ）。
 -- 非公開チャンネルは、Bot を招待（参加）したときだけ（Bot が参加しているチャンネルの判定は呼び出し側の
@@ -5378,11 +5381,23 @@ CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,e
   WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
   AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
   AND (event_name='app.mentioned'
+    AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND u.is_guest
+     AND NOT EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id))
    OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
     AND i.manifest::jsonb->>'command_availability'='workspace'
     AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
      AND (NOT u.is_guest
       OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
+$$;
+
+-- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
+-- コードブロック・インラインコード・URL を除いた本文で、`@name` の直前が先頭・空白・明確な区切り
+-- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
+-- ないときだけ一致とする。表示（client-types/src/mfm.rs）でメンションにならないものを一致させない
+-- （表示でメンションになるものを見落とすのは許す）。正規表現の走査は本文の長さに比例する。
+CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT regexp_replace(regexp_replace(regexp_replace(content,'```.*?(```|$)',' ','g'),'`[^`]*(`|$)',' ','g'),'https?://[^[:space:]]+',' ','gi')
+  ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
 $$;
 
 -- 配信の可否に、イベント名と操作者を渡す（app_emit と app_delivery_allowed から）。Bot が参加している
