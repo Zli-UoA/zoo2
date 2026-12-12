@@ -63,7 +63,8 @@ export function CatchUpMessagePage({
   const { currentUserId } = useCurrentUser();
   const messages = feed.data as FeedMessage[];
   const usersQuery = useUsers();
-  const { isOnline } = useOfflineStatus();
+  const { isOnline, sessionSync } = useOfflineStatus();
+  const isFeedError = feed.isLoadingError || feed.isCrashed;
   const {
     reactionGroups,
     kitchenCatalog,
@@ -78,7 +79,7 @@ export function CatchUpMessagePage({
     currentUserId,
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
-    readOnly: readOnly || !isOnline || feed.isLoading || feed.isLoadingError || feed.isCrashed,
+    readOnly: readOnly || !isOnline || feed.isLoading || isFeedError,
     syncStopped: feed.isSyncError,
     rows: messages,
   });
@@ -233,7 +234,14 @@ export function CatchUpMessagePage({
           channelId={undefined}
           messages={messages}
           isLoading={feed.isLoading}
-          isError={feed.isLoadingError || feed.isCrashed}
+          isSyncing={
+            isOnline &&
+            !sessionSync &&
+            feed.isInitialSyncLoading &&
+            !isFeedError &&
+            !feed.isSyncError
+          }
+          isError={isFeedError}
           currentUserId={null}
           viewerId={currentUserId}
           editingId={null}

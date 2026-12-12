@@ -9,8 +9,10 @@ const mocks = vi.hoisted(() => ({
   messages: [] as Array<{ id: string; user_id: string; created_at: string }>,
   feedLoading: false,
   feedError: false,
+  feedSyncError: false,
   feedInitialSyncLoading: false,
   isOnline: true,
+  sessionSync: undefined as "checking" | "error" | undefined,
   reactions: [] as MessageReactionRow[],
   displayReactions: [] as MessageReactionRow[],
   legacy: false,
@@ -45,6 +47,7 @@ vi.mock("../../hooks/useRealtime", () => ({
     data: mocks.messages,
     isLoading: mocks.feedLoading,
     isLoadingError: mocks.feedError,
+    isSyncError: mocks.feedSyncError,
     isCrashed: false,
     isInitialSyncLoading: mocks.feedInitialSyncLoading,
     hasOlder: mocks.hasOlder,
@@ -100,7 +103,7 @@ vi.mock("../../hooks/useKitchenCatalog", () => ({ useKitchenCatalog: () => ({ ca
 vi.mock("../../hooks/useAttachments", () => ({ useMessageAttachments: () => ({ data: [] }) }));
 vi.mock("../../lib/attachments", () => ({ groupAttachmentsByMessage: () => new Map() }));
 vi.mock("../../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({ isOnline: mocks.isOnline }),
+  useOfflineStatus: () => ({ isOnline: mocks.isOnline, sessionSync: mocks.sessionSync }),
 }));
 vi.mock("../../hooks/useEncryptedDisplay", () => ({
   useEncryptedDisplay: ({
@@ -148,8 +151,10 @@ afterEach(() => {
   mocks.messages = [];
   mocks.feedLoading = false;
   mocks.feedError = false;
+  mocks.feedSyncError = false;
   mocks.feedInitialSyncLoading = false;
   mocks.isOnline = true;
+  mocks.sessionSync = undefined;
   mocks.reactions = [];
   mocks.displayReactions = [];
   mocks.legacy = false;
@@ -325,8 +330,8 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
 });
 
-it("保存済み行が見えているだけでは既読境界を固定しない", () => {
-  mocks.messages = [message("m1", "2026-01-01T10:00:00Z"), message("m2", "2026-01-01T10:05:00Z")];
+it("保存済み行を同期中と表示し、完了後の最新行を既読境界にする", () => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
   mocks.feedInitialSyncLoading = true;
   const onBoundaryMessage = vi.fn();
   const view = render(
@@ -336,9 +341,12 @@ it("保存済み行が見えているだけでは既読境界を固定しない"
       onBoundaryMessage,
     }),
   );
-  // 表示する行はあるが、Shape の初回同期が済んでいないので境界は確定しない。
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: true }),
+  );
   expect(onBoundaryMessage).not.toHaveBeenCalled();
 
+  mocks.messages = [...mocks.messages, message("m2", "2026-01-01T10:05:00Z")];
   mocks.feedInitialSyncLoading = false;
   view.rerender(
     createElement(CatchUpMessagePage, {
@@ -347,7 +355,36 @@ it("保存済み行が見えているだけでは既読境界を固定しない"
       onBoundaryMessage,
     }),
   );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
   expect(onBoundaryMessage).toHaveBeenCalledWith("m2", expect.any(Number));
+});
+
+it.each([
+  { isOnline: false },
+  { feedSyncError: true },
+  { feedError: true },
+  { sessionSync: "checking" as const },
+  { sessionSync: "error" as const },
+])("同期を待っていても %o では本文の同期中表示を消す", (state) => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
+  mocks.feedInitialSyncLoading = true;
+  const onBoundaryMessage = vi.fn();
+  const page = createElement(CatchUpMessagePage, {
+    channelId: "c1",
+    firstUnreadAt: null,
+    onBoundaryMessage,
+  });
+  const view = render(page);
+  expect(mocks.messageList).toHaveBeenLastCalledWith(expect.objectContaining({ isSyncing: true }));
+
+  Object.assign(mocks, state);
+  view.rerender(createElement(CatchUpMessagePage, page.props));
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
+  expect(onBoundaryMessage).not.toHaveBeenCalled();
 });
 
 it("keeps the boundary at the newest message shown when the page opened", async () => {
