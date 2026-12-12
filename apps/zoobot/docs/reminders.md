@@ -77,7 +77,7 @@ manifest（標準 App の seed）には、`commands:read`・`ui:write`・`dm:wri
 
 コマンドとボタンの返事は、操作した人と zoobot の DM に `silent: true`（通知しない）で投稿します。DM 以外で実行したときは、そのチャンネルにエフェメラル（`response_path`）で「結果を DM に送りました」とだけ返します（エフェメラルは送れなくても続ける）。返事の ID はイベント ID から決める（UUID v5）ので、再送でも二重に投稿しません（409 は成功として扱う）。文言は日本語だけです（`client_locale` は使っていません）。
 
-Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。App の無効化と再承認などで、覚えた DM への投稿が 403・404 になったときは、覚えた値を捨てて `open_dm` で開き直し、1 回だけ送り直します（別のチャンネルには同じ ID で投稿できないので、ID は前の ID とチャンネルから決め直す）。それでも 4xx なら、ログに残して終えます（ACK しないと、Zoo が再送し続けるため。作成などの操作そのものは済んでいる）。DM を開くこと自体が 4xx で拒まれたときも同じで、実行したチャンネルに一時メッセージで結果を出します。チャンネル・メンバー宛ての作成は、Bot DM を開けなくても続けます（DM は、実行したチャンネルが Bot DM かを見分けるのに使うだけ）。
+Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。App の無効化と再承認などで、覚えた DM への投稿が 403・404 になったときは、覚えた値を捨てて `open_dm` で開き直し、1 回だけ送り直します（別のチャンネルには同じ ID で投稿できないので、ID は前の ID とチャンネルから決め直す）。それでも 4xx なら、ログに残して終えます（ACK しないと、Zoo が再送し続けるため。作成などの操作そのものは済んでいる）。DM を開くこと自体が 4xx で拒まれたときも同じで、実行したチャンネルに一時メッセージで結果を出します。チャンネル・メンバー宛ての作成は、Bot DM を開けなくても続けます（DM は、実行したチャンネルが Bot DM かを見分けるのに使うだけ）。自分宛て（ショートカットを含む）は Bot DM が届け先なので、開けなければ作らずに、実行したチャンネルへ理由を返します。
 
 ## ショートカット
 
@@ -116,7 +116,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | ブロック | 1 人 500 | 同上 |
 | `/remind`・ボタンの操作 | 1 人 1 分に 10（プロセスのメモリ） | 処理せずに「少し待って」と DM で返す（ボタンは置き換えず、押し直せる） |
 
-上限の確認と追加は、作成者（と相手）ごとの advisory lock（`pg_advisory_xact_lock`）で直列にします。作成の頻度は、リマインダーの行ではなく作成の記録（`reminder_creations`、1 日で消す）で数えるので、作ってすぐ削除しても数は戻りません。ブロックされた作成者からのメンバー宛ては作れず、ブロックした時点で有効なものは完了にします。完了済みをスヌーズで戻すときも、同じ上限とブロックを確かめます。ブロックのトランザクションでは、その作成者からの確定済みで未投稿の発火（再試行待ちを含む）も `cancelled` にし、投稿の直前にもブロックを確かめます（取り出した後にブロックされたもの）。
+上限の確認と追加は、作成者（と相手）ごとの advisory lock（`pg_advisory_xact_lock`）で直列にします。作成の頻度は、リマインダーの行ではなく作成の記録（`reminder_creations`、1 日で消す）で数えるので、作ってすぐ削除しても数は戻りません。作成の記録には作成イベントの ID と発行した番号も持ち、作成のイベントが再送されたら（返事の失敗などで ACK されなかった）、リマインダーを削除した後でも作り直さず、同じ番号の作成済みとして答えます（削除した予定を復活させない。Zoo の再送の期間は 24 時間）。ブロックされた作成者からのメンバー宛ては作れず、ブロックした時点で有効なものは完了にします。完了済みをスヌーズで戻すときも、同じ上限とブロックを確かめます。ブロックのトランザクションでは、その作成者からの確定済みで未投稿の発火（再試行待ちを含む）も `cancelled` にし、投稿の直前にもブロックを確かめます（取り出した後にブロックされたもの）。
 
 ## 保持と削除
 
@@ -141,7 +141,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 次の時刻 | 2 つの `ORDER BY … LIMIT 1` | `reminders_due`・`reminder_fires_pending` | 2 行 |
 | 投稿の結果・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at` | 主キー | 1 行 |
 | DM を忘れる・覚える | `zoobot_users WHERE user_id` | 主キー | 1 行 |
-| 作成: 冪等 | `source_event_id = $1` | 一意索引 | 1 行 |
+| 作成: 冪等 | `source_event_id = $1`（`reminders`、無ければ削除後も残る `reminder_creations`） | 一意索引・`reminder_creations_event` | 1 行ずつ |
 | 作成・スヌーズ: 有効な件数 | `creator_id AND active LIMIT 100` | `reminders_active_by_creator` | 100 行 |
 | 作成: 1 分・1 日 | `reminder_creations WHERE creator_id AND created_at > … LIMIT 5 / 200` | `reminder_creations_by_creator` | 5・200 行 |
 | 作成・スヌーズ: メンバー宛ての件数 | `creator_id AND active AND kind='user' LIMIT 20` | `reminders_sent (creator_id) WHERE active AND user` | 20 行 |
@@ -183,6 +183,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 取り出し（pending 20 行まで） | `reminder_fires_pending`・主キー・`reminder_grants` の主キー | 412 | 495 |
 | 取り出し（停止明け、期限の来た pending 20,000 行） | 同上（20 行で止まる） | 565 | 566 |
 | 番号の発行（`heavy`） | `zoobot_users` の主キー・`reminders_number_key` | 11 | 11 |
+| 削除後の再送の判定（作成の記録、1 行・0 行） | `reminder_creations_event` | 3・2 | 4・3 |
 | ブロック: 未投稿の発火の取り消し（`target` ← `heavy`） | 300k は `reminder_fires_pending` から、1M は `reminders_target_user`（1,525 行）から | 77 | 6,201 |
 | 投稿の直前の確認（`pending` とブロック） | 主キー | 10 | 10 |
 | 次の時刻 | 2 つの索引の先頭 | 6 | 7 |

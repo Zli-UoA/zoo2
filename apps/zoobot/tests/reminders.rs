@@ -1868,3 +1868,96 @@ async fn snoozes_say_which_time_zone_was_assumed() {
     assert!(text.contains("#1"), "{text}");
     assert!(text.contains("Asia/Tokyo で解釈しました"), "{text}");
 }
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn redelivered_creations_do_not_revive_deleted_reminders() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let create = command("me 薬 毎日9時", "dm-alice", Some("Asia/Tokyo"));
+    bot.handle(&app, &create).await.unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    bot.handle(&app, &command("delete 1", "dm-alice", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    // 作成のイベントが再送された（返事の失敗などで ACK されなかった）。作り直さない。
+    bot.handle(&app, &create).await.unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    let mut again = new("alice", future(600));
+    again.source_event_id = Some(create.id.clone());
+    assert_eq!(
+        store.create(&again, &Limits::default()).await.unwrap(),
+        Created::Existing { number: 1 }
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn self_reminders_need_the_bot_dm() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/dms"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "forbidden" })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // 自分宛ては、届け先の DM を開けないなら作らず、実行したチャンネルに理由を返す。
+    bot.handle(
+        &app,
+        &command("me 資料を送る 30分後", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    let responses = ephemeral(&server).await;
+    assert!(
+        responses.iter().any(|b| b.contains("DM を開けない")),
+        "{responses:?}"
+    );
+    // ショートカットも、ボタンの無い問いを出さずに理由を返す。
+    let message = Uuid::new_v4().to_string();
+    bot.handle(
+        &app,
+        &event(
+            "shortcut.invoked",
+            "alice",
+            "general",
+            json!({ "name": "remind_me", "response_path": "/api/app-responses/tok", "message": {
+                "id": message, "channel_id": Uuid::new_v4().to_string(), "user_id": "bob",
+                "created_at": "2026-12-13T00:00:00Z", "link": "/channels/x"
+            }}),
+        ),
+    )
+    .await
+    .unwrap();
+    let responses = ephemeral(&server).await;
+    assert_eq!(responses.len(), 2, "{responses:?}");
+    assert!(responses[1].contains("DM を開けない"), "{responses:?}");
+}
+
+async fn ephemeral(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path().starts_with("/api/app-responses/"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect()
+}

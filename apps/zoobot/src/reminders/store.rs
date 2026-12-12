@@ -295,6 +295,17 @@ impl ReminderStore {
             if let Some(number) = existing {
                 return Ok((Created::Existing { number }, None));
             }
+            // 作成した後に削除されていても、再送の期間（1 日）は作成の記録が残る。作り直さない（削除した
+            // 予定を復活させない）。
+            let created: Option<i32> = sqlx::query_scalar(
+                "SELECT number FROM reminder_creations WHERE source_event_id = $1",
+            )
+            .bind(event)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(number) = created {
+                return Ok((Created::Existing { number }, None));
+            }
         }
         let creator = new.creator_id.as_str();
         let active = Self::count_upto(
@@ -379,11 +390,16 @@ impl ReminderStore {
         {
             replaced = Self::swap_grant(&mut tx, creator, channel, grant).await?;
         }
-        sqlx::query("INSERT INTO reminder_creations (reminder_id, creator_id) VALUES ($1, $2)")
-            .bind(new.id)
-            .bind(creator)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO reminder_creations (reminder_id, creator_id, source_event_id, number) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(new.id)
+        .bind(creator)
+        .bind(&new.source_event_id)
+        .bind(number)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok((Created::Created { number }, replaced))
     }

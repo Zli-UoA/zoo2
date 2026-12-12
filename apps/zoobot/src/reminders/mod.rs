@@ -226,6 +226,21 @@ impl Reminders {
         Ok(created.id)
     }
 
+    /// Bot DM。開けない（4xx。権限・相手の状態）なら `None`。
+    async fn dm_if_open(&self, app: &ZooApp, user: &str) -> Result<Option<String>, HandleError> {
+        match self.dm(app, user).await {
+            Ok(dm) => Ok(Some(dm)),
+            Err(HandleError::Zoo(error)) if is_refusal(&error) => {
+                tracing::info!(
+                    status = error.status().unwrap_or(0),
+                    "zoobot could not open the bot DM"
+                );
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で DM が変わったなど）
     /// ときに、保存値を捨てて開き直す。開き直したチャンネルが `stale` と同じなら `None`（試し直さない）。
     pub async fn reopen_dm(
@@ -472,23 +487,10 @@ impl Reminders {
             ));
         }
         let channel = event.channel_id.clone().unwrap_or_default();
-        // Bot DM は、実行したチャンネルが Bot DM かを見分けるのに使う（自分宛ての発火は、その時に DM を
-        // 開く）。開けない（4xx）ときは、ここが Bot DM ではないとして作成を続ける（作成を DM の開設に
-        // 依存させない。返事を送れなければ `reply` が記録して終える）。
-        let dm = match target {
-            Target::Me => None,
-            _ => match self.dm(app, actor).await {
-                Ok(dm) => Some(dm),
-                Err(HandleError::Zoo(error)) if is_refusal(&error) => {
-                    tracing::info!(
-                        status = error.status().unwrap_or(0),
-                        "zoobot could not open the bot DM while creating a reminder"
-                    );
-                    None
-                }
-                Err(error) => return Err(error),
-            },
-        };
+        // Bot DM。自分宛ては届け先なので、開けない（4xx）なら作らずに理由を返す（発火の時も届かない）。
+        // チャンネル・メンバー宛てでは、実行したチャンネルが Bot DM かを見分けるのに使うだけなので、開けなく
+        // ても作成を続ける（返事を DM に送れなければ、`reply` が実行したチャンネルの一時メッセージで返す）。
+        let dm = self.dm_if_open(app, actor).await?;
         let in_dm = !channel.is_empty() && dm.as_deref() == Some(channel.as_str());
         let mut new = NewReminder {
             id: Uuid::new_v4(),
@@ -609,6 +611,9 @@ impl Reminders {
                 }
             }
         }
+        if new.kind == TargetKind::SelfDm && dm.is_none() {
+            return Ok(DM_REFUSED_TEXT.into());
+        }
         // 作成と、作成者×チャンネルの許可の差し替えは同じトランザクションで確定する。古い許可はコミット後に
         // 取り消す（取り消す前に止まると古い許可は Zoo に残るが、使われはしない）。
         let (outcome, replaced) = self
@@ -707,6 +712,12 @@ impl Reminders {
                 )
                 .await;
         };
+        // 選択肢のボタンも、作るリマインダーの届け先も Bot DM。開けなければ、ボタンの無い問いを出さずに理由を返す。
+        if self.dm_if_open(app, &actor).await?.is_none() {
+            return self
+                .reply(app, event, &actor, "reply", DM_REFUSED_TEXT, None)
+                .await;
+        }
         let link = self.link(channel, id);
         let text = format!("⏰ [このメッセージ]({link}) をいつ知らせますか？");
         self.reply(
@@ -932,6 +943,9 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
 fn zoo_id(s: &str) -> Option<&str> {
     (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
 }
+
+/// 自分宛ての届け先（zoobot との DM）を開けないときの返事。
+const DM_REFUSED_TEXT: &str = "⚠️ zoobot との DM を開けないため、自分宛てのリマインダーは作れません（zoobot の権限か、DM の設定を管理者に確かめてください）。チャンネル宛て（`/remind here …`）は作れます。";
 
 /// 再送しても直らない Zoo の拒否（権限・相手の状態・入力）。
 fn is_refusal(error: &SdkError) -> bool {
