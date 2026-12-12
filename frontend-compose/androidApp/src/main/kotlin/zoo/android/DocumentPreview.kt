@@ -200,6 +200,7 @@ internal fun DocumentPreview(
     // 閲覧位置（縦・拡大率・横）は文書ごとに持つ。裏に回ってビューアーを外しても、戻ったら読んでいた所から続ける。
     val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
     val zoom = remember(source) { DocumentZoom() }
+    val selectedPage = remember(source) { mutableIntStateOf(-1) }
     val horizontal = remember(source) { androidx.compose.foundation.ScrollState(0) }
     // 画面の持ち分だけ外す。保存・共有が写している間は、写し終えたときに消える。
     DisposableEffect(source) { onDispose { pages?.close(); file?.release() } }
@@ -286,6 +287,8 @@ internal fun DocumentPreview(
         state = when {
             failed -> DocumentViewerState.Failed
             document == null -> DocumentViewerState.Loading
+            // ページがないと報告された文書は、開けないものとして失敗の画面にする。
+            document.count <= 0 -> DocumentViewerState.Failed
             else -> DocumentViewerState.Ready(document.count)
         },
         ratio = { index -> document?.let { nullOnFailure { it.ratio(index) } } },
@@ -293,7 +296,7 @@ internal fun DocumentPreview(
         page = { index, width -> document?.let { nullOnFailure { it.render(index, width).asImageBitmap() } } },
         save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
         // 復号が終わるまでは保存するものがないので、押せないようにする。
-        canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal,
+        canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal, selectedPage = selectedPage,
     )
 }
 

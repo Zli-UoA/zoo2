@@ -3,6 +3,7 @@ package zoo.android.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
@@ -15,13 +16,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -29,10 +35,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 
 internal sealed interface DocumentViewerState {
     data object Loading : DocumentViewerState
@@ -95,6 +105,8 @@ internal fun DocumentViewer(
     zoom: DocumentZoom = remember { DocumentZoom() },
     /** 拡大中の横の閲覧位置。 */
     horizontal: ScrollState = rememberScrollState(),
+    /** ボタンや番号で選んだページ。リストと同じく呼び出し側が持てば、ビューアーを外して戻っても、前後の移動の基準を保つ。 */
+    selectedPage: MutableIntState = remember { mutableIntStateOf(-1) },
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
@@ -115,7 +127,7 @@ internal fun DocumentViewer(
                         TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
                     DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal)
+                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal, selectedPage)
                 }
             }
         }
@@ -128,6 +140,7 @@ private fun DocumentPages(
     list: LazyListState,
     zoom: DocumentZoom,
     horizontal: ScrollState,
+    selectedPage: MutableIntState,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewport = constraints.maxWidth
@@ -201,11 +214,69 @@ private fun DocumentPages(
             }
         }
         }
-        Text("${list.firstVisibleItemIndex + 1} / $count",
-            Modifier.align(Alignment.BottomCenter).padding(16.dp)
-                .background(colors.foreground.copy(alpha = 0.8f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 4.dp).testTag("document-page-number"),
-            color = colors.background, fontSize = 13.sp)
+        PageBar(count, list, selectedPage, colors, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+    }
+}
+
+/**
+ * 前後のページへの移動と、ページ番号の入力による移動（Web 版の PDF プレビューと同じ操作）。表示中のページは、
+ * スクロールに合わせて更新する。
+ */
+@Composable
+private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntState, colors: AndroidColors, modifier: Modifier) {
+    if (count <= 0) return
+    val scope = rememberCoroutineScope()
+    // ボタンや番号で選んだページ。最終ページのように上端まで寄せられないページでも、次の移動の基準にする。
+    // 手でスクロールしたら、見えている位置に合わせ直す。
+    var selected by selectedPage
+    var jumping by remember { mutableStateOf(false) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { if (it && !jumping) selected = -1 }
+    }
+    // 自動の移動の途中でも、指で触れてドラッグを始めた時点で、見えている位置の追従に戻す。
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) selected = -1 }
+    }
+    val current = (if (selected >= 0) selected else list.firstVisibleItemIndex).coerceIn(0, count - 1)
+    var input by remember(current) { mutableStateOf((current + 1).toString()) }
+    fun jump(index: Int) {
+        val target = index.coerceIn(0, count - 1)
+        scope.launch {
+            jumping = true
+            selected = target
+            try { list.animateScrollToItem(target) } finally { jumping = false }
+        }
+    }
+    // 入力全体を確かめる。数字でなければ今の番号に戻し、範囲外なら 1〜総数に直した番号を欄に戻す。
+    fun commit() {
+        // 符号や小数点など、数字以外が混じる入力は無効として、今の番号に戻す。
+        val number = input.trim().takeIf { text -> text.isNotEmpty() && text.all(Char::isDigit) }
+            // Int に収まらない数字は、総ページ数を超える値として扱う（最終ページへ補正する）。
+            ?.let { text -> text.toIntOrNull() ?: Int.MAX_VALUE }
+        val page = (number ?: (current + 1)).coerceIn(1, count)
+        input = page.toString()
+        if (number != null) jump(page - 1)
+    }
+    val previousLabel = androidLabel("attachments.previousPage", "前のページ")
+    val nextLabel = androidLabel("attachments.nextPage", "次のページ")
+    val pageLabel = androidLabel("attachments.pageNumber", "ページ番号")
+    val active = colors.background
+    // 押せない矢印は、共有・ダウンロードのボタンと同じく色を薄くする。
+    fun arrow(enabled: Boolean) = if (enabled) active else active.copy(alpha = 0.4f)
+    Row(modifier.background(colors.foreground.copy(alpha = 0.8f), CircleShape).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        UiIconButton(UiIcon.ChevronLeft, previousLabel, arrow(current > 0), { jump(current - 1) },
+            enabled = current > 0, modifier = Modifier.testTag("document-page-previous"))
+        BasicTextField(input, { value -> input = value },
+            Modifier.width(44.dp).testTag("document-page-number").semantics { contentDescription = pageLabel },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { commit() }),
+            textStyle = LocalTextStyle.current.copy(color = active, fontSize = 13.sp, textAlign = TextAlign.Center),
+            cursorBrush = SolidColor(active))
+        Text("/ $count", color = active, fontSize = 13.sp)
+        UiIconButton(UiIcon.Next, nextLabel, arrow(current < count - 1), { jump(current + 1) },
+            enabled = current < count - 1, modifier = Modifier.testTag("document-page-next"))
     }
 }
 
