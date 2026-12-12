@@ -1861,3 +1861,104 @@ async fn apps_without_the_addressed_scope_still_need_the_bot_in_the_channel() ->
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
     Ok(())
 }
+
+/// Review follow-ups for addressed events: account emoji shortcodes are not mentions, commands of apps
+/// that do not subscribe to `command.invoked` neither list nor shadow other apps, and the claim re-checks
+/// the actor even when the bot has joined the channel.
+#[tokio::test]
+async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow::Result<()> {
+    let (state, router, owner, stranger, _id, _access, _private) = fixture().await?;
+    let command = format!("shared{}", &Uuid::new_v4().simple().to_string()[..8]);
+    // Workspace-available, but subscribes only to mentions: `/command` cannot run (invoke answers 403).
+    let (silent, silent_installation, silent_bot) = approved_app(&router,&state,&owner,"Silent bot",json!({"scopes":["messages:read","commands:read","messages:read.addressed"],"events":["app.mentioned"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
+    let (runner, _runner_installation, _runner_bot) = approved_app(&router,&state,&owner,"Runner bot",json!({"scopes":["messages:read","commands:read","messages:read.addressed"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
+    let public = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":public,"channel_name":format!("review_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // The runner's bot has joined; the owner is a member, the stranger is not.
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT bot_user_id,$2,now() FROM apps WHERE id=$1 RETURNING '{}'::text",
+        &[&runner, &public],
+    )
+    .await?;
+
+    // The account emoji `:@bot:` is not a mention (docs/account-emojis.md); `@bot` is.
+    let mentions = "SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned'";
+    for (content, expected) in [
+        (format!(":@{silent_bot}:"), 0),
+        (format!("look :@{silent_bot}: here"), 0),
+        (format!("hi @{silent_bot}"), 1),
+    ] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/messages",
+            &owner,
+            json!({"channel_id":public,"content":content}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let rows = sql(&state, mentions, &[&silent_installation]).await?;
+        assert_eq!(rows[0]["n"], expected, "{content}");
+    }
+
+    // Only the app that subscribes to command.invoked is listed and resolved by name.
+    let (status, rows) = req(
+        &router,
+        "GET",
+        &format!("/api/apps/commands?channel_id={public}"),
+        &stranger,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let apps: Vec<&Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == command.as_str())
+        .map(|row| &row["app_id"])
+        .collect();
+    assert_eq!(apps, vec![&json!(runner)], "{rows}");
+    let mut queued = Vec::new();
+    for actor in [&owner, &stranger] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            &format!("/api/apps/commands/{command}"),
+            actor,
+            json!({"channel_id":public,"text":"x"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        queued.push(v["event_id"].as_str().unwrap().to_owned());
+    }
+    for event in &queued {
+        assert_eq!(delivery_allowed(&state, event).await?, true);
+    }
+
+    // The channel turns private while the commands wait. The bot is still a member, but the stranger
+    // (not a member) can no longer see it: only the member's command stays deliverable.
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &queued[0]).await?, true);
+    assert_eq!(delivery_allowed(&state, &queued[1]).await?, false);
+
+    for app in [&silent, &runner] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            &format!("/api/apps/{app}/actions/disable"),
+            &owner,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    Ok(())
+}

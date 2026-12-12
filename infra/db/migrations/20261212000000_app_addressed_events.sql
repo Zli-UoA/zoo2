@@ -48,6 +48,8 @@ CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,
  ORDER BY identity.bot DESC LIMIT 1
 $$;
 
+-- チャンネル内の利用者の操作（actor_id のある対話イベント）は、invoke と同じく Bot に加えて操作者も確かめる
+-- （Bot が参加していても、操作者が今もメンバーか、app_addressed_access で見られる公開チャンネルであること）。
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT app_event_access(delivery.installation_id,
  COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
@@ -55,6 +57,10 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
  delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
  delivery.event_type,delivery.actor_id) IS NOT NULL
+ AND (delivery.actor_id IS NULL OR delivery.channel_id IS NULL
+  OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+  OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL)
+  OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type))
 $$;
 
 CREATE OR REPLACE FUNCTION app_emit(event_name text,event_data jsonb,actor text,channel text DEFAULT NULL,subject text DEFAULT NULL,target_installation text DEFAULT NULL,departed text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
@@ -99,5 +105,11 @@ BEGIN
    VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
+
+-- `:@username:`（アカウント絵文字）をメンションとみなさない（schema.sql の説明を参照）。この判定で、
+-- 参加していないチャンネルの App にも本文が届くようになるため、ここで合わせて直す。
+CREATE OR REPLACE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '($|[^[:alnum:]_.-]|[.]+($|[[:space:]]))')
+$$;
 
 RESET lock_timeout;

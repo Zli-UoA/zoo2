@@ -577,8 +577,10 @@ BEGIN
  END LOOP;
  END LOOP; RETURN NULL;
 END $$;
+-- `:@username:` はアカウント絵文字（docs/account-emojis.md）で、メンションではない。通知の extract_mentions と同じく、
+-- `@` の直前のコロンを区切りと認めない。
 CREATE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
- SELECT content ~ ('(^|[^[:alnum:]_.@-])@' || replace(username,'.','[.]') || '($|[^[:alnum:]_.-]|[.]+($|[[:space:]]))')
+ SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '($|[^[:alnum:]_.-]|[.]+($|[[:space:]]))')
 $$;
 CREATE TRIGGER app_special_message_events AFTER INSERT ON messages FOR EACH ROW EXECUTE FUNCTION enqueue_app_special_message();
 CREATE FUNCTION enqueue_app_file() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -5407,6 +5409,21 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
    AND event_name IN('app.mentioned','command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
    AND app_addressed_access(i.id,channel,actor,event_name))
  ORDER BY identity.bot DESC LIMIT 1
+$$;
+
+-- チャンネル内の利用者の操作（actor_id のある対話イベント）は、invoke と同じく Bot に加えて操作者も確かめる
+-- （Bot が参加していても、操作者が今もメンバーか、app_addressed_access で見られる公開チャンネルであること）。
+CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT app_event_access(delivery.installation_id,
+ COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
+ delivery.channel_id,delivery.subject_user_id,
+ CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
+ delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
+ delivery.event_type,delivery.actor_id) IS NOT NULL
+ AND (delivery.actor_id IS NULL OR delivery.channel_id IS NULL
+  OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+  OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL)
+  OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type))
 $$;
 
 -- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
