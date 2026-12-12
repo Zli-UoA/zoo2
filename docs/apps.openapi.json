@@ -8519,7 +8519,7 @@
             ]
           },
           "context": {
-            "$ref": "#/components/schemas/PostContext"
+            "$ref": "#/components/schemas/SurfaceContext"
           }
         }
       },
@@ -8987,6 +8987,21 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "SurfaceContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、15 分以内に配信した command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "対象の利用者がそのチャンネルで起こしたイベントの ID。"
           }
         }
       }

@@ -3379,3 +3379,274 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
     }
     Ok(())
 }
+
+/// The unjoined paths do not tell an app about channels it cannot see: someone else's post, a missing post and
+/// a post in a hidden channel answer the same 404 for edit, components and delete; surfaces need their own
+/// proof before the channel is looked at; only the bot's own posts get the channel's reason.
+#[tokio::test]
+async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let command = format!("oracle{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_app_id, installation, _bot) = approved_app(&router,&state,&owner,"Oracle bot",json!({"scopes":["messages:write","messages:write.unjoined","commands:read","messages:read.addressed","ui:write"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"})).await?;
+    let app_id = _app_id;
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    let channel = |private: bool| {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let id = Uuid::new_v4().to_string();
+            let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":id,"channel_name":format!("oracle_{}",Uuid::new_v4().simple()),"is_private":private})).await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            id
+        }
+    };
+    let public = channel(false).await;
+    let private = channel(true).await;
+    let human_post = |channel: String| {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let (status, v) = req(
+                &router,
+                "POST",
+                "/api/messages",
+                &owner,
+                json!({"channel_id":channel,"content":"secret"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            v["data"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let hidden = human_post(private.clone()).await;
+    let others = human_post(public.clone()).await;
+    let missing = Uuid::new_v4().to_string();
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let context = json!({"grant_id":grant["id"]});
+    // The same answer, with the message ID taken out of the text.
+    let same = |id: &str, (status, v): (StatusCode, Value)| {
+        (
+            status,
+            v["error"].as_str().unwrap_or_default().replace(id, "<id>"),
+        )
+    };
+    for with_context in [true, false] {
+        let mut answers = Vec::new();
+        for id in [&hidden, &others, &missing] {
+            let mut edit = json!({"content":"edited"});
+            let mut parts = json!({"components":[{"type":10,"content":"parts"}]});
+            if with_context {
+                edit["context"] = context.clone();
+                parts["context"] = context.clone();
+            }
+            let path = format!("/api/apps/v1/messages/{id}");
+            answers.push((
+                same(id, req(&router, "PATCH", &path, &access, edit).await),
+                same(
+                    id,
+                    req(
+                        &router,
+                        "POST",
+                        &format!("{path}/components"),
+                        &access,
+                        parts,
+                    )
+                    .await,
+                ),
+                same(
+                    id,
+                    req(&router, "DELETE", &path, &access, Value::Null).await,
+                ),
+            ));
+        }
+        assert_eq!(answers[0].0.0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert!(
+            answers.iter().all(|a| a == &answers[0]),
+            "{with_context} {answers:?}"
+        );
+        assert_eq!(answers[0].1.0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert_eq!(answers[0].2.0, StatusCode::NOT_FOUND, "{answers:?}");
+    }
+
+    // The bot's own post gets the channel's reason, for delete as for edit.
+    let own = Uuid::new_v4().to_string();
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"id":own,"channel_id":public,"content":"mine","context":context}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{own}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code(&v), "UNJOINED_CHANNEL_UNSUPPORTED", "{status} {v}");
+    sql(
+        &state,
+        "UPDATE channels SET is_private=false WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+
+    // A retry with the same post ID: the context check and the lookup of the stored post share one
+    // transaction, so the channel cannot be encrypted in between (the check's channel lock is still held
+    // while the lookup waits on the post).
+    let retry = json!({"id":own,"channel_id":public,"content":"mine","context":context});
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&own],
+    )
+    .await?;
+    let try_encrypt = || async {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        backend::apps::query(
+            &mut tx,
+            "SELECT json_build_object('t',set_config('lock_timeout','300ms',true))::text",
+            &[],
+        )
+        .await?;
+        let result = backend::apps::query(
+            &mut tx,
+            "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+            &[&public],
+        )
+        .await;
+        drop(tx);
+        anyhow::Ok(result.is_err())
+    };
+    // Control: the test's own lock on the post does not stop the encryption (it is rolled back).
+    assert!(
+        !try_encrypt().await?,
+        "the post lock alone blocked the encryption"
+    );
+    let pending = tokio::spawn({
+        let router = router.clone();
+        let access = access.clone();
+        let retry = retry.clone();
+        async move { req(&router, "POST", "/api/apps/v1/messages", &access, retry).await }
+    });
+    let mut waiting = false;
+    for _ in 0..100 {
+        let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM messages WHERE id=$1 FOR SHARE%'",&[]).await?;
+        if rows[0]["n"].as_i64().unwrap_or(0) > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        waiting,
+        "the retry never reached the lookup of the stored post"
+    );
+    assert!(
+        try_encrypt().await?,
+        "encryption committed while the retry was between its check and its lookup"
+    );
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["id"], own.as_str(), "{v}");
+    // Once encrypted, neither the retry nor the delete hands anything back.
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(&router, "POST", "/api/apps/v1/messages", &access, retry).await;
+    assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{own}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
+
+    // Surfaces in channels the bot has not joined need their own proof before the channel is looked at:
+    // a home surface, an ephemeral message without its event or a modal without its trigger answer the same
+    // 404 whether the channel is public, private or missing. A post grant is not proof for a surface (400).
+    let open = channel(false).await;
+    let surface = |kind: &str, channel: &str, extra: Value| {
+        let mut body = json!({"kind":kind,"user_id":owner,"channel_id":channel,"components":[{"type":10,"content":"hi"}]});
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let router = router.clone();
+        let access = access.clone();
+        async move { req(&router, "POST", "/api/apps/v1/surfaces", &access, body).await }
+    };
+    let gone = Uuid::new_v4().to_string();
+    for (kind, extra) in [
+        ("home", json!({})),
+        ("ephemeral", json!({})),
+        ("ephemeral", json!({"context":{"event_id":Uuid::new_v4()}})),
+        ("modal", json!({"trigger_id":Uuid::new_v4()})),
+    ] {
+        let mut answers = Vec::new();
+        for target in [&open, &private, &gone] {
+            answers.push(surface(kind, target, extra.clone()).await);
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{kind} {answers:?}");
+        assert!(
+            answers.iter().all(|a| a == &answers[0]),
+            "{kind} {answers:?}"
+        );
+    }
+    let (status, v) = surface(
+        "ephemeral",
+        &open,
+        json!({"context":{"grant_id":grant["id"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}

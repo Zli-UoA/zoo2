@@ -115,7 +115,7 @@ scope `messages:read.addressed` を持つ App は、Bot が参加していない
 この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
 
 - `response_path`（`/api/app-responses/{token}`）での一時メッセージと、`/api/app-surfaces` への表示
-- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。そのチャンネルで、その利用者の `command.invoked` が配信済み（`app_addressed_access`）であることが条件です。一時メッセージには、さらに `context.event_id`（下記）が必要です。モーダルは、これまでどおり `trigger_id` で確かめます。
+- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。そのチャンネルで、その利用者の `command.invoked` が配信済み（`app_addressed_access`）であることが条件です。一時メッセージには、さらに `context` に `{"event_id":"…"}` が必要です（その利用者がそのチャンネルで起こし、15 分以内に配信した操作かメンションのイベント。投稿許可の `grant_id` は表示の根拠にならず 400）。モーダルは、これまでどおり `trigger_id` で確かめます。この根拠（イベント・`trigger_id`）をチャンネルの状態より先に確かめ、根拠が無い要求は、チャンネルが公開・非公開・暗号化のどれでも、存在しなくても、同じ 404 にします。ホームはチャンネルを持たないので、Bot が参加していないチャンネルの `channel_id` を付けると 404 です。
 
 参加していないチャンネルへの通常の投稿には、下の `messages:write.unjoined` が要ります。メッセージの読み取りは、引き続き Bot の参加が必要です。
 
@@ -138,7 +138,8 @@ scope `messages:write.unjoined`（`messages:write` も必要。無いと manifes
 - **通知**: 本文の `@channel`・`@here` は、Bot が参加しているチャンネルへの投稿と同じように、チャンネルのメンバーへの通知になります。`@channel`・`@here` だけを制限する設定は無く、投稿できるかどうか（上の投稿制限）だけで決まります。通知を出したくない App は、本文に書かないでください。
 - **対象のチャンネル**: 公開チャンネルだけです。非公開チャンネル・DM・グループ DM は 403 `UNJOINED_CHANNEL_UNSUPPORTED`、暗号化チャンネルは 403 `E2EE_APPS_FORBIDDEN`、アーカイブ済みは 400、削除済みは 404 です。判定は書き込みのたびに行います。チャンネルが暗号化されると（暗号化は戻せません）、そのチャンネルの投稿許可は使えなくなります。非公開にしたチャンネルを公開に戻すと、取り消していない投稿許可は再び使えます。
 - **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。投稿先が非公開・暗号化に変わった後の編集も、投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。
-- **再送**: `id` を指定した再送でも、保存済みの投稿を返す前にチャンネルの状態と `context` を確かめ直します（使用回数は数えません）。そのため、チャンネルが暗号化された後や、イベント文脈の期限（15 分）を過ぎた後の再送は、投稿済みでも 403 になります。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。
+- **再送**: `id` を指定した再送でも、保存済みの投稿を返す前にチャンネルの状態と `context` を確かめ直します（使用回数は数えません）。そのため、チャンネルが暗号化された後や、イベント文脈の期限（15 分）を過ぎた後の再送は、投稿済みでも 403 になります。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。投稿先が非公開・暗号化に変わった後は、削除も投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。
+- **存在を隠す**: Bot が参加していないチャンネルの他人の投稿、存在しない投稿、Bot が見られないチャンネルの投稿への編集・部品の差し替え・削除は、`context` の有無や内容に関わらず、どれも同じ 404（同じ文言）です。チャンネルの状態に応じた理由（403）を返すのは、Bot 自身の投稿と、`context` がそのチャンネルを指すときだけです。
 - **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベント（承認が App の行を書き換えた時刻 `authorized_at` より前に配信したもの。時刻はトランザクションの開始ではなく書き換えた時点の `clock_timestamp()`）は 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
 - **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。設定を変えると、変えた管理者と時刻を `workspace_audit_log`（`app_settings.unjoined_posts enabled:true|false`）に残します。今と同じ値を送ったときは記録しません。この記録は消しません。
 - **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に `unjoined.` で始まる action で残します（`unjoined.posted`・`unjoined.edited`・`unjoined.components`・`unjoined.deleted`・`unjoined.grant_created`・`unjoined.grant_revoked`）。操作主体は上の表の利用者（削除と取り消しは Bot）で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します（取り消しも `unjoined.grant_revoked grant:… channel:…`）。削除の記録は削除と同じトランザクションで書きます。取り消しの記録は、取り消していなかった許可を取り消したときだけ書き、期限切れの失効は記録しません。

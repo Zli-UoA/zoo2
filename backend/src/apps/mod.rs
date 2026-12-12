@@ -383,6 +383,25 @@ pub async fn one(
         .next()
         .ok_or_else(|| AppError::NotFound("App resource not found".into()))
 }
+/// App API で、無いメッセージと見られないメッセージに返す 404（応答の違いから存在を探らせない）。
+pub fn message_not_found() -> AppError {
+    AppError::NotFound("Message not found".into())
+}
+/// メッセージを主キーで引く。無いときは [`message_not_found`]（toasty の「行が無い」を 500 にしない）。
+pub async fn message_or_not_found(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<crate::models::Message, AppError> {
+    crate::models::Message::get_by_id(tx, id)
+        .await
+        .map_err(|err| {
+            if err.is_record_not_found() {
+                message_not_found()
+            } else {
+                AppError::from(err)
+            }
+        })
+}
 pub async fn audit(
     tx: &mut toasty::Transaction<'_>,
     app: &str,
