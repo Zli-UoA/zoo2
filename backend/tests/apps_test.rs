@@ -1177,6 +1177,42 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     sql(&state,"UPDATE app_deliveries SET payload=jsonb_set(payload::jsonb,'{data,message_id}','null')::text WHERE event_id=$1 RETURNING '{}'::text",&[event]).await?;
     assert_eq!(delivery_allowed(&state, event).await?, true);
     sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[installation]).await?;
+    // A home.opened queued for a channel is not delivered once the channel turns encrypted (encrypted channels are
+    // private; checked in a transaction that is rolled back, so the channel stays as it was for the rest of the test).
+    let (status, home) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/invoke"),
+        &owner,
+        json!({"kind":"home","channel_id":channel}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{home}");
+    let home_event = home["event_id"].as_str().unwrap();
+    assert_eq!(delivery_allowed(&state, home_event).await?, true);
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let check = "SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE d.event_id=$1";
+    backend::apps::one(
+        &mut tx,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&channel],
+    )
+    .await?;
+    let private = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    // The bot stays in the channel through the conversion, which needs an E2EE grant.
+    backend::apps::one(&mut tx,"INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",&[&id,&channel,&owner]).await?;
+    backend::apps::one(
+        &mut tx,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&channel],
+    )
+    .await?;
+    let encrypted = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    drop(tx);
+    assert_eq!(private["allowed"], true);
+    assert_eq!(encrypted["allowed"], false);
+    assert_eq!(delivery_allowed(&state, home_event).await?, true);
     let rolled_back = Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     toasty::sql::statement(
