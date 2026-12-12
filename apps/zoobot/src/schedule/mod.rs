@@ -203,6 +203,13 @@ fn run(t: &Text, start: usize) -> Option<Run> {
     let mut err = None;
     let mut last: Vec<Tok> = Vec::new();
     while let Some((toks, e)) = token(t, i) {
+        // 「毎日9時、夕方」: 時刻の後に、区切りを挟んで時刻を決める語が続く（時刻の列挙）。
+        let listed = found && t.lit_any(t.skip_ws(end), &["、", ","]).is_some();
+        if listed && spec.has_time() && fixes_time(&toks) {
+            err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
+            end = time_chain_end(t, e);
+            break;
+        }
         let mut next = spec;
         let mut conflict = false;
         for tok in &toks {
@@ -271,8 +278,11 @@ fn has_date_like(toks: &[Tok]) -> bool {
 
 /// `i` の後（空白を飛ばして）に「から」「まで」が続くなら、その終わり。
 fn range_word(t: &Text, i: usize) -> Option<usize> {
-    t.lit_any(t.skip_ws(i), &["から", "まで"])
+    t.lit_any(t.skip_ws(i), RANGE_WORDS)
 }
+
+/// 開始・終了を表す語（日付の後に付く）。
+const RANGE_WORDS: &[&str] = &["から", "まで", "より", "以降"];
 
 /// 並びの直後に続く、対応しない書き方と、その終わり。
 fn unsupported_after(
@@ -281,9 +291,8 @@ fn unsupported_after(
     last: &[Tok],
     end: usize,
 ) -> Option<(Unsupported, usize)> {
-    let is_time = |toks: &[Tok]| toks.iter().any(|x| matches!(x, Tok::Time(_)));
-    // 「9時と17時」「9時、13時、17時」「at 9am and 5pm」（最後の時刻まで）
-    if is_time(last) {
+    // 「9時と17時」「9時と夕方」「9時、13時、17時」「at 9am and 5pm」（最後の時刻まで）
+    if fixes_time(last) {
         let j = time_chain_end(t, end);
         if j > end {
             return Some((Unsupported::MultipleTimes, j));
@@ -312,9 +321,15 @@ fn unsupported_after(
     None
 }
 
+/// 時刻を決める語か（時刻「9時」、または単独で時刻を決める時間帯「夕方」「毎晩」「tonight」）。
+/// 時刻の列挙（「と」「、」「and」）は、これを 2 つ以上並べたもの。
+fn fixes_time(toks: &[Tok]) -> bool {
+    toks.iter()
+        .any(|x| matches!(x, Tok::Time(_) | Tok::Part(_)))
+}
+
 /// 時刻 `end` の後に「と」「、」「,」「and」で続く時刻の並びの終わり（続かなければ `end`）。
 fn time_chain_end(t: &Text, end: usize) -> usize {
-    let is_time = |toks: &[Tok]| toks.iter().any(|x| matches!(x, Tok::Time(_)));
     let mut j = end;
     loop {
         let k = t.skip_ws(j);
@@ -325,7 +340,7 @@ fn time_chain_end(t: &Text, end: usize) -> usize {
             break;
         };
         match token(t, t.skip_ws(e)) {
-            Some((toks, e)) if is_time(&toks) => j = e,
+            Some((toks, e)) if fixes_time(&toks) => j = e,
             _ => break,
         }
     }
@@ -353,7 +368,20 @@ fn end_condition(t: &Text, i: usize) -> Option<usize> {
         return Some(e);
     }
     // 「until friday」「till 12/31」「through friday」
-    if let Some(e) = t.word_any(i, &["until", "till", "through"]) {
+    // 開始・終了の日時: 「until friday at 5pm」「from tomorrow」「starting monday at 9am」
+    if let Some(e) = t.word_any(
+        i,
+        &[
+            "until",
+            "till",
+            "through",
+            "from",
+            "starting",
+            "starting from",
+            "beginning",
+            "since",
+        ],
+    ) {
         // 期限の日時の並びの終わりまで（「until friday at 5pm」の「at 5pm」も）。
         return Some(run(t, t.skip_ws(e)).map_or(e, |r| r.end));
     }
@@ -393,7 +421,9 @@ fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleErro
         let n = w.chars().count();
         j >= n && t.lit(j - n, w) == Some(j)
     };
-    if (ends_with("から") || ends_with("まで")) && date_ends_at(t, j - 2) {
+    if let Some(w) = RANGE_WORDS.iter().find(|w| ends_with(w))
+        && date_ends_at(t, j - w.chars().count())
+    {
         return Err(ScheduleError::Unsupported(Unsupported::RepeatRange));
     }
     Ok(())
@@ -508,7 +538,9 @@ enum Start {
 ///    本文の語の一部なので、並びの終わりか語の終わり（空白・`、` `,` `。`）の早い方まで飛ばす。
 ///    語の終わりより後ろの独立した日時（「徹夜 明日9時」）は読み、詰めて書いた日時（「徹夜明日9時」）は読まない。
 /// 3. 範囲の終わり（`range_before`）: 「10時〜11時」「10時から午後3時」「10am to 11am」「10〜夕方」の、区切りの後。
-///    範囲は対応しないので、終わりの日時の並び全体を飛ばす（「午後3時」の途中の「3時」からも読まない）。
+///    範囲は対応しないので、終わりの日時の並びを飛ばす（「午後3時」の途中の「3時」からも読まない）。
+///    並びが範囲の終わりとして矛盾なく続くなら全体を、後ろの独立した日時とぶつかって止まったなら
+///    （「10時〜11時 明日9時」）語の終わりまでを飛ばし、その後ろを改めて読む。
 fn start_kind(t: &Text, from: usize, s: usize) -> Start {
     if t.at(s) == Some(' ') {
         return Start::Skip(s + 1);
@@ -521,16 +553,30 @@ fn start_kind(t: &Text, from: usize, s: usize) -> Start {
         let Some(r) = run(t, s) else {
             return Start::Skip(s + 1);
         };
-        let mut e = s + 1;
-        while e < r.end && !matches!(t.at(e), Some(' ' | '、' | ',' | '。')) {
-            e += 1;
-        }
-        return Start::Skip(e);
+        return Start::Skip(word_end(t, s, r.end));
     }
     if range_before(t, s) {
-        return Start::Skip(run(t, s).map_or(s + 1, |r| r.end.max(s + 1)));
+        let Some(r) = run(t, s) else {
+            return Start::Skip(s + 1);
+        };
+        // 範囲の終わりとして矛盾なく続く並び（「明日の午後3時」「明日 午後3時」）は、まとめて飛ばす。
+        // 並びが後ろの独立した日時とぶつかって止まったなら（「11時 明日9時」）、範囲の終わりは
+        // 語の終わり（空白・区切り）までとし、その後ろを改めて読む。
+        if r.err.is_none() {
+            return Start::Skip(r.end.max(s + 1));
+        }
+        return Start::Skip(word_end(t, s, r.end));
     }
     Start::Candidate
+}
+
+/// `s` から、`limit` か語の終わり（空白・`、` `,` `。`）の早い方まで。
+fn word_end(t: &Text, s: usize, limit: usize) -> usize {
+    let mut e = s + 1;
+    while e < limit && !matches!(t.at(e), Some(' ' | '、' | ',' | '。')) {
+        e += 1;
+    }
+    e
 }
 
 /// `i` が語の途中か。
