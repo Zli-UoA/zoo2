@@ -2748,7 +2748,7 @@
     "/api/apps/{id}/invoke": {
       "post": {
         "operationId": "post_api_apps_id_invoke",
-        "summary": "POST /api/apps/{id}/invoke",
+        "summary": "Send a command, shortcut, home, action, submit or options interaction to an app",
         "security": [
           {
             "humanBearer": []
@@ -2807,11 +2807,71 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "command",
+                      "shortcut",
+                      "home",
+                      "action",
+                      "submit",
+                      "options"
+                    ]
+                  },
+                  "channel_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "surface_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "message_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "action_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "values": {},
+                  "client_timezone": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; empty means not sent. Only the shape is checked."
+                  },
+                  "client_locale": {
+                    "type": "string",
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; empty means not sent."
+                  }
+                }
               }
             }
           }
@@ -3006,7 +3066,7 @@
     "/api/apps/commands/{name}": {
       "post": {
         "operationId": "post_api_apps_commands_name",
-        "summary": "POST /api/apps/commands/{name}",
+        "summary": "Run a slash command in a channel",
         "security": [
           {
             "humanBearer": []
@@ -3065,15 +3125,40 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "channel_id"
+                ],
+                "properties": {
+                  "channel_id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "default": ""
+                  },
+                  "client_timezone": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; empty means not sent. Only the shape is checked."
+                  },
+                  "client_locale": {
+                    "type": "string",
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; empty means not sent."
+                  }
+                }
               }
             }
           }
-        }
+        },
+        "description": "Runs the only approved command with this name that is available to the caller in the channel (see `GET /api/apps/commands`). 404 when none is available, 409 when several apps provide it."
       }
     },
     "/api/apps/v1/messages/{id}/unfurls": {
@@ -6483,7 +6568,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Approved active commands from installed Apps whose bot and current user belong to the channel.",
+            "description": "Approved active commands from installed Apps whose bot and the current user belong to the channel, plus commands of Apps with `command_availability: \"workspace\"` in a channel the current user can see (not encrypted, not a DM, not archived or deleted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7514,6 +7599,7 @@
               "enum": [
                 "messages:read",
                 "messages:write",
+                "messages:read.addressed",
                 "reactions:write",
                 "channels:read",
                 "channels:manage",
@@ -7849,6 +7935,15 @@
           "user_connections": {
             "type": "boolean",
             "default": false
+          },
+          "command_availability": {
+            "type": "string",
+            "enum": [
+              "joined",
+              "workspace"
+            ],
+            "default": "joined",
+            "description": "Where commands, shortcuts and component actions are accepted. `joined`: channels the bot and the caller both belong to. `workspace`: any channel the caller can see, even if the bot has not joined; requires `messages:read.addressed`. Encrypted channels, DMs between people, archived and deleted channels are always refused for non-member bots."
           }
         }
       },

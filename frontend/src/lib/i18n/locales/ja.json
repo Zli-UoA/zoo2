@@ -1504,7 +1504,12 @@
       "link_domains": "リンクを展開するドメイン",
       "link_domainsHelp": "link.shared を受け取るドメインを 1 行に 1 つ入力します。",
       "functions": "関数",
-      "functionsHelp": "関数名を 1 行に 1 つ入力します。functions:execute が必要です。"
+      "functionsHelp": "関数名を 1 行に 1 つ入力します。functions:execute が必要です。",
+      "availability": "コマンドを使えるチャンネル",
+      "availability_joined": "Bot が参加しているチャンネル",
+      "availability_joinedHelp": "Bot と利用者の両方が参加しているチャンネルでだけ使えます。",
+      "availability_workspace": "利用者が見られるすべてのチャンネル",
+      "availability_workspaceHelp": "Bot が参加していないチャンネルでも使えます（暗号化チャンネルと DM を除く）。messages:read.addressed が必要です。管理者の承認画面に警告が出ます。"
     },
     "home": {
       "title": "App ホーム",
@@ -1520,7 +1525,10 @@
       "stopped": "設定が変わったため再承認まで停止中",
       "waiting": "管理者の承認を待っています。",
       "consent": "自分のアクセス許可",
-      "consentHelp": "ユーザー代理操作で自分が許可した権限を取り消します。"
+      "consentHelp": "ユーザー代理操作で自分が許可した権限を取り消します。",
+      "warnings": "この設定では、Bot が参加していないチャンネルでも App にイベントが届きます",
+      "warning_addressed": "messages:read.addressed: 公開チャンネルで Bot へのメンションを、Bot が参加していなくても受け取ります（メッセージの本文を含みます）。",
+      "warning_workspaceCommands": "コマンドを使えるチャンネルが「利用者が見られるすべてのチャンネル」です: Bot が参加していなくても、コマンド・ショートカット・ボタンの操作（入力した文字を含みます）を受け取ります。暗号化チャンネルと DM では使えません。"
     },
     "deliveries": {
       "help": "直近 100 件のイベント配信です。未配信のものは再送できます。",

@@ -7,7 +7,7 @@ catalog=json.loads((root/'docs/slack-event-coverage.json').read_text())
 native=[e['name'] for e in catalog['native_events']]
 aliases=sorted({e['alias'] for e in catalog['aliases']})
 mod=(root/'backend/src/apps/mod.rs').read_text()
-scopes=re.findall(r'"([\w:]+)"',mod.split('pub const SCOPES:')[1].split('];',1)[0])
+scopes=re.findall(r'"([\w:.]+)"',mod.split('pub const SCOPES:')[1].split('];',1)[0])
 def write_json(path,value): (root/path).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
 schema=json.loads((root/'docs/app-events.schema.json').read_text())
 event=schema['properties']['event']['properties'];event['type']['enum']=native;event['actor_id']['type']=['string','null'];event['subject_user_id']={'type':['string','null']}
@@ -47,6 +47,6 @@ for e in catalog['events']:
  lines.append(f"| [`{e['slack_event']}`]({e['source_url']}) | {target or '—'} | {reason} |")
 lines+=['','## メッセージ subtype','','システム通知を重複したテキスト投稿にはせず、下表の構造化イベントとして配信します。','','| Slack subtype | Zoo event | 状態・理由 |','| --- | --- | --- |']
 for e in catalog['message_subtypes']: lines.append('| `'+e['slack_subtype']+'` | '+', '.join('`'+n+'`' for n in e.get('zoo_events',[]))+' | '+e.get('reason','対応する操作から発火')+' |')
-lines+=['','## Zoo のイベントと必要な権限','','`app` は操作先 App 限定、`self` は本人の同意が必要、`channel` は現在のチャンネル権限を適用します。公開チャンネルのメタデータは `channels:read` により発見できますが、メッセージ本文の読み取りには参加が必要です。','','| Zoo event | Scope | 配信先 |','| --- | --- | --- |']
+lines+=['','## Zoo のイベントと必要な権限','','`app` は操作先 App 限定、`self` は本人の同意が必要、`channel` は現在のチャンネル権限を適用します。公開チャンネルのメタデータは `channels:read` により発見できますが、メッセージ本文の読み取りには参加が必要です。例外として `messages:read.addressed` を持つ App には、参加していない公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の App の対話イベント（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`options.requested`）を、操作した利用者がそのチャンネルを見られる間だけ配信します（[apps.md](apps.md#参加していないチャンネルでのコマンド)）。','','| Zoo event | Scope | 配信先 |','| --- | --- | --- |']
 for e in catalog['native_events']: lines.append(f"| `{e['name']}` | `{e['scope'] or '操作元の権限で検証'}` | {e['audience']} |")
 (root/'docs/slack-event-coverage.md').write_text('\n'.join(lines)+'\n')

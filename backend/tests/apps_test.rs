@@ -1284,9 +1284,20 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
     let (state, app, owner, stranger, id, _access, channel) = fixture().await?;
     let path = format!("/api/apps/commands?channel_id={channel}");
     let expected = json!([{"app_id":id,"app_name":"Fixture","name":"echo"}]);
+    // Workspace-wide commands of apps installed by other tests may also appear for members.
+    let fixture_commands = |rows: Value| {
+        Value::Array(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["app_id"] == id.as_str())
+                .cloned()
+                .collect(),
+        )
+    };
     let (status, rows) = req(&app, "GET", &path, &owner, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{rows}");
-    assert_eq!(rows, expected);
+    assert_eq!(fixture_commands(rows), expected);
     assert_eq!(
         req(&app, "GET", &path, &stranger, Value::Null).await.1,
         json!([])
@@ -1356,7 +1367,7 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
         let (status, rows) = req(&app, "GET", &path, &owner, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{rows}");
         assert_eq!(
-            rows,
+            fixture_commands(rows),
             if available {
                 expected.clone()
             } else {
@@ -1365,5 +1376,422 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
             "{sql}"
         );
     }
+    Ok(())
+}
+
+/// Creates, submits and approves an app. Returns (app id, installation id, bot user name).
+async fn approved_app(
+    router: &Router,
+    state: &AppState,
+    owner: &str,
+    name: &str,
+    manifest: Value,
+) -> anyhow::Result<(String, String, String)> {
+    let (status, app) = req(
+        router,
+        "POST",
+        "/api/apps",
+        owner,
+        json!({"name":name,"manifest":manifest}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{app}");
+    let id = app["id"].as_str().unwrap().to_owned();
+    let admin = backend::auth::DEFAULT_DEV_USER_ID;
+    for (action, actor, body) in [
+        ("submit", owner, Value::Null),
+        ("install", admin, json!({"revision":1})),
+    ] {
+        let (status, v) = req(
+            router,
+            "POST",
+            &format!("/api/apps/{id}/actions/{action}"),
+            actor,
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {v}");
+    }
+    let row = sql(
+        state,
+        "SELECT json_build_object('installation',i.id,'bot',u.user_name)::text FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN users u ON u.id=a.bot_user_id WHERE a.id=$1",
+        &[&id],
+    )
+    .await?;
+    Ok((
+        id,
+        row[0]["installation"].as_str().unwrap().to_owned(),
+        row[0]["bot"].as_str().unwrap().to_owned(),
+    ))
+}
+
+async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+async fn delivery_allowed(state: &AppState, event: &str) -> anyhow::Result<Value> {
+    let rows = sql(
+        state,
+        "SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE event_id=$1",
+        &[event],
+    )
+    .await?;
+    Ok(rows[0]["allowed"].clone())
+}
+
+/// `messages:read.addressed` with `command_availability: "workspace"`
+/// (docs/apps.md「参加していないチャンネルでのコマンド」).
+#[tokio::test]
+async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> anyhow::Result<()> {
+    let (state, router, owner, stranger, _fixture_app, _access, _fixture_channel) =
+        fixture().await?;
+    let tag = Uuid::new_v4().simple().to_string();
+    let command = format!("remind{}", &tag[..8]);
+    let joined_command = format!("joined{}", &tag[..8]);
+    let base = json!({"scopes":["messages:read","messages:write","ui:write","commands:read","messages:read.addressed"],"events":["app.mentioned","command.invoked","shortcut.invoked","action.invoked","view.submitted"],"transport":"websocket","commands":[command],"message_shortcuts":["remind_me"]});
+    // workspace availability needs the addressed scope.
+    let mut invalid = base.clone();
+    invalid["scopes"] = json!(["messages:read", "commands:read"]);
+    invalid["command_availability"] = json!("workspace");
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Invalid","manifest":invalid}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let mut workspace_manifest = base.clone();
+    workspace_manifest["command_availability"] = json!("workspace");
+    let (workspace, installation, bot_name) =
+        approved_app(&router, &state, &owner, "Workspace bot", workspace_manifest).await?;
+    // Same scopes with the default availability: commands stay limited to channels with the bot.
+    let mut joined_manifest = base.clone();
+    joined_manifest["commands"] = json!([joined_command]);
+    let (_joined, joined_installation, _joined_bot) =
+        approved_app(&router, &state, &owner, "Joined bot", joined_manifest).await?;
+    // The default is not stored, so older backends (deny_unknown_fields) can still read it.
+    let stored = sql(
+        &state,
+        "SELECT json_build_object('joined',(SELECT manifest::jsonb ? 'command_availability' FROM app_installations WHERE id=$1),'workspace',(SELECT manifest::jsonb->>'command_availability' FROM app_installations WHERE id=$2))::text",
+        &[&joined_installation, &installation],
+    )
+    .await?;
+    assert_eq!(stored[0], json!({"joined":false,"workspace":"workspace"}));
+
+    let mut channels = Vec::new();
+    // Encrypted channels are always private (channels_encrypted_private).
+    for private in [false, true, true, false] {
+        let id = Uuid::new_v4().to_string();
+        let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":id,"channel_name":format!("addr_{}",Uuid::new_v4().simple()),"is_private":private})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        channels.push(id);
+    }
+    let [public, private, encrypted, archived] = <[String; 4]>::try_from(channels).unwrap();
+    sql(
+        &state,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&encrypted],
+    )
+    .await?;
+    sql(
+        &state,
+        "UPDATE channels SET archive_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&archived],
+    )
+    .await?;
+    let (status, dm) = req(
+        &router,
+        "POST",
+        "/api/dms",
+        &owner,
+        json!({"target_user_ids":[stranger]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dm}");
+    let dm = dm["data"]["id"].as_str().unwrap().to_owned();
+    let guest = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/users",&guest,json!({"id":guest,"user_name":format!("guest_{}",Uuid::new_v4().simple()),"display_name":"Guest"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE users SET is_guest=true WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+
+    let listed = |rows: &Value, name: &str| {
+        rows.as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["name"] == name))
+    };
+    for (channel, actor, expected) in [
+        (&public, &owner, true),
+        // Public channels are visible to people who have not joined (except guests).
+        (&public, &stranger, true),
+        (&public, &guest, false),
+        (&private, &owner, true),
+        (&private, &stranger, false),
+        (&encrypted, &owner, false),
+        (&archived, &owner, false),
+        (&dm, &owner, false),
+    ] {
+        let (status, rows) = req(
+            &router,
+            "GET",
+            &format!("/api/apps/commands?channel_id={channel}"),
+            actor,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(
+            listed(&rows, &command),
+            expected,
+            "{channel} {actor} {rows}"
+        );
+        assert!(!listed(&rows, &joined_command), "{rows}");
+    }
+
+    // A command where the bot has not joined; the event carries the actor and the client context.
+    let run = |name: &str| format!("/api/apps/commands/{name}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        &run(&command),
+        &owner,
+        json!({"channel_id":public,"text":"x","client_timezone":"../etc/passwd"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let (status, invoked) = req(&router,"POST",&run(&command),&owner,json!({"channel_id":public,"text":"tomorrow 9:00","client_timezone":"Asia/Tokyo","client_locale":"ja"})).await;
+    assert_eq!(status, StatusCode::OK, "{invoked}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        &run(&joined_command),
+        &owner,
+        json!({"channel_id":public,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    for (channel, actor) in [
+        (&encrypted, &owner),
+        (&archived, &owner),
+        (&dm, &owner),
+        (&private, &stranger),
+        (&public, &guest),
+    ] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            &format!("/api/apps/{workspace}/invoke"),
+            actor,
+            json!({"kind":"command","name":command,"channel_id":channel,"values":{"text":"x"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} {actor} {v}");
+    }
+    let event_id = invoked["event_id"].as_str().unwrap().to_owned();
+    let row = sql(&state,"SELECT json_build_object('payload',payload::jsonb,'actor',actor_id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE event_id=$1",&[&event_id]).await?;
+    assert_eq!(row[0]["actor"], owner.as_str());
+    assert_eq!(row[0]["allowed"], true);
+    let data = &row[0]["payload"]["data"];
+    assert_eq!(data["actor"], json!({"id":owner,"is_admin":false}));
+    assert_eq!(data["client_timezone"], "Asia/Tokyo");
+    assert_eq!(data["client_locale"], "ja");
+    // The bot is not a member, yet the queued event is claimable.
+    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+        .await?
+        .expect("the addressed command is delivered");
+    assert_eq!(claimed["event"]["id"], event_id.as_str());
+
+    // Message shortcut: id, channel, author, time and link, without the body.
+    let message = Uuid::new_v4().to_string();
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/messages",
+        &owner,
+        json!({"id":message,"channel_id":public,"content":"secret plans"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, shortcut) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{workspace}/invoke"),
+        &stranger,
+        json!({"kind":"shortcut","name":"remind_me","channel_id":public,"message_id":message}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shortcut}");
+    let shortcut_event = shortcut["event_id"].as_str().unwrap().to_owned();
+    let row = sql(&state,"SELECT json_build_object('data',payload::jsonb->'data')::text FROM app_deliveries WHERE event_id=$1",&[&shortcut_event]).await?;
+    let target = &row[0]["data"]["message"];
+    assert_eq!(target["id"], message.as_str());
+    assert_eq!(target["channel_id"], public.as_str());
+    assert_eq!(target["user_id"], owner.as_str());
+    assert!(target["created_at"].is_string(), "{target}");
+    assert_eq!(
+        target["link"],
+        format!("/channels/{public}?message={message}")
+    );
+    assert!(!row[0].to_string().contains("secret plans"), "{row:?}");
+    assert_eq!(row[0]["data"]["actor"]["id"], stranger.as_str());
+    assert!(row[0]["data"]["client_timezone"].is_null());
+
+    // The claim re-checks the actor: a stranger who became a guest no longer sees the channel.
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
+    sql(
+        &state,
+        "UPDATE users SET is_guest=true WHERE id=$1 RETURNING '{}'::text",
+        &[&stranger],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, false);
+    sql(
+        &state,
+        "UPDATE users SET is_guest=false WHERE id=$1 RETURNING '{}'::text",
+        &[&stranger],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
+    // ...or an approval without the scope.
+    let (status, later) = req(
+        &router,
+        "POST",
+        &run(&command),
+        &owner,
+        json!({"channel_id":private,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{later}");
+    let later = later["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &later).await?, true);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'messages:read.addressed')::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &later).await?, false);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read.addressed\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &later).await?, true);
+    // Rows written without an actor (by an older backend) keep the old rule: the bot must be a member.
+    sql(
+        &state,
+        "UPDATE app_deliveries SET actor_id=NULL WHERE event_id=$1 RETURNING '{}'::text",
+        &[&later],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &later).await?, false);
+
+    // Mentions reach the app in public channels it has not joined, not in private ones.
+    for channel in [&public, &private] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/messages",
+            &owner,
+            json!({"channel_id":channel,"content":format!("hi @{bot_name} there")}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    let mentions = "SELECT json_build_object('channel',channel_id,'actor',actor_id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND event_type='app.mentioned'";
+    assert_eq!(
+        sql(&state, mentions, &[&installation]).await?,
+        vec![json!({"channel":public,"actor":owner,"allowed":true})]
+    );
+    // The queued mention stops being deliverable once the channel turns private.
+    sql(
+        &state,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    assert_eq!(
+        sql(&state, mentions, &[&installation]).await?,
+        vec![json!({"channel":public,"actor":owner,"allowed":false})]
+    );
+    // A channel encrypted after the command (encryption cannot be undone, so this runs last).
+    let (status, queued) = req(
+        &router,
+        "POST",
+        &run(&command),
+        &owner,
+        json!({"channel_id":private,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let queued = queued["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &queued).await?, true);
+    sql(
+        &state,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&private],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &queued).await?, false);
+    // Workspace-wide commands show up in every test's channels; take this one away again.
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{workspace}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}
+
+/// Apps without `messages:read.addressed` keep the membership rule for mentions and commands.
+#[tokio::test]
+async fn apps_without_the_addressed_scope_still_need_the_bot_in_the_channel() -> anyhow::Result<()>
+{
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let command = format!("plain{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_app, installation, bot_name) = approved_app(&router,&state,&owner,"Plain bot",json!({"scopes":["messages:read","commands:read"],"events":["app.mentioned","command.invoked"],"transport":"websocket","commands":[command]})).await?;
+    let public = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":public,"channel_name":format!("plain_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/messages",
+        &owner,
+        json!({"channel_id":public,"content":format!("@{bot_name} hello")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned'",&[&installation]).await?;
+    assert_eq!(rows[0]["n"], 0);
+    let (status, rows) = req(
+        &router,
+        "GET",
+        &format!("/api/apps/commands?channel_id={public}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(
+        !rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == command.as_str()),
+        "{rows}"
+    );
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/commands/{command}"),
+        &owner,
+        json!({"channel_id":public}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
     Ok(())
 }

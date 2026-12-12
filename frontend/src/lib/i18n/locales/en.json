@@ -1504,7 +1504,12 @@
       "link_domains": "Domains to unfurl",
       "link_domainsHelp": "Enter one domain per line to receive link.shared.",
       "functions": "Functions",
-      "functionsHelp": "Enter one function name per line. Requires functions:execute."
+      "functionsHelp": "Enter one function name per line. Requires functions:execute.",
+      "availability": "Channels where commands work",
+      "availability_joined": "Channels the bot has joined",
+      "availability_joinedHelp": "Only in channels that both the bot and the person belong to.",
+      "availability_workspace": "Every channel people can see",
+      "availability_workspaceHelp": "Also in channels the bot has not joined, except encrypted channels and DMs. Requires messages:read.addressed. Administrators see a warning when approving."
     },
     "home": {
       "title": "App home",
@@ -1520,7 +1525,10 @@
       "stopped": "stopped until re-approval because the configuration changed",
       "waiting": "Waiting for an administrator's approval.",
       "consent": "Your access permission",
-      "consentHelp": "Revoke the permissions you granted this app to act on your behalf."
+      "consentHelp": "Revoke the permissions you granted this app to act on your behalf.",
+      "warnings": "With this configuration, the app receives events from channels its bot has not joined",
+      "warning_addressed": "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined.",
+      "warning_workspaceCommands": "Commands work in every channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Not available in encrypted channels and DMs."
     },
     "deliveries": {
       "help": "The latest 100 event deliveries. Undelivered ones can be retried.",

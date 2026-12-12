@@ -1,5 +1,6 @@
 import { visiblePoll } from "../../lib/visiblePoll";
 import { APP_SURFACES_CHANGED, refreshAppSurfaces } from "../../lib/appSurfaceEvents";
+import { appClientContext } from "../../lib/appClientContext";
 import { Select } from "../ui/select";
 import { Input } from "../ui/input";
 import { useEffect, useMemo, useState } from "react";
@@ -90,7 +91,8 @@ function UserAppsDialog({
   messageId?: string;
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  // i18next's language is the LocaleProvider's locale; reading it here also works without the provider.
+  const { t, i18n } = useTranslation();
   const { config } = useCollections();
   const { currentUserId, isAdmin } = useCurrentUser();
   const shell = useShell();
@@ -247,6 +249,7 @@ function UserAppsDialog({
           values: kind === "command" ? { text: commandArguments[command ?? ""] ?? "" } : {},
           message_id: kind === "shortcut" ? messageId : undefined,
           channel_id: kind === "home" ? null : targetChannelId || null,
+          ...(kind === "home" ? {} : appClientContext(i18n.language)),
         },
       }),
     );

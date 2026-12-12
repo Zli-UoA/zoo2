@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 pub const SCOPES: &[&str] = &[
     "messages:read",
     "messages:write",
+    "messages:read.addressed",
     "reactions:write",
     "channels:read",
     "channels:manage",
@@ -59,6 +60,10 @@ pub const SCOPES: &[&str] = &[
 ];
 /// Bot が E2EE の端末として暗号化チャンネルに参加するための scope（#366。docs/e2ee.md の「Bot の端末」）。
 pub const E2EE_DEVICE_SCOPE: &str = "e2ee:device";
+/// 自分宛てのイベント（公開チャンネルのメンション、利用者の操作）を、Bot が参加していないチャンネルでも
+/// 受け取る scope（docs/apps.md の「参加していないチャンネルでのコマンド」）。判定は DB の
+/// `app_addressed_access` が持つ。
+pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -183,6 +188,25 @@ pub struct Manifest {
     pub functions: Vec<String>,
     #[serde(default)]
     pub user_connections: bool,
+    /// コマンド・ショートカット・部品の操作を、どのチャンネルで受け付けるか。既定の `joined` は保存しない
+    /// （旧 backend の `deny_unknown_fields` で、既存の App の manifest が読めなくならないように）。
+    #[serde(default, skip_serializing_if = "CommandAvailability::is_joined")]
+    pub command_availability: CommandAvailability,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAvailability {
+    /// Bot と利用者の両方が参加しているチャンネルだけ（これまでの動作）。
+    #[default]
+    Joined,
+    /// 利用者が見られるチャンネルなら、Bot が参加していなくてもよい。`messages:read.addressed` が要る。
+    /// 暗号化チャンネル・DM・アーカイブ済み・削除済みのチャンネルでは使えない。
+    Workspace,
+}
+impl CommandAvailability {
+    pub fn is_joined(&self) -> bool {
+        *self == Self::Joined
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -262,6 +286,13 @@ impl Manifest {
         {
             return Err(AppError::BadRequest(
                 "DMs require messages:read and dm:write".into(),
+            ));
+        }
+        if self.command_availability == CommandAvailability::Workspace
+            && !self.scopes.iter().any(|s| s == ADDRESSED_SCOPE)
+        {
+            return Err(AppError::BadRequest(
+                "command_availability workspace requires messages:read.addressed".into(),
             ));
         }
         if self.dm_enabled && self.notification_only {
@@ -591,6 +622,25 @@ mod tests {
         .unwrap();
         assert!(m.validate().is_ok());
         assert!(validate_https("https://user:pass@example.com").is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"command_availability":"workspace"})).unwrap();
+        assert!(m.validate().is_err());
+        let m: Manifest = serde_json::from_value(
+            json!({"scopes":["messages:read.addressed"],"command_availability":"workspace"}),
+        )
+        .unwrap();
+        assert!(m.validate().is_ok());
+        assert!(
+            serde_json::from_value::<Manifest>(json!({"command_availability":"everywhere"}))
+                .is_err()
+        );
+        // 既定値は保存しない（旧 backend が読めなくならないように）
+        let joined = serde_json::to_value(Manifest::default()).unwrap();
+        assert!(joined.get("command_availability").is_none());
+        assert_eq!(
+            serde_json::to_value(m).unwrap()["command_availability"],
+            "workspace"
+        );
         assert!(validate_https("http://example.com").is_err());
     }
 }

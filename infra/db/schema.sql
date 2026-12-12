@@ -903,6 +903,10 @@ ALTER TABLE app_deliveries ADD COLUMN required_scope text;
 ALTER TABLE app_deliveries ADD COLUMN subject_user_id text REFERENCES users(id);
 ALTER TABLE app_deliveries ADD COLUMN access_user_id text REFERENCES users(id);
 ALTER TABLE app_deliveries ADD COLUMN allow_departed boolean NOT NULL DEFAULT false;
+-- 利用者の操作・投稿で起きたイベントの操作者（payload の actor_id と同じ）。参加していない Bot への
+-- 自分宛ての配信（app_addressed_access）は、claim 時にこの利用者が今もチャンネルを見られるかを確かめる。
+-- access_user_id と同じく、ユーザー行のロックで書き込みが詰まらないよう外部キーは付けない。
+ALTER TABLE app_deliveries ADD COLUMN actor_id text;
 CREATE TABLE app_event_limits(installation_id text NOT NULL REFERENCES app_installations(id),window_start timestamptz NOT NULL,events bigint NOT NULL DEFAULT 0,PRIMARY KEY(installation_id,window_start));
 CREATE TABLE user_event_settings(
  user_id text PRIMARY KEY REFERENCES users(id),preferences text NOT NULL DEFAULT '{}',
@@ -948,7 +952,7 @@ CREATE FUNCTION app_event_matches(manifest text,event_name text,channel text,act
 $$;
 
 -- Find an identity that still grants access. Personal events require that exact user's consent.
-CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
+CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
  SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
@@ -1012,7 +1016,8 @@ CREATE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LA
  COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
  delivery.channel_id,delivery.subject_user_id,
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
- delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted')) IS NOT NULL
+ delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
+ delivery.event_type,delivery.actor_id) IS NOT NULL
 $$;
 
 -- Source events commit with their mutations; no endpoint can publish arbitrary events.
@@ -1336,7 +1341,7 @@ CREATE FUNCTION app_delivery_payload(delivery app_deliveries) RETURNS jsonb LANG
 $$;
 
 
-CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
  SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
@@ -2259,14 +2264,14 @@ BEGIN
  FOR installation IN SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  WHERE (target_installation IS NULL OR i.id=target_installation)
  AND (definition.audience NOT IN('app','control') OR target_installation IS NOT NULL)
- AND (app_event_matches(i.manifest,event_name,channel,actor,app_event_access(i.id,definition.required_scope,channel,subject,departed,terminal))
- OR event_name IN('member.joined','member.left') AND app_event_access(i.id,definition.required_scope,channel,actor,departed,terminal)=actor AND app_event_matches(i.manifest,event_name,channel,actor,actor))
+ AND (app_event_matches(i.manifest,event_name,channel,actor,app_event_access(i.id,definition.required_scope,channel,subject,departed,terminal,event_name,actor))
+ OR event_name IN('member.joined','member.left') AND app_event_access(i.id,definition.required_scope,channel,actor,departed,terminal,event_name,actor)=actor AND app_event_matches(i.manifest,event_name,channel,actor,actor))
  LOOP
-  identity:=app_event_access(installation.id,definition.required_scope,channel,subject,departed,terminal);
+  identity:=app_event_access(installation.id,definition.required_scope,channel,subject,departed,terminal,event_name,actor);
   effective_subject:=subject;
   IF NOT app_event_matches(installation.manifest,event_name,channel,actor,identity) THEN
    effective_subject:=actor;
-   identity:=app_event_access(installation.id,definition.required_scope,channel,effective_subject,departed,terminal);
+   identity:=app_event_access(installation.id,definition.required_scope,channel,effective_subject,departed,terminal,event_name,actor);
   END IF;
   IF identity IS NULL THEN CONTINUE; END IF;
   -- Suppression applies only to bot-authored message/typing loops, never channel or bot lifecycle changes.
@@ -2288,8 +2293,8 @@ BEGIN
   END IF;
   envelope:=jsonb_build_object('id',event_uuid,'version',1,'type',event_name,'occurred_at',now(),'actor_id',actor,'channel_id',channel,'subject_user_id',effective_subject,'data',event_data);
   envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes);
-  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed)
-   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false)) ON CONFLICT(installation_id,event_id) DO NOTHING;
+  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id)
+   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
 
@@ -5339,3 +5344,61 @@ CREATE TABLE mcp_oauth_registration_capacity (
   used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
 );
 INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;
+
+-- 自分宛てのイベント（scope messages:read.addressed）。docs/apps.md の「参加していないチャンネルでのコマンド」。
+-- Bot が参加していないチャンネルでも、次のイベントだけを、その App に渡してよいかを決める。
+--   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（非公開チャンネルは Bot が参加しているときだけ）。
+--   * 利用者の操作（command / shortcut / action / view / options）: command_availability が workspace の App で、
+--     操作した利用者（actor）が今もそのチャンネルを見られる間（メンバー、またはゲストでない利用者の公開チャンネル）。
+-- 暗号化チャンネル・DM（人間同士・グループ）・アーカイブ済み・削除済みのチャンネルでは、常に渡さない。
+-- 読む行は、インストール・チャンネル・利用者の主キーと channel_user の主キーが 1 回ずつで、履歴の件数に依存しない。
+CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,event_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT 1 FROM app_installations i JOIN channels c ON c.id=channel
+  WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
+  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm
+  AND (event_name='app.mentioned' AND NOT c.is_private
+   OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+    AND i.manifest::jsonb->>'command_availability'='workspace'
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
+     AND (NOT c.is_private AND NOT u.is_guest
+      OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
+$$;
+
+-- 配信の可否に、イベント名と操作者を渡す（app_emit と app_delivery_allowed から）。Bot が参加している
+-- チャンネルの判定は前のとおり。参加していないチャンネルは、Bot 自身の資格（委任トークンでない）で、
+-- 自分宛てのイベントだけを app_addressed_access で通す。event_name が NULL の呼び出し（旧 backend の
+-- 配信の行など、actor_id の無い行）は、前と同じ結果になる。
+CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+ CROSS JOIN LATERAL (
+  SELECT a.bot_user_id AS user_id,true AS bot
+  UNION ALL
+  SELECT t.user_id,false FROM app_credentials t JOIN users u ON u.id=t.user_id
+   WHERE t.installation_id=i.id AND t.revoked_at IS NULL AND t.expires_at>now() AND NOT u.is_deactivated
+   AND t.scopes::jsonb <@ i.scopes::jsonb AND (scope_name IS NULL OR t.scopes::jsonb ? scope_name)
+ ) identity
+ WHERE i.id=installation AND ((i.active AND a.status='installed' AND a.deleted_at IS NULL) OR terminal AND scope_name IS NULL)
+ AND (scope_name IS NULL OR i.scopes::jsonb ? scope_name)
+ AND (subject IS NULL OR identity.user_id=subject)
+ AND (channel IS NULL OR EXISTS(SELECT 1 FROM channels c WHERE c.id=channel
+  AND (c.deleted_at IS NULL OR terminal)
+  AND (EXISTS(SELECT 1 FROM channel_user bot WHERE bot.channel_id=c.id AND bot.user_id=a.bot_user_id)
+   OR departed=a.bot_user_id
+   OR scope_name='channels:read' AND NOT c.is_private AND NOT c.is_dm AND subject IS NULL)
+  AND (identity.user_id=departed OR scope_name='channels:read' AND NOT c.is_private AND NOT c.is_dm AND NOT EXISTS(SELECT 1 FROM users WHERE id=identity.user_id AND is_guest) OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=identity.user_id)))
+  OR identity.bot AND subject IS NULL AND NOT terminal
+   AND event_name IN('app.mentioned','command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+   AND app_addressed_access(i.id,channel,actor,event_name))
+ ORDER BY identity.bot DESC LIMIT 1
+$$;
+
+-- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
+-- 20261109010000_app_delivery_role と同じく、ロールが無ければ飛ばす（何度流しても同じ結果になる）。
+DO $$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN
+  GRANT SELECT (encrypted, archive_at) ON channels TO zoo_dispatcher;
+ ELSE
+  RAISE NOTICE 'role zoo_dispatcher does not exist yet; create it (CNPG managed role), then run this file again (psql -f) to grant privileges';
+ END IF;
+END $$;

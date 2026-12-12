@@ -529,6 +529,70 @@ describe("App console", () => {
     expect(scope.closest("label")?.textContent).toContain("dm_enabled");
   });
 
+  it("adds the scope workspace-wide commands need and leaves the default out of the save", async () => {
+    open("interactivity");
+    expect(
+      await screen.findByRole("radio", { name: /Bot が参加しているチャンネル/ }),
+    ).toBeChecked();
+    await userEvent.click(
+      screen.getByRole("radio", { name: /利用者が見られるすべてのチャンネル/ }),
+    );
+    const bar = screen.getByRole("region", { name: "未保存の変更" });
+    expect(bar.textContent).toContain("権限");
+    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patchBody()).toBeDefined());
+    expect(patchBody().manifest).toMatchObject({
+      command_availability: "workspace",
+      scopes: ["messages:write", "messages:read.addressed"],
+    });
+  });
+
+  it("does not send the default command availability", async () => {
+    open("events");
+    await userEvent.click(await screen.findByRole("checkbox", { name: /message\.created/ }));
+    const bar = screen.getByRole("region", { name: "未保存の変更" });
+    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patchBody()).toBeDefined());
+    expect(patchBody().manifest).not.toHaveProperty("command_availability");
+  });
+
+  it("warns administrators about events from channels the bot has not joined", async () => {
+    api.admin = true;
+    current = {
+      ...current,
+      status: "pending",
+      manifest: {
+        ...current.manifest,
+        scopes: ["messages:write", "messages:read.addressed"],
+        command_availability: "workspace",
+      },
+    };
+    open("install");
+    const warning = await screen.findByText(
+      "この設定では、Bot が参加していないチャンネルでも App にイベントが届きます",
+    );
+    const list = within(warning.parentElement!.parentElement!).getAllByRole("listitem");
+    expect(list.map((item) => item.textContent)).toEqual([
+      expect.stringContaining("messages:read.addressed"),
+      expect.stringContaining("利用者が見られるすべてのチャンネル"),
+    ]);
+    expect(
+      screen.getByRole("button", { name: /リビジョン 2 を承認してインストール/ }),
+    ).toBeVisible();
+  });
+
+  it("shows no approval warning for apps limited to joined channels", async () => {
+    api.admin = true;
+    current = { ...current, status: "pending" };
+    open("install");
+    await screen.findByRole("button", { name: /リビジョン 2 を承認してインストール/ });
+    expect(
+      screen.queryByText(
+        "この設定では、Bot が参加していないチャンネルでも App にイベントが届きます",
+      ),
+    ).toBeNull();
+  });
+
   it("does not offer DMs to notification-only apps", async () => {
     current = { ...current, manifest: { notification_only: true, scopes: [], events: [] } };
     open("home");
