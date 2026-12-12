@@ -105,8 +105,37 @@ it("marks HTML attachments as HTML source without altering them", async () => {
     ["a.htm", "application/octet-stream"],
   ] as const) {
     const result = await parseDocument(bytes, name, type);
-    expect(result.sections).toEqual([{ name, text: html, html: true }]);
+    expect(result.sections).toEqual([{ name, text: html, html }]);
   }
   const plain = await parseDocument(bytes, "a.txt", "text/plain");
   expect(plain.sections[0].html).toBeUndefined();
+});
+
+it("keeps mail HTML for the sandboxed frame and inlines cid images", async () => {
+  const eml = [
+    "From: a@example.test",
+    "Subject: cid",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/related; boundary="b"',
+    "",
+    "--b",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    '<p>Hi</p><img src="cid:logo@x"><img src="cid:other">',
+    "--b",
+    "Content-Type: image/png",
+    "Content-ID: <logo@x>",
+    "Content-Transfer-Encoding: base64",
+    'Content-Disposition: inline; filename="logo.png"',
+    "",
+    "iVBORw0KGgo=",
+    "--b--",
+    "",
+  ].join("\r\n");
+  const mail = await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822");
+  expect(mail.sections[0].text).toBe("Hi");
+  expect(mail.sections[0].html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  expect(mail.sections[0].html).toContain('src="cid:other"');
+  const sample = await parseDocument(await fixture("sample.eml"), "sample.eml", "message/rfc822");
+  expect(sample.sections[0].html).toContain("<p>Hello from email.</p>");
 });

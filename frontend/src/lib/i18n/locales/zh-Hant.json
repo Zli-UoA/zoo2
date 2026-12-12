@@ -441,6 +441,7 @@
     "emptyPreview": "沒有內容",
     "htmlRendered": "渲染",
     "htmlSource": "原始碼",
+    "htmlText": "文字",
     "htmlFrameTitle": "HTML 渲染結果",
     "htmlNotice": "指令碼、表單、連結以及外部圖片、字型和樣式均已停用。",
     "containedFiles": "包含的檔案",

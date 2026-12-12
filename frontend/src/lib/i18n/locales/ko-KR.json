@@ -441,6 +441,7 @@
     "emptyPreview": "내용 없음",
     "htmlRendered": "렌더링",
     "htmlSource": "소스",
+    "htmlText": "텍스트",
     "htmlFrameTitle": "HTML 렌더링 결과",
     "htmlNotice": "스크립트, 양식, 링크, 외부 이미지·글꼴·스타일은 차단됩니다.",
     "containedFiles": "포함된 파일",

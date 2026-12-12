@@ -49,6 +49,37 @@ function htmlText(value: string) {
     })
     .trim();
 }
+/** HTML of a mail body, or undefined when absent or too large (the text form is shown then). */
+function mailHtml(html: string | undefined) {
+  return html && html.length <= MAX_PREVIEW_TEXT ? html : undefined;
+}
+const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+function base64(bytes: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+/** Point `cid:` references at the mail's own raster images as `data:` URLs (the frame fetches nothing else). */
+function inlineCidImages(html: string, files: { cid?: string; type: string; bytes: Uint8Array }[]) {
+  const images = new Map<string, string>();
+  for (const file of files)
+    if (file.cid && INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()))
+      images.set(
+        file.cid.replace(/^<|>$/g, "").toLowerCase(),
+        `data:${file.type.toLowerCase()};base64,${base64(file.bytes)}`,
+      );
+  if (!images.size) return html;
+  return html.replace(/\bcid:([^"'\s)>]+)/gi, (match, id: string) => {
+    let key = id;
+    try {
+      key = decodeURIComponent(id);
+    } catch {
+      /* Keep the raw id. */
+    }
+    return images.get(key.toLowerCase()) ?? match;
+  });
+}
 function address(value: Address): string {
   return value.group
     ? `${value.name}: ${value.group.map(address).join(", ")}`
@@ -153,6 +184,15 @@ export async function parseDocument(
   const empty = { sections: [], files: [] };
   if (mime === "message/rfc822" || ext === "eml") {
     const mail = await PostalMime.parse(bytes, { maxRfc822NestingDepth: 4 });
+    const files = mail.attachments.map((file, index) => ({
+      name: file.filename ?? `attachment-${index + 1}`,
+      type: file.mimeType,
+      cid: file.contentId,
+      bytes:
+        typeof file.content === "string"
+          ? new TextEncoder().encode(file.content)
+          : new Uint8Array(file.content),
+    }));
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -161,17 +201,13 @@ export async function parseDocument(
         { label: "cc", value: mail.cc?.map(address).join(", ") ?? "" },
         { label: "date", value: mail.date ?? "" },
       ],
-      sections: [section(name, mail.text ?? htmlText(mail.html ?? ""))],
-      files: validateFiles(
-        mail.attachments.map((file, index) => ({
-          name: file.filename ?? `attachment-${index + 1}`,
-          type: file.mimeType,
-          bytes:
-            typeof file.content === "string"
-              ? new TextEncoder().encode(file.content)
-              : new Uint8Array(file.content),
-        })),
-      ),
+      sections: [
+        {
+          ...section(name, mail.text ?? htmlText(mail.html ?? "")),
+          html: mailHtml(mail.html) && inlineCidImages(mailHtml(mail.html)!, files),
+        },
+      ],
+      files: validateFiles(files),
     };
   }
   if (mime === "application/vnd.ms-outlook" || ext === "msg") {
@@ -197,7 +233,12 @@ export async function parseDocument(
         },
         { label: "date", value: mail.creationTime ?? "" },
       ],
-      sections: [section(name, mail.body ?? htmlText(mail.bodyHtml ?? ""))],
+      sections: [
+        {
+          ...section(name, mail.body ?? htmlText(mail.bodyHtml ?? "")),
+          html: mailHtml(mail.bodyHtml),
+        },
+      ],
       files: validateFiles(
         (mail.attachments ?? []).map((file) => {
           const attachment = reader.getAttachment(file);
@@ -268,6 +309,6 @@ export async function parseDocument(
     }
   }
   if (mime === "text/html" || ext === "html" || ext === "htm")
-    return { ...empty, sections: [{ ...section(name, value), html: true }] };
+    return { ...empty, sections: [{ ...section(name, value), html: value }] };
   return { ...empty, sections: [section(name, value)] };
 }

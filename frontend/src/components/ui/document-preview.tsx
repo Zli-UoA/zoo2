@@ -85,8 +85,8 @@ function DocumentBody({
       {data.sections.map((section, index) => (
         <section key={index} aria-label={section.name}>
           <h3 className="mb-2 break-all text-xs font-semibold">{section.name}</h3>
-          {section.html && section.text ? (
-            <HtmlSection html={section.text} />
+          {section.html ? (
+            <HtmlSection html={section.html} text={section.text} />
           ) : (
             <pre className="whitespace-pre-wrap break-words font-mono text-sm">
               {section.text || t("attachments.emptyPreview")}
@@ -113,7 +113,7 @@ function DocumentBody({
  * Attachment HTML is untrusted: it is shown in a frame with an empty `sandbox` (opaque origin,
  * no scripts/forms/popups/navigation) and a CSP that blocks every network fetch.
  */
-function HtmlSection({ html }: { html: string }) {
+function HtmlSection({ html, text }: { html: string; text: string }) {
   const { t } = useTranslation();
   const [source, setSource] = useState(false);
   return (
@@ -133,12 +133,12 @@ function HtmlSection({ html }: { html: string }) {
           aria-pressed={source}
           onClick={() => setSource(true)}
         >
-          {t("attachments.htmlSource")}
+          {t(text === html ? "attachments.htmlSource" : "attachments.htmlText")}
         </Button>
         <span className="text-xs text-muted-foreground">{t("attachments.htmlNotice")}</span>
       </div>
       {source ? (
-        <pre className="whitespace-pre-wrap break-words font-mono text-sm">{html}</pre>
+        <pre className="whitespace-pre-wrap break-words font-mono text-sm">{text}</pre>
       ) : (
         <iframe
           title={t("attachments.htmlFrameTitle")}

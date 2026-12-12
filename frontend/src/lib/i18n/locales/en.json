@@ -442,6 +442,7 @@
     "emptyPreview": "No content",
     "htmlRendered": "Rendered",
     "htmlSource": "Source",
+    "htmlText": "Text",
     "htmlFrameTitle": "Rendered HTML",
     "htmlNotice": "Scripts, forms, links and external images/fonts/styles are blocked.",
     "containedFiles": "Contained files",

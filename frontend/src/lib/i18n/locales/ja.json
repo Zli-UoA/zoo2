@@ -442,6 +442,7 @@
     "emptyPreview": "内容がありません",
     "htmlRendered": "表示",
     "htmlSource": "ソース",
+    "htmlText": "テキスト",
     "htmlFrameTitle": "HTMLの表示",
     "htmlNotice": "スクリプト・フォーム・リンク、外部の画像・フォント・スタイルは無効です。",
     "containedFiles": "含まれるファイル",

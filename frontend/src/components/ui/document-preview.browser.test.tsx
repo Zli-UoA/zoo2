@@ -33,12 +33,27 @@ it.each([
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(view.container.querySelector("pre")).toBeNull();
   fireEvent.click(screen.getByRole("button"));
+  await screen.findByRole("dialog", {}, { timeout: 10_000 });
+  // Mail with an HTML body opens rendered; the inert text form is one click away.
+  const textButton = await waitFor(
+    () => {
+      const found =
+        screen.queryByRole("button", { name: "テキスト" }) ??
+        screen.getByRole("dialog").querySelector("pre");
+      if (!found) throw new Error("preview not ready");
+      return found;
+    },
+    { timeout: 10_000 },
+  );
+  if (textButton instanceof HTMLButtonElement) {
+    expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
+    fireEvent.click(textButton);
+  }
   await waitFor(
     () => expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toContain(expected),
     { timeout: 10_000 },
   );
   expect(document.querySelector('img[src*="tracking"]')).toBeNull();
-  expect(document.querySelector("iframe")).toBeNull();
 });
 it("opens files inside a ZIP with the same viewer", async () => {
   render(

@@ -441,6 +441,7 @@
     "emptyPreview": "无内容",
     "htmlRendered": "渲染",
     "htmlSource": "源码",
+    "htmlText": "文本",
     "htmlFrameTitle": "HTML 渲染结果",
     "htmlNotice": "脚本、表单、链接以及外部图片、字体和样式均已禁用。",
     "containedFiles": "包含的文件",
