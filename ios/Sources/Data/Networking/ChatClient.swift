@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
@@ -33,6 +34,9 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func appFileURL(id: String) async throws -> URL
     func attachmentData(from url: URL) async throws -> Data
     func attachmentData(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> Data
+    /// タイムラインに出す画像。サーバーの縮小版（`thumbnail_url`）があればそれを取り、デコードした縮小画像を返す。
+    /// 拡大表示・保存は `attachmentData`（原本）を使う。
+    func attachmentPreviewImage(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> UIImage
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
     func readStates(allowCached: Bool) async throws -> [ChannelReadState]
     func observeMessages(channelID: String, receive: @MainActor ([Message]?) -> Void) async throws
@@ -105,6 +109,9 @@ extension ChatClient {
             throw ZooError.rejected(422, "この添付は復号できませんでした。")
         }
         return plaintext
+    }
+    func attachmentPreviewImage(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> UIImage {
+        try await AttachmentThumbnail.image(attachmentData(attachment, channelID: channelID, reload: reload))
     }
     func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) { (try await people(), true) }
     func allPeople() async throws -> [Person] { try await people() }

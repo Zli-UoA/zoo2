@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 final class SyncSession {
@@ -16,6 +17,7 @@ final class SyncSession {
         let attachmentID: String
         let encrypted: Bool
         let reload: Bool
+        var variant: AttachmentVariant = .original
     }
     private struct AttachmentDownload {
         let task: Task<Data, Error>
@@ -71,10 +73,11 @@ final class SyncSession {
     func isRevoked(_ id: String) -> Bool { revokedChannels.contains(id) }
 
     func shareAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool,
+                         variant: AttachmentVariant = .original,
                          fetch: @escaping @MainActor () async throws -> Data) async throws -> Data {
         try check(channelID: channelID, channelVersion: version)
         let key = AttachmentRequest(channelID: channelID, version: version, attachmentID: attachment.id.lowercased(),
-                                    encrypted: attachment.encryptedFileID != nil, reload: reload)
+                                    encrypted: attachment.encryptedFileID != nil, reload: reload, variant: variant)
         let reader = UUID()
         let ongoing = attachmentDownloads[key]
         var download = ongoing ?? AttachmentDownload(task: Task { try await fetch() })
@@ -103,11 +106,13 @@ final class SyncSession {
         }
     }
 
-    func loadAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool) async throws -> Data? {
+    func loadAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool,
+                        variant: AttachmentVariant = .original) async throws -> Data? {
         try check(channelID: channelID, channelVersion: version)
         guard !uncachedChannels.contains(channelID) else { return nil }
         do {
-            let data = try await cache.loadAttachment(attachment, channelID: channelID, version: version, reload: reload, lease: lease)
+            let data = try await cache.loadAttachment(attachment, channelID: channelID, version: version, reload: reload,
+                                                      variant: variant, lease: lease)
             try check(channelID: channelID, channelVersion: version)
             return uncachedChannels.contains(channelID) ? nil : data
         } catch {
@@ -117,16 +122,103 @@ final class SyncSession {
         }
     }
 
-    func storeAttachment(_ data: Data, attachment: MessageAttachment, channelID: String, version: UUID) async throws {
+    func storeAttachment(_ data: Data, attachment: MessageAttachment, channelID: String, version: UUID,
+                         variant: AttachmentVariant = .original) async throws {
         try check(channelID: channelID, channelVersion: version)
         guard !uncachedChannels.contains(channelID) else { return }
         do {
-            try await cache.storeAttachment(data, attachment: attachment, channelID: channelID, version: version, lease: lease)
+            try await cache.storeAttachment(data, attachment: attachment, channelID: channelID, version: version,
+                                            variant: variant, lease: lease)
         } catch {
             try check(channelID: channelID, channelVersion: version)
             guard uncachedChannels.contains(channelID) else { throw error }
         }
         try check(channelID: channelID, channelVersion: version)
+    }
+
+    // MARK: メモリだけのキャッシュ（#945）
+
+    /// タイムラインに出した画像の、デコード済みの縮小画像。会話を開き直したりスクロールで戻ったりするたびに、
+    /// ディスクのデータからデコードし直さない。キーにチャンネルの世代を含めるので、失効（`revokeChannel`）後の
+    /// 世代では使えない。失効・暗号化への切替・`close()`（ログアウト・アカウント切替）では全部捨てる。
+    private let previewImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 200
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    private func previewImageKey(attachmentID: String, channelID: String, version: UUID) -> NSString {
+        "\(channelID)|\(version.uuidString)|\(attachmentID.lowercased())" as NSString
+    }
+
+    func previewImage(attachmentID: String, channelID: String, version: UUID) -> UIImage? {
+        guard active, !revokedChannels.contains(channelID), channelVersion(channelID) == version else { return nil }
+        return previewImages.object(forKey: previewImageKey(attachmentID: attachmentID, channelID: channelID, version: version))
+    }
+
+    func rememberPreviewImage(_ image: UIImage, attachmentID: String, channelID: String, version: UUID) {
+        guard active, !revokedChannels.contains(channelID), channelVersion(channelID) == version else { return }
+        let cost = Int(image.size.width * image.scale) * Int(image.size.height * image.scale) * 4
+        previewImages.setObject(image, forKey: previewImageKey(attachmentID: attachmentID, channelID: channelID, version: version),
+                                cost: cost)
+    }
+
+    /// 復号した暗号化添付の平文。メモリだけに置き、端末のストレージには書かない（Web の
+    /// `decryptedAttachmentCache.ts` と同じ上限）。使うたびに `/url` で閲覧権限を確かめ、拒否されたら消す。
+    /// キーに本文の鍵の ID（`encryptedFileID`）とチャンネルの世代を含め、別の鍵の本文や失効後の世代には出さない。
+    private struct DecryptedEntry { let data: Data }
+    private var decryptedAttachments: [String: DecryptedEntry] = [:]
+    private var decryptedOrder: [String] = []
+    private var decryptedBytes = 0
+    static let decryptedAttachmentMaxBytes = 64 * 1024 * 1024
+    static let decryptedAttachmentMaxEntries = 100
+
+    private func decryptedKey(attachmentID: String, fileID: String, channelID: String, version: UUID) -> String {
+        "\(channelID)|\(version.uuidString)|\(attachmentID.lowercased())|\(fileID)"
+    }
+
+    func decryptedAttachment(attachmentID: String, fileID: String, channelID: String, version: UUID) -> Data? {
+        guard active, !revokedChannels.contains(channelID), channelVersion(channelID) == version else { return nil }
+        let key = decryptedKey(attachmentID: attachmentID, fileID: fileID, channelID: channelID, version: version)
+        guard let entry = decryptedAttachments[key] else { return nil }
+        decryptedOrder.removeAll { $0 == key }
+        decryptedOrder.append(key)
+        return entry.data
+    }
+
+    func rememberDecryptedAttachment(_ data: Data, attachmentID: String, fileID: String, channelID: String, version: UUID) {
+        guard active, !revokedChannels.contains(channelID), channelVersion(channelID) == version,
+              data.count <= Self.decryptedAttachmentMaxBytes else { return }
+        let key = decryptedKey(attachmentID: attachmentID, fileID: fileID, channelID: channelID, version: version)
+        if let previous = decryptedAttachments.removeValue(forKey: key) {
+            decryptedBytes -= previous.data.count
+            decryptedOrder.removeAll { $0 == key }
+        }
+        decryptedAttachments[key] = DecryptedEntry(data: data)
+        decryptedOrder.append(key)
+        decryptedBytes += data.count
+        while decryptedBytes > Self.decryptedAttachmentMaxBytes || decryptedOrder.count > Self.decryptedAttachmentMaxEntries,
+              let oldest = decryptedOrder.first {
+            decryptedOrder.removeFirst()
+            if let removed = decryptedAttachments.removeValue(forKey: oldest) { decryptedBytes -= removed.data.count }
+        }
+    }
+
+    /// 閲覧権限を失った 1 つの添付の平文を消す（どの鍵・世代のものも）。
+    func forgetDecryptedAttachment(attachmentID: String) {
+        let marker = "|\(attachmentID.lowercased())|"
+        for key in decryptedOrder where key.contains(marker) {
+            if let removed = decryptedAttachments.removeValue(forKey: key) { decryptedBytes -= removed.data.count }
+        }
+        decryptedOrder.removeAll { decryptedAttachments[$0] == nil }
+    }
+
+    private func forgetMemoryAttachments() {
+        previewImages.removeAllObjects()
+        decryptedAttachments.removeAll()
+        decryptedOrder.removeAll()
+        decryptedBytes = 0
     }
 
     func rememberChannels(_ channels: [Channel]) {
@@ -185,6 +277,7 @@ final class SyncSession {
         try check()
         guard channelVersion(id) == version else { throw CancellationError() }
         guard uncachedChannels.insert(id).inserted else { return revocationVersion }
+        forgetMemoryAttachments()
         onChannelEncrypted?(id)
         revocationVersion = UUID()
         let previous = channelRevocation
@@ -205,6 +298,7 @@ final class SyncSession {
     func revokeChannel(_ id: String, retaining channel: Channel? = nil) async throws -> UUID {
         try check()
         revokedChannels.insert(id)
+        forgetMemoryAttachments()
         for key in attachmentDownloads.keys.filter({ $0.channelID == id }) {
             attachmentDownloads.removeValue(forKey: key)?.task.cancel()
         }
@@ -259,6 +353,7 @@ final class SyncSession {
         active = false
         for download in attachmentDownloads.values { download.task.cancel() }
         attachmentDownloads.removeAll()
+        forgetMemoryAttachments()
         onChannelRevoked = nil
         onChannelAuthorized = nil
         onChannelEncrypted = nil

@@ -273,7 +273,7 @@ actor SyncCache {
     }
 
     func loadAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID,
-                        reload: Bool, lease: SyncLease) throws -> Data? {
+                        reload: Bool, variant: AttachmentVariant = .original, lease: SyncLease) throws -> Data? {
         try check(lease)
         try checkChannel(channelID, version: version, lease: lease)
         guard let attachmentFiles else { return nil }
@@ -283,17 +283,18 @@ actor SyncCache {
             return nil
         }
         // キャッシュがOSに消された場合や読み出せない場合は、通常の取得へ戻す。
-        return try? attachmentFiles.load(attachment, account: lease.account, channelID: channelID, namespace: namespace)
+        return try? attachmentFiles.load(attachment, account: lease.account, channelID: channelID, namespace: namespace, variant: variant)
     }
 
     func storeAttachment(_ data: Data, attachment: MessageAttachment, channelID: String,
-                         version: UUID, lease: SyncLease) throws {
+                         version: UUID, variant: AttachmentVariant = .original, lease: SyncLease) throws {
         try check(lease)
         try checkChannel(channelID, version: version, lease: lease)
         guard let attachmentFiles else { return }
         guard let namespace = try? attachmentNamespace(channelID: channelID, version: version, lease: lease) else { return }
         // 空き容量不足でも、通信で取得した添付の表示は継続する。
-        try? attachmentFiles.store(data, attachment: attachment, account: lease.account, channelID: channelID, namespace: namespace)
+        try? attachmentFiles.store(data, attachment: attachment, account: lease.account, channelID: channelID, namespace: namespace,
+                                   variant: variant)
     }
 
     private func attachmentNamespace(channelID: String, version: UUID, lease: SyncLease) throws -> String {

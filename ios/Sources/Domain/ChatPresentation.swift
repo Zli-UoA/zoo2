@@ -94,7 +94,10 @@ extension MessageAttachment {
 
 struct AttachmentDownload: Decodable, Sendable {
     let download_url: String
+    /// 長辺の大きい画像の、サーバーが作った WebP の縮小版（ないこともある）。タイムラインの表示に使う。
+    var thumbnail_url: String? = nil
     var url: URL? { DisplayEmoji.assetURL(download_url) }
+    var thumbnailURL: URL? { thumbnail_url.flatMap { DisplayEmoji.assetURL($0) } }
 }
 
 enum MessageTimeline {
