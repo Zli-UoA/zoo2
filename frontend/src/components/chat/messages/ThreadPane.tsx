@@ -42,6 +42,7 @@ import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
 type ThreadListProps = {
   calendar: ReturnType<typeof useLocalCalendar>;
   onPositionRestored: (scroll: HTMLElement) => void;
+  rootId: string;
   firstReplyId: string | undefined;
   lastReplyId: string | undefined;
   children: ReactNode;
@@ -64,12 +65,18 @@ class ThreadMessageList extends Component<ThreadListProps> {
     const maxScroll = scroll.scrollHeight - scroll.clientHeight;
     if (!prepended && maxScroll > 0 && scroll.scrollTop <= 0) return "top";
     if (maxScroll - scroll.scrollTop <= 1) return "bottom";
-    const top = scroll.getBoundingClientRect().top;
+    const { top, bottom } = scroll.getBoundingClientRect();
+    let visibleRoot: ThreadAnchor | null = null;
     for (const row of list.children) {
       const bounds = row.getBoundingClientRect();
-      if (bounds.bottom > top) return { row, offset: bounds.top - top };
+      if (bounds.bottom <= top) continue;
+      if (bounds.top >= bottom) break;
+      const anchor = { row, offset: bounds.top - top };
+      // 古い返信は親の直後に入る。親と返信が両方見えていれば、返信の位置を保つ。
+      if (!prepended || row.getAttribute("data-message-id") !== previous.rootId) return anchor;
+      visibleRoot = anchor;
     }
-    return null;
+    return visibleRoot;
   }
 
   componentDidUpdate(_previous: ThreadListProps, _state: unknown, anchor: ThreadAnchor | null) {
@@ -324,6 +331,7 @@ export function ThreadPane({
   const calendar = useLocalCalendar();
   const scrollRef = useRef<HTMLDivElement>(null);
   const firstReplyRef = useRef<HTMLDivElement>(null);
+  const requestedBeforeRef = useRef<string | undefined>(undefined);
   const hasTargetInReplies = Boolean(
     targetMessageId && replies.some((reply) => reply.id === targetMessageId),
   );
@@ -350,6 +358,7 @@ export function ThreadPane({
   useLayoutEffect(() => {
     if (prevRootIdRef.current !== root.id) {
       prevRootIdRef.current = root.id;
+      requestedBeforeRef.current = undefined;
       restoredScrollTop.current = null;
       savedScrollTopRef.current = null;
       scrolledTarget.current = undefined;
@@ -577,17 +586,23 @@ export function ThreadPane({
           if (!isActive || element.clientHeight <= 0) return;
           const previousTop = savedScrollTopRef.current;
           savedScrollTopRef.current = element.scrollTop;
-          if (element.scrollTop !== restoredScrollTop.current) {
-            restoredScrollTop.current = null;
-            updateBottomPosition(element);
-          }
-          // 長い親の冒頭まで戻らなくても、最初の返信に近づいたときに古い返信を読み足す。
+          if (element.scrollTop === restoredScrollTop.current) return;
+          restoredScrollTop.current = null;
+          updateBottomPosition(element);
+
+          // 返信リンクで読み込み範囲内から始めても、上にスクロールしたら一度だけ読み足す。
           const firstReply = firstReplyRef.current;
-          if (hasOlder && !isLoadingOlder && onLoadOlder && firstReply) {
-            const loadAt = firstReply.offsetTop - element.offsetTop + 48;
-            if (element.scrollTop <= loadAt && (previousTop === null || previousTop > loadAt)) {
-              onLoadOlder();
-            }
+          if (!firstReply || !hasOlder || !onLoadOlder) return;
+          const loadAt = firstReply.offsetTop - element.offsetTop + 48;
+          if (element.scrollTop > loadAt) {
+            requestedBeforeRef.current = undefined;
+          } else if (
+            !isLoadingOlder &&
+            requestedBeforeRef.current !== firstReplyId &&
+            (previousTop === null || previousTop > element.scrollTop)
+          ) {
+            requestedBeforeRef.current = firstReplyId;
+            onLoadOlder();
           }
         }}
       >
@@ -596,6 +611,7 @@ export function ThreadPane({
         ) : null}
         <ThreadMessageList
           key={root.id}
+          rootId={root.id}
           calendar={calendar}
           onPositionRestored={(element) => {
             // 復元による scroll イベントで、停止中の末尾追従を再開しない。

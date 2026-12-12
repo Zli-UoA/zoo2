@@ -96,6 +96,48 @@ it.each([390, 1280])("幅 %ipx で親と返信を一緒にスクロールでき�
   );
 });
 
+it.each(["返信リンク", "末尾"])(
+  "%sから上にスクロールすると古い返信を一度だけ読み込み、親の末尾が見えていても返信の位置を保つ",
+  async (start) => {
+    await page.viewport(1280, 640);
+    const root = message({ content: "親メッセージ\n".repeat(8) });
+    const replies = Array.from({ length: 80 }, (_, i) =>
+      message({ id: String(i), parent_id: root.id, content: `返信 ${i}` }),
+    );
+    const onLoadOlder = vi.fn();
+    const targetMessageId = start === "返信リンク" ? "40" : undefined;
+    const pane = (items: FeedMessage[]) => (
+      <LocaleProvider>
+        <div style={{ display: "flex", height: 640 }}>
+          <ThreadPane {...paneProps({ root, replies: items, targetMessageId, onLoadOlder })} />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(pane(replies.slice(40)));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    const first = scroll.querySelector<HTMLElement>('[data-message-id="40"]')!;
+    const offset = () => first.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    // リンク先への位置合わせが終わるまで待つ。
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    fireEvent.scroll(scroll);
+    if (targetMessageId) expect(Math.abs(offset())).toBeLessThanOrEqual(1);
+    else expect(offset()).toBeLessThan(-48);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    scroll.scrollTop += offset() - 8;
+    fireEvent.scroll(scroll);
+    scroll.scrollTop -= 4;
+    fireEvent.scroll(scroll);
+    expect(onLoadOlder).toHaveBeenCalledOnce();
+    const before = offset();
+    expect(before).toBeGreaterThan(0);
+    view.rerender(pane(replies));
+    expect(Math.abs(offset() - before)).toBeLessThanOrEqual(0.5);
+    fireEvent.scroll(scroll);
+    expect(onLoadOlder).toHaveBeenCalledOnce();
+  },
+);
+
 it("regroups replies when a time zone change puts midnight between them", async () => {
   const replies = [
     message({ id: "r1", created_at: "2026-10-19T14:59:00Z" }),
