@@ -48,3 +48,9 @@ it("keeps the page background and language set on <html> and <body>", () => {
   expect(doc).toContain('class="m"');
   expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<html"));
 });
+it("skips root attributes with names the DOM cannot set instead of failing", () => {
+  const doc = sandboxedHtmlDocument('<html =x lang="ja"><body =y style="color:red"><p>x</p>');
+  expect(doc).toContain('style="color:red"');
+  expect(doc).toContain('lang="ja"');
+  expect(doc).toContain("<p>x</p>");
+});

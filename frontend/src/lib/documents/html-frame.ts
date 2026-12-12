@@ -31,7 +31,13 @@ export function sandboxedHtmlDocument(html: string): string {
 }
 
 function copyAttributes(from: Element, to: Element) {
-  for (const { name, value } of Array.from(from.attributes)) to.setAttribute(name, value);
+  for (const { name, value } of Array.from(from.attributes)) {
+    try {
+      to.setAttribute(name, value);
+    } catch {
+      // The HTML parser accepts names (such as one starting with "=") that setAttribute rejects.
+    }
+  }
 }
 
 /** `querySelectorAll` skips `<template>` content, so recurse into it (inner templates first). */
