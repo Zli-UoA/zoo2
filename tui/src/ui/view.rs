@@ -1063,36 +1063,48 @@ fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
             DIM,
         )],
         Listing::Loaded(shortcuts) => {
-            // 選択中の項目が枠の中に残るように、案内が折り返す行も数えて出す行数を決め、項目は 1 行に
-            // 切り詰める。
+            // 選択中の項目が枠の中に残るように、案内が折り返す行も数えて出す行数を決める。選択中の
+            // 項目は App 名と操作名を別の行にし（長い App 名で操作名が隠れないように）、ほかの項目は
+            // 1 行に切り詰める。
             let room = usize::from(frame.area().height)
                 .saturating_sub(2 + footer.len())
                 .max(1);
             let index = picker.index.min(shortcuts.len() - 1);
-            let first = index.saturating_sub(room - 1);
-            shortcuts
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(room)
-                .map(|(i, shortcut)| {
-                    let selected = i == index;
-                    Line::styled(
-                        format!(
-                            "{}{}: {}",
-                            if selected { "▶ " } else { "  " },
-                            sanitize_display(&shortcut.app_name),
-                            sanitize_display(&shortcut.name)
-                        ),
-                        if selected {
-                            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::new()
-                        },
-                    )
-                })
-                .map(|line| timeline::wrap(line, inner).swap_remove(0))
-                .collect()
+            let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+            let current = &shortcuts[index];
+            let app_name = sanitize_display(&current.app_name);
+            let name = sanitize_display(&current.name);
+            let mut selected = if room >= 2 {
+                vec![
+                    Line::styled(truncate_width(&format!("▶ {app_name}:"), inner), style),
+                    Line::styled(truncate_width(&format!("    {name}"), inner), style),
+                ]
+            } else {
+                vec![Line::styled(
+                    truncate_width(&format!("▶ {name}  {app_name}"), inner),
+                    style,
+                )]
+            };
+            let others = room.saturating_sub(selected.len()).min(shortcuts.len() - 1);
+            let first = index
+                .saturating_sub(others)
+                .min(shortcuts.len() - 1 - others);
+            let mut lines = Vec::new();
+            for (i, shortcut) in shortcuts.iter().enumerate().skip(first).take(others + 1) {
+                if i == index {
+                    lines.append(&mut selected);
+                    continue;
+                }
+                lines.push(Line::raw(truncate_width(
+                    &format!(
+                        "  {}: {}",
+                        sanitize_display(&shortcut.app_name),
+                        sanitize_display(&shortcut.name)
+                    ),
+                    inner,
+                )));
+            }
+            lines
         }
     };
     lines.extend(footer);
@@ -2451,16 +2463,39 @@ mod tests {
             for (width, height) in [(30, 10), (40, 24)] {
                 let screen = render_sized(&mut app, width, height);
                 // 最後の行（操作の案内）が見えれば、その前の App に渡すものの案内も最後まで出ている。
-                for expected in [
-                    format!("▶ App{}:", index + 1),
-                    "本文は渡しません".into(),
-                    "Esc: 閉じる".into(),
-                ] {
+                // 1 行しか使えなければ、選択中の項目は操作名から出す。
+                let selected = if height == 10 {
+                    format!("▶ s{}_", index + 1)
+                } else {
+                    format!("▶ App{}:", index + 1)
+                };
+                for expected in [selected, "本文は渡しません".into(), "Esc: 閉じる".into()]
+                {
                     assert!(
                         screen.contains(&expected),
                         "{width}x{height} で {expected} が見えない:\n{screen}"
                     );
                 }
+            }
+        }
+        // 長い App 名でも、選択中の操作名は別の行に出す。
+        let long: Vec<_> = ["保存", "削除"]
+            .into_iter()
+            .map(|name| MessageShortcut {
+                app_id: "a".into(),
+                app_name: "とても長い名前のアプリですよ本当に".into(),
+                name: name.into(),
+            })
+            .collect();
+        for (index, expected) in ["保存", "削除"].into_iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(long.clone(), index));
+            for (width, height) in [(32, 24), (30, 10)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&format!("    {expected}"))
+                        || screen.contains(&format!("▶ {expected}")),
+                    "{width}x{height} で {expected} が見えない:\n{screen}"
+                );
             }
         }
         // App に渡すものを案内する。

@@ -12,8 +12,26 @@ use super::{ApiClient, segment};
 
 /// コマンド・ショートカット・部品の操作の POST の期限。サーバーはイベントを積むだけで、App の応答は
 /// 待たない（数件の主キー参照と挿入）ので、10 秒の読み取りの上限に、書き込みの余裕を足した値にする。
+/// 認証の準備（トークンの更新）から応答の本文を読み終えるまでを、この 1 つの期限に入れる。送ったあとに
 /// 期限を過ぎても、サーバーでは実行されていることがある。
 const APP_INVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 認証の準備（トークンの更新など）が期限までに終わらず、要求を送らなかった。App では実行されていない。
+#[derive(Debug, thiserror::Error)]
+#[error("認証の準備が期限までに終わらず、送りませんでした")]
+pub struct NotSent;
+
+/// Web の `String.prototype.trim` と `\s` が空白とみなす文字（ECMAScript の WhiteSpace と
+/// LineTerminator）。Rust の `char::is_whitespace` との違いは、U+FEFF（BOM）を含み、U+0085 を含まない
+/// こと。コマンドの判定を Web とそろえるために使う。
+pub fn is_web_whitespace(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// Web の `String.prototype.trim` と同じく、前後の空白を除く。
+pub fn trim_like_web(text: &str) -> &str {
+    text.trim_matches(is_web_whitespace)
+}
 
 /// `GET /api/apps/commands?channel_id=` の 1 件。同じ名前のコマンドが複数の App にあれば、App ごとに並ぶ。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -91,9 +109,10 @@ fn valid_locale(locale: &str) -> bool {
 }
 
 /// 本文が App のコマンド（`/名前 引数`）なら、名前と引数を返す。Web の `MessagePane` の `runCommand`
-/// （`^/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$`）と同じ判定で、前後の空白は除いてから見る。
+/// （`^/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$`）と同じ判定で、前後の空白は除いてから見る。空白は
+/// Web と同じもの（[`is_web_whitespace`]。先頭の BOM も除く）。
 pub fn parse_app_command(content: &str) -> Option<(&str, &str)> {
-    let rest = content.trim().strip_prefix('/')?;
+    let rest = trim_like_web(content).strip_prefix('/')?;
     let end = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .unwrap_or(rest.len());
@@ -102,19 +121,29 @@ pub fn parse_app_command(content: &str) -> Option<(&str, &str)> {
         return None;
     }
     // 名前の直後は、終わりか空白だけ（`/a.b` や `/a/b` はコマンドではない）。
-    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+    if !after.is_empty() && !after.starts_with(is_web_whitespace) {
         return None;
     }
-    Some((name, after.trim_start()))
+    Some((name, after.trim_start_matches(is_web_whitespace)))
+}
+
+/// 一覧の取得の期限。読み取りの 10 秒の上限（`ApiClient::send`）は要求を送ってからにしか掛からない
+/// ので、認証の準備も含めて同じ 10 秒にする。
+const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn within_list_timeout<T>(fetch: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(LIST_TIMEOUT, fetch)
+        .await
+        .map_err(|_| anyhow::anyhow!("一覧の取得が期限までに終わりませんでした"))?
 }
 
 impl ApiClient {
     /// このチャンネルで実行できるコマンド（`GET /api/apps/commands`）。
     pub async fn app_commands(&self, channel_id: &str) -> Result<Vec<AppCommand>> {
-        self.get(&format!(
+        within_list_timeout(self.get(&format!(
             "/api/apps/commands?channel_id={}",
             segment(channel_id)
-        ))
+        )))
         .await
     }
 
@@ -130,11 +159,7 @@ impl ApiClient {
         let mut body = json!({ "channel_id": channel_id, "text": text });
         context.extend(&mut body);
         let path = format!("/api/apps/commands/{}", segment(name));
-        Ok(self
-            .send_with_timeout(Method::POST, &path, Some(body), Some(APP_INVOKE_TIMEOUT))
-            .await?
-            .json()
-            .await?)
+        self.post_within(&path, body, APP_INVOKE_TIMEOUT).await
     }
 
     /// App を指定してコマンドを実行する（`POST /api/apps/{id}/invoke` の `command`）。同じ名前のコマンドが
@@ -162,7 +187,7 @@ impl ApiClient {
 
     /// 承認済みの App のメッセージのショートカット（`GET /api/apps`）。App 名、名前の順に並べる。
     pub async fn message_shortcuts(&self) -> Result<Vec<MessageShortcut>> {
-        let apps: Vec<Value> = self.get("/api/apps").await?;
+        let apps: Vec<Value> = within_list_timeout(self.get("/api/apps")).await?;
         let mut shortcuts: Vec<MessageShortcut> = apps
             .iter()
             .filter(|app| app["status"] == "installed")
@@ -243,11 +268,34 @@ impl ApiClient {
     ) -> Result<Value> {
         context.extend(&mut body);
         let path = format!("/api/apps/{}/invoke", segment(app_id));
-        Ok(self
-            .send_with_timeout(Method::POST, &path, Some(body), Some(APP_INVOKE_TIMEOUT))
-            .await?
-            .json()
-            .await?)
+        self.post_within(&path, body, APP_INVOKE_TIMEOUT).await
+    }
+
+    /// 認証の準備から応答の本文を読み終えるまでを、`timeout` の 1 つの期限で POST する。送る前に期限を
+    /// 過ぎたら [`NotSent`]（実行されていない）。送ったあとの期限切れは reqwest のタイムアウト
+    /// （実行されたかもしれない）。トークンの更新は、呼び出し側を取り消しても続く（`TokenManager`）。
+    async fn post_within(
+        &self,
+        path: &str,
+        body: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let request = self
+            .http
+            .request(Method::POST, format!("{}{path}", self.base_url))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&body);
+        let request = tokio::time::timeout_at(deadline, self.credentials.apply(request))
+            .await
+            .map_err(|_| NotSent)??;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(NotSent.into());
+        }
+        let response =
+            crate::http::error_for_status(request.timeout(remaining).send().await?).await?;
+        Ok(response.json().await?)
     }
 }
 
@@ -259,7 +307,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::http::{ApiError, Credentials};
+    use crate::http::{ApiError, BearerSource, Credentials};
 
     fn client(server: &MockServer) -> ApiClient {
         ApiClient::new(
@@ -444,5 +492,88 @@ mod tests {
         api.invoke_message_shortcut(&shortcuts[2], "c1", "m1", &context())
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn web_whitespace_matches_the_web_client() {
+        // 先頭の BOM（貼り付けで入る）は、Web の trim と同じく除く。
+        assert_eq!(
+            parse_app_command("\u{feff}/remind 明日"),
+            Some(("remind", "明日"))
+        );
+        assert_eq!(
+            parse_app_command("/remind\u{feff}明日\u{3000}"),
+            Some(("remind", "明日"))
+        );
+        // U+0085 は Web の空白ではないので、名前の直後にあればコマンドではない。
+        assert_eq!(parse_app_command("/remind\u{85}明日"), None);
+        assert_eq!(trim_like_web("\u{feff} x \u{a0}"), "x");
+    }
+
+    /// 認証の準備が終わらないトークン。
+    struct SlowBearer;
+
+    impl BearerSource for SlowBearer {
+        fn bearer(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_deadline_includes_waiting_for_credentials() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "e"})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(SlowBearer)),
+        );
+        let started = std::time::Instant::now();
+        let err = api
+            .post_within(
+                "/api/apps/commands/remind",
+                json!({}),
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<NotSent>().is_some(), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_slow_response_counts_against_the_same_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"event_id": "e"}))
+                    .set_delay(std::time::Duration::from_secs(10)),
+            )
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let err = api
+            .post_within(
+                "/api/apps/commands/remind",
+                json!({}),
+                std::time::Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<NotSent>().is_none());
+        assert!(
+            err.chain().any(|cause| cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)),
+            "{err:?}"
+        );
     }
 }

@@ -10,7 +10,10 @@ use crate::http::{Credentials, TokenPersistenceReport, error_for_status};
 
 mod apps;
 mod e2ee;
-pub use apps::{AppClientContext, AppCommand, MessageShortcut, parse_app_command};
+pub use apps::{
+    AppClientContext, AppCommand, MessageShortcut, NotSent, is_web_whitespace, parse_app_command,
+    trim_like_web,
+};
 pub use e2ee::{
     DeviceTarget, KEYS_CLAIM_BATCH, REAUTH_HEADER, TO_DEVICE_BATCH, json_u64, stale_epoch,
     stale_revision,

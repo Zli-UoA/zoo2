@@ -11,7 +11,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::{sync::mpsc, task::JoinHandle};
-use zoo2_client_core::api::{AppClientContext, AppCommand, MessageShortcut, parse_app_command};
+use zoo2_client_core::api::{
+    AppClientContext, AppCommand, MessageShortcut, NotSent, parse_app_command, trim_like_web,
+};
 
 use super::{
     App, AppEvent, ChannelEncryption, FormatUndo, Mode, Target, composer_with_lines, e2ee_chat,
@@ -239,6 +241,10 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
         match key.code {
+            // 読み込み中の Enter は送らない（書きかけの `/名前` を投稿しない）。Esc で閉じれば送れる。
+            KeyCode::Enter if plain && menu.listing == Listing::Loading => {
+                self.notify("コマンドを読み込んでいます。送るときは Esc で補完を閉じてから Enter を押してください");
+            }
             KeyCode::Esc => {
                 // 閉じたら、進行中の一覧の取得も中断する（入力モードは抜けない）。
                 menu.dismissed = true;
@@ -321,7 +327,7 @@ impl App {
     fn take_command_choice(&mut self, content: &str) -> Option<CommandChoice> {
         let choice = self.command_choice.take()?;
         (self.current.as_deref() == Some(choice.channel_id.as_str())
-            && choice.matches(content.trim()))
+            && choice.matches(trim_like_web(content)))
         .then_some(choice)
     }
 
@@ -501,6 +507,9 @@ impl App {
                         Ok(_) => {
                             format!("{} の {} を実行しました", shortcut.app_name, shortcut.name)
                         }
+                        Err(err) if err.downcast_ref::<NotSent>().is_some() => {
+                            not_sent_reason(&format!("{} の {}", shortcut.app_name, shortcut.name))
+                        }
                         Err(err) if is_timeout(&err) => format!(
                             "{} の {} の応答がなく、実行されたかもしれません。確かめてからやり直してください",
                             shortcut.app_name, shortcut.name
@@ -591,6 +600,11 @@ fn is_timeout(err: &anyhow::Error) -> bool {
     })
 }
 
+/// 認証の準備が期限までに終わらず、送らなかったときの理由（App では実行されていない）。
+fn not_sent_reason(what: &str) -> String {
+    format!("{what} は送れませんでした（認証の準備が間に合いませんでした。まだ実行されていません）")
+}
+
 /// コマンドの実行が期限を過ぎたときの理由。狭い端末の状態欄でも、下書きの戻し方と一緒に読める
 /// 長さにする。
 pub(in crate::ui) fn timeout_reason(name: &str) -> String {
@@ -599,6 +613,9 @@ pub(in crate::ui) fn timeout_reason(name: &str) -> String {
 
 /// コマンドの失敗の理由。下書きを戻す案内は、戻した先（入力欄か保存）に合わせて `RestoreDraft` で足す。
 fn command_failure_reason(name: &str, err: &anyhow::Error) -> String {
+    if err.downcast_ref::<NotSent>().is_some() {
+        return not_sent_reason(&format!("/{name}"));
+    }
     if is_timeout(err) {
         return timeout_reason(name);
     }
@@ -1383,6 +1400,85 @@ mod tests {
         )));
         assert_eq!(app.composer.cursor().0, 1, "キャレットは次の行へ動く");
         assert!(app.composer.selection_range().is_some(), "本文を選択する");
+    }
+
+    #[tokio::test]
+    async fn enter_while_loading_does_not_post_the_partial_command() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/commands"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(commands_body())
+                    .set_delay(Duration::from_secs(30)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/rem"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": "x"})))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/rem");
+        assert_eq!(app.command_menu.as_ref().unwrap().listing, Listing::Loading);
+        app.on_terminal_event(key(KeyCode::Enter));
+        // 読み込み中は送らず、書きかけを残す。
+        assert_eq!(app.composer.lines(), ["/rem"]);
+        assert!(app.notice.as_ref().unwrap().0.contains("Esc"));
+        // Esc で閉じれば送れる（このチャンネルに無いコマンドなので、普通の投稿になる）。
+        app.on_terminal_event(key(KeyCode::Esc));
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(app.composer.is_empty());
+        let event = next_event(&mut rx).await;
+        assert!(
+            matches!(&event, AppEvent::CommandNotFound { .. }),
+            "{event:?}"
+        );
+    }
+
+    #[test]
+    fn not_sent_is_reported_as_not_executed() {
+        let reason = command_failure_reason("remind", &anyhow::Error::new(NotSent));
+        assert!(reason.contains("まだ実行されていません"), "{reason}");
+        assert!(!reason.contains("実行されたかもしれません"), "{reason}");
+    }
+
+    #[test]
+    fn a_leading_bom_keeps_the_chosen_app() {
+        let mut choice = CommandChoice {
+            channel_id: "c1".into(),
+            command: AppCommand {
+                app_id: "a2".into(),
+                app_name: "Zoo Bot".into(),
+                name: "remind".into(),
+            },
+        };
+        assert!(choice.matches(trim_like_web("\u{feff}/remind 明日")));
+        choice.command.name = "x".into();
+        assert!(!choice.matches(trim_like_web("\u{feff}/remind 明日")));
+    }
+
+    #[tokio::test]
+    async fn a_pasted_bom_still_runs_the_command() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/remind"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "e"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.on_paste("\u{feff}/remind 明日");
+        app.on_terminal_event(key(KeyCode::Enter));
+        let AppEvent::Notice(notice) = next_event(&mut rx).await else {
+            panic!("実行の通知が届く");
+        };
+        assert_eq!(notice, "/remind を実行しました");
+        let sent = requests(&server).await;
+        assert_eq!(sent.last().unwrap().2["text"], "明日");
     }
 
     #[tokio::test]
