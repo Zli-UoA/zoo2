@@ -247,9 +247,11 @@ export function EncryptedMessageAttachments({
       ) : null}
       {files.length > 0 ? (
         <ul className="flex flex-col gap-1.5">
-          {files.map(({ info, blocked }) => (
-            <li key={info.attachment_id}>
-              <EncryptedFileCard attachment={info} blocked={blocked} />
+          {files.map(({ info, blocked, sensitive }) => (
+            <li key={`${info.attachment_id}:${sensitive}`}>
+              <SensitiveMedia sensitive={sensitive} className="w-full">
+                <EncryptedFileCard attachment={info} blocked={blocked} />
+              </SensitiveMedia>
             </li>
           ))}
         </ul>
@@ -263,8 +265,13 @@ function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
   const deferred = mediaPreviewKind(attachment.mimetype, attachment.name) !== "image";
   const [requested, setRequested] = useState(false);
   const { state, url, retry } = useDecryptedAttachment(attachment, !deferred || requested);
+  // 「再試行」は明示的な取得要求として扱う（行を再表示して `requested` が戻っていても取得に進む）。
+  const retryRequested = () => {
+    setRequested(true);
+    retry();
+  };
   if (state.status === "error") {
-    return <EncryptedFileCard attachment={attachment} failed onRetry={retry} />;
+    return <EncryptedFileCard attachment={attachment} failed onRetry={retryRequested} />;
   }
   return (
     <MediaPreview
@@ -276,7 +283,7 @@ function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
       loading={state.status === "loading"}
       deferred={deferred && state.status === "idle"}
       onOpen={() => setRequested(true)}
-      onRetry={retry}
+      onRetry={retryRequested}
       footer={
         state.status === "ready" ? (
           <EncryptedDownloadButton attachment={attachment} blob={state.blob} showLabel />

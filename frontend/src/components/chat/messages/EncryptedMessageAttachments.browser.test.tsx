@@ -166,7 +166,9 @@ it("retries a PDF preview after decryption fails and downloads the cached result
     .mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" }));
   render(view(loader, [{ ...attachment(), name: "report.pdf", mimetype: "application/pdf" }]));
   // プレビューを開くまで取得しない。
-  const open = await screen.findByRole("button", { name: /report\.pdf/ });
+  const open = await screen.findByRole("button", {
+    name: /report\.pdf.*プレビュー|Preview.*report\.pdf/,
+  });
   expect(loader).not.toHaveBeenCalled();
   open.click();
   const retry = await screen.findByRole("button", { name: /再試行|Retry/ });
@@ -199,7 +201,9 @@ it("does not fetch a PDF, video or audio until the preview is opened", async () 
 it("fetches a deferred attachment when its preview is opened", async () => {
   const loader = vi.fn(async (info: AttachmentInfo) => new Blob(["x"], { type: info.mimetype }));
   render(view(loader, [{ ...attachment(), name: "clip.mp4", mimetype: "video/mp4", size: 1 }]));
-  const open = await screen.findByRole("button", { name: /clip\.mp4/ });
+  const open = await screen.findByRole("button", {
+    name: /clip\.mp4.*プレビュー|Preview.*clip\.mp4/,
+  });
   expect(loader).not.toHaveBeenCalled();
   open.click();
   await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
@@ -214,4 +218,36 @@ it("keeps a PDF over the preview limit as a download without fetching it", async
   );
   expect(await screen.findByText("big.pdf")).toBeVisible();
   expect(loader).not.toHaveBeenCalled();
+});
+
+it("keeps an over-limit sensitive PDF hidden behind the sensitive cover", async () => {
+  const loader = vi.fn(async () => new Blob(["x"]));
+  const info = {
+    ...attachment(),
+    name: "big.pdf",
+    mimetype: "application/pdf",
+    size: 13 * 1024 * 1024,
+  };
+  render(view(loader, [info], [{ id: info.attachment_id, is_sensitive: true } as AttachmentRow]));
+  expect(await screen.findByRole("button", { expanded: false })).toBeVisible();
+  expect(screen.queryByText("big.pdf")).toBeNull();
+  expect(loader).not.toHaveBeenCalled();
+});
+
+it("retries a remembered decryption failure on the first press after the row is shown again", async () => {
+  const loader = vi
+    .fn<(info: AttachmentInfo) => Promise<Blob>>()
+    .mockRejectedValueOnce(new EncryptedAttachmentError("decrypt"))
+    .mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" }));
+  const pdf = { ...attachment(), name: "again.pdf", mimetype: "application/pdf" };
+  const first = render(view(loader, [pdf]));
+  (
+    await screen.findByRole("button", { name: /again\.pdf.*プレビュー|Preview.*again\.pdf/ })
+  ).click();
+  await screen.findByRole("button", { name: /再試行|Retry/ });
+  // 行が画面外に出て戻る（再マウント）と、失敗の記憶から「再試行」が出る。
+  first.unmount();
+  render(view(loader, [pdf]));
+  (await screen.findByRole("button", { name: /再試行|Retry/ })).click();
+  await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
 });
