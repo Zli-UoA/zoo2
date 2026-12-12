@@ -32,6 +32,13 @@ test.describe("ログイン不要の案内ページ", () => {
       "「フォロワー限定」の本文は、URLだけでは取得できません",
     );
     await expect(page.locator("#account")).toContainText("返信先のサーバーにも届きます");
+    await expect(page.locator("#account")).toContainText(
+      "「連合なし」「ローカルのみ」「フォロワー限定」",
+    );
+    await expect(page.locator("#account")).toContainText(
+      "フォロワー以外の人もログインせずに画像を閲覧できます",
+    );
+    await expect(page.locator("#account")).toContainText("発行から最長15分間");
     await expect(page.locator("#integrations")).toContainText("リンクのプレビューを読み込む");
     await expect(page.locator("#diagnostics")).toContainText("データ同期の異常");
     for (const service of ["APNs", "FCM", "ブラウザーが指定したプッシュ配信サービス"]) {
@@ -92,6 +99,7 @@ test.describe("案内ページの表示言語", () => {
       await expect(page.getByRole("main")).toHaveAttribute("lang", locale);
       await expect(page).toHaveTitle(`${info.draftTitle} | Zoo`);
       await expect(page.getByRole("navigation", { name: info.contents })).toContainText(info.calls);
+      await expect(page.locator("#account")).toContainText(info.imageExpiry);
       await expect(page.locator("#calls")).toContainText(info.android);
       await expect(page.locator("#integrations")).toContainText(e2ee.loadPreviews);
       await expect(page.locator("#retention")).toContainText(info.notes);

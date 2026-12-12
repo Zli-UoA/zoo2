@@ -191,6 +191,15 @@ export function PrivacyPage() {
             })}
           </p>
           <p>{t("publicInfo.delivery", { federation, followers })}</p>
+          <h3 className="pt-2 font-semibold">{t("publicInfo.homeImages")}</h3>
+          <p>
+            {t("publicInfo.imageAccess", {
+              off: t("home.federationOff"),
+              local: t("home.visibility.local"),
+              followers,
+            })}
+          </p>
+          <p>{t("publicInfo.imageExpiry")}</p>
         </>
       ),
     },
