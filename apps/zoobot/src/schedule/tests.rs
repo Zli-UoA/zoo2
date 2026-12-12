@@ -1805,6 +1805,15 @@ fn body_then_datetime_matches_datetime_alone() {
         "10〜夕方",
         "10時〜夜",
         "10〜明日",
+        "毎日9時と夕方",
+        "毎日9時、夕方",
+        "夕方と9時",
+        "9時 and evening",
+        "every day from tomorrow",
+        "every day starting monday at 9am",
+        "every day beginning tomorrow",
+        "明日以降 毎日",
+        "明日より毎日9時",
         "毎日9時 全3回",
         "tonight at 1am",
         "next friday",
@@ -2196,4 +2205,125 @@ fn trailing_datetime_words_combine() {
         ("深夜 21:00", ScheduleError::InvalidTime),
         ("水やり 毎日 月曜 9時", ScheduleError::Conflict),
     ]);
+}
+
+// ---------------------------------------------------------------- 7 回目のレビューで見つかった境界
+
+/// 時刻を決める語（時刻、単独の時間帯）を「と」「、」「and」で並べたら、複数の時刻。
+#[test]
+fn listed_day_parts_are_multiple_times() {
+    let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
+    for input in [
+        "水やり 毎日9時と夕方",
+        "水やり 毎日9時、夕方",
+        "水やり 夕方と9時",
+        "水やり 毎日 朝と夜",
+        "水やり 毎朝と毎晩",
+        "water every day at 9am and evening",
+    ] {
+        assert_err_at(
+            "2026-12-16T08:00:00+09:00[Asia/Tokyo]",
+            &[(input, u.clone())],
+        );
+    }
+}
+
+/// 範囲の終わりが、空白の後の独立した日時とぶつかるなら、空白の後を改めて読む。
+#[test]
+fn range_end_does_not_swallow_next_datetime() {
+    assert_once(&[
+        (
+            "勤務 10時〜11時 明日9時",
+            "2026-12-17 09:00",
+            "勤務 10時〜11時",
+        ),
+        (
+            "勤務 10時から11時 明日9時",
+            "2026-12-17 09:00",
+            "勤務 10時から11時",
+        ),
+        (
+            "勤務 10am to 11am tomorrow at 9am",
+            "2026-12-17 09:00",
+            "勤務 10am to 11am",
+        ),
+        (
+            "勤務 月曜〜金曜 明日9時",
+            "2026-12-17 09:00",
+            "勤務 月曜〜金曜",
+        ),
+    ]);
+    // 範囲の終わりとして続けて読める日時は、まとめて範囲の終わり（推測しない）。
+    assert_err(&[
+        ("勤務 10時〜明日の午後3時", ScheduleError::NotFound),
+        ("勤務 10時〜明日 午後3時", ScheduleError::NotFound),
+        // 「夕方 明日 9時」も範囲の終わりとして矛盾なく読める（夕方の 9 時）ので、まとめて飛ばす。
+        ("勤務 10時〜夕方 明日 9時", ScheduleError::NotFound),
+        // 日付の範囲の終わりに時刻だけを続けると、範囲の終わりの時刻（金曜 21:00）として読めるので飛ばす。
+        ("勤務 月曜〜金曜 21:00", ScheduleError::NotFound),
+    ]);
+}
+
+/// 繰り返しの開始日（from・starting・より・以降）は、開始日だけの予定にしない。
+#[test]
+fn repeat_start_words_are_unsupported() {
+    let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
+    assert_err(&[
+        ("standup every day from tomorrow", u.clone()),
+        ("standup every day starting monday at 9am", u.clone()),
+        ("standup daily beginning tomorrow", u.clone()),
+        ("standup every weekday since monday", u.clone()),
+        ("水やり 明日より毎日9時", u.clone()),
+        ("水やり 明日以降 毎日9時", u),
+    ]);
+}
+
+/// 範囲を含む本文の後ろに、時刻を含む日時を書くと、日時だけのときと同じ予定になる。
+#[test]
+fn range_bodies_then_datetime_match_alone() {
+    let datetimes = [
+        "明日 9時",
+        "明日21:00",
+        "21:00",
+        "毎日9時",
+        "来週月曜 10:00",
+        "3時間後",
+        "in 20 minutes",
+        "every weekday at 9am",
+        "tomorrow at 3pm",
+        "毎日9時と夕方",
+        "午前12時",
+    ];
+    let bodies = [
+        "勤務 10時〜11時",
+        "勤務 10〜11時",
+        "勤務 10時から11時",
+        "勤務 10am to 11am",
+    ];
+    for dt in datetimes {
+        let alone = parse_at(dt, "2026-12-16T08:00:00+09:00[Asia/Tokyo]");
+        for body in bodies {
+            let input = format!("{body} {dt}");
+            match (
+                &alone,
+                parse_at(&input, "2026-12-16T08:00:00+09:00[Asia/Tokyo]"),
+            ) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.schedule, b.schedule, "{input:?}");
+                    assert_eq!(b.message, body, "{input:?} の本文");
+                }
+                (Err(a), Err(b)) => assert_eq!(*a, b, "{input:?}"),
+                (a, b) => panic!("{input:?}: 日時だけ {a:?}、本文付き {b:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn range_then_message_then_datetime() {
+    assert_once(&[(
+        "勤務 月曜〜金曜の件 21:00",
+        "2026-12-16 21:00",
+        "勤務 月曜〜金曜の件",
+    )]);
 }
