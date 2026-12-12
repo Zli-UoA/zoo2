@@ -35,7 +35,7 @@ Zoo に接続してイベントを受け、ログとメトリクスに記録し�
 | `ZOOBOT_SHUTDOWN_GRACE_SECONDS` | 任意 | `20`。停止時に、処理中の配信の ACK を待つ上限 | Deployment の `env`。`terminationGracePeriodSeconds` はこれより長くする（例: 30） |
 | `ZOOBOT_CREDENTIAL_CHECK_SECONDS` | 任意 | `600`。`GET /auth` で資格情報を確かめる間隔 | Deployment の `env` |
 | `ZOOBOT_DEFAULT_TIME_ZONE` | 任意 | `Asia/Tokyo`。`/remind tz` の設定も `client_timezone` も無い人の日時を解釈するタイムゾーン（IANA 名）。不正な名前なら起動エラー | ConfigMap（Secret ではない） |
-| `ZOOBOT_PUBLIC_URL` | 任意 | 未設定なら、ショートカットのリマインダーのリンクを Zoo が返した相対パスのまま書く。設定すると `https://…` を付けた絶対 URL にする（`http`・`https` だけ。末尾の `/` は除く） | ConfigMap（Secret ではない）。Zoo の公開 URL |
+| `ZOOBOT_PUBLIC_URL` | 任意（本番では設定する） | 未設定なら、ショートカットのリマインダーのリンクを相対パスのまま書き、起動時に警告を出す（相対パスは Android・TUI ではリンクにならない）。設定すると `https://…` を付けた絶対 URL にする（`http`・`https` だけ。末尾の `/` は除く） | ConfigMap（Secret ではない）。Zoo の公開 URL |
 | `LOG_FORMAT` | 任意 | 人が読む形式。`json` で JSON | Deployment の `env` |
 | `RUST_LOG` | 任意 | `info` | Deployment の `env` |
 

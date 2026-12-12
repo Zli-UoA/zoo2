@@ -4,6 +4,8 @@
 //! - **頻度**: 次の期限（`min(due_at)`）か発火の再試行（`min(next_attempt_at)`）まで眠る。どちらも索引の
 //!   先頭 1 行で求める。眠る長さは最大 [`MAX_SLEEP`]（ほかのプロセスが足した行・時計のずれに追いつく）。
 //!   作成・スヌーズでは [`Notify`] で起こす。期限の来た行が残っている間は、待たずに続ける。
+//! - **接続との連動**: WebSocket が接続している間だけ確定・投稿する（`connected`）。切断中（SDK が
+//!   再接続している間）は待ち、Zoo の障害の間に投稿の失敗を数えて再試行の上限を使い切らない。
 //! - **停止条件**: Zoo との接続（セッション）が終わったとき（切断・資格情報の失効・停止）。新しい発火を
 //!   取らずに抜け、投稿中のものは終わるまで待つ（呼び出し側が `ZOOBOT_SHUTDOWN_GRACE_SECONDS` で打ち切る）。
 //!   打ち切られた投稿はリース（[`store::LEASE_SECONDS`]）が切れた後に、同じ ID で投稿し直す（冪等）。
@@ -19,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
@@ -56,16 +59,32 @@ pub fn confirm(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> Confirmed {
     }
 }
 
-/// 発火のループ。`stop` が取り消されるまで動く。
-pub async fn run(reminders: Arc<Reminders>, app: ZooApp, stop: CancellationToken) {
+/// 発火のループ。`stop` が取り消されるまで動く。`connected` が false の間（WebSocket の切断中）は待つ。
+pub async fn run(
+    reminders: Arc<Reminders>,
+    app: ZooApp,
+    stop: CancellationToken,
+    mut connected: watch::Receiver<bool>,
+) {
     let wake = reminders.wake();
     let mut last_maintenance: Option<tokio::time::Instant> = None;
     while !stop.is_cancelled() {
+        if !*connected.borrow_and_update() {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                changed = connected.wait_for(|c| *c) => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
         if last_maintenance.is_none_or(|t| t.elapsed() >= MAINTENANCE) {
             last_maintenance = Some(tokio::time::Instant::now());
             maintain(&reminders, &app).await;
         }
-        let busy = match tick(&reminders, &app, &stop).await {
+        let busy = match tick(&reminders, &app, &stop, &connected).await {
             Ok(busy) => busy,
             Err(error) => {
                 tracing::warn!(error = %error, "zoobot could not process reminders; retrying");
@@ -89,6 +108,8 @@ pub async fn run(reminders: Arc<Reminders>, app: ZooApp, stop: CancellationToken
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = wake.notified() => {}
+            // 送り手（セッション）が無くなったら止まる。
+            changed = connected.changed() => if changed.is_err() { break },
             _ = tokio::time::sleep(sleep) => {}
         }
     }
@@ -99,6 +120,7 @@ async fn tick(
     reminders: &Reminders,
     app: &ZooApp,
     stop: &CancellationToken,
+    connected: &watch::Receiver<bool>,
 ) -> Result<bool, sqlx::Error> {
     let store = reminders.store();
     let now = Timestamp::now();
@@ -114,8 +136,8 @@ async fn tick(
     let fires = store.claim_fires(POST_BATCH).await?;
     let claimed = fires.len();
     for fire in fires {
-        if stop.is_cancelled() {
-            // 取り出したが投稿しない分は、リースが切れた後に再試行される。
+        if stop.is_cancelled() || !*connected.borrow() {
+            // 取り出したが投稿しない分は、リースが切れた後に再試行される（試行の回数には数えない）。
             break;
         }
         post(reminders, app, &fire).await?;
@@ -162,9 +184,18 @@ pub fn backoff_seconds(attempts: i32) -> i64 {
     (30i64 << exponent).min(3600)
 }
 
-async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
+/// 取り出した発火を 1 件投稿し、結果を記録する。
+pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
     let store = reminders.store();
     let metrics = reminders.metrics();
+    // 受け取る人が作成者をブロックした後は、再試行待ちのものも届けない。
+    if fire.kind == TargetKind::User && store.cancel_if_blocked(fire).await? {
+        metrics
+            .reminder_fires
+            .with_label_values(&["cancelled"])
+            .inc();
+        return Ok(());
+    }
     match deliver(reminders, app, fire).await {
         Ok(()) => {
             store.fire_posted(fire).await?;
@@ -208,13 +239,33 @@ async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sq
 async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), HandleError> {
     if fire.kind == TargetKind::Channel {
         let channel = fire.target_channel_id.clone().unwrap_or_default();
-        let mut message =
-            PostMessage::new(channel, &fire.content).with_id(fire.message_id.to_string());
-        if let Some(grant) = &fire.post_grant_id {
-            message = message.with_context(PostContext::GrantId(grant.clone()));
-        }
-        app.post_message(message).await?;
-        return Ok(());
+        let post = |grant: Option<&String>| {
+            let mut message =
+                PostMessage::new(&channel, &fire.content).with_id(fire.message_id.to_string());
+            if let Some(grant) = grant {
+                message = message.with_context(PostContext::GrantId(grant.clone()));
+            }
+            app.post_message(message)
+        };
+        return match post(fire.post_grant_id.as_ref()).await {
+            Ok(_) => Ok(()),
+            // 取り出した後に、同じ作成者の新しいチャンネル宛てで許可が差し替わり、古い許可が取り消された。
+            // いまの許可が違えば、それで同じ発火を 1 回だけ送り直す。
+            Err(error) if error.api().and_then(|e| e.code()) == Some("APP_GRANT_REVOKED") => {
+                let current = reminders
+                    .store()
+                    .current_grant(&fire.creator_id, &channel)
+                    .await?;
+                match current {
+                    Some(grant) if Some(&grant) != fire.post_grant_id.as_ref() => {
+                        post(Some(&grant)).await?;
+                        Ok(())
+                    }
+                    _ => Err(error.into()),
+                }
+            }
+            Err(error) => Err(error.into()),
+        };
     }
     let store = reminders.store();
     let user = fire.target_user_id.as_deref().unwrap_or_default();

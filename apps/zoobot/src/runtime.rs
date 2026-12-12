@@ -75,6 +75,12 @@ pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Resul
                 Ok(())
             }
             Some(connection) => {
+                if config.public_url.is_none() {
+                    // 相対パスのリンクは Web・デスクトップでしか開けない（Android・TUI は絶対 URL だけをリンクにする）。
+                    tracing::warn!(
+                        "ZOOBOT_PUBLIC_URL is not set; message links in reminders are relative and cannot be opened on Android or the TUI"
+                    );
+                }
                 Supervisor {
                     connection,
                     status: supervisor_status,
@@ -335,7 +341,9 @@ impl Supervisor {
     ) -> (End, bool) {
         let in_flight = InFlight::default();
         let stopping = CancellationToken::new();
-        let app = match self.build_app(store, credentials, &in_flight) {
+        // WebSocket の接続状態（発火のループは接続している間だけ動く）。
+        let (connected_tx, connected) = tokio::sync::watch::channel(false);
+        let app = match self.build_app(store, credentials, &in_flight, connected_tx) {
             Ok(app) => app,
             Err(error) => return (End::Failed(error.to_string()), false),
         };
@@ -346,6 +354,9 @@ impl Supervisor {
         match auth {
             Ok(info) => {
                 self.metrics().credentials_valid.set(1);
+                if let Some(bot) = &info.bot_user_id {
+                    reminders.set_bot_user(bot);
+                }
                 tracing::info!(
                     app_id = %info.app_id,
                     installation_id = %info.installation_id,
@@ -357,9 +368,15 @@ impl Supervisor {
         }
         self.status.set(State::Reconnecting);
 
-        // 発火のループは、認証できた接続の間だけ動かす（投稿に資格情報が要る）。
+        // 発火のループは、認証できたセッションの間に、WebSocket が接続している間だけ動かす（投稿に資格情報が
+        // 要る。切断中は Zoo の障害の間に再試行の上限を使い切らないよう待つ）。
         let fire_stop = CancellationToken::new();
-        let fire_task = tokio::spawn(fire::run(reminders.clone(), app.clone(), fire_stop.clone()));
+        let fire_task = tokio::spawn(fire::run(
+            reminders.clone(),
+            app.clone(),
+            fire_stop.clone(),
+            connected,
+        ));
 
         let connect_cancel = CancellationToken::new();
         let handler = {
@@ -477,6 +494,7 @@ impl Supervisor {
         store: &Store,
         credentials: zoo_app_sdk::Credentials,
         in_flight: &InFlight,
+        connected: tokio::sync::watch::Sender<bool>,
     ) -> zoo_app_sdk::Result<ZooApp> {
         let refresher = {
             let store = store.clone();
@@ -529,7 +547,18 @@ impl Supervisor {
         let observer = {
             let status = self.status.clone();
             let in_flight = in_flight.clone();
-            move |event: SocketEvent| observe(&status, &in_flight, event)
+            move |event: SocketEvent| {
+                match &event {
+                    SocketEvent::Connected => {
+                        connected.send_replace(true);
+                    }
+                    SocketEvent::Disconnected { .. } => {
+                        connected.send_replace(false);
+                    }
+                    _ => {}
+                }
+                observe(&status, &in_flight, event)
+            }
         };
         ZooApp::builder(self.connection.zoo_url.clone(), credentials)
             .refresh_with(refresher)

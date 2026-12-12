@@ -17,6 +17,9 @@ CREATE TABLE zoobot_users (
     time_zone text CHECK (char_length(time_zone) <= 64),
     -- 最後に受け取ったクライアントのタイムゾーン（client_timezone）。送らないクライアントからの実行で使う。
     client_time_zone text CHECK (char_length(client_time_zone) <= 64),
+    -- 最後に発行したリマインダーの番号。削除した番号を別のリマインダーに使い回さない（前の確認に残る
+    -- `/remind delete 2` が新しいものを消さないように）。作成と同じトランザクションで進める。
+    last_reminder_number integer NOT NULL DEFAULT 0,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -64,8 +67,9 @@ CREATE TABLE reminders (
 CREATE INDEX reminders_due ON reminders (due_at) WHERE status = 'active';
 -- 一覧と有効な件数の上限（作成者ごと）。
 CREATE INDEX reminders_active_by_creator ON reminders (creator_id, number) WHERE status = 'active';
--- 退会の掃除（その人宛てのものを target_user_id で引く）。
-CREATE INDEX reminders_target_user ON reminders (target_user_id) WHERE target_user_id IS NOT NULL;
+-- 退会の掃除（その人宛てのものを target_user_id で引く）と、ブロックしたときの未投稿の発火の取り消し
+-- （完了済みも含めて creator_id まで引く）。
+CREATE INDEX reminders_target_user ON reminders (target_user_id, creator_id) WHERE target_user_id IS NOT NULL;
 -- メンバー宛ての上限（受け取る側の有効な件数）と、ブロックしたときの完了（creator_id まで引く）。
 -- 条件と同じ部分索引にして、プランナーが期限の索引（reminders_due）を全件たどる計画を選ばないようにする。
 CREATE INDEX reminders_received ON reminders (target_user_id, creator_id)
@@ -88,7 +92,8 @@ CREATE TABLE reminder_fires (
     channel_id text,
     rendered_content text NOT NULL,
     attempts integer NOT NULL DEFAULT 0,
-    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed')),
+    -- cancelled: 投稿前に取り消した（受け取る人が作成者をブロックした）。
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed', 'cancelled')),
     -- 次に試す時刻。取り出した行には、投稿の間のリース（数分後）を入れる。
     next_attempt_at timestamptz NOT NULL DEFAULT now(),
     -- 失敗の分類（HTTP の状態と Zoo のエラーコード）。本文や秘密の値は入れない。

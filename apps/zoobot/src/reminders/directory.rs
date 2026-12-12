@@ -48,10 +48,12 @@ struct Message {
 }
 
 /// Shape を `log=changes_only` で始め、`subset__where` に合う行を最大 `limit` 行読む。
-/// 別の Shape に切り替わった（409）ときは 1 回だけ始め直す。
+/// 別の Shape に切り替わった（409）ときは 1 回だけ始め直す。並べ替え（`order_by`）は、その Shape が
+/// 公開する列で書く（Zoo は並べ替えにも公開列の制約をかける。`channel_users` に `id` は無い）。
 async fn subset(
     app: &ZooApp,
     shape: Shape,
+    order_by: &str,
     base: &[(&str, &str)],
     where_clause: &str,
     values: &[&str],
@@ -87,7 +89,7 @@ async fn subset(
             ("offset", offset.as_str()),
             ("subset__where", where_clause),
             ("subset__params", params.as_str()),
-            ("subset__order_by", "id"),
+            ("subset__order_by", order_by),
             ("subset__limit", limit.as_str()),
         ]);
         let response = match app.shape(shape, &query).await {
@@ -137,7 +139,16 @@ pub async fn user_by_name(app: &ZooApp, name: &str) -> Result<Option<User>, SdkE
         names.push(&lower);
     }
     for candidate in names {
-        let rows = subset(app, Shape::Users, &[], "user_name = $1", &[candidate], 1).await?;
+        let rows = subset(
+            app,
+            Shape::Users,
+            "id",
+            &[],
+            "user_name = $1",
+            &[candidate],
+            1,
+        )
+        .await?;
         if let Some(found) = rows.iter().find_map(user) {
             return Ok(Some(found));
         }
@@ -147,7 +158,7 @@ pub async fn user_by_name(app: &ZooApp, name: &str) -> Result<Option<User>, SdkE
 
 /// ID から利用者を引く。
 pub async fn user_by_id(app: &ZooApp, id: &str) -> Result<Option<User>, SdkError> {
-    let rows = subset(app, Shape::Users, &[], "id = $1", &[id], 1).await?;
+    let rows = subset(app, Shape::Users, "id", &[], "id = $1", &[id], 1).await?;
     Ok(rows.iter().find_map(user))
 }
 
@@ -161,6 +172,7 @@ pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Membership 
     match subset(
         app,
         Shape::ChannelUsers,
+        "user_id",
         &[("channel_id", channel)],
         where_clause,
         users,
@@ -216,6 +228,7 @@ mod tests {
             .and(path("/api/apps/v1/shapes/users"))
             .and(query_param("handle", "h1"))
             .and(query_param("subset__where", "user_name = $1"))
+            .and(query_param("subset__order_by", "id"))
             .and(query_param("subset__params", r#"{"1":"alice"}"#))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "metadata": {},
@@ -258,6 +271,8 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/api/apps/v1/shapes/channel_users"))
             .and(query_param("channel_id", "c"))
+            // channel_users の公開列（user_id・channel_id・joined_at）で並べる。
+            .and(query_param("subset__order_by", "user_id"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "data": [{"value": {"user_id": "u1", "channel_id": "c"}}]
             })))

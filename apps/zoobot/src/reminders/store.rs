@@ -322,8 +322,14 @@ impl ReminderStore {
                 Some(_) => return Ok(Created::ReceivedLimit),
             }
         }
+        // 番号は作成者ごとに最後に発行したものの次（削除した番号を使い回さない）。記録が無い・古い
+        // ときのために、残っている行の最大とも比べる（どちらも 1 行の索引検索）。
         let number: i32 = sqlx::query_scalar(
-            "SELECT COALESCE(max(number), 0) + 1 FROM reminders WHERE creator_id = $1",
+            "INSERT INTO zoobot_users (user_id, last_reminder_number) \
+             VALUES ($1, (SELECT COALESCE(max(number), 0) FROM reminders WHERE creator_id = $1) + 1) \
+             ON CONFLICT (user_id) DO UPDATE SET last_reminder_number = GREATEST(zoobot_users.last_reminder_number, \
+             (SELECT COALESCE(max(number), 0) FROM reminders WHERE creator_id = $1)) + 1, updated_at = now() \
+             RETURNING last_reminder_number",
         )
         .bind(creator)
         .fetch_one(&mut *tx)
@@ -706,6 +712,16 @@ impl ReminderStore {
         .bind(blocked)
         .execute(&mut *tx)
         .await?;
+        // 確定済みで未投稿の発火（再試行待ちを含む。1 回だけのものは確定で完了になっている）も取り消す。
+        sqlx::query(
+            "UPDATE reminder_fires f SET state = 'cancelled', finished_at = now(), last_error = 'blocked' \
+             FROM reminders r WHERE r.target_user_id = $1 AND r.creator_id = $2 AND r.target_kind = 'user' \
+             AND f.reminder_id = r.id AND f.state = 'pending'",
+        )
+        .bind(user)
+        .bind(blocked)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -972,6 +988,45 @@ impl ReminderStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// 投稿の直前に、受け取る人が作成者をブロックしていないかを確かめる。ブロックしていれば発火を
+    /// 取り消す。取り消した（または、ブロックのトランザクションで取り消し済みの）とき true。
+    pub async fn cancel_if_blocked(&self, fire: &Fire) -> Result<bool, sqlx::Error> {
+        let Some(target) = fire.target_user_id.as_deref() else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(concat!(
+            "WITH c AS (UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'blocked' ",
+            "WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            ts!("$2"),
+            " AND EXISTS (SELECT 1 FROM reminder_blocks WHERE user_id = $3 AND blocked_user_id = $4) RETURNING 1) ",
+            "SELECT EXISTS (SELECT 1 FROM c) OR EXISTS (SELECT 1 FROM reminder_fires WHERE reminder_id = $1 ",
+            "AND state = 'cancelled' AND fire_at = ",
+            ts!("$2"),
+            ")"
+        ))
+        .bind(fire.reminder_id)
+        .bind(fire.fire_at_us)
+        .bind(target)
+        .bind(&fire.creator_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// 作成者×チャンネルの、いまの投稿許可（取り出した後に差し替わったかを確かめる）。
+    pub async fn current_grant(
+        &self,
+        creator: &str,
+        channel: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT grant_id FROM reminder_grants WHERE creator_id = $1 AND channel_id = $2",
+        )
+        .bind(creator)
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await
     }
 
     pub async fn fire_posted(&self, fire: &Fire) -> Result<(), sqlx::Error> {

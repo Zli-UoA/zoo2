@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
-use wiremock::matchers::{body_partial_json, method, path, path_regex};
+use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use zoo_app_sdk::{AppEvent, Credentials, ZooApp};
 use zoobot::crypto::Cipher;
@@ -57,6 +57,13 @@ fn future(seconds: i64) -> Timestamp {
     Timestamp::now()
         .checked_add(SignedDuration::from_secs(seconds))
         .unwrap()
+}
+
+/// 接続している状態（送り手は捨てずに残す）。
+fn connected() -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(true);
+    std::mem::forget(tx);
+    rx
 }
 
 fn plain_confirm(_: &zoobot::reminders::store::Reminder, _: Timestamp) -> Confirmed {
@@ -548,7 +555,7 @@ fn command(text: &str, channel: &str, timezone: Option<&str>) -> AppEvent {
         "type": "command.invoked",
         "actor_id": "alice",
         "channel_id": channel,
-        "occurred_at": "2026-12-13T00:00:00Z",
+        "occurred_at": Timestamp::now().to_string(),
         "data": {
             "name": "remind",
             "values": { "text": text },
@@ -624,7 +631,12 @@ async fn a_command_creates_a_reminder_that_fires_once_with_a_stable_id() {
         .await
         .unwrap();
     let stop = zoo_app_sdk::CancellationToken::new();
-    let task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone()));
+    let task = tokio::spawn(fire::run(
+        bot.clone(),
+        app.clone(),
+        stop.clone(),
+        connected(),
+    ));
     // 1 回目は 500 で再試行待ち（30 秒）になるので、待ち時間を縮めて起こす。
     for _ in 0..100 {
         let pending: i64 = sqlx::query_scalar(
@@ -774,7 +786,12 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
         .await
         .unwrap();
     let stop = zoo_app_sdk::CancellationToken::new();
-    let task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone()));
+    let task = tokio::spawn(fire::run(
+        bot.clone(),
+        app.clone(),
+        stop.clone(),
+        connected(),
+    ));
     for _ in 0..100 {
         let posted: i64 =
             sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE state = 'posted'")
@@ -812,7 +829,7 @@ fn event(kind: &str, actor: &str, channel: &str, data: Value) -> AppEvent {
         "type": kind,
         "actor_id": actor,
         "channel_id": channel,
-        "occurred_at": "2026-12-13T00:00:00Z",
+        "occurred_at": Timestamp::now().to_string(),
         "data": data,
     }))
     .unwrap()
@@ -1018,7 +1035,12 @@ async fn stale_bot_dms_are_reopened_and_refused_creations_do_not_keep_grants() {
         .await
         .unwrap();
     let stop = zoo_app_sdk::CancellationToken::new();
-    let task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone()));
+    let task = tokio::spawn(fire::run(
+        bot.clone(),
+        app.clone(),
+        stop.clone(),
+        connected(),
+    ));
     for _ in 0..100 {
         let posted: i64 =
             sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE state = 'posted'")
@@ -1045,4 +1067,411 @@ async fn stale_bot_dms_are_reopened_and_refused_creations_do_not_keep_grants() {
         .find(|p| p["channel_id"] == "dm-alice" && p.get("silent").is_none())
         .expect("the fire reached the reopened DM");
     assert_eq!(fire["id"], message_id.to_string());
+}
+
+// ---- 2 回目のレビュー（achapi）の回帰テスト ----
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn deleted_numbers_are_not_reused() {
+    let store = store().await;
+    let limits = Limits::default();
+    let first = new("alice", future(600));
+    let second = new("alice", future(600));
+    store.create(&first, &limits).await.unwrap();
+    assert_eq!(
+        store.create(&second, &limits).await.unwrap(),
+        Created::Created { number: 2 }
+    );
+    store.delete(second.id).await.unwrap();
+    // 前の確認に残る `/remind delete 2` が、新しいものを指さない。
+    assert_eq!(
+        store
+            .create(&new("alice", future(600)), &limits)
+            .await
+            .unwrap(),
+        Created::Created { number: 3 }
+    );
+}
+
+fn to_bob(at: Timestamp) -> NewReminder {
+    let mut r = new("alice", at);
+    r.kind = TargetKind::User;
+    r.target_user_id = Some("bob".into());
+    r.creator_name = Some("alice".into());
+    r
+}
+
+async fn fire_state(store: &ReminderStore, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT state FROM reminder_fires WHERE reminder_id = $1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn blocking_cancels_fires_waiting_for_a_retry() {
+    let store = store().await;
+    let limits = Limits::default();
+    // 1 回だけのメンバー宛て: 確定で完了になり、発火は一時的な失敗で再試行待ち。
+    let waiting = to_bob(past(5));
+    store.create(&waiting, &limits).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    store.fire_failed(&fires[0], "500", Some(0)).await.unwrap();
+    assert!(store.block("bob", "alice", &limits).await.unwrap());
+    assert_eq!(fire_state(&store, waiting.id).await, "cancelled");
+    assert!(store.claim_fires(10).await.unwrap().is_empty());
+
+    // 取り出した後にブロックされたものは、投稿の直前に取り消す。
+    store.unblock("bob", "alice").await.unwrap();
+    let claimed = to_bob(past(5));
+    store.create(&claimed, &limits).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires.len(), 1);
+    assert!(!store.cancel_if_blocked(&fires[0]).await.unwrap());
+    sqlx::query("INSERT INTO reminder_blocks (user_id, blocked_user_id) VALUES ('bob', 'alice')")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store.cancel_if_blocked(&fires[0]).await.unwrap());
+    assert_eq!(fire_state(&store, claimed.id).await, "cancelled");
+    // 取り消した発火は、投稿の結果で上書きしない。
+    store.fire_posted(&fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, claimed.id).await, "cancelled");
+}
+
+/// `occurred_at` を変えたイベント。
+fn at(mut event: AppEvent, occurred: Timestamp) -> AppEvent {
+    event.occurred_at = occurred.to_string();
+    event
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn relative_times_count_from_when_the_person_acted() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // 15 分前の操作が、いま処理された（配信の遅れ・再送）。
+    let acted = past(15 * 60);
+    let event = at(
+        command("20分後 資料を送る", "dm-alice", Some("Asia/Tokyo")),
+        acted,
+    );
+    bot.handle(&app, &event).await.unwrap();
+    let r = &store.list_active("alice", 10).await.unwrap()[0];
+    let expected = acted.checked_add(SignedDuration::from_mins(20)).unwrap();
+    assert!(
+        (r.next_fire_at.unwrap().as_second() - expected.as_second()).abs() <= 60,
+        "{:?} vs {expected}",
+        r.next_fire_at
+    );
+    // ボタンのスヌーズも、押した時刻から数える。再送でも同じ予定になる。
+    let click = at(
+        event_of(
+            "action.invoked",
+            json!({ "action_id": format!("rm:s20:{}", r.id), "message_id": "m1" }),
+        ),
+        acted,
+    );
+    bot.handle(&app, &click).await.unwrap();
+    let first = store
+        .get(r.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snoozed_until
+        .unwrap();
+    bot.handle(&app, &click).await.unwrap();
+    let again = store
+        .get(r.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snoozed_until
+        .unwrap();
+    assert_eq!(first, again);
+    assert!((first.as_second() - expected.as_second()).abs() <= 60);
+}
+
+fn event_of(kind: &str, data: Value) -> AppEvent {
+    serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(),
+        "version": 1,
+        "type": kind,
+        "actor_id": "alice",
+        "channel_id": "dm-alice",
+        "occurred_at": Timestamp::now().to_string(),
+        "data": data,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn joined_channels_do_not_need_a_post_grant() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .and(query_param("offset", "now"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("electric-handle", "h")
+                .insert_header("electric-offset", "0_0")
+                .set_body_json(json!([])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .and(query_param("subset__order_by", "user_id"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "value": { "user_id": "zoobot", "channel_id": "general" } }]
+        })))
+        .mount(&server)
+        .await;
+    // 管理者が未参加チャンネルへの投稿を止めている。参加済みなら許可は要らない。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "off", "code": "UNJOINED_POSTS_DISABLED"
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.set_bot_user("zoobot");
+    bot.handle(
+        &app,
+        &command("here 明日 9時 定例", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let list = store.list_active("alice", 10).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].kind, TargetKind::Channel);
+    assert_eq!(list[0].post_grant_id, None);
+}
+
+async fn wait_posted(store: &ReminderStore, n: i64) {
+    for _ in 0..100 {
+        let posted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE state = 'posted'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        if posted >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_replaced_grant_is_used_instead_of_stopping_the_reminder() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(
+            json!({ "context": { "grant_id": "g-old" } }),
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "revoked", "code": "APP_GRANT_REVOKED"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+    let parsed = zoobot::schedule::parse("毎日 9時 定例", past(86400), &tz).unwrap();
+    let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
+        panic!()
+    };
+    let mut r = new("alice", past(5));
+    r.kind = TargetKind::Channel;
+    r.target_user_id = None;
+    r.target_channel_id = Some("general".into());
+    r.post_grant_id = Some("g-old".into());
+    r.rule = Some(StoredRule::from_recurrence(rec));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, |row, at| {
+            fire::confirm(row, at, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    // 取り出した（g-old を読んだ）後に、新しいチャンネル宛てで許可が差し替わり、g-old が取り消された。
+    let claimed = store.claim_fires(10).await.unwrap();
+    assert_eq!(claimed[0].post_grant_id.as_deref(), Some("g-old"));
+    store
+        .adopt_grant("alice", "general", "g-new")
+        .await
+        .unwrap();
+    fire::post(&bot, &app, &claimed[0]).await.unwrap();
+    assert_eq!(fire_state(&store, r.id).await, "posted");
+    let sent: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "general")
+        .collect();
+    assert!(sent.iter().any(|p| p["context"]["grant_id"] == "g-new"));
+    assert!(store.get(r.id).await.unwrap().unwrap().active);
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn the_fire_loop_waits_while_the_socket_is_disconnected() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    store
+        .create(&new("alice", past(5)), &Limits::default())
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let run = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone(), rx));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 切断中は確定も投稿もしない。
+    let fires: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_fires")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fires, 0);
+    tx.send_replace(true);
+    wait_posted(&store, 1).await;
+    let posted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE state = 'posted'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(posted, 1);
+    stop.cancel();
+    run.await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_refused_dm_does_not_make_zoo_redeliver_the_operation() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/dms"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "no" })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    store.set_dm_channel("alice", "dm-old").await.unwrap();
+    // 作成は済み、返事は送れない。ACK する（Ok）ので、Zoo は再送しない。
+    bot.handle(
+        &app,
+        &command("明日 9時 資料", "dm-old", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    // 覚えた DM が無く、開くのも拒まれる場合も同じ。
+    let fresh = reminders(store.clone());
+    let event = event_of(
+        "action.invoked",
+        json!({ "action_id": "rm:done:x", "message_id": "m" }),
+    );
+    let mut event = event;
+    event.actor_id = Some("carol".into());
+    for _ in 0..10 {
+        fresh.handle(&app, &event).await.unwrap();
+    }
+    fresh.handle(&app, &event).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn rate_limited_buttons_say_to_wait_and_keep_the_buttons() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = new("alice", future(600));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let click = || {
+        event_of(
+            "action.invoked",
+            json!({ "action_id": format!("rm:s20:{}", r.id), "message_id": "m1" }),
+        )
+    };
+    for _ in 0..10 {
+        bot.handle(&app, &click()).await.unwrap();
+    }
+    let components_before = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/components"))
+        .count();
+    bot.handle(&app, &click()).await.unwrap();
+    let last = posts(&server).await.pop().unwrap();
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .contains("もう一度ボタンを押して"),
+        "{last}"
+    );
+    let components_after = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/components"))
+        .count();
+    // 押したメッセージのボタンは置き換えない（押し直せる）。
+    assert_eq!(components_before, components_after);
 }

@@ -65,6 +65,8 @@ pub struct Reminders {
     /// 作成・スヌーズで、発火のループを起こす。
     wake: Arc<Notify>,
     metrics: Metrics,
+    /// zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）。参加済みのチャンネルかを確かめるのに使う。
+    bot_user: Mutex<Option<String>>,
 }
 
 /// 利用者のタイムゾーンと、その出どころ。
@@ -82,7 +84,19 @@ impl Reminders {
             rates: Mutex::default(),
             wake: Arc::new(Notify::new()),
             metrics,
+            bot_user: Mutex::default(),
         }
+    }
+
+    pub fn set_bot_user(&self, id: &str) {
+        *self.bot_user.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.to_owned());
+    }
+
+    fn bot_user(&self) -> Option<String> {
+        self.bot_user
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn store(&self) -> &ReminderStore {
@@ -237,6 +251,35 @@ impl Reminders {
         text: &str,
         components: Option<&Document>,
     ) -> Result<(), HandleError> {
+        match self
+            .post_reply(app, event, user, part, text, components)
+            .await
+        {
+            // DM を開けない・送れない（App の権限・相手の状態）。再送しても直らないので、記録して終える
+            // （ACK しないと Zoo が再送し、済んだ操作を繰り返す）。操作そのもの（作成など）は済んでいる。
+            Err(HandleError::Zoo(error))
+                if matches!(error.status(), Some(400 | 403 | 404 | 410 | 422)) =>
+            {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    code = error.api().and_then(|e| e.code()).unwrap_or(""),
+                    "zoobot could not reply in the bot DM"
+                );
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    async fn post_reply(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        user: &str,
+        part: &str,
+        text: &str,
+        components: Option<&Document>,
+    ) -> Result<(), HandleError> {
         let mut dm = self.dm(app, user).await?;
         let mut id = reply_message_id(&event.id, part);
         let post = |dm: &str, id: Uuid| {
@@ -256,16 +299,6 @@ impl Reminders {
             Ok(_) => {}
             // 同じ ID の投稿が既にある（再送）。
             Err(error) if error.status() == Some(409) => {}
-            // 開き直しても届かない（App の権限・相手の状態）。再送しても直らないので、記録して終える
-            // （ACK しないと Zoo が再送し続ける）。操作そのもの（作成など）は済んでいる。
-            Err(error) if matches!(error.status(), Some(400 | 403 | 404 | 410 | 422)) => {
-                tracing::warn!(
-                    status = error.status().unwrap_or(0),
-                    code = error.api().and_then(|e| e.code()).unwrap_or(""),
-                    "zoobot could not reply in the bot DM"
-                );
-                return Ok(());
-            }
             Err(error) => return Err(error.into()),
         }
         let id = id.to_string();
@@ -315,7 +348,7 @@ impl Reminders {
                 .await;
         }
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
-        let now = Timestamp::now();
+        let now = event_time(event);
         let reply =
             |text: String| async move { self.reply(app, event, actor, "reply", &text, None).await };
         match command {
@@ -451,32 +484,45 @@ impl Reminders {
             // Bot との DM で here と書いたら、自分宛て。
             Target::Here if channel.is_empty() || channel == dm => {}
             Target::Here => {
-                // 許可は毎回このイベントから取り直す（取り消し・期限切れの許可を使い続けない）。作成できたら、
-                // 同じチャンネルの自分のリマインダーをこの許可に寄せ、古い許可を取り消す（下）。
-                let grant = match app.create_post_grant(&event.id).await {
-                    Ok(grant) => {
-                        new_grant = Some(grant.id.clone());
-                        Some(grant.id)
+                // zoobot が参加済みと確かめられたチャンネルでは、許可を取らずに Bot として投稿する（管理者が
+                // 未参加チャンネルへの投稿を止めていても使える）。確かめられなければ許可を取る。
+                let joined = match self.bot_user() {
+                    Some(bot) => {
+                        directory::members(app, &channel, &[bot.as_str()]).await
+                            == Membership::AllMembers
                     }
-                    Err(error) => match error.api().and_then(|e| e.code()) {
-                        // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
-                        Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
-                        Some("APP_GRANT_LIMIT") => {
-                            return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
+                    None => false,
+                };
+                // 許可は毎回このイベントから取り直す（取り消し・期限切れの許可を使い続けない）。作成できたら、
+                // 作成者×チャンネルの許可をこれに差し替え、古い許可を取り消す（下）。
+                let grant = if joined {
+                    None
+                } else {
+                    match app.create_post_grant(&event.id).await {
+                        Ok(grant) => {
+                            new_grant = Some(grant.id.clone());
+                            Some(grant.id)
                         }
-                        code if matches!(error.status(), Some(400 | 403 | 404)) => {
-                            tracing::info!(
-                                status = error.status().unwrap_or(0),
-                                code = code.unwrap_or(""),
-                                "zoobot could not get a post grant"
-                            );
-                            return Ok(format!(
-                                "⚠️ このチャンネルには投稿できません（{}）。自分宛て（`/remind me …`）は作れます。",
-                                render::zoo_refusal(error.status(), code)
-                            ));
-                        }
-                        _ => return Err(error.into()),
-                    },
+                        Err(error) => match error.api().and_then(|e| e.code()) {
+                            // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
+                            Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
+                            Some("APP_GRANT_LIMIT") => {
+                                return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
+                            }
+                            code if matches!(error.status(), Some(400 | 403 | 404)) => {
+                                tracing::info!(
+                                    status = error.status().unwrap_or(0),
+                                    code = code.unwrap_or(""),
+                                    "zoobot could not get a post grant"
+                                );
+                                return Ok(format!(
+                                    "⚠️ このチャンネルには投稿できません（{}）。自分宛て（`/remind me …`）は作れます。",
+                                    render::zoo_refusal(error.status(), code)
+                                ));
+                            }
+                            _ => return Err(error.into()),
+                        },
+                    }
                 };
                 new.kind = TargetKind::Channel;
                 new.target_user_id = None;
@@ -649,7 +695,17 @@ impl Reminders {
             return Ok(());
         };
         if !self.allow(&actor) {
-            return Ok(());
+            // ボタンは残し（押し直せるように）、待つように DM で知らせる。
+            return self
+                .reply(
+                    app,
+                    event,
+                    &actor,
+                    "rate",
+                    "⚠️ 操作が続いています。1 分ほど待ってから、もう一度ボタンを押してください。",
+                    None,
+                )
+                .await;
         }
         let parts: Vec<&str> = action.split(':').collect();
         let status = match parts.as_slice() {
@@ -688,7 +744,7 @@ impl Reminders {
             return Ok("⚠️ この選択肢は使えません。".into());
         };
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
-        let now = Timestamp::now();
+        let now = event_time(event);
         let at = match schedule::parse(phrase, now, &zone.tz) {
             Ok(parsed) => parsed.schedule.first().clone(),
             Err(error) => return Ok(render::schedule_error(&error, &zone.tz)),
@@ -743,8 +799,9 @@ impl Reminders {
             return Ok("⚠️ このリマインダーは操作できません。".into());
         }
         let zone = self.zone(actor, event.data_str("client_timezone")).await?;
+        let pressed = event_time(event);
         let snooze = |phrase: &str| {
-            schedule::parse(phrase, Timestamp::now(), &zone.tz)
+            schedule::parse(phrase, pressed, &zone.tz)
                 .ok()
                 .map(|p| p.schedule.first().clone())
         };
@@ -817,6 +874,17 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
             limits.user_targets_per_creator
         ),
         Snoozed::Blocked | Snoozed::ReceivedLimit => "⚠️ このリマインダーは戻せません。".into(),
+    }
+}
+
+/// コマンド・ボタンの日時の基準（「20分後」など）。配信が遅れても再送されても同じ予定になるよう、
+/// 処理した時刻ではなく操作した時刻（`occurred_at`）にする。未来の値・24 時間（Zoo が再送する期間）より
+/// 古い値・読めない値は、処理した時刻にする。
+pub fn event_time(event: &AppEvent) -> Timestamp {
+    let now = Timestamp::now();
+    match event.occurred_at.parse::<Timestamp>() {
+        Ok(at) if at <= now && now.as_second() - at.as_second() <= 86_400 => at,
+        _ => now,
     }
 }
 
