@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from "fflate";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import cjkUrl from "../../../.storybook/fixtures/cjk.pdf?url";
@@ -157,6 +158,41 @@ export const OpenDocument: Story = {
 };
 export const Archive: Story = {
   args: { src: zipUrl, name: "sample.zip", contentType: "application/zip", initialOpen: true },
+};
+const odsContent = `<?xml version="1.0"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:spreadsheet><table:table table:name="Sheet1">
+    <table:table-row>
+      <table:table-cell><text:p>Item</text:p></table:table-cell>
+      <table:table-cell><text:p>金額</text:p></table:table-cell>
+    </table:table-row>
+    <table:table-row>
+      <table:table-cell><text:p>Example</text:p></table:table-cell>
+      <table:table-cell><text:p>123</text:p></table:table-cell>
+    </table:table-row>
+  </table:table></office:spreadsheet></office:body>
+</office:document-content>`;
+/** ODS は行とセルの単位で表示する。拡張子がなくても、ファイル内の `mimetype` で判別する。 */
+export const OpenDocumentSpreadsheet: Story = {
+  args: {
+    src: URL.createObjectURL(
+      new Blob(
+        [
+          zipSync({
+            mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
+            "content.xml": strToU8(odsContent),
+          }),
+        ],
+        { type: "application/vnd.oasis.opendocument.spreadsheet" },
+      ),
+    ),
+    name: "budget.ods",
+    contentType: "application/vnd.oasis.opendocument.spreadsheet",
+    initialOpen: true,
+  },
+  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Example\t123"),
 };
 export const Text: Story = {
   args: {
