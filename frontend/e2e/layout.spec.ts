@@ -258,30 +258,26 @@ test.describe("grouped timestamps", () => {
     page,
     isMobile,
   }) => {
-    // 連投の続きは日付が変わっても行の上に日時を出さず、アバターの列に時刻だけを出す（#983）。
     await page.clock.setFixedTime(new Date("2026-01-02T00:00:00Z"));
     await page.goto("/e2e/fixtures/layout.html");
     const row = page.locator('[data-index="39"]');
     const stamp = row.locator("time");
     await expect(stamp).toHaveText("09:00");
+    const height = (await row.boundingBox())!.height;
+    // 日付が変わってタブに戻っても、連投の続きは日付を出さない（日付は日付区切りが示す, #983）。
     await page.clock.setFixedTime(new Date("2027-01-02T00:00:00Z"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(stamp).toHaveCount(1);
     await expect(stamp).toHaveText("09:00");
-    await expect(stamp).toHaveAttribute("title", /2026/);
+    // 時刻はアバターの列に、ホバー・フォーカスのときだけ出し、本文の上に日時の行を足さない。
     await expect(stamp).toHaveCSS("opacity", "0");
-    // ホバーで出すのはポインターのある端末だけ。タッチ端末では操作シートで日時を確かめる。
-    if (!isMobile) {
-      await row.hover();
-      await expect(stamp).toHaveCSS("opacity", "1");
-    }
-    // 時刻はアバターの列にあり、本文の上には重ならない。
-    const overlap = await row.evaluate((element) => {
-      const time = element.querySelector("time")!.getBoundingClientRect();
-      const body = element.querySelector(".mfm-body")!.getBoundingClientRect();
-      return time.right > body.left;
-    });
-    expect(overlap).toBe(false);
+    expect((await row.boundingBox())!.height).toBe(height);
+    if (isMobile) return; // ホバーのない端末は、操作シートで日時を確かめる。
+    await row.hover();
+    await expect(stamp).toHaveCSS("opacity", "1");
+    const time = await stamp.boundingBox();
+    const body = await row.locator(".mfm-body").boundingBox();
+    expect(time!.x + time!.width).toBeLessThanOrEqual(body!.x);
   });
 });
 

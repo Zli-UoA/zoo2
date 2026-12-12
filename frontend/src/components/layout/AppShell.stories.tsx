@@ -3,10 +3,12 @@ import { http, HttpResponse } from "msw";
 import { HomeScreen } from "../home/HomeScreen";
 import { homeHandlers } from "../../../.storybook/home-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
+import { createI18n } from "../../lib/i18n";
+import { isLocale } from "../../lib/i18n/locale";
 import { BubbleChatScreen } from "../chat/BubbleChatScreen";
 import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { storyCollections, storyNotifications } from "../../../.storybook/fixtures";
 import { ChannelScreen } from "../chat/ChannelScreen";
@@ -43,17 +45,38 @@ async function expectAlignedHeaders() {
 export const Startup: Story = {
   render: () => <StartupShell />,
   parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async () => {
+  play: playForImplementation(async ({ globals }) => {
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
     const nav = screen.getByRole("navigation");
     await expect(nav.querySelector('a[href="/home"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/"][aria-current="page"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/search"]')).toBeVisible();
+    await expect(nav.querySelector('[data-slot="skeleton"]')).not.toBeInTheDocument();
+    for (const name of [i18n.t("notifications.title"), i18n.t("catchUp.title")]) {
+      const link = within(nav).getByRole("link", { name });
+      await expect(link).toHaveAttribute("aria-disabled", "true");
+      await expect(link).not.toHaveAttribute("href");
+      await expect(link.querySelector("svg")).toBeVisible();
+      await expect(link).toHaveTextContent(/^$/);
+    }
+    const tour = within(nav).getByRole("button", { name: i18n.t("onboarding.replay") });
+    await expect(tour).toBeDisabled();
+    await expect(tour.querySelector("svg")).toBeVisible();
+    const avatar = nav.querySelector('[data-slot="avatar"]');
+    await expect(avatar).toBeVisible();
+    await expect(avatar).toHaveAttribute("aria-hidden", "true");
+    await expect(avatar?.querySelector('[data-slot="avatar-fallback"] svg')).toBeVisible();
   }),
 };
 
 export const MobileStartup: Story = {
   ...Startup,
   globals: { viewport: { value: "mobile" } },
+};
+
+export const EnglishStartup: Story = {
+  ...Startup,
+  globals: { locale: "en" },
 };
 
 export const Welcome: Story = {
