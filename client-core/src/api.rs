@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 
 use crate::http::{Credentials, TokenPersistenceReport, error_for_status};
 
+mod apps;
 mod e2ee;
+pub use apps::{
+    AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, is_web_whitespace,
+    parse_app_command, trim_like_web,
+};
 pub use e2ee::{
     DeviceTarget, KEYS_CLAIM_BATCH, REAUTH_HEADER, TO_DEVICE_BATCH, json_u64, stale_epoch,
     stale_revision,
@@ -889,30 +894,6 @@ impl ApiClient {
     pub async fn delete_message(&self, id: &str) -> Result<Option<String>> {
         let path = format!("/api/messages/{}", segment(id));
         self.write(Method::DELETE, &path, None).await
-    }
-
-    /// メッセージ部品のボタン・選択肢を押したことをアプリへ送る（`/api/apps/{id}/invoke` の `action`）。
-    pub async fn invoke_app_action(
-        &self,
-        app_id: &str,
-        channel_id: &str,
-        message_id: &str,
-        custom_id: &str,
-        value: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/apps/{}/invoke", segment(app_id));
-        let body = json!({
-            "kind": "action",
-            "channel_id": channel_id,
-            "message_id": message_id,
-            "action_id": custom_id,
-            "values": { custom_id: value },
-        });
-        Ok(self
-            .send(Method::POST, &path, Some(body))
-            .await?
-            .json()
-            .await?)
     }
 
     pub async fn add_reaction(
