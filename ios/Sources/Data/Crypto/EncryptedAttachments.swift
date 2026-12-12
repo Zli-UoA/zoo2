@@ -48,6 +48,7 @@ extension MessageAttachment {
     init(decrypted info: AttachmentInfo) {
         self.init(id: info.attachmentId, file_name: info.name, content_type: info.mimetype,
                   width: info.width.map(Int.init), height: info.height.map(Int.init), is_sensitive: info.sensitive,
+                  file_size: Int64(exactly: info.size),
                   encryptedFileID: EncryptedAttachmentFiles.shared.register(info.attachmentId, file: info.file))
     }
 }

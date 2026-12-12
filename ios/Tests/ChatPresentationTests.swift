@@ -441,3 +441,21 @@ struct ChatPresentationAPITests {
         #expect(download.url == nil)
     }
 }
+
+@Suite("添付のファイルサイズ")
+struct MessageAttachmentSizeTests {
+    private func decode(_ json: String) throws -> MessageAttachment {
+        try JSONDecoder().decode(MessageAttachment.self, from: Data(json.utf8))
+    }
+
+    @Test("数値でも文字列でも読み、無いときは表示しない")
+    func decodesSize() throws {
+        let number = try decode(#"{"id":"a","file_name":"a.zip","content_type":"application/zip","file_size":1536}"#)
+        let text = try decode(#"{"id":"a","file_name":"a.zip","content_type":"application/zip","file_size":"2048"}"#)
+        let missing = try decode(#"{"id":"a","file_name":"a.zip","content_type":"application/zip"}"#)
+        #expect(number.file_size == 1536)
+        #expect(text.file_size == 2048)
+        #expect(missing.file_size == nil && missing.formattedSize == nil)
+        #expect(number.formattedSize != nil)
+    }
+}
