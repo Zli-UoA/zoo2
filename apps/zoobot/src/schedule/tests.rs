@@ -1816,6 +1816,7 @@ fn body_then_datetime_matches_datetime_alone() {
         "明日より毎日9時",
         "毎日 夕方、9時",
         "every morning at 8am and every evening at 6pm",
+        "every day at 9am, noon, and 5pm",
         "毎朝7時と毎晩10時",
         "毎日 朝7時と夕方6時",
         "今夜 9時",
@@ -2352,6 +2353,10 @@ fn listed_items_are_whole_runs() {
         "call tonight, 9pm",
         "water every day in the morning at 8am and in the evening at 6pm",
         "water every morning at 8am & evening at 6pm",
+        "water every day at 9am, noon, and 5pm",
+        "water every day at 9am, and 5pm",
+        "water every day at 9am, & 5pm",
+        "water every morning at 8am, and every evening at 6pm",
     ] {
         assert_err_at(
             "2026-12-16T08:00:00+09:00[Asia/Tokyo]",

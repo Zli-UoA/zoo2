@@ -352,18 +352,21 @@ fn item_end(t: &Text, i: usize, e: usize) -> usize {
     end.max(e)
 }
 
-/// 時刻 `end` の後に「と」「、」「,」「and」で続く時刻の並びの終わり（続かなければ `end`）。
+/// 列挙の区切り（「と」「、」「,」「and」「&」と、英語の最後の区切り「, and」「, &」）が `i` から始まるなら、
+/// その終わり。曜日の列挙（`en_weekday_list`）と同じく、カンマに続く `and` までを 1 つの区切りとする。
+fn list_connector(t: &Text, i: usize) -> Option<usize> {
+    if let Some(e) = t.lit_any(i, &["、", ","]) {
+        let k = t.skip_ws(e);
+        return Some(t.word_any(k, &["and", "&"]).unwrap_or(e));
+    }
+    t.lit(i, "と").or_else(|| t.word_any(i, &["and", "&"]))
+}
+
+/// 時刻 `end` の後に「と」「、」「,」「and」「, and」で続く時刻の並びの終わり（続かなければ `end`）。
 /// 列挙の各項目は、時刻を決める語から始まる日時の並び全体（「every evening at 6pm」「夕方6時」）。
 fn time_chain_end(t: &Text, end: usize) -> usize {
     let mut j = end;
-    loop {
-        let k = t.skip_ws(j);
-        let Some(e) = t
-            .lit_any(k, &["と", "、", ","])
-            .or_else(|| t.word_any(k, &["and", "&"]))
-        else {
-            break;
-        };
+    while let Some(e) = list_connector(t, t.skip_ws(j)) {
         let k = t.skip_ws(e);
         match token(t, k) {
             Some((toks, e)) if fixes_time(&toks) => j = item_end(t, k, e),
