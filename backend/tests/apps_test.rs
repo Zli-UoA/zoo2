@@ -1525,6 +1525,17 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     )
     .await?;
 
+    // A guest who belongs to a second public channel.
+    let guest_public = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":guest_public,"channel_name":format!("addr_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) RETURNING '{}'::text",
+        &[&guest, &guest_public],
+    )
+    .await?;
+
     let listed = |rows: &Value, name: &str| {
         rows.as_array()
             .is_some_and(|rows| rows.iter().any(|row| row["name"] == name))
@@ -1534,7 +1545,10 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         // Public channels are visible to people who have not joined (except guests).
         (&public, &stranger, true),
         (&public, &guest, false),
-        (&private, &owner, true),
+        // Guests only in the public channels they belong to.
+        (&guest_public, &guest, true),
+        // Private channels need the bot, even for members (docs/apps.md: the bot must be invited).
+        (&private, &owner, false),
         (&private, &stranger, false),
         (&encrypted, &owner, false),
         (&archived, &owner, false),
@@ -1583,6 +1597,7 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         (&encrypted, &owner),
         (&archived, &owner),
         (&dm, &owner),
+        (&private, &owner),
         (&private, &stranger),
         (&public, &guest),
     ] {
@@ -1667,7 +1682,7 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         "POST",
         &run(&command),
         &owner,
-        json!({"channel_id":private,"text":"x"}),
+        json!({"channel_id":public,"text":"x"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{later}");
@@ -1686,6 +1701,19 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     .await?;
     assert_eq!(delivery_allowed(&state, &later).await?, false);
 
+    // A command queued in the public channel, before the channel turns private (checked below).
+    let (status, queued) = req(
+        &router,
+        "POST",
+        &run(&command),
+        &owner,
+        json!({"channel_id":public,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let queued = queued["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &queued).await?, true);
+
     // Mentions reach the app in public channels it has not joined, not in private ones.
     for channel in [&public, &private] {
         let (status, v) = req(
@@ -1703,7 +1731,7 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         sql(&state, mentions, &[&installation]).await?,
         vec![json!({"channel":public,"actor":owner,"allowed":true})]
     );
-    // The queued mention stops being deliverable once the channel turns private.
+    // Queued mentions and commands stop being deliverable once the channel turns private.
     sql(
         &state,
         "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
@@ -1714,8 +1742,35 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         sql(&state, mentions, &[&installation]).await?,
         vec![json!({"channel":public,"actor":owner,"allowed":false})]
     );
-    // A channel encrypted after the command (encryption cannot be undone, so this runs last).
-    let (status, queued) = req(
+    assert_eq!(delivery_allowed(&state, &queued).await?, false);
+
+    // Inviting the bot to the private channel makes the commands work there (the joined rule).
+    let bot_id = sql(
+        &state,
+        "SELECT to_json(bot_user_id)::text FROM apps WHERE id=$1",
+        &[&workspace],
+    )
+    .await?[0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) RETURNING '{}'::text",
+        &[&bot_id, &private],
+    )
+    .await?;
+    let (status, rows) = req(
+        &router,
+        "GET",
+        &format!("/api/apps/commands?channel_id={private}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(listed(&rows, &command), "{rows}");
+    let (status, joined) = req(
         &router,
         "POST",
         &run(&command),
@@ -1723,16 +1778,27 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
         json!({"channel_id":private,"text":"x"}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{queued}");
-    let queued = queued["event_id"].as_str().unwrap().to_owned();
-    assert_eq!(delivery_allowed(&state, &queued).await?, true);
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    let joined = joined["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &joined).await?, true);
+    // Members only: someone outside the private channel still cannot use it.
+    let (status, v) = req(
+        &router,
+        "POST",
+        &run(&command),
+        &stranger,
+        json!({"channel_id":private,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    // Once the bot leaves, the queued command is no longer deliverable.
     sql(
         &state,
-        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
-        &[&private],
+        "DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",
+        &[&bot_id, &private],
     )
     .await?;
-    assert_eq!(delivery_allowed(&state, &queued).await?, false);
+    assert_eq!(delivery_allowed(&state, &joined).await?, false);
     // Workspace-wide commands show up in every test's channels; take this one away again.
     let (status, v) = req(
         &router,

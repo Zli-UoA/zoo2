@@ -535,7 +535,7 @@ describe("App console", () => {
       await screen.findByRole("radio", { name: /Bot が参加しているチャンネル/ }),
     ).toBeChecked();
     await userEvent.click(
-      screen.getByRole("radio", { name: /利用者が見られるすべてのチャンネル/ }),
+      screen.getByRole("radio", { name: /利用者が見られるすべての公開チャンネル/ }),
     );
     const bar = screen.getByRole("region", { name: "未保存の変更" });
     expect(bar.textContent).toContain("権限");
@@ -574,7 +574,7 @@ describe("App console", () => {
     const list = within(warning.parentElement!.parentElement!).getAllByRole("listitem");
     expect(list.map((item) => item.textContent)).toEqual([
       expect.stringContaining("messages:read.addressed"),
-      expect.stringContaining("利用者が見られるすべてのチャンネル"),
+      expect.stringContaining("利用者が見られるすべての公開チャンネル"),
     ]);
     expect(
       screen.getByRole("button", { name: /リビジョン 2 を承認してインストール/ }),

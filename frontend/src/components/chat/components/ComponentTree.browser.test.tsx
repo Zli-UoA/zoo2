@@ -129,6 +129,8 @@ describe("ComponentTree", () => {
     const call = JSON.stringify(api.request.mock.calls[0]);
     expect(call).toContain('"kind":"submit"');
     expect(call).toContain('"name":"zoo"');
+    // Like commands, component actions carry the caller's language (and time zone when known).
+    expect(call).toContain('"client_locale":"ja"');
   });
   it("still sends selects outside the Labels of an app message when chosen", async () => {
     api.request.mockClear();

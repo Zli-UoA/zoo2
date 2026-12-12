@@ -5361,21 +5361,23 @@ CREATE TABLE mcp_oauth_registration_capacity (
 INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;
 
 -- 自分宛てのイベント（scope messages:read.addressed）。docs/apps.md の「参加していないチャンネルでのコマンド」。
--- Bot が参加していないチャンネルでも、次のイベントだけを、その App に渡してよいかを決める。
---   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（非公開チャンネルは Bot が参加しているときだけ）。
+-- Bot が参加していない公開チャンネルで、次のイベントだけを、その App に渡してよいかを決める。
+--   * app.mentioned: 公開チャンネルで Bot がメンションされたとき。
 --   * 利用者の操作（command / shortcut / action / view / options）: command_availability が workspace の App で、
---     操作した利用者（actor）が今もそのチャンネルを見られる間（メンバー、またはゲストでない利用者の公開チャンネル）。
--- 暗号化チャンネル・DM（人間同士・グループ）・アーカイブ済み・削除済みのチャンネルでは、常に渡さない。
+--     操作した利用者（actor）が今もその公開チャンネルを見られる間（ゲストはメンバーであるときだけ）。
+-- 非公開チャンネルは、Bot を招待（参加）したときだけ（Bot が参加しているチャンネルの判定は呼び出し側の
+-- channel_user で行う）。暗号化チャンネル・DM（人間同士・グループ）・アーカイブ済み・削除済みのチャンネルでは、
+-- 常に渡さない。
 -- 読む行は、インストール・チャンネル・利用者の主キーと channel_user の主キーが 1 回ずつで、履歴の件数に依存しない。
 CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,event_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT 1 FROM app_installations i JOIN channels c ON c.id=channel
   WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
-  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm
-  AND (event_name='app.mentioned' AND NOT c.is_private
+  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
+  AND (event_name='app.mentioned'
    OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
     AND i.manifest::jsonb->>'command_availability'='workspace'
     AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
-     AND (NOT c.is_private AND NOT u.is_guest
+     AND (NOT u.is_guest
       OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
 $$;
 
@@ -5408,7 +5410,8 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
 $$;
 
 -- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
--- 20261109010000_app_delivery_role と同じく、ロールが無ければ飛ばす（何度流しても同じ結果になる）。
+-- マイグレーションでは 20261212000001_app_addressed_dispatcher_grant に分けてある（ロールを後から作った環境で
+-- そのファイルだけを psql -f で流せるように）。ロールが無ければ飛ばす（何度流しても同じ結果になる）。
 DO $$
 BEGIN
  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN

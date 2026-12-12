@@ -199,8 +199,9 @@ pub enum CommandAvailability {
     /// Bot と利用者の両方が参加しているチャンネルだけ（これまでの動作）。
     #[default]
     Joined,
-    /// 利用者が見られるチャンネルなら、Bot が参加していなくてもよい。`messages:read.addressed` が要る。
-    /// 暗号化チャンネル・DM・アーカイブ済み・削除済みのチャンネルでは使えない。
+    /// 利用者が見られる公開チャンネルなら、Bot が参加していなくてもよい（ゲストはメンバーのときだけ）。
+    /// `messages:read.addressed` が要る。非公開チャンネルは Bot の参加が要る。暗号化チャンネル・DM・
+    /// アーカイブ済み・削除済みのチャンネルでは使えない。
     Workspace,
 }
 impl CommandAvailability {

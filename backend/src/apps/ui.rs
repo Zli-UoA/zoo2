@@ -341,7 +341,8 @@ async fn invoke(
     let app=one(&mut tx,"SELECT json_build_object('installation',i.id,'bot',a.bot_user_id,'manifest',i.manifest::jsonb)::text FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE a.id=$1 AND a.status='installed' AND i.active",&[&id]).await?;
     if let Some(channel) = &b.channel_id {
         // Bot と本人が参加しているチャンネル（これまでどおり）か、command_availability が workspace の App で、
-        // 本人が見られるチャンネル（暗号化・DM・アーカイブ済み・削除済みを除く。判定は app_addressed_access）。
+        // 本人が見られる公開チャンネル（ゲストはメンバーのときだけ。非公開・暗号化・DM・アーカイブ済み・削除済みを
+        // 除く。判定は app_addressed_access）。
         // 主キーで引く行が数件だけで、履歴の件数に依存しない。
         let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
         if access["ok"] != true {
@@ -988,8 +989,8 @@ async fn commands(
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
     // Use approved installations and the same membership/scope checks as invocation: the bot and the
-    // caller share the channel, or a workspace-available app (app_addressed_access) in a channel the
-    // caller can see. The `command_availability` test before the call only skips joined-only apps cheaply;
+    // caller share the channel, or a workspace-available app (app_addressed_access) in a public channel
+    // the caller can see (private channels need the bot). The `command_availability` test before the call only skips joined-only apps cheaply;
     // app_addressed_access stays the authority. Each workspace-available installation costs a few
     // primary-key probes (bounded by the number of installed apps, not by channel or message history).
     let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
