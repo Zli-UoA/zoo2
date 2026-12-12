@@ -1,0 +1,425 @@
+//! モックの Zoo（wiremock）に対する App API・資格情報の更新のテスト。
+
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use zoo_app_sdk::{
+    Credentials, Document, Error, IS_COMPONENTS_V2, PostMessage, Shape, Surface, SurfaceKind,
+    ZooApp,
+};
+
+fn old() -> Credentials {
+    Credentials::new("old", "refresh")
+}
+
+/// 投稿の本文の `id` をそのまま返す（`{data, txid}`）。
+fn echo_message(request: &Request) -> ResponseTemplate {
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    ResponseTemplate::new(200).set_body_json(json!({ "data": { "id": body["id"] }, "txid": "42" }))
+}
+
+async fn mount_refresh(server: &MockServer, delay: Duration, times: u64) {
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .and(body_partial_json(
+            json!({ "grant_type": "refresh_token", "refresh_token": "refresh" }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "access_token": "new", "refresh_token": "rotated", "expires_in": 3600, "token_type": "Bearer", "scopes": [] }))
+                .set_delay(delay),
+        )
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+async fn mount_messages(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(header("authorization", "Bearer old"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({ "error": "expired" })))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(header("authorization", "Bearer new"))
+        .respond_with(echo_message)
+        .mount(server)
+        .await;
+}
+
+fn message_ids(requests: &[Request]) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/messages")
+        .map(|r| {
+            serde_json::from_slice::<Value>(&r.body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn refreshes_credentials_saves_them_and_retains_the_message_id() {
+    let server = MockServer::start().await;
+    mount_refresh(&server, Duration::ZERO, 1).await;
+    mount_messages(&server).await;
+    let saved = Arc::new(Mutex::new(None));
+    let store = saved.clone();
+    let app = ZooApp::builder(format!("{}/", server.uri()), old())
+        .save_credentials(move |credentials| {
+            let store = store.clone();
+            async move {
+                *store.lock().unwrap() = Some(credentials);
+                Ok::<_, std::io::Error>(())
+            }
+        })
+        .build()
+        .unwrap();
+
+    let created = app
+        .post_message(PostMessage::new("channel", "hello"))
+        .await
+        .unwrap();
+
+    let ids = message_ids(&server.received_requests().await.unwrap());
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1], "the retry must reuse the idempotency key");
+    assert_eq!(created.id, ids[0]);
+    assert!(uuid_like(&created.id));
+    let saved = saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.access_token, "new");
+    assert_eq!(saved.refresh_token, "rotated");
+    assert_eq!(saved.expires_in, Some(3600));
+    assert_eq!(app.credentials(), saved);
+}
+
+fn uuid_like(id: &str) -> bool {
+    id.len() == 36 && id.chars().filter(|c| *c == '-').count() == 4
+}
+
+#[tokio::test]
+async fn keeps_a_caller_supplied_message_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(
+            json!({ "id": "fixed", "channel_id": "c", "parent_id": "p" }),
+        ))
+        .respond_with(echo_message)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("old", "refresh")).unwrap();
+    let created = app
+        .post_message(PostMessage::new("c", "hi").in_thread("p").with_id("fixed"))
+        .await
+        .unwrap();
+    assert_eq!(created.id, "fixed");
+}
+
+#[tokio::test]
+async fn serializes_concurrent_refreshes_into_one() {
+    let server = MockServer::start().await;
+    mount_refresh(&server, Duration::from_millis(200), 1).await;
+    mount_messages(&server).await;
+    let saves = Arc::new(AtomicUsize::new(0));
+    let counter = saves.clone();
+    let app = ZooApp::builder(server.uri(), old())
+        .save_credentials(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, std::io::Error>(()) }
+        })
+        .build()
+        .unwrap();
+
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.post_message(PostMessage::new("c", format!("{i}")))
+                    .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_request_does_not_abandon_the_single_use_refresh() {
+    let server = MockServer::start().await;
+    mount_refresh(&server, Duration::from_millis(300), 1).await;
+    mount_messages(&server).await;
+    let saves = Arc::new(AtomicUsize::new(0));
+    let counter = saves.clone();
+    let app = ZooApp::builder(server.uri(), old())
+        .save_credentials(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, std::io::Error>(()) }
+        })
+        .build()
+        .unwrap();
+
+    // 更新の途中で呼び出しを取り消しても、更新と保存は最後まで行う。
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(100),
+        app.post_message(PostMessage::new("c", "first")),
+    )
+    .await;
+    assert!(cancelled.is_err());
+    let second = app
+        .post_message(PostMessage::new("c", "second"))
+        .await
+        .unwrap();
+    assert!(uuid_like(&second.id));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    assert_eq!(app.credentials().access_token, "new");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn does_not_use_refreshed_credentials_that_could_not_be_saved() {
+    let server = MockServer::start().await;
+    mount_refresh(&server, Duration::ZERO, 1).await;
+    mount_messages(&server).await;
+    let app = ZooApp::builder(server.uri(), old())
+        .save_credentials(|_| async { Err::<(), _>(std::io::Error::other("disk full")) })
+        .build()
+        .unwrap();
+
+    let error = app
+        .post_message(PostMessage::new("c", "hello"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::SaveCredentials(_)), "{error:?}");
+    assert_eq!(app.credentials(), old());
+    assert!(!format!("{error} {error:?}").contains("rotated"));
+}
+
+#[tokio::test]
+async fn reports_a_failed_refresh_with_its_status() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({ "error": "Invalid or consumed OAuth grant" })),
+        )
+        .mount(&server)
+        .await;
+    mount_messages(&server).await;
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+    let error = app
+        .post_message(PostMessage::new("c", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert_eq!(
+        error.api().unwrap().message,
+        "Invalid or consumed OAuth grant"
+    );
+}
+
+#[tokio::test]
+async fn retries_after_429_and_exposes_retry_after_when_exhausted() {
+    let server = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .respond_with(move |_: &Request| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "1")
+                    .set_body_json(json!({ "error": "Rate limit exceeded" }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "app_id": "app", "installation_id": "inst", "user_id": "bot",
+                    "bot_user_id": "bot", "scopes": ["messages:write"], "delegated": false
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+    let started = Instant::now();
+    let auth = app.auth().await.unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(auth.bot_user_id.as_deref(), Some("bot"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let limited = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "1")
+                .set_body_json(json!({ "error": "Rate limit exceeded", "code": "rate_limited" })),
+        )
+        .expect(3)
+        .mount(&limited)
+        .await;
+    let app = ZooApp::new(limited.uri(), old()).unwrap();
+    let error = app.auth().await.unwrap_err();
+    let api = error.api().unwrap();
+    assert_eq!(api.status, 429);
+    assert_eq!(api.retry_after, Some(Duration::from_secs(1)));
+    assert_eq!(api.code(), Some("rate_limited"));
+    assert_eq!(api.message, "Rate limit exceeded");
+}
+
+#[tokio::test]
+async fn sends_the_documented_requests() {
+    let server = MockServer::start().await;
+    let ok =
+        || ResponseTemplate::new(200).set_body_json(json!({ "data": { "id": "x" }, "txid": "1" }));
+    Mock::given(method("PATCH"))
+        .and(path("/api/apps/v1/messages/m%2F1"))
+        .and(body_partial_json(json!({ "content": "edited" })))
+        .respond_with(ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages/m1/reactions"))
+        .and(body_partial_json(json!({ "emoji": ":+1:" })))
+        .respond_with(ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/messages/m1/reactions"))
+        .and(query_param("emoji", ":+1:"))
+        .respond_with(ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/dms"))
+        .and(body_partial_json(json!({ "target_user_ids": ["u1"] })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": { "id": "dm" }, "txid": "1" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages/m1/components"))
+        .and(body_partial_json(json!({ "flags": IS_COMPONENTS_V2, "components": [{ "type": 10, "content": "<plain>*hi*</plain>" }] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "m1" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/surfaces"))
+        .and(body_partial_json(json!({ "kind": "ephemeral", "user_id": "u1", "channel_id": "c1", "flags": 0, "components": [] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "s1" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .and(query_param("channel_id", "c1"))
+        .and(query_param("offset", "-1"))
+        .and(header("authorization", "Bearer old"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+    app.update_message("m/1", "edited").await.unwrap();
+    app.add_reaction("m1", ":+1:").await.unwrap();
+    app.remove_reaction("m1", ":+1:").await.unwrap();
+    assert_eq!(app.open_dm("u1").await.unwrap().id, "dm");
+    let text =
+        zoo_app_sdk::components::Component::TextDisplay(zoo_app_sdk::components::TextDisplay {
+            id: None,
+            content: zoo_app_sdk::plain("*hi*"),
+        });
+    app.set_components("m1", &Document::new(IS_COMPONENTS_V2, vec![text]))
+        .await
+        .unwrap();
+    let surface = Surface {
+        kind: SurfaceKind::Ephemeral,
+        user_id: "u1".into(),
+        channel_id: Some("c1".into()),
+        trigger_id: Some("secret-trigger".into()),
+        document: Document::default(),
+    };
+    assert!(!format!("{surface:?}").contains("secret-trigger"));
+    app.publish(&surface).await.unwrap();
+    let shape = app
+        .shape(
+            Shape::ChannelUsers,
+            &[("channel_id", "c1"), ("offset", "-1")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(shape.status(), 200);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn responds_to_a_response_path_without_the_bearer_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/app-responses/zoo_response_abc123"))
+        .respond_with(|request: &Request| {
+            assert!(!request.headers.contains_key("authorization"));
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "r1" }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), old()).unwrap();
+    let document = Document::default();
+    let value = app
+        .respond("/api/app-responses/zoo_response_abc123", &document)
+        .await
+        .unwrap();
+    assert_eq!(value["id"], "r1");
+    for bad in [
+        "/api/apps/v1/messages",
+        "/api/app-responses/",
+        "/api/app-responses/a/../b",
+        "https://evil.example/api/app-responses/x",
+    ] {
+        assert!(
+            matches!(app.respond(bad, &document).await, Err(Error::Invalid(_))),
+            "{bad}"
+        );
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn rejects_invalid_paths_and_base_urls() {
+    let app = ZooApp::new("https://zoo.example", old()).unwrap();
+    for bad in ["auth", "//evil.example/x"] {
+        let result: Result<Value, _> = app.request(zoo_app_sdk::Method::GET, bad, None).await;
+        assert!(matches!(result, Err(Error::Invalid(_))));
+    }
+    assert!(ZooApp::new("ftp://zoo.example", old()).is_err());
+    assert!(ZooApp::new("https://zoo.example?x=1", old()).is_err());
+}
+
+#[test]
+fn debug_output_masks_secrets() {
+    let credentials = Credentials::new("access-secret", "refresh-secret");
+    let debug = format!("{credentials:?}");
+    assert!(!debug.contains("access-secret") && !debug.contains("refresh-secret"));
+    let app = ZooApp::new("https://zoo.example", credentials).unwrap();
+    assert!(!format!("{app:?}").contains("secret"));
+}

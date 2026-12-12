@@ -145,6 +145,7 @@ make observability-down       # 監視スタックを停止
 | `make crypto-ffi-check` | `zoo-crypto-ffi` の `fmt`・`clippy`・`test` | DB 不要 |
 | `make sdk-check` | `@zoo/app-sdk` の TypeScript 型検査 | `make crypto-wasm` と `make frontend-install` 済み |
 | `make sdk-test` | `@zoo/app-sdk` のユニットテスト | DB 不要 |
+| `make zoo-app-sdk-check` | Rust の App SDK（`crates/zoo-app-sdk`）の `fmt`・`clippy`・`test` | DB 不要 |
 
 Web 通話の AI ノイズ除去（DeepFilterNet3）を手元で試すときは `make deepfilter-wasm` で配信物を生成します。PR 作成前の規約やクライアント追従ルールは [AGENTS.md](../AGENTS.md) を確認してください。
 

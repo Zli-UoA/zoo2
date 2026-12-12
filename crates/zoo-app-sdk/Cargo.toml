@@ -1,0 +1,29 @@
+[package]
+name = "zoo-app-sdk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "zoo2 の外部 App・Bot 向け Rust SDK（認証・トークン更新・App API・WebSocket でのイベント受信）"
+repository = "https://github.com/Zli-UoA/zoo2"
+
+# TypeScript の SDK（sdk/）と同じ挙動の Rust 版。標準 App（apps/zoobot）が最初の利用者。
+# TLS は rustls（ring）だけにする。reqwest と tokio-tungstenite の両方で webpki の証明書を使う。
+[dependencies]
+zoo-components = { path = "../zoo-components" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+hmac = "0.12"
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+wiremock = "0.6"

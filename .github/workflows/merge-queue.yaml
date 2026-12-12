@@ -33,6 +33,7 @@ jobs:
       ci-tui: ${{ steps.match.outputs.ci-tui }}
       ci-desktop-tauri: ${{ steps.match.outputs.ci-desktop-tauri }}
       ci-crypto: ${{ steps.match.outputs.ci-crypto }}
+      ci-zoo-app-sdk: ${{ steps.match.outputs.ci-zoo-app-sdk }}
       ci-ios: ${{ steps.match.outputs.ci-ios }}
       ci-github-bot: ${{ steps.match.outputs.ci-github-bot }}
       ci-mcp: ${{ steps.match.outputs.ci-mcp }}
@@ -115,6 +116,12 @@ jobs:
     uses: ./.github/workflows/ci-crypto.yaml
     secrets: inherit
 
+  ci-zoo-app-sdk:
+    needs: changes
+    if: needs.changes.outputs.ci-zoo-app-sdk == 'true'
+    uses: ./.github/workflows/ci-zoo-app-sdk.yaml
+    secrets: inherit
+
   ci-github-bot:
     needs: changes
     if: needs.changes.outputs.ci-github-bot == 'true'
@@ -182,6 +189,7 @@ jobs:
       - ci-tui
       - ci-desktop-tauri
       - ci-crypto
+      - ci-zoo-app-sdk
       - ci-ios
       - ci-github-bot
       - ci-mcp
