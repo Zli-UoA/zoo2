@@ -18,6 +18,8 @@ pub const HTTP_ADDR: &str = "ZOOBOT_HTTP_ADDR";
 pub const SHUTDOWN_GRACE_SECONDS: &str = "ZOOBOT_SHUTDOWN_GRACE_SECONDS";
 pub const CREDENTIAL_CHECK_SECONDS: &str = "ZOOBOT_CREDENTIAL_CHECK_SECONDS";
 pub const LOG_FORMAT: &str = "LOG_FORMAT";
+pub const DEFAULT_TIME_ZONE: &str = "ZOOBOT_DEFAULT_TIME_ZONE";
+pub const PUBLIC_URL: &str = "ZOOBOT_PUBLIC_URL";
 
 const DEFAULT_HTTP_ADDR: &str = "0.0.0.0:8080";
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
@@ -90,6 +92,10 @@ pub struct Config {
     /// テストで短くする）。
     pub unsaved_retry: Duration,
     pub json_logs: bool,
+    /// クライアントからタイムゾーンが届かないときに使う IANA 名（既定 `Asia/Tokyo`）。
+    pub default_time_zone: String,
+    /// Zoo の公開 URL（リマインダーのメッセージへのリンクを絶対 URL にする）。無ければ相対パス。
+    pub public_url: Option<String>,
 }
 
 impl Config {
@@ -162,6 +168,15 @@ impl Config {
                     .ok_or(ConfigError::Invalid(name)),
             }
         };
+        let default_time_zone =
+            get(DEFAULT_TIME_ZONE).unwrap_or_else(|| crate::schedule::DEFAULT_TIME_ZONE.to_owned());
+        if jiff::tz::TimeZone::get(&default_time_zone).is_err() {
+            return Err(ConfigError::Invalid(DEFAULT_TIME_ZONE));
+        }
+        let public_url = match get(PUBLIC_URL) {
+            Some(url) => Some(parse_public_url(&url)?),
+            None => None,
+        };
         Ok(Self {
             connection,
             http_addr,
@@ -169,6 +184,8 @@ impl Config {
             credential_check: seconds(CREDENTIAL_CHECK_SECONDS, DEFAULT_CREDENTIAL_CHECK)?,
             unsaved_retry: DEFAULT_UNSAVED_RETRY,
             json_logs: get(LOG_FORMAT).is_some_and(|format| format.eq_ignore_ascii_case("json")),
+            default_time_zone,
+            public_url,
         })
     }
 }
@@ -180,6 +197,16 @@ fn parse_key(raw: &str) -> Result<[u8; 32], ConfigError> {
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or(ConfigError::InvalidKey)
+}
+
+fn parse_public_url(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim_end_matches('/');
+    let valid = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+    if valid && !trimmed.contains(['?', '#', ' ']) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ConfigError::Invalid(PUBLIC_URL))
+    }
 }
 
 fn parse_zoo_url(raw: &str) -> Result<String, ConfigError> {
@@ -299,6 +326,28 @@ mod tests {
         assert_eq!(
             Config::from_map(&env(&pairs)).unwrap_err(),
             ConfigError::Invalid(SHUTDOWN_GRACE_SECONDS)
+        );
+    }
+
+    #[test]
+    fn reads_the_reminder_settings() {
+        let config = Config::from_map(&env(&[])).unwrap();
+        assert_eq!(config.default_time_zone, "Asia/Tokyo");
+        assert_eq!(config.public_url, None);
+        let config = Config::from_map(&env(&[
+            (DEFAULT_TIME_ZONE, "America/New_York"),
+            (PUBLIC_URL, "https://zoo.example/"),
+        ]))
+        .unwrap();
+        assert_eq!(config.default_time_zone, "America/New_York");
+        assert_eq!(config.public_url.as_deref(), Some("https://zoo.example"));
+        assert_eq!(
+            Config::from_map(&env(&[(DEFAULT_TIME_ZONE, "Mars/Base")])).unwrap_err(),
+            ConfigError::Invalid(DEFAULT_TIME_ZONE)
+        );
+        assert_eq!(
+            Config::from_map(&env(&[(PUBLIC_URL, "zoo.example")])).unwrap_err(),
+            ConfigError::Invalid(PUBLIC_URL)
         );
     }
 

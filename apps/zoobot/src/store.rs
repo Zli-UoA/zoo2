@@ -163,8 +163,9 @@ impl std::fmt::Debug for Store {
 
 impl Store {
     pub async fn connect(database_url: &str, cipher: Cipher) -> Result<Self, StoreError> {
+        // 資格情報・イベントの処理（同時に数件）・発火のループで使う。
         let pool = PgPoolOptions::new()
-            .max_connections(4)
+            .max_connections(8)
             .acquire_timeout(Duration::from_secs(10))
             .connect(database_url)
             .await?;
@@ -178,6 +179,11 @@ impl Store {
             has_unsaved: Arc::default(),
             unsaved_gauge: None,
         })
+    }
+
+    /// リマインダーなど、同じ DB を使う機能の接続プール。
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// 保存できていない資格情報の有無を、このゲージにも反映する。

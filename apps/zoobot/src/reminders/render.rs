@@ -1,0 +1,458 @@
+//! 利用者に見せる文と部品（純粋な関数）。日時は必ず年・月・日・曜日を出す。
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use uuid::Uuid;
+use zoo_app_sdk::components::{ActionRow, Button, Component, TextDisplay, button_style};
+use zoo_app_sdk::{Document, plain};
+
+use super::model::{TargetKind, describe_rule, format_full, format_short, in_zone, summary};
+use super::store::Reminder;
+use crate::schedule::{Ambiguity, ScheduleError, Unsupported};
+
+/// 予定より遅れて投稿するとき、予定の時刻を添える境目（秒）。
+pub const LATE_NOTICE_SECONDS: i64 = 600;
+
+pub const HELP: &str = "\
+**/remind の使い方**
+日時は本文の後ろ（末尾）に書きます。
+- `/remind me 資料を送る 明日 9時` … 自分に（Bot との DM に届きます。`me` は省けます）
+- `/remind here 水やり 毎日 9時` … このチャンネルに
+- `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
+- `/remind list` … 一覧（番号付き）
+- `/remind done 3` / `/remind delete 3` … 完了・削除
+- `/remind snooze 3 30分後` … 次の 1 回だけずらす
+- `/remind tz Asia/Tokyo` … タイムゾーンを決める（`/remind tz reset` で端末に合わせる）
+- `/remind block @alice` / `/remind unblock @alice` … その人からのリマインダーを止める・戻す
+日時の書き方: 「20分後」「明日 9時」「12/25 15:00」「毎日 18時」「平日 9時」「毎月末」「in 2 hours」「every monday at 10am」";
+
+pub fn target_label(kind: TargetKind, target_name: Option<&str>) -> String {
+    match kind {
+        TargetKind::SelfDm => "自分".into(),
+        TargetKind::Channel => "このチャンネル".into(),
+        TargetKind::User => match target_name {
+            Some(name) => format!("@{name}"),
+            None => "メンバー".into(),
+        },
+    }
+}
+
+/// 作成の確認。
+pub fn created(
+    number: i32,
+    label: &str,
+    content: &str,
+    schedule_lines: &[String],
+    tz_name: &str,
+    notes: &[String],
+) -> String {
+    let mut lines = vec![
+        format!("⏰ リマインダー #{number} を作りました（宛先: {label}）"),
+        format!("内容: {}", plain(&summary(content, 200))),
+    ];
+    lines.extend(schedule_lines.iter().cloned());
+    lines.push(format!("タイムゾーン: {tz_name}"));
+    lines.extend(notes.iter().cloned());
+    lines.push(format!(
+        "`/remind list` で一覧、`/remind delete {number}` で削除できます。"
+    ));
+    lines.join("\n")
+}
+
+/// 一覧。
+pub fn list(reminders: &[Reminder], tz: &TimeZone, now: Timestamp) -> String {
+    if reminders.is_empty() {
+        return "有効なリマインダーはありません。".into();
+    }
+    let now = in_zone(now, tz);
+    let mut lines = vec![format!("有効なリマインダー（{} 件）", reminders.len())];
+    for r in reminders {
+        let when = r
+            .due_at
+            .map(|t| format_short(&in_zone(t, tz), &now))
+            .unwrap_or_else(|| "—".into());
+        // 規則どおりの次回があるときだけ繰り返しと出す（完了済みを 1 回だけスヌーズで戻したものは
+        // `next_fire_at` が NULL で、あと 1 回だけ）。
+        let repeat = r
+            .rule
+            .as_ref()
+            .filter(|_| r.next_fire_at.is_some())
+            .and_then(|s| s.to_recurrence())
+            .map(|rec| format!(" [{}]", describe_rule(&rec)))
+            .unwrap_or_default();
+        let snoozed = if r.snoozed_until.is_some() {
+            "（スヌーズ中）"
+        } else {
+            ""
+        };
+        let label = match r.kind {
+            TargetKind::SelfDm => "自分".to_owned(),
+            TargetKind::Channel => "チャンネル".to_owned(),
+            TargetKind::User => "メンバー".to_owned(),
+        };
+        lines.push(format!(
+            "#{} {when}{snoozed}{repeat} → {label}: {}",
+            r.number,
+            plain(&summary(&r.content, 60))
+        ));
+    }
+    lines.join("\n")
+}
+
+/// 発火の本文（確定時に決めて保存する）。
+pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String {
+    let mut text = match r.kind {
+        TargetKind::SelfDm => format!("⏰ リマインダー: {}", r.content),
+        TargetKind::User => format!(
+            "⏰ {} さんからのリマインダー: {}",
+            r.creator_name
+                .as_deref()
+                .map(|n| format!("@{n}"))
+                .unwrap_or_else(|| "メンバー".into()),
+            r.content
+        ),
+        // チャンネル宛ての @channel・@here はメンバー全員への通知になる（参加していない人でも作れる）ので、
+        // 効かないようにする。
+        TargetKind::Channel => match &r.creator_name {
+            Some(name) => format!(
+                "⏰ リマインダー（{name} さんから）: {}",
+                quiet_broadcasts(&r.content)
+            ),
+            None => format!("⏰ リマインダー: {}", quiet_broadcasts(&r.content)),
+        },
+    };
+    if now.as_second() - fire_at.as_second() > LATE_NOTICE_SECONDS {
+        let tz = TimeZone::get(&r.time_zone).unwrap_or(TimeZone::UTC);
+        text.push_str(&format!(
+            "\n（{} の予定でした）",
+            format_full(&in_zone(fire_at, &tz))
+        ));
+    }
+    text
+}
+
+/// `@channel`・`@here`（大文字小文字を問わない）の `@` の後ろに WORD JOINER（U+2060）を入れ、Zoo の
+/// メンション（`@` の直後の英数字）として読まれないようにする。見た目は変わらない。
+pub fn quiet_broadcasts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let word: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .collect();
+        let word = word.trim_end_matches(['.', '-', '_']);
+        if word.eq_ignore_ascii_case("channel") || word.eq_ignore_ascii_case("here") {
+            out.push('\u{2060}');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Zoo が投稿・投稿許可を断った理由を、利用者に見せる日本語にする（エラーコードはログにだけ出す）。
+pub fn zoo_refusal(status: Option<u16>, code: Option<&str>) -> &'static str {
+    match (code, status) {
+        (Some("UNJOINED_POSTS_DISABLED"), _) => {
+            "管理者が、zoobot が参加していないチャンネルへの投稿を止めています"
+        }
+        (Some("E2EE_APPS_FORBIDDEN"), _) => "暗号化されたチャンネルには、App から投稿できません",
+        (Some("UNJOINED_CHANNEL_UNSUPPORTED"), _) => {
+            "zoobot が参加していない非公開チャンネル・DM には投稿できません"
+        }
+        (Some("APP_GRANT_REVOKED"), _) => {
+            "チャンネルへの投稿の許可が取り消されたか、期限が切れました"
+        }
+        (Some("APP_CONTEXT_USER_FORBIDDEN"), _) => {
+            "作成した人が、このチャンネルを見られなくなりました"
+        }
+        (Some("APP_CONTEXT_EXPIRED" | "APP_CONTEXT_INVALID"), _) => {
+            "操作の有効期限が切れました。もう一度実行してください"
+        }
+        (Some("POSTING_RESTRICTED"), _) => "このチャンネルは投稿が制限されています",
+        (Some("APP_GRANT_LIMIT"), _) => {
+            "チャンネル宛ての数が、ワークスペース全体の上限に達しています"
+        }
+        (_, Some(404)) => {
+            "投稿先のチャンネルが見つかりません（削除されたか、見られなくなりました）"
+        }
+        (_, Some(403)) => "zoobot に投稿する権限がありません",
+        (_, Some(409)) => "同じメッセージが消されたため、投稿し直せません",
+        (_, Some(400 | 410 | 422)) => "Zoo が投稿を受け付けませんでした",
+        _ => "何度か試しましたが、Zoo に届きませんでした",
+    }
+}
+
+/// 発火の投稿に付けるボタン。custom_id にリマインダーの ID を入れる（Zoo は custom_id が投稿の部品に
+/// あることを確かめるので、利用者が別の ID を送り込めない）。
+pub fn fire_buttons(kind: TargetKind, id: Uuid) -> Document {
+    let mut buttons = vec![
+        button(&format!("rm:done:{id}"), "完了", button_style::SUCCESS),
+        button(&format!("rm:s20:{id}"), "20分後", button_style::SECONDARY),
+        button(&format!("rm:s1h:{id}"), "1時間後", button_style::SECONDARY),
+        button(&format!("rm:stm:{id}"), "明日 9時", button_style::SECONDARY),
+    ];
+    if kind == TargetKind::User {
+        buttons.push(button(
+            &format!("rm:block:{id}"),
+            "この人からのリマインダーを止める",
+            button_style::DANGER,
+        ));
+    }
+    Document::new(
+        0,
+        vec![Component::ActionRow(ActionRow {
+            id: None,
+            components: buttons,
+        })],
+    )
+}
+
+/// メッセージショートカットの選択肢。
+pub const SHORTCUT_CHOICES: &[(&str, &str, &str)] = &[
+    ("m20", "20分後", "20分後"),
+    ("h1", "1時間後", "1時間後"),
+    ("h3", "3時間後", "3時間後"),
+    ("tm", "明日 9時", "明日 9時"),
+    ("nw", "来週月曜 9時", "来週月曜 9時"),
+];
+
+pub fn shortcut_buttons(message: Uuid, channel: Uuid) -> Document {
+    let buttons = SHORTCUT_CHOICES
+        .iter()
+        .map(|(key, label, _)| {
+            button(
+                &format!("rs:{key}:{}:{}", message.simple(), channel.simple()),
+                label,
+                button_style::PRIMARY,
+            )
+        })
+        .collect();
+    Document::new(
+        0,
+        vec![Component::ActionRow(ActionRow {
+            id: None,
+            components: buttons,
+        })],
+    )
+}
+
+/// 操作の結果で、ボタンを置き換える 1 行。
+pub fn status(text: &str) -> Document {
+    Document::new(
+        0,
+        vec![Component::TextDisplay(TextDisplay {
+            id: None,
+            content: text.to_owned(),
+        })],
+    )
+}
+
+fn button(custom_id: &str, label: &str, style: u8) -> Component {
+    Component::Button(Button {
+        style,
+        label: Some(label.to_owned()),
+        custom_id: Some(custom_id.to_owned()),
+        ..Button::default()
+    })
+}
+
+/// 作成の例（日時は末尾）。
+pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind @alice 資料を送る 30分後`";
+
+/// 作成で、本文と日時を読めなかったときの説明。
+pub fn schedule_error(error: &ScheduleError, tz: &TimeZone) -> String {
+    let reason = match error {
+        // 末尾に日時が無い（先頭に日時を書いた旧い形も含む）。
+        ScheduleError::Empty | ScheduleError::NotFound => {
+            "日時を読み取れませんでした。日時は本文の後ろ（末尾）に書いてください。".to_owned()
+        }
+        ScheduleError::EmptyMessage => {
+            "何を知らせるか（本文）を、日時の前に書いてください。".to_owned()
+        }
+        other => schedule_reason(other, tz),
+    };
+    format!(
+        "⚠️ {reason}\n{CREATE_EXAMPLES}\n日時の書き方: 「20分後」「明日 9時」「12/25 15:00」「毎週月曜 10時」「平日 18時」「in 2 hours」\n`/remind help` で使い方を表示します。"
+    )
+}
+
+/// スヌーズ（日時だけ）で、日時を読めなかったときの説明。
+pub fn when_error(error: &ScheduleError, tz: &TimeZone) -> String {
+    let reason = match error {
+        ScheduleError::Empty | ScheduleError::NotFound | ScheduleError::EmptyMessage => {
+            "日時を読み取れませんでした。日時だけを書いてください。".to_owned()
+        }
+        other => schedule_reason(other, tz),
+    };
+    format!(
+        "⚠️ {reason}\n例: `/remind snooze 3 30分後`、`/remind snooze 3 明日 9時`\n`/remind help` で使い方を表示します。"
+    )
+}
+
+/// 日時の誤りの理由。
+fn schedule_reason(error: &ScheduleError, tz: &TimeZone) -> String {
+    match error {
+        ScheduleError::Empty | ScheduleError::NotFound => {
+            "日時を読み取れませんでした。".to_owned()
+        }
+        ScheduleError::EmptyMessage => "本文がありません。".to_owned(),
+        ScheduleError::InPast { at } => format!(
+            "その日時（{}）は過ぎています。",
+            format_full(&at.with_time_zone(tz.clone()))
+        ),
+        ScheduleError::NeedsTime { .. } => {
+            "今日の既定の時刻（9:00）は過ぎています。時刻も書いてください。".to_owned()
+        }
+        ScheduleError::Ambiguous(Ambiguity::TwelveOClock) => {
+            "「午前12時」「午後12時」はどちらとも読めます。「0時」「12時」「正午」と書いてください。"
+                .to_owned()
+        }
+        ScheduleError::Ambiguous(Ambiguity::LateNightWithDate) => {
+            "日付と深夜の時刻の組み合わせはどちらとも読めます。「12/15 1:00」のように書いてください。"
+                .to_owned()
+        }
+        ScheduleError::Ambiguous(Ambiguity::NextWeekday { coming, next_week }) => format!(
+            "「next」の曜日が {} か {} か決まりません。日付で書いてください。",
+            coming, next_week
+        ),
+        ScheduleError::Ambiguous(Ambiguity::DaysOki { n }) => format!(
+            "「{n}日おき」は {n} 日ごとか {} 日ごとか決まりません。「{n}日ごと」と書いてください。",
+            n + 1
+        ),
+        ScheduleError::Unsupported(Unsupported::Yearly) => "毎年の繰り返しには対応していません。".into(),
+        ScheduleError::Unsupported(Unsupported::NthWeekday) => {
+            "第 N 曜日の繰り返しには対応していません。".into()
+        }
+        ScheduleError::Unsupported(Unsupported::RepeatRange) => {
+            "開始・終了のある繰り返しには対応していません。".into()
+        }
+        ScheduleError::Unsupported(Unsupported::MultipleTimes) => {
+            "1 つのリマインダーに時刻は 1 つだけです。時刻ごとに作ってください。".into()
+        }
+        other => format!("{other}。"),
+    }
+}
+
+/// タイムゾーンを既定で補ったときの案内。
+pub fn default_time_zone_notice(tz_name: &str) -> String {
+    format!(
+        "ℹ️ お使いのクライアントからタイムゾーンが届かなかったため、{tz_name} で解釈しました。`/remind tz Asia/Tokyo` のように決めておくと、次から使います。"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quiets_channel_wide_mentions_only() {
+        assert_eq!(
+            super::quiet_broadcasts("@channel と @HERE. と @alice、a@here"),
+            "@\u{2060}channel と @\u{2060}HERE. と @alice、a@\u{2060}here"
+        );
+        assert_eq!(super::quiet_broadcasts("@channels @"), "@channels @");
+    }
+
+    #[test]
+    fn explains_zoo_refusals_without_codes() {
+        let text = super::zoo_refusal(Some(403), Some("E2EE_APPS_FORBIDDEN"));
+        assert!(text.contains("暗号化"));
+        assert!(!super::zoo_refusal(Some(403), Some("UNKNOWN_CODE")).contains("UNKNOWN"));
+    }
+
+    use super::*;
+
+    fn reminder(kind: TargetKind) -> Reminder {
+        Reminder {
+            id: Uuid::from_u128(7),
+            creator_id: "c".into(),
+            number: 3,
+            kind,
+            target_user_id: Some("t".into()),
+            target_channel_id: None,
+            post_grant_id: None,
+            creator_name: Some("alice".into()),
+            content: "資料を送る".into(),
+            source_channel_id: None,
+            source_message_id: None,
+            rule: None,
+            time_zone: "Asia/Tokyo".into(),
+            next_fire_at: Some("2026-12-14T00:00:00Z".parse().unwrap()),
+            snoozed_until: None,
+            due_at: Some("2026-12-14T00:00:00Z".parse().unwrap()),
+            active: true,
+        }
+    }
+
+    #[test]
+    fn fire_content_names_the_sender_and_late_fires() {
+        let at: Timestamp = "2026-12-14T00:00:00Z".parse().unwrap();
+        let r = reminder(TargetKind::User);
+        assert_eq!(
+            fire_content(&r, at, at),
+            "⏰ @alice さんからのリマインダー: 資料を送る"
+        );
+        let late = at.checked_add(jiff::SignedDuration::from_hours(2)).unwrap();
+        assert!(
+            fire_content(&reminder(TargetKind::SelfDm), at, late)
+                .ends_with("（2026年12月14日(月) 09:00 の予定でした）")
+        );
+    }
+
+    #[test]
+    fn buttons_carry_the_reminder_id_and_validate() {
+        let doc = fire_buttons(TargetKind::User, Uuid::from_u128(7));
+        doc.validate(zoo_app_sdk::components::Context::AppMessage)
+            .unwrap();
+        let json = doc.to_json();
+        assert!(json.contains("rm:block:00000000-0000-0000-0000-000000000007"));
+        assert!(
+            !fire_buttons(TargetKind::SelfDm, Uuid::from_u128(7))
+                .to_json()
+                .contains("rm:block")
+        );
+        let shortcut = shortcut_buttons(Uuid::from_u128(1), Uuid::from_u128(2));
+        shortcut
+            .validate(zoo_app_sdk::components::Context::AppMessage)
+            .unwrap();
+        let ids: Vec<_> = shortcut
+            .walk()
+            .into_iter()
+            .filter_map(|c| c.custom_id())
+            .collect();
+        assert_eq!(ids.len(), SHORTCUT_CHOICES.len());
+        assert!(ids.iter().all(|id| id.len() <= 100));
+    }
+
+    #[test]
+    fn lists_show_the_date_weekday_and_number() {
+        let now: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let text = list(&[reminder(TargetKind::SelfDm)], &tz, now);
+        assert!(
+            text.contains("#3 12/14(月) 09:00 → 自分: 資料を送る"),
+            "{text}"
+        );
+        assert_eq!(list(&[], &tz, now), "有効なリマインダーはありません。");
+    }
+
+    #[test]
+    fn lists_show_the_rule_only_while_it_continues() {
+        let now: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let parsed = crate::schedule::parse("薬 毎日 9時", now, &tz).unwrap();
+        let crate::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
+            panic!()
+        };
+        let mut r = reminder(TargetKind::SelfDm);
+        r.rule = Some(super::super::model::StoredRule::from_recurrence(rec));
+        assert!(list(std::slice::from_ref(&r), &tz, now).contains("[毎日"));
+        // 完了済みを 1 回だけスヌーズで戻したもの: 規則どおりの次回は無く、あと 1 回だけ。
+        r.next_fire_at = None;
+        r.snoozed_until = r.due_at;
+        let text = list(&[r], &tz, now);
+        assert!(!text.contains("毎日"), "{text}");
+        assert!(text.contains("（スヌーズ中）"), "{text}");
+    }
+}
