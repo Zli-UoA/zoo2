@@ -261,10 +261,12 @@ describe("channel prefetch", () => {
     mocks.syncing = false; // 各チャンネルは同期が済み次第、次へ進む。
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(4), {
+    await vi.waitFor(() => expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBe(2), {
       timeout: 5000,
     });
-    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["u1", "u2", "u4", "u3"]);
+    // 同期済みになっても、3件目以降へは進まない。
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["u1", "u2"]);
   });
 
   it("waits for the channel list to sync before prefetching (cached rows may be stale)", () => {
@@ -284,13 +286,12 @@ describe("channel prefetch", () => {
 
   it("includes private channels and DMs that the server returned, but skips unknown ones", async () => {
     mocks.unread = {
-      unreadStates: ["pub", "priv", "dm", "gone"].map((channel_id) => ({
+      unreadStates: ["priv", "dm", "gone"].map((channel_id) => ({
         channel_id,
         last_read_at: null,
       })),
     };
     mocks.channels = [
-      { id: "pub", is_private: false },
       { id: "priv", is_private: true },
       { id: "dm", is_private: true },
     ];
@@ -298,11 +299,7 @@ describe("channel prefetch", () => {
     render(<UnreadChannelPrefetch activeChannelId="active" />);
     await vi.waitFor(
       () =>
-        expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
-          "dm",
-          "priv",
-          "pub",
-        ]),
+        expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(["dm", "priv"])),
       { timeout: 5000 },
     );
   });

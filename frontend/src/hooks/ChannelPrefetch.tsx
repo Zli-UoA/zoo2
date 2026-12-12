@@ -11,10 +11,8 @@ import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import { parseUtcTimestamp } from "../lib/timestamps";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 
-/** Catch Up で、表示中の次に先読みする未読会話の数。 */
-export const CATCHUP_PREFETCH_COUNT = 100;
 /** 通常画面で、表示中のチャンネルの同期後に先読みする未読チャンネルの数。 */
-export const UNREAD_PREFETCH_COUNT = 100;
+const UNREAD_PREFETCH_COUNT = 2;
 /** 同時に同期する先読みの数。残りは、終わったものから順に始める (接続を積み上げない)。 */
 export const PREFETCH_CONCURRENCY = 2;
 /**

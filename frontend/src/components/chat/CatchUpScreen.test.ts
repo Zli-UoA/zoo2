@@ -6,6 +6,8 @@ import { loadReadPosition, readPositionsNamespace } from "../../lib/offline/read
 import { CatchUpScreen } from "./CatchUpScreen";
 
 const mocks = vi.hoisted(() => ({
+  prefetch: vi.fn(),
+  finishInitialSync: (_channelId: string) => {},
   get: vi.fn(),
   post: vi.fn(),
   config: { apiBaseUrl: "" },
@@ -62,19 +64,26 @@ vi.mock("@tanstack/react-db", () => ({ useLiveQuery: () => ({ data: [] }) }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
 vi.mock("../i18n/LocaleProvider", () => ({ useLocale: () => ({ locale: "ja" }) }));
 vi.mock("./dm", () => ({ buildDmLabels: () => new Map() }));
+vi.mock("../../hooks/ChannelPrefetch", () => ({
+  ChannelPrefetcher: mocks.prefetch,
+}));
 vi.mock("./CatchUpMessagePage", () => ({
+  CATCHUP_PAGE_SIZE: 150,
   CatchUpMessagePage: ({
     channelId,
     readOnly,
     onBoundaryMessage,
     onRangeReady,
+    onInitialSync,
   }: {
     channelId: string;
     readOnly?: boolean;
     onBoundaryMessage: (id: string | null, at: number | null) => void;
     onRangeReady?: (ready: boolean, exhausted: boolean, boundaryTooOld: boolean) => void;
+    onInitialSync: (channelId: string) => void;
   }) => {
     mocks.pageProps.push({ channelId, readOnly });
+    mocks.finishInitialSync = onInitialSync;
     useEffect(() => {
       onBoundaryMessage("latest-in-page", 1);
       onRangeReady?.(mocks.rangeReady, false, mocks.boundaryTooOld);
@@ -114,6 +123,7 @@ const unreadItem = (channelId: string) => ({
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  mocks.prefetch.mockReset();
   mocks.get.mockReset();
   mocks.post.mockReset();
   mocks.applyRead.mockReset();
@@ -172,6 +182,35 @@ it("does not write on open, freezes the queue and marks read only on demand", as
   expect(screen.getByText("キャッチアップ完了")).toBeTruthy();
   expect(screen.getByText("既読 1 件・未読のまま 1 件")).toBeTruthy();
   expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it("prefetches only the next queued conversation after the current one syncs", async () => {
+  mocks.unread = [unreadItem("a"), unreadItem("b"), unreadItem("c")];
+  mocks.get.mockResolvedValue(mocks.unread);
+  render(createElement(CatchUpScreen));
+  await screen.findByText("1 / 3");
+  expect(mocks.prefetch).not.toHaveBeenCalled();
+
+  act(() => mocks.finishInitialSync("a"));
+  expect(mocks.prefetch.mock.calls.map(([props]) => props)).toEqual([
+    { channelIds: ["b"], pageSize: 150 },
+  ]);
+
+  mocks.prefetch.mockClear();
+  fireEvent.click(screen.getByText("未読のまま次へ"));
+  expect(screen.getByText("2 / 3")).toBeTruthy();
+  expect(mocks.prefetch).not.toHaveBeenCalled();
+
+  act(() => mocks.finishInitialSync("b"));
+  expect(mocks.prefetch.mock.calls.map(([props]) => props)).toEqual([
+    { channelIds: ["c"], pageSize: 150 },
+  ]);
+
+  mocks.prefetch.mockClear();
+  fireEvent.click(screen.getByText("未読のまま次へ"));
+  expect(screen.getByText("3 / 3")).toBeTruthy();
+  act(() => mocks.finishInitialSync("c"));
+  expect(mocks.prefetch).not.toHaveBeenCalled();
 });
 
 it("keeps focus on the heading when the conversation changes", async () => {
