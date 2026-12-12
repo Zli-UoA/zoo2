@@ -95,6 +95,24 @@ export const SelectedDestination: Story = {
   }),
 };
 
+export const ForwardReply: Story = {
+  args: {
+    source: { ...source, parent_id: "thread-1" },
+    defaultSelectedId: "ch-dev",
+    defaultComment: "確認をお願いします",
+  },
+  play: playForImplementation(async ({ args }) => {
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByText("#general 内のスレッド")).toBeVisible());
+    await userEvent.click(within(dialog).getByRole("button", { name: "転送する" }));
+    await expect(args.onSubmit).toHaveBeenCalledWith(
+      "ch-dev",
+      window.location.origin +
+        "/channels/ch-general?thread=thread-1&message=msg-src-1\n確認をお願いします",
+    );
+  }),
+};
+
 export const SearchEmpty: Story = {
   play: playForImplementation(async () => {
     const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });

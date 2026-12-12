@@ -748,7 +748,7 @@ describe("forwarding retry idempotency", () => {
         .mockRejectedValueOnce(new Error("timeout"))
         .mockResolvedValueOnce({ data: { id: "ok" } });
 
-      render(
+      const { rerender } = render(
         <LocaleProvider>
           <MessagePane channelId="plain-forward-ch" isMember />
         </LocaleProvider>,
@@ -758,6 +758,15 @@ describe("forwarding retry idempotency", () => {
       await userEvent.click(screen.getByRole("option", { name: "random" }));
       const commentBox = screen.getByRole("textbox", { name: "コメント" });
       await userEvent.type(commentBox, "first comment");
+
+      fixture.feed = [{ ...fixture.feed[0]!, content: "Updated source body" }];
+      rerender(
+        <LocaleProvider>
+          <MessagePane channelId="plain-forward-ch" isMember />
+        </LocaleProvider>,
+      );
+      expect(screen.getByRole("dialog").textContent).toContain("Updated source body");
+      expect(commentBox).toHaveValue("first comment");
 
       const submitBtn = screen.getByRole("button", { name: "転送する" });
       // 1 回目失敗
@@ -782,7 +791,12 @@ describe("forwarding retry idempotency", () => {
       const thirdBody = fixture.api.post.mock.calls[2]?.[1] as { id: string; content: string };
       expect(thirdBody.id).toMatch(uuidPattern);
       expect(thirdBody.id).not.toBe(firstBody.id);
-      expect(thirdBody.content).toBe("first comment edited");
+      expect(thirdBody).toEqual({
+        id: thirdBody.id,
+        channel_id: "target-ch",
+        content:
+          window.location.origin + "/channels/plain-forward-ch?message=src-1\nfirst comment edited",
+      });
     } finally {
       fixture.api.post.mockReset().mockResolvedValue({});
       if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);

@@ -1061,7 +1061,9 @@ export const ForwardedMessage: Story = {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText("てんそうしたよ")).toBeVisible();
     await expect(canvas.getByText("あああてすと")).toBeVisible();
-    await expect(canvas.getByRole("link", { name: "#z_yuip への投稿" })).toBeVisible();
+    await expect(
+      canvas.getByRole("link", { name: /ゆいぴー.*#z_yuip.*あああてすと/ }),
+    ).toBeVisible();
   }),
 };
 
@@ -1098,7 +1100,7 @@ export const ForwardedDeleted: Story = {
   decorators: ForwardedMessage.decorators,
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
-      await within(canvasElement).findByText("このメッセージは削除されました"),
+      await within(canvasElement).findByText("メッセージが見つかりません"),
     ).toBeVisible();
   }),
 };
@@ -1118,7 +1120,7 @@ export const ForwardedUnavailable: Story = {
   decorators: ForwardedMessage.decorators,
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
-      await within(canvasElement).findByText("このメッセージは閲覧権限がないため表示できません"),
+      await within(canvasElement).findByText("メッセージが見つかりません"),
     ).toBeVisible();
   }),
 };
@@ -1139,7 +1141,7 @@ export const ForwardedNested: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
       await within(canvasElement).findByRole("link", {
-        name: "この投稿にも転送（引用）があります · 元の投稿を見る",
+        name: /Bob.*#general 内のスレッド.*さらに元のメッセージ/,
       }),
     ).toBeVisible();
   }),

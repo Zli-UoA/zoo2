@@ -48,7 +48,6 @@ import {
 import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
-import type { AttachmentRow } from "../../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../../lib/electric/writes";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
@@ -986,9 +985,12 @@ export function MessagePane({
 
   const forwardedIds = useMemo(() => {
     if (treatAsEncrypted) return [];
-    const rows = [...feed, ...threadReplies, ...(threadRoot ? [threadRoot] : [])];
-    return rows.flatMap((row) => row.forwarded_message_ids ?? []);
-  }, [treatAsEncrypted, feed, threadReplies, threadRoot]);
+    return displayRows.flatMap((row) =>
+      row.deleted_at || row.ciphertext || row.epoch != null
+        ? []
+        : (row.forwarded_message_ids ?? []),
+    );
+  }, [treatAsEncrypted, displayRows]);
   const forwardedMessages = useForwardedMessages(forwardedIds, !treatAsEncrypted);
 
   const currentChannel = useMemo(
@@ -1017,70 +1019,90 @@ export function MessagePane({
       t,
     ],
   );
-  const [forwardingSource, setForwardingSource] = useState<ResolvedForwardMessage | null>(null);
+  const [forwardSelection, setForwardSelection] = useState<{
+    id: string;
+    userId: string;
+    channelId: string;
+  } | null>(null);
   const [isForwarding, setIsForwarding] = useState(false);
   const [forwardError, setForwardError] = useState<string | null>(null);
   // 再試行時はサーバー側の冪等性（同じ client UUID）を効かせ、宛先やコメントを変えた場合のみ新規採番する
   const pendingForwardKeyRef = useRef<{
     sourceId: string;
     destinationChannelId: string;
-    comment: string;
+    content: string;
     id: string;
   } | null>(null);
 
+  // プレビューも同期中の行から作る。削除・閲覧権限の変更・アカウント切替後に以前の本文を残さない。
+  const forwardingSource = useMemo<
+    (ResolvedForwardMessage & Pick<FeedMessage, "app_blocks">) | null
+  >(() => {
+    if (
+      !forwardSelection ||
+      treatAsEncrypted ||
+      forwardSelection.userId !== currentUserId ||
+      forwardSelection.channelId !== channelId
+    )
+      return null;
+    const msg = displayRows.find((row) => row.id === forwardSelection.id);
+    if (!msg || msg.deleted_at || msg.ciphertext || msg.epoch != null) return null;
+    return {
+      id: msg.id,
+      channel_id: msg.channel_id ?? channelId,
+      channel_name: currentChannel?.channel_name ?? channelName ?? "",
+      is_private: currentChannel?.is_private ?? false,
+      is_dm: currentChannel?.is_dm ?? false,
+      app_blocks: msg.app_blocks,
+      parent_id: msg.parent_id,
+      user_id: msg.user_id,
+      created_at: msg.created_at,
+      updated_at: msg.updated_at ?? null,
+      content: msg.content,
+      card: msg.card ?? null,
+      components: msg.components ?? null,
+      message_kind: msg.message_kind ?? null,
+      author: {
+        id: msg.user_id,
+        user_name: msg.user_name ?? msg.user_id,
+        display_name: msg.display_name ?? msg.user_name ?? msg.user_id,
+        avatar_url: msg.avatar_url ?? null,
+        is_bot: !!msg.is_bot,
+        app_id: msg.app_id ?? null,
+      },
+      emojis: msg.display_data?.emojis ?? {},
+      attachments: msg.display_data?.attachments ?? attachmentsByMessage.get(msg.id) ?? [],
+      has_forwards: (msg.forwarded_message_ids?.length ?? 0) > 0,
+    };
+  }, [
+    forwardSelection,
+    treatAsEncrypted,
+    currentUserId,
+    channelId,
+    displayRows,
+    currentChannel,
+    channelName,
+    attachmentsByMessage,
+  ]);
+
+  useEffect(() => {
+    if (forwardSelection && !forwardingSource) setForwardSelection(null);
+  }, [forwardSelection, forwardingSource]);
+
   const handleOpenForward = useCallback(
-    (msg: FeedMessage, msgAttachments: AttachmentRow[]) => {
-      if (treatAsEncrypted || !currentUserId) return;
-      const participantUsers = (members ?? []).flatMap((member) => {
-        const user = (usersQuery.data ?? []).find((candidate) => candidate.id === member.user_id);
-        return user
-          ? [{ id: user.id, user_name: user.user_name, display_name: user.display_name }]
-          : [];
-      });
+    (msg: FeedMessage) => {
+      if (treatAsEncrypted || checkingEncryption || !currentUserId) return;
       pendingForwardKeyRef.current = null;
       setForwardError(null);
-      setForwardingSource({
-        id: msg.id,
-        channel_id: msg.channel_id ?? channelId,
-        channel_name: currentChannel?.channel_name ?? channelName ?? "",
-        is_private: currentChannel?.is_private ?? false,
-        is_dm: currentChannel?.is_dm ?? false,
-        dm_participants: participantUsers,
-        parent_id: msg.parent_id,
-        user_id: msg.user_id,
-        created_at: msg.created_at,
-        updated_at: msg.updated_at ?? null,
-        content: msg.content,
-        card: msg.card ?? null,
-        components: msg.components ?? null,
-        message_kind: msg.message_kind ?? null,
-        author: {
-          id: msg.user_id,
-          user_name: msg.user_name ?? msg.user_id,
-          display_name: msg.display_name ?? msg.user_name ?? msg.user_id,
-          avatar_url: msg.avatar_url ?? null,
-          is_bot: !!msg.is_bot,
-          app_id: msg.app_id ?? null,
-        },
-        emojis: msg.display_data?.emojis ?? {},
-        attachments: msgAttachments,
-        has_forwards: (msg.forwarded_message_ids?.length ?? 0) > 0,
-      });
+      setForwardSelection({ id: msg.id, userId: currentUserId, channelId });
     },
-    [
-      treatAsEncrypted,
-      currentUserId,
-      members,
-      usersQuery.data,
-      channelId,
-      currentChannel,
-      channelName,
-    ],
+    [treatAsEncrypted, checkingEncryption, currentUserId, channelId],
   );
 
   const handleSubmitForward = useCallback(
-    async (destinationChannelId: string, comment: string) => {
-      if (!forwardingSource || isForwarding) return;
+    async (destinationChannelId: string, content: string) => {
+      if (!forwardingSource || isForwarding || treatAsEncrypted || checkingEncryption) return;
+      if (!forwardDestinations.some((dest) => dest.id === destinationChannelId)) return;
       setIsForwarding(true);
       setForwardError(null);
       try {
@@ -1089,25 +1111,24 @@ export function MessagePane({
           existingKey &&
           existingKey.sourceId === forwardingSource.id &&
           existingKey.destinationChannelId === destinationChannelId &&
-          existingKey.comment === comment
+          existingKey.content === content
             ? existingKey.id
             : crypto.randomUUID();
         pendingForwardKeyRef.current = {
           sourceId: forwardingSource.id,
           destinationChannelId,
-          comment,
+          content,
           id: messageId,
         };
         const body: CreateMessageRequest = {
           id: messageId,
           channel_id: destinationChannelId,
-          content: comment,
-          forwarded_message_ids: [forwardingSource.id],
+          content,
         };
         await appClient.post<MessageResponse>("/api/messages", body);
         const targetDest = forwardDestinations.find((dest) => dest.id === destinationChannelId);
         pendingForwardKeyRef.current = null;
-        setForwardingSource(null);
+        setForwardSelection(null);
         toast.success(
           targetDest
             ? t("messages.forwardedTo", {
@@ -1116,16 +1137,20 @@ export function MessagePane({
             : t("messages.forwarded"),
         );
       } catch (cause) {
-        if (cause instanceof ApiError && cause.status === 404) {
-          setForwardError(t("messages.forwardSourceUnavailable"));
-        } else {
-          setForwardError(localizeApiError(cause, t));
-        }
+        setForwardError(localizeApiError(cause, t));
       } finally {
         setIsForwarding(false);
       }
     },
-    [forwardingSource, isForwarding, appClient, forwardDestinations, t],
+    [
+      forwardingSource,
+      isForwarding,
+      treatAsEncrypted,
+      checkingEncryption,
+      appClient,
+      forwardDestinations,
+      t,
+    ],
   );
 
   const threadTargetMessageId =
@@ -1206,7 +1231,11 @@ export function MessagePane({
               onCancelEdit={handleCancelEdit}
               onSaveEdit={handleSaveEdit}
               onRequestDelete={setPendingDeleteId}
-              onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
+              onForward={
+                !treatAsEncrypted && !checkingEncryption && currentUserId
+                  ? handleOpenForward
+                  : undefined
+              }
               reactions={channelReactions.reactionGroups}
               attachments={attachmentsByMessage}
               kitchenCatalog={channelReactions.kitchenCatalog}
@@ -1342,7 +1371,11 @@ export function MessagePane({
               onRequestDelete={setPendingDeleteId}
               onSendReply={handleSendReply}
               onOpenThread={openThread}
-              onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
+              onForward={
+                !treatAsEncrypted && !checkingEncryption && currentUserId
+                  ? handleOpenForward
+                  : undefined
+              }
               translationChannelId={translationChannelId}
               composeDisabledReason={
                 syncStatus ??
@@ -1404,7 +1437,7 @@ export function MessagePane({
             onOpenChange={(open) => {
               if (!open && !isForwarding) {
                 pendingForwardKeyRef.current = null;
-                setForwardingSource(null);
+                setForwardSelection(null);
                 setForwardError(null);
               }
             }}

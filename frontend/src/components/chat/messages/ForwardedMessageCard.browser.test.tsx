@@ -77,7 +77,7 @@ describe("ForwardedMessageCard", () => {
 
     expect(screen.getByText("Alice")).toBeVisible();
     expect(screen.getByText("転送元の投稿本文です")).toBeVisible();
-    const link = screen.getByRole("link", { name: "#general への投稿" });
+    const link = screen.getByRole("link", { name: /Alice.*#general.*転送元の投稿本文です/ });
     expect(link).toHaveAttribute("href", expect.stringContaining("/channels/ch-src?message=fwd-1"));
   });
 
@@ -104,7 +104,7 @@ describe("ForwardedMessageCard", () => {
     ]);
     renderCard("fwd-dm", entries);
 
-    const link = screen.getByRole("link", { name: /Bob.*のスレッドへの返信/ });
+    const link = screen.getByRole("link", { name: /ダイレクトメッセージ 内のスレッド/ });
     expect(link).toHaveAttribute(
       "href",
       expect.stringContaining("/channels/dm-1?thread=thread-root-1&message=fwd-dm"),
@@ -113,12 +113,15 @@ describe("ForwardedMessageCard", () => {
 
   it("renders compact nesting note link without recursive resolution when has_forwards is true", () => {
     const entries = new Map<string, ForwardEntryState>([
-      ["fwd-nest", { status: "ok", ...resolvedSample({ id: "fwd-nest", has_forwards: true }) }],
+      [
+        "fwd-nest",
+        { status: "ok", ...resolvedSample({ id: "fwd-nest", content: "", has_forwards: true }) },
+      ],
     ]);
     renderCard("fwd-nest", entries);
 
     const nestedLink = screen.getByRole("link", {
-      name: "この投稿にも転送（引用）があります · 元の投稿を見る",
+      name: /メッセージを転送しました/,
     });
     expect(nestedLink).toHaveAttribute(
       "href",
@@ -145,9 +148,10 @@ describe("ForwardedMessageCard", () => {
       </LocaleProvider>,
     );
 
-    expect(screen.getByLabelText("転送されたメッセージを読み込み中")).toBeInTheDocument();
-    expect(screen.getByText("このメッセージは削除されました")).toBeVisible();
-    expect(screen.getByText("このメッセージは閲覧権限がないため表示できません")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("リンク先を読み込み中");
+    expect(screen.getAllByText("メッセージが見つかりません")).toHaveLength(2);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("リンク先を読み込めませんでした")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "再試行" }));
     expect(retry).toHaveBeenCalledWith("m-err");

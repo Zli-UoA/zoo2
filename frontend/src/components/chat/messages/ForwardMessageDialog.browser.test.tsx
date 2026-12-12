@@ -4,6 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
+import {
+  ENCRYPTED_CHANNEL_STORAGE_PREFIX,
+  resetSeenEncryptedChannels,
+} from "../../../lib/e2ee/encryptionGuard";
 import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { ForwardMessageDialog, buildForwardDestinations } from "./ForwardMessageDialog";
@@ -291,6 +295,7 @@ describe("ForwardMessageDialog", () => {
 
   afterEach(() => {
     localStorage.clear();
+    resetSeenEncryptedChannels();
   });
 
   const destinations = [
@@ -334,17 +339,66 @@ describe("ForwardMessageDialog", () => {
       });
 
       await userEvent.click(submitBtn);
-      expect(onSubmit).toHaveBeenCalledWith("ch-priv", "");
+      const link = window.location.origin + "/channels/ch-pub?message=msg-1";
+      expect(onSubmit).toHaveBeenCalledWith("ch-priv", link);
 
       // 選択を解除して別の転送先 + コメント付きで送信
       await userEvent.click(screen.getByRole("button", { name: "secret-team を選択から外す" }));
       await userEvent.click(screen.getByRole("option", { name: "general" }));
       await userEvent.type(screen.getByRole("textbox", { name: "コメント" }), "てんそうしたよ");
       await userEvent.click(screen.getByRole("button", { name: "転送する" }));
-      expect(onSubmit).toHaveBeenLastCalledWith("ch-pub", "てんそうしたよ");
+      expect(onSubmit).toHaveBeenLastCalledWith("ch-pub", link + "\nてんそうしたよ");
     } finally {
       copy.mockRestore();
     }
+  });
+
+  it("blocks sending a plain link to a previously encrypted destination", async () => {
+    localStorage.setItem(ENCRYPTED_CHANNEL_STORAGE_PREFIX + "ch-priv", "1");
+    const onSubmit = vi.fn();
+    render(
+      <LocaleProvider>
+        <ForwardMessageDialog
+          open
+          onOpenChange={() => {}}
+          source={SOURCE}
+          destinations={destinations}
+          defaultSelectedId="ch-priv"
+          onSubmit={onSubmit}
+        />
+      </LocaleProvider>,
+    );
+    const submit = screen.getByRole("button", { name: "転送する" });
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole("alert").textContent).toContain("平文では送信しません");
+    fireEvent.click(submit);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("includes the thread and counts the link against the message limit", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <LocaleProvider>
+        <ForwardMessageDialog
+          open
+          onOpenChange={() => {}}
+          source={{ ...SOURCE, parent_id: "root" }}
+          destinations={destinations}
+          defaultSelectedId="ch-pub"
+          onSubmit={onSubmit}
+        />
+      </LocaleProvider>,
+    );
+    const comment = screen.getByRole("textbox", { name: "コメント" });
+    const submit = screen.getByRole("button", { name: "転送する" });
+    fireEvent.change(comment, { target: { value: "あ".repeat(40_000) } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(comment, { target: { value: "  内容\n次の行  " } });
+    await userEvent.click(submit);
+    expect(onSubmit).toHaveBeenCalledWith(
+      "ch-pub",
+      window.location.origin + "/channels/ch-pub?thread=root&message=msg-1\n内容\n次の行",
+    );
   });
 
   it("ignores Enter in destination search during IME composition", async () => {

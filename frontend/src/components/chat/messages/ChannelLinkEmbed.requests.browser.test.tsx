@@ -278,7 +278,7 @@ it("別のメッセージへのリンクは、メッセージごとに取得し�
 it("見られないチャンネルのリンクは、メッセージの要求を一切出さない", async () => {
   const recorded = stubFetch();
   renderBodies([link(hiddenId, "m-1"), link(hiddenId, "m-2")], [channel(channelId)]);
-  expect(await screen.findAllByText("メッセージを表示できません")).toHaveLength(2);
+  expect(await screen.findAllByText("メッセージが見つかりません")).toHaveLength(2);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(recorded.messages).toHaveLength(0);
 });
@@ -323,7 +323,7 @@ it("サーバーが取得に失敗し続けても、枠を出し続けず、読�
     }),
   ).toBeInTheDocument();
   expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+  expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
 }, 30_000);
 
 it.each([401, 403, 400])(
@@ -346,7 +346,7 @@ it.each([401, 403, 400])(
     await waitFor(() =>
       expect(screen.getAllByText("リンク先を読み込めませんでした")).toHaveLength(3),
     );
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 500));
     const settled = { requests: requests(), logs: logs() };

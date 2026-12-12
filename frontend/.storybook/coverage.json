@@ -542,6 +542,7 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "ForwardReply",
         "SearchEmpty",
         "NoDestinations",
         "Submitting",
@@ -2151,13 +2152,13 @@
       "file": "src/components/chat/messages/MessageBody.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageおよびForwardedMessageCardで実表示を確認する。"
+      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageで実表示を確認する。"
     },
     {
       "file": "src/components/chat/messages/ForwardedMessageCard.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで転送元カードの解決状態と表示を確認する。",
+      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardReplyで送信前のプレビューも確認する。",
       "checks": ["src/components/chat/messages/ForwardedMessageCard.browser.test.tsx"]
     },
     {
