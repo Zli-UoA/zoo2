@@ -1676,6 +1676,14 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     )
     .await?;
     assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
+    // A message shortcut carries the target message (author, time, link), so it needs messages:read at
+    // delivery too: an approval that drops the scope stops the queued event, even if it is resent.
+    let row = sql(&state,"SELECT json_build_object('scope',required_scope)::text FROM app_deliveries WHERE event_id=$1",&[&shortcut_event]).await?;
+    assert_eq!(row[0]["scope"], "messages:read");
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb - 'messages:read')::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, false);
+    sql(&state,"UPDATE app_installations SET scopes=(scopes::jsonb || '[\"messages:read\"]'::jsonb)::text WHERE id=$1 RETURNING '{}'::text",&[&installation]).await?;
+    assert_eq!(delivery_allowed(&state, &shortcut_event).await?, true);
     // ...or an approval without the scope.
     let (status, later) = req(
         &router,
@@ -2250,7 +2258,22 @@ async fn addressed_mentions_never_match_what_the_display_does_not_render_as_a_me
         "a & {m}",
         "{m}%",
     ];
-    for bot in ["bot1", "re.mind", "a_b-c"] {
+    // Names may use lowercase letters, digits, `.`, `-` and `_` anywhere (backend/src/validation.rs), so a
+    // registered name can end with `.`, which the display always trims as punctuation.
+    for bot in [
+        "bot1",
+        "re.mind",
+        "a_b-c",
+        "reviewer.",
+        "a.b.",
+        "a-",
+        "a_",
+        "a..b",
+        "-a",
+        "_a",
+        ".a",
+        "a.",
+    ] {
         let mention = format!("@{bot}");
         let mut corpus: Vec<String> = Vec::new();
         for first in TEMPLATES {
@@ -2289,8 +2312,13 @@ async fn addressed_mentions_never_match_what_the_display_does_not_render_as_a_me
                 "is_addressed_mention matched {content:?} for {bot}, but the display does not render {mention} as a mention"
             );
         }
-        // Not vacuous: plain mentions still match.
-        assert!(positives > 100, "{bot}: only {positives} matches");
+        // Not vacuous: plain mentions still match, except for names the display never renders as a
+        // mention (a trailing `.` is punctuation there).
+        if bot.ends_with('.') {
+            assert_eq!(positives, 0, "{bot}");
+        } else {
+            assert!(positives > 100, "{bot}: only {positives} matches");
+        }
     }
     Ok(())
 }

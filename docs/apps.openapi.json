@@ -3101,13 +3101,13 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "An app available to the caller in the channel declares the command, but none of them subscribes to `command.invoked` (the same answer as `invoke`)"
           },
           "404": {
-            "description": "Missing or inaccessible resource"
+            "description": "No app available to the caller in the channel declares the command. Web takes this as \"not a command\" and posts the input as a normal message"
           },
           "409": {
-            "description": "Revision or idempotency conflict"
+            "description": "Several apps subscribed to `command.invoked` provide the command; choose one in Apps & integrations"
           },
           "429": {
             "description": "Installation rate limit",
@@ -3170,7 +3170,7 @@
             }
           }
         },
-        "description": "Runs the only approved command with this name that is available to the caller in the channel (see `GET /api/apps/commands`). 404 when none is available, 409 when several apps provide it."
+        "description": "Runs the only approved command with this name that is available to the caller in the channel (see `GET /api/apps/commands`). Only apps subscribed to `command.invoked` are candidates. 404 when no app that the caller can use in the channel declares the command (clients treat 404 as \"not a command\" and may post the text as a message). 403 when such apps exist but none subscribes to `command.invoked` (the same answer as `invoke`). 409 when several subscribed apps provide it."
       }
     },
     "/api/apps/v1/messages/{id}/unfurls": {
