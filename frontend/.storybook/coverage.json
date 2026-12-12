@@ -593,6 +593,7 @@
       "states": [
         "Empty",
         "WithReplies",
+        "ScrollWithParent",
         "EncryptedRepliesAfterEncryption",
         "EncryptedRootAfterEncryption",
         "Archived",
