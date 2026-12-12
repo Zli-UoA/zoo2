@@ -22,6 +22,8 @@ it("reads Outlook MSG", async () => {
     "application/vnd.ms-outlook",
   );
   expect(mail.headers?.find((h) => h.label === "subject")?.value).toBe("A memo.");
+  // `.eml` と同じく Cc も取り出す（なければ空で、表示では省かれる）。
+  expect(mail.headers?.some((h) => h.label === "cc")).toBe(true);
   expect(mail.sections[0].text).toContain("A memo.");
 });
 it.each([
@@ -95,4 +97,50 @@ it("lists ordinary ZIP entries without parsing Office-shaped XML", async () => {
     expect(result.files.map((file) => file.name)).toEqual(Object.keys(entries));
     expect(result.sections).toHaveLength(0);
   }
+});
+
+const ODS_CONTENT = `<?xml version="1.0"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Sheet1">
+      <table:table-row>
+        <table:table-cell><text:p>Item</text:p></table:table-cell>
+        <table:table-cell table:number-columns-repeated="2"/>
+        <table:table-cell><text:p>金額</text:p></table:table-cell>
+      </table:table-row>
+      <table:table-row>
+        <table:table-cell><text:p>Example</text:p></table:table-cell>
+        <table:table-cell><text:p>a</text:p><text:p>b</text:p></table:table-cell>
+        <table:table-cell table:number-columns-repeated="1000000"/>
+      </table:table-row>
+      <table:table-row table:number-rows-repeated="1048000"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>`;
+
+it("reads ODS as rows and cells, and detects ODF from its mimetype without an extension", async () => {
+  const bytes = zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": strToU8(ODS_CONTENT),
+  });
+  for (const [name, mime] of [
+    ["sheet.ods", "application/octet-stream"],
+    ["sheet", "application/vnd.oasis.opendocument.spreadsheet"],
+  ]) {
+    const result = await parseDocument(bytes, name, mime);
+    expect(result.sections[0].text).toBe("Item\t\t\t金額\nExample\ta\nb");
+  }
+});
+
+it("reads ODT without an extension when the MIME type says OpenDocument", async () => {
+  const odt = zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.text"),
+    "content.xml": strToU8(
+      '<o xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><text:p>本文です</text:p></o>',
+    ),
+  });
+  const result = await parseDocument(odt, "document", "application/vnd.oasis.opendocument.text");
+  expect(result.sections[0].text).toBe("本文です");
 });

@@ -142,6 +142,64 @@ function sheetText(xml: Uint8Array, shared: string[]) {
   parser.write(text(xml)).close();
   return rows.join("\n");
 }
+/** OpenDocument の表計算（`.ods`）。行（`table-row`）とセル（`table-cell`）の単位で、タブ区切りにする。 */
+function odsText(xml: Uint8Array) {
+  const parser = new SaxesParser({ xmlns: true });
+  const tables: string[] = [];
+  let rows: string[] = [];
+  let cells: string[] = [];
+  let cell = "";
+  let repeat = 1;
+  let paragraphs = 0;
+  let depth = 0; // セルの中の段落（`p`）の入れ子。
+  parser.on("doctype", () => {
+    throw new Error("DTD is not supported");
+  });
+  parser.on("opentag", (node) => {
+    if (node.local === "table") {
+      rows = [];
+    } else if (node.local === "table-row") {
+      cells = [];
+    } else if (node.local === "table-cell" || node.local === "covered-table-cell") {
+      cell = "";
+      paragraphs = 0;
+      const attribute = Object.values(node.attributes).find(
+        (a) => a.local === "number-columns-repeated",
+      );
+      repeat = Math.max(1, Number(attribute?.value) || 1);
+    } else if (node.local === "p") {
+      if (depth++ === 0 && paragraphs++ > 0) cell += "\n";
+    }
+  });
+  parser.on("text", (content) => {
+    if (depth > 0) cell += content;
+  });
+  parser.on("closetag", (node) => {
+    if (node.local === "p") depth = Math.max(0, depth - 1);
+    else if (node.local === "table-cell" || node.local === "covered-table-cell") {
+      // 空のセルの大量の繰り返し（行末まで）は列の上限で打ち切る。
+      const count = Math.min(repeat, 1024 - cells.length);
+      for (let i = 0; i < count; i++) cells.push(cell);
+      if (cells.length > 1024) throw new PreviewLimitError();
+    } else if (node.local === "table-row") {
+      while (cells.length && cells[cells.length - 1] === "") cells.pop();
+      rows.push(cells.join("\t"));
+    } else if (node.local === "table") {
+      while (rows.length && rows[rows.length - 1] === "") rows.pop();
+      tables.push(rows.join("\n"));
+    }
+  });
+  parser.write(text(xml)).close();
+  return tables.filter(Boolean).join("\n\n");
+}
+function odfKind(entries: Record<string, Uint8Array>, ext: string | undefined) {
+  // 拡張子がなくても、ODF は `mimetype` ファイルに種類を持つ。
+  const declared = entries.mimetype ? text(entries.mimetype).trim() : "";
+  if (declared.endsWith("spreadsheet")) return "ods";
+  if (declared.endsWith("presentation")) return "odp";
+  if (declared.endsWith("text")) return "odt";
+  return ["odt", "ods", "odp"].includes(ext ?? "") ? ext : undefined;
+}
 export async function parseDocument(
   bytes: Uint8Array<ArrayBuffer>,
   name: string,
@@ -192,6 +250,14 @@ export async function parseDocument(
           value:
             mail.recipients
               ?.filter((r) => r.recipType !== "cc" && r.recipType !== "bcc")
+              .map((r) => r.email ?? r.name ?? "")
+              .join(", ") ?? "",
+        },
+        {
+          label: "cc",
+          value:
+            mail.recipients
+              ?.filter((r) => r.recipType === "cc")
               .map((r) => r.email ?? r.name ?? "")
               .join(", ") ?? "",
         },
@@ -251,8 +317,11 @@ export async function parseDocument(
         sections.push(section(path, xmlChunks(entries[path], "p").join("\n")));
       if (/^xl\/worksheets\/sheet\d+\.xml$/.test(path))
         sections.push(section(path, sheetText(entries[path], shared)));
-      if (path === "content.xml" && ["odt", "ods", "odp"].includes(ext ?? ""))
-        sections.push(section(name, xmlChunks(entries[path], "p").join("\n")));
+      if (path === "content.xml") {
+        const kind = odfKind(entries, ext);
+        if (kind === "ods") sections.push(section(name, odsText(entries[path])));
+        else if (kind) sections.push(section(name, xmlChunks(entries[path], "p").join("\n")));
+      }
     }
     if (!sections.length) throw new Error("Missing document contents");
     if (sections.reduce((n, item) => n + item.text.length, 0) > MAX_PREVIEW_TEXT)

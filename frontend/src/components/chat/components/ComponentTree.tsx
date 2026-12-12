@@ -11,6 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { useDesktopSave } from "../../../hooks/useDesktopSave";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
@@ -62,7 +63,9 @@ interface Ctx extends ComponentTarget {
   set: (id: string, value: Value) => void;
   invoke: (kind: string, actionId?: string, value?: Value) => Promise<unknown>;
   media: string;
-  download: (id: string) => void;
+  download: (id: string) => Promise<void>;
+  /** ファイルの署名付き URL を取る（デスクトップ版の保存で使う）。 */
+  resolveFileUrl: (id: string) => Promise<string>;
 }
 const ComponentContext = createContext<Ctx | null>(null);
 const useCtx = () => useContext(ComponentContext)!;
@@ -158,11 +161,14 @@ export function ComponentTree({
       setBusy(false);
     }
   }
+  async function resolveFileUrl(id: string) {
+    const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
+    if (!result.url.startsWith("https://")) throw new Error("Unsupported file URL");
+    return result.url;
+  }
   async function download(id: string) {
     try {
-      const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
-      if (result.url.startsWith("https://"))
-        window.open(result.url, "_blank", "noopener,noreferrer");
+      window.open(await resolveFileUrl(id), "_blank", "noopener,noreferrer");
     } catch {
       setError(t("apps.actionError"));
     }
@@ -182,7 +188,8 @@ export function ComponentTree({
       ),
     invoke,
     media,
-    download: (id) => void download(id),
+    download,
+    resolveFileUrl,
   };
   const body = (
     <div className="my-2 flex min-w-0 flex-col gap-2 text-sm">
@@ -483,22 +490,38 @@ function Container({ c }: { c: Component }) {
   );
 }
 
+/**
+ * アプリのファイルの保存。デスクトップ版では、ほかの添付と同じ保存の経路（保存先の選択・進捗・通知）を使い、
+ * Web と古いアプリでは今までどおり別タブで開く。
+ */
+function AppFileLink({ file }: { file: { id: string; name: string } }) {
+  const { download, resolveFileUrl } = useCtx();
+  const { pending, download: save } = useDesktopSave({
+    id: `app-file:${file.id}`,
+    fileName: file.name,
+    source: { kind: "url", resolveUrl: () => resolveFileUrl(file.id) },
+    fallback: () => download(file.id),
+  });
+  return (
+    <Button
+      type="button"
+      variant="link"
+      className="h-auto justify-start"
+      disabled={pending}
+      onClick={() => void save()}
+    >
+      {file.name}
+    </Button>
+  );
+}
+
 function FileLink({ c }: { c: Component }) {
-  const { attachments, download } = useCtx();
+  const { attachments } = useCtx();
   const url = c.file?.url ?? "";
   const name = c.name ?? url.split("/").pop() ?? "file";
   if (url.startsWith("attachment://")) {
     const file = attachments?.find((a) => a.name === url.slice("attachment://".length));
-    return file ? (
-      <Button
-        type="button"
-        variant="link"
-        className="h-auto justify-start"
-        onClick={() => download(file.id)}
-      >
-        {file.name}
-      </Button>
-    ) : null;
+    return file ? <AppFileLink file={file} /> : null;
   }
   const safe = safeUrl(url);
   return safe ? <ExternalLink href={safe}>{name}</ExternalLink> : <span>{name}</span>;

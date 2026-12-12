@@ -7,9 +7,9 @@ React のチャット添付、暗号化添付、Home・ActivityPub の投稿は 
 | PNG・JPEG・WebP・GIF、通常添付のAVIF | 画像と拡大表示 |
 | PDF | PDF.jsのキャンバス描画、縦スクロールによる連続表示、前後ページボタンとページ番号入力によるジャンプ。日本語用CMap・JPEG 2000などのデコーダー・標準フォントをWeb版に同梱し、外部CDNやPDFプラグインに依存しない |
 | MP4・WebM・Ogg・QuickTime動画、MP3・MP4・WAV・Ogg・WebM・FLAC・AAC音声 | 標準プレイヤー。対応コーデックはブラウザーによる |
-| EML・MSG | 件名・差出人・宛先・日時、本文、メール内の添付ファイル |
+| EML・MSG | 件名・差出人・宛先・Cc・日時、本文、メール内の添付ファイル |
 | TXT・Markdown・CSV・JSON・XML・HTML・ログ・コード・予定表・連絡先などのテキスト | テキスト表示。JSONは整形し、HTMLやコードは実行しない |
-| DOCX・XLSX・PPTX、ODT・ODS・ODP | 本文・セルの簡易表示。原本の書式・レイアウト・図表を再現するものではない |
+| DOCX・XLSX・PPTX、ODT・ODS・ODP | 本文・セルの簡易表示（ODSも行とセルの単位）。ODFは拡張子がなくても、MIMEタイプまたはファイル内の `mimetype` で判別する。原本の書式・レイアウト・図表を再現するものではない |
 | ZIP | 内部ファイル一覧と個別プレビュー・保存。ディスクへ自動展開しない |
 
 旧形式のDOC・XLS・PPT、RAR・7z・tar・gzip、暗号化された文書やアーカイブなど、対応できない形式はダウンロードを維持する。
