@@ -1,0 +1,805 @@
+//! リマインダー（`/remind`、メッセージショートカット `remind_me`、ボタン、退会の掃除）。
+//!
+//! 仕様は `apps/zoobot/docs/reminders.md`。データは zoobot の DB（[`store`]）に置き、発火は [`fire`] の
+//! ループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
+//!
+//! - 作成は `source_event_id`（イベント ID）で一意にし、再送では作り直さない。
+//! - 返事の投稿は、イベント ID から決めた ID（[`model::reply_message_id`]）で送る。
+
+pub mod command;
+pub mod directory;
+pub mod fire;
+pub mod model;
+pub mod render;
+pub mod store;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde_json::Value;
+use tokio::sync::Notify;
+use uuid::Uuid;
+use zoo_app_sdk::{AppEvent, Document, Error as SdkError, PostMessage, ZooApp};
+
+use crate::metrics::Metrics;
+use crate::schedule::{self, Schedule};
+use command::Command;
+use directory::Membership;
+use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
+use store::{Created, Limits, NewReminder, ReminderStore};
+
+/// コマンド名とショートカット名（manifest の `commands`・`message_shortcuts`）。
+pub const COMMAND: &str = "remind";
+pub const SHORTCUT: &str = "remind_me";
+
+/// 1 人が 1 分に実行できる `/remind`・ボタンの回数（作成の上限とは別。DB と Zoo への要求を抑える）。
+const COMMANDS_PER_MINUTE: usize = 10;
+/// レートの記録を持つ利用者の数の上限（超えたら古い記録を捨てる）。
+const RATE_ENTRIES: usize = 10_000;
+
+/// 設定（`Config` から作る）。
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub default_time_zone: String,
+    /// Zoo の公開 URL（メッセージへのリンクを絶対 URL にする。無ければ相対パス）。
+    pub public_url: Option<String>,
+    pub limits: Limits,
+}
+
+/// イベントの処理の失敗。`Retry` は ACK せず、Zoo の再送で処理し直す。
+#[derive(Debug, thiserror::Error)]
+pub enum HandleError {
+    #[error("database error")]
+    Db(#[from] sqlx::Error),
+    #[error("Zoo API error")]
+    Zoo(#[from] SdkError),
+}
+
+pub struct Reminders {
+    store: ReminderStore,
+    settings: Settings,
+    rates: Mutex<HashMap<String, VecDeque<Instant>>>,
+    /// 作成・スヌーズで、発火のループを起こす。
+    wake: Arc<Notify>,
+    metrics: Metrics,
+}
+
+/// 利用者のタイムゾーンと、その出どころ。
+struct Zone {
+    tz: TimeZone,
+    name: String,
+    defaulted: bool,
+}
+
+impl Reminders {
+    pub fn new(store: ReminderStore, settings: Settings, metrics: Metrics) -> Self {
+        Self {
+            store,
+            settings,
+            rates: Mutex::default(),
+            wake: Arc::new(Notify::new()),
+            metrics,
+        }
+    }
+
+    pub fn store(&self) -> &ReminderStore {
+        &self.store
+    }
+
+    pub fn wake(&self) -> Arc<Notify> {
+        self.wake.clone()
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    /// 配信を処理する。リマインダーに関係しないイベントは何もしない。
+    pub async fn handle(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
+        match event.event_type.as_str() {
+            "command.invoked" if event.data_str("name") == Some(COMMAND) => {
+                self.command(app, event).await
+            }
+            "shortcut.invoked" if event.data_str("name") == Some(SHORTCUT) => {
+                self.shortcut(app, event).await
+            }
+            "action.invoked" => {
+                let action = event.data_str("action_id").unwrap_or_default().to_owned();
+                if action.starts_with("rm:") || action.starts_with("rs:") {
+                    self.action(app, event, &action).await
+                } else {
+                    Ok(())
+                }
+            }
+            "user.changed"
+                if event.data_str("guest_kind") == Some("deactivated")
+                    || event.data.get("is_deactivated") == Some(&Value::Bool(true)) =>
+            {
+                let Some(user) = event.data_str("id").or(event.subject_user_id.as_deref()) else {
+                    return Ok(());
+                };
+                let grants = self.store.purge_user(user).await?;
+                revoke_grants(app, &grants).await;
+                tracing::info!(
+                    user_id = user,
+                    "zoobot removed the reminders of a deactivated user"
+                );
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// 1 人あたりの操作の回数を数える。超えていれば false。
+    fn allow(&self, user: &str) -> bool {
+        let now = Instant::now();
+        let mut rates = self.rates.lock().unwrap_or_else(PoisonError::into_inner);
+        if rates.len() >= RATE_ENTRIES && !rates.contains_key(user) {
+            rates.retain(|_, times| {
+                times
+                    .back()
+                    .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60))
+            });
+            if rates.len() >= RATE_ENTRIES {
+                rates.clear();
+            }
+        }
+        let times = rates.entry(user.to_owned()).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+        {
+            times.pop_front();
+        }
+        if times.len() >= COMMANDS_PER_MINUTE {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    /// 利用者のタイムゾーン。`/remind tz` の設定、届いた `client_timezone`、前に届いた値、既定の順。
+    async fn zone(&self, user: &str, client: Option<&str>) -> Result<Zone, HandleError> {
+        let settings = self.store.user(user).await?;
+        let client = client
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|s| TimeZone::get(s).is_ok());
+        if let Some(client) = client
+            && settings.client_time_zone.as_deref() != Some(client)
+        {
+            self.store.record_client_time_zone(user, client).await?;
+        }
+        for name in [
+            settings.time_zone.as_deref(),
+            client,
+            settings.client_time_zone.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(tz) = TimeZone::get(name) {
+                return Ok(Zone {
+                    tz,
+                    name: name.to_owned(),
+                    defaulted: false,
+                });
+            }
+        }
+        let name = self.settings.default_time_zone.clone();
+        let tz = TimeZone::get(&name).unwrap_or(TimeZone::UTC);
+        Ok(Zone {
+            tz,
+            name,
+            defaulted: true,
+        })
+    }
+
+    /// 利用者との Bot DM（無ければ開いて覚える）。
+    pub async fn dm(&self, app: &ZooApp, user: &str) -> Result<String, HandleError> {
+        if let Some(channel) = self.store.user(user).await?.dm_channel_id {
+            return Ok(channel);
+        }
+        let created = app.open_dm(user).await?;
+        self.store.set_dm_channel(user, &created.id).await?;
+        Ok(created.id)
+    }
+
+    /// 本人の Bot DM に、通知を出さずに返事をする（ID はイベントから決めるので、再送でも 1 回だけ）。
+    /// コマンドを別のチャンネルで実行したときは、そのチャンネルの一時メッセージでも知らせる（任意）。
+    async fn reply(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        user: &str,
+        part: &str,
+        text: &str,
+        components: Option<&Document>,
+    ) -> Result<(), HandleError> {
+        let dm = self.dm(app, user).await?;
+        let id = reply_message_id(&event.id, part).to_string();
+        let posted = app
+            .post_message(PostMessage::new(&dm, text).with_id(&id).silent())
+            .await;
+        match posted {
+            Ok(_) => {}
+            // 同じ ID の投稿が既にある（再送）。
+            Err(error) if error.status() == Some(409) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(document) = components {
+            app.set_components(&id, document).await?;
+        }
+        if event.channel_id.as_deref() != Some(dm.as_str())
+            && let Some(path) = event.data_str("response_path")
+        {
+            let note = render::status("📩 結果を zoobot との DM に送りました。");
+            if let Err(error) = app.respond(path, &note).await {
+                tracing::debug!(
+                    status = error.status().unwrap_or(0),
+                    "zoobot could not send an ephemeral note"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn command(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
+        let Some(actor) = event.actor_id.as_deref() else {
+            return Ok(());
+        };
+        let text = event
+            .data
+            .get("values")
+            .and_then(|v| v.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let command = command::parse(&text);
+        self.metrics
+            .reminder_commands
+            .with_label_values(&[command_label(&command)])
+            .inc();
+        if !self.allow(actor) {
+            return self
+                .reply(
+                    app,
+                    event,
+                    actor,
+                    "rate",
+                    "⚠️ 操作が続いています。1 分ほど待ってから、もう一度実行してください。",
+                    None,
+                )
+                .await;
+        }
+        let zone = self.zone(actor, event.data_str("client_timezone")).await?;
+        let now = Timestamp::now();
+        let reply =
+            |text: String| async move { self.reply(app, event, actor, "reply", &text, None).await };
+        match command {
+            Command::Help => reply(render::HELP.to_owned()).await,
+            Command::List => {
+                let list = self.store.list_active(actor, self.settings.limits.active_per_creator).await?;
+                reply(render::list(&list, &zone.tz, now)).await
+            }
+            Command::Done(n) => match self.store.by_number(actor, n as i32).await? {
+                Some(r) if self.store.complete(r.id).await? => reply(format!("✅ #{n} を完了にしました。")).await,
+                Some(_) => reply(format!("#{n} は完了済みです。")).await,
+                None => reply(format!("⚠️ #{n} のリマインダーはありません。`/remind list` で番号を確かめてください。")).await,
+            },
+            Command::Delete(n) => match self.store.by_number(actor, n as i32).await? {
+                Some(r) => {
+                    if let Some(grant) = self.store.delete(r.id).await? {
+                        revoke_grants(app, &[grant]).await;
+                    }
+                    reply(format!("🗑️ #{n} を削除しました。")).await
+                }
+                None => reply(format!("⚠️ #{n} のリマインダーはありません。")).await,
+            },
+            Command::Snooze { number, when } => {
+                let Some(r) = self.store.by_number(actor, number as i32).await? else {
+                    return reply(format!("⚠️ #{number} のリマインダーはありません。")).await;
+                };
+                match schedule::parse(&when, now, &zone.tz) {
+                    Ok(parsed) => {
+                        let at = parsed.schedule.first().clone();
+                        self.store.snooze(r.id, at.timestamp()).await?;
+                        self.wake.notify_one();
+                        reply(format!("💤 #{number} を {} に知らせます。", model::format_full(&at))).await
+                    }
+                    Err(error) => reply(render::schedule_error(&error, &zone.tz)).await,
+                }
+            }
+            Command::TimeZone(None) => {
+                let note = if zone.defaulted { "（既定）" } else { "" };
+                reply(format!("🌐 いまのタイムゾーン: {}{note}\n`/remind tz Asia/Tokyo` で決め、`/remind tz reset` で端末の設定に戻します。", zone.name)).await
+            }
+            Command::TimeZone(Some(name)) if name.is_empty() => {
+                self.store.set_time_zone(actor, None).await?;
+                reply("🌐 タイムゾーンの設定を解除しました（端末の設定か既定を使います）。".into()).await
+            }
+            Command::TimeZone(Some(name)) => match TimeZone::get(&name) {
+                Ok(_) if name.len() <= 64 => {
+                    self.store.set_time_zone(actor, Some(&name)).await?;
+                    reply(format!("🌐 タイムゾーンを {name} にしました。作成済みのリマインダーは、作成時のタイムゾーンのままです。")).await
+                }
+                _ => reply(format!("⚠️ タイムゾーン {} が見つかりません。`Asia/Tokyo` のような IANA の名前で書いてください。", zoo_app_sdk::plain(&name))).await,
+            },
+            Command::Block(name) => match directory::user_by_name(app, &name).await? {
+                Some(user) if user.id != actor => {
+                    if self.store.block(actor, &user.id, &self.settings.limits).await? {
+                        reply(format!("🚫 @{} からのリマインダーを止めました。`/remind unblock @{}` で戻せます。", user.user_name, user.user_name)).await
+                    } else {
+                        reply("⚠️ 止められる人数の上限に達しています。`/remind unblock` で整理してください。".into()).await
+                    }
+                }
+                _ => reply(format!("⚠️ @{name} が見つかりません。")).await,
+            },
+            Command::Unblock(name) => match directory::user_by_name(app, &name).await? {
+                Some(user) => {
+                    self.store.unblock(actor, &user.id).await?;
+                    reply(format!("↩️ @{} からのリマインダーを受け取るように戻しました。", user.user_name)).await
+                }
+                None => reply(format!("⚠️ @{name} が見つかりません。")).await,
+            },
+            Command::Create { target, rest } => {
+                let text = self.create(app, event, actor, target, &rest, &zone, now).await?;
+                reply(text).await
+            }
+        }
+    }
+
+    /// `/remind` の作成。返事の文を返す。
+    #[allow(clippy::too_many_arguments)]
+    async fn create(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        actor: &str,
+        target: Target,
+        rest: &str,
+        zone: &Zone,
+        now: Timestamp,
+    ) -> Result<String, HandleError> {
+        let parsed = match schedule::parse(rest, now, &zone.tz) {
+            Ok(parsed) => parsed,
+            Err(error) => return Ok(render::schedule_error(&error, &zone.tz)),
+        };
+        if parsed.message.is_empty() {
+            return Ok(
+                "⚠️ 何を知らせるか（本文）を書いてください。例: `/remind 明日 9時 資料を送る`"
+                    .into(),
+            );
+        }
+        if parsed.message.chars().count() > MAX_CONTENT_CHARS {
+            return Ok(format!(
+                "⚠️ 本文が長すぎます（{MAX_CONTENT_CHARS} 文字まで）。"
+            ));
+        }
+        let channel = event.channel_id.clone().unwrap_or_default();
+        let dm = self.dm(app, actor).await?;
+        let mut new = NewReminder {
+            id: Uuid::new_v4(),
+            creator_id: actor.to_owned(),
+            kind: TargetKind::SelfDm,
+            target_user_id: Some(actor.to_owned()),
+            target_channel_id: None,
+            post_grant_id: None,
+            creator_name: None,
+            content: parsed.message.clone(),
+            source_event_id: Some(event.id.clone()),
+            source_channel_id: None,
+            source_message_id: None,
+            rule: match &parsed.schedule {
+                Schedule::Repeat(r) => Some(StoredRule::from_recurrence(r)),
+                Schedule::Once(_) => None,
+            },
+            time_zone: zone.name.clone(),
+            first_fire_at: parsed.schedule.first().timestamp(),
+        };
+        let mut label = render::target_label(TargetKind::SelfDm, None);
+        match target {
+            Target::Me => {}
+            // Bot との DM で here と書いたら、自分宛て。
+            Target::Here if channel.is_empty() || channel == dm => {}
+            Target::Here => {
+                let grant = match self.store.reusable_grant(actor, &channel).await? {
+                    Some(grant) => Some(grant),
+                    None => match app.create_post_grant(&event.id).await {
+                        Ok(grant) => Some(grant.id),
+                        Err(error) => match error.api().and_then(|e| e.code()) {
+                            // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
+                            Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
+                            Some("APP_GRANT_LIMIT") => {
+                                return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
+                            }
+                            Some(code)
+                                if error.status() == Some(403) || error.status() == Some(400) =>
+                            {
+                                return Ok(format!(
+                                    "⚠️ このチャンネルには投稿できません（{code}）。自分宛て（`/remind me …`）は作れます。"
+                                ));
+                            }
+                            _ => return Err(error.into()),
+                        },
+                    },
+                };
+                new.kind = TargetKind::Channel;
+                new.target_user_id = None;
+                new.target_channel_id = Some(channel.clone());
+                new.post_grant_id = grant;
+                new.creator_name = directory::user_by_id(app, actor)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|u| u.user_name);
+                label = render::target_label(TargetKind::Channel, None);
+            }
+            Target::User(name) => {
+                let Some(user) = directory::user_by_name(app, &name).await? else {
+                    return Ok(format!("⚠️ @{name} が見つかりません。"));
+                };
+                if user.id != actor {
+                    if user.is_bot || user.deactivated {
+                        return Ok(format!("⚠️ @{} には作れません。", user.user_name));
+                    }
+                    if channel.is_empty() || channel == dm {
+                        return Ok("⚠️ 他の人宛てのリマインダーは、その人と一緒にいるチャンネルで実行してください。".into());
+                    }
+                    match directory::members(app, &channel, &[actor, &user.id]).await {
+                        Membership::AllMembers => {}
+                        Membership::NotAllMembers => {
+                            return Ok(format!(
+                                "⚠️ @{} はこのチャンネルのメンバーではありません。他の人宛ては、同じチャンネルのメンバーにだけ作れます。",
+                                user.user_name
+                            ));
+                        }
+                        Membership::Unknown => {
+                            return Ok("⚠️ このチャンネルのメンバーを確かめられないため、他の人宛ては作れません（zoobot が参加していないチャンネルでは、まだ確かめる方法がありません）。自分宛て・チャンネル宛ては作れます。".into());
+                        }
+                    }
+                    new.kind = TargetKind::User;
+                    new.target_user_id = Some(user.id.clone());
+                    new.source_channel_id = Some(channel.clone());
+                    new.creator_name = directory::user_by_id(app, actor)
+                        .await?
+                        .map(|u| u.user_name);
+                    label = render::target_label(TargetKind::User, Some(&user.user_name));
+                }
+            }
+        }
+        let outcome = self.store.create(&new, &self.settings.limits).await?;
+        let limits = &self.settings.limits;
+        let number = match outcome {
+            Created::Created { number } | Created::Existing { number } => number,
+            Created::ActiveLimit => {
+                return Ok(format!(
+                    "⚠️ 有効なリマインダーは {} 件までです。`/remind list` で整理してください。",
+                    limits.active_per_creator
+                ));
+            }
+            Created::RateLimit => {
+                return Ok(format!(
+                    "⚠️ 作成が続いています（1 分に {} 件、1 日に {} 件まで）。少し待ってください。",
+                    limits.per_minute, limits.per_day
+                ));
+            }
+            Created::UserTargetLimit => {
+                return Ok(format!(
+                    "⚠️ 他の人宛てのリマインダーは {} 件までです。",
+                    limits.user_targets_per_creator
+                ));
+            }
+            Created::ReceivedLimit | Created::Blocked => {
+                return Ok("⚠️ この人にはリマインダーを作れません。".into());
+            }
+        };
+        self.wake.notify_one();
+        let mut notes = Vec::new();
+        if zone.defaulted {
+            notes.push(render::default_time_zone_notice(&zone.name));
+        }
+        if new.kind == TargetKind::User {
+            notes.push("相手には、zoobot との DM に届きます（相手は止められます）。".into());
+        }
+        Ok(render::created(
+            number,
+            &label,
+            &new.content,
+            &model::describe_schedule(&parsed.schedule),
+            &zone.name,
+            &notes,
+        ))
+    }
+
+    /// メッセージショートカット: いつ知らせるかの選択肢を Bot DM に出す（本文は受け取らない）。
+    async fn shortcut(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
+        let Some(actor) = event.actor_id.clone() else {
+            return Ok(());
+        };
+        if !self.allow(&actor) {
+            return self
+                .reply(
+                    app,
+                    event,
+                    &actor,
+                    "rate",
+                    "⚠️ 操作が続いています。1 分ほど待ってください。",
+                    None,
+                )
+                .await;
+        }
+        let message = event.data.get("message");
+        let id = message.and_then(|m| m.get("id")).and_then(Value::as_str);
+        let channel = message
+            .and_then(|m| m.get("channel_id"))
+            .and_then(Value::as_str);
+        let (Some(id), Some(channel)) = (
+            id.and_then(|s| Uuid::parse_str(s).ok()),
+            channel.and_then(|s| Uuid::parse_str(s).ok()),
+        ) else {
+            return self
+                .reply(
+                    app,
+                    event,
+                    &actor,
+                    "reply",
+                    "⚠️ このメッセージにはリマインダーを作れません。",
+                    None,
+                )
+                .await;
+        };
+        let link = self.link(&channel.to_string(), &id.to_string());
+        let text = format!("⏰ [このメッセージ]({link}) をいつ知らせますか？");
+        self.reply(
+            app,
+            event,
+            &actor,
+            "reply",
+            &text,
+            Some(&render::shortcut_buttons(id, channel)),
+        )
+        .await
+    }
+
+    fn link(&self, channel: &str, message: &str) -> String {
+        let path = format!("/channels/{channel}?message={message}");
+        match &self.settings.public_url {
+            Some(base) => format!("{base}{path}"),
+            None => path,
+        }
+    }
+
+    /// ボタンの操作（`rm:` は発火の投稿、`rs:` はショートカットの選択肢）。
+    async fn action(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        action: &str,
+    ) -> Result<(), HandleError> {
+        let Some(actor) = event.actor_id.clone() else {
+            return Ok(());
+        };
+        let Some(message) = event.data_str("message_id").map(str::to_owned) else {
+            return Ok(());
+        };
+        if !self.allow(&actor) {
+            return Ok(());
+        }
+        let parts: Vec<&str> = action.split(':').collect();
+        let status = match parts.as_slice() {
+            ["rs", choice, message_id, channel_id] => {
+                self.shortcut_choice(event, &actor, choice, message_id, channel_id)
+                    .await?
+            }
+            ["rm", op, id] => {
+                let Ok(id) = Uuid::parse_str(id) else {
+                    return Ok(());
+                };
+                self.reminder_action(&actor, op, id, event).await?
+            }
+            _ => return Ok(()),
+        };
+        app.set_components(&message, &render::status(&status))
+            .await?;
+        Ok(())
+    }
+
+    async fn shortcut_choice(
+        &self,
+        event: &AppEvent,
+        actor: &str,
+        choice: &str,
+        message_id: &str,
+        channel_id: &str,
+    ) -> Result<String, HandleError> {
+        let (Some((_, _, phrase)), Ok(message), Ok(channel)) = (
+            render::SHORTCUT_CHOICES
+                .iter()
+                .find(|(key, _, _)| *key == choice),
+            Uuid::parse_str(message_id),
+            Uuid::parse_str(channel_id),
+        ) else {
+            return Ok("⚠️ この選択肢は使えません。".into());
+        };
+        let zone = self.zone(actor, event.data_str("client_timezone")).await?;
+        let now = Timestamp::now();
+        let at = match schedule::parse(phrase, now, &zone.tz) {
+            Ok(parsed) => parsed.schedule.first().clone(),
+            Err(error) => return Ok(render::schedule_error(&error, &zone.tz)),
+        };
+        let link = self.link(&channel.to_string(), &message.to_string());
+        let new = NewReminder {
+            id: Uuid::new_v4(),
+            creator_id: actor.to_owned(),
+            kind: TargetKind::SelfDm,
+            target_user_id: Some(actor.to_owned()),
+            target_channel_id: None,
+            post_grant_id: None,
+            creator_name: None,
+            content: format!("[このメッセージ]({link})"),
+            source_event_id: Some(event.id.clone()),
+            source_channel_id: Some(channel.to_string()),
+            source_message_id: Some(message.to_string()),
+            rule: None,
+            time_zone: zone.name.clone(),
+            first_fire_at: at.timestamp(),
+        };
+        Ok(
+            match self.store.create(&new, &self.settings.limits).await? {
+                Created::Created { number } | Created::Existing { number } => {
+                    self.wake.notify_one();
+                    let mut text =
+                        format!("✅ #{number} {} に知らせます。", model::format_full(&at));
+                    if zone.defaulted {
+                        text.push('\n');
+                        text.push_str(&render::default_time_zone_notice(&zone.name));
+                    }
+                    text
+                }
+                Created::ActiveLimit => "⚠️ 有効なリマインダーの上限に達しています。".into(),
+                _ => "⚠️ 作成が続いています。少し待ってください。".into(),
+            },
+        )
+    }
+
+    async fn reminder_action(
+        &self,
+        actor: &str,
+        op: &str,
+        id: Uuid,
+        event: &AppEvent,
+    ) -> Result<String, HandleError> {
+        let Some(r) = self.store.get(id).await? else {
+            return Ok("このリマインダーは削除されています。".into());
+        };
+        // 受け取る人だけが操作できる（自分宛ては作成者、他人宛ては相手）。
+        if r.target_user_id.as_deref() != Some(actor) || r.kind == TargetKind::Channel {
+            return Ok("⚠️ このリマインダーは操作できません。".into());
+        }
+        let zone = self.zone(actor, event.data_str("client_timezone")).await?;
+        let snooze = |phrase: &str| {
+            schedule::parse(phrase, Timestamp::now(), &zone.tz)
+                .ok()
+                .map(|p| p.schedule.first().clone())
+        };
+        let label = format!("#{}", r.number);
+        Ok(match op {
+            "done" => {
+                self.store.complete(r.id).await?;
+                format!("✅ 完了にしました（{label}）。")
+            }
+            "s20" | "s1h" | "stm" => {
+                let phrase = match op {
+                    "s20" => "20分後",
+                    "s1h" => "1時間後",
+                    _ => "明日 9時",
+                };
+                let Some(at) = snooze(phrase) else {
+                    return Ok("⚠️ スヌーズできませんでした。".into());
+                };
+                self.store.snooze(r.id, at.timestamp()).await?;
+                self.wake.notify_one();
+                format!(
+                    "💤 {} にもう一度知らせます（{label}）。",
+                    model::format_full(&at)
+                )
+            }
+            "block" if r.kind == TargetKind::User => {
+                self.store
+                    .block(actor, &r.creator_id, &self.settings.limits)
+                    .await?;
+                let name = r
+                    .creator_name
+                    .as_deref()
+                    .map(|n| format!("@{n}"))
+                    .unwrap_or_else(|| "この人".into());
+                format!(
+                    "🚫 {name} からのリマインダーを止めました。`/remind unblock {name}` で戻せます。"
+                )
+            }
+            _ => "⚠️ この操作は使えません。".into(),
+        })
+    }
+}
+
+/// 使われなくなった投稿許可を取り消す（失敗してもよい。許可は投稿のたびに Zoo が確かめ、400 日で切れる）。
+pub async fn revoke_grants(app: &ZooApp, grants: &[String]) {
+    for grant in grants {
+        if let Err(error) = app.revoke_post_grant(grant).await
+            && error.status() != Some(404)
+        {
+            tracing::warn!(
+                status = error.status().unwrap_or(0),
+                "zoobot could not revoke a post grant"
+            );
+        }
+    }
+}
+
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Help => "help",
+        Command::List => "list",
+        Command::Done(_) => "done",
+        Command::Snooze { .. } => "snooze",
+        Command::Delete(_) => "delete",
+        Command::TimeZone(_) => "tz",
+        Command::Block(_) => "block",
+        Command::Unblock(_) => "unblock",
+        Command::Create {
+            target: Target::Me, ..
+        } => "create_self",
+        Command::Create {
+            target: Target::Here,
+            ..
+        } => "create_channel",
+        Command::Create {
+            target: Target::User(_),
+            ..
+        } => "create_user",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reminders() -> Reminders {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        Reminders::new(
+            ReminderStore::new(pool),
+            Settings {
+                default_time_zone: "Asia/Tokyo".into(),
+                public_url: Some("https://zoo.example".into()),
+                limits: Limits::default(),
+            },
+            Metrics::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn limits_operations_per_user_per_minute() {
+        let r = reminders();
+        for _ in 0..COMMANDS_PER_MINUTE {
+            assert!(r.allow("u"));
+        }
+        assert!(!r.allow("u"));
+        assert!(r.allow("v"));
+    }
+
+    #[tokio::test]
+    async fn links_use_the_public_url_when_set() {
+        let r = reminders();
+        assert_eq!(r.link("c", "m"), "https://zoo.example/channels/c?message=m");
+    }
+}

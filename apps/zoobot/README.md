@@ -2,7 +2,7 @@
 
 zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（backend）には組み込まず、[App・Bot 基盤](../../docs/apps.md) の WebSocket 配信と App API を、Rust の SDK（[`crates/zoo-app-sdk`](../../crates/zoo-app-sdk/README.md)）で使います。
 
-いまは骨組みだけです。Zoo に接続してイベントを受け、ログとメトリクスに記録して ACK します。コマンド・リマインダー・ヘルプなどの機能は、後続の PR で足します。標準 App としての登録（seed・`system_key`）も後続の PR で行うので、いまは管理者が通常の App として作って承認し、トークンを発行します。
+Zoo に接続してイベントを受け、ログとメトリクスに記録して ACK します。機能は [リマインダー（`/remind`）](docs/reminders.md) です。ヘルプなどの機能は、後続の PR で足します。標準 App としての登録（seed・`system_key`）も後続の PR で行うので、いまは管理者が通常の App として作って承認し、トークンを発行します。
 
 ## 構成
 
@@ -15,6 +15,10 @@ zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（b
 ## 日時の解析
 
 `/remind` などで使う日時の解析（日本語・英語の「明日 9時に」「3時間後」「毎週月曜 10:00」「in 20 minutes」「every weekday at 9am」など）は、`src/schedule/` の純粋な関数です。対応する書式・繰り返しの規則・DST と月末の扱い・エラーは [日時の解析](docs/schedule.md) にまとめています。
+
+## リマインダー
+
+`/remind`（自分・このチャンネル・同じチャンネルのメンバー宛て）、メッセージショートカット `remind_me`、発火したメッセージのボタン（完了・スヌーズ・止める）を扱います。データは zoobot の DB に置き、zoobot 自身のループが期限を見て投稿します。コマンドの仕様・上限・保持期間・発火の再試行・SQL の探索上限は [リマインダー](docs/reminders.md) にまとめています。
 
 ## 環境変数
 
@@ -30,6 +34,8 @@ zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（b
 | `ZOOBOT_HTTP_ADDR` | 任意 | `0.0.0.0:8080` | Deployment の `env` |
 | `ZOOBOT_SHUTDOWN_GRACE_SECONDS` | 任意 | `20`。停止時に、処理中の配信の ACK を待つ上限 | Deployment の `env`。`terminationGracePeriodSeconds` はこれより長くする（例: 30） |
 | `ZOOBOT_CREDENTIAL_CHECK_SECONDS` | 任意 | `600`。`GET /auth` で資格情報を確かめる間隔 | Deployment の `env` |
+| `ZOOBOT_DEFAULT_TIME_ZONE` | 任意 | `Asia/Tokyo`。`/remind tz` の設定も `client_timezone` も無い人の日時を解釈するタイムゾーン（IANA 名）。不正な名前なら起動エラー | ConfigMap（Secret ではない） |
+| `ZOOBOT_PUBLIC_URL` | 任意 | 未設定なら、ショートカットのリマインダーのリンクを Zoo が返した相対パスのまま書く。設定すると `https://…` を付けた絶対 URL にする（`http`・`https` だけ。末尾の `/` は除く） | ConfigMap（Secret ではない）。Zoo の公開 URL |
 | `LOG_FORMAT` | 任意 | 人が読む形式。`json` で JSON | Deployment の `env` |
 | `RUST_LOG` | 任意 | `info` | Deployment の `env` |
 
@@ -113,6 +119,10 @@ App の準備（Zoo の管理画面で行う）:
 | `zoobot_credentials_unsaved` | Zoo で更新した資格情報を DB に保存できていないなら 1（メモリで使い続け、30 秒ごとに保存をやり直す） |
 | `zoobot_credential_refreshes_total{result}` | 更新（`refreshed`・`unsaved`・`adopted`・`rejected`・`error`） |
 | `zoobot_credential_checks_total{result}` | 定期確認（`ok`・`unauthorized`・`forbidden`・`error`） |
+| `zoobot_reminder_commands_total{command}` | `/remind` の実行（`help`・`list`・`done`・`snooze`・`delete`・`tz`・`block`・`unblock`・`create_self`・`create_channel`・`create_user`） |
+| `zoobot_reminder_confirmed_total` | 期限を確定して発火の記録を作った回数 |
+| `zoobot_reminder_fires_total{result}` | 発火の投稿（`posted`・`retry`・`failed`） |
+| `zoobot_reminder_fire_delay_seconds` | 発火の予定の時刻から投稿できるまでの時間（ヒストグラム） |
 | `zoobot_build_info{version}` | 版 |
 
 アラートの例（zoo2-infra の PrometheusRule に置く）:
@@ -121,6 +131,8 @@ App の準備（Zoo の管理画面で行う）:
 - 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
 - 更新トークンの残り: `zoobot_credential_refresh_expires_timestamp_seconds - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。
 - ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。
+
+- リマインダーの遅れ・失敗: `histogram_quantile(0.95, rate(zoobot_reminder_fire_delay_seconds_bucket[10m])) > 120`、または `increase(zoobot_reminder_fires_total{result="failed"}[1h]) > 0`。`result="retry"` が増え続けるときは、Zoo の 5xx・通信を確かめます。
 
 ログは、イベント ID・種類・チャンネル ID・操作者 ID だけを出し、本文・`data` の値・トークンは出しません。
 
@@ -144,7 +156,9 @@ App の無効化・再承認（manifest の変更）、更新トークンの期�
 
 ## SQL の探索上限
 
-`zoobot_credentials` は、主キーが `singleton boolean CHECK (singleton)` の 1 行だけの表です。zoobot の SQL（読み込み・`FOR UPDATE` でのロック・更新・挿入）はすべて、この 1 行の主キー検索で、走査する行数は常に 1 行です。履歴や利用者の数に比例する走査はありません。行ロックを待つのは、同時に更新しようとした処理だけです（更新は 1 時間に 1 回程度）。マイグレーションは `sqlx` の advisory lock で直列化されます。表を足す PR（リマインダーなど）では、[クエリ設計](../../docs/query-design.md) に従って、索引・探索上限・実行計画を書きます。
+リマインダーの表（`reminders`・`reminder_fires`・`reminder_blocks`・`zoobot_users`）の索引・探索上限・30 万行と 100 万行での実行計画は、[リマインダー](docs/reminders.md) の「SQL の探索上限」にあります。
+
+`zoobot_credentials` は、主キーが `singleton boolean CHECK (singleton)` の 1 行だけの表です。zoobot の SQL（読み込み・`FOR UPDATE` でのロック・更新・挿入）はすべて、この 1 行の主キー検索で、走査する行数は常に 1 行です。履歴や利用者の数に比例する走査はありません。行ロックを待つのは、同時に更新しようとした処理だけです（更新は 1 時間に 1 回程度）。マイグレーションは `sqlx` の advisory lock で直列化されます。表を足す PR では、[クエリ設計](../../docs/query-design.md) に従って、索引・探索上限・実行計画を書きます。
 
 ## 検証
 
@@ -163,5 +177,8 @@ make zoobot-it      # 実際の backend と Postgres を docker compose で起�
 - Zoo での交換の後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する（別のプロセスが記録した `rejected_at` も上書きする）。
 - 処理中の配信がある状態で停止すると、残りの ACK を Zoo に届けてから、上限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`）より早く止まる（モックの Zoo）。
 - マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
+- リマインダー（`tests/reminders.rs`、zoobot の Postgres とモックの Zoo）: 作成の冪等・番号・上限、2 つの接続から同時に確定しても二重にならない（`SKIP LOCKED`）、繰り返しとスヌーズ、取り出しのリースと再試行、ブロックと退会の掃除、`/remind` から発火までの通し（5xx の後に同じ ID で投稿し直す）、チャンネル宛ての投稿許可、ショートカットとボタンと権限。
+
+リマインダーの DB のテストだけを動かすときは、`ZOOBOT_TEST_DATABASE_URL` に Postgres の管理用の URL を指定して（テストごとに DB を作る） `cargo test --test reminders -- --include-ignored` を実行します。
 
 手で動かすときは、`make zoobot-it` と同じ compose で backend を起動し、開発用の認証で App を作ってトークンを発行し、環境変数を渡して `cargo run` します。CI は [CI zoobot](../../.github/workflows/ci-zoobot.yaml) です（check は DB なし、integration は Docker で上の統合テストと、配布するイメージの起動を確かめます）。

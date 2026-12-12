@@ -1,0 +1,342 @@
+//! 発火のループ。
+//!
+//! - **必要性**: 期限は zoobot の DB にしか無く、Zoo からは何も届かないので、zoobot が時刻を見て動く。
+//! - **頻度**: 次の期限（`min(due_at)`）か発火の再試行（`min(next_attempt_at)`）まで眠る。どちらも索引の
+//!   先頭 1 行で求める。眠る長さは最大 [`MAX_SLEEP`]（ほかのプロセスが足した行・時計のずれに追いつく）。
+//!   作成・スヌーズでは [`Notify`] で起こす。期限の来た行が残っている間は、待たずに続ける。
+//! - **停止条件**: Zoo との接続（セッション）が終わったとき（切断・資格情報の失効・停止）。新しい発火を
+//!   取らずに抜け、投稿中のものは終わるまで待つ（呼び出し側が `ZOOBOT_SHUTDOWN_GRACE_SECONDS` で打ち切る）。
+//!   打ち切られた投稿はリース（[`store::LEASE_SECONDS`]）が切れた後に、同じ ID で投稿し直す（冪等）。
+//! - **再試行**: 通信の失敗・5xx・429 は、30 秒から倍にして最大 1 時間の間隔で、最大
+//!   [`store::MAX_ATTEMPTS`] 回。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
+//!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
+
+use super::model::TargetKind;
+use super::render;
+use super::store::{self, Confirmed, Fire, Reminder};
+use super::{HandleError, Reminders, revoke_grants};
+
+/// 眠る長さの上限。
+pub const MAX_SLEEP: Duration = Duration::from_secs(30);
+/// 1 回の確定で取る期限の数。
+const CONFIRM_BATCH: i64 = 100;
+/// 1 回に取り出す投稿の数。
+const POST_BATCH: i64 = 20;
+/// DB の失敗の後に待つ長さ。
+const DB_RETRY: Duration = Duration::from_secs(5);
+/// 保守（保持期間を過ぎた行の削除）の間隔。
+const MAINTENANCE: Duration = Duration::from_secs(600);
+
+/// 期限の来た行の、本文と次の規則どおりの回を決める。遅れて確定したとき（zoobot が止まっていた）は、
+/// 過ぎた回をまとめて 1 回にし、次の回は今より後にする。
+pub fn confirm(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> Confirmed {
+    let next_fire_at = r
+        .rule
+        .as_ref()
+        .and_then(|s| s.to_recurrence())
+        .and_then(|rec| {
+            let after = r.next_fire_at.map_or(now, |n| n.max(now));
+            rec.next_after(after).map(|z| z.timestamp())
+        });
+    Confirmed {
+        content: render::fire_content(r, fire_at, now),
+        next_fire_at,
+    }
+}
+
+/// 発火のループ。`stop` が取り消されるまで動く。
+pub async fn run(reminders: Arc<Reminders>, app: ZooApp, stop: CancellationToken) {
+    let wake = reminders.wake();
+    let mut last_maintenance: Option<tokio::time::Instant> = None;
+    while !stop.is_cancelled() {
+        if last_maintenance.is_none_or(|t| t.elapsed() >= MAINTENANCE) {
+            last_maintenance = Some(tokio::time::Instant::now());
+            maintain(&reminders, &app).await;
+        }
+        let busy = match tick(&reminders, &app, &stop).await {
+            Ok(busy) => busy,
+            Err(error) => {
+                tracing::warn!(error = %error, "zoobot could not process reminders; retrying");
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(DB_RETRY) => continue,
+                }
+            }
+        };
+        if busy {
+            continue;
+        }
+        let sleep = match reminders.store().next_wake().await {
+            Ok(Some(at)) => {
+                let ms = at.as_millisecond() - Timestamp::now().as_millisecond();
+                Duration::from_millis(ms.max(0) as u64).min(MAX_SLEEP)
+            }
+            Ok(None) => MAX_SLEEP,
+            Err(_) => DB_RETRY,
+        };
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = wake.notified() => {}
+            _ = tokio::time::sleep(sleep) => {}
+        }
+    }
+}
+
+/// 期限を確定し、投稿を 1 回分処理する。まだ残っているなら true。
+async fn tick(
+    reminders: &Reminders,
+    app: &ZooApp,
+    stop: &CancellationToken,
+) -> Result<bool, sqlx::Error> {
+    let store = reminders.store();
+    let now = Timestamp::now();
+    let confirmed = store
+        .confirm_due(now, CONFIRM_BATCH, |r, at| confirm(r, at, now))
+        .await?;
+    if confirmed > 0 {
+        reminders
+            .metrics()
+            .reminder_confirmed
+            .inc_by(confirmed as u64);
+    }
+    let fires = store.claim_fires(POST_BATCH).await?;
+    let claimed = fires.len();
+    for fire in fires {
+        if stop.is_cancelled() {
+            // 取り出したが投稿しない分は、リースが切れた後に再試行される。
+            break;
+        }
+        post(reminders, app, &fire).await?;
+    }
+    Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH)
+}
+
+/// 投稿の失敗の扱い。
+enum Failure {
+    /// 時間をおいて試し直す。
+    Retry(String),
+    /// 試し直しても直らない。
+    Permanent(String),
+}
+
+fn classify(error: &HandleError) -> Failure {
+    match error {
+        HandleError::Db(_) => Failure::Retry("db".into()),
+        HandleError::Zoo(error) => {
+            let code = error.api().and_then(|e| e.code()).unwrap_or("").to_owned();
+            match error.status() {
+                Some(status @ (400 | 403 | 404 | 409 | 410 | 422)) => {
+                    Failure::Permanent(format!("{status} {code}").trim().to_owned())
+                }
+                Some(status) => Failure::Retry(format!("{status} {code}").trim().to_owned()),
+                None => Failure::Retry(sdk_kind(error).into()),
+            }
+        }
+    }
+}
+
+fn sdk_kind(error: &SdkError) -> &'static str {
+    match error {
+        SdkError::Http(_) => "http",
+        SdkError::RetryLimit => "retry_limit",
+        SdkError::Refresh(_) | SdkError::RefreshWith(_) | SdkError::RefreshAborted => "refresh",
+        _ => "other",
+    }
+}
+
+/// 試行 `attempts` 回目の後に待つ秒数（30 秒から倍にして最大 1 時間）。
+pub fn backoff_seconds(attempts: i32) -> i64 {
+    let exponent = attempts.saturating_sub(1).clamp(0, 7) as u32;
+    (30i64 << exponent).min(3600)
+}
+
+async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
+    let store = reminders.store();
+    let metrics = reminders.metrics();
+    match deliver(reminders, app, fire).await {
+        Ok(()) => {
+            store.fire_posted(fire).await?;
+            metrics.reminder_fires.with_label_values(&["posted"]).inc();
+            if let Ok(at) = Timestamp::from_microsecond(fire.fire_at_us) {
+                let delay = Timestamp::now().duration_since(at).as_secs_f64().max(0.0);
+                metrics.reminder_fire_delay.observe(delay);
+            }
+        }
+        Err(error) => {
+            let (reason, retry) = match classify(&error) {
+                Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts))),
+                Failure::Permanent(reason) => (reason, None),
+            };
+            let failed = store.fire_failed(fire, &reason, retry).await?;
+            tracing::warn!(
+                reminder_id = %fire.reminder_id,
+                attempts = fire.attempts,
+                reason = %reason,
+                failed,
+                "zoobot could not post a reminder"
+            );
+            metrics
+                .reminder_fires
+                .with_label_values(&[if failed { "failed" } else { "retry" }])
+                .inc();
+            if failed {
+                give_up(reminders, app, fire, &reason).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), HandleError> {
+    let store = reminders.store();
+    let id = fire.message_id.to_string();
+    let mut message = match fire.kind {
+        TargetKind::Channel => {
+            let channel = fire.target_channel_id.clone().unwrap_or_default();
+            let mut message = PostMessage::new(channel, &fire.content);
+            if let Some(grant) = &fire.post_grant_id {
+                message = message.with_context(PostContext::GrantId(grant.clone()));
+            }
+            message
+        }
+        TargetKind::SelfDm | TargetKind::User => {
+            let channel = match &fire.channel_id {
+                Some(channel) => channel.clone(),
+                None => {
+                    let user = fire.target_user_id.as_deref().unwrap_or_default();
+                    let channel = reminders.dm(app, user).await?;
+                    store.set_fire_channel(fire, &channel).await?;
+                    channel
+                }
+            };
+            PostMessage::new(channel, &fire.content)
+        }
+    };
+    message = message.with_id(&id);
+    match app.post_message(message).await {
+        Ok(_) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if fire.kind != TargetKind::Channel {
+        app.set_components(&id, &render::fire_buttons(fire.kind, fire.reminder_id))
+            .await?;
+    }
+    Ok(())
+}
+
+/// 投稿をあきらめたとき、作成者に知らせる（自分宛ての DM に届かないときは知らせる先が無い）。
+/// チャンネル宛ては、同じ失敗を繰り返さないよう止める。
+async fn give_up(reminders: &Reminders, app: &ZooApp, fire: &Fire, reason: &str) {
+    let store = reminders.store();
+    let what = match fire.kind {
+        TargetKind::SelfDm => return,
+        TargetKind::Channel => {
+            if let Err(error) = store.complete(fire.reminder_id).await {
+                tracing::warn!(error = %error, "zoobot could not stop a failing reminder");
+            }
+            "チャンネルに投稿できなかったため、このリマインダーを止めました"
+        }
+        TargetKind::User => "相手に届けられませんでした",
+    };
+    let text = format!(
+        "⚠️ リマインダー #{} を{what}（{}）。`/remind list` で確かめてください。",
+        fire.number,
+        zoo_app_sdk::plain(reason)
+    );
+    let notice_id = Uuid::new_v5(&fire.message_id, b"failure");
+    let result = async {
+        let dm = reminders.dm(app, &fire.creator_id).await?;
+        app.post_message(PostMessage::new(dm, text).with_id(notice_id.to_string()))
+            .await?;
+        Ok::<_, HandleError>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, "zoobot could not tell the creator about a failed reminder");
+    }
+}
+
+/// 保持期間を過ぎた行を消し、使われなくなった投稿許可を取り消す。
+async fn maintain(reminders: &Reminders, app: &ZooApp) {
+    match reminders.store().purge_expired(store::PURGE_BATCH).await {
+        Ok(purged) => {
+            if purged.reminders > 0 || purged.fires > 0 {
+                tracing::info!(
+                    reminders = purged.reminders,
+                    fires = purged.fires,
+                    "zoobot removed expired reminder data"
+                );
+            }
+            revoke_grants(app, &purged.orphan_grants).await;
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "zoobot could not remove expired reminder data")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reminders::model::StoredRule;
+    use crate::schedule::{self, Schedule};
+
+    #[test]
+    fn backoff_grows_to_an_hour() {
+        assert_eq!(backoff_seconds(1), 30);
+        assert_eq!(backoff_seconds(2), 60);
+        assert_eq!(backoff_seconds(5), 480);
+        assert_eq!(backoff_seconds(8), 3600);
+        assert_eq!(backoff_seconds(50), 3600);
+    }
+
+    #[test]
+    fn late_confirmation_skips_missed_occurrences() {
+        let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+        let created: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        let parsed = schedule::parse("毎日 9時 薬", created, &tz).unwrap();
+        let Schedule::Repeat(rec) = &parsed.schedule else {
+            panic!()
+        };
+        let first = rec.first.timestamp();
+        let r = Reminder {
+            id: Uuid::from_u128(1),
+            creator_id: "c".into(),
+            number: 1,
+            kind: TargetKind::SelfDm,
+            target_user_id: Some("c".into()),
+            target_channel_id: None,
+            post_grant_id: None,
+            creator_name: None,
+            content: "薬".into(),
+            source_channel_id: None,
+            source_message_id: None,
+            rule: Some(StoredRule::from_recurrence(rec)),
+            time_zone: "Asia/Tokyo".into(),
+            next_fire_at: Some(first),
+            snoozed_until: None,
+            due_at: Some(first),
+            active: true,
+        };
+        // 3 日止まっていた。
+        let now = first
+            .checked_add(jiff::SignedDuration::from_hours(72 + 1))
+            .unwrap();
+        let c = confirm(&r, first, now);
+        let next = c.next_fire_at.unwrap();
+        assert!(next > now);
+        assert!(next.as_second() - now.as_second() < 24 * 3600);
+        assert!(c.content.contains("の予定でした"));
+        // 1 回だけのリマインダーには次が無い。
+        let once = Reminder { rule: None, ..r };
+        assert_eq!(confirm(&once, first, first).next_fire_at, None);
+    }
+}

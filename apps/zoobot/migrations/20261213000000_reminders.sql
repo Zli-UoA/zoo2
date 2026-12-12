@@ -1,0 +1,115 @@
+-- リマインダー（/remind）。zoobot 自身の DB に置き、Zoo の user_reminders は使わない（apps/zoobot/docs/reminders.md）。
+--
+-- 発火は 2 段に分ける。
+-- 1. 期限の確定: 期限の来た reminders の行を FOR UPDATE SKIP LOCKED で取り、次回（next_fire_at）を進めるのと、
+--    reminder_fires の INSERT を 1 つのトランザクションで行う。
+-- 2. 投稿: reminder_fires の pending を SKIP LOCKED で取り（リースを付けて確定し）、投稿が成功したら posted にする。
+--    メッセージの ID（message_id）と本文（rendered_content）は確定時に決めて保存するので、再試行で 409 にならない。
+--
+-- マイグレーションは「追加だけ」にする（旧版の zoobot が新しいスキーマでも動くように。README のロールバック）。
+-- 探索上限と実行計画は apps/zoobot/docs/reminders.md の「SQL の探索上限」。
+
+-- 利用者ごとの設定と、Bot との DM のチャンネル（open_dm の結果を覚え、発火のたびに開き直さない）。
+CREATE TABLE zoobot_users (
+    user_id text PRIMARY KEY,
+    dm_channel_id text,
+    -- /remind tz で利用者が決めたタイムゾーン（IANA 名）。client_timezone より優先する。
+    time_zone text CHECK (char_length(time_zone) <= 64),
+    -- 最後に受け取ったクライアントのタイムゾーン（client_timezone）。送らないクライアントからの実行で使う。
+    client_time_zone text CHECK (char_length(client_time_zone) <= 64),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE reminders (
+    id uuid PRIMARY KEY,
+    creator_id text NOT NULL,
+    -- 作成者ごとの通し番号（/remind done 3 などで指す）。
+    number integer NOT NULL CHECK (number > 0),
+    -- self: 作成者の Bot DM、user: 同じチャンネルのメンバーの Bot DM、channel: コマンドを実行したチャンネル。
+    target_kind text NOT NULL CHECK (target_kind IN ('self', 'user', 'channel')),
+    target_user_id text,
+    target_channel_id text,
+    -- channel 宛ての投稿許可（POST /api/apps/v1/post-grants）。Bot が参加しているチャンネルでは NULL のこともある。
+    post_grant_id text,
+    -- user 宛ての通知に出す作成者の名前（作成時の user_name）。
+    creator_name text,
+    content text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 4000),
+    -- 作成のもとになったイベント。配信の再送で二重に作らない。
+    source_event_id text UNIQUE,
+    -- メッセージショートカットから作ったときの、元のメッセージ（本文は持たない）。
+    source_channel_id text,
+    source_message_id text,
+    -- 繰り返しの規則（NULL は 1 回だけ）。形は src/reminders/model.rs の StoredRule。
+    rule jsonb,
+    time_zone text NOT NULL,
+    -- 次の規則どおりの回（1 回だけのリマインダーが発火した後は NULL）。
+    next_fire_at timestamptz,
+    -- スヌーズした 1 回（規則の回とは別）。
+    snoozed_until timestamptz,
+    -- 次に発火する時刻。期限の走査はこの列の索引で行う。
+    due_at timestamptz GENERATED ALWAYS AS (LEAST(next_fire_at, snoozed_until)) STORED,
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'done')),
+    last_fired_at timestamptz,
+    fire_count integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- 完了にした時刻（保持期間の起点）。
+    completed_at timestamptz,
+    CONSTRAINT reminders_number_key UNIQUE (creator_id, number),
+    CONSTRAINT reminders_target_check CHECK (
+        (target_kind = 'channel' AND target_channel_id IS NOT NULL)
+        OR (target_kind <> 'channel' AND target_user_id IS NOT NULL)
+    ),
+    CONSTRAINT reminders_due_check CHECK (status <> 'active' OR due_at IS NOT NULL),
+    CONSTRAINT reminders_done_check CHECK (status <> 'done' OR completed_at IS NOT NULL)
+);
+-- 期限の走査（status='active' AND due_at<=now() ORDER BY due_at LIMIT n）と、次の期限（min(due_at)）。
+CREATE INDEX reminders_due ON reminders (due_at) WHERE status = 'active';
+-- 一覧と有効な件数の上限（作成者ごと）。
+CREATE INDEX reminders_active_by_creator ON reminders (creator_id, number) WHERE status = 'active';
+-- 作成の頻度の上限（作成者ごとの直近 1 分・1 日）。
+CREATE INDEX reminders_created_by_creator ON reminders (creator_id, created_at);
+-- 受け取る側の上限・退会の掃除（target_user_id で引く）と、ブロックしたときの完了（creator_id まで引く）。
+CREATE INDEX reminders_target_user ON reminders (target_user_id, status, creator_id)
+    WHERE target_user_id IS NOT NULL;
+-- 同じ作成者・同じチャンネルの、有効なリマインダーの投稿許可の使い回し（新しいものから 1 行）。
+CREATE INDEX reminders_channel_grant ON reminders (creator_id, target_channel_id, created_at)
+    WHERE target_kind = 'channel' AND status = 'active' AND post_grant_id IS NOT NULL;
+-- 投稿許可がまだ使われているか（完了済みの行も含む。取り消しの判定）。
+CREATE INDEX reminders_post_grant ON reminders (post_grant_id) WHERE post_grant_id IS NOT NULL;
+-- 保持期間を過ぎた完了済みの削除。
+CREATE INDEX reminders_completed ON reminders (completed_at) WHERE status = 'done';
+
+CREATE TABLE reminder_fires (
+    reminder_id uuid NOT NULL REFERENCES reminders (id) ON DELETE CASCADE,
+    -- 発火の予定時刻（遅れて確定しても、予定の時刻）。
+    fire_at timestamptz NOT NULL,
+    -- 投稿の冪等キー（reminder_id と fire_at から決める UUID v5）。
+    message_id uuid NOT NULL UNIQUE,
+    -- 投稿先。DM は最初の試行で決めて保存し、再試行でも同じチャンネルに送る。
+    channel_id text,
+    rendered_content text NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed')),
+    -- 次に試す時刻。取り出した行には、投稿の間のリース（数分後）を入れる。
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    -- 失敗の分類（HTTP の状態と Zoo のエラーコード）。本文や秘密の値は入れない。
+    last_error text CHECK (char_length(last_error) <= 200),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    PRIMARY KEY (reminder_id, fire_at),
+    CONSTRAINT reminder_fires_finished_check CHECK ((state = 'pending') = (finished_at IS NULL))
+);
+-- 投稿の取り出し（state='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT n）と、次の時刻。
+CREATE INDEX reminder_fires_pending ON reminder_fires (next_attempt_at) WHERE state = 'pending';
+-- 保持期間を過ぎた記録の削除。
+CREATE INDEX reminder_fires_finished ON reminder_fires (finished_at) WHERE state <> 'pending';
+
+-- 「この人からのリマインダーを止める」。user_id が受け取る側、blocked_user_id が止められた作成者。
+CREATE TABLE reminder_blocks (
+    user_id text NOT NULL,
+    blocked_user_id text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, blocked_user_id)
+);
+-- 退会した作成者の掃除。
+CREATE INDEX reminder_blocks_blocked ON reminder_blocks (blocked_user_id);

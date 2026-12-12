@@ -24,6 +24,10 @@ pub struct Metrics {
     pub credentials_unsaved: IntGauge,
     pub refreshes: IntCounterVec,
     pub credential_checks: IntCounterVec,
+    pub reminder_commands: IntCounterVec,
+    pub reminder_confirmed: IntCounter,
+    pub reminder_fires: IntCounterVec,
+    pub reminder_fire_delay: Histogram,
 }
 
 impl Default for Metrics {
@@ -147,6 +151,41 @@ impl Metrics {
         )
         .unwrap();
         register(Box::new(credential_checks.clone()));
+        let reminder_commands = IntCounterVec::new(
+            Opts::new(
+                "zoobot_reminder_commands_total",
+                "/remind の実行（command は help・list・done・snooze・delete・tz・block・unblock・create_self・create_channel・create_user）",
+            ),
+            &["command"],
+        )
+        .unwrap();
+        register(Box::new(reminder_commands.clone()));
+        let reminder_confirmed = IntCounter::new(
+            "zoobot_reminder_confirmed_total",
+            "期限を確定して発火の記録を作った回数",
+        )
+        .unwrap();
+        register(Box::new(reminder_confirmed.clone()));
+        let reminder_fires = IntCounterVec::new(
+            Opts::new(
+                "zoobot_reminder_fires_total",
+                "発火の投稿（result=posted は投稿した、retry は時間をおいて試し直す、failed はあきらめた）",
+            ),
+            &["result"],
+        )
+        .unwrap();
+        register(Box::new(reminder_fires.clone()));
+        let reminder_fire_delay = Histogram::with_opts(
+            HistogramOpts::new(
+                "zoobot_reminder_fire_delay_seconds",
+                "発火の予定の時刻から投稿できるまでの時間",
+            )
+            .buckets(vec![
+                1.0, 5.0, 15.0, 30.0, 60.0, 300.0, 900.0, 3600.0, 21600.0, 86400.0,
+            ]),
+        )
+        .unwrap();
+        register(Box::new(reminder_fire_delay.clone()));
 
         Self {
             registry,
@@ -164,6 +203,10 @@ impl Metrics {
             credentials_unsaved,
             refreshes,
             credential_checks,
+            reminder_commands,
+            reminder_confirmed,
+            reminder_fires,
+            reminder_fire_delay,
         }
     }
 

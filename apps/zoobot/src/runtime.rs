@@ -3,10 +3,12 @@
 //! 1. HTTP（`/healthz`・`/metrics`）を先に開く。接続の設定が無ければ、それだけで停止を待つ。
 //! 2. DB に接続してマイグレーションを適用する（失敗したら間隔を空けて試し直す）。
 //! 3. 資格情報を用意する（DB の値。DB が空か、DB の値が拒まれていて Secret が別の値なら bootstrap）。
-//! 4. `GET /auth` で確かめてから WebSocket で接続し、イベントをログとメトリクスに記録して ACK する。
-//!    資格情報の更新は DB の行ロックで直列化する（[`Store::refresh`]）。定期的に `GET /auth` で確かめる。
-//! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、処理中の配信の ACK を待ってから切断する。
-//!    待つ間も受信を続ける（ACK の送信・pong の受信を止めない）。
+//! 4. `GET /auth` で確かめてから WebSocket で接続し、イベントを処理して（リマインダー。[`crate::reminders`]）、
+//!    ログとメトリクスに記録して ACK する。資格情報の更新は DB の行ロックで直列化する（[`Store::refresh`]）。
+//!    定期的に `GET /auth` で確かめる。接続している間は、リマインダーの発火のループも動かす。
+//! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、発火のループに新しい投稿を取らせず、
+//!    処理中の配信の ACK と投稿中の発火を待ってから切断する。待つ間も受信を続ける（ACK の送信・pong の
+//!    受信を止めない）。
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -20,6 +22,8 @@ use zoo_app_sdk::{AppEvent, BoxError, Error as SdkError, SocketEvent, ZooApp};
 use crate::config::{Config, Connection};
 use crate::crypto::Cipher;
 use crate::metrics::Metrics;
+use crate::reminders::store::{Limits, ReminderStore};
+use crate::reminders::{Reminders, Settings, fire};
 use crate::state::{State, Status};
 use crate::store::{Flushed, REFRESH_TOKEN_TTL_SECONDS, Refreshed, Seeded, Store, StoreError};
 
@@ -77,6 +81,11 @@ pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Resul
                     shutdown,
                     shutdown_grace: config.shutdown_grace,
                     credential_check: config.credential_check,
+                    settings: Settings {
+                        default_time_zone: config.default_time_zone.clone(),
+                        public_url: config.public_url.clone(),
+                        limits: Limits::default(),
+                    },
                 }
                 .run()
                 .await
@@ -127,6 +136,7 @@ struct Supervisor {
     shutdown: CancellationToken,
     shutdown_grace: Duration,
     credential_check: Duration,
+    settings: Settings,
 }
 
 impl Supervisor {
@@ -166,7 +176,12 @@ impl Supervisor {
             store.clone(),
             self.metrics().clone(),
         ));
-        let result = self.sessions(&store).await;
+        let reminders = Arc::new(Reminders::new(
+            ReminderStore::new(store.pool().clone()),
+            self.settings.clone(),
+            self.metrics().clone(),
+        ));
+        let result = self.sessions(&store, &reminders).await;
         saver.abort();
         store.close().await;
         result
@@ -226,7 +241,7 @@ impl Supervisor {
         })
     }
 
-    async fn sessions(&self, store: &Store) -> anyhow::Result<()> {
+    async fn sessions(&self, store: &Store, reminders: &Arc<Reminders>) -> anyhow::Result<()> {
         let mut backoff = INITIAL_BACKOFF;
         while !self.shutdown.is_cancelled() {
             // `storage_error` は、試し直しの間も（直るまで）変えない。
@@ -276,7 +291,7 @@ impl Supervisor {
                 }
             };
             self.metrics().refresh_expires.set(refresh_expires);
-            let (end, authenticated) = self.session(store, credentials).await;
+            let (end, authenticated) = self.session(store, reminders, credentials).await;
             if authenticated {
                 backoff = INITIAL_BACKOFF;
             }
@@ -312,7 +327,12 @@ impl Supervisor {
     }
 
     /// 1 回の認証と接続。戻り値の 2 つ目は、認証まで成功したか。
-    async fn session(&self, store: &Store, credentials: zoo_app_sdk::Credentials) -> (End, bool) {
+    async fn session(
+        &self,
+        store: &Store,
+        reminders: &Arc<Reminders>,
+        credentials: zoo_app_sdk::Credentials,
+    ) -> (End, bool) {
         let in_flight = InFlight::default();
         let stopping = CancellationToken::new();
         let app = match self.build_app(store, credentials, &in_flight) {
@@ -337,15 +357,23 @@ impl Supervisor {
         }
         self.status.set(State::Reconnecting);
 
+        // 発火のループは、認証できた接続の間だけ動かす（投稿に資格情報が要る）。
+        let fire_stop = CancellationToken::new();
+        let fire_task = tokio::spawn(fire::run(reminders.clone(), app.clone(), fire_stop.clone()));
+
         let connect_cancel = CancellationToken::new();
         let handler = {
             let in_flight = in_flight.clone();
             let stopping = stopping.clone();
             let metrics = self.metrics().clone();
+            let reminders = reminders.clone();
+            let app = app.clone();
             move |event: AppEvent| {
                 let in_flight = in_flight.clone();
                 let stopping = stopping.clone();
                 let metrics = metrics.clone();
+                let reminders = reminders.clone();
+                let app = app.clone();
                 async move {
                     if stopping.is_cancelled() {
                         return Err::<(), BoxError>(
@@ -353,7 +381,7 @@ impl Supervisor {
                         );
                     }
                     in_flight.insert(&event.id, &metrics);
-                    // 骨組みではイベントを記録して ACK するだけ。本文・`data` の値はログに出さない。
+                    // 本文・`data` の値はログに出さない。
                     tracing::info!(
                         event_id = %event.id,
                         event_type = %event.event_type,
@@ -362,10 +390,25 @@ impl Supervisor {
                         occurred_at = %event.occurred_at,
                         "zoobot received an event"
                     );
+                    if let Err(error) = reminders.handle(&app, &event).await {
+                        // ACK しない（Zoo が再送する。処理は冪等）。ACK 待ちからは NotAcknowledged で外れる。
+                        tracing::warn!(
+                            event_id = %event.id,
+                            event_type = %event.event_type,
+                            error = %error,
+                            status = match &error {
+                                crate::reminders::HandleError::Zoo(e) => e.status().unwrap_or(0),
+                                crate::reminders::HandleError::Db(_) => 0,
+                            },
+                            "zoobot could not handle an event; Zoo will redeliver it"
+                        );
+                        return Err(Box::new(error) as BoxError);
+                    }
                     Ok(())
                 }
             }
         };
+        let mut shutdown_started = None;
         let connect = app.connect(handler, connect_cancel.clone());
         tokio::pin!(connect);
         let checks = credential_checks(app.clone(), self.credential_check, self.metrics().clone());
@@ -384,6 +427,9 @@ impl Supervisor {
             _ = self.shutdown.cancelled() => {
                 self.status.set(State::Stopping);
                 stopping.cancel();
+                // 発火のループにも、新しい投稿を取らせない（投稿中のものは下で待つ）。
+                fire_stop.cancel();
+                shutdown_started = Some(tokio::time::Instant::now());
                 // 待つ間も接続を動かし続ける（受信の期限・pong・送信のタスクの結果を見る）。接続が先に
                 // 終わったら（切断）、残りの ACK は送られないので待たない。
                 let ended = tokio::select! {
@@ -406,6 +452,16 @@ impl Supervisor {
             }
         };
         self.metrics().socket_connected.set(0);
+        // 発火のループに新しい投稿を取らせず、投稿中のものを待つ（打ち切った投稿はリースの後に再試行される）。
+        // 停止では、処理中の配信を待つ間（上）も投稿は進んでいるので、停止の開始から数えて上限までにする。
+        fire_stop.cancel();
+        let deadline =
+            shutdown_started.unwrap_or_else(tokio::time::Instant::now) + self.shutdown_grace;
+        if tokio::time::timeout_at(deadline, fire_task).await.is_err() {
+            tracing::warn!(
+                "zoobot stopped while posting a reminder; it will be retried with the same id"
+            );
+        }
         (end, true)
     }
 
