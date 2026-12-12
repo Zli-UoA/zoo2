@@ -219,7 +219,7 @@ export function PermissionsSection(props: SectionProps) {
 
 export function EventsSection(props: SectionProps) {
   const { t } = useTranslation();
-  const { draft, catalog } = props;
+  const { draft, catalog, readOnly = false } = props;
   const { manifest } = draft;
   const [filter, setFilter] = useState("");
   const groups = useMemo(() => {
@@ -233,44 +233,50 @@ export function EventsSection(props: SectionProps) {
   }, [catalog, filter]);
   return (
     <>
-      <SettingsSection title={t("appConsole.events.transport")}>
-        <fieldset className="flex flex-wrap gap-4 text-sm">
-          <legend className="sr-only">{t("apps.transport")}</legend>
-          {(["websocket", "http"] as const).map((transport) => (
-            <label key={transport} className="flex items-center gap-2">
+      {/* 読み取り専用（標準 App）では購読内容を変える入力だけを無効にし、イベントの絞り込みは使えるようにする。 */}
+      <fieldset disabled={readOnly} className="contents">
+        <SettingsSection title={t("appConsole.events.transport")}>
+          <fieldset className="flex flex-wrap gap-4 text-sm">
+            <legend className="sr-only">{t("apps.transport")}</legend>
+            {(["websocket", "http"] as const).map((transport) => (
+              <label key={transport} className="flex items-center gap-2">
+                <Input
+                  type="radio"
+                  name="transport"
+                  className="size-4"
+                  checked={manifest.transport === transport}
+                  onChange={() => updateManifest(props, (current) => ({ ...current, transport }))}
+                />
+                {t(`appConsole.events.${transport}`)}
+              </label>
+            ))}
+          </fieldset>
+          {manifest.transport === "http" ? (
+            <label className="flex flex-col gap-1 text-sm">
+              {t("appConsole.events.requestUrl")}
               <Input
-                type="radio"
-                name="transport"
-                className="size-4"
-                checked={manifest.transport === transport}
-                onChange={() => updateManifest(props, (current) => ({ ...current, transport }))}
+                type="url"
+                value={manifest.event_url ?? ""}
+                placeholder="https://"
+                onChange={(event) =>
+                  updateManifest(props, (current) => ({
+                    ...current,
+                    event_url: event.target.value,
+                  }))
+                }
               />
-              {t(`appConsole.events.${transport}`)}
             </label>
-          ))}
-        </fieldset>
-        {manifest.transport === "http" ? (
-          <label className="flex flex-col gap-1 text-sm">
-            {t("appConsole.events.requestUrl")}
-            <Input
-              type="url"
-              value={manifest.event_url ?? ""}
-              placeholder="https://"
-              onChange={(event) =>
-                updateManifest(props, (current) => ({ ...current, event_url: event.target.value }))
-              }
-            />
-          </label>
-        ) : null}
-        <Checkbox
-          label={t("appConsole.events.includeBotEvents")}
-          description={t("appConsole.events.includeBotEventsHelp")}
-          checked={manifest.include_bot_events}
-          onChange={(include_bot_events) =>
-            updateManifest(props, (current) => ({ ...current, include_bot_events }))
-          }
-        />
-      </SettingsSection>
+          ) : null}
+          <Checkbox
+            label={t("appConsole.events.includeBotEvents")}
+            description={t("appConsole.events.includeBotEventsHelp")}
+            checked={manifest.include_bot_events}
+            onChange={(include_bot_events) =>
+              updateManifest(props, (current) => ({ ...current, include_bot_events }))
+            }
+          />
+        </SettingsSection>
+      </fieldset>
       <EndpointVerification {...props} />
       <SettingsSection
         title={t("appConsole.events.subscriptions", { count: manifest.events.length })}
@@ -287,30 +293,32 @@ export function EventsSection(props: SectionProps) {
             {t("apps.loading")}
           </p>
         ) : null}
-        {groups.map(([group, events]) => (
-          <fieldset key={group} className="space-y-2">
-            <legend className="text-xs font-semibold uppercase text-muted-foreground">
-              {group}
-            </legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {events.map((event) => (
-                <Checkbox
-                  key={event.name}
-                  label={event.name}
-                  description={
-                    event.scope ? t("appConsole.events.needs", { scope: event.scope }) : undefined
-                  }
-                  checked={manifest.events.includes(event.name)}
-                  onChange={(checked) =>
-                    updateManifest(props, (current) =>
-                      toggleEvent(current, catalog, event.name, checked),
-                    )
-                  }
-                />
-              ))}
-            </div>
-          </fieldset>
-        ))}
+        <fieldset disabled={readOnly} className="contents">
+          {groups.map(([group, events]) => (
+            <fieldset key={group} className="space-y-2">
+              <legend className="text-xs font-semibold uppercase text-muted-foreground">
+                {group}
+              </legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {events.map((event) => (
+                  <Checkbox
+                    key={event.name}
+                    label={event.name}
+                    description={
+                      event.scope ? t("appConsole.events.needs", { scope: event.scope }) : undefined
+                    }
+                    checked={manifest.events.includes(event.name)}
+                    onChange={(checked) =>
+                      updateManifest(props, (current) =>
+                        toggleEvent(current, catalog, event.name, checked),
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            </fieldset>
+          ))}
+        </fieldset>
       </SettingsSection>
     </>
   );

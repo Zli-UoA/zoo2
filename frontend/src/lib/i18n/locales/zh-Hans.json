@@ -1701,7 +1701,7 @@
     "encryptChannelHelp": "只有成员已验证的设备才能读取消息。加密之后无法取消。",
     "encryptChannelPrivateOnly": "只有私密频道可以加密。",
     "encryptDm": "端到端加密",
-    "encryptDmHelp": "只有参与者已验证的设备才能读取消息。加密之后无法取消。",
+    "encryptDmHelp": "只有参与者已验证的设备才能读取消息。加密之后无法取消。无法添加机器人（App）。",
     "undecryptable": {
       "keyMissing": "解密此消息的密钥尚未送达。",
       "locked": "在此设备上解锁加密后即可读取此消息。",

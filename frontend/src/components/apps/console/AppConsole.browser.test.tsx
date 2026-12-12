@@ -813,6 +813,23 @@ describe("App console", () => {
     );
   });
 
+  it("keeps the event filter usable while a standard app's subscriptions stay read-only", async () => {
+    api.admin = true;
+    current = { ...current, owner_id: "bot", system_key: "zoobot" };
+    open("events");
+    const created = await screen.findByRole("checkbox", { name: /message\.created/ });
+    expect(created).toBeDisabled();
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeDisabled();
+    const filter = screen.getByRole("textbox", { name: "イベントを検索" });
+    expect(filter).toBeEnabled();
+    await userEvent.type(filter, "mentioned");
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: /message\.created/ })).toBeNull(),
+    );
+    expect(screen.getByRole("checkbox", { name: /app\.mentioned/ })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull();
+  });
+
   it("lists unjoined-channel posts apart from the audit log and loads older pages", async () => {
     const entry = (id: string, action: string, minute: number) => ({
       id,

@@ -51,6 +51,12 @@ export type SectionProps = {
   isAdmin: boolean;
   /** Reloads the detail after a server action, keeping unsaved edits. */
   refresh: () => void;
+  /**
+   * The configuration is shown but cannot be changed (a standard app). Sections in
+   * `SECTIONS_WITH_OWN_READ_ONLY` disable only their editing controls, so lookups such as the
+   * event filter keep working; the others are wrapped in a disabled fieldset.
+   */
+  readOnly?: boolean;
 };
 
 export function AppConsole({ appId, section }: { appId: string; section: ConsoleSection }) {
@@ -232,6 +238,7 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     refresh: () => {
       reloadDetail(true);
     },
+    readOnly: readOnlySection,
   };
 
   async function save() {
@@ -341,7 +348,7 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
                 </p>
               ) : null}
               <h2 className="text-base font-semibold">{t(`appConsole.section.${current}`)}</h2>
-              {readOnlySection ? (
+              {readOnlySection && !SECTIONS_WITH_OWN_READ_ONLY.has(current) ? (
                 <fieldset disabled className="min-w-0 space-y-4">
                   <SectionBody section={current} {...props} />
                 </fieldset>
@@ -424,6 +431,9 @@ const STANDARD_READ_ONLY: ReadonlySet<ConsoleSection> = new Set([
   "home",
   "manifest",
 ]);
+
+/** Read-only sections that also hold controls which change nothing (filters), and disable only the editing ones. */
+const SECTIONS_WITH_OWN_READ_ONLY: ReadonlySet<ConsoleSection> = new Set(["events"]);
 
 function SectionBody({ section, ...props }: SectionProps & { section: ConsoleSection }) {
   switch (section) {

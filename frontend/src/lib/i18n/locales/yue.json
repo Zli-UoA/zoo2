@@ -1701,7 +1701,7 @@
     "encryptChannelHelp": "只有成員已驗證嘅裝置先睇到訊息。加密之後唔可以取消。",
     "encryptChannelPrivateOnly": "只有私人頻道先可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。加密之後唔可以取消。",
+    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。加密之後唔可以取消。唔可以加入機械人（App）。",
     "undecryptable": {
       "keyMissing": "解密呢條訊息嘅鑰匙仲未到。",
       "locked": "喺呢部裝置解鎖加密之後就睇到呢條訊息。",

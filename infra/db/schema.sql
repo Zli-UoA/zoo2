@@ -546,10 +546,14 @@ CREATE TABLE app_socket_tickets (
 
 ALTER TABLE messages ADD COLUMN app_attachments text;
 ALTER TABLE users ADD COLUMN bot_mentionable boolean NOT NULL DEFAULT false;
+-- bot_dm_enabled: 利用者から DM を始められる Bot か（承認済み・dm_enabled・通知専用でない。POST /api/dms の
+-- bot_can_chat と同じ条件）。新規 DM の宛先候補に出すかをクライアントが判断する（暗号化 DM には Bot を入れない）。
+ALTER TABLE users ADD COLUMN bot_dm_enabled boolean NOT NULL DEFAULT false;
 CREATE FUNCTION sync_app_profile() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  UPDATE users SET display_name=NEW.name,avatar_url=NEW.icon_url,
  bot_mentionable=(NEW.status='installed' AND NOT COALESCE((NEW.manifest::jsonb->>'notification_only')::boolean,false) AND COALESCE(NEW.manifest::jsonb->'scopes','[]'::jsonb) ? 'messages:read'),
+ bot_dm_enabled=(NEW.status='installed' AND NOT COALESCE((NEW.manifest::jsonb->>'notification_only')::boolean,false) AND COALESCE((NEW.manifest::jsonb->>'dm_enabled')::boolean,false)),
  updated_at=CURRENT_TIMESTAMP WHERE id=NEW.bot_user_id;
  RETURN NULL;
 END $$;
@@ -5554,7 +5558,7 @@ CREATE INDEX workspace_audit_log_actor ON workspace_audit_log(actor_id);
 -- 呼び、その中でインストールの有効な委任資格情報（revoked_at IS NULL AND expires_at>now()）を探す。索引が無いと、
 -- 失効済みを含む全資格情報を毎回走査する（標準 App の Bot は 1 時間ごとの更新で失効済みの行が増え続ける）。
 -- 未失効の行だけを持つ部分索引にし、expires_at を範囲条件で引けるよう 2 列目に置く。
--- ALTER TABLE（apps・app_installations の ACCESS EXCLUSIVE ロック）より前に作り、それらのロックを短く保つ。
+-- マイグレーションでは、標準 App の追加（apps のロックを取る）とは別に CONCURRENTLY で作る（20261212015000）。
 CREATE INDEX app_credentials_live ON app_credentials(installation_id,expires_at) WHERE revoked_at IS NULL;
 -- system_key: 標準 App の識別子（コードが参照する固定の名前）。一般の App は NULL。
 ALTER TABLE apps ADD COLUMN system_key text UNIQUE CHECK (system_key ~ '^[a-z][a-z0-9_]{0,31}$');

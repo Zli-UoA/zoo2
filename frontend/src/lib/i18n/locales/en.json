@@ -1701,7 +1701,7 @@
     "encryptChannelHelp": "Only members' verified devices can read messages. Encryption can't be turned off later.",
     "encryptChannelPrivateOnly": "Only private channels can be encrypted.",
     "encryptDm": "Encrypt end-to-end",
-    "encryptDmHelp": "Only participants' verified devices can read messages. Encryption can't be turned off later.",
+    "encryptDmHelp": "Only participants' verified devices can read messages. Encryption can't be turned off later. Bots (apps) can't be added.",
     "undecryptable": {
       "keyMissing": "Waiting for the key to decrypt this message.",
       "locked": "Unlock encryption on this device to read this message.",

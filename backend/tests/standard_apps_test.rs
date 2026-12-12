@@ -207,14 +207,19 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     assert_eq!(app["status"], "installed");
     // 承認で、標準 App のレート上限（600/分）がインストールに入る。
     assert_eq!(app["installation"]["rate_limit_per_minute"], 600, "{app}");
-    // 承認で、トリガーが Bot をメンションできるようにする。
-    let bot = sql(
-        &state,
-        "SELECT json_build_object('mentionable',bot_mentionable)::text FROM users WHERE id=$1",
-        &[ZOOBOT_USER],
-    )
-    .await?;
-    assert_eq!(bot[0]["mentionable"], true);
+    // 承認で、トリガーが Bot をメンションでき、新規 DM の宛先候補に出せる（bot_dm_enabled）ようにする。
+    let bot_flags = || async {
+        sql(
+            &state,
+            "SELECT json_build_object('mentionable',bot_mentionable,'dm',bot_dm_enabled)::text FROM users WHERE id=$1",
+            &[ZOOBOT_USER],
+        )
+        .await
+        .map(|rows| rows[0].clone())
+    };
+    let bot = bot_flags().await?;
+    assert_eq!(bot["mentionable"], true);
+    assert_eq!(bot["dm"], true, "{bot}");
     let (status, token) = action(&router, admin, "token", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{token}");
     let access = token["access_token"].as_str().unwrap().to_owned();
@@ -384,6 +389,37 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    // 今の設定（予約語の Bot ユーザー名 zoobot を含む）をそのまま送っても、入力の検証（400）より先に
+    // 読み取り専用の判定で 403 になる。
+    let current = detail(&router, admin).await;
+    let resend = json!({
+        "name": current["name"],
+        "description": current["description"],
+        "bot_username": "zoobot",
+        "manifest": current["manifest"],
+    });
+    let (status, v) = req(
+        &router,
+        "PATCH",
+        &format!("/api/apps/{ZOOBOT_APP}"),
+        admin,
+        resend.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    // 管理権限のない利用者には、入力の内容によらず管理権限の判定（400 ではない）で断る。
+    let (status, v) = req(
+        &router,
+        "PATCH",
+        &format!("/api/apps/{ZOOBOT_APP}"),
+        &member,
+        resend,
+    )
+    .await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+        "{status} {v}"
+    );
     let (status, v) = action(&router, admin, "delete", Value::Null).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
     // 旧 backend の削除・編集も、DB のトリガーが止める。削除はマイグレーションの指定があっても止める。
@@ -414,6 +450,8 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     let (status, v) = action(&router, admin, "disable", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert!(!grant_live().await?);
+    // 無効化した Bot は、DM の宛先候補にも出さない。
+    assert_eq!(bot_flags().await?["dm"], false);
     approve(&router, admin).await;
     let (status, token) = action(&router, admin, "token", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{token}");

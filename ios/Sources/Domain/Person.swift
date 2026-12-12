@@ -10,6 +10,8 @@ struct Person: Codable, Identifiable, Hashable, Sendable {
     var avatar_url: String? = nil
     /// ボットのとき、そのアプリ。旧形式のブロックの操作先に使う（Web の `message.app_id`）。
     var app_id: String? = nil
+    /// 利用者から DM を始められる Bot か（承認済み・dm_enabled・通知専用でない。Web の `bot_dm_enabled`）。
+    var bot_dm_enabled: Bool = false
 
     var name: String { display_name.isEmpty ? user_name : display_name }
 
@@ -45,5 +47,6 @@ extension Person {
         is_bot = bot
         is_admin = try flag(.is_admin)
         is_deactivated = try flag(.is_deactivated) ?? false
+        bot_dm_enabled = try flag(.bot_dm_enabled) ?? false
     }
 }

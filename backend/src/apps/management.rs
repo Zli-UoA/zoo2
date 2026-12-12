@@ -165,11 +165,13 @@ async fn update(
     Path(id): Path<String>,
     Json(input): Json<AppInput>,
 ) -> Result<Json<Value>, AppError> {
-    input.validate()?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let app = can_manage(&mut tx, &state, &actor, &id).await?;
+    // 管理権限と標準 App（読み取り専用）の判定を、入力の検証より先にする。標準 App の Bot のユーザー名（zoobot）は
+    // 予約語なので、先に検証すると、そのままの設定を送った編集が 403 ではなく 400 になる。
     standard_app_is_read_only(&app)?;
+    input.validate()?;
     if let Some(expected) = &input.expected_updated_at {
         let current = one(&mut tx,"SELECT json_build_object('same',updated_at=$2::text::timestamp)::text FROM apps WHERE id=$1",&[&id,expected]).await
             .map_err(|_| AppError::BadRequest("Invalid expected_updated_at".into()))?;

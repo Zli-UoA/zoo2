@@ -24,7 +24,7 @@ API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app
 }
 ```
 
-ユーザー名はApp登録時の `bot_username` で指定でき、省略すると名前から一意なハンドルを生成します。名前、説明、アイコンはAppプロフィールです。人の一覧・招待候補にはBotを出しません。参加者パネルではAppを別グループにし、会話対応Botだけをメンション・DM候補に出します。Appアイコンは任意のHTTPS URLを指定でき、本番では画像配信元のオリジンを `CSP_APP_IMAGE_SRC` に追加します。未設定や取得失敗時はBotアイコンを表示します。
+ユーザー名はApp登録時の `bot_username` で指定でき、省略すると名前から一意なハンドルを生成します。名前、説明、アイコンはAppプロフィールです。人の一覧・招待候補にはBotを出しません。参加者パネルではAppを別グループにし、会話対応Botだけをメンション・DM候補に出します。新規 DM の宛先候補には、承認済みで `dm_enabled` の（通知専用でない）App の Bot を出します（`users.bot_dm_enabled`。`apps` の更新でトリガー `sync_app_profile` が入れ、`POST /api/dms` の判定と同じ条件です）。暗号化 DM の宛先には Bot を出しません。Appアイコンは任意のHTTPS URLを指定でき、本番では画像配信元のオリジンを `CSP_APP_IMAGE_SRC` に追加します。未設定や取得失敗時はBotアイコンを表示します。
 
 ## 権限・認証
 

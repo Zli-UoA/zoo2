@@ -256,7 +256,16 @@
     },
     {
       "file": "src/components/chat/CreateDmDialog.stories.tsx",
-      "states": ["Default", "Selected", "SearchEmpty", "Empty", "Mobile", "UserAvatar", "Encrypted"]
+      "states": [
+        "Default",
+        "Selected",
+        "SearchEmpty",
+        "Empty",
+        "Mobile",
+        "UserAvatar",
+        "Encrypted",
+        "BotCandidate"
+      ]
     },
     {
       "file": "src/components/chat/DmListItem.stories.tsx",

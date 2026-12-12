@@ -3,12 +3,8 @@
 -- 旧 backend は新しい列を読まない。標準 App の編集・削除はトリガーが拒否し、承認時のレート上限もトリガーが入れる。
 -- apps・app_installations は承認・監査で書かれるので、ロック待ちが長引かないよう lock_timeout を付ける。
 SET lock_timeout = '10s';
--- 有効な資格情報をインストールごとに引く索引。app_emit は、イベントごとに全インストールについて app_event_access を
--- 呼び、その中でインストールの有効な委任資格情報（revoked_at IS NULL AND expires_at>now()）を探す。索引が無いと、
--- 失効済みを含む全資格情報を毎回走査する（標準 App の Bot は 1 時間ごとの更新で失効済みの行が増え続ける）。
--- 未失効の行だけを持つ部分索引にし、expires_at を範囲条件で引けるよう 2 列目に置く。
--- ALTER TABLE（apps・app_installations の ACCESS EXCLUSIVE ロック）より前に作り、それらのロックを短く保つ。
-CREATE INDEX app_credentials_live ON app_credentials(installation_id,expires_at) WHERE revoked_at IS NULL;
+-- 有効な資格情報の索引（app_credentials_live）は、ここでロックを待つ間に app_credentials への書き込みを止めないよう、
+-- 前のマイグレーション（20261212015000_app_credentials_live_index.sql）で先に作る。
 -- system_key: 標準 App の識別子（コードが参照する固定の名前）。一般の App は NULL。
 ALTER TABLE apps ADD COLUMN system_key text UNIQUE CHECK (system_key ~ '^[a-z][a-z0-9_]{0,31}$');
 -- インストールごとの App API のレート上限（1 分あたりの要求数）。一般の App は既定の 120。標準 App は
