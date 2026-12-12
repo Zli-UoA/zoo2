@@ -23,4 +23,6 @@ it("removes links, refresh, base and scripts so the frame cannot navigate itself
   expect(doc).toContain("go</a>");
   expect(doc).toContain("<p>keep</p>");
   expect(doc).toContain("<p>shadow text</p>");
+  expect(doc).not.toContain("template");
+  expect(doc).not.toContain("shadowroot");
 });

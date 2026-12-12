@@ -5,9 +5,10 @@
 const HTML_FRAME_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 
+const SHADOW_ATTRIBUTE =
+  /\bshadowroot(?:mode|delegatesfocus|clonable|serializable|referencetarget)?(?=[\s=/>])/gi;
 /** Elements that load or navigate to something, or script the page. Dropped from the rendered copy. */
-/** `template` is removed as well: declarative shadow DOM would make its (unscanned) content live. */
-const REMOVED = "base, script, link, iframe, frame, object, embed, template, meta[http-equiv]";
+const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equiv]";
 
 /**
  * Build the `srcdoc` for an `<iframe sandbox="">`. An empty sandbox still lets a frame navigate
@@ -16,8 +17,18 @@ const REMOVED = "base, script, link, iframe, frame, object, embed, template, met
  * markup cannot precede or replace them. `DOMParser` neither runs scripts nor fetches resources.
  */
 export function sandboxedHtmlDocument(html: string): string {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
+  // Keep declarative shadow roots from attaching during parsing (they would not serialize), and
+  // show their content as ordinary markup instead.
+  const parsed = new DOMParser().parseFromString(
+    html.replace(SHADOW_ATTRIBUTE, "data-x-$&"),
+    "text/html",
+  );
   neutralize(parsed);
+  parsed
+    .querySelectorAll<HTMLTemplateElement>("template[data-x-shadowrootmode]")
+    .forEach((template) => {
+      template.replaceWith(template.content);
+    });
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${parsed.documentElement.outerHTML}`;
 }
 
@@ -31,5 +42,7 @@ function neutralize(root: ParentNode) {
     for (const name of ["action", "formaction", "target", "formtarget"])
       control.removeAttribute(name);
   });
-  root.querySelectorAll("template").forEach((template) => neutralize(template.content));
+  root
+    .querySelectorAll<HTMLTemplateElement>("template")
+    .forEach((template) => neutralize(template.content));
 }
