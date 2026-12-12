@@ -567,11 +567,30 @@ const ATTACHMENT_IMAGE_ISSUED = `${ATTACHMENT_IMAGE_META}issued?url=`;
 const ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS = 60 * 60 * 1000;
 let attachmentImagesPrunedAt = 0;
 /**
- * CORS で読めなかった配信元（オリジンと先頭のパス = パス形式のバケット）と、その時刻。1 時間は
- * CORS での取得を試さず、元の画像要求だけを送る（失敗する GET を画像ごとに重ねない）。
+ * CORS で読めなかった配信元（オリジンと先頭のパス = パス形式のバケット）。1 時間は CORS での取得を
+ * 試さず、元の画像要求だけを送る（失敗する GET を画像ごとに重ねない）。SW が終了しても残るよう、
+ * キャッシュにも印（`no-cors?source=`）を置く（メモリはその写し）。
  */
+const ATTACHMENT_IMAGE_NO_CORS = `${ATTACHMENT_IMAGE_META}no-cors?source=`;
 const ATTACHMENT_IMAGE_NO_CORS_TTL_MS = 60 * 60 * 1000;
 const attachmentImageNoCorsSources = new Map();
+/** この SW で CORS の取得に成功した配信元（以降は判定を待たせない）。 */
+const attachmentImageCorsSources = new Set();
+/** 未判定の配信元への最初の CORS の取得（並行する要求は、この結果を待つ。true なら CORS 不可）。 */
+const attachmentImageCorsProbes = new Map();
+
+async function isNoCorsAttachmentImageSource(cache, source) {
+  const now = Date.now();
+  const known = attachmentImageNoCorsSources.get(source);
+  if (known !== undefined && now - known < ATTACHMENT_IMAGE_NO_CORS_TTL_MS) return true;
+  const mark = await cache
+    .match(`${ATTACHMENT_IMAGE_NO_CORS}${encodeURIComponent(source)}`)
+    .catch(() => null);
+  const savedAt = Number(mark?.headers.get("x-zoo-cached-at"));
+  if (!mark || !(now - savedAt < ATTACHMENT_IMAGE_NO_CORS_TTL_MS)) return false;
+  attachmentImageNoCorsSources.set(source, savedAt);
+  return true;
+}
 
 function attachmentImageSource(url) {
   const parsed = new URL(url);
@@ -623,7 +642,7 @@ async function capAttachmentImages(cache) {
 }
 
 /**
- * 7 日を過ぎた本体と、1 時間を過ぎた削除の印を消す。保存の有無にかかわらず、要求のたびに呼び、
+ * 7 日を過ぎた本体と、1 時間を過ぎた削除の印・CORS 不可の印、期限の切れた発行の印を消す。保存の有無にかかわらず、要求のたびに呼び、
  * 1 時間に 1 回まで実行する（SW の起動直後の最初の要求では必ず実行する）。
  */
 async function pruneExpiredAttachmentImages(cache) {
@@ -638,7 +657,12 @@ async function pruneExpiredAttachmentImages(cache) {
       ? !(Number(response.headers.get("x-zoo-expires-at")) > now)
       : key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)
         ? now - Number(response.headers.get("x-zoo-cached-at")) >= ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS
-        : !isFreshAttachmentImage(response, now);
+        : key.url.startsWith(ATTACHMENT_IMAGE_NO_CORS)
+          ? !(
+              now - Number(response.headers.get("x-zoo-cached-at")) <
+              ATTACHMENT_IMAGE_NO_CORS_TTL_MS
+            )
+          : !isFreshAttachmentImage(response, now);
     if (!expired) continue;
     // 読んでから消すまでに、削除の印が書き直されていたら（同じ添付がまた 403/404）、消さない。
     if (key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)) {
@@ -734,22 +758,48 @@ async function handleAttachmentImage(request, key, keepAlive) {
   const previous = await cache.match(key);
   if (previous && isFreshAttachmentImage(previous, Date.now())) return previous;
   const source = attachmentImageSource(request.url);
-  const noCorsAt = attachmentImageNoCorsSources.get(source);
-  if (noCorsAt !== undefined && Date.now() - noCorsAt < ATTACHMENT_IMAGE_NO_CORS_TTL_MS)
+  // 同じ配信元の最初の CORS の取得が進行中なら、その結果を待つ（画像ごとに失敗する GET を重ねない）。
+  const pending = attachmentImageCorsProbes.get(source);
+  if (pending ? await pending : await isNoCorsAttachmentImageSource(cache, source))
     return fetch(request);
+  // 印を読む間に、別の要求が判定を始めていたら、それを待つ。
+  const started = attachmentImageCorsProbes.get(source);
+  if (started && (await started)) return fetch(request);
+  let settleProbe = null;
+  if (!attachmentImageCorsSources.has(source) && !attachmentImageCorsProbes.has(source))
+    attachmentImageCorsProbes.set(
+      source,
+      new Promise((resolve) => {
+        settleProbe = resolve;
+      }),
+    );
   const response = await fetch(request.url, {
     mode: "cors",
     credentials: "omit",
     referrerPolicy: "no-referrer",
     redirect: "error",
   }).catch(() => null);
+  if (settleProbe) {
+    settleProbe(!response);
+    attachmentImageCorsProbes.delete(source);
+  }
   if (!response) {
     // CORS で読めないときは、覚えずにそのまま取る。元の要求が届いた（通信の失敗ではない）なら、
     // その配信元は CORS を許可していないとみなし、しばらく CORS での取得を試さない。
     const fallback = await fetch(request);
-    attachmentImageNoCorsSources.set(source, Date.now());
+    const now = Date.now();
+    attachmentImageNoCorsSources.set(source, now);
+    keepAlive(
+      cache
+        .put(
+          `${ATTACHMENT_IMAGE_NO_CORS}${encodeURIComponent(source)}`,
+          new Response("", { headers: { "x-zoo-cached-at": String(now) } }),
+        )
+        .catch(() => {}),
+    );
     return fallback;
   }
+  attachmentImageCorsSources.add(source);
   attachmentImageNoCorsSources.delete(source);
   if (
     response.ok &&

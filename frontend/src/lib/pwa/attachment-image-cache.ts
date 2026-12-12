@@ -19,6 +19,8 @@ const ATTACHMENT_IMAGE_META = "https://zoo-attachment-images.invalid/";
 const OWNER_MARK = `${ATTACHMENT_IMAGE_META}owner`;
 const FORGOTTEN_MARK = `${ATTACHMENT_IMAGE_META}forgotten/`;
 const ISSUED_MARK = `${ATTACHMENT_IMAGE_META}issued?url=`;
+// SW が置く、CORS を許可しない配信元の印（1 時間）。
+const NO_CORS_MARK = `${ATTACHMENT_IMAGE_META}no-cors?source=`;
 const OWNER_KEY = "zoo:attachment-images-owner";
 // public/sw.js と同じ値。
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -188,7 +190,7 @@ async function claimUnlocked(namespace: string): Promise<void> {
   }
 }
 
-/** 7 日を過ぎた本体、1 時間を過ぎた削除の印、期限の切れた発行の印を消す。 */
+/** 7 日を過ぎた本体、1 時間を過ぎた削除の印と CORS 不可の印、期限の切れた発行の印を消す。 */
 async function pruneExpiredAttachmentImages(cache: Cache) {
   const now = Date.now();
   for (const request of await cache.keys()) {
@@ -198,7 +200,7 @@ async function pruneExpiredAttachmentImages(cache: Cache) {
     const savedAt = Number(response.headers.get("x-zoo-cached-at"));
     const expired = request.url.startsWith(ISSUED_MARK)
       ? !(Number(response.headers.get("x-zoo-expires-at")) > now)
-      : request.url.startsWith(FORGOTTEN_MARK)
+      : request.url.startsWith(FORGOTTEN_MARK) || request.url.startsWith(NO_CORS_MARK)
         ? !(now - savedAt < FORGOTTEN_TTL_MS)
         : !(now - savedAt < MAX_AGE_MS);
     if (!expired) continue;

@@ -488,6 +488,31 @@ try {
     3,
     "a source without CORS gets one CORS attempt, then only the image requests",
   );
+  // SW が終了してメモリの記録が消えても、キャッシュの印から CORS 不可を引き継ぐ。
+  await context.serviceWorkers()[0].evaluate(() => {
+    attachmentImageNoCorsSources.clear();
+    attachmentImageCorsSources.clear();
+  });
+  const noCorsRestartPath = `/no-cors/attachments/11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999`;
+  assert.equal(await loadIssued(signed(noCorsRestartPath, "restart")), 96);
+  assert.equal(
+    requestsFor(noCorsRestartPath),
+    1,
+    "a restarted SW keeps skipping CORS for a source without CORS",
+  );
+  // 未判定の配信元に並行して読み込んでも、CORS の取得は最初の 1 回だけにする。
+  const parallelPaths = ["aaaaaaaa", "bbbbbbbb", "cccccccc"].map(
+    (prefix) =>
+      `/no-cors-parallel/attachments/11111111-1111-4111-8111-111111111111/${prefix}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+  );
+  const parallelUrls = parallelPaths.map((path) => signed(path, "parallel"));
+  for (const url of parallelUrls) await issue(url);
+  assert.deepEqual(await Promise.all(parallelUrls.map(loadImage)), [96, 96, 96]);
+  assert.equal(
+    parallelPaths.reduce((total, path) => total + requestsFor(path), 0),
+    4,
+    "parallel images from a new source without CORS share the first CORS attempt",
+  );
   // 2 つのタブが同時に別のアカウントで所有者を置いても、端末の記録（localStorage）と印が食い違わない。
   const tabB = await context.newPage();
   await tabB.goto(`http://127.0.0.1:${appServer.address().port}/`);
@@ -578,7 +603,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source, size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart and in parallel), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();
