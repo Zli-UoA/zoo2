@@ -1,0 +1,766 @@
+//! App のコマンド（入力欄の先頭の `/`）と、メッセージのショートカット（`a`）。
+//!
+//! Web（`useChannelCommands`・`MessagePane` の `runCommand`・`composerSuggestions`）と同じ動きにする。
+//! - 一覧は、補完を開いたとき・ショートカットの画面を開いたときに 1 回だけ取る。ポーリングはしない。
+//!   古い取得の結果は、取得ごとに振る番号で捨てる。
+//! - 実行には、OS のタイムゾーン（IANA 名）と TUI の表示言語を添える（docs/apps.md の「対話イベントの
+//!   共通の値」）。
+//! - 暗号化チャンネル（と、暗号化か確かめられないチャンネル）では、コマンドもショートカットも App に
+//!   送らない。サーバーも拒否するが、送る前に案内する。
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tokio::sync::mpsc;
+use zoo2_client_core::api::{AppClientContext, AppCommand, MessageShortcut, parse_app_command};
+
+use super::{App, AppEvent, ChannelEncryption, Mode, Target, composer_with_lines};
+use crate::{api::ApiClient, http::ApiError};
+
+/// TUI の表示言語（BCP 47）。TUI の文言は日本語だけ。
+pub const UI_LOCALE: &str = "ja";
+
+/// 暗号化チャンネルで `/` を打ったときの案内。
+pub const ENCRYPTED_COMMANDS: &str =
+    "暗号化チャンネルでは App のコマンドを使えません。本文として暗号化して送ります";
+const ENCRYPTED_SHORTCUTS: &str = "暗号化チャンネルでは App のショートカットを使えません";
+/// 補完に一度に出す候補の数。
+pub const MENU_ROWS: usize = 6;
+
+/// 一覧の取得の状態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listing<T> {
+    Loading,
+    Loaded(Vec<T>),
+    Failed(String),
+    /// 暗号化チャンネル（か、暗号化か確かめられないチャンネル）なので取らない。
+    Unavailable(&'static str),
+}
+
+/// `/` の補完。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandMenu {
+    pub channel_id: String,
+    generation: u64,
+    pub listing: Listing<AppCommand>,
+    /// `/` のあとに書いた名前（小文字）。
+    pub query: String,
+    pub index: usize,
+    /// `Esc` で閉じた。`/` を消して書き直すまで出さない。
+    pub dismissed: bool,
+}
+
+impl CommandMenu {
+    /// 名前が `query` で始まるコマンド（Web と同じく前方一致、大文字小文字を区別しない）。
+    pub fn candidates(&self) -> Vec<&AppCommand> {
+        match &self.listing {
+            Listing::Loaded(commands) => commands
+                .iter()
+                .filter(|command| command.name.to_lowercase().starts_with(&self.query))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 描画のテスト用に、読み込み済みの補完を作る。
+    #[cfg(test)]
+    pub(in crate::ui) fn loaded(channel_id: &str, query: &str, commands: Vec<AppCommand>) -> Self {
+        Self {
+            channel_id: channel_id.into(),
+            generation: 0,
+            listing: Listing::Loaded(commands),
+            query: query.into(),
+            index: 0,
+            dismissed: false,
+        }
+    }
+
+    fn selected(&self) -> Option<&AppCommand> {
+        let candidates = self.candidates();
+        candidates
+            .get(self.index.min(candidates.len().saturating_sub(1)))
+            .copied()
+    }
+}
+
+/// メッセージのショートカットを選ぶ画面（`Mode::Shortcuts`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutPicker {
+    pub channel_id: String,
+    pub message_id: String,
+    generation: u64,
+    pub listing: Listing<MessageShortcut>,
+    pub index: usize,
+}
+
+/// 補完を出す位置か。入力欄の 1 行目の先頭からキャレットまでが `/` と名前の文字だけなら、その名前
+/// （小文字）を返す（Web の `composerQuery(value, caret, "command")`）。
+pub fn command_query(lines: &[String], (row, col): (usize, usize)) -> Option<String> {
+    if row != 0 {
+        return None;
+    }
+    let prefix: String = lines.first()?.chars().take(col).collect();
+    let name = prefix.strip_prefix('/')?;
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .then(|| name.to_ascii_lowercase())
+}
+
+/// 補完で選んだ名前を入れる。キャレットより後ろの書きかけの名前も置き換え、後ろに空白を 1 つ置いて、
+/// キャレットをその後ろにする（Web の `insertSuggestion`）。
+pub fn insert_command(lines: &[String], col: usize, name: &str) -> (Vec<String>, (usize, usize)) {
+    let mut lines = lines.to_vec();
+    let first = lines.first().cloned().unwrap_or_default();
+    let after: String = first
+        .chars()
+        .skip(col)
+        .skip_while(|&c| !(c.is_whitespace() || ".,!?<>()[]{}「」『』、。！？".contains(c)))
+        .collect();
+    let token = format!("/{name}");
+    let spacing = if after.starts_with(' ') { "" } else { " " };
+    let caret = token.chars().count() + 1;
+    let line = format!("{token}{spacing}{after}");
+    match lines.first_mut() {
+        Some(first) => *first = line,
+        None => lines.push(line),
+    }
+    (lines, (0, caret))
+}
+
+impl App {
+    /// 入力欄が変わったあとに、`/` の補完を開く・閉じる・絞り込む。開いたときだけ一覧を取る。
+    pub(super) fn sync_command_menu(&mut self) {
+        let query = (self.mode == Mode::Insert && !matches!(self.target, Target::Edit(_)))
+            .then(|| command_query(self.composer.lines(), self.composer.cursor()))
+            .flatten();
+        let (Some(query), Some(channel_id)) = (query, self.current.clone()) else {
+            self.command_menu = None;
+            return;
+        };
+        if let Some(menu) = self
+            .command_menu
+            .as_mut()
+            .filter(|menu| menu.channel_id == channel_id)
+        {
+            if menu.query != query {
+                menu.query = query;
+                menu.index = 0;
+            }
+            return;
+        }
+        // 別のチャンネルで選んだ App は使わない。
+        self.command_choice = None;
+        self.command_generation += 1;
+        let generation = self.command_generation;
+        let listing = match self.app_unavailable(&channel_id, ENCRYPTED_COMMANDS) {
+            Some(reason) => Listing::Unavailable(reason),
+            None => {
+                spawn_listing(
+                    self.api.clone(),
+                    self.app_tx.clone(),
+                    generation,
+                    channel_id.clone(),
+                );
+                Listing::Loading
+            }
+        };
+        self.command_menu = Some(CommandMenu {
+            channel_id,
+            generation,
+            listing,
+            query,
+            index: 0,
+            dismissed: false,
+        });
+    }
+
+    /// 補完を出しているときのキー。扱ったら真（入力欄には渡さない）。
+    pub(super) fn on_command_menu_key(&mut self, key: KeyEvent) -> bool {
+        let Some(menu) = self.command_menu.as_mut().filter(|menu| !menu.dismissed) else {
+            return false;
+        };
+        let count = menu.candidates().len();
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => menu.dismissed = true,
+            KeyCode::Down if count > 0 => menu.index = (menu.index + 1).min(count - 1),
+            KeyCode::Up if count > 0 => menu.index = menu.index.saturating_sub(1),
+            KeyCode::Char('n') if count > 0 && key.modifiers == KeyModifiers::CONTROL => {
+                menu.index = (menu.index + 1).min(count - 1)
+            }
+            KeyCode::Char('p') if count > 0 && key.modifiers == KeyModifiers::CONTROL => {
+                menu.index = menu.index.saturating_sub(1)
+            }
+            KeyCode::Tab | KeyCode::Enter if count > 0 && plain => {
+                let command = menu.selected().cloned().expect("count > 0");
+                let col = self.composer.cursor().1;
+                let (lines, cursor) = insert_command(self.composer.lines(), col, &command.name);
+                self.replace_composer(composer_with_lines(lines, cursor, None));
+                self.command_choice = Some(command);
+                self.sync_command_menu();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// 補完で選んだ App。本文がまだそのコマンドなら、App を指定して実行する（Web の `commandAppId`）。
+    pub(super) fn take_command_choice(&mut self, content: &str) -> Option<AppCommand> {
+        let choice = self.command_choice.take()?;
+        let content = content.trim();
+        let token = format!("/{}", choice.name);
+        (content == token || content.starts_with(&format!("{token} "))).then_some(choice)
+    }
+
+    /// コマンドを実行する。このチャンネルにそのコマンドがなければ（404）、普通の投稿として送る（Web と
+    /// 同じ）。失敗したら、本文を入力欄に戻す。
+    pub(super) fn submit_command(&mut self, content: String) -> bool {
+        let Some((name, text)) = parse_app_command(&content) else {
+            return false;
+        };
+        let (name, text) = (name.to_owned(), text.to_owned());
+        let Some(channel_id) = self.current.clone() else {
+            return false;
+        };
+        let choice = self.take_command_choice(&content);
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let target = self.target.clone();
+        self.replace_composer(super::new_composer());
+        self.stop_typing();
+        tokio::spawn(async move {
+            let context = AppClientContext::system(UI_LOCALE);
+            let result = match &choice {
+                Some(command) => {
+                    api.invoke_app_command(&command.app_id, &channel_id, &name, &text, &context)
+                        .await
+                }
+                None => {
+                    api.run_app_command(&channel_id, &name, &text, &context)
+                        .await
+                }
+            };
+            match result {
+                Ok(_) => {
+                    let _ = tx.send(AppEvent::Notice(format!("/{name} を実行しました")));
+                }
+                Err(err)
+                    if choice.is_none()
+                        && ApiError::status_of(&err) == Some(reqwest::StatusCode::NOT_FOUND) =>
+                {
+                    super::send_plain(api, tx, channel_id, target, content).await;
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::Notice(command_failure_notice(&name, &err)));
+                    let _ = tx.send(AppEvent::RestoreDraft {
+                        channel_id,
+                        target,
+                        content,
+                        edit_base: None,
+                    });
+                }
+            }
+        });
+        true
+    }
+
+    /// `a`: 選択中のメッセージに、App のメッセージのショートカットを使う。
+    pub(super) fn open_message_shortcuts(&mut self) {
+        let Some((channel_id, message_id)) = self.focused_message() else {
+            self.notify("ショートカットを使うメッセージを選んでください");
+            return;
+        };
+        if let Some(reason) = self.app_unavailable(&channel_id, ENCRYPTED_SHORTCUTS) {
+            self.notify(reason);
+            return;
+        }
+        self.command_generation += 1;
+        let generation = self.command_generation;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let result = api.message_shortcuts().await.map_err(|err| err.to_string());
+            let _ = tx.send(AppEvent::MessageShortcuts { generation, result });
+        });
+        self.mode = Mode::Shortcuts(ShortcutPicker {
+            channel_id,
+            message_id,
+            generation,
+            listing: Listing::Loading,
+            index: 0,
+        });
+    }
+
+    pub(super) fn on_shortcuts_key(&mut self, key: KeyEvent, mut picker: ShortcutPicker) {
+        let count = match &picker.listing {
+            Listing::Loaded(shortcuts) => shortcuts.len(),
+            _ => 0,
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.mode = Mode::Normal;
+                return;
+            }
+            KeyCode::Char('j') | KeyCode::Down if count > 0 => {
+                picker.index = (picker.index + 1).min(count - 1)
+            }
+            KeyCode::Char('k') | KeyCode::Up => picker.index = picker.index.saturating_sub(1),
+            KeyCode::Enter if count > 0 => {
+                self.mode = Mode::Normal;
+                let Listing::Loaded(shortcuts) = picker.listing else {
+                    return;
+                };
+                let shortcut = shortcuts[picker.index.min(count - 1)].clone();
+                // 開いてから暗号化された（か、確かめられなくなった）チャンネルには送らない。
+                if let Some(reason) = self.app_unavailable(&picker.channel_id, ENCRYPTED_SHORTCUTS)
+                {
+                    self.notify(reason);
+                    return;
+                }
+                let api = self.api.clone();
+                let tx = self.app_tx.clone();
+                tokio::spawn(async move {
+                    let context = AppClientContext::system(UI_LOCALE);
+                    let notice = match api
+                        .invoke_message_shortcut(
+                            &shortcut,
+                            &picker.channel_id,
+                            &picker.message_id,
+                            &context,
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            format!("{} の {} を実行しました", shortcut.app_name, shortcut.name)
+                        }
+                        Err(err) => format!(
+                            "{} の {} を実行できませんでした: {err}",
+                            shortcut.app_name, shortcut.name
+                        ),
+                    };
+                    let _ = tx.send(AppEvent::Notice(notice));
+                });
+                return;
+            }
+            _ => {}
+        }
+        self.mode = Mode::Shortcuts(picker);
+    }
+
+    pub(super) fn on_app_commands(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<AppCommand>, String>,
+    ) {
+        if let Some(menu) = self
+            .command_menu
+            .as_mut()
+            .filter(|menu| menu.generation == generation)
+        {
+            menu.listing = match result {
+                Ok(commands) => Listing::Loaded(commands),
+                Err(err) => Listing::Failed(err),
+            };
+        }
+    }
+
+    pub(super) fn on_message_shortcuts(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<MessageShortcut>, String>,
+    ) {
+        if let Mode::Shortcuts(picker) = &mut self.mode
+            && picker.generation == generation
+        {
+            picker.listing = match result {
+                Ok(shortcuts) => Listing::Loaded(shortcuts),
+                Err(err) => Listing::Failed(err),
+            };
+        }
+    }
+
+    /// App にコマンド・ショートカットを送れないチャンネルなら、その案内。平文の投稿の送信と同じく、
+    /// 暗号化か確かめられないあいだ（チャンネルの行がない、暗号化チャンネルの記録を読めない）も送らない。
+    fn app_unavailable(&self, channel_id: &str, encrypted: &'static str) -> Option<&'static str> {
+        if self.store.channel(channel_id).is_none()
+            || (self.known_encrypted_unreadable && !self.known_encrypted_loaded)
+        {
+            return Some("チャンネルの暗号化を確かめています。少し待ってからやり直してください");
+        }
+        (self.channel_encryption(channel_id) != ChannelEncryption::Plain).then_some(encrypted)
+    }
+}
+
+fn spawn_listing(
+    api: ApiClient,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    generation: u64,
+    channel_id: String,
+) {
+    tokio::spawn(async move {
+        let result = api
+            .app_commands(&channel_id)
+            .await
+            .map_err(|err| err.to_string());
+        let _ = tx.send(AppEvent::AppCommands { generation, result });
+    });
+}
+
+fn command_failure_notice(name: &str, err: &anyhow::Error) -> String {
+    match ApiError::status_of(err) {
+        Some(reqwest::StatusCode::CONFLICT) => format!(
+            "/{name} は複数の App にあります。/ の補完で App を選んでから実行してください（下書きは残しています）"
+        ),
+        Some(reqwest::StatusCode::NOT_FOUND) => format!(
+            "このチャンネルでは、選んだ App の /{name} を使えません（下書きは残しています）"
+        ),
+        _ => format!("/{name} を実行できませんでした: {err}（下書きは残しています）"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crossterm::event::{Event, KeyEventKind, KeyEventState};
+    use serde_json::{Value, json};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    use super::*;
+    use crate::electric::ShapeId;
+    use crate::ui::app::tests::{api_test_app, upsert_rows};
+
+    fn lines(text: &str) -> Vec<String> {
+        text.split('\n').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn query_is_the_name_before_the_caret_on_the_first_line() {
+        assert_eq!(command_query(&lines("/"), (0, 1)), Some(String::new()));
+        assert_eq!(command_query(&lines("/ReM"), (0, 4)), Some("rem".into()));
+        // キャレットより後ろは見ない。
+        assert_eq!(
+            command_query(&lines("/rem ind"), (0, 4)),
+            Some("rem".into())
+        );
+        for (text, cursor) in [
+            ("/rem ind", (0, 8)),
+            ("hello /rem", (0, 10)),
+            ("/rem\n/x", (1, 2)),
+            ("", (0, 0)),
+            ("/リ", (0, 2)),
+        ] {
+            assert_eq!(command_query(&lines(text), cursor), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn insert_replaces_the_partial_name_and_adds_one_space() {
+        assert_eq!(
+            insert_command(&lines("/re"), 3, "remind"),
+            (lines("/remind "), (0, 8))
+        );
+        // 書きかけの名前の続きも置き換え、空白は重ねない。
+        assert_eq!(
+            insert_command(&lines("/rexx 明日\n2行目"), 3, "remind"),
+            (lines("/remind 明日\n2行目"), (0, 8))
+        );
+    }
+
+    fn key(code: KeyCode) -> Event {
+        Event::Key(KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_terminal_event(key(KeyCode::Char(c)));
+        }
+    }
+
+    fn channel(app: &mut App, id: &str, encrypted: bool) {
+        upsert_rows(
+            app,
+            ShapeId::Channels,
+            &[(
+                id,
+                json!({"id": id, "channel_name": "general", "is_private": "f",
+                       "encrypted": if encrypted { "t" } else { "f" }}),
+            )],
+        );
+        app.current = Some(id.into());
+        app.mode = Mode::Insert;
+        app.target = Target::Channel;
+    }
+
+    async fn next_event(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> AppEvent {
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("event")
+            .expect("open channel")
+    }
+
+    async fn requests(server: &MockServer) -> Vec<(String, String, Value)> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path().starts_with("/api/apps"))
+            .map(|request| {
+                (
+                    request.method.to_string(),
+                    request.url.path().to_owned(),
+                    request.body_json().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    }
+
+    fn commands_body() -> Value {
+        json!([
+            {"app_id": "a1", "app_name": "Alpha", "name": "remind"},
+            {"app_id": "a2", "app_name": "Zoo Bot", "name": "remind"},
+            {"app_id": "a2", "app_name": "Zoo Bot", "name": "zoobot"},
+        ])
+    }
+
+    #[tokio::test]
+    async fn slash_completes_and_runs_the_chosen_app_with_timezone_and_locale() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/commands"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(commands_body()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/a2/invoke"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "e"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/r");
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        // 一覧は開いたときの 1 回だけ取る。打ち続けても取り直さない。
+        type_text(&mut app, "e");
+        let menu = app.command_menu.as_ref().unwrap();
+        assert_eq!(menu.query, "re");
+        let names: Vec<_> = menu
+            .candidates()
+            .iter()
+            .map(|c| c.app_name.as_str())
+            .collect();
+        assert_eq!(names, ["Alpha", "Zoo Bot"]);
+        // 2 つ目（Zoo Bot の remind）を選んで補完する。
+        app.on_terminal_event(key(KeyCode::Down));
+        app.on_terminal_event(key(KeyCode::Tab));
+        assert_eq!(app.composer.lines(), ["/remind "]);
+        assert!(app.command_menu.is_none(), "空白を入れたら補完を閉じる");
+        type_text(&mut app, "明日 9時");
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(app.composer.is_empty());
+        let AppEvent::Notice(notice) = next_event(&mut rx).await else {
+            panic!("実行の通知が届く");
+        };
+        assert_eq!(notice, "/remind を実行しました");
+        let sent = requests(&server).await;
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let body = &sent[1].2;
+        assert_eq!(body["kind"], "command");
+        assert_eq!(body["channel_id"], "c1");
+        assert_eq!(body["values"]["text"], "明日 9時");
+        assert_eq!(body["client_locale"], "ja");
+        let expected_tz = AppClientContext::system(UI_LOCALE).client_timezone;
+        assert_eq!(
+            body.get("client_timezone").and_then(Value::as_str),
+            expected_tz.as_deref()
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_command_runs_by_name_and_unknown_commands_are_posted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/remind"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "e"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/shrug"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": "x"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid": "1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.composer = super::super::composer_with("/remind 明日");
+        app.submit();
+        assert!(matches!(next_event(&mut rx).await, AppEvent::Notice(_)));
+        app.composer = super::super::composer_with("/shrug やれやれ");
+        app.submit();
+        // App のコマンドでなければ、Web と同じく普通の投稿として送る。
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AppEvent::ThreadsChanged { .. }
+        ));
+        let posted = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|request| request.url.path() == "/api/messages")
+            .unwrap();
+        assert_eq!(
+            posted.body_json::<Value>().unwrap()["content"],
+            "/shrug やれやれ"
+        );
+    }
+
+    #[tokio::test]
+    async fn conflicting_command_keeps_the_draft() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/remind"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "x"})))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.composer = super::super::composer_with("/remind 明日");
+        app.submit();
+        let AppEvent::Notice(notice) = next_event(&mut rx).await else {
+            panic!("失敗の通知が届く");
+        };
+        assert!(notice.contains("複数の App"), "{notice}");
+        let event = next_event(&mut rx).await;
+        assert!(
+            matches!(&event, AppEvent::RestoreDraft { content, .. } if content == "/remind 明日"),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypted_channels_do_not_list_or_run_commands() {
+        let server = MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", true);
+        type_text(&mut app, "/re");
+        assert_eq!(
+            app.command_menu.as_ref().unwrap().listing,
+            Listing::Unavailable(ENCRYPTED_COMMANDS)
+        );
+        // 選択中のメッセージへのショートカットも開かない。
+        app.mode = Mode::Normal;
+        app.focus = super::super::Focus::Messages;
+        app.selected = Some("m1".into());
+        app.on_terminal_event(key(KeyCode::Char('a')));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_SHORTCUTS);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(requests(&server).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn esc_closes_the_menu_before_leaving_insert_mode() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/commands"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(commands_body()))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/");
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Insert);
+        assert!(app.command_menu.as_ref().unwrap().dismissed);
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Normal);
+        // 消して打ち直すと、開き直して取り直す。
+        app.mode = Mode::Insert;
+        app.on_terminal_event(key(KeyCode::Backspace));
+        type_text(&mut app, "/");
+        assert!(!app.command_menu.as_ref().unwrap().dismissed);
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AppEvent::AppCommands { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn stale_listing_results_are_dropped() {
+        let server = MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/");
+        let generation = app.command_menu.as_ref().unwrap().generation;
+        app.on_app_commands(generation + 1, Ok(Vec::new()));
+        assert_eq!(app.command_menu.as_ref().unwrap().listing, Listing::Loading);
+    }
+
+    #[tokio::test]
+    async fn message_shortcuts_are_picked_and_invoked() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": "a2", "name": "Zoo Bot", "status": "installed",
+                 "manifest": {"message_shortcuts": ["remind_me"]}}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/a2/invoke"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "e"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.mode = Mode::Normal;
+        app.focus = super::super::Focus::Messages;
+        app.selected = Some("m1".into());
+        app.on_terminal_event(key(KeyCode::Char('a')));
+        let AppEvent::MessageShortcuts { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_message_shortcuts(generation, result);
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.mode, Mode::Normal);
+        let AppEvent::Notice(notice) = next_event(&mut rx).await else {
+            panic!("実行の通知が届く");
+        };
+        assert_eq!(notice, "Zoo Bot の remind_me を実行しました");
+        let sent = requests(&server).await;
+        let body = &sent.last().unwrap().2;
+        assert_eq!(body["kind"], "shortcut");
+        assert_eq!(body["name"], "remind_me");
+        assert_eq!(body["channel_id"], "c1");
+        assert_eq!(body["message_id"], "m1");
+        assert_eq!(body["client_locale"], "ja");
+    }
+}

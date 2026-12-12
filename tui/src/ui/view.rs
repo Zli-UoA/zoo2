@@ -13,7 +13,10 @@ use ratatui::{
 
 use super::compose_format::Format;
 use super::{
-    app::{App, Focus, Mode, SidebarItem, Target},
+    app::{
+        App, Focus, Mode, SidebarItem, Target,
+        commands::{CommandMenu, Listing, MENU_ROWS, ShortcutPicker},
+    },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
     global_search,
@@ -87,6 +90,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     draw_composer(frame, app, composer);
     draw_status(frame, app, status);
+    if app.mode == Mode::Insert
+        && let Some(menu) = app
+            .command_menu
+            .as_ref()
+            .filter(|menu| !menu.dismissed && app.current.as_ref() == Some(&menu.channel_id))
+    {
+        draw_command_menu(frame, menu, composer);
+    }
 
     match &app.mode {
         Mode::Help => draw_help(frame),
@@ -107,6 +118,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_recipients(frame, app, scroll);
         }
         Mode::GlobalSearch => draw_global_search(frame, app),
+        Mode::Shortcuts(picker) => draw_shortcuts(frame, picker),
         Mode::Links { targets, index } => {
             // 一覧に出した行き先は取得する（本文ごとの取得の上限を超えたリンクも分かるように）。
             let shown = draw_links(frame, app, targets, *index);
@@ -871,6 +883,135 @@ fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<
         .collect()
 }
 
+/// 入力欄の先頭の `/` で出す、App のコマンドの補完。入力欄のすぐ上に重ねる。
+fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
+    let candidates = menu.candidates();
+    let mut lines: Vec<Line<'static>> = match &menu.listing {
+        Listing::Loading => vec![Line::styled("コマンドを読み込んでいます…", DIM)],
+        Listing::Failed(err) => vec![Line::styled(
+            format!("コマンドを読み込めませんでした: {}", sanitize_display(err)),
+            Style::new().fg(Color::Red),
+        )],
+        Listing::Unavailable(reason) => {
+            vec![Line::styled(*reason, Style::new().fg(Color::Yellow))]
+        }
+        Listing::Loaded(commands) if commands.is_empty() => vec![Line::styled(
+            "このチャンネルで使える App のコマンドはありません",
+            DIM,
+        )],
+        Listing::Loaded(_) if candidates.is_empty() => vec![Line::styled(
+            format!("/{} で始まるコマンドはありません", menu.query),
+            DIM,
+        )],
+        Listing::Loaded(_) => {
+            let index = menu.index.min(candidates.len() - 1);
+            let first = index.saturating_sub(MENU_ROWS - 1);
+            let mut lines: Vec<Line<'static>> = candidates
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(MENU_ROWS)
+                .map(|(i, command)| {
+                    let selected = i == index;
+                    let style = if selected {
+                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new()
+                    };
+                    Line::from(vec![
+                        Span::styled(
+                            format!(
+                                "{}/{}",
+                                if selected { "▶ " } else { "  " },
+                                sanitize_display(&command.name)
+                            ),
+                            style,
+                        ),
+                        Span::styled(format!("  {}", sanitize_display(&command.app_name)), DIM),
+                    ])
+                })
+                .collect();
+            lines.push(Line::styled(
+                "Tab / Enter: 入れる  ↑↓: 選ぶ  Esc: 閉じる",
+                DIM,
+            ));
+            lines
+        }
+    };
+    let width = composer.width.min(POPUP_WIDTH);
+    let rows = popup_rows(&lines, width) as u16;
+    let height = (rows + 2).min(composer.y);
+    if height < 3 {
+        return;
+    }
+    lines.truncate(usize::from(height - 2).max(1));
+    let area = Rect {
+        x: composer.x,
+        y: composer.y - height,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(pane(Line::from(" App のコマンド "), true)),
+        area,
+    );
+}
+
+/// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。
+fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
+    let mut lines: Vec<Line<'static>> = match &picker.listing {
+        Listing::Loading => vec![Line::styled("読み込んでいます…", DIM)],
+        Listing::Failed(err) => vec![Line::styled(
+            format!("読み込めませんでした: {}", sanitize_display(err)),
+            Style::new().fg(Color::Red),
+        )],
+        Listing::Unavailable(reason) => {
+            vec![Line::styled(*reason, Style::new().fg(Color::Yellow))]
+        }
+        Listing::Loaded(shortcuts) if shortcuts.is_empty() => vec![Line::styled(
+            "メッセージのショートカットを持つ App はありません",
+            DIM,
+        )],
+        Listing::Loaded(shortcuts) => {
+            let room = usize::from(frame.area().height).saturating_sub(6).max(1);
+            let index = picker.index.min(shortcuts.len() - 1);
+            let first = index.saturating_sub(room - 1);
+            shortcuts
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(room)
+                .map(|(i, shortcut)| {
+                    let selected = i == index;
+                    Line::styled(
+                        format!(
+                            "{}{}: {}",
+                            if selected { "▶ " } else { "  " },
+                            sanitize_display(&shortcut.app_name),
+                            sanitize_display(&shortcut.name)
+                        ),
+                        if selected {
+                            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::new()
+                        },
+                    )
+                })
+                .collect()
+        }
+    };
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "App には本文を渡さず、メッセージの ID とリンクだけを渡します",
+        DIM,
+    ));
+    lines.push(Line::styled("j k: 選ぶ / Enter: 実行 / Esc: 閉じる", DIM));
+    draw_popup(frame, "App のショートカット", lines);
+}
+
 /// 選択中のメッセージにリンクがいくつもあるとき、開くものを選ぶ。返すのは、出した候補の取得が要る
 /// リンク先。
 fn draw_links(
@@ -1039,7 +1180,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Target::Edit(_) => " メッセージを編集 ".to_string(),
     };
     let hint = if insert {
-        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / Esc: 戻る "
+        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / 先頭の /: コマンド / Esc: 戻る "
     } else {
         " i: 書く "
     };
@@ -1431,8 +1572,13 @@ const HELP: &[(&str, &str)] = &[
     ("Enter", "チャンネルを開く / スレッドを開く"),
     ("Esc", "選択を外す / スレッドを閉じる"),
     ("o", "選択中のメッセージのリンクを開く"),
+    ("a", "選択中のメッセージに App のショートカットを使う"),
     ("i", "書く (スレッドでは返信)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
+    (
+        "/ (入力欄の先頭)",
+        "App のコマンドを補完 (Tab / Enter で入れる)",
+    ),
     ("e", "自分のメッセージを編集"),
     ("d", "自分のメッセージを削除"),
     ("r", "リアクションを付ける / 外す"),
@@ -2031,6 +2177,37 @@ mod tests {
         assert!(open.contains("[b]太字"));
         assert!(open.contains("[k]コードブロック"));
         assert!(open.contains("see docs"));
+    }
+
+    #[tokio::test]
+    async fn slash_shows_the_command_menu_above_the_composer() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/re");
+        let command = |app_name: &str, name: &str| AppCommand {
+            app_id: app_name.into(),
+            app_name: app_name.into(),
+            name: name.into(),
+        };
+        app.current = Some("c1".into());
+        app.command_menu = Some(CommandMenu::loaded(
+            "c1",
+            "re",
+            vec![
+                command("Zoo Bot", "remind"),
+                command("Zoo Bot", "zoobot"),
+                command("Alpha", "report"),
+            ],
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("App のコマンド"), "{screen}");
+        assert!(screen.contains("▶ /remind  Zoo Bot"), "{screen}");
+        assert!(screen.contains("/report  Alpha"), "{screen}");
+        assert!(!screen.contains("/zoobot"), "前方一致しないものは出さない");
+        // 閉じたら出さない。
+        app.command_menu.as_mut().unwrap().dismissed = true;
+        assert!(!render(&mut app).contains("App のコマンド"));
     }
 
     #[tokio::test]

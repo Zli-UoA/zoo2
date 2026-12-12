@@ -11,6 +11,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tui_textarea::TextArea;
 use zoo2_client_core::{
+    api::{AppCommand, MessageShortcut},
     links::{self, EncryptionCheck, LinkState, LinkTarget, LinkedFetch},
     poll::PollGate,
 };
@@ -33,6 +34,8 @@ use crate::{
     http::{ApiError, Credentials},
     store::Store,
 };
+
+pub(super) mod commands;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -184,6 +187,16 @@ pub enum AppEvent {
         requested_encryption: bool,
         encrypted: bool,
     },
+    /// `/` の補完に出す、App のコマンドの一覧（`generation` が今の補完のものと違えば捨てる）。
+    AppCommands {
+        generation: u64,
+        result: Result<Vec<AppCommand>, String>,
+    },
+    /// メッセージのショートカットの一覧（`generation` が今の画面のものと違えば捨てる）。
+    MessageShortcuts {
+        generation: u64,
+        result: Result<Vec<MessageShortcut>, String>,
+    },
     /// 通知レベルの変更が終わった。失敗したときは、最後に確定した値まで戻す。
     NotificationLevelFinished {
         channel_id: String,
@@ -292,6 +305,8 @@ pub enum Mode {
         targets: Vec<LinkTarget>,
         index: usize,
     },
+    /// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。
+    Shortcuts(commands::ShortcutPicker),
 }
 
 /// 入力欄の送り先。
@@ -364,6 +379,12 @@ pub struct App {
     pub composer: TextArea<'static>,
     /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
     pub format_bar: bool,
+    /// 入力欄の先頭の `/` で開く、App のコマンドの補完。
+    pub command_menu: Option<commands::CommandMenu>,
+    /// コマンドとショートカットの一覧の取得に振る番号（古い結果を捨てる）。
+    command_generation: u64,
+    /// 補完で選んだコマンドの App（同じ名前のコマンドが複数の App にあるとき、この App で実行する）。
+    command_choice: Option<AppCommand>,
     /// 入力欄の表示の先頭の行と、左端の桁（キャレットが見えるように送る）。
     pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
@@ -505,6 +526,9 @@ impl App {
             newest_shown: None,
             composer: new_composer(),
             format_bar: false,
+            command_menu: None,
+            command_generation: 0,
+            command_choice: None,
             composer_scroll: (0, 0),
             format_undo: None,
             format_redo: None,
@@ -830,6 +854,12 @@ impl App {
             }
             AppEvent::Encryption(event) => self.encryption.on_event(event),
             AppEvent::Devices(event) => self.devices.on_event(event),
+            AppEvent::AppCommands { generation, result } => {
+                self.on_app_commands(generation, result)
+            }
+            AppEvent::MessageShortcuts { generation, result } => {
+                self.on_message_shortcuts(generation, result)
+            }
             AppEvent::Verification(event) => self.on_verification(event),
             AppEvent::Decrypted {
                 channel_id,
@@ -1820,6 +1850,7 @@ impl App {
         match self.mode.clone() {
             Mode::Normal => self.on_normal_key(key),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
+            Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
             Mode::Insert => self.on_insert_key(key),
             Mode::ConfirmDelete { message_id } => {
                 if matches!(key.code, KeyCode::Char('y' | 'Y'))
@@ -1955,6 +1986,7 @@ impl App {
             KeyCode::Char('R') => self.restore_failed_draft(),
             KeyCode::Char('u') => self.reopen_thread(),
             KeyCode::Char('o') => self.open_link(),
+            KeyCode::Char('a') => self.open_message_shortcuts(),
             KeyCode::Char('c') => self.mode = Mode::Create(CreateForm::channel()),
             KeyCode::Char('m') => self.mode = Mode::Create(CreateForm::dm()),
             KeyCode::Char('V') => {
@@ -2079,7 +2111,10 @@ impl App {
             }
             return;
         }
+        // `/` の補完を出しているあいだは、選ぶ・入れる・閉じるキーを先に受ける。
+        let handled = self.on_command_menu_key(key);
         match key.code {
+            _ if handled => {}
             KeyCode::Char('u')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && self
@@ -2168,6 +2203,7 @@ impl App {
         {
             self.format_redo = None;
         }
+        self.sync_command_menu();
     }
 
     /// 入力欄の選択範囲（なければキャレット位置、引用は行）に書式を当てる。
@@ -2318,6 +2354,7 @@ impl App {
         if self.composer.insert_str(text) {
             self.touch_typing();
         }
+        self.sync_command_menu();
     }
 
     fn on_global_search_key(&mut self, key: KeyEvent) {
@@ -3918,6 +3955,11 @@ impl App {
         if content.trim().is_empty() {
             return;
         }
+        // App のコマンド（`/名前 引数`）は App に送る。編集はコマンドにしない。
+        if !matches!(self.target, Target::Edit(_)) && self.submit_command(content.clone()) {
+            self.command_menu = None;
+            return;
+        }
         let Some(channel_id) = self.current.clone() else {
             return;
         };
@@ -3931,46 +3973,7 @@ impl App {
             self.target = Target::Channel;
             self.mode = Mode::Normal;
         }
-        tokio::spawn(async move {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut resolved_parent: Option<String> = None;
-            let result = match &target {
-                Target::Channel => api.send_message(&id, &channel_id, &content, None).await,
-                Target::Reply(root_id) => api
-                    .send_reply(&id, &channel_id, &content, root_id)
-                    .await
-                    .map(|(txid, parent)| {
-                        resolved_parent = parent.filter(|parent| parent != root_id);
-                        txid
-                    }),
-                Target::Edit(message_id) => api.edit_message(message_id, &content).await,
-            };
-            if let Err(err) = result {
-                let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
-                let _ = tx.send(AppEvent::RestoreDraft {
-                    channel_id,
-                    target,
-                    content,
-                    edit_base: None,
-                });
-            } else {
-                let reopened = match target {
-                    Target::Reply(root_id) => {
-                        if let Some(parent) = resolved_parent {
-                            let _ = tx.send(AppEvent::ThreadRedirected {
-                                from: root_id,
-                                to: parent.clone(),
-                            });
-                            Some(parent)
-                        } else {
-                            Some(root_id)
-                        }
-                    }
-                    _ => None,
-                };
-                let _ = tx.send(AppEvent::ThreadsChanged { reopened });
-            }
-        });
+        tokio::spawn(send_plain(api, tx, channel_id, target, content));
     }
 
     /// 暗号化チャンネルに送る（docs/e2ee.md の「membership_epoch と送信の順序」。#361）。本文は送る直前に
@@ -3988,6 +3991,13 @@ impl App {
         let Some(channel_id) = self.current.clone() else {
             return;
         };
+        // 暗号化チャンネルでは、コマンドの文字を App に送らない（Web と同じく、本文として暗号化して送る）。
+        if !matches!(self.target, Target::Edit(_))
+            && zoo2_client_core::api::parse_app_command(&content).is_some()
+        {
+            self.command_menu = None;
+            self.notify(commands::ENCRYPTED_COMMANDS);
+        }
         // 編集は、始めたときの版を基準にする。そのあとに版が進んでいたら（別の端末で編集された）、
         // 下書きを残したまま知らせ、送らない。
         if let Target::Edit(message_id) = &self.target {
@@ -4135,6 +4145,54 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// 平文のチャンネルに送る（新規投稿・返信・編集）。失敗したら、本文を入力欄に戻す。
+async fn send_plain(
+    api: ApiClient,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    channel_id: String,
+    target: Target,
+    content: String,
+) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut resolved_parent: Option<String> = None;
+    let result = match &target {
+        Target::Channel => api.send_message(&id, &channel_id, &content, None).await,
+        Target::Reply(root_id) => api
+            .send_reply(&id, &channel_id, &content, root_id)
+            .await
+            .map(|(txid, parent)| {
+                resolved_parent = parent.filter(|parent| parent != root_id);
+                txid
+            }),
+        Target::Edit(message_id) => api.edit_message(message_id, &content).await,
+    };
+    if let Err(err) = result {
+        let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+        let _ = tx.send(AppEvent::RestoreDraft {
+            channel_id,
+            target,
+            content,
+            edit_base: None,
+        });
+    } else {
+        let reopened = match target {
+            Target::Reply(root_id) => {
+                if let Some(parent) = resolved_parent {
+                    let _ = tx.send(AppEvent::ThreadRedirected {
+                        from: root_id,
+                        to: parent.clone(),
+                    });
+                    Some(parent)
+                } else {
+                    Some(root_id)
+                }
+            }
+            _ => None,
+        };
+        let _ = tx.send(AppEvent::ThreadsChanged { reopened });
     }
 }
 
@@ -4404,7 +4462,7 @@ mod tests {
         assert_eq!(app.composer.lines().join("\n"), "> x");
     }
 
-    fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
+    pub(super) fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
         let http = reqwest::Client::new();
         let credentials = Credentials::Dev("u1".into());
         let api = ApiClient::new(http.clone(), base, credentials.clone());
@@ -5710,7 +5768,7 @@ mod tests {
         );
     }
 
-    fn upsert_rows(app: &mut App, shape: ShapeId, rows: &[(&str, serde_json::Value)]) {
+    pub(super) fn upsert_rows(app: &mut App, shape: ShapeId, rows: &[(&str, serde_json::Value)]) {
         for (key, row) in rows {
             app.on_shape(ShapeEvent::Batch(
                 shape.clone(),

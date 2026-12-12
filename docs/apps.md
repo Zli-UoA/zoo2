@@ -91,8 +91,8 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 | キー | 内容 |
 | --- | --- |
 | `actor` | 操作した利用者 `{"id": "...", "is_admin": true}`。`is_admin` はワークスペースの管理者か。App が管理者向けの操作を、Zoo の API で調べ直さずに判断できます（実行時の権限は App 側でも確かめてください） |
-| `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（TUI・Android・iOS・古い Web）からは `null` です。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
-| `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です |
+| `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（Android・iOS・古い Web と TUI）からは `null` です。TUI は 0.24.0 から OS のタイムゾーン（`TZ` かシステムの設定）を送ります。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
+| `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です。TUI は表示言語の `ja` を送ります |
 
 クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
 
