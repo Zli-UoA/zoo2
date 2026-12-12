@@ -3578,6 +3578,7 @@ mod tests {
             target: Target::Channel,
             content: "戻す本文".into(),
             edit_base: None,
+            command: None,
         });
         press(&mut app, KeyCode::Char('R'));
 
@@ -5113,6 +5114,7 @@ mod tests {
             target: Target::Edit("r1".into()),
             content: "直した返信".into(),
             edit_base: None,
+            command: None,
         };
 
         // 別のチャンネルの失敗は入力欄に入れず、保存しておく。
@@ -5142,6 +5144,7 @@ mod tests {
             target: Target::Channel,
             content: "先の本文".into(),
             edit_base: None,
+            command: None,
         });
         assert_eq!(app.composer.lines(), ["次の本文"]);
         assert_eq!(app.failed_drafts.len(), 1);
@@ -5664,6 +5667,7 @@ mod tests {
             target: Target::Edit("e1".into()),
             content: "版 0 から直した本文".into(),
             edit_base: Some(0),
+            command: None,
         });
         assert_eq!(app.failed_drafts.len(), 1);
         app.composer = tui_textarea::TextArea::default();

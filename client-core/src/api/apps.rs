@@ -10,6 +10,11 @@ use serde_json::{Value, json};
 
 use super::{ApiClient, segment};
 
+/// コマンド・ショートカット・部品の操作の POST の期限。サーバーはイベントを積むだけで、App の応答は
+/// 待たない（数件の主キー参照と挿入）ので、10 秒の読み取りの上限に、書き込みの余裕を足した値にする。
+/// 期限を過ぎても、サーバーでは実行されていることがある。
+const APP_INVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// `GET /api/apps/commands?channel_id=` の 1 件。同じ名前のコマンドが複数の App にあれば、App ごとに並ぶ。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AppCommand {
@@ -126,7 +131,7 @@ impl ApiClient {
         context.extend(&mut body);
         let path = format!("/api/apps/commands/{}", segment(name));
         Ok(self
-            .send(Method::POST, &path, Some(body))
+            .send_with_timeout(Method::POST, &path, Some(body), Some(APP_INVOKE_TIMEOUT))
             .await?
             .json()
             .await?)
@@ -238,7 +243,7 @@ impl ApiClient {
         context.extend(&mut body);
         let path = format!("/api/apps/{}/invoke", segment(app_id));
         Ok(self
-            .send(Method::POST, &path, Some(body))
+            .send_with_timeout(Method::POST, &path, Some(body), Some(APP_INVOKE_TIMEOUT))
             .await?
             .json()
             .await?)

@@ -92,6 +92,8 @@ pub enum AppEvent {
         content: String,
         /// 暗号化したメッセージの編集を始めたときの版（#361）。下書きと一緒に戻す。
         edit_base: Option<u64>,
+        /// 補完で選んだコマンドの App。下書きと一緒に戻す（Web の `Composer` と同じ）。
+        command: Option<commands::CommandChoice>,
     },
     ReadStates(Vec<ReadState>),
     Threads {
@@ -325,6 +327,8 @@ pub struct FailedDraft {
     pub content: String,
     /// 暗号化したメッセージの編集を始めたときの版（#361）。戻したときの競合の確かめに使う。
     pub edit_base: Option<u64>,
+    /// 補完で選んだコマンドの App。`R` で下書きと一緒に戻す。
+    pub command: Option<commands::CommandChoice>,
 }
 
 pub struct ThreadView {
@@ -384,7 +388,11 @@ pub struct App {
     /// コマンドとショートカットの一覧の取得に振る番号（古い結果を捨てる）。
     command_generation: u64,
     /// 補完で選んだコマンドの App（同じ名前のコマンドが複数の App にあるとき、この App で実行する）。
-    command_choice: Option<AppCommand>,
+    /// 本文がそのコマンドでなくなったか、別のチャンネルへ移ったら捨てる。
+    command_choice: Option<commands::CommandChoice>,
+    /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
+    /// たびに OS のタイムゾーンを読む。
+    fixed_app_context: Option<zoo2_client_core::api::AppClientContext>,
     /// 入力欄の表示の先頭の行と、左端の桁（キャレットが見えるように送る）。
     pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
@@ -529,6 +537,7 @@ impl App {
             command_menu: None,
             command_generation: 0,
             command_choice: None,
+            fixed_app_context: None,
             composer_scroll: (0, 0),
             format_undo: None,
             format_redo: None,
@@ -910,6 +919,7 @@ impl App {
                         target: Target::Edit(message_id),
                         content,
                         edit_base,
+                        command: None,
                     });
                 }
             }
@@ -1144,6 +1154,7 @@ impl App {
                 target,
                 content,
                 edit_base,
+                command,
             } => {
                 // 入力欄に書きかけの本文があるか別のチャンネルにいるときは、上書きせずに取っておく。
                 if self.current.as_deref() == Some(channel_id.as_str()) && self.composer.is_empty()
@@ -1151,12 +1162,14 @@ impl App {
                     self.replace_composer(composer_with(&content));
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
+                    self.command_choice = command;
                 } else {
                     self.failed_drafts.push(FailedDraft {
                         channel_id,
                         target,
                         content,
                         edit_base,
+                        command,
                     });
                     self.notify(format!(
                         "送れなかった本文を保存しました ({}件)。R で入力欄に戻せます",
@@ -2322,6 +2335,7 @@ impl App {
         self.composer = composer;
         self.format_undo = None;
         self.format_redo = None;
+        self.drop_stale_command_choice();
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
@@ -3414,6 +3428,8 @@ impl App {
             self.scroll = 0;
             self.thread = None;
             self.pending_link = None;
+            // 補完で選んだ App は、選んだチャンネルのもの。
+            self.command_choice = None;
             // 編集中の本文は元のメッセージのものなので、別のチャンネルへは持ち越さない。
             if matches!(self.target, Target::Edit(_)) {
                 self.replace_composer(new_composer());
@@ -3511,6 +3527,7 @@ impl App {
         self.replace_composer(composer_with(&draft.content));
         self.set_edit_base(&draft.target, draft.edit_base);
         self.target = draft.target;
+        self.command_choice = draft.command;
         self.mode = Mode::Insert;
     }
 
@@ -4141,6 +4158,7 @@ impl App {
                         target,
                         content,
                         edit_base,
+                        command: None,
                     });
                 }
             }
@@ -4176,6 +4194,7 @@ async fn send_plain(
             target,
             content,
             edit_base: None,
+            command: None,
         });
     } else {
         let reopened = match target {
