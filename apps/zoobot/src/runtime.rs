@@ -33,6 +33,8 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// 停止のときの最後の保存が失敗したときに、停止の期限まで試し直す間隔。
 const FINAL_SAVE_RETRY: Duration = Duration::from_millis(200);
+/// 停止で `/healthz`・`/metrics` のサーバーが接続を閉じ終わるのを待つ上限。
+const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 起動した zoobot。
 pub struct Running {
@@ -100,10 +102,20 @@ pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Resul
             }
         };
         http_stop.cancel();
-        match server.await {
-            Ok(Ok(())) => result,
+        // 開いたままの接続（keep-alive など）が残っても、停止を長く止めない。
+        let mut server = server;
+        match tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, &mut server).await {
+            Ok(Ok(Ok(()))) => result,
+            Ok(Ok(Err(error))) => result.and(Err(error.into())),
             Ok(Err(error)) => result.and(Err(error.into())),
-            Err(error) => result.and(Err(error.into())),
+            Err(_) => {
+                tracing::warn!(
+                    "the /healthz and /metrics server did not stop in time; closing its connections"
+                );
+                server.abort();
+                let _ = server.await;
+                result
+            }
         }
     });
     Ok(Running {
@@ -177,7 +189,10 @@ impl Supervisor {
             let attempt = async {
                 let store = Store::connect(&self.connection.database_url, cipher.clone())
                     .await?
-                    .with_unsaved_gauge(self.metrics().credentials_unsaved.clone());
+                    .with_unsaved_gauge(self.metrics().credentials_unsaved.clone())
+                    // 停止の通知を受けたら、すぐに新しい交換を止める。SDK の更新は呼び出し元の終了後も別の
+                    // タスクで続くので、行ロックを待っていた更新が、停止の後に交換を始めないようにする。
+                    .with_stop_token(self.shutdown.clone());
                 store.migrate().await?;
                 Ok::<_, crate::store::StoreError>(store)
             };
@@ -203,21 +218,10 @@ impl Supervisor {
             self.settings.clone(),
             self.metrics().clone(),
         ));
-        // 停止の通知を受けたら、すぐに新しい交換を止める。SDK の更新は呼び出し元の終了後も別のタスクで
-        // 続くので、行ロックを待っていた更新が、停止の後に交換を始めないようにする。
-        let stop_exchanges = {
-            let store = store.clone();
-            let shutdown = self.shutdown.clone();
-            tokio::spawn(async move {
-                shutdown.cancelled().await;
-                store.stop_exchanges();
-            })
-        };
         let result = self.sessions(&store, &reminders).await;
         // 保存のやり直しのタスクが終わる（`unsaved` のロックを放す）まで待ってから、最後の保存を試す。
         saver.abort();
         let _ = saver.await;
-        stop_exchanges.abort();
         store.stop_exchanges();
         // 停止の前に交換を始めた更新は、SDK のタスクで続いている。古い更新トークンは使い切っているので、
         // 停止の期限までは、新しい資格情報を保存し終えるのを待つ。
@@ -290,12 +294,9 @@ impl Supervisor {
                 tracing::warn!(error = %error, "zoobot cannot save that Zoo rejected its unsaved app credentials yet");
                 return Ok(Prepared::Invalid);
             }
-            if let Some(credentials) = store.unsaved_credentials().await {
+            if let Some((credentials, refresh_expires_at)) = store.unsaved_with_expiry().await {
                 tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials; using them from memory");
-                return Ok(Prepared::Ready(
-                    credentials,
-                    now_unix() + REFRESH_TOKEN_TTL_SECONDS,
-                ));
+                return Ok(Prepared::Ready(credentials, refresh_expires_at));
             }
         }
         if let Some(bootstrap) = &self.connection.bootstrap {
@@ -423,7 +424,6 @@ impl Supervisor {
         credentials: zoo_app_sdk::Credentials,
     ) -> (End, bool) {
         let in_flight = InFlight::default();
-        let stopping = CancellationToken::new();
         // WebSocket の接続状態（発火のループは接続している間だけ動く）。
         let (connected_tx, connected) = tokio::sync::watch::channel(false);
         let app = match self.build_app(store, credentials, &in_flight, connected_tx) {
@@ -464,23 +464,20 @@ impl Supervisor {
         let connect_cancel = CancellationToken::new();
         let handler = {
             let in_flight = in_flight.clone();
-            let stopping = stopping.clone();
             let metrics = self.metrics().clone();
             let reminders = reminders.clone();
             let app = app.clone();
             move |event: AppEvent| {
                 let in_flight = in_flight.clone();
-                let stopping = stopping.clone();
                 let metrics = metrics.clone();
                 let reminders = reminders.clone();
                 let app = app.clone();
                 async move {
-                    if stopping.is_cancelled() {
+                    if !in_flight.insert(&event.id, &metrics) {
                         return Err::<(), BoxError>(
                             "zoobot is stopping; Zoo will redeliver the event".into(),
                         );
                     }
-                    in_flight.insert(&event.id, &metrics);
                     // 本文・`data` の値はログに出さない。
                     tracing::info!(
                         event_id = %event.id,
@@ -526,7 +523,7 @@ impl Supervisor {
             }
             _ = self.shutdown.cancelled() => {
                 self.status.set(State::Stopping);
-                stopping.cancel();
+                in_flight.close();
                 // 発火のループにも、新しい投稿を取らせない（投稿中のものは下で待つ）。
                 fire_stop.cancel();
                 shutdown_started = Some(tokio::time::Instant::now());
@@ -790,37 +787,55 @@ fn now_unix() -> i64 {
 }
 
 /// ハンドラーが処理して、まだ ACK を送っていない配信（イベント ID）。停止のときに ACK を待つ。
+/// 停止の判定（`closed`）と登録を同じロックの中で行い、閉じた後に登録されたものを待ち漏らさない。
+/// ゲージも同じロックの中で更新し、並んだ更新の順序が入れ替わって実際の件数とずれないようにする。
 #[derive(Clone, Default)]
-struct InFlight(Arc<Mutex<HashSet<String>>>);
+struct InFlight(Arc<Mutex<InFlightState>>);
+
+#[derive(Default)]
+struct InFlightState {
+    ids: HashSet<String>,
+    closed: bool,
+}
 
 impl InFlight {
-    fn with<T>(&self, f: impl FnOnce(&mut HashSet<String>) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut InFlightState) -> T) -> T {
         f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn insert(&self, id: &str, metrics: &Metrics) {
-        let len = self.with(|set| {
-            set.insert(id.to_owned());
-            set.len()
-        });
-        metrics.handlers_in_flight.set(len as i64);
+    /// ACK 待ちに加える。停止を始めた後（`close` の後）なら加えずに false を返す。
+    fn insert(&self, id: &str, metrics: &Metrics) -> bool {
+        self.with(|state| {
+            if state.closed {
+                return false;
+            }
+            state.ids.insert(id.to_owned());
+            metrics.handlers_in_flight.set(state.ids.len() as i64);
+            true
+        })
     }
 
     fn remove(&self, id: &str, metrics: &Metrics) {
-        let len = self.with(|set| {
-            set.remove(id);
-            set.len()
+        self.with(|state| {
+            state.ids.remove(id);
+            metrics.handlers_in_flight.set(state.ids.len() as i64);
         });
-        metrics.handlers_in_flight.set(len as i64);
     }
 
     fn clear(&self, metrics: &Metrics) {
-        self.with(HashSet::clear);
-        metrics.handlers_in_flight.set(0);
+        self.with(|state| {
+            state.ids.clear();
+            metrics.handlers_in_flight.set(0);
+        });
+    }
+
+    /// 新しい配信を受け付けないようにする。この後は `insert` が false を返す。
+    fn close(&self) {
+        self.with(|state| state.closed = true);
     }
 
     fn len(&self) -> usize {
-        self.with(|set| set.len())
+        self.with(|state| state.ids.len())
     }
 
     /// 空になるまで待つ。`limit` を過ぎたら false。
@@ -839,6 +854,20 @@ impl InFlight {
 mod tests {
     use super::*;
 
+    /// 停止を始めた後のハンドラーは ACK 待ちに加えず、ゲージも実際の件数に合わせる。
+    #[test]
+    fn closed_in_flight_rejects_new_handlers() {
+        let metrics = Metrics::new();
+        let in_flight = InFlight::default();
+        assert!(in_flight.insert("before", &metrics));
+        in_flight.close();
+        assert!(!in_flight.insert("after", &metrics));
+        assert_eq!(in_flight.len(), 1);
+        assert_eq!(metrics.handlers_in_flight.get(), 1);
+        in_flight.remove("before", &metrics);
+        assert_eq!(metrics.handlers_in_flight.get(), 0);
+    }
+
     /// 切断後に終わったハンドラーの配信は、ACK を捨てた通知で「ACK 待ち」から外す。
     #[test]
     fn dropped_acks_leave_no_handlers_in_flight() {
@@ -850,7 +879,7 @@ mod tests {
             SocketEvent::Disconnected { error: None },
         );
         // 切断の後に動いたハンドラー。
-        in_flight.insert("late", status.metrics());
+        assert!(in_flight.insert("late", status.metrics()));
         assert_eq!(status.metrics().handlers_in_flight.get(), 1);
         observe(
             &status,

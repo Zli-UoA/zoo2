@@ -67,7 +67,7 @@ zoobot のイメージは `ghcr.io/zli-uoa/zoo2-zoobot` です。Publish images�
 - Deployment `zoobot`: `replicas: 1`、`strategy: {type: Recreate}`、非 root（イメージは `nonroot`）、`terminationGracePeriodSeconds: 30`、`envFrom` で上の Secret と ConfigMap、`livenessProbe` は `GET /healthz`（ポート 8080）。`readinessProbe` は付けなくてよい（受ける通信がない）。
 - Service（任意）: メトリクスの収集用に 8080。ServiceMonitor（または既存の収集設定）で `/metrics` を集める。
 - CNPG: 同じクラスタに managed role `zoobot`（`zoobot-db` を参照）と、`owner: zoobot` の Database `zoobot`。
-- NetworkPolicy: 外向きは、Zoo の backend の Service と DB だけ。内向きは、メトリクスの収集だけ。
+- NetworkPolicy: 外向きは、Zoo の backend の Service と DB、それらの名前を引くクラスタ DNS（kube-dns の 53 番、UDP と TCP）だけ。名前空間で DNS を既に許可していなければ、DNS の許可も入れる（無いと名前を引けず、`starting` や `reconnecting` のままになる）。内向きは、メトリクスの収集だけ。
 - ConfigMap: `ZOO_URL`。
 - Secret: 上の表。
 
@@ -177,12 +177,13 @@ make zoobot-it      # 実際の backend と Postgres を docker compose で起�
 - App を無効化すると、定期確認で検知して `credentials_invalid` になり、DB に拒否を記録する。
 - DB の資格情報が拒まれた後に新しい bootstrap を入れると、置き換えて接続する。鍵を変えて読めない行も、bootstrap で置き換える。
 - Zoo での交換の後に保存できなくても、新しい資格情報を返して使い続け、DB が直ったら保存する（別のプロセスが記録した `rejected_at` も上書きする）。
+- 後から保存した資格情報の `obtained_at` は、交換した時刻のままにする。保存のコミットが成功していれば（応答だけ失っても）保存できたとして扱い、やり直しの間に行が置き換えられたら DB の値に従う。
 - 処理中の配信がある状態で停止すると、残りの ACK を Zoo に届けてから、上限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`）より早く止まる（モックの Zoo）。
 - 別のトランザクションが資格情報の行をロックしたまま起動しても、停止の通知ですぐに止まる。
 - 保存できていない資格情報を Zoo が拒んだら、以後は送り直さず、DB が直ったら拒否を記録する。
 - DB に保存済みの更新トークンを Zoo が拒み、拒否の記録が失敗しても、送り直さず、DB が直ったら記録する。
 - Zoo での交換が始まった後に停止しても、新しい資格情報を保存し終えてから止まる。
-- 更新が行ロックを待っている間に停止すると、ロックが外れても Zoo での交換を始めない。
+- 更新が行ロックを待っている間に停止すると、ロックが外れても Zoo での交換を始めない。停止の通知を受けた時点で、新しい交換を始めない。
 - マイグレーションは何度でも適用でき、新しい版が適用したマイグレーションがあっても起動できる。
 - リマインダー（`tests/reminders.rs`、zoobot の Postgres とモックの Zoo）: 作成の冪等・番号・上限、2 つの接続から同時に確定しても二重にならない（`SKIP LOCKED`）、繰り返しとスヌーズ、取り出しのリースと再試行、ブロックと退会の掃除、`/remind` から発火までの通し（5xx の後に同じ ID で投稿し直す）、チャンネル宛ての投稿許可（作成者×チャンネルで 1 つに差し替える、上限で断ったら取り消す）、完了済みのスヌーズで上限とブロックを確かめ直す、削除しても作成の頻度が戻らない、覚えた Bot DM が 404 なら開き直す（返事と発火）、ショートカットとボタンと権限、日時は末尾だけを読み、先頭に日時を書いた形と本文の無い形を案内で断る、スヌーズは日時だけで書ける。
 

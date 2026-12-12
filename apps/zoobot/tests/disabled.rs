@@ -19,10 +19,14 @@ async fn serves_health_and_metrics_without_a_connection_and_stops_cleanly() {
     common::wait_for_status(addr, "disabled").await;
     let metrics = common::metrics(addr).await;
     assert_eq!(
-        common::metric(&metrics, "zoobot_state{state=\"disabled\"}"),
-        1.0
+        common::metric_value(&metrics, "zoobot_state{state=\"disabled\"}"),
+        Some(1.0)
     );
-    assert_eq!(common::metric(&metrics, "zoobot_socket_connected"), 0.0);
+    // 系列が無いときも 0 と読まないように、値があることまで確かめる。
+    assert_eq!(
+        common::metric_value(&metrics, "zoobot_socket_connected"),
+        Some(0.0)
+    );
     shutdown.cancel();
     tokio::time::timeout(std::time::Duration::from_secs(5), running.wait())
         .await

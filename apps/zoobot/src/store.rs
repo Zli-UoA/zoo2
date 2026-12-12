@@ -8,6 +8,7 @@ use sqlx::{Postgres, Row, Transaction};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 use zoo_app_sdk::{Credentials, Error as SdkError, TokenExchange, ZooError};
 
 use crate::config::Bootstrap;
@@ -25,8 +26,11 @@ const SAVE_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
 ];
 
+/// `$3` は交換した時刻（UNIX 秒）。NULL なら DB の現在時刻にする。保存のやり直しでは交換した時刻を渡し、
+/// 更新トークンの期限の見込み（`obtained_at` から数える）を、保存できた時刻まで延ばさない。
 const UPDATE_CREDENTIALS: &str = "UPDATE zoobot_credentials SET access_token = $1, refresh_token = $2, \
-     obtained_at = now(), rejected_at = NULL, updated_at = now() WHERE singleton";
+     obtained_at = COALESCE(to_timestamp($3::float8), now()), rejected_at = NULL, updated_at = now() \
+     WHERE singleton";
 
 const SELECT_FOR_UPDATE: &str = "SELECT access_token, refresh_token, bootstrap_fingerprint, \
      extract(epoch FROM obtained_at)::bigint AS obtained_at, rejected_at IS NOT NULL AS rejected \
@@ -79,6 +83,8 @@ struct Unsaved {
     /// 交換に使った（DB の行にあるはずの）更新トークン。行がこの値のままのときだけ上書きする。
     replaces: String,
     credentials: Credentials,
+    /// `credentials` を Zoo で受け取った時刻（UNIX 秒）。保存するときの `obtained_at` にする。
+    obtained_at: i64,
     /// DB が使えない間に、Zoo がこの資格情報の更新トークンを拒んだ（401）。以後は Zoo に送らず、
     /// 保存のときに `rejected_at` を記録する。
     rejected: bool,
@@ -135,6 +141,9 @@ pub struct Store {
     /// 停止を始めた（[`Store::stop_exchanges`]）。このロックを取った後に見て、立っていれば交換を始めない。
     /// 停止の側は、これを立ててから `exchanging` を待つので、確かめた後に始めた交換は必ず待たれる。
     stopping: Arc<AtomicBool>,
+    /// プロセスの停止の通知（[`Store::with_stop_token`]）。`stopping` と同じく、`exchanging` を取った後に
+    /// 見る。通知を受けてから `stop_exchanges` を呼ぶまでの間に、交換を始めないようにする。
+    stop: Option<CancellationToken>,
     /// `unsaved` が空でないか。`unsaved` を変えるとき（[`Store::put`]）に、ロックの下でそろえる。
     /// 更新が `unsaved` のロックを持っている間も、待たずに見られる。
     has_unsaved: Arc<AtomicBool>,
@@ -163,6 +172,7 @@ impl Store {
             unsaved: Arc::default(),
             exchanging: Arc::default(),
             stopping: Arc::default(),
+            stop: None,
             has_unsaved: Arc::default(),
             unsaved_gauge: None,
         })
@@ -177,6 +187,12 @@ impl Store {
     pub fn with_unsaved_gauge(mut self, gauge: prometheus::IntGauge) -> Self {
         gauge.set(i64::from(self.has_unsaved.load(Ordering::SeqCst)));
         self.unsaved_gauge = Some(gauge);
+        self
+    }
+
+    /// この通知を受けたら、以後の交換を始めない（[`Store::stop_exchanges`] と同じ）。
+    pub fn with_stop_token(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
         self
     }
 
@@ -310,12 +326,25 @@ impl Store {
     /// Zoo で交換したが保存できていない資格情報（あれば）。DB の値は交換済みで使えないので、こちらを使う。
     /// Zoo が拒んだもの（[`Store::unsaved_rejected`]）は返さない。
     pub async fn unsaved_credentials(&self) -> Option<Credentials> {
+        self.unsaved_with_expiry()
+            .await
+            .map(|(credentials, _)| credentials)
+    }
+
+    /// [`Store::unsaved_credentials`] と、その更新トークンの期限の見込み（UNIX 秒。Zoo で受け取った時刻から
+    /// 数える）。
+    pub async fn unsaved_with_expiry(&self) -> Option<(Credentials, i64)> {
         self.unsaved
             .lock()
             .await
             .as_ref()
             .filter(|unsaved| !unsaved.rejected)
-            .map(|unsaved| unsaved.credentials.clone())
+            .map(|unsaved| {
+                (
+                    unsaved.credentials.clone(),
+                    unsaved.obtained_at + REFRESH_TOKEN_TTL_SECONDS,
+                )
+            })
     }
 
     /// 以後、Zoo での交換を始めない（停止のとき）。行ロックの待ちなど、交換の前にいる更新は、待ちの後に
@@ -333,7 +362,12 @@ impl Store {
     /// 交換を始める。停止を始めていれば始めず、エラーを返す。返したガードを、保存を終えるまで持つ。
     async fn begin_exchange(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, SdkError> {
         let guard = self.exchanging.lock().await;
-        if self.stopping.load(Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst)
+            || self
+                .stop
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+        {
             return Err(SdkError::RefreshWith(
                 "zoobot is stopping; the app credentials were not exchanged".into(),
             ));
@@ -377,13 +411,19 @@ impl Store {
             .await?;
         let flushed = match self.lock(&mut tx).await? {
             Some(stored) if stored.credentials.refresh_token == unsaved.replaces => {
-                self.write(&mut tx, &unsaved.credentials).await?;
-                if unsaved.rejected {
-                    sqlx::query(
-                        "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
-                    )
-                    .execute(&mut *tx)
+                self.write(&mut tx, &unsaved.credentials, Some(unsaved.obtained_at))
                     .await?;
+                if unsaved.rejected {
+                    record_rejection(&mut tx).await?;
+                }
+                Flushed::Saved
+            }
+            // 前の保存のコミットは成功していた（応答だけ失った）。
+            Some(stored)
+                if stored.credentials.refresh_token == unsaved.credentials.refresh_token =>
+            {
+                if unsaved.rejected && !stored.rejected {
+                    record_rejection(&mut tx).await?;
                 }
                 Flushed::Saved
             }
@@ -397,10 +437,12 @@ impl Store {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         credentials: &Credentials,
+        obtained_at: Option<i64>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(UPDATE_CREDENTIALS)
             .bind(self.cipher.encrypt(ACCESS, &credentials.access_token))
             .bind(self.cipher.encrypt(REFRESH, &credentials.refresh_token))
+            .bind(obtained_at)
             .execute(&mut **tx)
             .await?;
         Ok(())
@@ -458,6 +500,7 @@ impl Store {
                         Some(Unsaved {
                             replaces: pending.replaces,
                             credentials: credentials.clone(),
+                            obtained_at: now_unix(),
                             rejected: false,
                         }),
                     );
@@ -480,7 +523,8 @@ impl Store {
         let _exchanging = self.begin_exchange().await?;
         match exchange.exchange(&stored.credentials.refresh_token).await {
             Ok(credentials) => {
-                let saved = match self.write(&mut tx, &credentials).await {
+                let obtained_at = now_unix();
+                let saved = match self.write(&mut tx, &credentials, None).await {
                     Ok(()) => tx.commit().await,
                     Err(error) => {
                         let _ = tx.rollback().await;
@@ -495,12 +539,30 @@ impl Store {
                 let pending = Unsaved {
                     replaces: stored.credentials.refresh_token,
                     credentials: credentials.clone(),
+                    obtained_at,
                     rejected: false,
                 };
                 for delay in SAVE_RETRY_DELAYS {
                     tokio::time::sleep(delay).await;
                     match self.save_unsaved(&pending).await {
-                        Ok(_) => return Ok((credentials, Refreshed::Exchanged)),
+                        Ok(Flushed::Saved) => return Ok((credentials, Refreshed::Exchanged)),
+                        // 行が別の値に置き換わっていた（bootstrap での置き換えなど）。DB の値に従う。
+                        Ok(_) => match self.load().await {
+                            Ok(Some(current)) if current.rejected => return Err(rejected()),
+                            Ok(Some(current)) => {
+                                return Ok((current.credentials, Refreshed::Adopted));
+                            }
+                            Ok(None) => {
+                                return Err(SdkError::RefreshWith(
+                                    "the stored app credentials are missing".into(),
+                                ));
+                            }
+                            // 読めなければ、交換した資格情報を使い続ける（次の保存で DB の値に従う）。
+                            Err(error) => {
+                                tracing::warn!(error = %error, "zoobot could not read the app credentials that replaced its refreshed ones");
+                                break;
+                            }
+                        },
                         Err(error) => {
                             tracing::warn!(error = %error, "zoobot could not save its refreshed app credentials")
                         }
@@ -531,6 +593,7 @@ impl Store {
                         Some(Unsaved {
                             replaces: stored.credentials.refresh_token.clone(),
                             credentials: stored.credentials,
+                            obtained_at: stored.obtained_at,
                             rejected: true,
                         }),
                     );
@@ -541,6 +604,20 @@ impl Store {
             Err(error) => Err(error),
         }
     }
+}
+
+/// 行の資格情報を Zoo が拒んだことを記録する。
+async fn record_rejection(tx: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn now_unix() -> i64 {
+    jiff::Timestamp::now().as_second()
 }
 
 /// DB の資格情報が拒まれ済みのときの応答（SDK の接続を 401 として止めるため、Zoo の応答の形にする）。

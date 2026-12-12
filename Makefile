@@ -110,7 +110,10 @@ zoobot-check:
 zoobot-it:
 	docker compose -f apps/zoobot/compose.test.yaml up -d --build --wait zoo-postgres zoobot-postgres
 	docker compose -f apps/zoobot/compose.test.yaml up -d --build backend
-	@for i in $$(seq 1 60); do curl -fsS http://127.0.0.1:$${ZOOBOT_IT_ZOO_PORT:-18000}/health >/dev/null 2>&1 && break; sleep 1; done
+	@for i in $$(seq 1 60); do curl -fsS http://127.0.0.1:$${ZOOBOT_IT_ZOO_PORT:-18000}/health >/dev/null 2>&1 && exit 0; sleep 1; done; \
+		echo "backend did not become healthy in 60s" >&2; \
+		docker compose -f apps/zoobot/compose.test.yaml logs migrate backend >&2; \
+		exit 1
 	cd apps/zoobot && ZOOBOT_IT_ZOO_URL=http://127.0.0.1:$${ZOOBOT_IT_ZOO_PORT:-18000} \
 		ZOOBOT_TEST_DATABASE_URL=postgres://zoobot:zoobot@127.0.0.1:$${ZOOBOT_IT_DB_PORT:-15433}/zoobot \
 		cargo test --locked -- --include-ignored
