@@ -13,6 +13,10 @@ class TimelineMediaPreviewTest {
         assertEquals(TimelineMediaKind.Image, timelineMediaKind("image/jpeg"))
         assertEquals(TimelineMediaKind.Video, timelineMediaKind("VIDEO/MP4"))
         assertNull(timelineMediaKind("application/pdf"))
+        // デコードできない形式は、インラインにせず一般の添付として扱う（付加部分と大文字小文字は無視する）。
+        assertNull(timelineMediaKind("image/svg+xml"))
+        assertNull(timelineMediaKind("IMAGE/TIFF; charset=binary"))
+        assertEquals(TimelineMediaKind.Image, timelineMediaKind("image/webp; q=1"))
     }
 
     @Test fun allowsLocalVideoContainersAndRejectsPlaylists() {
