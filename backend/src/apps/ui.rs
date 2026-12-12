@@ -591,11 +591,18 @@ async fn invoke(
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
             .await?;
     let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale}});
+    // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので、配信行に messages:read を
+    // 保存する。app_delivery_allowed が再送のときも今の承認の scope と照らし合わせる（再承認で外れたら渡さない）。
+    let required_scope = if shortcut_message.is_some() {
+        "messages:read"
+    } else {
+        ""
+    };
     if let Some(message) = shortcut_message {
         payload["data"]["message"] = message;
     }
     // actor_id: Bot が参加していないチャンネルへの配信は、claim のときにこの利用者のアクセスを確かめ直す
-    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7)").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).bind(actor.id.as_str()).exec(&mut tx).await?;
+    toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,NULLIF($8,''))").bind(uuid::Uuid::new_v4().to_string()).bind(event_id.as_str()).bind(installation).bind(b.channel_id.as_deref().unwrap_or("")).bind(event_type).bind(payload.to_string()).bind(actor.id.as_str()).bind(required_scope).exec(&mut tx).await?;
     if b.kind == "submit"
         && let Some(surface) = &b.surface_id
     {
@@ -1108,9 +1115,15 @@ async fn command(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id)",&[&b.channel_id,&actor.id,&name]).await?;
+    // Apps that declare the command but do not subscribe to command.invoked are not candidates (they never
+    // shadow another app's command), yet they still answer 403 as invoke would, not 404: a 404 tells the
+    // client the text is not a command, and the client would post `/name args` as a plain message.
+    let rows=query(&mut tx,"SELECT json_build_object('id',a.id,'subscribed',app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id))::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked'))",&[&b.channel_id,&actor.id,&name]).await?;
+    let apps: Vec<&Value> = rows.iter().filter(|r| r["subscribed"] == true).collect();
     if apps.len() != 1 {
-        return Err(if apps.is_empty() {
+        return Err(if apps.is_empty() && !rows.is_empty() {
+            AppError::Forbidden("App does not subscribe to this interaction".into())
+        } else if apps.is_empty() {
             AppError::NotFound("Command not installed in this channel".into())
         } else {
             AppError::Conflict(

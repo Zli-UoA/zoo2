@@ -5403,16 +5403,21 @@ $$;
 
 -- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
 -- 表示（Web の mfm-js、client-types/src/mfm.rs）が `@name` をメンションとして描画しない文脈（コード、URL、
--- リンクの文字、`<plain>` などのタグ、`$[...]` の関数、引用、数式、検索）を個別に除くのではなく、
--- MFM の記法に使う文字（`` ` ``・`<`・`>`・`[`・`]`・`\`・`$[`・`://`、行末の「検索」「Search」）を
--- 1 つでも含む投稿は一致させない。そのうえで `@name` の直前が先頭・空白・明確な区切り
--- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
--- ないときだけ一致とする。表示でメンションにならないものは一致させず、表示でメンションになるものを
--- 見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
+-- リンクの文字、`<plain>` などのタグ、`$[...]` の関数、引用、数式、検索、ハッシュタグ、絵文字、斜体など）を
+-- 個別に除くのではなく、本文から自分の `@name` を除いた残りに、MFM の記法を始めうる ASCII の記号
+-- （`` ` ``・`<`・`>`・`[`・`]`・`\`・`$`・`*`・`~`・`#`・`:`・`/`・`|`・`{`・`}`・`^`・`=`・`+`・`&`・`%`・`;`・`_`）が
+-- 1 つでもある投稿と、行末が「検索」「Search」の投稿（検索の記法）は一致させない。残るのは文字・数字・空白と
+-- 句読点・括弧だけなので、そのうえで、直前が先頭・空白・明確な区切り（`(`・`（`・`「`・`『`・`、`・`。`）の `@` から
+-- 表示と同じくメンションのトークン（英数字と `._-@` の続く限り）を取り出し、末尾の `.` と `@` を句読点として
+-- 除いたものが登録名全体と一致するときだけ一致とする（`@name@host` はリモート宛て、末尾が `.` の登録名は表示で
+-- メンションにならないので、どちらも一致しない）。
+-- 表示でメンションにならないものは一致させず（apps_test の表示との突き合わせで確かめる）、表示でメンションに
+-- なるものを見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
 CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
- SELECT content !~ '[][`<>\\]|[$]\[|://'
+ SELECT regexp_replace(content,'@' || replace(username,'.','[.]'),' ','g') !~ '[][`<>\\$*~#:/|{}^=+&%;_]'
   AND content !~* '(?n)[ 　]\[?(search|検索)\]?[[:space:]]*$'
-  AND content ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
+  AND EXISTS(SELECT 1 FROM regexp_matches(content,'(^|[[:space:]　(（「『、。])@([A-Za-z0-9._@-]+)','g') token
+   WHERE regexp_replace(token[2],'[.@]+$','')=username)
 $$;
 
 -- 配信の可否に、イベント名と操作者を渡す（app_emit と app_delivery_allowed から）。Bot が参加している
@@ -5447,9 +5452,10 @@ $$;
 -- 積んだときに本文が is_addressed_mention（明確にその Bot 宛て）を満たした行（mention_addressed）だけを渡す。
 -- 参加中に積まれ、オフラインの間に Bot が抜けた行も、判定の結果を持たない既存の行（NULL）も渡さない。
 -- 配信のロール（zoo_dispatcher）はユーザー名を読めないので、判定は積むとき（app_emit）に行う。
--- チャンネル内の利用者の操作（対話イベント）は、invoke と同じく、暗号化チャンネルでは Bot が参加していても渡さない
--- （コマンドの文字などが平文で App に届くため）。actor_id のある行は、Bot に加えて操作者も確かめる
--- （Bot が参加していても、操作者が今もメンバーか、app_addressed_access で見られる公開チャンネルであること）。
+-- チャンネル内の利用者の操作（対話イベントと、チャンネルを指定した home.opened）は、invoke と同じく、暗号化
+-- チャンネルでは Bot が参加していても渡さない（コマンドの文字などが平文で App に届くため）。対話イベントで
+-- actor_id のある行は、Bot に加えて操作者も確かめる（Bot が参加していても、操作者が無効化されておらず今もメンバーか、
+-- app_addressed_access で見られる公開チャンネルであること）。
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT app_event_access(delivery.installation_id,
  COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
@@ -5462,10 +5468,10 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
    WHERE i.id=delivery.installation_id AND bot.channel_id=delivery.channel_id)
   OR COALESCE(delivery.mention_addressed,false))
  AND (delivery.channel_id IS NULL
-  OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+  OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested','home.opened')
   OR NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=delivery.channel_id AND c.encrypted)
-   AND (delivery.actor_id IS NULL
-    OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL)
+   AND (delivery.event_type='home.opened' OR delivery.actor_id IS NULL
+    OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id JOIN users u ON u.id=me.user_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT u.is_deactivated)
     OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type)))
 $$;
 
