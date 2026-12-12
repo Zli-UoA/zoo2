@@ -1529,7 +1529,7 @@
       "warnings": "With this configuration, the app works in channels its bot has not joined",
       "warning_addressed": "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined.",
       "warning_workspaceCommands": "Commands work in every channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Not available in encrypted channels and DMs.",
-      "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (within 15 minutes, up to 3 posts per action). A post grant made from such an action lets it keep posting to that channel later (for reminders). Administrators can turn this off for every app."
+      "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (posts can notify @channel and @here). A reply to a mention is limited to 15 minutes and 3 posts per action. A single command, shortcut, button or form action can create a post grant that lets the app keep posting to that channel for 400 days with no limit on the number of posts (for reminders). Administrators can turn this off for every app."
     },
     "deliveries": {
       "help": "The latest 100 event deliveries. Undelivered ones can be retried.",
@@ -1541,7 +1541,10 @@
       "versions": "Configuration revisions",
       "versionsHelp": "Changes to the app configuration, with the fields that changed from the previous revision.",
       "approved": "approved",
-      "audit": "Audit log"
+      "audit": "Audit log",
+      "posts": "Posts to channels the bot has not joined",
+      "postsHelp": "Posts, edits and deletions in channels the bot has not joined, and post grants created or revoked. Kept for 90 days.",
+      "loadMore": "Load more"
     },
     "manifest": {
       "help": "Edit the same settings as JSON. Apply copies it into the forms; Save at the bottom stores it.",

@@ -1529,7 +1529,7 @@
       "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會運作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
       "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。加密頻道與 DM 中無法使用。",
-      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（操作後 15 分鐘內，每次操作最多 3 則）。若有由操作建立的發文授權，之後也可以在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。"
+      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（也可以傳送 @channel、@here 通知）。回覆提及時，限操作後 15 分鐘內、每次操作最多 3 則。透過一次指令、捷徑、按鈕或表單操作建立發文授權後，可在 400 天內不限次數地在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。"
     },
     "deliveries": {
       "help": "最近 100 筆事件傳遞。未送達的項目可以重新傳遞。",
@@ -1541,7 +1541,10 @@
       "versions": "設定修訂版",
       "versionsHelp": "App 設定的變更紀錄，並顯示與前一個修訂版不同的項目。",
       "approved": "已核准",
-      "audit": "稽核紀錄"
+      "audit": "稽核紀錄",
+      "posts": "在 Bot 未加入的頻道中發文的紀錄",
+      "postsHelp": "在 Bot 未加入的頻道中發文、編輯、刪除，以及建立、撤銷發文授權的紀錄。90 天後刪除。",
+      "loadMore": "載入更多"
     },
     "manifest": {
       "help": "以 JSON 編輯與各項目相同的設定。按「套用」反映到表單，再按下方的「儲存」。",

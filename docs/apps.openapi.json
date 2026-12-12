@@ -7615,7 +7615,14 @@
             "description": "Missing or inaccessible resource"
           },
           "409": {
-            "description": "Revision or idempotency conflict"
+            "description": "APP_GRANT_LIMIT: the installation already has 1000 post grants that are not revoked (`limit` holds the cap)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "description": "Installation rate limit",
@@ -8299,7 +8306,7 @@
           },
           "code": {
             "type": "string",
-            "description": "主なコード: APP_CONTEXT_INVALID, APP_CONTEXT_EXPIRED, APP_CONTEXT_LIMIT, APP_CONTEXT_USER_FORBIDDEN, APP_GRANT_REVOKED, UNJOINED_POSTS_DISABLED, UNJOINED_CHANNEL_UNSUPPORTED, SILENT_TARGET_UNSUPPORTED, POSTING_RESTRICTED, E2EE_APPS_FORBIDDEN"
+            "description": "主なコード: APP_CONTEXT_INVALID, APP_CONTEXT_EXPIRED, APP_CONTEXT_LIMIT, APP_CONTEXT_USER_FORBIDDEN, APP_GRANT_REVOKED, APP_GRANT_LIMIT, UNJOINED_POSTS_DISABLED, UNJOINED_CHANNEL_UNSUPPORTED, SILENT_TARGET_UNSUPPORTED, POSTING_RESTRICTED, E2EE_APPS_FORBIDDEN"
           }
         }
       },

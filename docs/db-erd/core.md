@@ -637,6 +637,13 @@ erDiagram
       text profile_fields
     }
     users }o--o| apps : users_app_id_fkey
+    workspace_audit_log {
+      text id PK
+      text actor_id FK
+      text action
+      timestamptz created_at
+    }
+    workspace_audit_log }o--o| users : workspace_audit_log_actor_id_fkey
     workspace_emojis {
       integer width
       integer height
