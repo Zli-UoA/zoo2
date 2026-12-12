@@ -158,8 +158,9 @@ impl Recurrence {
         match self.rule {
             Rule::Interval { minutes } => {
                 let step = i64::from(minutes) * 60;
-                let since = after.as_second() - self.first.timestamp().as_second();
-                let k = since.div_euclid(step) + 1;
+                // 経過は秒未満まで含めて数える（整数秒に切り捨てると、まだ来ていない回を過ぎたとみなす）。
+                let since = after.as_nanosecond() - self.first.timestamp().as_nanosecond();
+                let k = i64::try_from(since.div_euclid(i128::from(step) * 1_000_000_000)).ok()? + 1;
                 let ts = self
                     .first
                     .timestamp()

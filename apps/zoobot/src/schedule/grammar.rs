@@ -939,6 +939,14 @@ fn en_weekday(t: &Text, i: usize, short: bool) -> Option<(Weekday, usize)> {
     }
 }
 
+/// 複数形の英語の曜日（「mondays」）。複数形は「毎週」の意味で、1 回の日付には使わない。
+fn en_weekday_plural(t: &Text, i: usize) -> Option<(Weekday, usize)> {
+    EN_WEEKDAYS_FULL.iter().find_map(|(w, v)| {
+        let e = t.lit(t.lit(i, w)?, "s")?;
+        t.is_word_end(e).then_some((*v, e))
+    })
+}
+
 /// 英語の曜日の並び: 「monday」「mon, wed and fri」「monday and thursday」。
 fn en_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
     let (wd, mut j) = en_weekday(t, i, true)?;
@@ -1212,6 +1220,10 @@ fn en_date(t: &Text, i: usize) -> Option<Match> {
         Some(e) => (true, t.skip_ws(e)),
         None => (false, i),
     };
+    // 複数形の曜日（「on mondays」）は毎週の繰り返し（`en_recur`）。1 回の日付としては読まない。
+    if en_weekday_plural(t, j).is_some() {
+        return None;
+    }
     // 曜日
     let week = [("this", WeekRef::This), ("next", WeekRef::NextEn)]
         .iter()
@@ -1401,6 +1413,13 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
     ];
     for (w, toks) in simple {
         consider(t.word_any(i, &[w]).map(|e| (toks.to_vec(), e)));
+    }
+    // [on] <複数形の曜日の並び>（「on mondays」「mondays and thursdays」）: every <曜日の並び> と同じ毎週の繰り返し。
+    let j = t.word_any(i, &["on"]).map_or(i, |e| t.skip_ws(e));
+    if en_weekday_plural(t, j).is_some()
+        && let Some((days, end)) = en_weekday_list(t, j)
+    {
+        consider(one(Tok::Recur(RecurTok::Weeks { every: 1, days }), end));
     }
     // every [other] <曜日の並び>
     if let Some(e) = t.word_any(i, &["every"]) {

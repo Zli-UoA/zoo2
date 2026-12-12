@@ -12,7 +12,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 ## 結果
 
 - `Schedule::Once(Zoned)`: 1 回の日時です。必ず基準時刻より後になります。
-- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first` を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回、`upcoming(n)` は最初の回から `n` 回分を返します。
+- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first` を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回（秒未満まで比べる）、`upcoming(n)` は最初の回から `n` 回分を返します。
 - `message`: 末尾の日時より前の本文です。元の表記（全角など）のまま、前後の空白と区切り（`、` `,` `。`）を除きます。本文が空（日時だけ）なら `EmptyMessage` を返すので、空になることはありません。
 
 | `Rule` | 意味 | 次回の求め方 |
@@ -129,7 +129,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `毎日` `毎日18時` | `every day` `everyday` `daily` | `Days { every: 1 }` |
 | `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` | `Days { every: 1 }` |
 | `隔日` `1日おき` `1日置き` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
-| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` | `Weeks { every: 1, days }` |
+| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` `on mondays` `mondays and thursdays`（複数形の曜日。単数形の `on monday` は次の月曜 1 回） | `Weeks { every: 1, days }` |
 | `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
 | `隔週金曜` `2週間ごと` `2週間ごとの月曜` `2週間おきに月・木` | `every other friday` `every 2 weeks on monday` `every other week` `every other week on monday` | `Weeks { every: n, days }` |
 | `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
@@ -192,7 +192,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 ## 検証
 
-`cargo test --lib schedule`（`make zoobot-check` に含まれる）で、表で書いた日本語・英語の書式、境界（年・月末・うるう日・DST の開始と終了・タイムゾーン）、エラーを確かめます。加えて、部品を組み合わせた 6,000 件の入力と、代表的な入力を 13 の基準時刻（日の境目・月末・うるう日・DST の前後・東京・ニューヨーク・シドニー・ロンドン・UTC）で解析し、次を確かめます。
+`cargo test --lib schedule`（`make zoobot-check` に含まれる）で、表で書いた日本語・英語の書式、境界（年・月末・うるう日・DST の開始と終了・タイムゾーン）、エラーを確かめます。加えて、部品を組み合わせた 6,000 件の入力と、代表的な入力を 15 の基準時刻（日の境目・月末・うるう日・DST の前後・東京・ニューヨーク・シドニー・ロンドン・UTC・秒未満を含む時刻）で解析し、次を確かめます。
 
 - panic しない。成功したら、最初の回は基準時刻より後で、タイムゾーンは渡したもの。
 - 同じ入力は同じ結果になる。本文は入力の一部。
