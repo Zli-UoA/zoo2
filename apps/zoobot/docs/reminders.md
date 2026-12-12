@@ -116,11 +116,11 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | ブロック | 1 人 500 | 同上 |
 | `/remind`・ボタンの操作 | 1 人 1 分に 10（プロセスのメモリ） | 処理せずに「少し待って」と DM で返す（ボタンは置き換えず、押し直せる） |
 
-上限の確認と追加は、作成者（と相手）ごとの advisory lock（`pg_advisory_xact_lock`）で直列にします。作成の頻度は、リマインダーの行ではなく作成の記録（`reminder_creations`、1 日で消す）で数えるので、作ってすぐ削除しても数は戻りません。作成の記録には作成イベントの ID と発行した番号も持ち、作成のイベントが再送されたら（返事の失敗などで ACK されなかった）、リマインダーを削除した後でも作り直さず、同じ番号の作成済みとして答えます（削除した予定を復活させない。Zoo の再送の期間は 24 時間）。ブロックされた作成者からのメンバー宛ては作れず、ブロックした時点で有効なものは完了にします。完了済みをスヌーズで戻すときも、同じ上限とブロックを確かめます。ブロックのトランザクションでは、その作成者からの確定済みで未投稿の発火（再試行待ちを含む）も `cancelled` にし、投稿の直前にもブロックを確かめます（取り出した後にブロックされたもの）。
+上限の確認と追加は、作成者（と相手）ごとの advisory lock（`pg_advisory_xact_lock`）で直列にします。作成の頻度は、リマインダーの行ではなく作成の記録（`reminder_creations`、直近 1 日の行だけを数える）で数えるので、作ってすぐ削除しても数は戻りません。作成の記録には作成イベントの ID と発行した番号も持ち、作成のイベントが再送されたら（返事の失敗などで ACK されなかった）、リマインダーを削除した後でも作り直さず、同じ番号の作成済みとして答えます（削除した予定を復活させない）。Zoo は未 ACK の配信を作成から 30 日残し、管理者の手動の再送はその時点から 24 時間有効にするので、作成の記録は 31 日残します（頻度は直近 1 日だけを数え、再送の判定は 31 日を見る）。ブロックされた作成者からのメンバー宛ては作れず、ブロックした時点で有効なものは完了にします。完了済みをスヌーズで戻すときも、同じ上限とブロックを確かめます。ブロックのトランザクションでは、その作成者からの確定済みで未投稿の発火（再試行待ちを含む）も `cancelled` にし、投稿の直前にもブロックを確かめます（取り出した後にブロックされたもの）。
 
 ## 保持と削除
 
-- 完了したリマインダーは 30 日後、終わった発火の記録（`posted`・`failed`）は終わってから 30 日後、作成の記録は 1 日後に、10 分ごとに最大 1000 行ずつ消します。
+- 完了したリマインダーは 30 日後、終わった発火の記録（`posted`・`failed`）は終わってから 30 日後、作成の記録は 31 日後に、10 分ごとに最大 1000 行ずつ消します。
 - 利用者が無効化された（`user.changed` で `guest_kind = "deactivated"`）ら、その人が作ったもの・その人宛てのもの・作成の記録・投稿許可の行・ブロック（両方向）・設定を消し、使われなくなった投稿許可を取り消します。zoobot が Zoo の配信の保持期間（24 時間）を超えて止まっていると、このイベントを受け取れないことがあります（そのときは残ります。発火は無効化された人の DM には届かず `failed` になる）。
 - ログには本文・`data` の値・トークンを出しません。`reminder_fires.last_error` は HTTP の状態と Zoo のエラーコードだけです。
 
@@ -158,7 +158,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | ブロックで完了 | `target_user_id AND active AND kind='user' AND creator_id` | `reminders_received` | 該当行（`≤ 20`） |
 | 保持期間（リマインダー） | `done AND completed_at < … ORDER BY completed_at LIMIT K_g` ＋主キーで削除（発火は外部キーの CASCADE で主キーの範囲） | `reminders_completed`・主キー | `K_g` 行＋その発火 `K_g × F_r`＋許可の解放（作成者×チャンネルごとに 1 回） |
 | 保持期間（発火） | `state<>'pending' AND finished_at < … ORDER BY finished_at LIMIT K_g` | `reminder_fires_finished` | `K_g` 行 |
-| 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-1 day ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行 |
+| 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行 |
 | 退会 | `DELETE WHERE creator_id` / `target_user_id`・作成の記録・許可・ブロック 2 つ・設定 | `reminders_number_key`・`reminders_target_user`・`reminder_creations_by_creator`・主キー・`reminder_blocks_blocked` | `R_u + T_u` 行とその発火（その人のデータの量。全体の `N` には比例しない） |
 
 `ORDER BY … LIMIT` は、どれも索引の順序で読み、ソートの入力は `LIMIT` の行数を超えません。`OFFSET` と上限の無い集計はありません。
@@ -172,7 +172,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - メンバー宛てを 5050 件（有効 50）受け取る `target`。
 - 15 分ごとの発火を 30 日分（2880 件）持つリマインダー。
 - 500 人をブロックしている人。
-- 作成の記録は直近 2 日分（1 日を過ぎた行を含む）。
+- 作成の記録は直近 32 日分（31 日を過ぎた行を含む）。
 
 `VACUUM ANALYZE` の後、`EXPLAIN (ANALYZE, BUFFERS)` を初回と再実行の 2 回、加えて `plan_cache_mode = force_generic_plan` の準備済み文（sqlx は準備済み文を使う）で測りました。どの計画にも Seq Scan はありません。
 
@@ -199,7 +199,8 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | ブロックで完了（25 行） | `reminders_received`（2 列が一致） | 439 | 449 |
 | 保持期間（リマインダー 1000 行と発火） | `reminders_completed`・主キー | 9,003 | 9,004 |
 | 保持期間（発火 1000 行） | `reminder_fires_finished`・主キー | 6,002 | 6,004 |
-| 保持期間（作成の記録 1000 行） | `reminder_creations_created`・主キー | 3,051 | 3,051 |
+| 保持期間（作成の記録 1000 行） | `reminder_creations_created`・主キー | 5,286 | 5,287 |
+| 退会: 作成の記録（作成者 `heavy`、31 日分 6100 行。作成の頻度の上限 1 日 200 件 × 31 日 = 6,200 行が上限） | `reminder_creations_by_creator` | 6,309 | 6,309 |
 | 退会（作成者 `heavy`、6100 行） | `reminders_number_key` | 12,436 | 12,435 |
 | 退会（受け取る `target`、6575 行） | `reminders_target_user` | 13,407 | 13,409 |
 

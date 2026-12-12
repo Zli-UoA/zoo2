@@ -1404,14 +1404,15 @@ async fn a_refused_dm_does_not_make_zoo_redeliver_the_operation() {
     let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
     let bot = reminders(store.clone());
     store.set_dm_channel("alice", "dm-old").await.unwrap();
-    // 作成は済み、返事は送れない。ACK する（Ok）ので、Zoo は再送しない。
+    // 覚えた DM が古く、開き直しも拒まれる: 自分宛ては届かないので作らない。返事も送れないが、ACK する
+    // （Ok）ので、Zoo は再送しない。
     bot.handle(
         &app,
-        &command("資料 明日 9時", "dm-old", Some("Asia/Tokyo")),
+        &command("資料 明日 9時", "general", Some("Asia/Tokyo")),
     )
     .await
     .unwrap();
-    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
     // 覚えた DM が無く、開くのも拒まれる場合も同じ。
     let fresh = reminders(store.clone());
     let event = event_of(
@@ -1960,4 +1961,38 @@ async fn ephemeral(server: &MockServer) -> Vec<String> {
         .filter(|r| r.url.path().starts_with("/api/app-responses/"))
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
         .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn creation_records_outlive_zoo_manual_redelivery() {
+    let store = store().await;
+    let limits = Limits::default();
+    let r = new("alice", future(600));
+    store.create(&r, &limits).await.unwrap();
+    store.delete(r.id).await.unwrap();
+    // 作成から 30 日（Zoo が未 ACK の配信を残す期間。管理者はその間、手動で再送できる）。
+    sqlx::query("UPDATE reminder_creations SET created_at = now() - interval '30 days'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.purge_expired(100).await.unwrap();
+    let mut again = new("alice", future(600));
+    again.source_event_id = r.source_event_id.clone();
+    assert_eq!(
+        store.create(&again, &limits).await.unwrap(),
+        Created::Existing { number: 1 }
+    );
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    // 手動の再送の有効期間も過ぎたら消す。
+    sqlx::query("UPDATE reminder_creations SET created_at = now() - interval '32 days'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.purge_expired(100).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_creations")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }

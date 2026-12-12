@@ -120,7 +120,8 @@ CREATE TABLE reminder_grants (
 );
 
 -- 作成の記録（作成の頻度の上限と、作成イベントの再送の判定）。リマインダーを削除しても数が戻らず、
--- 同じイベントの再送で作り直さないよう、行とは別に持つ。1 日（Zoo の再送の期間）を過ぎた行は保守で消す。
+-- 同じイベントの再送で作り直さないよう、行とは別に持つ。31 日（Zoo が未 ACK の配信を残す 30 日と、手動の
+-- 再送の有効期間 1 日）を過ぎた行は保守で消す。
 CREATE TABLE reminder_creations (
     reminder_id uuid PRIMARY KEY,
     creator_id text NOT NULL,
@@ -133,7 +134,7 @@ CREATE TABLE reminder_creations (
 CREATE UNIQUE INDEX reminder_creations_event ON reminder_creations (source_event_id) WHERE source_event_id IS NOT NULL;
 -- 作成者ごとの直近 1 分・1 日の件数。
 CREATE INDEX reminder_creations_by_creator ON reminder_creations (creator_id, created_at);
--- 1 日を過ぎた行の削除。
+-- 31 日を過ぎた行の削除。
 CREATE INDEX reminder_creations_created ON reminder_creations (created_at);
 
 -- 「この人からのリマインダーを止める」。user_id が受け取る側、blocked_user_id が止められた作成者。

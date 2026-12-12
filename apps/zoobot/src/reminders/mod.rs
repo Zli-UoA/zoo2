@@ -226,10 +226,21 @@ impl Reminders {
         Ok(created.id)
     }
 
-    /// Bot DM。開けない（4xx。権限・相手の状態）なら `None`。
+    /// いまの Bot DM を Zoo で確かめる（保存した DM が古くなっていないか）。作成・ショートカットのように
+    /// 利用者が操作したときだけ使う（`open_dm` は既存の DM を返すので 1 回の要求で済む）。保存値と違えば
+    /// 保存し直す。開けない（4xx。権限・相手の状態）なら `None`。
     async fn dm_if_open(&self, app: &ZooApp, user: &str) -> Result<Option<String>, HandleError> {
-        match self.dm(app, user).await {
-            Ok(dm) => Ok(Some(dm)),
+        let opened = match app.open_dm(user).await {
+            Ok(dm) => Ok(dm.id),
+            Err(error) => Err(HandleError::from(error)),
+        };
+        match opened {
+            Ok(dm) => {
+                if self.store.user(user).await?.dm_channel_id.as_deref() != Some(dm.as_str()) {
+                    self.store.set_dm_channel(user, &dm).await?;
+                }
+                Ok(Some(dm))
+            }
             Err(HandleError::Zoo(error)) if is_refusal(&error) => {
                 tracing::info!(
                     status = error.status().unwrap_or(0),

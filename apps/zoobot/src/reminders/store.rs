@@ -83,6 +83,9 @@ pub struct NewReminder {
     pub first_fire_at: Timestamp,
 }
 
+/// 作成の記録を残す日数（Zoo が未 ACK の配信を残す 30 日＋手動の再送の有効期間 1 日）。
+pub const CREATION_RECORD_DAYS: i32 = 31;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Created {
     Created {
@@ -862,12 +865,14 @@ impl ReminderStore {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        // 作成の頻度の記録は 1 日で要らなくなる。
+        // 作成の記録は、作成の頻度（直近 1 日）と、作成イベントの再送の判定に使う。Zoo は未 ACK の配信を
+        // 作成から 30 日残し、管理者の手動の再送はその時点から 24 時間有効にするので、その間（31 日）は残す。
         sqlx::query(
             "DELETE FROM reminder_creations WHERE reminder_id = ANY(ARRAY(SELECT reminder_id FROM reminder_creations \
-             WHERE created_at < now() - interval '1 day' ORDER BY created_at LIMIT $1))",
+             WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)
+        .bind(CREATION_RECORD_DAYS)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
