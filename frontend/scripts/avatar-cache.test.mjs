@@ -481,7 +481,9 @@ try {
   assert.equal(await loadIssued(swCachedUrl), 96);
   await waitForCached(1);
   const [worker] = context.serviceWorkers();
-  await worker.evaluate(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  await worker.evaluate(() =>
+    Object.defineProperty(navigator, "locks", { value: undefined, configurable: true }),
+  );
   const beforeSwNoLocks = requestsFor(otherPath);
   assert.equal(await loadIssued(signed(otherPath, "sw-no-locks")), 96);
   assert.equal(
@@ -493,9 +495,15 @@ try {
   assert.equal(await loadIssued(signed(thumbPath, "sw-no-locks")), 96);
   await settle();
   assert.equal(await cachedAttachments(), 1, "a SW without Web Locks does not keep new images");
-  await worker.evaluate(() => {
-    delete navigator.locks;
-  });
+  // SW の Web Locks を戻し、以降のテストで SW が保存を見送らないことを確かめる。
+  assert.equal(
+    await worker.evaluate(() => {
+      delete navigator.locks;
+      return !!navigator.locks;
+    }),
+    true,
+    "the SW regains Web Locks after the test",
+  );
   // Web Locks が使えないタブでは、所有者の印を置かず、画像を覚えない（直列にできないため）。
   await page.evaluate(() => Object.defineProperty(navigator, "locks", { value: undefined }));
   await pageCall("forgetAttachmentImagesOfOtherAccount", "erin");
