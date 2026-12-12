@@ -119,13 +119,17 @@ CREATE OR REPLACE FUNCTION is_mention(content text, username text) RETURNS boole
 $$;
 
 -- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
--- コードブロック・インラインコード・URL を除いた本文で、`@name` の直前が先頭・空白・明確な区切り
+-- 表示（Web の mfm-js、client-types/src/mfm.rs）が `@name` をメンションとして描画しない文脈（コード、URL、
+-- リンクの文字、`<plain>` などのタグ、`$[...]` の関数、引用、数式、検索）を個別に除くのではなく、
+-- MFM の記法に使う文字（`` ` ``・`<`・`>`・`[`・`]`・`\`・`$[`・`://`、行末の「検索」「Search」）を
+-- 1 つでも含む投稿は一致させない。そのうえで `@name` の直前が先頭・空白・明確な区切り
 -- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
--- ないときだけ一致とする。表示（client-types/src/mfm.rs）でメンションにならないものを一致させない
--- （表示でメンションになるものを見落とすのは許す）。正規表現の走査は本文の長さに比例する。
+-- ないときだけ一致とする。表示でメンションにならないものは一致させず、表示でメンションになるものを
+-- 見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
 CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
- SELECT regexp_replace(regexp_replace(regexp_replace(content,'```.*?(```|$)',' ','g'),'`[^`]*(`|$)',' ','g'),'https?://[^[:space:]]+',' ','gi')
-  ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
+ SELECT content !~ '[][`<>\\]|[$]\[|://'
+  AND content !~* '(?n)[ 　]\[?(search|検索)\]?[[:space:]]*$'
+  AND content ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
 $$;
 
 -- 参加していないチャンネルの Bot へのメンションは is_addressed_mention でも確かめる（本文は schema.sql の最後の定義と同じ）。

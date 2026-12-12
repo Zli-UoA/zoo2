@@ -1895,19 +1895,31 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         (format!("hi @{silent_bot}"), 1),
         // Both the remote account and the local bot: the local mention still counts.
         (format!("@{silent_bot}@remote.example and @{silent_bot}."), 2),
-        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): nothing
-        // inside URLs, inline code or code blocks, and no mention glued to a preceding character.
+        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): posts with
+        // any MFM markup (code, URLs, links, `<plain>` and other tags, `$[...]` functions, quotes,
+        // math, search) never reach it, nor does a mention glued to a preceding character.
         (format!("profile https://remote.example/@{silent_bot}"), 2),
         (format!("profile remote.example/@{silent_bot}"), 2),
         (format!("run `@{silent_bot}` here"), 2),
         (format!("```\nping @{silent_bot}\n```"), 2),
+        (format!("code `x` then @{silent_bot}"), 2),
+        (format!("<plain>write @{silent_bot} to call it</plain>"), 2),
+        (format!("<plain>\nwrite\n @{silent_bot} to call it\n</plain>"), 2),
+        (format!("<center>hi @{silent_bot}</center>"), 2),
+        (format!("$[x2 hi @{silent_bot}]"), 2),
+        (format!("$[unknown @{silent_bot}]"), 2),
+        (format!("> said @{silent_bot}"), 2),
+        (format!("[ask @{silent_bot}](https://remote.example)"), 2),
+        (format!("\\( @{silent_bot} \\)"), 2),
+        (format!("how to use @{silent_bot} 検索"), 2),
         (format!("foo@{silent_bot}"), 2),
         (format!("**@{silent_bot}**"), 2),
         (format!("@{silent_bot} at the start"), 3),
         (format!("(@{silent_bot})"), 4),
         (format!("「@{silent_bot}」お願い"), 5),
         (format!("thanks、@{silent_bot}。"), 6),
-        (format!("code `x` then @{silent_bot}"), 7),
+        (format!("line one\n@{silent_bot} please"), 7),
+        (format!("hey @{silent_bot}!"), 8),
     ] {
         let (status, v) = req(
             &router,
