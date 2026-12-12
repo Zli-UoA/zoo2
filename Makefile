@@ -95,6 +95,11 @@ crypto-check:
 	cd crates/zoo-crypto && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown
 	cd crates/zoo-crypto-wasm && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
+# 外部 App・Bot 向けの Rust SDK（crates/zoo-app-sdk）。CI Zoo App SDK と同じ検査。
+.PHONY: zoo-app-sdk-check
+zoo-app-sdk-check:
+	cd crates/zoo-app-sdk && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+
 # Web（frontend）が link: 依存で読む wasm のパッケージ（crates/zoo-crypto-wasm/pkg）を作る（#352）。
 .PHONY: crypto-wasm
 crypto-wasm:

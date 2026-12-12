@@ -1,7 +1,7 @@
 import { pathMatcher } from './merge-queue-changes.mjs';
 import { usesSelectiveTests } from './test-selection-diff.mjs';
 
-// ci-ios.yaml の check（開発シェルと暗号ライブラリの生成）を動かす入力。
+// ci-ios.yaml の check（開発シェル、暗号ライブラリの生成、公開準備の検査）を動かす入力。
 export const isIosToolInput = pathMatcher([
   'flake.nix',
   'flake.lock',
@@ -9,6 +9,8 @@ export const isIosToolInput = pathMatcher([
   'ios/Scripts/build-crypto-xcframework.sh',
   'ios/Scripts/prepare-cloud-build.sh',
   'ios/Scripts/cloud-release.test.mjs',
+  'ios/Scripts/app-store.test.mjs',
+  'ios/Sources/Resources/PrivacyInfo.xcprivacy',
   'ios/ci_scripts/**',
   'crates/zoo-crypto/**',
   'crates/zoo-crypto-ffi/**',
@@ -25,6 +27,7 @@ export const isIosCaptureInput = pathMatcher([
   '!ios/app-store/**',
   '!ios/ci_scripts/**',
   '!ios/Scripts/cloud-release.test.mjs',
+  '!ios/Scripts/app-store.test.mjs',
   '!ios/Scripts/prepare-cloud-build.sh',
   '!ios/Scripts/GenerateIcon.swift',
   '!ios/Scripts/BrowserIcon.png',
