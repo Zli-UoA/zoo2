@@ -2,7 +2,9 @@
 
 use crate::error::{BoxError, Error, Result, SharedError, ZooError};
 use crate::events::{Dedup, EventStore, SocketEvent};
-use crate::types::{AuthInfo, Created, Credentials, PostMessage, Shape, SocketTicket, Surface};
+use crate::types::{
+    AuthInfo, Created, Credentials, PostGrant, PostMessage, Shape, SocketTicket, Surface,
+};
 use futures_util::future::BoxFuture;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
@@ -377,6 +379,20 @@ impl ZooApp {
     pub async fn publish(&self, surface: &Surface) -> Result<Value> {
         self.request(Method::POST, "/surfaces", Some(&to_value(surface)?))
             .await
+    }
+
+    /// 対話イベント（`event_id`）から、そのチャンネルへの投稿許可を作る（`messages:write.unjoined`）。
+    /// 同じイベントからは同じ許可が返る。
+    pub async fn create_post_grant(&self, event_id: &str) -> Result<PostGrant> {
+        let body = json!({ "event_id": event_id });
+        self.request(Method::POST, "/post-grants", Some(&body))
+            .await
+    }
+
+    /// 投稿許可を取り消す。
+    pub async fn revoke_post_grant(&self, id: &str) -> Result<Value> {
+        let path = format!("/post-grants/{}", encode(id));
+        self.request(Method::DELETE, &path, None).await
     }
 
     /// 1 人との DM を開く（`dm:write`）。
