@@ -7,6 +7,9 @@ SET lock_timeout = '10s';
 -- 自分宛ての配信（app_addressed_access）は、claim 時にこの利用者が今もチャンネルを見られるかを確かめる。
 -- access_user_id と同じく、ユーザー行のロックで書き込みが詰まらないよう外部キーは付けない。
 ALTER TABLE app_deliveries ADD COLUMN actor_id text;
+-- app.mentioned を積んだとき、本文が明確にその Bot 宛て（is_addressed_mention）だったか。ほかのイベントは NULL。
+-- Bot が参加していないときの配信（app_delivery_allowed）は、true の行だけを渡す。
+ALTER TABLE app_deliveries ADD COLUMN mention_addressed boolean;
 
 -- 参加していない Bot に、自分宛てのイベントを渡してよいか（schema.sql の説明を参照）。
 CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,event_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -21,6 +24,20 @@ CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,e
     AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
      AND (NOT u.is_guest
       OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
+$$;
+
+-- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
+-- 表示（Web の mfm-js、client-types/src/mfm.rs）が `@name` をメンションとして描画しない文脈（コード、URL、
+-- リンクの文字、`<plain>` などのタグ、`$[...]` の関数、引用、数式、検索）を個別に除くのではなく、
+-- MFM の記法に使う文字（`` ` ``・`<`・`>`・`[`・`]`・`\`・`$[`・`://`、行末の「検索」「Search」）を
+-- 1 つでも含む投稿は一致させない。そのうえで `@name` の直前が先頭・空白・明確な区切り
+-- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
+-- ないときだけ一致とする。表示でメンションにならないものは一致させず、表示でメンションになるものを
+-- 見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
+CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT content !~ '[][`<>\\]|[$]\[|://'
+  AND content !~* '(?n)[ 　]\[?(search|検索)\]?[[:space:]]*$'
+  AND content ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
 $$;
 
 -- 引数（event_name, actor）を足すので、作り直す。SQL 関数の本文は依存関係を持たないので、
@@ -50,6 +67,10 @@ CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,
  ORDER BY identity.bot DESC LIMIT 1
 $$;
 
+-- app.mentioned は、Bot が参加している間は is_mention（寛容な判定）で積まれる。配信のときに Bot が参加していなければ、
+-- 積んだときに本文が is_addressed_mention（明確にその Bot 宛て）を満たした行（mention_addressed）だけを渡す。
+-- 参加中に積まれ、オフラインの間に Bot が抜けた行も、判定の結果を持たない既存の行（NULL）も渡さない。
+-- 配信のロール（zoo_dispatcher）はユーザー名を読めないので、判定は積むとき（app_emit）に行う。
 -- チャンネル内の利用者の操作（対話イベント）は、invoke と同じく、暗号化チャンネルでは Bot が参加していても渡さない
 -- （コマンドの文字などが平文で App に届くため）。actor_id のある行は、Bot に加えて操作者も確かめる
 -- （Bot が参加していても、操作者が今もメンバーか、app_addressed_access で見られる公開チャンネルであること）。
@@ -60,6 +81,10 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
  delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
  delivery.event_type,delivery.actor_id) IS NOT NULL
+ AND (delivery.event_type<>'app.mentioned' OR delivery.channel_id IS NULL
+  OR EXISTS(SELECT 1 FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN channel_user bot ON bot.user_id=a.bot_user_id
+   WHERE i.id=delivery.installation_id AND bot.channel_id=delivery.channel_id)
+  OR COALESCE(delivery.mention_addressed,false))
  AND (delivery.channel_id IS NULL
   OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
   OR NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=delivery.channel_id AND c.encrypted)
@@ -106,8 +131,9 @@ BEGIN
   END IF;
   envelope:=jsonb_build_object('id',event_uuid,'version',1,'type',event_name,'occurred_at',now(),'actor_id',actor,'channel_id',channel,'subject_user_id',effective_subject,'data',event_data);
   envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes);
-  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id)
-   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor) ON CONFLICT(installation_id,event_id) DO NOTHING;
+  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,mention_addressed)
+   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor,
+    CASE WHEN event_name='app.mentioned' THEN COALESCE(is_addressed_mention(event_data->>'content',(SELECT user_name FROM users WHERE id=installation.bot_user_id)),false) END) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
 
@@ -116,16 +142,6 @@ END $$;
 -- 参加していないチャンネルの App にも本文が届くようになるため、ここで合わせて直す。
 CREATE OR REPLACE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
  SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '[.@]*($|[^[:alnum:]_.@-])')
-$$;
-
--- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
--- コードブロック・インラインコード・URL を除いた本文で、`@name` の直前が先頭・空白・明確な区切り
--- （`(`・`（`・`「`・`『`・`、`・`。`）で、直後が名前の続き（英数字・`_`・`-`、`.` の後の文字）や `@`（リモート）で
--- ないときだけ一致とする。表示（client-types/src/mfm.rs）でメンションにならないものを一致させない
--- （表示でメンションになるものを見落とすのは許す）。正規表現の走査は本文の長さに比例する。
-CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
- SELECT regexp_replace(regexp_replace(regexp_replace(content,'```.*?(```|$)',' ','g'),'`[^`]*(`|$)',' ','g'),'https?://[^[:space:]]+',' ','gi')
-  ~ ('(^|[[:space:]　(（「『、。])@' || replace(username,'.','[.]') || '[.]*($|[^[:alnum:]_.@-])')
 $$;
 
 -- 参加していないチャンネルの Bot へのメンションは is_addressed_mention でも確かめる（本文は schema.sql の最後の定義と同じ）。

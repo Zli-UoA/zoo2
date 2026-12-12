@@ -3190,19 +3190,34 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
             format!("@{silent_bot}@remote.example and @{silent_bot}."),
             2,
         ),
-        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): nothing
-        // inside URLs, inline code or code blocks, and no mention glued to a preceding character.
+        // The bot has not joined, so only unmistakable mentions count (is_addressed_mention): posts with
+        // any MFM markup (code, URLs, links, `<plain>` and other tags, `$[...]` functions, quotes,
+        // math, search) never reach it, nor does a mention glued to a preceding character.
         (format!("profile https://remote.example/@{silent_bot}"), 2),
         (format!("profile remote.example/@{silent_bot}"), 2),
         (format!("run `@{silent_bot}` here"), 2),
         (format!("```\nping @{silent_bot}\n```"), 2),
+        (format!("code `x` then @{silent_bot}"), 2),
+        (format!("<plain>write @{silent_bot} to call it</plain>"), 2),
+        (
+            format!("<plain>\nwrite\n @{silent_bot} to call it\n</plain>"),
+            2,
+        ),
+        (format!("<center>hi @{silent_bot}</center>"), 2),
+        (format!("$[x2 hi @{silent_bot}]"), 2),
+        (format!("$[unknown @{silent_bot}]"), 2),
+        (format!("> said @{silent_bot}"), 2),
+        (format!("[ask @{silent_bot}](https://remote.example)"), 2),
+        (format!("\\( @{silent_bot} \\)"), 2),
+        (format!("how to use @{silent_bot} 検索"), 2),
         (format!("foo@{silent_bot}"), 2),
         (format!("**@{silent_bot}**"), 2),
         (format!("@{silent_bot} at the start"), 3),
         (format!("(@{silent_bot})"), 4),
         (format!("「@{silent_bot}」お願い"), 5),
         (format!("thanks、@{silent_bot}。"), 6),
-        (format!("code `x` then @{silent_bot}"), 7),
+        (format!("line one\n@{silent_bot} please"), 7),
+        (format!("hey @{silent_bot}!"), 8),
     ] {
         let (status, v) = req(
             &router,
@@ -3216,6 +3231,45 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
         let rows = sql(&state, mentions, &[&silent_installation]).await?;
         assert_eq!(rows[0]["n"], expected, "{content}");
     }
+
+    // Queued while the bot was a member (the lenient is_mention), delivered after it left: the claim
+    // re-checks the body with is_addressed_mention, so only unmistakable mentions still go out.
+    let joined_channel = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":joined_channel,"channel_name":format!("review_{}",Uuid::new_v4().simple()),"is_private":false})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT bot_user_id,$2,now() FROM apps WHERE id=$1 RETURNING '{}'::text",
+        &[&silent, &joined_channel],
+    )
+    .await?;
+    let plain = format!("<plain>write @{silent_bot} to call it</plain>");
+    let genuine = format!("@{silent_bot} please");
+    let mut queued_mentions = Vec::new();
+    for content in [&plain, &genuine] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/messages",
+            &owner,
+            json!({"channel_id":joined_channel,"content":content}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let rows = sql(&state,"SELECT to_json(event_id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.mentioned' AND channel_id=$2 AND payload::jsonb->'data'->>'content'=$3",&[&silent_installation,&joined_channel,content]).await?;
+        assert_eq!(rows.len(), 1, "{content}: {rows:?}");
+        let event = rows[0].as_str().unwrap().to_owned();
+        assert_eq!(delivery_allowed(&state, &event).await?, true, "{content}");
+        queued_mentions.push(event);
+    }
+    sql(
+        &state,
+        "DELETE FROM channel_user WHERE channel_id=$2 AND user_id=(SELECT bot_user_id FROM apps WHERE id=$1) RETURNING '{}'::text",
+        &[&silent, &joined_channel],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &queued_mentions[0]).await?, false);
+    assert_eq!(delivery_allowed(&state, &queued_mentions[1]).await?, true);
 
     // A guest's mention reaches the app that has not joined only while the guest belongs to the channel.
     let guest = Uuid::new_v4().to_string();
