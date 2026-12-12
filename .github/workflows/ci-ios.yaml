@@ -11,6 +11,8 @@ on:
       - "ios/Scripts/build-crypto-xcframework.sh"
       - "ios/Scripts/prepare-cloud-build.sh"
       - "ios/Scripts/cloud-release.test.mjs"
+      - "ios/Scripts/app-store.test.mjs"
+      - "ios/Sources/Resources/PrivacyInfo.xcprivacy"
       - "ios/ci_scripts/**"
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
@@ -48,8 +50,8 @@ jobs:
           persist-credentials: false
       - name: Nixを準備
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - name: 開発シェル内で配布元の検査をテスト
-        run: nix develop .#ios --command node --test ios/Scripts/cloud-release.test.mjs
+      - name: 配布元とプライバシー申告を検査
+        run: nix develop .#ios --command node --test ios/Scripts/cloud-release.test.mjs ios/Scripts/app-store.test.mjs
       - name: iOS開発シェルのツールとターゲットを確認
         run: |
           nix develop .#ios --command bash -euo pipefail <<'BASH'

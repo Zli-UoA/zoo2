@@ -25,7 +25,7 @@ iPhoneとiPadはアプリのテスト用ワークスペースで撮影した。W
 | 審査用ログイン | 審査担当者自身の端末でログインできる専用アカウントと、投稿・返信・通話を試せるデータを用意する。運営者のパスキーを要求しない手順を、初期状態の実機で検証する。スクリーンショット用の起動引数はDebug限定。[ガイドライン2.1](https://developer.apple.com/app-store/review/guidelines/#app-completeness) |
 | プライバシー申告 | [データの分類と申告案](プライバシー申告.md)を本番のログ、認証・通話・連携先の運用、提出用ビルドと照合し、App Store Connectで回答する。 |
 | ストア設定 | 日本語がプライマリ言語。初回確認時は主カテゴリ・年齢制限指定・価格・配信地域が未設定。チャットとユーザー投稿があることを踏まえて年齢制限の質問に回答する。配信地域は暗号申告の前提に合わせて日本を設定する。配信方法は「公開」、審査通過後は自動リリースが選択されていた。審査提出前に価格・著作権者・公開タイミングを確定する。[価格と配信状況](https://appstoreconnect.apple.com/apps/6836791230/distribution/pricing)・[既存の暗号申告](../../../docs/e2ee.md) |
-| 実機確認 | 公開用の認証経路、APNsの通常通知と着信、2台での音声通話、iPhoneとWatch間の通知を提出候補で確認する。Watch通知からの着信応答には既知の不具合があり、掲載文で案内するWatch機能は通知の確認に限った。[Watchの着信応答の既知の不具合](https://github.com/Zli-UoA/zoo2/issues/674) |
+| 実機確認 | 提出候補ごとに[実機確認表](実機確認.md)を複製し、ログイン、通常通知、通話着信、双方向の音声、Watch連携の結果を記録する。Watchで案内する機能は通知の確認に限る。[Watchの着信応答の既知の不具合](https://github.com/Zli-UoA/zoo2/issues/674) |
 
 ## 公開用ビルド
 
@@ -37,16 +37,20 @@ iPhoneとiPadはアプリのテスト用ワークスペースで撮影した。W
 
 ### アップロード前の照合
 
-リポジトリのルートで `node --test ios/Scripts/app-store.test.mjs` を実行すると、本体のプライバシー申告を検査する。アーカイブを作ったら、そのパスと予定したビルド番号を両方指定する。次の例のパスと番号は手元の候補に合わせて変更する。
+macOSでXcodeとNode.jsを用意し、リポジトリのルートで実行する。`nix develop .#ios` でもNode.jsを利用できる。検査にはmacOSの `plutil`、`codesign`、`ditto` を使う。
+
+`node --test ios/Scripts/app-store.test.mjs` は本体のプライバシー申告と、配布用の署名に求める権限の判定をテストする。マニフェストまたは検査スクリプトを変更したPRでは、[iOSのCI](../../../.github/workflows/ci-ios.yaml)の `check` でも実行する。ファイルを指定していないアーカイブとIPAの検査はスキップする。
+
+アーカイブとIPAは別々に検査できる。次の例のパスと番号は手元の候補に合わせて変更する。同じビルドの両方を一度に検査する場合は、2つのパスとビルド番号を同時に指定する。
 
 ```sh
 ZOO_IOS_ARCHIVE=ios/.build/Zoo.xcarchive ZOO_IOS_BUILD_NUMBER=35 node --test ios/Scripts/app-store.test.mjs
+ZOO_IOS_IPA=ios/.build/Zoo.ipa ZOO_IOS_BUILD_NUMBER=35 node --test ios/Scripts/app-store.test.mjs
 ```
 
-アーカイブの配布情報、本体、通知拡張、通話表示拡張、WatchアプリのIDと1.0のビルド番号、署名の整合性を検査する。本体はプライバシーマニフェストの一致と[日本向けの暗号申告](../../../docs/e2ee.md)も照合する。WebRTCの収集項目やトラッキングの申告が変わった場合も検出する。
+両方で本体、通知拡張、通話表示拡張、WatchアプリのIDと1.0のビルド番号、署名の整合性を検査する。本体は通知設定 `APNSEnvironment` が `production` であること、プライバシーマニフェストの一致、[日本向けの暗号申告](../../../docs/e2ee.md)も照合する。WebRTCの収集項目やトラッキングの申告が変わった場合も検出する。
 
-通知については、本体の `Info.plist` の `APNSEnvironment` が `production` であることを検査し、署名の [`aps-environment`](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment) を別に表示する。開発署名の `development` でも検査は通る。配布用に署名したアプリは、書き出したIPAを展開し、次のコマンドで本体の `aps-environment` が `production` であることを確かめる。番号の空きと審査用ビルドとして選択できるかはApp Store Connectで確認する。
+- **アーカイブ**では配布情報も照合し、本体の署名の [`aps-environment`](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment) を表示する。書き出し前は開発署名の `development` も許可する。
+- **IPA**には、手元でApp Store Connect向けに書き出したファイルを指定する。一時ディレクトリに展開し、4つのターゲットごとに配布証明書による署名、チームとアプリID、デバッグ権限が無効であることを確認する。本体は `aps-environment` が `production`、[`beta-reports-active`](https://developer.apple.com/library/archive/technotes/tn2415/_index.html) が有効であることも求める。検査後に展開先を削除する。
 
-```sh
-codesign --display --entitlements - --xml Payload/Zoo.app | plutil -extract aps-environment raw -o - -- -
-```
+この検査でアップロードやビルド番号の予約は行わない。番号の空き、Apple側の処理と暗号申告の状態、1.0の審査用に選択できるかはApp Store Connectで確認する。選択した番号と[実機確認表](実機確認.md)の番号を照合する。
