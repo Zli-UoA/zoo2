@@ -1,7 +1,8 @@
 //! 標準 App（`apps.system_key`。docs/apps.md の「標準 App」）と、マイグレーションが seed する zoobot。
 //!
-//! zoobot は DB に 1 行しかないので、このファイルのテストは 1 つにまとめる（同じ DB を使う他のテストとは
-//! 触る行が重ならない）。DB は実行のたびに作り直さないので、前回の実行で承認済み・無効化済みでも動くように書く。
+//! zoobot は固定の ID の 1 行なので、環境の DB（開発用の DB を兼ねる）では動かさない。`DATABASE_URL` のサーバーに
+//! 使い捨ての DB を作り、全マイグレーションを当ててから、その DB だけで zoobot を承認・無効化する（開発で承認して
+//! 使っている zoobot のトークン・投稿グラント・チャンネル参加を失効させず、承認待ちの DB に承認済みの状態も残さない）。
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,11 +10,130 @@ use axum::{
 };
 use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 use serde_json::{Value, json};
+use tokio_postgres::NoTls;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const ZOOBOT_APP: &str = "7a6f6f62-6f74-4a00-8000-000000000001";
 const ZOOBOT_USER: &str = "7a6f6f62-6f74-4a00-8000-000000000002";
+
+/// SQL を文ごとに分ける（`-- atlas:txmode none` のファイル用。`CREATE INDEX CONCURRENTLY` はトランザクションの外で
+/// 1 文ずつ実行する必要がある）。文字列・引用符付きの識別子・ドル引用（`$$`・`$tag$`）・コメントの中の `;` では分けない。
+fn split_statements(sql: &str) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let (mut out, mut current, mut i) = (Vec::new(), String::new(), 0);
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            current.push(c);
+            i += 1;
+            while i < chars.len() {
+                current.push(chars[i]);
+                i += 1;
+                if chars[i - 1] == c {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == '$' {
+            let end = chars[i + 1..]
+                .iter()
+                .position(|&d| !(d.is_ascii_alphanumeric() || d == '_'))
+                .map(|p| i + 1 + p);
+            if let Some(end) = end.filter(|&e| chars[e] == '$') {
+                let tag: String = chars[i..=end].iter().collect();
+                let body_start = end + 1;
+                let rest: String = chars[body_start..].iter().collect();
+                let close = rest.find(&tag).map_or(rest.len(), |p| p + tag.len());
+                current.push_str(&tag);
+                current.push_str(&rest[..close]);
+                i = body_start + rest[..close].chars().count();
+                continue;
+            }
+        }
+        if c == ';' {
+            if !current.trim().is_empty() {
+                out.push(current.trim().to_owned());
+            }
+            current.clear();
+        } else {
+            current.push(c);
+        }
+        i += 1;
+    }
+    if !current.trim().is_empty() {
+        out.push(current.trim().to_owned());
+    }
+    out
+}
+
+/// `DATABASE_URL` のサーバーに使い捨ての DB を作り、`infra/db/migrations` を Atlas と同じ単位（ファイルごとの
+/// トランザクション。`txmode none` は文ごと）で当てる。返り値は接続先の URL と DB 名。
+async fn disposable_database(url: &str) -> anyhow::Result<(String, String)> {
+    let (admin, connection) = tokio_postgres::connect(url, NoTls).await?;
+    let admin_task = tokio::spawn(connection);
+    let name = format!("standard_apps_{}", Uuid::new_v4().simple());
+    admin
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await?;
+    drop(admin);
+    admin_task.await??;
+    let (base, query) = url.split_once('?').map_or((url, ""), |(b, q)| (b, q));
+    let (server, _) = base
+        .rsplit_once('/')
+        .expect("DATABASE_URL has a database name");
+    let target = if query.is_empty() {
+        format!("{server}/{name}")
+    } else {
+        format!("{server}/{name}?{query}")
+    };
+    let (client, connection) = tokio_postgres::connect(&target, NoTls).await?;
+    let task = tokio::spawn(connection);
+    let mut migrations = std::fs::read_dir("../infra/db/migrations")?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    migrations.retain(|p| p.extension().is_some_and(|s| s == "sql"));
+    migrations.sort();
+    for file in &migrations {
+        let sql = std::fs::read_to_string(file)?;
+        let result = if sql.lines().any(|l| l.trim() == "-- atlas:txmode none") {
+            let mut result = Ok(());
+            for statement in split_statements(&sql) {
+                result = client.batch_execute(&statement).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+            result
+        } else {
+            client
+                .batch_execute(&format!("BEGIN;\n{sql}\n;COMMIT;"))
+                .await
+        };
+        result.map_err(|e| anyhow::anyhow!("{}: {e:?}", file.display()))?;
+    }
+    drop(client);
+    task.await??;
+    Ok((target, name))
+}
+
+async fn drop_database(url: &str, name: &str) -> anyhow::Result<()> {
+    let (admin, connection) = tokio_postgres::connect(url, NoTls).await?;
+    let task = tokio::spawn(connection);
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .await?;
+    drop(admin);
+    task.await??;
+    Ok(())
+}
 
 async fn req(
     app: &Router,
@@ -143,6 +263,15 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
 -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
+    let server_url = config.database_url.clone();
+    let (url, name) = disposable_database(&server_url).await?;
+    config.database_url = url;
+    let result = run(config).await;
+    drop_database(&server_url, &name).await?;
+    result
+}
+
+async fn run(config: Config) -> anyhow::Result<()> {
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db.clone(), config);
     let router = create_router(state.clone());
@@ -474,4 +603,86 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["data"]["id"], direct.as_str());
     Ok(())
+}
+
+/// この PR の途中の版（初めの 20261212020000）を適用済みの DB を再現し、20261212040000 が今の定義にそろえるか。
+/// 初めの版には、レート上限のトリガーと Bot のユーザー名を守るトリガーが無く、設定を守るトリガーは削除だけを見て、
+/// 索引は installation_id だけだった（その版で承認すると上限は既定の 120）。2 回当てても同じ結果になる。
+#[tokio::test]
+async fn converge_migration_repairs_databases_from_the_first_standard_app_migration()
+-> anyhow::Result<()> {
+    let server_url = Config::from_env().database_url;
+    let (url, name) = disposable_database(&server_url).await?;
+    let result = async {
+        let (client, connection) = tokio_postgres::connect(&url, NoTls).await?;
+        let task = tokio::spawn(connection);
+        client
+            .batch_execute(
+                "DROP TRIGGER app_installations_rate_limit ON app_installations;
+                 DROP TRIGGER users_keep_system_bot ON users;
+                 CREATE OR REPLACE TRIGGER apps_keep_system BEFORE UPDATE OF deleted_at ON apps FOR EACH ROW EXECUTE FUNCTION apps_keep_system();
+                 DROP INDEX app_credentials_live;
+                 CREATE INDEX app_credentials_live ON app_credentials(installation_id) WHERE revoked_at IS NULL;
+                 INSERT INTO app_installations(id,app_id,scopes,revision,manifest)
+                  SELECT 'zoobot-old-install',id,(manifest::jsonb->'scopes')::text,revision,manifest FROM apps WHERE system_key='zoobot';",
+            )
+            .await?;
+        let rate = || async {
+            client
+                .query_one(
+                    "SELECT rate_limit_per_minute FROM app_installations WHERE id='zoobot-old-install'",
+                    &[],
+                )
+                .await
+                .map(|row| row.get::<_, i32>(0))
+        };
+        assert_eq!(rate().await?, 120);
+        let converge = std::fs::read_to_string(
+            "../infra/db/migrations/20261212040000_standard_app_converge.sql",
+        )?;
+        for _ in 0..2 {
+            for statement in split_statements(&converge) {
+                client.batch_execute(&statement).await?;
+            }
+        }
+        assert_eq!(rate().await?, 600);
+        let index: String = client
+            .query_one("SELECT pg_get_indexdef('app_credentials_live'::regclass)", &[])
+            .await?
+            .get(0);
+        assert!(index.contains("(installation_id, expires_at)"), "{index}");
+        let triggers: Vec<String> = client
+            .query(
+                "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname IN('app_installations_rate_limit','apps_keep_system','users_keep_system_bot') ORDER BY tgname",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(triggers.len(), 3, "{triggers:?}");
+        assert!(
+            triggers[1].contains("BEFORE UPDATE ON public.apps"),
+            "{triggers:?}"
+        );
+        // 守るトリガーが働く（Bot の改名と、標準 App の設定の変更を止める）。
+        assert!(
+            client
+                .batch_execute("UPDATE users SET user_name='zoobot_renamed' WHERE user_name='zoobot'")
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .batch_execute("UPDATE apps SET name='Renamed' WHERE system_key='zoobot'")
+                .await
+                .is_err()
+        );
+        drop(client);
+        task.await??;
+        anyhow::Ok(())
+    }
+    .await;
+    drop_database(&server_url, &name).await?;
+    result
 }
