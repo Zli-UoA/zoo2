@@ -12,6 +12,8 @@ import {
   groupAttachmentsByMessage,
   isInlineImage,
   mediaPreviewKind,
+  isBlockedAttachment,
+  replaceBidiControls,
   resolveAttachmentContentType,
   shouldRefreshAttachmentUrl,
 } from "./attachments";
@@ -158,5 +160,21 @@ describe("mediaPreviewKind", () => {
     for (const mime of ["image/svg+xml", "application/x-msdownload"]) {
       expect(mediaPreviewKind(mime)).toBeNull();
     }
+  });
+});
+
+describe("isBlockedAttachment", () => {
+  it("blocks executables by extension or type, ignoring tricks in the name", () => {
+    expect(isBlockedAttachment(file("setup.exe", "application/octet-stream"))).toBe(true);
+    expect(isBlockedAttachment(file("tools/RUN.SH", ""))).toBe(true);
+    expect(isBlockedAttachment(file("a.bin", "application/x-msdownload"))).toBe(true);
+    // 末尾の空白・ピリオドは Windows が無視する。U+202E で拡張子を偽装した名前も見抜く。
+    expect(isBlockedAttachment(file("setup.exe. ", ""))).toBe(true);
+    expect(isBlockedAttachment(file("report\u202Etxt.exe", ""))).toBe(true);
+    expect(isBlockedAttachment(file("notes.txt", "text/plain"))).toBe(false);
+    expect(isBlockedAttachment(file("archive.zip", "application/zip"))).toBe(false);
+  });
+  it("replaces bidi controls with underscores", () => {
+    expect(replaceBidiControls("a\u202Eb\u200Fc\u2066d")).toBe("a_b_c_d");
   });
 });

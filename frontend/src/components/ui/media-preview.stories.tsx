@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from "fflate";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import cjkUrl from "../../../.storybook/fixtures/cjk.pdf?url";
@@ -157,6 +158,24 @@ export const OpenDocument: Story = {
 };
 export const Archive: Story = {
   args: { src: zipUrl, name: "sample.zip", contentType: "application/zip", initialOpen: true },
+};
+/** ZIP の中の実行ファイルは、直接の添付と同じく、プレビューも保存もさせない。 */
+export const ArchiveWithExecutable: Story = {
+  args: {
+    src: URL.createObjectURL(
+      new Blob([zipSync({ "readme.txt": strToU8("Archive text"), "setup.exe": strToU8("MZ") })], {
+        type: "application/zip",
+      }),
+    ),
+    name: "tools.zip",
+    contentType: "application/zip",
+    initialOpen: true,
+  },
+  play: async ({ canvasElement }) => {
+    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
+    await within(dialog).findByText("setup.exe", {}, { timeout: 10_000 });
+    await expect(within(dialog).queryByRole("button", { name: /setup\.exe/ })).toBeNull();
+  },
 };
 export const Text: Story = {
   args: {

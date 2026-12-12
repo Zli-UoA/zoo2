@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { isBlockedAttachment, replaceBidiControls } from "../../lib/attachments";
 import type { DocumentPreviewData, DocumentResponse, PreviewFile } from "../../lib/documents/types";
 import { PreviewDownloadButton } from "../desktop/PreviewDownloadButton";
 import { Button } from "./button";
@@ -111,13 +112,24 @@ function ContainedFile({
   file: PreviewFile;
   renderFile?: (file: PreviewFile, url: string) => ReactNode;
 }) {
+  const { t } = useTranslation();
   const [url, setUrl] = useState<string | null>(null);
+  // ZIP・メールの中の実行ファイルなどは、直接の添付と同じく、プレビューも保存もさせない。
+  const blocked = isBlockedAttachment({ name: file.name, type: file.type });
   useEffect(() => {
+    if (blocked) return;
     // URLs exist only in the mounted viewer and are revoked on close/account changes.
     const value = URL.createObjectURL(new Blob([file.bytes], { type: file.type }));
     setUrl(value);
     return () => URL.revokeObjectURL(value);
-  }, [file]);
+  }, [file, blocked]);
+  if (blocked)
+    return (
+      <div className="rounded border p-2">
+        <span className="break-all text-sm">{replaceBidiControls(file.name)}</span>
+        <p className="text-xs text-muted-foreground">{t("e2ee.attachments.blocked")}</p>
+      </div>
+    );
   return (
     <div className="rounded border p-2">
       {url && renderFile ? (

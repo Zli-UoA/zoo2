@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { strToU8, zipSync } from "fflate";
 import { expect, it } from "vite-plus/test";
 import emailUrl from "../../../.storybook/fixtures/sample.eml?url";
 import msgUrl from "../../../.storybook/fixtures/sample.msg?url";
@@ -55,4 +56,22 @@ it("opens files inside a ZIP with the same viewer", async () => {
   fireEvent.click(preview);
   await screen.findByText("Archive text", {}, { timeout: 10_000 });
   expect(screen.getAllByRole("dialog")).toHaveLength(1); // The nested modal makes the parent inert.
+});
+it("does not offer to preview or save executables inside a ZIP", async () => {
+  const bytes = zipSync({ "readme.txt": strToU8("safe"), "setup.exe": strToU8("MZ") });
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+  try {
+    render(
+      <LocaleProvider>
+        <MediaPreview src={url} name="tools.zip" contentType="application/zip" />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await screen.findByRole("button", { name: "readme.txtをプレビュー" }, { timeout: 10_000 });
+    expect(screen.getByText("setup.exe")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /setup\.exe/ })).toBeNull();
+    expect(screen.getByText("安全のため、この種類のファイルは開けません")).toBeVisible();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 });

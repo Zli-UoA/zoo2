@@ -186,6 +186,24 @@ export function mediaPreviewKind(
   return null;
 }
 
+/** 表示や保存の向きを変える双方向の制御文字（U+202E などで拡張子を偽装させない）。 */
+const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** 双方向の制御文字を `_` に置き換える。 */
+export function replaceBidiControls(name: string): string {
+  return name.replace(BIDI_CONTROLS, "_");
+}
+
+/**
+ * アップロードでは拒否する種類（実行ファイルなど。`resolveAttachmentContentType` が null を返すもの）か。
+ * ZIP・メールの中のファイルなど、サーバーを通らない経路で、保存させないために使う。名前の末尾の空白とピリオド
+ * （Windows が無視する）と、双方向の制御文字は無視して拡張子を調べる。
+ */
+export function isBlockedAttachment(file: Pick<File, "type" | "name">): boolean {
+  const name = replaceBidiControls(file.name).replace(/[\s.]+$/, "");
+  return resolveAttachmentContentType({ name, type: file.type }) === null;
+}
+
 export function resolveAttachmentContentType(file: Pick<File, "type" | "name">): string | null {
   const extension = fileExtension(file.name);
   if (DISALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
