@@ -756,8 +756,11 @@ function withAttachmentImageLock(work) {
 }
 
 async function handleAttachmentImage(request, key, keepAlive) {
+  // ストレージへ元の要求を送る。送った要求の失敗は、そのまま失敗の応答として返す（外側の catch で
+  // 同じ要求を送り直さない。送り直すのは、キャッシュの読み取りなど、送る前の失敗だけ）。
+  const forward = () => fetch(request).catch(() => Response.error());
   // Web Locks がなければ、ページとの直列ができないので、覚えも返しもしない。
-  if (!self.navigator?.locks) return fetch(request);
+  if (!self.navigator?.locks) return forward();
   // 取得を始める前に開いておく（取得中にログアウトで消されたら、消したキャッシュに書いて残さない）。
   const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
   keepAlive(withAttachmentImageLock(() => pruneExpiredAttachmentImages(cache)).catch(() => {}));
@@ -770,7 +773,7 @@ async function handleAttachmentImage(request, key, keepAlive) {
     !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
     (await isForgottenAttachmentImage(cache, key))
   )
-    return fetch(request);
+    return forward();
   const previous = await cache.match(key);
   if (previous && isFreshAttachmentImage(previous, Date.now())) return previous;
   const source = attachmentImageSource(request.url);
@@ -781,10 +784,10 @@ async function handleAttachmentImage(request, key, keepAlive) {
       ? await awaitAttachmentImageCorsProbe(pending)
       : await isNoCorsAttachmentImageSource(cache, source)
   )
-    return fetch(request);
+    return forward();
   // 印を読む間に、別の要求が判定を始めていたら、それを待つ。
   const started = attachmentImageCorsProbes.get(source);
-  if (started && (await awaitAttachmentImageCorsProbe(started))) return fetch(request);
+  if (started && (await awaitAttachmentImageCorsProbe(started))) return forward();
   let settleProbe = null;
   if (!attachmentImageCorsSources.has(source) && !attachmentImageCorsProbes.has(source))
     attachmentImageCorsProbes.set(
@@ -813,9 +816,9 @@ async function handleAttachmentImage(request, key, keepAlive) {
     let fallback;
     try {
       fallback = await fetch(request);
-    } catch (error) {
+    } catch {
       release();
-      throw error;
+      return Response.error();
     }
     const now = Date.now();
     attachmentImageNoCorsSources.set(source, now);

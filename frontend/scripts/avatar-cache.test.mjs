@@ -49,8 +49,16 @@ const noCorsFallbackGate = new Promise((resolve) => {
   releaseNoCorsFallback = resolve;
 });
 const largePicture = Buffer.alloc(3 * 1024 * 1024);
+// 応答を返さずに接続を切る（通信の失敗）添付。
+const brokenId = "12121212-1212-4212-8212-121212121212";
 const imageServer = http.createServer(async (request, response) => {
   imageRequests.push({ url: request.url, cookie: request.headers.cookie });
+  // 接続を使い回さない（使い回した接続が切れると、ブラウザーが同じ要求を自動で送り直すため）。
+  response.setHeader("Connection", "close");
+  if (request.url.includes(`/${brokenId}`)) {
+    request.socket.destroy();
+    return;
+  }
   if (request.url.includes("/33333333-3333-4333-8333-333333333333")) {
     // 2 MiB を超える原本（PNG の先頭に詰め物を足しても画像として読める）。
     response.setHeader("Content-Type", "image/png");
@@ -312,6 +320,15 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
+  // ストレージへそのまま送った要求が通信に失敗しても、SW は同じ要求を送り直さない
+  // （応答を返さずに接続を切る。ブラウザーが使い回した接続を送り直さないよう、接続は使い回さない）。
+  const brokenPath = `/bucket/attachments/11111111-1111-4111-8111-111111111111/${brokenId}`;
+  assert.equal(await loadImage(signed(brokenPath, "broken")), 0);
+  assert.equal(
+    requestsFor(brokenPath),
+    1,
+    "a forwarded request that fails on the network is not sent again",
+  );
   // ログイン中の印がなければ、覚えない。
   assert.equal(await loadAttachment("anonymous"), 96);
   await settle();
@@ -703,7 +720,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it, with a capped wait for a slow first attempt), size cap, logout race, old-tab refill, account-switch clear, logout of a former owner, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
+    "Attachment image SW: no resend of a failed forwarded request, re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight, a late /url response and after an account switch), no-CORS source (after a SW restart, in parallel and during the first fallback without waiting for it, with a capped wait for a slow first attempt), size cap, logout race, old-tab refill, account-switch clear, logout of a former owner, concurrent claims and no-Web-Locks fallbacks (page, page-only forget during a SW save, SW) passed.",
   );
 } finally {
   await browser.close();
