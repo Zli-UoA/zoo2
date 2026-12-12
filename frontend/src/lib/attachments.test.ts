@@ -12,6 +12,8 @@ import {
   groupAttachmentsByMessage,
   isInlineImage,
   mediaPreviewKind,
+  isBlockedAttachment,
+  replaceBidiControls,
   resolveAttachmentContentType,
   shouldRefreshAttachmentUrl,
 } from "./attachments";
@@ -158,5 +160,35 @@ describe("mediaPreviewKind", () => {
     for (const mime of ["image/svg+xml", "application/x-msdownload"]) {
       expect(mediaPreviewKind(mime)).toBeNull();
     }
+  });
+});
+
+describe("isBlockedAttachment", () => {
+  it("blocks executables by extension or type, ignoring tricks in the name", () => {
+    expect(isBlockedAttachment(file("setup.exe", "application/octet-stream"))).toBe(true);
+    expect(isBlockedAttachment(file("tools/RUN.SH", ""))).toBe(true);
+    expect(isBlockedAttachment(file("a.bin", "application/x-msdownload"))).toBe(true);
+    // 末尾の空白・ピリオドは Windows が無視する。U+202E で拡張子を偽装した名前も見抜く。
+    expect(isBlockedAttachment(file("setup.exe. ", ""))).toBe(true);
+    expect(isBlockedAttachment(file("report\u202Etxt.exe", ""))).toBe(true);
+    expect(isBlockedAttachment(file("notes.txt", "text/plain"))).toBe(false);
+    expect(isBlockedAttachment(file("archive.zip", "application/zip"))).toBe(false);
+  });
+  it("treats U+061C (Arabic letter mark) like the other bidi controls", () => {
+    expect(isBlockedAttachment(file("setup.exe\u061C", "application/octet-stream"))).toBe(true);
+    expect(replaceBidiControls("a\u061Cb")).toBe("a_b");
+  });
+  it("sees a blocked extension split by bidi controls", () => {
+    expect(isBlockedAttachment(file("setup.e\u202Axe", "application/octet-stream"))).toBe(true);
+    expect(isBlockedAttachment(file("setup.ex\u200Fe\u202E . ", ""))).toBe(true);
+  });
+  it("trims a long run of dots and spaces without rescanning it", () => {
+    const name = `a${". ".repeat(50_000)}b.txt`;
+    const started = performance.now();
+    expect(isBlockedAttachment(file(name, "text/plain"))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+  it("replaces bidi controls with underscores", () => {
+    expect(replaceBidiControls("a\u202Eb\u200Fc\u2066d")).toBe("a_b_c_d");
   });
 });
