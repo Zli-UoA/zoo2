@@ -250,7 +250,9 @@ private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntSta
     // 入力全体を確かめる。数字でなければ今の番号に戻し、範囲外なら 1〜総数に直した番号を欄に戻す。
     fun commit() {
         // 符号や小数点など、数字以外が混じる入力は無効として、今の番号に戻す。
-        val number = input.trim().takeIf { text -> text.isNotEmpty() && text.all(Char::isDigit) }?.toIntOrNull()
+        val number = input.trim().takeIf { text -> text.isNotEmpty() && text.all(Char::isDigit) }
+            // Int に収まらない数字は、総ページ数を超える値として扱う（最終ページへ補正する）。
+            ?.let { text -> text.toIntOrNull() ?: Int.MAX_VALUE }
         val page = (number ?: (current + 1)).coerceIn(1, count)
         input = page.toString()
         if (number != null) jump(page - 1)

@@ -223,6 +223,13 @@ class IosParityLayoutSamplesTest {
         ui.onNodeWithTag("document-page-number").performTextReplacement("-1")
         ui.onNodeWithTag("document-page-number").performImeAction()
         ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("2147483648")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("3")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("0")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("1").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("document-page-number").performTextReplacement("12345678x")
         ui.onNodeWithTag("document-page-number").performImeAction()
         ui.onNodeWithTag("document-page-number").assertTextEquals("1")
