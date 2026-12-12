@@ -37,42 +37,44 @@ export function LeftRail() {
   const meLabel = me ? me.display_name || me.user_name : (currentUserId ?? "?");
 
   return (
-    <RailNavigation
-      channelId={shell.selectedChannelId}
-      renderLogo={(logo) => (
-        <Dialog>
-          <DialogTrigger
-            aria-label={t("aboutZoo.title")}
-            title={t("aboutZoo.title")}
-            render={<Button size="icon" variant="ghost" className="size-11" />}
-          >
-            {logo}
-          </DialogTrigger>
-          <DialogContent>
-            <DialogTitle className="pr-8">{t("aboutZoo.title")}</DialogTitle>
-            <DialogDescription>{t("aboutZoo.version", { version })}</DialogDescription>
-          </DialogContent>
-        </Dialog>
-      )}
-      notifications={<NotificationsButton />}
-      catchUp={<CatchUpButton />}
-      apps={<AppDialogHost />}
-      update={<AppUpdateButton />}
-      onboarding={<OnboardingButton />}
-      account={
-        profileUrl ? (
-          <a
-            href={profileUrl}
-            aria-label={`${meLabel} - ${t("auth.profile")}`}
-            title={`${meLabel} - ${t("auth.profile")}`}
-            className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" />
-          </a>
-        ) : (
-          <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" title={meLabel} />
-        )
-      }
-    />
+    <>
+      <RailNavigation
+        channelId={shell.selectedChannelId}
+        renderLogo={(logo) => (
+          <Dialog>
+            <DialogTrigger
+              aria-label={t("aboutZoo.title")}
+              title={t("aboutZoo.title")}
+              render={<Button size="icon" variant="ghost" className="size-11" />}
+            >
+              {logo}
+            </DialogTrigger>
+            <DialogContent>
+              <DialogTitle className="pr-8">{t("aboutZoo.title")}</DialogTitle>
+              <DialogDescription>{t("aboutZoo.version", { version })}</DialogDescription>
+            </DialogContent>
+          </Dialog>
+        )}
+        notifications={<NotificationsButton />}
+        catchUp={<CatchUpButton />}
+        update={<AppUpdateButton />}
+        onboarding={<OnboardingButton />}
+        account={
+          profileUrl ? (
+            <a
+              href={profileUrl}
+              aria-label={`${meLabel} - ${t("auth.profile")}`}
+              title={`${meLabel} - ${t("auth.profile")}`}
+              className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" />
+            </a>
+          ) : (
+            <AppAvatar label={meLabel} src={me?.avatar_url} size="sm" title={meLabel} />
+          )
+        }
+      />
+      <AppDialogHost />
+    </>
   );
 }

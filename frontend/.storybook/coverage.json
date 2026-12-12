@@ -1250,7 +1250,7 @@
       "file": "src/components/chat/AppIdentity.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "AppMessageでBotアバター・著者名・APP表示を組み合わせて確認する。"
+      "reason": "AppMessage で Bot アバター・著者名・APP 表示、Pages/Shell の Startup と MobileStartup でアカウント情報の読込中に表示する人物アイコンを確認する。"
     },
     {
       "file": "src/components/chat/messages/RecentReactions.tsx",
@@ -1682,13 +1682,13 @@
       "file": "src/components/layout/RailNavigation.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
       "composed": true,
-      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+      "reason": "通常のレールは LeftRail、起動時に使えるリンクと無効な通知・キャッチアップへのリンクは Pages/Shell の Startup と MobileStartup で確認する。"
     },
     {
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
+      "reason": "Startup と MobileStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",

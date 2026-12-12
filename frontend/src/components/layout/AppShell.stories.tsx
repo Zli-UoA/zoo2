@@ -6,7 +6,7 @@ import { playForImplementation } from "../../../.storybook/play-for-implementati
 import { BubbleChatScreen } from "../chat/BubbleChatScreen";
 import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { storyCollections, storyNotifications } from "../../../.storybook/fixtures";
 import { ChannelScreen } from "../chat/ChannelScreen";
@@ -48,6 +48,21 @@ export const Startup: Story = {
     await expect(nav.querySelector('a[href="/home"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/"][aria-current="page"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/search"]')).toBeVisible();
+    await expect(nav.querySelector('[data-slot="skeleton"]')).not.toBeInTheDocument();
+    for (const name of ["通知", "未読キャッチアップ"]) {
+      const link = within(nav).getByRole("link", { name });
+      await expect(link).toHaveAttribute("aria-disabled", "true");
+      await expect(link).not.toHaveAttribute("href");
+      await expect(link.querySelector("svg")).toBeVisible();
+      await expect(link).toHaveTextContent(/^$/);
+    }
+    const tour = within(nav).getByRole("button", { name: "初期ツアーを開く" });
+    await expect(tour).toBeDisabled();
+    await expect(tour.querySelector("svg")).toBeVisible();
+    const avatar = nav.querySelector('[data-slot="avatar"]');
+    await expect(avatar).toBeVisible();
+    await expect(avatar).toHaveAttribute("aria-hidden", "true");
+    await expect(avatar?.querySelector('[data-slot="avatar-fallback"] svg')).toBeVisible();
   }),
 };
 

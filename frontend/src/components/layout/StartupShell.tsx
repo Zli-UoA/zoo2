@@ -3,7 +3,10 @@ import { useRouterState } from "@tanstack/react-router";
 
 import { isUuid } from "../../lib/api/path";
 import { markStartup } from "../../lib/pwa/startup-marks";
-import { Skeleton } from "../ui/skeleton";
+import { AppAvatar } from "../chat/AppIdentity";
+import { CatchUpRailLink } from "../chat/CatchUpButton";
+import { NotificationsRailLink } from "../chat/NotificationsButton";
+import { OnboardingButton } from "./OnboardingTour";
 import { RailNavigation } from "./RailNavigation";
 import { ShellSkeleton } from "./ShellSkeleton";
 
@@ -25,7 +28,6 @@ export function StartupShell() {
   }, []);
 
   const isIndex = pathname === "/";
-  const railSlot = <Skeleton aria-hidden="true" className="size-10 rounded-xl" />;
 
   return (
     <ShellSkeleton
@@ -34,11 +36,10 @@ export function StartupShell() {
         pathname === "/settings" ? null : (
           <RailNavigation
             channelId={channelId}
-            notifications={railSlot}
-            catchUp={railSlot}
-            apps={railSlot}
-            onboarding={railSlot}
-            account={<Skeleton aria-hidden="true" className="size-8 rounded-full" />}
+            notifications={<NotificationsRailLink />}
+            catchUp={<CatchUpRailLink />}
+            onboarding={<OnboardingButton disabled />}
+            account={<AppAvatar size="sm" aria-hidden />}
           />
         )
       }

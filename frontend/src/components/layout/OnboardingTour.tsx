@@ -199,16 +199,17 @@ export function OnboardingProvider({
   );
 }
 
-export function OnboardingButton() {
+export function OnboardingButton({ disabled = false }: { disabled?: boolean }) {
   const { t } = useTranslation();
   const start = useContext(TourContext);
-  if (!start) return null;
+  if (!start && !disabled) return null;
   return (
     <Button
       variant="ghost"
       size="icon"
       className="size-10"
-      onClick={start}
+      disabled={disabled}
+      onClick={start ?? undefined}
       aria-label={t("onboarding.replay")}
       title={t("onboarding.replay")}
     >

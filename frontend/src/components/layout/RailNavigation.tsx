@@ -14,26 +14,41 @@ import { useTranslation } from "react-i18next";
 import { Separator } from "../ui/separator";
 import { PaneHeader } from "./PaneHeader";
 
-function RailLink({
+export function RailLink({
   to,
   icon: Icon,
   label,
+  title = label,
   exact = false,
+  disabled,
+  unreadCount = 0,
 }: {
-  to: "/home" | "/" | "/search" | "/bubble" | "/realtime";
+  to: "/home" | "/" | "/search" | "/notifications" | "/catch-up" | "/bubble" | "/realtime";
   icon: LucideIcon;
   label: string;
+  title?: string;
   exact?: boolean;
+  disabled?: boolean;
+  unreadCount?: number;
 }) {
   return (
     <Link
       to={to}
       activeOptions={{ exact }}
+      disabled={disabled}
       aria-label={label}
-      title={label}
-      className="relative flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[status=active]:bg-brand-muted data-[status=active]:text-brand-muted-foreground"
+      title={title}
+      className="relative flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors outline-none not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[status=active]:bg-brand-muted data-[status=active]:text-brand-muted-foreground"
     >
       <Icon className="size-5" aria-hidden="true" />
+      {unreadCount > 0 ? (
+        <span
+          aria-hidden="true"
+          className="absolute -right-1 -top-1 rounded-full bg-destructive px-1 text-2xs text-white tabular-nums"
+        >
+          {unreadCount > 99 ? "99+" : unreadCount}
+        </span>
+      ) : null}
     </Link>
   );
 }
@@ -43,7 +58,6 @@ export function RailNavigation({
   renderLogo,
   notifications,
   catchUp,
-  apps,
   update,
   onboarding,
   account,
@@ -52,7 +66,6 @@ export function RailNavigation({
   renderLogo?: (logo: ReactNode) => ReactNode;
   notifications: ReactNode;
   catchUp: ReactNode;
-  apps: ReactNode;
   /** 新しい版があるときだけ出すアイコン。ツアーの上に置く。 */
   update?: ReactNode;
   onboarding: ReactNode;
@@ -76,7 +89,6 @@ export function RailNavigation({
       {notifications}
       {catchUp}
       <RailLink to="/bubble" icon={MessageCircleMoreIcon} label={t("bubbleChat.title")} exact />
-      {apps}
       {/* 同期の状態（/realtime）は開発時の確認用。本番ビルドでは出さない。 */}
       {import.meta.env.DEV ? (
         <RailLink to="/realtime" icon={ActivityIcon} label={t("sync.title")} exact />
