@@ -1814,6 +1814,11 @@ fn body_then_datetime_matches_datetime_alone() {
         "every day beginning tomorrow",
         "明日以降 毎日",
         "明日より毎日9時",
+        "毎日 夕方、9時",
+        "every morning at 8am and every evening at 6pm",
+        "毎朝7時と毎晩10時",
+        "毎日 朝7時と夕方6時",
+        "今夜 9時",
         "毎日9時 全3回",
         "tonight at 1am",
         "next friday",
@@ -2326,4 +2331,35 @@ fn range_then_message_then_datetime() {
         "2026-12-16 21:00",
         "勤務 月曜〜金曜の件",
     )]);
+}
+
+// ---------------------------------------------------------------- 8 回目のレビューで見つかった境界
+
+/// 区切り（と・、・,・and）を挟んで時刻を決める語を並べたら列挙。各項目は時間帯と時刻の並び全体
+/// （「every evening at 6pm」「夕方6時」）。区切りを挟まない時刻は、時間帯を修飾する（「今夜 9時」）。
+#[test]
+fn listed_items_are_whole_runs() {
+    let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
+    for input in [
+        "水やり 毎日 夕方、9時",
+        "水やり 今夜、9時",
+        "water every morning at 8am and every evening at 6pm",
+        "water every morning at 8am, every evening at 6pm",
+        "水やり 毎朝7時と毎晩10時",
+        "水やり 毎日 朝7時と夕方6時",
+        "水やり 毎日 朝7時、昼、夕方6時",
+        "水やり 毎日 夜、10時",
+        "call tonight, 9pm",
+        "water every day in the morning at 8am and in the evening at 6pm",
+        "water every morning at 8am & evening at 6pm",
+    ] {
+        assert_err_at(
+            "2026-12-16T08:00:00+09:00[Asia/Tokyo]",
+            &[(input, u.clone())],
+        );
+    }
+    assert_once(&[
+        ("水やり 今夜 9時", "2026-12-16 21:00", "水やり"),
+        ("水やり 夕方5時", "2026-12-16 17:00", "水やり"),
+    ]);
 }
