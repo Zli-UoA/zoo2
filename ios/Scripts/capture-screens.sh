@@ -33,7 +33,46 @@ udid="$(/usr/bin/xcrun simctl list devices available -j | node "$ios/Scripts/pic
 # simctl は既存の固定を読み出して戻せないため、撮影前に別の固定をしていた場合も、その固定ごと解除する。
 /usr/bin/xcrun simctl boot "$udid" 2>/dev/null || true
 /usr/bin/xcrun simctl bootstatus "$udid" -b
-trap '/usr/bin/xcrun simctl status_bar "$udid" clear || true' EXIT
+# 出力先の置き換えの段階（prepare: 画像を用意中、replace: 置き換え中、committed: 完了）と、その一時ディレクトリー。
+phase=""
+fresh=""
+backup=""
+# 置き換え中に止まったら、ファイルの状態から戻す（配列への記録に頼らないので、mv の直後に止まっても戻せる）。
+# fresh から消えた画像は出力先へ置いたものなので消し、backup にある元の画像を出力先へ戻す。
+restore_output() {
+  local name failed=0
+  for name in "${names[@]}"; do
+    if [[ ! -e "$fresh/$name.png" ]]; then
+      rm -f "$out/$name.png" || failed=1
+    fi
+    if [[ -e "$backup/$name.png" || -L "$backup/$name.png" ]]; then
+      mv -f "$backup/$name.png" "$out/$name.png" || failed=1
+    fi
+  done
+  rm -rf "$fresh"
+  if [[ "$failed" -eq 0 ]]; then
+    rm -rf "$backup"
+    echo "出力先の画像の置き換えを完了できなかったため、元の画像に戻しました。" >&2
+  else
+    echo "出力先の画像を元に戻すことに失敗しました。元の画像: $backup" >&2
+  fi
+}
+# 終了時（失敗・中断を含む）の後片付け。片付けの途中では、さらに中断されないようにシグナルを無視する。
+on_exit() {
+  local rc=$?
+  trap '' INT TERM HUP
+  case "$phase" in
+    prepare) rm -rf "$fresh" "$backup" ;;
+    replace) restore_output ;;
+  esac
+  /usr/bin/xcrun simctl status_bar "$udid" clear || true
+  exit "$rc"
+}
+trap on_exit EXIT
+# Ctrl-C・kill による中断でも、EXIT のトラップを通して片付ける。
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 /usr/bin/xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
   --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 
@@ -76,10 +115,11 @@ for name in "${names[@]}"; do
   fi
 done
 # 置き換えは 2 段階で行う。まず 8 枚すべてを出力先の一時ディレクトリーへコピーし、権限を整える。
-# ここで失敗しても、出力先の画像は変わらない。
+# ここで失敗・中断しても、出力先の画像は変わらない。
 # 次に、既存の画像（リンクならリンクそのもの）を退避ディレクトリーへ移してから新しい画像を置く。
-# 途中で失敗したら（変更禁止のフラグなど）、置いた画像を消して退避した画像を戻し、失敗前の一式に戻す。
+# 途中で失敗・中断したら（変更禁止のフラグ、Ctrl-C など）、終了時に restore_output で失敗前の一式に戻す。
 # どちらも出力先と同じディレクトリーの下に作るので、移動は名前の置き換えで済み、リンク先は書き換えない。
+phase=prepare
 fresh="$(mktemp -d "$out/.capture-new.XXXXXX")"
 backup="$(mktemp -d "$out/.capture-old.XXXXXX")"
 # 新しく作る画像の権限は、実行者の umask に従う。
@@ -92,41 +132,26 @@ for name in "${names[@]}"; do
     mode="$(stat -L -c %a "$dest" 2>/dev/null || stat -L -f %Lp "$dest")" || mode=""
   fi
   if [[ -z "$mode" ]] || ! cp "$stage/$name.png" "$fresh/$name.png" || ! chmod "$mode" "$fresh/$name.png"; then
-    rm -rf "$fresh" "$backup"
     echo "出力先に画像を用意できませんでした（${name}.png）。出力先は変えていません。" >&2
     exit 1
   fi
 done
 
-# 置き換えた画像の名前（戻すときに使う）。空の配列は macOS の bash 3.2 の set -u でも扱えるように展開する。
-moved=()
-placed=()
-restore() {
-  local name failed=0
-  for name in ${placed[@]+"${placed[@]}"}; do
-    rm -f "$out/$name.png" || failed=1
-  done
-  for name in ${moved[@]+"${moved[@]}"}; do
-    mv -f "$backup/$name.png" "$out/$name.png" || failed=1
-  done
-  rm -rf "$fresh"
-  if [[ "$failed" -eq 0 ]]; then
-    rmdir "$backup" 2>/dev/null || rm -rf "$backup"
-    echo "出力先の画像を置き換えられなかったため、元の画像に戻しました（${1}.png）。" >&2
-  else
-    echo "出力先の画像を置き換えられず、元に戻すことにも失敗しました（${1}.png）。元の画像: $backup" >&2
-  fi
-  exit 1
-}
+phase=replace
 for name in "${names[@]}"; do
   dest="$out/$name.png"
   if [[ -e "$dest" || -L "$dest" ]]; then
-    mv "$dest" "$backup/$name.png" || restore "$name"
-    moved+=("$name")
+    if ! mv "$dest" "$backup/$name.png"; then
+      echo "出力先の画像を退避できませんでした（${name}.png）。" >&2
+      exit 1
+    fi
   fi
-  mv "$fresh/$name.png" "$dest" || restore "$name"
-  placed+=("$name")
+  if ! mv "$fresh/$name.png" "$dest"; then
+    echo "出力先に画像を置けませんでした（${name}.png）。" >&2
+    exit 1
+  fi
 done
+phase=committed
 rm -rf "$fresh" "$backup"
 rm -rf "$stage"
 echo "撮影した画像: ${#names[@]} 枚（${out}）"
