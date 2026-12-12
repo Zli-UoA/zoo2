@@ -55,7 +55,7 @@ function htmlText(value: string) {
   return value
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<(?:br|\/p|\/div|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
+    .replace(/<[/!?a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, "")
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
         amp: "&",
@@ -80,9 +80,15 @@ function mailHtml(html: string | undefined) {
  * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
+function isHtmlDocument(text: string) {
+  // The opening tag alone can start a sentence such as "<html> タグを追加してください".
+  return (
+    /^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(text) &&
+    /<(?:head|body)\b|<\/html\s*>/i.test(text)
+  );
+}
 function mailBody(text: string | undefined, html: string | undefined) {
-  if (!html && text && /^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(text))
-    return { text: htmlText(text), html: text };
+  if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };
   return { text: text ?? htmlText(html ?? ""), html };
 }
 const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];

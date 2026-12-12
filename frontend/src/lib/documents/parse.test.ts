@@ -248,3 +248,17 @@ it("renders a text/plain mail body that is really an HTML document", async () =>
   );
   expect(plain.sections[0].html).toBeUndefined();
 });
+
+it("keeps prose that starts with an HTML tag name as text, and strips tags with > in attributes", async () => {
+  const parse = (body: string) =>
+    parseDocument(
+      new TextEncoder().encode(`Subject: s\r\nContent-Type: text/plain\r\n\r\n${body}`),
+      "m.eml",
+      "message/rfc822",
+    );
+  const prose = await parse("<html> タグを追加してください");
+  expect(prose.sections[0].html).toBeUndefined();
+  expect(prose.sections[0].text.trim()).toBe("<html> タグを追加してください");
+  const doc = await parse('<html><body><p title="A > B">結果</p></body></html>');
+  expect(doc.sections[0].text).toBe("結果");
+});
