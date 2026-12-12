@@ -299,6 +299,7 @@
       "file": "src/components/chat/CatchUpScreen.stories.tsx",
       "states": [
         "Default",
+        "SyncingWithSavedMessages",
         "AuthorWithoutUserRow",
         "LongUnread",
         "Empty",
@@ -591,6 +592,7 @@
       "states": [
         "Empty",
         "WithReplies",
+        "ScrollWithParent",
         "EncryptedRepliesAfterEncryption",
         "EncryptedRootAfterEncryption",
         "Archived",
@@ -657,6 +659,7 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "EnglishStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -684,6 +687,7 @@
         "Mobile",
         "UserAvatar",
         "ProfileWithoutUserRow",
+        "ProfileUnavailable",
         "AboutZoo",
         "AboutZooUnknownVersion",
         "UpdateAvailable",
@@ -692,7 +696,7 @@
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default", "Mobile", "Settings", "PrerenderedInEnglish"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
@@ -1149,6 +1153,7 @@
         "Thumbnail",
         "PDF",
         "MultiPagePDF",
+        "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
@@ -1250,7 +1255,7 @@
       "file": "src/components/chat/AppIdentity.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "AppMessageでBotアバター・著者名・APP表示を組み合わせて確認する。"
+      "reason": "AppMessage で Bot アバター・著者名・APP 表示、Pages/Shell の Startup と MobileStartup でアカウント情報の読込中に表示する人物アイコンを確認する。"
     },
     {
       "file": "src/components/chat/messages/RecentReactions.tsx",
@@ -1455,7 +1460,7 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示を確認する。"
+      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。上部バナーから本文への同期中表示の切り替えは CatchUpMessagePage.test.ts で確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
@@ -1670,7 +1675,7 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバターを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバター、ProfileUnavailable でプロフィールが取得できない場合の人物アイコンを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
@@ -1682,17 +1687,18 @@
       "file": "src/components/layout/RailNavigation.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
       "composed": true,
-      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+      "reason": "通常のレールは LeftRail、認証確認中は Pages/Skeleton、認証後のデータ準備中は Pages/Shell の Startup・MobileStartup・EnglishStartup で確認する。"
     },
     {
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
+      "reason": "Startup・MobileStartup・EnglishStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
-      "story": "src/components/layout/ShellSkeleton.stories.tsx"
+      "story": "src/components/layout/ShellSkeleton.stories.tsx",
+      "reason": "Default と Mobile で認証確認中のレール、Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定を確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",
@@ -2089,14 +2095,14 @@
       "file": "src/components/ui/document-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。",
+      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。HTML添付とメールのHTML本文は、sandbox付きの「表示」とテキスト／ソースの切り替えをブラウザーテストで確認する。",
       "checks": ["src/components/ui/document-preview.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプを確認する。",
+      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
       "checks": [
         "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",
