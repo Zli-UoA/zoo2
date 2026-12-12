@@ -31,8 +31,9 @@ pub const ENCRYPTED_COMMANDS: &str =
 const ENCRYPTED_SHORTCUTS: &str = "暗号化チャンネルでは App のショートカットを使えません";
 /// 名前で実行したコマンドが 404 で、普通の投稿に切り替えるまでに、チャンネルが暗号化された。
 const ENCRYPTED_FALLBACK: &str = "チャンネルが暗号化されたため、平文では送りませんでした。もう一度送ると、本文として暗号化して送ります";
-/// 平文のときに書き始めたコマンドを、暗号化されたチャンネルで送ろうとした。一度止めて案内する。
-pub const ENCRYPTED_COMMAND_CONFIRM: &str = "チャンネルが暗号化されたため、App のコマンドは使えません。もう一度送ると、本文として暗号化してチャンネルに投稿します";
+/// 暗号化チャンネルで、確認していないコマンドの形の本文を送ろうとした（平文のときに書き始めた・貼り付けた・
+/// 補完の案内を出しきれなかった）。一度止めて案内する。
+pub const ENCRYPTED_COMMAND_CONFIRM: &str = "暗号化チャンネルのため App には送りません。もう一度 Enter で、本文としてチャンネルに投稿します";
 /// チャンネルの行がない・暗号化チャンネルの記録を読めないあいだの案内（送信も止めている）。
 const CHECKING_ENCRYPTION: &str =
     "チャンネルの暗号化を確かめています。少し待ってからやり直してください";
@@ -116,8 +117,56 @@ impl EncryptedCommandWarning {
     }
 }
 
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿する前の確認の状態。App 宛てのつもりの引数を、
+/// 投稿先を見せないままチャンネルに投稿しない。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EncryptedCommandState {
+    /// 暗号化チャンネルで、`/` から 1 文字ずつ書き始めた下書きのチャンネル。補完の案内を見せただけで
+    /// 確認済みにできるのは、この下書きだけ（平文のときに書き始めたもの・貼り付けたものは、送信を一度
+    /// 止めて案内する）。
+    pub typed: Option<String>,
+    /// 送信を止めて出した案内と、その通知の文面。描画で通知を最後まで出せたら確認済みにする。
+    pub pending: Option<(EncryptedCommandWarning, String)>,
+    /// 確認済み。次の送信で、本文として暗号化して投稿する。
+    pub confirmed: Option<EncryptedCommandWarning>,
+}
+
+impl EncryptedCommandState {
+    /// チャンネルが変わったか、本文のコマンドの語が変わったら、案内し直す。
+    fn retain(&mut self, current: Option<&str>, content: &str) {
+        let token = command_token(content);
+        let keep = |w: &EncryptedCommandWarning| {
+            current == Some(w.channel_id.as_str()) && token == Some(w.token.as_str())
+        };
+        if self.confirmed.as_ref().is_some_and(|w| !keep(w)) {
+            self.confirmed = None;
+        }
+        if self.pending.as_ref().is_some_and(|(w, _)| !keep(w)) {
+            self.pending = None;
+        }
+        if self
+            .typed
+            .as_deref()
+            .is_some_and(|channel_id| current != Some(channel_id) || token.is_none())
+        {
+            self.typed = None;
+        }
+    }
+
+    /// 送信を止めて出した案内を、描画で最後まで出せた。
+    pub fn shown(&mut self, notice: &str) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, text)| text == notice)
+        {
+            self.confirmed = self.pending.take().map(|(warning, _)| warning);
+        }
+    }
+}
+
 /// 本文の先頭のコマンドの語（`/名前`。Web と同じ空白を除いてから見る）。
-fn command_token(content: &str) -> Option<&str> {
+pub(super) fn command_token(content: &str) -> Option<&str> {
     let content = trim_like_web(content);
     content
         .starts_with('/')
@@ -132,10 +181,11 @@ pub struct CommandChoice {
 }
 
 impl CommandChoice {
-    /// 本文がまだこのコマンドか（`/名前` だけか、`/名前 ` で始まる。Web の `Composer` と同じ判定）。
+    /// 本文がまだこのコマンドか。送るときのコマンドの解析（[`parse_app_command`]。前後の空白を除き、
+    /// 名前のあとは空白で区切る）と同じ名前になるかで見る（先頭に空白を入れただけで、選んだ App を
+    /// 外して名前での実行にしない）。
     fn matches(&self, content: &str) -> bool {
-        let token = format!("/{}", self.command.name);
-        content == token || content.starts_with(&format!("{token} "))
+        parse_app_command(content).is_some_and(|(name, _)| name == self.command.name)
     }
 }
 
@@ -152,6 +202,8 @@ pub struct ShortcutPicker {
     pub fully_shown: Option<usize>,
     /// 全文を確かめる画面を出している。値は操作名のスクロール位置。
     pub confirming: Option<usize>,
+    /// 全文を確かめる画面で、末尾まで出せた（描画が書く）。それまでは Enter で実行しない。
+    pub confirm_read: bool,
 }
 
 impl ShortcutPicker {
@@ -166,6 +218,7 @@ impl ShortcutPicker {
             index,
             fully_shown: None,
             confirming: None,
+            confirm_read: false,
         }
     }
 }
@@ -191,7 +244,8 @@ pub fn insert_command(lines: &[String], col: usize, name: &str) -> (Vec<String>,
     let after: String = first
         .chars()
         .skip(col)
-        .skip_while(|&c| !(c.is_whitespace() || ".,!?<>()[]{}「」『』、。！？".contains(c)))
+        // 名前の区切りは、送るときのコマンドの解析と同じ空白（U+FEFF を含む）か、句読点・括弧。
+        .skip_while(|&c| !(is_web_whitespace(c) || ".,!?<>()[]{}「」『』、。！？".contains(c)))
         .collect();
     let token = format!("/{name}");
     let spacing = if after.starts_with(' ') { "" } else { " " };
@@ -318,9 +372,14 @@ impl App {
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL);
+        // 送信と同じ Enter（`Ctrl+Enter` を含む。`Shift`・`Alt` 付きは改行）。
+        let enter = key.code == KeyCode::Enter
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
         match key.code {
             // 読み込み中の Enter は送らない（書きかけの `/名前` を投稿しない）。Esc で閉じれば送れる。
-            KeyCode::Enter if plain && menu.listing == Listing::Loading => {
+            KeyCode::Enter if enter && menu.listing == Listing::Loading => {
                 self.notify("コマンドを読み込んでいます。送るときは Esc で補完を閉じてから Enter を押してください");
             }
             KeyCode::Esc => {
@@ -337,7 +396,7 @@ impl App {
             KeyCode::Char('p') if count > 0 && key.modifiers == KeyModifiers::CONTROL => {
                 menu.index = menu.index.saturating_sub(1)
             }
-            KeyCode::Tab | KeyCode::Enter if count > 0 && plain => {
+            KeyCode::Tab | KeyCode::Enter if count > 0 && (plain || enter) => {
                 let command = menu.selected().cloned().expect("count > 0");
                 let channel_id = menu.channel_id.clone();
                 self.complete_command(CommandChoice {
@@ -404,16 +463,8 @@ impl App {
         // 暗号化の案内は、案内したときに書いていたコマンドにだけ効かせる。コマンドを消したか、別の
         // コマンドに書き換えたか、別のチャンネルへ移ったら、次のコマンドでは案内し直す（貼り付け・
         // 入力欄の置き換えなど、1 文字ずつの入力のほかで本文が変わったときは、呼び出し側で消す）。
-        if self
-            .encrypted_command_warned
-            .as_ref()
-            .is_some_and(|warning| {
-                self.current.as_deref() != Some(warning.channel_id.as_str())
-                    || command_token(&content) != Some(warning.token.as_str())
-            })
-        {
-            self.encrypted_command_warned = None;
-        }
+        self.encrypted_command
+            .retain(self.current.as_deref(), &content);
     }
 
     /// 補完で選んだ App。本文がまだそのコマンドで、選んだチャンネルにいるなら、App を指定して実行する
@@ -472,7 +523,10 @@ impl App {
             };
             match result {
                 Ok(_) => {
-                    let _ = tx.send(AppEvent::Notice(format!("/{name} を実行しました")));
+                    let _ = tx.send(AppEvent::Notice(format!(
+                        "{} を実行しました",
+                        short_command(&name)
+                    )));
                 }
                 Err(err)
                     if choice.is_none()
@@ -518,13 +572,16 @@ impl App {
                 command: None,
                 reason: Some(reason.to_owned()),
             });
-            // 本文として投稿することは、この案内で見せた（入力欄に戻せたときだけ。保存した下書きは、
-            // 戻して送るときに案内し直す）。
+            // 本文として投稿することは、この案内で見せる（入力欄に戻せたときだけ。保存した下書きは、
+            // 戻して送るときに案内し直す）。描画で案内を最後まで出せたら、次の送信で投稿する。
             if reason == ENCRYPTED_FALLBACK
                 && self.current.as_deref() == Some(channel_id.as_str())
                 && self.composer.lines().join("\n") == content
+                && let Some((notice, _)) = &self.notice
             {
-                self.encrypted_command_warned = EncryptedCommandWarning::new(&channel_id, &content);
+                self.encrypted_command.pending =
+                    EncryptedCommandWarning::new(&channel_id, &content)
+                        .map(|warning| (warning, notice.clone()));
             }
             return;
         }
@@ -564,6 +621,7 @@ impl App {
             index: 0,
             fully_shown: None,
             confirming: None,
+            confirm_read: false,
         });
     }
 
@@ -580,11 +638,13 @@ impl App {
                 KeyCode::Char('k') | KeyCode::Up => {
                     picker.confirming = Some(scroll.saturating_sub(1))
                 }
-                KeyCode::Enter if count > 0 => {
+                KeyCode::Enter if count > 0 && picker.confirm_read => {
                     picker.fully_shown = Some(picker.index);
                     picker.confirming = None;
                     return self.on_shortcuts_key(key, picker);
                 }
+                // 末尾をまだ出していなければ、実行せずに続きを出す。
+                KeyCode::Enter => picker.confirming = Some(scroll + 1),
                 _ => {}
             }
             self.mode = Mode::Shortcuts(picker);
@@ -600,6 +660,7 @@ impl App {
             // 取り違えない）。
             KeyCode::Enter if count > 0 && picker.fully_shown != Some(picker.index) => {
                 picker.confirming = Some(0);
+                picker.confirm_read = false;
             }
             KeyCode::Char('j') | KeyCode::Down if count > 0 => {
                 picker.index = (picker.index + 1).min(count - 1)
@@ -738,25 +799,45 @@ fn not_sent_reason(what: &str, not_sent: &NotSent) -> String {
 /// コマンドの応答を受け取れなかったときの理由。狭い端末の状態欄でも、下書きの戻し方と一緒に読める
 /// 長さにする。
 pub(in crate::ui) fn uncertain_reason(name: &str) -> String {
-    format!("/{name} の応答を受け取れず、実行されたかもしれません")
+    format!(
+        "{} の応答を受け取れず、実行されたかもしれません",
+        short_command(name)
+    )
+}
+
+/// 通知に出すコマンド名（`/名前`）。名前は 48 文字まであるので、狭い端末の状態欄で、実行されたかの
+/// 案内や下書きの戻し方を押し出さないように、長ければ先頭だけにする（入力欄・下書きには全文が残る）。
+fn short_command(name: &str) -> String {
+    const MAX: usize = 10;
+    if name.chars().count() <= MAX {
+        format!("/{name}")
+    } else {
+        format!("/{}…", name.chars().take(MAX - 1).collect::<String>())
+    }
 }
 
 /// コマンドの失敗の理由。下書きを戻す案内は、戻した先（入力欄か保存）に合わせて `RestoreDraft` で足す。
 fn command_failure_reason(name: &str, err: &anyhow::Error) -> String {
     if let Some(not_sent) = err.downcast_ref::<NotSent>() {
-        return not_sent_reason(&format!("/{name}"), not_sent);
+        return not_sent_reason(&short_command(name), not_sent);
     }
     if is_uncertain(err) {
         return uncertain_reason(name);
     }
     match ApiError::status_of(err) {
         Some(reqwest::StatusCode::CONFLICT) => {
-            format!("/{name} は複数の App にあります。/ の補完で App を選んでから実行してください")
+            format!(
+                "{} は複数の App にあります。/ の補完で App を選んでから実行してください",
+                short_command(name)
+            )
         }
         Some(reqwest::StatusCode::NOT_FOUND) => {
-            format!("このチャンネルでは、選んだ App の /{name} を使えません")
+            format!(
+                "このチャンネルでは、選んだ App の {} を使えません",
+                short_command(name)
+            )
         }
-        _ => format!("/{name} を実行できませんでした: {err}"),
+        _ => format!("{} を実行できませんでした: {err}", short_command(name)),
     }
 }
 
@@ -812,6 +893,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn insert_stops_the_name_at_a_web_whitespace() {
+        // U+FEFF は送るときの解析で区切りなので、そのあとの引数を名前として消さない。
+        assert_eq!(
+            insert_command(&lines("/re\u{feff}first second"), 3, "remind"),
+            (lines("/remind \u{feff}first second"), (0, 8))
+        );
+    }
+
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent {
             code,
@@ -819,6 +909,15 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         })
+    }
+
+    /// 描画する（描画が書く状態を確かめるため）。
+    fn render(app: &mut App) {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::view::draw(frame, app))
+            .unwrap();
     }
 
     fn type_text(app: &mut App, text: &str) {
@@ -1105,6 +1204,8 @@ mod tests {
         };
         assert_eq!(picker.confirming, Some(0));
         assert!(requests(&server).await.iter().all(|(m, _, _)| m == "GET"));
+        // 確かめる画面を描画して、末尾まで出せたら Enter で実行する。
+        render(&mut app);
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         let AppEvent::Notice(notice) = next_event(&mut rx).await else {
@@ -1233,7 +1334,7 @@ mod tests {
         assert!(menu.began_plain);
         app.on_terminal_event(key(KeyCode::Tab));
         assert!(app.command_choice.is_none());
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
     }
 
     #[tokio::test]
@@ -1244,62 +1345,123 @@ mod tests {
         channel(&mut app, "c1", true);
         type_text(&mut app, "/");
         // 補完の案内を最後まで出した（描画が記録する）。
-        app.encrypted_command_warned = warn("/");
+        app.encrypted_command.confirmed = warn("/");
         // `/` を消したら、案内は次のコマンドに引き継がない。
         app.on_terminal_event(key(KeyCode::Backspace));
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         // 案内したコマンドに引数を書き足すあいだは、案内を保つ。
         type_text(&mut app, "/help");
-        app.encrypted_command_warned = warn("/help");
+        app.encrypted_command.confirmed = warn("/help");
         type_text(&mut app, " 使い方");
-        assert_eq!(app.encrypted_command_warned, warn("/help"));
+        assert_eq!(app.encrypted_command.confirmed, warn("/help"));
         // 全体を選んで別のコマンドを貼り付けたら（キャレットは引数の末尾で、補完は開かない）、最初の
         // Enter では投稿しない。
         app.composer.select_all();
         app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
         assert!(app.command_menu.is_none(), "キャレットは引数の末尾");
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
         // 同じコマンドでも、先頭を含めて貼り付けで置き換えたら案内し直す。
         app.composer.select_all();
         app.on_terminal_event(Event::Paste("/remind 別の予定".into()));
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         // 入力欄のコピー（`Ctrl+Y`）で、同じ名前のコマンドに置き換えても引き継がない。
         app.replace_composer(super::super::new_composer());
         app.composer.set_yank_text("/remind 秘密の予定");
         type_text(&mut app, "/remind");
-        app.encrypted_command_warned = warn("/remind");
+        app.encrypted_command.confirmed = warn("/remind");
         app.composer.select_all();
         app.on_terminal_event(Event::Key(KeyEvent::new(
             KeyCode::Char('y'),
             KeyModifiers::CONTROL,
         )));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
         // 先頭に空白のある下書きで、`/` から末尾までを貼り付けで置き換えても引き継がない。
         app.replace_composer(super::super::new_composer());
         type_text(&mut app, " /remind");
-        app.encrypted_command_warned = warn(" /remind");
+        app.encrypted_command.confirmed = warn(" /remind");
         app.on_terminal_event(Event::Paste(" 秘密".into()));
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         // 通常の本文を送ったあと（入力欄の置き換え）にも引き継がない。
-        app.encrypted_command_warned = warn("/remind");
+        app.encrypted_command.confirmed = warn("/remind");
         app.replace_composer(super::super::new_composer());
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         app.on_terminal_event(Event::Paste("/remind 秘密の予定".into()));
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の予定"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
         // 別のチャンネルへ移っても引き継がない。
-        app.encrypted_command_warned = warn("/remind");
+        app.encrypted_command.confirmed = warn("/remind");
         app.current = Some("c2".into());
         app.drop_stale_command_choice();
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_notice_needs_a_command_typed_after_encryption() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        // 平文のときに書き始め、補完が閉じたあとに暗号化された。
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/remind メモ");
+        if let Ok(Some(AppEvent::AppCommands { generation, result })) =
+            tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
+        {
+            app.on_app_commands(generation, result);
+        }
+        encrypt(&mut app, "c1");
+        // キャレットを名前に戻して補完を開き直し、案内を出しても、確認済みにしない。
+        app.on_terminal_event(key(KeyCode::Home));
+        app.on_terminal_event(key(KeyCode::Right));
+        app.on_terminal_event(key(KeyCode::Right));
+        app.sync_command_menu();
+        assert_eq!(
+            app.command_menu.as_ref().unwrap().listing,
+            Listing::Unavailable(ENCRYPTED_COMMANDS)
+        );
+        render(&mut app);
+        assert!(app.encrypted_command.typed.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
+        // 暗号化チャンネルで `/` から書き始めたら、補完の案内で確認済みにできる。
+        app.replace_composer(super::super::new_composer());
+        type_text(&mut app, "/re");
+        assert_eq!(app.encrypted_command.typed.as_deref(), Some("c1"));
+        render(&mut app);
+        assert_eq!(
+            app.encrypted_command.confirmed,
+            EncryptedCommandWarning::new("c1", "/re")
+        );
+        // 選択した範囲の削除は 1 文字ずつの削除ではないので、案内し直す。
+        type_text(&mut app, "mind 古い引数");
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::WordBack);
+        app.on_terminal_event(key(KeyCode::Backspace));
+        assert!(app.encrypted_command.confirmed.is_none());
+        assert!(app.encrypted_command.typed.is_none());
+        // 別のチャンネルへ移ったら、戻っても案内し直す。
+        app.replace_composer(super::super::new_composer());
+        type_text(&mut app, "/re");
+        render(&mut app);
+        assert!(app.encrypted_command.confirmed.is_some());
+        app.on_terminal_event(key(KeyCode::Esc));
+        upsert_rows(
+            &mut app,
+            ShapeId::Channels,
+            &[(
+                "c2",
+                json!({"id": "c2", "channel_name": "random", "is_private": "f",
+                       "encrypted": "f"}),
+            )],
+        );
+        app.open_channel("c2".into());
+        assert_eq!(app.encrypted_command, Default::default());
     }
 
     #[tokio::test]
@@ -1323,10 +1485,21 @@ mod tests {
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
         assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
-        // もう一度送ると、本文として暗号化して送る（App には送らない）。
+        // 案内を描画で最後まで出せないあいだは、もう一度送っても投稿しない。
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 8)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::view::draw(frame, &mut app))
+            .unwrap();
+        assert!(app.encrypted_command.confirmed.is_none());
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        // 案内を最後まで出せたら、もう一度送ると、本文として暗号化して送る（App には送らない）。
+        render(&mut app);
         app.on_terminal_event(key(KeyCode::Enter));
         assert_ne!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
-        assert!(app.encrypted_command_warned.is_none());
+        assert!(app.encrypted_command.confirmed.is_none());
         tokio::time::sleep(Duration::from_millis(100)).await;
         let sent = requests(&server).await;
         assert!(
@@ -1380,6 +1553,46 @@ mod tests {
             },
         });
         assert!(app.take_command_choice("/remind x").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_leading_space_keeps_the_chosen_app() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        choose_zoo_bot_remind(&mut app, &mut rx).await;
+        type_text(&mut app, "明日");
+        // 先頭に空白を入れても、送るときの解析では同じコマンドなので、選んだ App を外さない。
+        app.on_terminal_event(key(KeyCode::Home));
+        type_text(&mut app, " ");
+        assert_eq!(app.composer.lines(), [" /remind 明日"]);
+        assert!(app.command_choice.is_some());
+        assert!(app.take_command_choice(" /remind 明日").is_some());
+    }
+
+    #[tokio::test]
+    async fn ctrl_enter_while_loading_does_not_send() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/commands"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(commands_body())
+                    .set_delay(Duration::from_secs(30)),
+            )
+            .mount(&server)
+            .await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/rem");
+        assert_eq!(app.command_menu.as_ref().unwrap().listing, Listing::Loading);
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.composer.lines(), ["/rem"]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(requests(&server).await.iter().all(|(m, _, _)| m == "GET"));
     }
 
     #[tokio::test]
@@ -1626,7 +1839,16 @@ mod tests {
         );
         // この案内で本文として投稿することを見せたので、もう一度の送信で投稿する。
         assert_eq!(
-            app.encrypted_command_warned,
+            app.encrypted_command
+                .pending
+                .as_ref()
+                .map(|(w, _)| w.clone()),
+            EncryptedCommandWarning::new("c1", "/shrug やれやれ")
+        );
+        // 描画で案内を最後まで出せたら、確認済みにする。
+        render(&mut app);
+        assert_eq!(
+            app.encrypted_command.confirmed,
             EncryptedCommandWarning::new("c1", "/shrug やれやれ")
         );
     }

@@ -406,7 +406,7 @@ pub struct App {
     command_choice: Option<commands::CommandChoice>,
     /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内したチャンネル（補完の案内か、
     /// 送信を一度止めた案内）。案内せずに、App 宛てのつもりの引数をチャンネルに投稿しない。
-    pub(super) encrypted_command_warned: Option<commands::EncryptedCommandWarning>,
+    pub(super) encrypted_command: commands::EncryptedCommandState,
     /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
     app_listing: Option<JoinHandle<()>>,
     /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
@@ -556,7 +556,7 @@ impl App {
             command_menu: None,
             command_generation: 0,
             command_choice: None,
-            encrypted_command_warned: None,
+            encrypted_command: Default::default(),
             app_listing: None,
             fixed_app_context: None,
             composer_scroll: (0, 0),
@@ -2155,7 +2155,9 @@ impl App {
     fn on_insert_key(&mut self, key: KeyEvent) {
         // 1 文字ずつの入力と削除のほかで本文が変わったら（`Ctrl+Y` の貼り付け・取り消し・やり直し・
         // 書式・Enter の改行など）、前に見せた暗号化の案内は効かせない（送るときに案内し直す）。
+        // 選択範囲の削除・置き換えも 1 文字ずつの入力とはみなさない。
         let typing = !self.format_bar
+            && !self.composer.is_selecting()
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -2163,11 +2165,23 @@ impl App {
                 key.code,
                 KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
             );
-        let before = (!typing && self.encrypted_command_warned.is_some())
-            .then(|| self.composer.lines().to_vec());
+        let before = self.composer.lines().join("\n");
         self.on_insert_key_inner(key);
-        if before.is_some_and(|before| before != self.composer.lines()) {
-            self.encrypted_command_warned = None;
+        let after = self.composer.lines().join("\n");
+        if before == after {
+            return;
+        }
+        if !typing {
+            self.encrypted_command = Default::default();
+            return;
+        }
+        // 暗号化チャンネルで、`/` から 1 文字ずつ書き始めた（補完の案内で確認済みにできる）。
+        if let Some(channel_id) = self.current.clone()
+            && commands::command_token(&before).is_none()
+            && commands::command_token(&after).is_some()
+            && self.channel_encryption(&channel_id) == ChannelEncryption::Encrypted
+        {
+            self.encrypted_command.typed = Some(channel_id);
         }
     }
 
@@ -2403,7 +2417,7 @@ impl App {
         self.composer = composer;
         self.format_undo = None;
         self.format_redo = None;
-        self.encrypted_command_warned = None;
+        self.encrypted_command = Default::default();
         self.drop_stale_command_choice();
     }
 
@@ -2434,7 +2448,7 @@ impl App {
         }
         // 貼り付けたら、前に見せた暗号化の案内は効かせない（貼り付けた本文がコマンドなら、最初の送信で
         // 案内し直す）。
-        self.encrypted_command_warned = None;
+        self.encrypted_command = Default::default();
         // 端末によっては改行を CR だけで送ってくる。
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.composer.insert_str(text) {
@@ -3500,8 +3514,9 @@ impl App {
             self.scroll = 0;
             self.thread = None;
             self.pending_link = None;
-            // 補完で選んだ App は、選んだチャンネルのもの。
+            // 補完で選んだ App と暗号化の案内は、そのチャンネルのもの。
             self.command_choice = None;
+            self.encrypted_command = Default::default();
             // 編集中の本文は元のメッセージのものなので、別のチャンネルへは持ち越さない。
             if matches!(self.target, Target::Edit(_)) {
                 self.replace_composer(new_composer());
@@ -4088,9 +4103,11 @@ impl App {
             self.command_choice = None;
             // 平文のときに書き始めたコマンドかもしれない。暗号化されたことを見せる前に、App 宛ての
             // つもりの引数をチャンネルに投稿しない（下書きは残し、もう一度送れば投稿する）。
+            // 案内は、描画で最後まで出せたときに確認済みにする（狭い画面で切れた案内では投稿しない）。
             let warning = commands::EncryptedCommandWarning::new(&channel_id, &content);
-            if self.encrypted_command_warned.take() != warning {
-                self.encrypted_command_warned = warning;
+            if warning.is_none() || self.encrypted_command.confirmed.take() != warning {
+                self.encrypted_command.pending = warning
+                    .map(|warning| (warning, commands::ENCRYPTED_COMMAND_CONFIRM.to_owned()));
                 self.notify(commands::ENCRYPTED_COMMAND_CONFIRM);
                 return;
             }
