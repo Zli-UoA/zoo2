@@ -4045,3 +4045,84 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     assert_eq!(status, StatusCode::OK, "{v}");
     Ok(())
 }
+
+/// Two requests with the same post ID race for the last use of an event context: the one that waits on the
+/// use counter and then hits the limit hands back the post the other one stored (the app may have lost the
+/// first answer), while a new post on the same event is still refused.
+#[tokio::test]
+async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, installation, access, public, command) =
+        unjoined_app(&router, &state, &owner, "Last use bot").await?;
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let delivery = sql(
+        &state,
+        "SELECT json_build_object('id',id)::text FROM app_deliveries WHERE installation_id=$1 AND event_id=$2",
+        &[&installation, &event],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Two of the three uses are gone.
+    sql(
+        &state,
+        "INSERT INTO app_context_uses(delivery_id,uses) VALUES($1,2) RETURNING '{}'::text",
+        &[&delivery],
+    )
+    .await?;
+    // Hold the counter so that both requests pass the stored-post check and then wait on it.
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM app_context_uses WHERE delivery_id=$1 FOR UPDATE",
+        &[&delivery],
+    )
+    .await?;
+    let id = Uuid::new_v4().to_string();
+    let body = json!({"id":id,"channel_id":public,"content":"once","context":{"event_id":event}});
+    let send = || {
+        let router = router.clone();
+        let access = access.clone();
+        let body = body.clone();
+        tokio::spawn(
+            async move { req(&router, "POST", "/api/apps/v1/messages", &access, body).await },
+        )
+    };
+    let (a, b) = (send(), send());
+    let mut waiting = 0;
+    for _ in 0..100 {
+        let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO app_context_uses%'",&[]).await?;
+        waiting = rows[0]["n"].as_i64().unwrap_or(0);
+        if waiting >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 2, "both requests should wait on the use counter");
+    hold.commit().await?;
+    let (a, b) = (a.await?, b.await?);
+    for (status, v) in [&a, &b] {
+        assert_eq!(*status, StatusCode::OK, "{a:?} {b:?}");
+        assert_eq!(v["data"]["id"], id.as_str(), "{v}");
+    }
+    let row = sql(&state,"SELECT json_build_object('posts',(SELECT count(*) FROM messages WHERE id=$1),'uses',(SELECT uses FROM app_context_uses WHERE delivery_id=$2))::text",&[&id,&delivery]).await?;
+    assert_eq!(row[0], json!({"posts":1,"uses":3}));
+    // A new post (another ID) on the same event is still the fourth use.
+    let (status, v) = req(&router,"POST","/api/apps/v1/messages",&access,json!({"id":Uuid::new_v4(),"channel_id":public,"content":"again","context":{"event_id":event}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(code(&v), "APP_CONTEXT_LIMIT", "{v}");
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}
