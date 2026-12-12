@@ -21,6 +21,7 @@ import {
 import { useE2ee } from "../../../lib/e2ee/e2ee-context";
 import { useCollections } from "../../../lib/electric/collections-context";
 import type { AttachmentRow } from "../../../lib/electric/types";
+import { MAX_PREVIEW_BYTES } from "../../../lib/documents/types";
 import { DownloadProgressButton } from "../../desktop/DownloadProgressButton";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { MediaPreview } from "../../ui/media-preview";
@@ -116,16 +117,24 @@ export function useEncryptedAttachmentSource(): EncryptedAttachmentSource {
   }, [override, worker, client, config]);
 }
 
-type DecryptedState = { status: "loading" } | { status: "ready"; blob: Blob } | { status: "error" };
+type DecryptedState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; blob: Blob }
+  | { status: "error" };
 
-/** 添付を復号する。キャッシュにあればすぐに返す。 */
-function useDecryptedAttachment(info: AttachmentInfo) {
+/**
+ * 添付を復号する。キャッシュにあればすぐに返す。`enabled` が false の間は、キャッシュにないものを取得しない
+ * （PDF・文書・動画・音声は、利用者がプレビューを開くまで取得しない。docs/media-previews.md）。
+ */
+function useDecryptedAttachment(info: AttachmentInfo, enabled = true) {
   const source = useEncryptedAttachmentSource();
   const key = decryptedAttachmentCacheKey(info);
   const [state, setState] = useState<DecryptedState>(() => {
     const cached = source.peek(info);
     if (cached) return { status: "ready", blob: cached };
-    return source.failed(info) ? { status: "error" } : { status: "loading" };
+    if (source.failed(info)) return { status: "error" };
+    return { status: enabled ? "loading" : "idle" };
   });
   const [attempt, setAttempt] = useState(0);
 
@@ -138,6 +147,10 @@ function useDecryptedAttachment(info: AttachmentInfo) {
     // 復号できなかった添付は、再試行を押すまで取り直さない。
     if (attempt === 0 && source.failed(info)) {
       setState({ status: "error" });
+      return;
+    }
+    if (!enabled) {
+      setState({ status: "idle" });
       return;
     }
     let cancelled = false;
@@ -155,7 +168,7 @@ function useDecryptedAttachment(info: AttachmentInfo) {
     };
     // `info` は描画のたびに作り直されることがあるので、中身（キー）が変わったときだけ取り直す。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, key, attempt]);
+  }, [source, key, attempt, enabled]);
 
   const blob = state.status === "ready" ? state.blob : null;
   const url = useObjectUrl(blob);
@@ -178,6 +191,13 @@ function useObjectUrl(blob: Blob | null): string | null {
     return () => URL.revokeObjectURL(objectUrl);
   }, [blob]);
   return url;
+}
+
+/** 上限を超える PDF・文書は、取得や復号をせずダウンロードだけにする（プレビューは開いた時点で 12 MiB まで）。 */
+function isPreviewable(info: AttachmentInfo): boolean {
+  const kind = mediaPreviewKind(info.mimetype, info.name);
+  if (!kind) return false;
+  return !((kind === "pdf" || kind === "document") && info.size > MAX_PREVIEW_BYTES);
 }
 
 /**
@@ -207,12 +227,8 @@ export function EncryptedMessageAttachments({
       sensitive: Boolean(attachment.sensitive) || serverSensitive.has(attachment.attachment_id),
     };
   });
-  const previews = shown.filter(
-    ({ info, blocked }) => !blocked && mediaPreviewKind(info.mimetype, info.name),
-  );
-  const files = shown.filter(
-    ({ info, blocked }) => blocked || !mediaPreviewKind(info.mimetype, info.name),
-  );
+  const previews = shown.filter(({ info, blocked }) => !blocked && isPreviewable(info));
+  const files = shown.filter(({ info, blocked }) => blocked || !isPreviewable(info));
   return (
     <div className="mt-2 flex max-w-xl flex-col gap-2">
       {previews.length > 0 ? (
@@ -231,9 +247,11 @@ export function EncryptedMessageAttachments({
       ) : null}
       {files.length > 0 ? (
         <ul className="flex flex-col gap-1.5">
-          {files.map(({ info, blocked }) => (
-            <li key={info.attachment_id}>
-              <EncryptedFileCard attachment={info} blocked={blocked} />
+          {files.map(({ info, blocked, sensitive }) => (
+            <li key={`${info.attachment_id}:${sensitive}`}>
+              <SensitiveMedia sensitive={sensitive} className="w-full">
+                <EncryptedFileCard attachment={info} blocked={blocked} />
+              </SensitiveMedia>
             </li>
           ))}
         </ul>
@@ -243,9 +261,17 @@ export function EncryptedMessageAttachments({
 }
 
 function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
-  const { state, url, retry } = useDecryptedAttachment(attachment);
+  // 画像は行の表示時に取得する。それ以外は、利用者がプレビューを開くまで取得しない。
+  const deferred = mediaPreviewKind(attachment.mimetype, attachment.name) !== "image";
+  const [requested, setRequested] = useState(false);
+  const { state, url, retry } = useDecryptedAttachment(attachment, !deferred || requested);
+  // 「再試行」は明示的な取得要求として扱う（行を再表示して `requested` が戻っていても取得に進む）。
+  const retryRequested = () => {
+    setRequested(true);
+    retry();
+  };
   if (state.status === "error") {
-    return <EncryptedFileCard attachment={attachment} failed onRetry={retry} />;
+    return <EncryptedFileCard attachment={attachment} failed onRetry={retryRequested} />;
   }
   return (
     <MediaPreview
@@ -255,10 +281,15 @@ function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
       width={attachment.width ?? null}
       height={attachment.height ?? null}
       loading={state.status === "loading"}
-      onRetry={retry}
+      deferred={deferred && state.status === "idle"}
+      onOpen={() => setRequested(true)}
+      onRetry={retryRequested}
       footer={
         state.status === "ready" ? (
           <EncryptedDownloadButton attachment={attachment} blob={state.blob} showLabel />
+        ) : state.status === "idle" ? (
+          // 開く前でも保存できる（押したときに取得して復号する）。
+          <EncryptedDownloadButton attachment={attachment} showLabel />
         ) : undefined
       }
     />

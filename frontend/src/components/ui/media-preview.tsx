@@ -22,6 +22,7 @@ export function MediaPreview({
   onRetry,
   onError,
   onOpen,
+  deferred = false,
   footer,
   initialOpen = false,
   embedded = false,
@@ -39,6 +40,11 @@ export function MediaPreview({
   onRetry?: () => void;
   onError?: () => void;
   onOpen?: () => void;
+  /**
+   * まだ取得しておらず、プレビューを開く操作で取得を始める（`onOpen` で呼び出し側が取得する）。
+   * 画像以外で、開く前のインライン表示とスピナーを出さず、開くボタンを押せるようにする。
+   */
+  deferred?: boolean;
   footer?: ReactNode;
   /** ダイアログを最初から開くか。 */
   initialOpen?: boolean;
@@ -88,6 +94,7 @@ export function MediaPreview({
           ) : null}
         </div>
       );
+    if (deferred && !src && !loading && !expanded && kind !== "image") return null;
     if (loading || !src)
       return kind === "image" ? (
         <div role="status" aria-label={t("attachments.loading")} aria-busy="true">
@@ -232,7 +239,7 @@ export function MediaPreview({
             variant="outline"
             size="sm"
             className="max-w-full truncate"
-            disabled={!src || loading}
+            disabled={(!src && !deferred) || loading}
             aria-label={t("attachments.preview", { name })}
             onClick={() => {
               onOpen?.();
