@@ -26,6 +26,9 @@ const MAX_PDF_PREVIEW_PAGES = 1_000;
 const PDF_ZOOM_MIN = 0.5;
 const PDF_ZOOM_MAX = 3;
 const PDF_ZOOM_STEP = 0.25;
+/** 拡大時にキャンバスへ描く辺・面積の上限（ぼやけを避けつつ、メモリを使いすぎない）。 */
+const PDF_MAX_CANVAS_SIDE = 4096;
+const PDF_MAX_CANVAS_PIXELS = 16_000_000;
 
 export function parsePdfPageNumber(raw: string, total: number): number | null {
   if (total < 1) return null;
@@ -157,6 +160,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState(1);
+  // 縮小で最終ページが短くなっても上端にそろえられるように、末尾に足す余白（px）。
+  const [tailPad, setTailPad] = useState(0);
   const [defaultSize, setDefaultSize] = useState<PageSize | null>(null);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
   const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
@@ -336,7 +341,11 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
     if (clamped === zoomRef.current) return;
     zoomRef.current = clamped;
     pendingAnchorRef.current = pageRef.current;
+    // 描画済みのキャンバスは、新しい倍率の解像度で描き直す。
+    renderedCanvasesRef.current.clear();
+    setTailPad(0);
     setZoom(clamped);
+    kickRenderRef.current?.();
   }, []);
   useLayoutEffect(() => {
     const anchor = pendingAnchorRef.current;
@@ -344,8 +353,16 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
     const container = scrollRef.current;
     if (container) container.scrollLeft = (container.scrollWidth - container.clientWidth) / 2;
     alignScrollToPage(anchor);
+    // 末尾のページが短く、上端にそろえられないときは、足りない分を余白にして整列し直す。
+    const target = pageRefs.current.get(anchor);
+    if (container && target) {
+      const paddingTop = Number.parseFloat(getComputedStyle(container).paddingTop) || 0;
+      const deficit =
+        target.getBoundingClientRect().top - container.getBoundingClientRect().top - paddingTop;
+      if (deficit > 1) setTailPad((current) => current + Math.ceil(deficit));
+    }
     measureViewport(false);
-  }, [zoom, alignScrollToPage, document, measureViewport]);
+  }, [zoom, tailPad, alignScrollToPage, document, measureViewport]);
 
   const commitPageInput = useCallback(() => {
     dirtyInputRef.current = false;
@@ -544,13 +561,24 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           }
           pageProxiesRef.current.set(targetPage, pdfPage);
           const natural = pdfPage.getViewport({ scale: 1 });
-          const viewport = pdfPage.getViewport({
-            scale: Math.min(2, 1600 / natural.width, 2400 / natural.height),
-          });
+          const baseScale = Math.min(2, 1600 / natural.width, 2400 / natural.height);
+          const baseViewport = pdfPage.getViewport({ scale: baseScale });
+          // 表示の大きさ（`size`）は倍率に依らず、拡大したときだけ描画の画素数を増やす（上限あり）。
           const size: PageSize = {
-            width: Math.max(1, Math.ceil(viewport.width)),
-            height: Math.max(1, Math.ceil(viewport.height)),
+            width: Math.max(1, Math.ceil(baseViewport.width)),
+            height: Math.max(1, Math.ceil(baseViewport.height)),
           };
+          const usedZoom = zoomRef.current;
+          const outputScale = Math.max(
+            1,
+            Math.min(
+              usedZoom,
+              PDF_MAX_CANVAS_SIDE / size.width,
+              PDF_MAX_CANVAS_SIDE / size.height,
+              Math.sqrt(PDF_MAX_CANVAS_PIXELS / (size.width * size.height)),
+            ),
+          );
+          const viewport = pdfPage.getViewport({ scale: baseScale * outputScale });
           setPageSizes((prev) =>
             prev[targetPage]?.width === size.width && prev[targetPage]?.height === size.height
               ? prev
@@ -564,8 +592,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
             releasePageProxy(targetPage);
             continue;
           }
-          element.width = size.width;
-          element.height = size.height;
+          element.width = Math.max(1, Math.ceil(viewport.width));
+          element.height = Math.max(1, Math.ceil(viewport.height));
 
           const render = pdfPage.render({ canvas: element, viewport });
           renderCancel = () => render.cancel();
@@ -579,7 +607,9 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           clearTimeout(timeout);
           if (cancelled || taskAborted) continue;
 
-          renderedCanvasesRef.current.set(targetPage, element);
+          // 描いている間に倍率が変わったときは、描き直しの対象に残す。
+          if (usedZoom === zoomRef.current) renderedCanvasesRef.current.set(targetPage, element);
+          else kick();
           setPrimaryReady(true);
         } catch (error) {
           clearTimeout(timeout);
@@ -930,8 +960,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
             </div>
           ) : null}
           <div
-            className="flex w-[calc(var(--pdf-zoom)*100%)] flex-col items-center gap-3"
-            style={{ "--pdf-zoom": zoom } as CSSProperties}
+            className="flex w-[max(100%,calc(var(--pdf-zoom)*100%))] flex-col items-center gap-3 pb-(--pdf-tail)"
+            style={{ "--pdf-zoom": zoom, "--pdf-tail": `${tailPad}px` } as CSSProperties}
           >
             {pageSlots}
           </div>

@@ -95,20 +95,46 @@ export const ZoomedPDF: Story = {
     const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
     const user = userEvent.setup();
     const pageInput = within(dialog).getByRole("textbox", { name: "ページ番号" });
+    const scrollRegion = within(dialog).getByRole("region", { name: "PDFページ一覧" });
     await user.click(within(dialog).getByRole("button", { name: "次のページ" }));
     await waitFor(() => expect(pageInput).toHaveValue("2"), { timeout: 10_000 });
+    const slot = (page: number) => dialog.querySelector(`[data-pdf-page="${page}"]`) as HTMLElement;
+    const canvasWidth = () =>
+      (slot(2).querySelector("canvas") as HTMLCanvasElement | null)?.width ?? 0;
+    await waitFor(() => expect(canvasWidth()).toBeGreaterThan(0), { timeout: 10_000 });
+    const pixelsBefore = canvasWidth();
+    const widthBefore = slot(2).getBoundingClientRect().width;
     const zoomIn = within(dialog).getByRole("button", { name: "拡大" });
-    const slot = () => dialog.querySelector('[data-pdf-page="2"]') as HTMLElement;
-    const before = slot().getBoundingClientRect().width;
+    const zoomOut = within(dialog).getByRole("button", { name: "縮小" });
     await user.click(zoomIn);
     await user.click(zoomIn);
     await expect(within(dialog).getByText("150%")).toBeVisible();
-    await waitFor(() => expect(slot().getBoundingClientRect().width).toBeGreaterThan(before));
+    await waitFor(() => expect(slot(2).getBoundingClientRect().width).toBeGreaterThan(widthBefore));
     await expect(pageInput).toHaveValue("2");
-    const zoomOut = within(dialog).getByRole("button", { name: "縮小" });
-    for (let i = 0; i < 8; i += 1) await user.click(zoomOut);
+    // 拡大すると、描画の画素数も増える（引き伸ばしてぼやけない）。
+    await waitFor(() => expect(canvasWidth()).toBeGreaterThan(pixelsBefore), { timeout: 10_000 });
+    for (let i = 0; i < 4; i += 1) await user.click(zoomOut);
     await expect(within(dialog).getByText("50%")).toBeVisible();
     await expect(zoomOut).toBeDisabled();
+    // 縮小しても、ページは表示領域の左右中央に残る。
+    await waitFor(async () => {
+      const region = scrollRegion.getBoundingClientRect();
+      const rect = slot(2).getBoundingClientRect();
+      await expect(
+        Math.abs(rect.left + rect.width / 2 - (region.left + region.width / 2)),
+      ).toBeLessThan(4);
+    });
+    // 最終ページを縮小しても、そのページが上端にそろう。
+    await user.click(pageInput);
+    await user.keyboard("12{Enter}");
+    await waitFor(() => expect(pageInput).toHaveValue("12"), { timeout: 10_000 });
+    await user.click(zoomIn);
+    await user.click(zoomOut);
+    await waitFor(() =>
+      expect(
+        Math.abs(slot(12).getBoundingClientRect().top - scrollRegion.getBoundingClientRect().top),
+      ).toBeLessThan(20),
+    );
   },
 };
 export const Video: Story = {
