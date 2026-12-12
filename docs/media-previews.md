@@ -5,10 +5,11 @@ React のチャット添付、暗号化添付、Home・ActivityPub の投稿は 
 | 形式 | 表示 |
 | --- | --- |
 | PNG・JPEG・WebP・GIF、通常添付のAVIF | 画像と拡大表示 |
-| PDF | PDF.jsのキャンバス描画、縦スクロールによる連続表示、前後ページボタンとページ番号入力によるジャンプ。日本語用CMap・JPEG 2000などのデコーダー・標準フォントをWeb版に同梱し、外部CDNやPDFプラグインに依存しない |
+| PDF | PDF.jsのキャンバス描画、縦スクロールによる連続表示、前後ページボタンとページ番号入力によるジャンプ、拡大・縮小ボタン（50〜300%、見ているページを保つ）。日本語用CMap・JPEG 2000などのデコーダー・標準フォントをWeb版に同梱し、外部CDNやPDFプラグインに依存しない |
 | MP4・WebM・Ogg・QuickTime動画、MP3・MP4・WAV・Ogg・WebM・FLAC・AAC音声 | 標準プレイヤー。対応コーデックはブラウザーによる |
-| EML・MSG | 件名・差出人・宛先・日時、本文、メール内の添付ファイル |
-| TXT・Markdown・CSV・JSON・XML・HTML・ログ・コード・予定表・連絡先などのテキスト | テキスト表示。JSONは整形し、HTMLやコードは実行しない |
+| EML・MSG | 件名・差出人・宛先・日時、本文、メール内の添付ファイル。HTML本文は下のHTMLと同じ制限付きの枠で表示し、「テキスト」でテキスト版に切り替える。EMLの `cid:` 画像は、メール内のPNG・JPEG・GIF・WebPだけを `data:` に置き換えて表示する（MSGの `cid:` 画像は未対応） |
+| HTML（`text/html`・`.html`・`.htm`） | 「表示」と「ソース」を切り替える。表示は空の `sandbox` を付けた `iframe` で行い、スクリプト・フォーム・ポップアップ・ページ遷移を許可しない。さらにCSP（`default-src 'none'; img-src data:` など）で外部の画像・フォント・スタイルの取得を止める。リンクは開けない。既定は「表示」 |
+| TXT・Markdown・CSV・JSON・XML・ログ・コード・予定表・連絡先などのテキスト | テキスト表示。JSONは整形し、コードは実行しない |
 | DOCX・XLSX・PPTX、ODT・ODS・ODP | 本文・セルの簡易表示。原本の書式・レイアウト・図表を再現するものではない |
 | ZIP | 内部ファイル一覧と個別プレビュー・保存。ディスクへ自動展開しない |
 
@@ -30,7 +31,7 @@ PDFはファイルを1回読み込み、スクロールやページ移動では�
 PDF.jsのworkerはmodule workerとして読み込むため、`.mjs` をJavaScriptのMIMEタイプ（`text/javascript` など）で配信する。
 配信先のnginxはバージョンによって `.mjs` を知らないので、`infra/Dockerfile-frontend-deploy` で `mime.types` に追加し、CIで実際の応答を検証する。
 デコーダー・フォント・workerは `/assets/pdfjs/<version>/` に置き、PDF.jsの版が変わったときだけURLを変える。
-メールのHTMLはテキストに変換し、外部画像・スクリプト・フォームを読み込まない。
+メール本文のHTMLもHTML添付と同じ空の `sandbox` の `iframe` とCSPで表示し、スクリプト・フォーム・リンク・外部の画像やスタイルを読み込まない。HTML本文が50万文字を超えるときはテキスト版だけを表示する。
 Office XMLのDTDは禁止する。大きなファイルや壊れたファイルはエラー表示とダウンロードにフォールバックする。
 
 APubの受信画像は従来の登録済み画像プロキシを維持する。

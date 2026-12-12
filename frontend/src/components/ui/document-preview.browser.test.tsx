@@ -33,12 +33,27 @@ it.each([
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(view.container.querySelector("pre")).toBeNull();
   fireEvent.click(screen.getByRole("button"));
+  await screen.findByRole("dialog", {}, { timeout: 10_000 });
+  // Mail with an HTML body opens rendered; the inert text form is one click away.
+  const textButton = await waitFor(
+    () => {
+      const found =
+        screen.queryByRole("button", { name: "テキスト" }) ??
+        screen.getByRole("dialog").querySelector("pre");
+      if (!found) throw new Error("preview not ready");
+      return found;
+    },
+    { timeout: 10_000 },
+  );
+  if (textButton instanceof HTMLButtonElement) {
+    expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
+    fireEvent.click(textButton);
+  }
   await waitFor(
     () => expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toContain(expected),
     { timeout: 10_000 },
   );
   expect(document.querySelector('img[src*="tracking"]')).toBeNull();
-  expect(document.querySelector("iframe")).toBeNull();
 });
 it("opens files inside a ZIP with the same viewer", async () => {
   render(
@@ -55,4 +70,27 @@ it("opens files inside a ZIP with the same viewer", async () => {
   fireEvent.click(preview);
   await screen.findByText("Archive text", {}, { timeout: 10_000 });
   expect(screen.getAllByRole("dialog")).toHaveLength(1); // The nested modal makes the parent inert.
+});
+it("renders HTML attachments only in a script-less, fetch-less sandboxed frame", async () => {
+  const html = '<h1>見出し</h1><script>alert(1)</script><img src="https://t.example/p.gif">';
+  const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  try {
+    render(
+      <LocaleProvider>
+        <MediaPreview src={src} name="page.html" contentType="text/html" />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    const frame = await screen.findByTitle("HTMLの表示", {}, { timeout: 10_000 });
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toMatch(
+      /^<!doctype html><meta http-equiv="Content-Security-Policy"/,
+    );
+    expect(frame.getAttribute("srcdoc")).toContain("img-src data:");
+    fireEvent.click(screen.getByRole("button", { name: "ソース" }));
+    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe(html);
+    expect(screen.queryByTitle("HTMLの表示")).toBeNull();
+  } finally {
+    URL.revokeObjectURL(src);
+  }
 });

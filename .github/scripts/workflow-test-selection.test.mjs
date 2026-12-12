@@ -69,6 +69,7 @@ test('CI-only changes are narrowed per workflow; application changes never use t
 test('Tauri Linux-only edits do not select macOS or Windows; frontend proxy-only edits need no Wasm', () => {
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['check'])).desktopTauri, { check: true, macos: false, windows: false });
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['windows'])).desktopTauri, { check: false, macos: false, windows: true });
+  assert.deepEqual(restrictWorkflow({}, 'ci-ios', new Set(['test-selection', 'capture'])).ios, { check: false, capture: true });
   const plan = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['proxy', 'runner', 'test-selection']));
   assert.equal(plan.frontend.proxy, true);
   assert.equal(plan.frontend.browser, false);
@@ -91,6 +92,7 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
     'ci-frontend-e2ee-e2e': ['crypto-wasm'],
     'ci-android': ['android'],
     'ci-desktop-tauri': ['check', 'macos', 'windows'],
+    'ci-ios': ['check', 'capture'],
     'ci-home-query-budget': ['query-budget'],
     'ci-components-query-budget': ['query-budget'],
     'ci-phone-query-budget': ['query-budget'],
@@ -119,6 +121,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
   const scenarios = [
     ['frontend-compose/androidApp/src/main/App.kt', ['ci-android']],
     ['crates/zoo-crypto-ffi/src/lib.rs', ['ci-android', 'ci-ios']],
+    ['ios/Sources/App/ZooApp.swift', ['ci-ios']],
+    ['ios/README.md', []],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
     ['frontend/scripts/media-preview-bundle.test.mjs', ['ci-android']],
     ['frontend/e2e/oidc.spec.ts', ['ci-frontend-auth-e2e']],
