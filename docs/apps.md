@@ -307,7 +307,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 通常イベントの配信はインストールごと毎時30,000件までとし、再送は同じイベントとして扱います。`app.uninstalled`・`tokens.revoked`・`app.deleted` と上限通知は、記録・初回配信の両方でこの上限の対象外です。超過すると `app.rate_limited` を1時間に1件配信します。発火側でも不要なキューの増大を抑止し、並行トランザクションの境界で作られた余剰分は配信側で上限を適用します。イベント ID はトランザクションと内容から決定し、同一操作による重複通知を避けます。
 
-契約更新時は `python3 scripts/sync-app-contracts.py` で対応表・JSON Schema・OpenAPI・SDK のイベント型を再生成します。
+契約更新時は `python3 scripts/sync-app-contracts.py` で対応表・JSON Schema・OpenAPI・SDK（TypeScript の `sdk/src/events.ts` と Rust の `crates/zoo-app-sdk/src/event_types.rs`）のイベント型を再生成します。
 
 ## 認可・配信の境界
 
@@ -330,3 +330,5 @@ HTTP の候補は、未 ACK・送信可能時刻・リース・現在の閲覧�
 ## 基盤を使ったアプリ
 
 [GitHub 通知 Bot](../apps/github-bot/README.md) は、この基盤の HTTP 配信・投稿 API・汎用リンクカード・SDK を使う独立したアプリです。GitHub の変更を Zoo の返信・メッセージ編集へ反映します。Zoo 本体の GitHub 専用 Webhook は復活させません。
+
+Rust で書く App には [`crates/zoo-app-sdk`](../crates/zoo-app-sdk/README.md) があります。TypeScript の SDK（`sdk/`）と同じく、401 での資格情報の更新（同時に 1 回だけ）と `saveCredentials` 相当の保存、WebSocket での受信とハンドラー成功後の ACK・再接続、イベント ID での重複排除、`verifySignature` 相当の署名検証を持ち、メッセージ部品は `zoo-components` をそのまま使います。
