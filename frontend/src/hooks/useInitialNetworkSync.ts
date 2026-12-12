@@ -56,19 +56,20 @@ export interface NetworkSyncDemand {
  * 残らない。旧来の「コレクション 1 つで同期済み」という WeakSet とは異なり、ここでは
  * 要求 (parentId + pageSize) ごとに分けて記録する。
  */
-const syncedByCollection = new WeakMap<object, Set<string>>();
+const syncedByCollection = new WeakMap<object, Map<string, number>>();
 
-function wasSynced(collection: object, key: string): boolean {
-  return syncedByCollection.get(collection)?.has(key) ?? false;
+function markSynced(collection: object, key: string, startedAt: number): void {
+  let demands = syncedByCollection.get(collection);
+  if (!demands) {
+    demands = new Map();
+    syncedByCollection.set(collection, demands);
+  }
+  if (!demands.has(key)) demands.set(key, startedAt);
 }
 
-function markSynced(collection: object, key: string): void {
-  let keys = syncedByCollection.get(collection);
-  if (!keys) {
-    keys = new Set();
-    syncedByCollection.set(collection, keys);
-  }
-  keys.add(key);
+/** この要求を確定したネットワーク同期待ちの開始時刻。 */
+export function networkSyncStartedAt(collection: object, key: string): number | undefined {
+  return syncedByCollection.get(collection)?.get(key);
 }
 
 function headersOf(message: unknown): ElectricHeaders | null {
@@ -127,24 +128,21 @@ export function useInitialNetworkSync(
   demand: NetworkSyncDemand | null,
 ): boolean {
   const key = demand?.key ?? null;
-  const [synced, setSynced] = useState(() => !!collection && !!key && wasSynced(collection, key));
+  const [, notifySynced] = useState(0);
   // 要求の matcher はキーに含まれる値から作る。キーが変わったときだけ待ち直す。
   const isResponseRef = useRef(demand?.isResponse);
   isResponseRef.current = demand?.isResponse;
 
   useEffect(() => {
-    if (!collection || !key) {
-      setSynced(false);
+    if (!collection || !key) return;
+    if (networkSyncStartedAt(collection, key) !== undefined) {
+      notifySynced((count) => count + 1);
       return;
     }
-    if (wasSynced(collection, key)) {
-      setSynced(true);
-      return;
-    }
-    setSynced(false);
     const awaitMatch = (collection as CollectionWithElectricUtils).utils?.awaitMatch;
     if (typeof awaitMatch !== "function") return;
 
+    const startedAt = performance.timeOrigin + performance.now();
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
@@ -154,8 +152,8 @@ export function useInitialNetworkSync(
         .then(
           () => {
             if (cancelled) return;
-            markSynced(collection, key);
-            setSynced(true);
+            markSynced(collection, key, startedAt);
+            notifySynced((count) => count + 1);
           },
           () => {
             // オフラインやスリープで待機が切れても、まだ同期していない。再び待つ。
@@ -170,5 +168,5 @@ export function useInitialNetworkSync(
     };
   }, [collection, key]);
 
-  return synced;
+  return !!collection && !!key && networkSyncStartedAt(collection, key) !== undefined;
 }

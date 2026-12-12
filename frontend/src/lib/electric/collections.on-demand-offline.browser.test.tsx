@@ -310,49 +310,55 @@ it("楽観更新中で未確定の投稿は控えに保存しない", async () =
   await cleanup(bundle);
 });
 
-it("確定行の表示直後に会話を離れても、オフラインで復元できる", async () => {
-  const handle = await openOfflinePersistence(namespace);
-  state.online = true;
-  const confirmedRow = {
-    ...rows[0]!,
-    id: "msg-confirmed",
-    content: "confirmed message",
-    created_at: "2026-01-03 00:00:00.000",
-  };
-  const snapshot: SnapshotHandle = { rows: [confirmedRow] };
-  vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
-  const config = resolveConfig({
-    DEV: true,
-    VITE_SHAPE_MODE: "proxy",
-    VITE_DEV_USER_ID: "u1",
-  });
-  const bundle = getCollections(config, { persistence: handle.persistence, namespace });
+it.each([MESSAGE_PAGE_SIZE, 150])(
+  "取得窓 %i 件の確定行は会話を離れてもオフラインで最新50件を復元できる",
+  async (pageSize) => {
+    const handle = await openOfflinePersistence(namespace);
+    state.online = true;
+    const confirmedRow = {
+      ...rows[0]!,
+      id: "msg-confirmed",
+      content: "confirmed message",
+      created_at: "2026-01-03 00:00:00.000",
+    };
+    const snapshot: SnapshotHandle = { rows: [confirmedRow] };
+    vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
+    const config = resolveConfig({
+      DEV: true,
+      VITE_SHAPE_MODE: "proxy",
+      VITE_DEV_USER_ID: "u1",
+    });
+    const bundle = getCollections(config, { persistence: handle.persistence, namespace });
 
-  const feed = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
-  await waitFor(
-    () => {
-      expect(feed.result.current.data?.at(-1)?.id).toBe(confirmedRow.id);
-      expect(feed.result.current.isInitialSyncLoading).toBe(false);
-    },
-    { timeout: 10_000 },
-  );
-  feed.unmount();
-  await waitFor(async () => {
-    const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
-    expect(entry?.rows.at(-1)?.id).toBe(confirmedRow.id);
-  });
-  await cleanup(bundle);
+    const feed = renderHook(() => useMessageFeed(channelId, { pageSize }), {
+      wrapper: wrapper(bundle),
+    });
+    await waitFor(
+      () => {
+        expect(feed.result.current.data?.at(-1)?.id).toBe(confirmedRow.id);
+        expect(feed.result.current.isInitialSyncLoading).toBe(false);
+      },
+      { timeout: 10_000 },
+    );
+    feed.unmount();
+    await waitFor(async () => {
+      const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+      expect(entry?.rows).toHaveLength(MESSAGE_PAGE_SIZE);
+      expect(entry?.rows.at(-1)?.id).toBe(confirmedRow.id);
+    });
+    await cleanup(bundle);
 
-  // 同じ DB からコレクションを作り直して通信を止める。
-  forgetCollections(namespace);
-  const reloaded = getCollections(config, { persistence: handle.persistence, namespace });
-  state.online = false;
+    // 同じ DB からコレクションを作り直して通信を止める。
+    forgetCollections(namespace);
+    const reloaded = getCollections(config, { persistence: handle.persistence, namespace });
+    state.online = false;
 
-  const offline = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(reloaded) });
-  await waitFor(() => expect(offline.result.current.data?.at(-1)?.id).toBe(confirmedRow.id), {
-    timeout: 10_000,
-  });
-  expect(offline.result.current.isLoading).toBe(false);
-  offline.unmount();
-  await cleanup(reloaded);
-});
+    const offline = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(reloaded) });
+    await waitFor(() => expect(offline.result.current.data?.at(-1)?.id).toBe(confirmedRow.id), {
+      timeout: 10_000,
+    });
+    expect(offline.result.current.isLoading).toBe(false);
+    offline.unmount();
+    await cleanup(reloaded);
+  },
+);

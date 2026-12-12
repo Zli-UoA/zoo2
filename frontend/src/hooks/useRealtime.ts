@@ -1,6 +1,6 @@
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
 import { eq, isNull, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-db";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { createConfiguredApiClient } from "../lib/api/client";
 import { useRetainChannel } from "./useRetainChannel";
@@ -10,9 +10,9 @@ import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
 import {
   checkFeedCacheHasCiphertext,
-  clearFeedCache,
   loadFeedCache,
   saveFeedCache,
+  feedCacheSource,
 } from "../lib/offline/feedCache";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
@@ -21,6 +21,7 @@ import { useCurrentUser } from "./useCurrentUser";
 import {
   collectionDemand,
   messageFeedDemand,
+  networkSyncStartedAt,
   useInitialNetworkSync,
 } from "./useInitialNetworkSync";
 import { useAnyWritePending } from "./useWriteRunner";
@@ -67,6 +68,8 @@ export interface MessageFeedOptions {
   parentId?: string | null;
   /** 1ページで取得する件数。キャッチアップでは未読範囲を早く覆うため大きくする。 */
   pageSize?: number;
+  /** 大きい窓の先読みは、本表示が開くまで最新ページの控えを更新しない。 */
+  prefetch?: boolean;
 }
 
 /**
@@ -146,15 +149,8 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     setConfirmedEmptyKeys((prev) => (prev.has(demandKey) ? prev : new Set(prev).add(demandKey)));
   }, [loadedEmpty, isWritePending, demandKey]);
   const emptyConfirmed = confirmedEmptyKeys.has(demandKey);
-  // 控えは画面に出ている行をそのまま残すものなので、同期状態や別の Shape のエラーで
-  // 保存を止めない (BASE と同じ)。楽観更新中・未確定の行は confirmedRows が除く。
-  const liveReady = !query.isLoading && live.length > 0;
-
   const cacheable = parentId === null;
-  // 控えの保存・削除は通常一覧 (parentId=null, MESSAGE_PAGE_SIZE) の最新ページだけを対象にする。
-  // キャッチアップ (別 pageSize) の結果で上書き・削除しない。表示は BASE と同じく
-  // parentId=null なら控えを使い、この要求の demandSynced で終了する。
-  const isListDemand = cacheable && pageSize === MESSAGE_PAGE_SIZE;
+  const canSaveCache = cacheable && (!options.prefetch || pageSize === MESSAGE_PAGE_SIZE);
   const [cached, setCached] = useState<{
     namespace: string;
     channelId: string;
@@ -186,42 +182,38 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       ? cached.rows
       : null;
 
-  // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
-  // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
-  const syncedSavedCollection = useRef<typeof messageCollection | null>(null);
+  // 確定した最新ページをすぐ書き始める。画面を離れても IndexedDB の書き込みは続く。
   useEffect(() => {
-    if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
-    const save = () => {
-      const confirmed = confirmedRows(live, messageCollection);
-      if (confirmed.length === 0) return;
-      if (demandSynced) syncedSavedCollection.current = messageCollection;
-      void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
-    };
-    if (demandSynced && syncedSavedCollection.current !== messageCollection) {
-      save();
+    if (
+      !canSaveCache ||
+      !isOnline ||
+      !demandSynced ||
+      hasError ||
+      query.isLoading ||
+      isWritePending
+    )
       return;
-    }
-    const timer = setTimeout(save, 1_000);
-    return () => clearTimeout(timer);
+    const startedAt = networkSyncStartedAt(messageCollection, demandKey);
+    if (startedAt === undefined) return;
+    const confirmed = confirmedRows(live, messageCollection);
+    if (live.length > 0 && confirmed.length === 0) return;
+    void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE, {
+      source: feedCacheSource(messageCollection),
+      startedAt,
+    });
   }, [
-    isListDemand,
+    canSaveCache,
     isOnline,
-    liveReady,
     demandSynced,
+    hasError,
+    query.isLoading,
     isWritePending,
     namespace,
     channelId,
+    demandKey,
     live,
     messageCollection,
   ]);
-
-  // 通常一覧で削除が同期されて 0 件になったら、空の結果を控えに反映する。
-  // 楽観削除の応答待ちの間は確定していないので、直前の控えを消さない。
-  useEffect(() => {
-    if (!isListDemand || !loadedEmpty || isWritePending) return;
-    const timer = setTimeout(() => void clearFeedCache(namespace, channelId), 1_000);
-    return () => clearTimeout(timer);
-  }, [isListDemand, loadedEmpty, isWritePending, namespace, channelId]);
 
   const data = useOptimisticDisplay(channelId, cachedRows ?? oldestFirst);
   const fromCache = cachedRows !== null;

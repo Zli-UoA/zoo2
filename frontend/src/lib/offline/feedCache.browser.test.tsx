@@ -7,7 +7,6 @@ import {
 import {
   blockFeedCache,
   checkFeedCacheHasCiphertext,
-  clearFeedCache,
   deleteFeedCache,
   enableFeedCache,
   loadFeedCache,
@@ -54,7 +53,7 @@ describe("feed cache", () => {
   it("drops a channel's cache when it is cleared (all messages deleted)", async () => {
     await saveFeedCache(NAMESPACE, "general", [{ id: "a" }], 50);
     await saveFeedCache(NAMESPACE, "random", [{ id: "b" }], 50);
-    await clearFeedCache(NAMESPACE, "general");
+    await saveFeedCache(NAMESPACE, "general", [], 50, { source: "test", startedAt: 0 });
     expect(await loadFeedCache(NAMESPACE, "general")).toBeNull();
     expect((await loadFeedCache<{ id: string }>(NAMESPACE, "random"))?.rows).toEqual([{ id: "b" }]);
   });
@@ -67,6 +66,39 @@ describe("feed cache", () => {
     enableFeedCache(NAMESPACE);
     await saveFeedCache(NAMESPACE, "general", [{ id: "again" }], 50);
     expect(await loadFeedCache(NAMESPACE, "general")).not.toBeNull();
+  });
+
+  it("keeps a late tab from replacing a newer page or resurrecting a confirmed empty page", async () => {
+    const first = { source: "first-tab", startedAt: performance.timeOrigin };
+    const second = { source: "second-tab", startedAt: performance.timeOrigin };
+    const old = { id: "old" };
+    const latest = { id: "latest" };
+    await saveFeedCache(NAMESPACE, "general", [old, latest], 50, second);
+    await Promise.all([
+      saveFeedCache(NAMESPACE, "general", [old], 50, first),
+      saveFeedCache(NAMESPACE, "general", [], 50, first),
+    ]);
+    expect((await loadFeedCache(NAMESPACE, "general"))?.rows).toEqual([old, latest]);
+
+    // 同じコレクションが受け取った削除は、末尾が古くなっても反映する。
+    await saveFeedCache(NAMESPACE, "general", [old], 50, second);
+    expect((await loadFeedCache(NAMESPACE, "general"))?.rows).toEqual([old]);
+    await saveFeedCache(NAMESPACE, "general", [], 50, second);
+    await saveFeedCache(NAMESPACE, "general", [old, latest], 50, first);
+    expect(await loadFeedCache(NAMESPACE, "general")).toBeNull();
+
+    const fresh = { source: "third-tab", startedAt: performance.timeOrigin + performance.now() };
+    await saveFeedCache(NAMESPACE, "general", [latest], 50, fresh);
+    expect((await loadFeedCache(NAMESPACE, "general"))?.rows).toEqual([latest]);
+  });
+
+  it("discards a save still opening IndexedDB when the account signs out and in again", async () => {
+    const saving = saveFeedCache(NAMESPACE, "general", [{ id: "old-session" }], 50);
+    blockFeedCache(NAMESPACE);
+    await deleteFeedCache(NAMESPACE);
+    enableFeedCache(NAMESPACE);
+    await saving;
+    expect(await loadFeedCache(NAMESPACE, "general")).toBeNull();
   });
 
   it("does not store an empty page", async () => {
@@ -114,7 +146,7 @@ describe("feed cache", () => {
     });
 
     await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m2", ciphertext: null }], 50);
-    await clearFeedCache(NAMESPACE, "cleared");
+    await saveFeedCache(NAMESPACE, "cleared", [], 50, { source: "test", startedAt: 0 });
 
     // ページ再読み込みに相当するメモリー初期化を行っても、IndexedDB の履歴から暗号化を検知できる。
     resetSeenEncryptedChannels();
