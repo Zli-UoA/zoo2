@@ -135,6 +135,12 @@ pub struct Store {
     /// 停止を始めた（[`Store::stop_exchanges`]）。このロックを取った後に見て、立っていれば交換を始めない。
     /// 停止の側は、これを立ててから `exchanging` を待つので、確かめた後に始めた交換は必ず待たれる。
     stopping: Arc<AtomicBool>,
+    /// `unsaved` が空でないか。`unsaved` を変えるとき（[`Store::put`]）に、ロックの下でそろえる。
+    /// 更新が `unsaved` のロックを持っている間も、待たずに見られる。
+    has_unsaved: Arc<AtomicBool>,
+    /// `unsaved` に合わせて 1・0 にするゲージ（`zoobot_credentials_unsaved`）。保存のどの経路でも
+    /// 同じ場所で変えるので、保存できた後に 1 のまま残らない。
+    unsaved_gauge: Option<prometheus::IntGauge>,
 }
 
 impl std::fmt::Debug for Store {
@@ -156,7 +162,26 @@ impl Store {
             unsaved: Arc::default(),
             exchanging: Arc::default(),
             stopping: Arc::default(),
+            has_unsaved: Arc::default(),
+            unsaved_gauge: None,
         })
+    }
+
+    /// 保存できていない資格情報の有無を、このゲージにも反映する。
+    pub fn with_unsaved_gauge(mut self, gauge: prometheus::IntGauge) -> Self {
+        gauge.set(i64::from(self.has_unsaved.load(Ordering::SeqCst)));
+        self.unsaved_gauge = Some(gauge);
+        self
+    }
+
+    /// `unsaved` を変える（`unsaved` のロックを持ったまま呼ぶ）。有無の印とゲージもそろえる。
+    fn put(&self, slot: &mut Option<Unsaved>, value: Option<Unsaved>) {
+        let present = value.is_some();
+        *slot = value;
+        self.has_unsaved.store(present, Ordering::SeqCst);
+        if let Some(gauge) = &self.unsaved_gauge {
+            gauge.set(i64::from(present));
+        }
     }
 
     pub fn cipher(&self) -> &Cipher {
@@ -310,12 +335,10 @@ impl Store {
         Ok(guard)
     }
 
-    /// 保存できていない資格情報があるか（待たずに見る。更新の途中で分からなければ false）。
-    pub fn has_unsaved_now(&self) -> bool {
-        self.unsaved
-            .try_lock()
-            .map(|unsaved| unsaved.is_some())
-            .unwrap_or(false)
+    /// 保存できていない資格情報があるか（`unsaved` のロックを待たずに見る。更新や保存のやり直しが
+    /// ロックを持っている間も、その時点の有無を返す）。
+    pub fn has_unsaved(&self) -> bool {
+        self.has_unsaved.load(Ordering::SeqCst)
     }
 
     /// 保存できていない資格情報を、Zoo が拒んだ（新しい bootstrap が要る）か。
@@ -336,7 +359,7 @@ impl Store {
             return Ok(Flushed::Nothing);
         };
         let flushed = self.save_unsaved(pending).await?;
-        *unsaved = None;
+        self.put(&mut unsaved, None);
         Ok(flushed)
     }
 
@@ -396,7 +419,7 @@ impl Store {
         // 前の更新で保存できなかった資格情報があれば、先に保存する。DB の値は交換済みで使えない。
         if let Some(pending) = unsaved.clone() {
             match self.save_unsaved(&pending).await {
-                Ok(_) => *unsaved = None,
+                Ok(_) => self.put(&mut unsaved, None),
                 Err(error) => {
                     tracing::warn!(error = %error, "zoobot still cannot save its refreshed app credentials");
                     // DB が使えないまま。メモリの資格情報で更新を続ける（保存先の行は変わっていない）。
@@ -413,19 +436,25 @@ impl Store {
                             Ok(credentials) => credentials,
                             Err(error) => {
                                 if error.status() == Some(401) {
-                                    *unsaved = Some(Unsaved {
-                                        rejected: true,
-                                        ..pending
-                                    });
+                                    self.put(
+                                        &mut unsaved,
+                                        Some(Unsaved {
+                                            rejected: true,
+                                            ..pending
+                                        }),
+                                    );
                                 }
                                 return Err(error);
                             }
                         };
-                    *unsaved = Some(Unsaved {
-                        replaces: pending.replaces,
-                        credentials: credentials.clone(),
-                        rejected: false,
-                    });
+                    self.put(
+                        &mut unsaved,
+                        Some(Unsaved {
+                            replaces: pending.replaces,
+                            credentials: credentials.clone(),
+                            rejected: false,
+                        }),
+                    );
                     return Ok((credentials, Refreshed::Unsaved));
                 }
             }
@@ -471,7 +500,7 @@ impl Store {
                         }
                     }
                 }
-                *unsaved = Some(pending);
+                self.put(&mut unsaved, Some(pending));
                 Ok((credentials, Refreshed::Unsaved))
             }
             Err(error) if error.status() == Some(401) => {
@@ -491,11 +520,14 @@ impl Store {
                 // 行がこの更新トークンのままなら拒否を記録する（[`Store::flush_unsaved`]）。
                 if let Err(db) = recorded {
                     tracing::warn!(error = %db, "zoobot could not record that Zoo rejected its app credentials; keeping it in memory");
-                    *unsaved = Some(Unsaved {
-                        replaces: stored.credentials.refresh_token.clone(),
-                        credentials: stored.credentials,
-                        rejected: true,
-                    });
+                    self.put(
+                        &mut unsaved,
+                        Some(Unsaved {
+                            replaces: stored.credentials.refresh_token.clone(),
+                            credentials: stored.credentials,
+                            rejected: true,
+                        }),
+                    );
                 }
                 Err(error)
             }

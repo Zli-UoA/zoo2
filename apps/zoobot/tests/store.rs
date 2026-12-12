@@ -475,3 +475,54 @@ async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
     assert!(!stored.rejected);
     server.verify().await;
 }
+
+/// `zoobot_credentials_unsaved` は、保存の経路（更新・接続の前の保存・保存のやり直し）によらず、
+/// 保存できていない資格情報の有無に合わせて 1・0 になる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn the_unsaved_gauge_follows_every_save_path() {
+    let (store, url) = store().await;
+    let gauge = prometheus::IntGauge::new("unsaved", "test").unwrap();
+    let store = store.with_unsaved_gauge(gauge.clone());
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_gauge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_gauge BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_gauge()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+
+    assert_eq!(gauge.get(), 0);
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let (_, outcome) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(outcome, Refreshed::Unsaved);
+    assert_eq!(gauge.get(), 1);
+    assert!(store.has_unsaved());
+    // 保存に失敗している間は 1 のまま。
+    assert!(store.flush_unsaved().await.is_err());
+    assert_eq!(gauge.get(), 1);
+
+    // DB が直った後、接続の前の保存（`flush_unsaved`）で保存できたら 0 に戻る。
+    sqlx::query("DROP TRIGGER zoobot_test_fail_gauge ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    assert_eq!(gauge.get(), 0);
+    assert!(!store.has_unsaved());
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Nothing);
+    assert_eq!(gauge.get(), 0);
+    server.verify().await;
+}

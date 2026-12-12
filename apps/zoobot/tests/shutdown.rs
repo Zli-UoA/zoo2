@@ -328,3 +328,119 @@ async fn a_refresh_waiting_for_the_row_lock_does_not_exchange_after_stopping() {
     assert!(!stored.rejected);
     server.verify().await;
 }
+
+/// 保存できていない資格情報があり、保存のやり直しのタスクが行ロックを待っている（`unsaved` のロックを
+/// 持っている）ときに止めても、そのタスクの終わりを待ってから、停止の期限のうちに保存し終える。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn stopping_saves_unsaved_credentials_even_while_the_retry_holds_the_lock() {
+    let (socket_url, _) = socket_server().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .and(header("authorization", "Bearer zoo_at_boot"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "expired"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"app_id": "a", "installation_id": "i", "user_id": "bot", "bot_user_id": "bot"}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/socket-ticket"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"ticket": "zoo_ws_ticket", "expires_in": 30, "path": socket_url}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"access_token": "zoo_at_new", "refresh_token": "zoo_rt_new", "expires_in": 3600}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let database = common::fresh_database().await;
+    let store =
+        zoobot::store::Store::connect(&database, zoobot::crypto::Cipher::new(common::key()))
+            .await
+            .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .seed(&zoobot::config::Bootstrap {
+            access_token: "zoo_at_boot".into(),
+            refresh_token: "zoo_rt_boot".into(),
+        })
+        .await
+        .unwrap();
+    // 資格情報の書き換えを失敗させる（DB の障害）。
+    let pool = sqlx::PgPool::connect(&database).await.unwrap();
+    // 障害の有無は別の表で切り替える（`DROP TRIGGER` は表の排他ロックを取るので、行ロックと待ち合う）。
+    sqlx::query("CREATE TABLE zoobot_test_switch (fail boolean NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zoobot_test_switch VALUES (true)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF (SELECT fail FROM zoobot_test_switch) THEN RAISE EXCEPTION 'injected'; END IF; \
+         RETURN NEW; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_stop BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_stop()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut config = common::config(&server.uri(), &database, None);
+    config.shutdown_grace = Duration::from_secs(10);
+    config.unsaved_retry = Duration::from_millis(200);
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(config, shutdown.clone()).await.unwrap();
+    let addr = running.http_addr;
+    // 交換した資格情報を保存できず、メモリで使い続ける。
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while common::metric(&common::metrics(addr).await, "zoobot_credentials_unsaved") != 1.0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the refreshed credentials stay unsaved");
+
+    // 行をロックして、保存のやり直しのタスクに、`unsaved` のロックを持ったまま行ロックを待たせる。
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM zoobot_credentials WHERE singleton FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE zoobot_test_switch SET fail = false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    shutdown.cancel();
+    // 停止の途中で行ロックを外す（DB は直っている）。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    holder.rollback().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), running.wait())
+        .await
+        .expect("zoobot stops")
+        .unwrap();
+
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.access_token, "zoo_at_new");
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    server.verify().await;
+}
