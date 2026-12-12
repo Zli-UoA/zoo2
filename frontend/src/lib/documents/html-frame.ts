@@ -19,10 +19,19 @@ const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equ
  * plain `<template>` elements, which are then unwrapped so their content stays visible.
  */
 export function sandboxedHtmlDocument(html: string): string {
-  const body = document.implementation.createHTMLDocument("").body;
-  body.innerHTML = html;
-  neutralize(body);
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${body.innerHTML}`;
+  const inert = document.implementation.createHTMLDocument("");
+  inert.body.innerHTML = html;
+  neutralize(inert.body);
+  // `innerHTML` drops the attributes of <html> and <body> (page background, lang, dir, ...).
+  // `DOMParser` keeps them; only its templates are unsafe to reuse, so copy just the attributes.
+  const original = new DOMParser().parseFromString(html, "text/html");
+  copyAttributes(original.documentElement, inert.documentElement);
+  copyAttributes(original.body, inert.body);
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_FRAME_CSP}">${inert.documentElement.outerHTML}`;
+}
+
+function copyAttributes(from: Element, to: Element) {
+  for (const { name, value } of Array.from(from.attributes)) to.setAttribute(name, value);
 }
 
 /** `querySelectorAll` skips `<template>` content, so recurse into it (inner templates first). */

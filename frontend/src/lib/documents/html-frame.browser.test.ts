@@ -38,3 +38,13 @@ it("keeps nested declarative shadow DOM text and plain text that mentions its at
   expect(doc).toContain("<text>svg</text>");
   expect(doc).toContain("<template><u>inert</u></template>");
 });
+it("keeps the page background and language set on <html> and <body>", () => {
+  const doc = sandboxedHtmlDocument(
+    '<!doctype html><html lang="ja" dir="rtl"><body style="background:#000;color:#fff" class="m"><p>x</p></body></html>',
+  );
+  expect(doc).toContain('lang="ja"');
+  expect(doc).toContain('dir="rtl"');
+  expect(doc).toContain('style="background:#000;color:#fff"');
+  expect(doc).toContain('class="m"');
+  expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<html"));
+});
