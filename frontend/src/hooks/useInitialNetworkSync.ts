@@ -206,18 +206,16 @@ export function useInitialNetworkSync(
         if (headers?.control === "subset-end") {
           const candidate = snapshotPosition;
           snapshotPosition = undefined;
-          if (!isResponse(message)) return false;
+          // カーソル付きの取得は過去ページだけを確認する。最新ページの同期位置には使わない。
+          const hasCursor =
+            typeof headers.where === "string" && /\bcreated_at\b/i.test(headers.where);
+          if (!isResponse(message) || hasCursor) return false;
           const requestStart = utils?.messageSnapshotStartedAt?.();
           if (previous) {
-            if (candidate !== undefined) {
-              if (candidate <= (previous.lastPosition ?? -1n)) return false;
-            } else {
-              // 過去ページの応答では、最新ページの控えの優先順位を更新しない。
-              const isOlderPage =
-                typeof headers.where === "string" && /\bcreated_at\b/i.test(headers.where);
-              if (requestStart === undefined || requestStart <= previous.startedAt || isOlderPage)
-                return false;
-            }
+            if (candidate !== undefined && candidate <= (previous.lastPosition ?? -1n))
+              return false;
+            if (candidate === undefined && (requestStart ?? -Infinity) <= previous.startedAt)
+              return false;
           }
           observedStart = requestStart ?? startedAt;
           position = candidate;

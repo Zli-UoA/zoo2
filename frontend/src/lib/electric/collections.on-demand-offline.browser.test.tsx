@@ -510,3 +510,47 @@ it("別タブを閉じた後、同じコレクションの再同期が WAL 位�
     await cleanup(first);
   }
 });
+
+it("WAL 位置のある過去ページを読み足しても、別タブの新しい控えを維持する", async () => {
+  state.online = true;
+  const newest = { ...rows[0]!, id: "other-tab", created_at: "2026-01-02 00:00:00.000" };
+  const snapshot: SnapshotHandle = { rows: [], position: "10" };
+  vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
+  const config = resolveConfig({ DEV: true, VITE_SHAPE_MODE: "proxy", VITE_DEV_USER_ID: "u1" });
+  const options = { persistence: null, namespace: demandNamespace };
+  const first = getCollections(config, options);
+  const open = (bundle: CollectionsBundle) =>
+    renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  const getCache = () => loadFeedCache<MessageRow>(demandNamespace, channelId);
+  const tabA = open(first);
+  try {
+    await waitFor(async () => expect((await getCache())?.observation?.position).toBe(10n));
+    expect(tabA.result.current.hasOlder).toBe(true);
+
+    snapshot.rows = [newest];
+    snapshot.position = "";
+    const second = getCollections({ ...config }, options);
+    const tabB = open(second);
+    try {
+      await waitFor(async () => {
+        const saved = await getCache();
+        expect(saved?.rows.at(-1)?.id).toBe(newest.id);
+        expect(saved?.observation?.position).toBeUndefined();
+      });
+    } finally {
+      tabB.unmount();
+      await cleanup(second);
+    }
+
+    snapshot.position = "30";
+    await act(async () => {
+      await tabA.result.current.loadOlder();
+    });
+    await waitFor(() => expect(tabA.result.current.data).toHaveLength(total));
+    expect(tabA.result.current.data?.at(-1)?.id).toBe(rows.at(-1)?.id);
+    expect((await getCache())?.rows.at(-1)?.id).toBe(newest.id);
+  } finally {
+    tabA.unmount();
+    await cleanup(first);
+  }
+});
