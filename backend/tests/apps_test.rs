@@ -1862,9 +1862,10 @@ async fn apps_without_the_addressed_scope_still_need_the_bot_in_the_channel() ->
     Ok(())
 }
 
-/// Review follow-ups for addressed events: account emoji shortcodes are not mentions, commands of apps
-/// that do not subscribe to `command.invoked` neither list nor shadow other apps, and the claim re-checks
-/// the actor even when the bot has joined the channel.
+/// Review follow-ups for addressed events: account emoji shortcodes and remote accounts are not mentions,
+/// commands of apps that do not subscribe to `command.invoked` neither list nor shadow other apps, the
+/// claim re-checks the actor even when the bot has joined the channel, and encrypted channels take no
+/// interactions.
 #[tokio::test]
 async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow::Result<()> {
     let (state, router, owner, stranger, _id, _access, _private) = fixture().await?;
@@ -1888,7 +1889,12 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
     for (content, expected) in [
         (format!(":@{silent_bot}:"), 0),
         (format!("look :@{silent_bot}: here"), 0),
+        // A remote account with the same name (`@name@host`) is not the local bot.
+        (format!("@{silent_bot}@remote.example"), 0),
+        (format!("ping @{silent_bot}@remote.example."), 0),
         (format!("hi @{silent_bot}"), 1),
+        // Both the remote account and the local bot: the local mention still counts.
+        (format!("@{silent_bot}@remote.example and @{silent_bot}."), 2),
     ] {
         let (status, v) = req(
             &router,
@@ -1948,6 +1954,72 @@ async fn addressed_events_check_mentions_subscriptions_and_the_actor() -> anyhow
     .await?;
     assert_eq!(delivery_allowed(&state, &queued[0]).await?, true);
     assert_eq!(delivery_allowed(&state, &queued[1]).await?, false);
+
+    // Encrypted channels never take interactions, even with the bot invited (e2ee_bot_grants): the
+    // command text would reach the app in plain text.
+    let encrypted = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":encrypted,"channel_name":format!("review_{}",Uuid::new_v4().simple()),"is_private":true})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",
+        &[&runner, &encrypted, &owner],
+    )
+    .await?;
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT bot_user_id,$2,now() FROM apps WHERE id=$1 RETURNING '{}'::text",
+        &[&runner, &encrypted],
+    )
+    .await?;
+    let (status, before) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/commands/{command}"),
+        &owner,
+        json!({"channel_id":encrypted,"text":"x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    let before = before["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(delivery_allowed(&state, &before).await?, true);
+    sql(
+        &state,
+        "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&encrypted],
+    )
+    .await?;
+    assert_eq!(delivery_allowed(&state, &before).await?, false);
+    let (status, rows) = req(
+        &router,
+        "GET",
+        &format!("/api/apps/commands?channel_id={encrypted}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(
+        !rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == command.as_str()),
+        "{rows}"
+    );
+    for (path, body) in [
+        (
+            format!("/api/apps/commands/{command}"),
+            json!({"channel_id":encrypted,"text":"x"}),
+        ),
+        (
+            format!("/api/apps/{runner}/invoke"),
+            json!({"kind":"command","name":command,"channel_id":encrypted,"values":{"text":"x"}}),
+        ),
+    ] {
+        let (status, v) = req(&router, "POST", &path, &owner, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} {v}");
+    }
 
     for app in [&silent, &runner] {
         let (status, v) = req(

@@ -340,11 +340,12 @@ async fn invoke(
     lock_app_installation(&mut tx, &id).await?;
     let app=one(&mut tx,"SELECT json_build_object('installation',i.id,'bot',a.bot_user_id,'manifest',i.manifest::jsonb)::text FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE a.id=$1 AND a.status='installed' AND i.active",&[&id]).await?;
     if let Some(channel) = &b.channel_id {
+        // 暗号化チャンネルは、Bot が参加していても受け付けない（コマンドの文字や入力が平文で App に届くため）。
         // Bot と本人が参加しているチャンネル（これまでどおり）か、command_availability が workspace の App で、
         // 本人が見られる公開チャンネル（ゲストはメンバーのときだけ。非公開・暗号化・DM・アーカイブ済み・削除済みを
         // 除く。判定は app_addressed_access）。
         // 主キーで引く行が数件だけで、履歴の件数に依存しない。
-        let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
+        let access = one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=$1 AND me.user_id=$2 AND bot.user_id=$3 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access($4,$1,$2,$5))::text",&[channel,&actor.id,app["bot"].as_str().unwrap(),app["installation"].as_str().unwrap(),invoked]).await?;
         if access["ok"] != true {
             return Err(AppError::NotFound("Channel not found".into()));
         }
@@ -990,12 +991,13 @@ async fn commands(
     human(&mut tx, &actor).await?;
     // Use approved installations and the same membership/scope checks as invocation: the bot and the
     // caller share the channel, or a workspace-available app (app_addressed_access) in a public channel
-    // the caller can see (private channels need the bot). The `command_availability` test before the call only skips joined-only apps cheaply;
+    // the caller can see (private channels need the bot). Encrypted, archived and deleted channels are
+    // excluded even when the bot has joined, as in invoke. The `command_availability` test before the call only skips joined-only apps cheaply;
     // app_addressed_access stays the authority. Each workspace-available installation costs a few
     // primary-key probes (bounded by the number of installed apps, not by channel or message history).
     // Apps that do not subscribe to command.invoked are left out (invoke would answer 403), using the
     // same app_event_matches check as invoke, so they never hide another app's command of the same name.
-    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
+    let rows = query(&mut tx, "SELECT json_build_object('app_id',a.id,'app_name',a.name,'name',cmd.name)::text FROM apps a JOIN app_installations i ON i.app_id=a.id CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.manifest::jsonb->'commands','[]'::jsonb)) cmd(name) WHERE a.status='installed' AND i.active AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id) ORDER BY cmd.name,a.name,a.id", &[&q.channel_id, &actor.id]).await?;
     Ok(Json(json!(rows)))
 }
 
@@ -1018,7 +1020,7 @@ async fn command(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
-    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id)",&[&b.channel_id,&actor.id,&name]).await?;
+    let apps=query(&mut tx,"SELECT json_build_object('id',a.id)::text FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.status='installed' AND i.active AND i.manifest::jsonb->'commands' ? $3 AND i.scopes::jsonb ? 'commands:read' AND (EXISTS(SELECT 1 FROM channel_user bot JOIN channel_user me ON me.channel_id=bot.channel_id JOIN channels c ON c.id=bot.channel_id WHERE bot.channel_id=$1 AND bot.user_id=a.bot_user_id AND me.user_id=$2 AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR i.manifest::jsonb->>'command_availability'='workspace' AND app_addressed_access(i.id,$1,$2,'command.invoked')) AND app_event_matches(i.manifest,'command.invoked',$1,$2,a.bot_user_id)",&[&b.channel_id,&actor.id,&name]).await?;
     if apps.len() != 1 {
         return Err(if apps.is_empty() {
             AppError::NotFound("Command not installed in this channel".into())
