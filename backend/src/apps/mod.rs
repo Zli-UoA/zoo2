@@ -69,17 +69,10 @@ pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
 /// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
 /// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
 pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
-/// App API のレート上限（インストールごと、1 分あたりの要求数）の既定値。
+/// App API のレート上限（インストールごと、1 分あたりの要求数）の既定値（`app_installations.rate_limit_per_minute`
+/// の既定値と同じ）。標準 App（`apps.system_key`）の上限は DB の `app_system_rate_limit` が持ち、インストールの行を
+/// 書くたびにトリガーが入れる（docs/apps.md の「標準 App」）。
 pub const DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 120;
-/// 標準 App（`apps.system_key`。docs/apps.md の「標準 App」）ごとのレート上限。承認（install）のときに
-/// `app_installations.rate_limit_per_minute` へ入れる。zoobot はリマインダーが朝にまとまるので上げる。
-const STANDARD_APP_RATE_LIMITS: &[(&str, u32)] = &[("zoobot", 600)];
-/// 承認するインストールに入れるレート上限。一般の App（`system_key` が無い）は既定値。
-pub fn rate_limit_for(system_key: Option<&str>) -> u32 {
-    system_key
-        .and_then(|key| STANDARD_APP_RATE_LIMITS.iter().find(|(k, _)| *k == key))
-        .map_or(DEFAULT_RATE_LIMIT_PER_MINUTE, |(_, limit)| *limit)
-}
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -676,14 +669,5 @@ mod tests {
             serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
                 .unwrap();
         assert!(m.validate().is_ok());
-    }
-    #[test]
-    fn standard_apps_get_their_own_rate_limit() {
-        assert_eq!(rate_limit_for(None), DEFAULT_RATE_LIMIT_PER_MINUTE);
-        assert_eq!(rate_limit_for(Some("zoobot")), 600);
-        assert_eq!(
-            rate_limit_for(Some("unknown")),
-            DEFAULT_RATE_LIMIT_PER_MINUTE
-        );
     }
 }

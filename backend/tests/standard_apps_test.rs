@@ -88,9 +88,24 @@ async fn approve(router: &Router, admin: &str) {
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 
+/// 標準 App の設定を変えるマイグレーションと同じく、`zoo.system_app_migration` を立てたトランザクションで実行する。
+async fn migrate(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    backend::apps::query(
+        &mut tx,
+        "SELECT json_build_object('on',set_config('zoo.system_app_migration','on',true))::text",
+        &[],
+    )
+    .await?;
+    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
 /// マイグレーションで manifest を変える（標準 App の manifest は API では変えられない）。
 async fn set_scopes(state: &AppState, scopes: &Value) -> anyhow::Result<()> {
-    sql(
+    migrate(
         state,
         "UPDATE apps SET manifest=jsonb_set(manifest::jsonb,'{scopes}',$2::jsonb)::text,revision=revision+1,status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING '{}'::text",
         &[ZOOBOT_APP, &scopes.to_string()],
@@ -216,8 +231,69 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
     }
+    // 600 件目までは通り、601 件目で 429。今の分の窓を 599 件にしてから 2 回送る（分をまたいだらやり直す）。
+    let mut limited = false;
+    for _ in 0..3 {
+        sql(
+            &state,
+            "INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT id,date_trunc('minute',now()),599 FROM app_installations WHERE app_id=$1 ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=599 RETURNING '{}'::text",
+            &[ZOOBOT_APP],
+        )
+        .await?;
+        let (status, v) = req(
+            &router,
+            "GET",
+            "/api/apps/v1/post-grants",
+            &access,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "600th request: {v}");
+        let (status, _) = req(
+            &router,
+            "GET",
+            "/api/apps/v1/post-grants",
+            &access,
+            Value::Null,
+        )
+        .await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "the 601st request in a minute is rate limited");
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1) RETURNING '{}'::text",
+        &[ZOOBOT_APP],
+    )
+    .await?;
+    // 旧 backend の承認（rate_limit_per_minute を書かない upsert）や手での変更でも、トリガーが標準 App の上限に戻す。
+    let rate = sql(
+        &state,
+        "UPDATE app_installations SET rate_limit_per_minute=120,active=true WHERE app_id=$1 RETURNING json_build_object('limit',rate_limit_per_minute)::text",
+        &[ZOOBOT_APP],
+    )
+    .await?;
+    assert_eq!(rate[0]["limit"], 600);
     let direct = dm(&router, &access, &member).await;
     assert_eq!(post(&router, &access, &direct).await.0, StatusCode::OK);
+    // 利用者の委任トークン（ユーザー代理操作）。scope を足す再承認では資格情報が残るが、更新しても scope は
+    // 利用者が許可した範囲のまま広がらない（広がるのは Bot のトークンだけ）。
+    let delegated_refresh = format!("zoo_rt_{}", Uuid::new_v4().simple());
+    sql(
+        &state,
+        "INSERT INTO app_credentials(id,installation_id,user_id,token_hash,refresh_hash,scopes,expires_at) SELECT $1,i.id,$2,$3,$4,'[\"messages:read\"]',now()+interval '1 hour' FROM app_installations i WHERE i.app_id=$5 RETURNING '{}'::text",
+        &[
+            &Uuid::new_v4().to_string(),
+            &member,
+            &backend::apps::hash(&format!("zoo_at_{}", Uuid::new_v4().simple())),
+            &backend::apps::hash(&delegated_refresh),
+            ZOOBOT_APP,
+        ],
+    )
+    .await?;
 
     // 投稿グラント（利用者の操作から作る許可）。ここでは行を直接置き、再承認で失効しないかを見る。
     let channel = Uuid::new_v4().to_string();
@@ -277,6 +353,16 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     );
     let access = renewed["access_token"].as_str().unwrap().to_owned();
     assert_eq!(post(&router, &access, &direct).await.0, StatusCode::OK);
+    let (status, delegated) = req(
+        &router,
+        "POST",
+        "/api/apps/oauth/token",
+        &member,
+        json!({"grant_type":"refresh_token","refresh_token":delegated_refresh}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{delegated}");
+    assert_eq!(delegated["scopes"], json!(["messages:read"]), "{delegated}");
 
     // scope を狭める再承認は、一般の App と同じく資格情報を失効させる。messages:write.unjoined は残るので
     // グラントは残る。
@@ -300,14 +386,27 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
     let (status, v) = action(&router, admin, "delete", Value::Null).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
-    // 旧 backend の削除も、DB のトリガーが止める。
-    let deleted = sql(
+    // 旧 backend の削除・編集も、DB のトリガーが止める。削除はマイグレーションの指定があっても止める。
+    let delete = "UPDATE apps SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text";
+    assert!(sql(&state, delete, &[ZOOBOT_APP]).await.is_err());
+    assert!(migrate(&state, delete, &[ZOOBOT_APP]).await.is_err());
+    let rename = "UPDATE apps SET name='Renamed',revision=revision+1,status='draft' WHERE id=$1 RETURNING '{}'::text";
+    assert!(sql(&state, rename, &[ZOOBOT_APP]).await.is_err());
+    let rename_bot = "UPDATE users SET user_name='zoobot_renamed' WHERE id=$1 RETURNING '{}'::text";
+    assert!(sql(&state, rename_bot, &[ZOOBOT_USER]).await.is_err());
+    // 状態（承認・無効化）だけの変更と、マイグレーションの指定付きの設定の変更は通る（値は戻す）。
+    migrate(
         &state,
-        "UPDATE apps SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        "UPDATE apps SET description=description||' ' WHERE id=$1 RETURNING '{}'::text",
         &[ZOOBOT_APP],
     )
-    .await;
-    assert!(deleted.is_err());
+    .await?;
+    migrate(
+        &state,
+        "UPDATE apps SET description=rtrim(description,' ') WHERE id=$1 RETURNING '{}'::text",
+        &[ZOOBOT_APP],
+    )
+    .await?;
     assert_eq!(detail(&router, admin).await["status"], "installed");
 
     // 無効化から戻したあとの Bot DM: 無効化で Bot は DM からも外れるので、前の DM へそのまま投稿すると 404。

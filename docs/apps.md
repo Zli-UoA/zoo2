@@ -30,7 +30,7 @@ API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app
 
 App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に列挙しています。各イベントの必要な scope は [対応表](slack-event-coverage.md) で確認できます。
 
-管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます（自分宛てのイベントの例外は[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエスト（[標準 App](#標準-app) は App ごとの値。承認時にインストールの `rate_limit_per_minute` へ入ります）に制限し、超過時は429と `Retry-After: 60` を返します。
+管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます（自分宛てのイベントの例外は[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエスト（[標準 App](#標準-app) は App ごとの値。承認時にトリガーがインストールの `rate_limit_per_minute` へ入れます）に制限し、超過時は429と `Retry-After: 60` を返します。
 
 アクセストークンは1時間、更新トークンは発行から30日間です。更新は単回使用で、旧アクセストークンも失効します。外部プログラムは更新後の認証情報を安全な永続ストアへ保存してください。SDKの `saveCredentials` で更新を受け取れます。
 
@@ -47,10 +47,11 @@ App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に�
 Zoo に同梱する App です。`apps.system_key` に固定の名前が入り（一般の App は `null`）、`GET /api/apps` と `GET /api/apps/{id}` の `system_key` で区別できます。今は `zoobot`（Zoo Bot。リマインダー `/remind` とヘルプ `/zoobot`。本体は外部 App として別プロセスで動きます）だけです。
 
 - **登録**: マイグレーション `20261212020000_zoobot_standard_app` が、Bot ユーザー（ユーザー名 `zoobot`、表示名 `Zoo Bot`）と App を**承認待ち（`pending`）**で作ります。強い scope（`messages:read.addressed`・`messages:write.unjoined` など）をマイグレーションが勝手に承認済みにしないため、管理者が App 管理画面で承認してインストールします。ユーザー名 `zoobot` は予約語で、利用者も一般の App の Bot も使えません。**既に `zoobot` という名前の利用者がいると、マイグレーションは明確なエラーで止まります**（黙って名前を奪いません）。その利用者の名前を変えてから適用し直してください。Bot は承認されるまでメンションできません（承認でトリガー `sync_app_profile` が `bot_mentionable` を立てます）。
-- **設定**: 名前・説明・アイコン・manifest は Zoo のマイグレーションが管理し、`PATCH /api/apps/{id}` は 403 です。manifest を変えるときは、マイグレーションで `manifest` を書き換え、`revision` を 1 つ上げ、`status` を `pending` にします（管理者の再承認までは止まります）。
-- **削除と無効化**: 削除（`actions/delete`）は 403 です（DB のトリガー `apps_keep_system` も、`deleted_at` を入れる更新を拒否します）。無効化はできます。無効化すると、一般の App と同じく、トークンが失効し、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。再び使うには、`submit` → 承認 → トークンの発行（`actions/token`）が要ります。
+- **設定**: 名前・説明・アイコン・manifest は Zoo のマイグレーションが管理し、`PATCH /api/apps/{id}` は 403 です。DB のトリガー `apps_keep_system` も、`system_key` のある行の名前・説明・アイコン・manifest・`revision`・`system_key`・所有者・Bot の変更を拒否し（旧 backend の `PATCH` も止まります）、`users_keep_system_bot` が Bot のユーザー名の変更を拒否します。状態（`status`。承認・無効化）は変えられます。manifest を変えるマイグレーションは、同じトランザクションの先頭で `SET LOCAL zoo.system_app_migration = 'on';` としてから、`manifest` を書き換え、`revision` を 1 つ上げ、`status` を `pending` にします（管理者の再承認までは止まります。Atlas はマイグレーションのファイルを 1 トランザクションで流すので、`SET LOCAL` はそのファイルの中だけで効きます）。
+- **削除と無効化**: 削除（`actions/delete`）は 403 です（DB のトリガー `apps_keep_system` も、`deleted_at` を入れる更新を、`zoo.system_app_migration` の指定があっても拒否します）。無効化はできます。無効化すると、一般の App と同じく、トークンが失効し、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。再び使うには、`submit` → 承認 → トークンの発行（`actions/token`）が要ります。
 - **再承認で資格情報を保つ**: 有効なインストールの scope を**狭めない**（承認済みの scope をすべて含む）manifest を再承認したときは、発行済みの資格情報（と OAuth の code）を失効させません（監査履歴に `install.credentials_kept`）。外部プロセスの Secret を差し替えずに manifest を更新するためです。承認待ちの間は、トークンは使えません（401）。再承認のあと、Bot の資格情報を更新（`grant_type=refresh_token`）すると、足された scope を含む承認済みの scope のトークンになります（一般の App と利用者の委任の資格情報は、元の scope のままです）。scope を狭める再承認では、一般の App と同じく失効させます。投稿グラントは、どの App でも、無効化と `messages:write.unjoined` を外す再承認でだけ失効します。再承認の前に配信したイベントは、これまでどおり未 ACK のものを期限切れにし、イベント文脈にも使えません。
-- **レート上限**: 承認のときに、インストールの `rate_limit_per_minute` へ `system_key` ごとの値を入れます（`zoobot` は 600/分。リマインダーが朝にまとまるため）。一般の App は 120/分です。管理画面からは変えられません。1 時間 30,000 件のイベント上限は一般の App と同じです。
+- **資格情報の漏えい**: 標準 App の資格情報を一括で差し替える操作はありません。漏れたときは、`DELETE /api/apps/{id}/credentials/{credential}` で 1 つずつ失効させるか、App を無効化します（無効化すると、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。戻すには上の再承認とトークンの発行が要ります）。
+- **レート上限**: インストールの `rate_limit_per_minute` へ、DB の関数 `app_system_rate_limit` が返す `system_key` ごとの値を、トリガー `app_installations_rate_limit` が承認・無効化のたびに入れます（`zoobot` は 600/分。リマインダーが朝にまとまるため。旧 backend の承認でも同じ値になります）。一般の App は列の既定値の 120/分です。管理画面からは変えられません。標準 App を足すときは、マイグレーションで `app_system_rate_limit` を置き換えます。1 時間 30,000 件のイベント上限は一般の App と同じです。
 - **無効化から戻したあとの Bot DM**: 無効化で Bot は DM の `channel_user` からも外れるので、前の DM へそのまま投稿すると 404 です。投稿の前に `POST /api/apps/v1/dms` で DM を開き直すと、同じ DM に Bot が戻ります（利用者が `POST /api/dms` で開いた場合も同じ DM になります）。
 - **ほかのクライアント**: 承認・無効化・トークンの発行は管理者向けの操作なので、Web の App 管理画面だけにあります。
 

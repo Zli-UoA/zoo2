@@ -221,9 +221,9 @@ async fn action(
   // scope から messages:write.unjoined が外れたときだけトリガー（app_post_grants_revoke）が失効させる。
   let keep_credentials=system_key.is_some() && keeps_scopes(&mut tx,&id,&manifest).await?;
   let installation=uuid::Uuid::new_v4().to_string();
-  let rate_limit=rate_limit_for(system_key).to_string();
-  toasty::sql::statement("INSERT INTO app_installations(id,app_id,approved_by,scopes,manifest,revision,rate_limit_per_minute) SELECT $2,id,$3,(manifest::jsonb->'scopes')::text,manifest,revision,$4::integer FROM apps WHERE id=$1 ON CONFLICT(app_id) DO UPDATE SET active=true,approved_by=EXCLUDED.approved_by,scopes=EXCLUDED.scopes,manifest=EXCLUDED.manifest,revision=EXCLUDED.revision,rate_limit_per_minute=EXCLUDED.rate_limit_per_minute")
-  .bind(id.as_str()).bind(installation).bind(actor.id.as_str()).bind(rate_limit).exec(&mut tx).await?;
+  // レート上限（rate_limit_per_minute）は、標準 App ならトリガー（app_installations_rate_limit）が入れる。
+  toasty::sql::statement("INSERT INTO app_installations(id,app_id,approved_by,scopes,manifest,revision) SELECT $2,id,$3,(manifest::jsonb->'scopes')::text,manifest,revision FROM apps WHERE id=$1 ON CONFLICT(app_id) DO UPDATE SET active=true,approved_by=EXCLUDED.approved_by,scopes=EXCLUDED.scopes,manifest=EXCLUDED.manifest,revision=EXCLUDED.revision")
+  .bind(id.as_str()).bind(installation).bind(actor.id.as_str()).exec(&mut tx).await?;
   if keep_credentials {
    audit(&mut tx,&id,&actor.id,"install.credentials_kept").await?;
   } else {
