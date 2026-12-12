@@ -249,7 +249,7 @@ function UserAppsDialog({
           values: kind === "command" ? { text: commandArguments[command ?? ""] ?? "" } : {},
           message_id: kind === "shortcut" ? messageId : undefined,
           channel_id: kind === "home" ? null : targetChannelId || null,
-          ...(kind === "home" ? {} : appClientContext(i18n.language)),
+          ...appClientContext(i18n.language),
         },
       }),
     );

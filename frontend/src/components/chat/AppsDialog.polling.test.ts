@@ -18,7 +18,7 @@ vi.mock("../layout/shell-context", () => ({ useShell: () => ({ selectedChannelId
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("react-i18next", () => {
   const t = (key: string) => key;
-  return { useTranslation: () => ({ t }) };
+  return { useTranslation: () => ({ t, i18n: { language: "ja" } }) };
 });
 vi.mock("../ui/dialog", () => {
   const content = ({ children }: { children: ReactNode }) => createElement("div", null, children);
@@ -81,7 +81,9 @@ it("wakes backed-off home polling after invoke and watches for asynchronous publ
   await act(async () => openHome!.click());
   expect(api.request).toHaveBeenCalledWith(
     "/api/apps/alpha/invoke",
-    expect.objectContaining({ body: expect.objectContaining({ kind: "home" }) }),
+    expect.objectContaining({
+      body: expect.objectContaining({ kind: "home", client_locale: "ja" }),
+    }),
   );
   expect(surfaceCalls).toBe(5);
   published = true;

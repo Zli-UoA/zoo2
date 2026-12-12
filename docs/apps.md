@@ -94,22 +94,23 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 | `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（TUI・Android・iOS・古い Web）からは `null` です。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
 | `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です |
 
-クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
+クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。Web は、コマンドの実行と、すべての種類の `invoke`（ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）に添えます（端末のタイムゾーンが分からないときは `client_timezone` を省きます）。省略・`null`・空の文字列は「送らなかった」として扱います。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
 
 ### 参加していないチャンネルでのコマンド
 
-scope `messages:read.addressed` を持つ App は、Bot が参加していないチャンネルでも、**自分宛てのイベント**だけを受け取れます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
+scope `messages:read.addressed` を持つ App は、Bot が参加していない**公開チャンネル**でも、**自分宛てのイベント**だけを受け取れます。非公開チャンネルでは、メンションもコマンドも、Bot を招待（参加）したときだけ動きます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
 
 - **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
-- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られるチャンネル（メンバーのチャンネルと、ゲストでない利用者の公開チャンネル）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。
+- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。
 
 次のチャンネルでは、Bot が参加していない限り、サーバーが常に拒否します（一覧に出さず、実行・`invoke` は 404、配信もしません）。
 
+- 非公開チャンネル（Bot を招待すれば、これまでどおり Bot と利用者の両方が参加しているチャンネルとして使えます）
 - 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）
 - 人間同士の DM・グループ DM（Bot との DM は、Bot が当事者なので、これまでどおり使えます）
 - アーカイブ済み・削除済みのチャンネル
 
-配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作した利用者がチャンネルを抜けた、チャンネルが暗号化された、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
+配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。判定には配信の行の `actor_id`（操作した利用者）を使います。
 
 この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
 
@@ -363,7 +364,7 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ### DB ロール
 
-`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000000_app_addressed_events` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
+`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
 
 **dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、そのマイグレーションのファイルを `psql -f` で流せば権限が戻ります。
 

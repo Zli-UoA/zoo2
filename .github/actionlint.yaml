@@ -2,3 +2,5 @@ self-hosted-runner:
   # ARC runner scale set on the zoo2 cluster (Zli-UoA/zoo2-infra).
   labels:
     - zli-k8s
+    # GitHub ホストの Xcode 27 イメージ（actions/runner-images#15397）。actionlint の既知ラベルにまだない。
+    - xcode-27

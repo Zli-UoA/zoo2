@@ -439,11 +439,18 @@
     "documentSummary": "正文與儲存格的簡易預覽，格式及版面可能與原檔不同。",
     "previewLimit": "預覽超出大小、檔案數量或處理時間限制，請下載檔案查看。",
     "emptyPreview": "沒有內容",
+    "htmlRendered": "渲染",
+    "htmlSource": "原始碼",
+    "htmlText": "文字",
+    "htmlFrameTitle": "HTML 渲染結果",
+    "htmlNotice": "指令碼、表單、連結以及外部圖片、字型和樣式均已停用。",
     "containedFiles": "包含的檔案",
     "previousPage": "上一頁",
     "nextPage": "下一頁",
     "pageNumber": "頁碼",
     "pdfPages": "PDF 頁面列表",
+    "zoomIn": "放大",
+    "zoomOut": "縮小",
     "pdfPage": "PDF 第{{page}}頁",
     "mail": {
       "subject": "主旨",
@@ -1508,8 +1515,8 @@
       "availability": "可使用指令的頻道",
       "availability_joined": "Bot 已加入的頻道",
       "availability_joinedHelp": "只能在 Bot 與使用者都已加入的頻道中使用。",
-      "availability_workspace": "使用者可見的所有頻道",
-      "availability_workspaceHelp": "在 Bot 未加入的頻道中也能使用（加密頻道與 DM 除外）。需要 messages:read.addressed。管理員的核准畫面會顯示警告。"
+      "availability_workspace": "使用者可見的所有公開頻道",
+      "availability_workspaceHelp": "在 Bot 未加入的公開頻道中也能使用（訪客僅限其為成員的頻道）。私人頻道需要邀請 Bot，加密頻道與 DM 中無法使用。需要 messages:read.addressed。管理員的核准畫面會顯示警告。"
     },
     "home": {
       "title": "App 首頁",
@@ -1528,7 +1535,7 @@
       "consentHelp": "撤銷你授權此 App 代表你執行的權限。",
       "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會運作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
-      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。加密頻道與 DM 中無法使用。",
+      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有公開頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。私人頻道需要邀請 Bot。加密頻道與 DM 中無法使用。",
       "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（也可以傳送 @channel、@here 通知）。回覆提及時，限操作後 15 分鐘內、每次操作最多 3 則。透過一次指令、捷徑、按鈕或表單操作建立發文授權後，可在 400 天內不限次數地在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。"
     },
     "deliveries": {

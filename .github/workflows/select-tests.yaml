@@ -39,6 +39,9 @@ on:
       desktopTauri:
         description: Tauri platform jobs to validate
         value: ${{ jobs.select.outputs.desktopTauri }}
+      ios:
+        description: iOS toolchain check and simulator screen capture
+        value: ${{ jobs.select.outputs.ios }}
 permissions:
   contents: read
 jobs:
@@ -55,6 +58,7 @@ jobs:
       frontendBuild: ${{ steps.select.outputs.frontendBuild }}
       desktopTauri: ${{ steps.select.outputs.desktopTauri }}
       androidMedia: ${{ steps.select.outputs.androidMedia }}
+      ios: ${{ steps.select.outputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

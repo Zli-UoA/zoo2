@@ -2860,16 +2860,22 @@
                   },
                   "values": {},
                   "client_timezone": {
-                    "type": "string",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
                     "maxLength": 64,
-                    "pattern": "^[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*$",
-                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; empty means not sent. Only the shape is checked."
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
                   },
                   "client_locale": {
-                    "type": "string",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
                     "maxLength": 35,
                     "pattern": "^[A-Za-z0-9-]*$",
-                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; empty means not sent."
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
                   }
                 }
               }
@@ -3142,16 +3148,22 @@
                     "default": ""
                   },
                   "client_timezone": {
-                    "type": "string",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
                     "maxLength": 64,
-                    "pattern": "^[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*$",
-                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; empty means not sent. Only the shape is checked."
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
                   },
                   "client_locale": {
-                    "type": "string",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
                     "maxLength": 35,
                     "pattern": "^[A-Za-z0-9-]*$",
-                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; empty means not sent."
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
                   }
                 }
               }
@@ -6569,7 +6581,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Approved active commands from installed Apps whose bot and the current user belong to the channel, plus commands of Apps with `command_availability: \"workspace\"` in a channel the current user can see (not encrypted, not a DM, not archived or deleted).",
+            "description": "Approved active commands from installed Apps whose bot and the current user belong to the channel, plus commands of Apps with `command_availability: \"workspace\"` in a public channel the current user can see (guests only in public channels they belong to; not private, encrypted, a DM, archived or deleted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7575,6 +7587,86 @@
         ]
       }
     },
+    "/api/emojis/sync": {
+      "post": {
+        "operationId": "post_api_emojis_sync",
+        "summary": "POST /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_api_emojis_sync",
+        "summary": "GET /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "delete_api_emojis_sync",
+        "summary": "DELETE /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      }
+    },
     "/api/apps/v1/post-grants": {
       "post": {
         "operationId": "post_api_apps_v1_post_grants",
@@ -8249,7 +8341,7 @@
               "workspace"
             ],
             "default": "joined",
-            "description": "Where commands, shortcuts and component actions are accepted. `joined`: channels the bot and the caller both belong to. `workspace`: any channel the caller can see, even if the bot has not joined; requires `messages:read.addressed`. Encrypted channels, DMs between people, archived and deleted channels are always refused for non-member bots."
+            "description": "Where commands, shortcuts and component actions are accepted. `joined`: channels the bot and the caller both belong to. `workspace`: any public channel the caller can see (guests only in public channels they belong to), even if the bot has not joined; requires `messages:read.addressed`. Private channels (until the bot is invited), encrypted channels, DMs between people, archived and deleted channels are always refused for non-member bots."
           }
         }
       },

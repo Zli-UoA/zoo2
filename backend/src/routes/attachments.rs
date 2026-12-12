@@ -43,6 +43,12 @@ pub struct AttachmentUrlResponse {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub blurhash: Option<String>,
+    /// Whether the original object (and so its thumbnail) can no longer be replaced
+    /// ([`original_is_immutable`]). Only then may a client reuse a body it saved under an earlier
+    /// signed URL of the same path (the Web Service Worker, #945). Omitted while it can still
+    /// change, so older clients and responses read as "do not reuse".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
 }
 
 pub fn router() -> Router<AppState> {
@@ -411,17 +417,19 @@ async fn get_attachment_url(
     )
     .await?;
 
-    use super::home_images::{THUMBNAIL_EDGE, THUMBNAIL_MIME, stored_thumbnail_key};
+    use super::home_images::{THUMBNAIL_EDGE, THUMBNAIL_MIME, cached_stored_thumbnail_key};
+    let immutable = original_is_immutable(&attachment, now_utc_millis());
     let thumbnail = if attachment
         .width
         .unwrap_or_default()
         .max(attachment.height.unwrap_or_default())
         > THUMBNAIL_EDGE as i32
     {
-        stored_thumbnail_key(
+        cached_stored_thumbnail_key(
             &state.s3_client,
             &state.config.s3.bucket,
             &attachment.storage_key,
+            immutable,
         )
         .await
     } else {
@@ -454,14 +462,98 @@ async fn get_attachment_url(
             width: attachment.width,
             height: attachment.height,
             blurhash: attachment.blurhash,
+            immutable,
         },
         None,
     )))
 }
 
+/// The longest lifetime a presigned upload URL can have (`Config::validate`, the SigV4 limit).
+/// The configured lifetime may have been shortened after a URL was issued, so the judgement
+/// below does not rely on it.
+const MAX_PRESIGNED_PUT_EXPIRY_SECS: i64 = 604_800;
+
+/// Whether the attachment's original object can no longer be replaced. Uploads go through a
+/// presigned PUT URL issued together with the row, so once that URL has surely expired only the
+/// server writes the object. Objects under `home-images/` are written by the server itself.
+fn original_is_immutable(attachment: &Attachment, now: jiff::civil::DateTime) -> bool {
+    if attachment.storage_key.starts_with("home-images/") {
+        return true;
+    }
+    // One extra minute absorbs clock differences between the backend and the database.
+    let Ok(window) = jiff::Span::new()
+        .seconds(MAX_PRESIGNED_PUT_EXPIRY_SECS)
+        .checked_add(jiff::Span::new().minutes(1))
+    else {
+        return false;
+    };
+    attachment
+        .created_at
+        .checked_add(window)
+        .is_ok_and(|closed_at| closed_at < now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attachment(storage_key: &str, created_at: jiff::civil::DateTime) -> Attachment {
+        Attachment {
+            id: Uuid::new_v4().to_string(),
+            message_id: Some(Uuid::new_v4().to_string()),
+            uploader_id: "user".into(),
+            channel_id: Uuid::new_v4().to_string(),
+            file_name: "photo.png".into(),
+            file_size: 1,
+            content_type: "image/png".into(),
+            storage_key: storage_key.into(),
+            is_sensitive: false,
+            width: Some(2000),
+            height: Some(1000),
+            blurhash: None,
+            created_at,
+        }
+    }
+
+    #[test]
+    fn original_is_immutable_only_after_the_upload_url_expires() {
+        let created = jiff::civil::date(2026, 12, 1).at(12, 0, 0, 0);
+        let uploaded = attachment("attachments/c/a", created);
+        let after = |seconds: i64| {
+            created
+                .checked_add(jiff::Span::new().seconds(seconds))
+                .unwrap()
+        };
+        assert!(!original_is_immutable(&uploaded, created));
+        // 設定の有効期間を短くしても、発行済みの URL は最長 7 日有効なので、それまでは上書きできるとみなす。
+        assert!(!original_is_immutable(&uploaded, after(961)));
+        assert!(!original_is_immutable(&uploaded, after(604_800 + 60)));
+        assert!(original_is_immutable(&uploaded, after(604_800 + 61)));
+        assert!(original_is_immutable(
+            &attachment("home-images/x", created),
+            created
+        ));
+    }
+
+    #[test]
+    fn url_response_reports_immutable_only_when_true() {
+        let response = |immutable| AttachmentUrlResponse {
+            id: "a".into(),
+            download_url: "https://storage.test/a".into(),
+            thumbnail_url: None,
+            file_name: "photo.png".into(),
+            file_size: 1,
+            content_type: "image/png".into(),
+            width: None,
+            height: None,
+            blurhash: None,
+            immutable,
+        };
+        let replaceable = serde_json::to_value(response(false)).unwrap();
+        assert!(replaceable.get("immutable").is_none());
+        let fixed = serde_json::to_value(response(true)).unwrap();
+        assert_eq!(fixed["immutable"], serde_json::json!(true));
+    }
 
     #[test]
     fn test_validate_upload_mime_valid() {
