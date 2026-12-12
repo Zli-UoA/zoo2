@@ -16,7 +16,10 @@ final class ZooUITests: XCTestCase {
         let pdf = app.descendants(matching: .any)["attachment-pdf-view"].firstMatch
         XCTAssertTrue(pdf.waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["確認資料.pdf"].exists)
-        XCTAssertEqual(app.staticTexts["pdf-page-count"].label, "2ページ")
+        XCTAssertEqual(app.staticTexts["pdf-page-count"].label, "全2ページ")
+        XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "1")
+        app.buttons["pdf-page-next"].tap()
+        XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "2")
         XCTAssertLessThan(app.navigationBars["確認資料.pdf"].frame.minY, 100)
         XCTAssertGreaterThan(pdf.frame.height, app.frame.height * 0.7)
         capture(app, name: "添付PDFの全画面表示")
