@@ -375,3 +375,57 @@ async fn a_rejected_unsaved_credential_is_not_retried_and_is_recorded_later() {
     assert!(!store.unsaved_rejected().await);
     server.verify().await;
 }
+
+/// DB に保存済みの更新トークンを Zoo が拒み、拒否の記録だけが失敗しても、拒否をメモリに残して
+/// 送り直さず、DB が直ったら同じ更新トークンの行に拒否を記録する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_rejection_that_cannot_be_recorded_is_kept_in_memory() {
+    let (store, url) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    // 行の読み取りとロックは通し、書き換えだけを失敗させる。
+    sqlx::query(
+        "CREATE FUNCTION zoobot_test_fail_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'injected'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER zoobot_test_fail_reject BEFORE UPDATE ON zoobot_credentials \
+         FOR EACH ROW EXECUTE FUNCTION zoobot_test_fail_reject()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "disabled"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    let error = store.refresh(&stale, &exchange).await.unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    assert!(store.unsaved_rejected().await);
+    assert!(!store.load().await.unwrap().unwrap().rejected);
+    // 再接続のたびの更新でも、Zoo に送らずに 401 を返す。
+    for _ in 0..2 {
+        let again = store.refresh(&stale, &exchange).await.unwrap_err();
+        assert_eq!(again.status(), Some(401));
+    }
+
+    sqlx::query("DROP TRIGGER zoobot_test_fail_reject ON zoobot_credentials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.flush_unsaved().await.unwrap(), Flushed::Saved);
+    let stored = store.load().await.unwrap().unwrap();
+    assert!(stored.rejected);
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+    server.verify().await;
+}

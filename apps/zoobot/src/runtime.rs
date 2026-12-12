@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -77,6 +77,7 @@ pub async fn start(config: Config, shutdown: CancellationToken) -> anyhow::Resul
                     shutdown,
                     shutdown_grace: config.shutdown_grace,
                     credential_check: config.credential_check,
+                    stop_deadline: OnceLock::new(),
                 }
                 .run()
                 .await
@@ -127,9 +128,18 @@ struct Supervisor {
     shutdown: CancellationToken,
     shutdown_grace: Duration,
     credential_check: Duration,
+    /// 停止を待つ期限（停止の通知を最初に扱ったときから `shutdown_grace`）。ACK の待ちと、交換中の
+    /// 資格情報の保存の待ちで共有する。
+    stop_deadline: OnceLock<tokio::time::Instant>,
 }
 
 impl Supervisor {
+    fn stop_deadline(&self) -> tokio::time::Instant {
+        *self
+            .stop_deadline
+            .get_or_init(|| tokio::time::Instant::now() + self.shutdown_grace)
+    }
+
     fn metrics(&self) -> &Metrics {
         self.status.metrics()
     }
@@ -173,6 +183,16 @@ impl Supervisor {
         ));
         let result = self.sessions(&store).await;
         saver.abort();
+        // Zoo での交換を始めた更新は、SDK のタスクで続いている。古い更新トークンは使い切っているので、
+        // 停止の期限までは、新しい資格情報を保存し終えるのを待つ（交換の前のロック待ちは待たない）。
+        if tokio::time::timeout_at(self.stop_deadline(), store.wait_for_exchange())
+            .await
+            .is_err()
+        {
+            tracing::error!(
+                "zoobot stopped while saving its refreshed app credentials; a new token may be required"
+            );
+        }
         // 停止で途中で捨てた問い合わせ（ロック待ちなど）の接続があっても、閉じるのを待ち続けない。
         if tokio::time::timeout(Duration::from_secs(5), store.close())
             .await
@@ -407,7 +427,9 @@ impl Supervisor {
                 // 待つ間も接続を動かし続ける（受信の期限・pong・送信のタスクの結果を見る）。接続が先に
                 // 終わったら（切断）、残りの ACK は送られないので待たない。
                 let ended = tokio::select! {
-                    drained = in_flight.drain(self.shutdown_grace) => {
+                    drained = in_flight.drain(
+                        self.stop_deadline().saturating_duration_since(tokio::time::Instant::now()),
+                    ) => {
                         if !drained {
                             tracing::warn!(
                                 pending = in_flight.len(),

@@ -128,6 +128,9 @@ pub struct Store {
     cipher: Cipher,
     /// Zoo で交換したが保存できていない資格情報。更新と保存のやり直しは、このロックの下で順に行う。
     unsaved: Arc<tokio::sync::Mutex<Option<Unsaved>>>,
+    /// Zoo での交換を始めてから保存（やり直しを含む）を終えるまで持つ。停止のときに、使い切った更新
+    /// トークンの代わりの資格情報を保存し終えるまで待つ（[`Store::wait_for_exchange`]）。
+    exchanging: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -147,6 +150,7 @@ impl Store {
             pool,
             cipher,
             unsaved: Arc::default(),
+            exchanging: Arc::default(),
         })
     }
 
@@ -278,6 +282,12 @@ impl Store {
             .map(|unsaved| unsaved.credentials.clone())
     }
 
+    /// Zoo での交換を始めた更新があれば、その保存（やり直しを含む）が終わるまで待つ。交換を始める前の
+    /// 更新（行ロックの待ちなど）は待たない。
+    pub async fn wait_for_exchange(&self) {
+        drop(self.exchanging.lock().await);
+    }
+
     /// 保存できていない資格情報を、Zoo が拒んだ（新しい bootstrap が要る）か。
     pub async fn unsaved_rejected(&self) -> bool {
         self.unsaved
@@ -367,6 +377,7 @@ impl Store {
                     if pending.credentials.access_token != stale.access_token {
                         return Ok((pending.credentials, Refreshed::Adopted));
                     }
+                    let _exchanging = self.exchanging.lock().await;
                     let credentials =
                         match exchange.exchange(&pending.credentials.refresh_token).await {
                             Ok(credentials) => credentials,
@@ -400,6 +411,7 @@ impl Store {
             tx.commit().await.map_err(|e| failed(e.into()))?;
             return Ok((stored.credentials, Refreshed::Adopted));
         }
+        let _exchanging = self.exchanging.lock().await;
         match exchange.exchange(&stored.credentials.refresh_token).await {
             Ok(credentials) => {
                 let saved = match self.write(&mut tx, &credentials).await {
@@ -432,13 +444,28 @@ impl Store {
                 Ok((credentials, Refreshed::Unsaved))
             }
             Err(error) if error.status() == Some(401) => {
-                sqlx::query(
+                let recorded = match sqlx::query(
                     "UPDATE zoobot_credentials SET rejected_at = now(), updated_at = now() WHERE singleton",
                 )
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| failed(e.into()))?;
-                tx.commit().await.map_err(|e| failed(e.into()))?;
+                {
+                    Ok(_) => tx.commit().await,
+                    Err(error) => {
+                        let _ = tx.rollback().await;
+                        Err(error)
+                    }
+                };
+                // 記録できなくても、拒否はメモリに残して同じ更新トークンを送り直さない。DB が直ったら、
+                // 行がこの更新トークンのままなら拒否を記録する（[`Store::flush_unsaved`]）。
+                if let Err(db) = recorded {
+                    tracing::warn!(error = %db, "zoobot could not record that Zoo rejected its app credentials; keeping it in memory");
+                    *unsaved = Some(Unsaved {
+                        replaces: stored.credentials.refresh_token.clone(),
+                        credentials: stored.credentials,
+                        rejected: true,
+                    });
+                }
                 Err(error)
             }
             // 通信の失敗などはロールバックして（行は変えずに）そのまま返す。

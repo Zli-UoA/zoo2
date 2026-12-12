@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// 一度に送る配信の数。SDK は ACK と ping を 1.1 秒に 19 フレームまでに抑えるので、残りの ACK は
@@ -178,4 +178,76 @@ async fn stops_while_waiting_for_the_credentials_row_lock() {
         stopping.elapsed()
     );
     holder.rollback().await.unwrap();
+}
+
+/// Zoo での交換が始まった後に止めても、新しい資格情報を DB に保存し終えてから止まる（古い更新トークンは
+/// 使い切っているので、保存の前に止まると再発行が要る）。DB の接続を閉じる待ち（5 秒）より長くかかる
+/// 交換でも、停止の期限のうちは待つ。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn stopping_waits_for_an_exchange_in_progress_to_be_saved() {
+    let server = MockServer::start().await;
+    // 古いアクセストークンは切れている。
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .and(header("authorization", "Bearer zoo_at_boot"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "expired"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"app_id": "a", "installation_id": "i", "user_id": "bot", "bot_user_id": "bot"}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token": "zoo_at_new", "refresh_token": "zoo_rt_new", "expires_in": 3600}))
+                .set_delay(Duration::from_secs(6)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let database = common::fresh_database().await;
+    let mut config = common::config(
+        &server.uri(),
+        &database,
+        Some(("zoo_at_boot", "zoo_rt_boot")),
+    );
+    config.shutdown_grace = Duration::from_secs(10);
+    let shutdown = CancellationToken::new();
+    let running = zoobot::start(config, shutdown.clone()).await.unwrap();
+
+    // 交換の要求が Zoo に届いた（古い更新トークンは使い切った）ところで止める。
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let requests = server.received_requests().await.unwrap_or_default();
+            if requests
+                .iter()
+                .any(|r| r.url.path() == "/api/apps/oauth/token")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the exchange starts");
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(20), running.wait())
+        .await
+        .expect("zoobot stops")
+        .unwrap();
+
+    let store =
+        zoobot::store::Store::connect(&database, zoobot::crypto::Cipher::new(common::key()))
+            .await
+            .unwrap();
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(stored.credentials.access_token, "zoo_at_new");
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    server.verify().await;
 }
