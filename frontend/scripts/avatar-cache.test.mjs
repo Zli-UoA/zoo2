@@ -451,6 +451,12 @@ try {
     assert.equal(owner, recorded, "concurrent claims leave a consistent owner");
   }
   await tabB.close();
+  // Web Locks が使えないタブでは、所有者の印を置かず、画像を覚えない（直列にできないため）。
+  await page.evaluate(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  await pageCall("forgetAttachmentImagesOfOtherAccount", "erin");
+  assert.equal(await loadIssued(signed(otherPath, "no-locks")), 96);
+  await settle();
+  assert.equal(await cachedAttachments(), 0, "no images are kept without Web Locks");
   await pageCall("clearAttachmentImageCache");
   assert.equal(await page.evaluate(() => caches.has("zoo-attachment-images-v1")), false);
   assert.deepEqual(errors, []);
@@ -458,7 +464,7 @@ try {
     "Avatar SW: CORS, cookie omission, stale refresh, DOM update, offline SW upgrade and CORS rollout fallback and failed-image recovery passed.",
   );
   console.log(
-    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear and concurrent claims passed.",
+    "Attachment image SW: re-signed URL reuse, owner mark, issued-URL check (forged, expired, before logout, account switch during /url, other tab's account), per-attachment forget (including in-flight), size cap, logout race, old-tab refill, account-switch clear, concurrent claims and no-Web-Locks fallback passed.",
   );
 } finally {
   await browser.close();

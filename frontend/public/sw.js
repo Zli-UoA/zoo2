@@ -697,15 +697,16 @@ async function rememberAttachmentImage(cache, key, url, response) {
 
 /**
  * キャッシュの印を読んでから書くまでを、ページ（src/lib/pwa/attachment-image-cache.ts）と直列にする
- * Web Lock。使えない環境ではそのまま実行する。
+ * Web Lock。使えない環境では直列にできないので、添付画像のキャッシュを使わない（handleAttachmentImage）。
  */
 const ATTACHMENT_IMAGE_LOCK = "zoo-attachment-images";
 function withAttachmentImageLock(work) {
-  const locks = self.navigator?.locks;
-  return locks ? locks.request(ATTACHMENT_IMAGE_LOCK, work) : work();
+  return self.navigator.locks.request(ATTACHMENT_IMAGE_LOCK, work);
 }
 
 async function handleAttachmentImage(request, key, keepAlive) {
+  // Web Locks がなければ、ページとの直列ができないので、覚えも返しもしない。
+  if (!self.navigator?.locks) return fetch(request);
   // 取得を始める前に開いておく（取得中にログアウトで消されたら、消したキャッシュに書いて残さない）。
   const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
   keepAlive(withAttachmentImageLock(() => pruneExpiredAttachmentImages(cache)).catch(() => {}));

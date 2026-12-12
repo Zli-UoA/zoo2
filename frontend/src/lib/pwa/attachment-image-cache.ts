@@ -68,16 +68,20 @@ async function clearUnlocked(): Promise<void> {
 
 /**
  * キャッシュの印（所有者・削除・発行）を読んでから書くまでを、タブ間と SW で直列にする
- * （public/sw.js の `withAttachmentImageLock` と同じ名前の Web Lock）。使えない環境ではそのまま実行する。
+ * （public/sw.js の `withAttachmentImageLock` と同じ名前の Web Lock）。
+ * Web Locks が使えない環境では直列にできないので、所有者の印を置かず、画像を覚えない
+ * （[forgetAttachmentImagesOfOtherAccount]）。消す処理だけは、そのまま実行する。
  */
 const ATTACHMENT_IMAGE_LOCK = "zoo-attachment-images";
-function withAttachmentImageLock<T>(work: () => Promise<T>): Promise<T> {
-  let locks: LockManager | undefined;
+function lockManager(): LockManager | null {
   try {
-    locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+    return (typeof navigator === "undefined" ? undefined : navigator.locks) ?? null;
   } catch {
-    locks = undefined;
+    return null;
   }
+}
+function withAttachmentImageLock<T>(work: () => Promise<T>): Promise<T> {
+  const locks = lockManager();
   return locks ? locks.request(ATTACHMENT_IMAGE_LOCK, work) : work();
 }
 
@@ -127,6 +131,8 @@ async function forgetAttachmentImagesUnlocked(attachmentId: string): Promise<voi
  * `namespace` はオフライン DB と同じ、アカウントごとの名前。
  */
 export function forgetAttachmentImagesOfOtherAccount(namespace: string): Promise<void> {
+  // Web Locks がなければ直列にできないので、画像を覚えない（所有者の印ごと消し、SW に保存させない）。
+  if (!lockManager()) return clearUnlocked().catch(() => undefined);
   // 所有者の確認から、必要な全削除、印の更新までを、ほかのタブと SW の掃除・保存に割り込ませない。
   return withAttachmentImageLock(() => claimUnlocked(namespace)).catch(() => undefined);
 }
