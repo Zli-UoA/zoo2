@@ -53,9 +53,11 @@ function section(name: string, value: string) {
 /** Convert HTML mail to inert text. Never render mail HTML or load remote resources. */
 function htmlText(value: string) {
   return value
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<(?:br|\/p|\/div|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
-    .replace(/<[/!?a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, "")
+    .replace(/<([/!?a-z])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi, (_, head: string, rest: string) =>
+      /^(?:br|\/(?:p|div|tr|h[1-6]))(?![\w-])/i.test(head + rest) ? "\n" : "",
+    )
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
         amp: "&",
@@ -81,10 +83,13 @@ function mailHtml(html: string | undefined) {
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
 function isHtmlDocument(text: string) {
-  // The opening tag alone can start a sentence such as "<html> タグを追加してください".
+  // A DOCTYPE or <html> tag that is followed by prose ("<html> タグを追加してください") is plain
+  // text; in a document the next thing is another tag or comment, or nothing.
+  const rest = text.replace(/^\s*(?:<!doctype\s+html\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?/i, "");
   return (
-    /^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(text) &&
-    /<(?:head|body)\b|<\/html\s*>/i.test(text)
+    rest.length < text.length &&
+    /^(?:<|$)/.test(rest) &&
+    /^\s*<(?:!doctype\s+html\b|html[\s>])/i.test(text)
   );
 }
 function mailBody(text: string | undefined, html: string | undefined) {

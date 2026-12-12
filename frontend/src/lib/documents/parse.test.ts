@@ -261,4 +261,14 @@ it("keeps prose that starts with an HTML tag name as text, and strips tags with 
   expect(prose.sections[0].text.trim()).toBe("<html> タグを追加してください");
   const doc = await parse('<html><body><p title="A > B">結果</p></body></html>');
   expect(doc.sections[0].text).toBe("結果");
+  const two = await parse("<html> の直後に <body> を追加してください");
+  expect(two.sections[0].html).toBeUndefined();
+  expect(two.sections[0].text).toContain("<body>");
+  const omitted = await parse("<!doctype html><title>通知</title><p>更新しました</p>");
+  expect(omitted.sections[0].html).toContain("<title>");
+  expect(omitted.sections[0].text).toBe("通知更新しました");
+  const comment = await parse("<html><body><!-- it's --><p>結果</p><!-- don't --></body></html>");
+  expect(comment.sections[0].text).toBe("結果");
+  const br = await parse('<html><body>前<br title="A > B">後</body></html>');
+  expect(br.sections[0].text).toBe("前\n後");
 });
