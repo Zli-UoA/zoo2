@@ -123,7 +123,7 @@ impl EncryptedCommandWarning {
 /// | 状態 | 付くとき | 消えるとき |
 /// |---|---|---|
 /// | `typed` | 暗号化チャンネルで、本文にコマンドの語がない状態から 1 文字ずつの入力で `/` を書いた | 本文からコマンドの語が消えた・チャンネルが変わった・1 文字ずつの入力のほかで本文が変わった |
-/// | `confirmed` | `typed` の下書きで補完の案内を描画で最後まで出した／確かめる画面を末尾まで出して `Enter`・`y` を押した | 送信で使った・コマンドの語かチャンネルが変わった・1 文字ずつの入力のほか（選択範囲の削除、貼り付け、`Ctrl+Y`、取り消し・やり直し、書式、改行、補完での確定）で本文が変わった・入力欄を置き換えた（送信・下書きの復元）・別のチャンネルを開いた |
+/// | `confirmed` | `typed` の下書きで補完の案内を描画で最後まで出した／確かめる画面で確定のキーの案内を出しているときに `Enter`・`y` を押した | 送信で使った・コマンドの語かチャンネルが変わった・1 文字ずつの入力のほか（選択範囲の削除、貼り付け、`Ctrl+Y`、取り消し・やり直し、書式、改行、補完での確定）で本文が変わった・入力欄を置き換えた（送信・下書きの復元）・別のチャンネルを開いた |
 ///
 /// `confirmed` のない下書きを送ると、`Mode::ConfirmCommandPost` で確かめる。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -164,7 +164,7 @@ pub struct CommandPostConfirm {
     pub warning: EncryptedCommandWarning,
     /// 案内のスクロール位置。
     pub scroll: usize,
-    /// 案内を末尾まで出せた（描画が書く）。
+    /// 案内の末尾（確定のキーの案内）をいま出している（描画が書き、送ると消す）。
     pub read: bool,
 }
 
@@ -205,7 +205,8 @@ pub struct ShortcutPicker {
     pub fully_shown: Option<usize>,
     /// 全文を確かめる画面を出している。値は操作名のスクロール位置。
     pub confirming: Option<usize>,
-    /// 全文を確かめる画面で、末尾まで出せた（描画が書く）。それまでは Enter で実行しない。
+    /// 全文を確かめる画面で、末尾（確定のキーの案内）をいま出している（描画が書き、送ると消す）。
+    /// 出していなければ Enter で実行しない。
     pub confirm_read: bool,
 }
 
@@ -626,17 +627,25 @@ impl App {
             // 全文を確かめる画面。`Esc` で一覧に戻り、`Enter` で実行する。
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => picker.confirming = None,
-                KeyCode::Char('j') | KeyCode::Down => picker.confirming = Some(scroll + 1),
+                // 送ったら、次の描画で末尾を出しているか確かめ直すまで実行しない。
+                KeyCode::Char('j') | KeyCode::Down => {
+                    picker.confirming = Some(scroll + 1);
+                    picker.confirm_read = false;
+                }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    picker.confirming = Some(scroll.saturating_sub(1))
+                    picker.confirming = Some(scroll.saturating_sub(1));
+                    picker.confirm_read = false;
                 }
                 KeyCode::Enter if count > 0 && picker.confirm_read => {
                     picker.fully_shown = Some(picker.index);
                     picker.confirming = None;
                     return self.on_shortcuts_key(key, picker);
                 }
-                // 末尾をまだ出していなければ、実行せずに続きを出す。
-                KeyCode::Enter => picker.confirming = Some(scroll + 1),
+                // 末尾を出していなければ、実行せずに続きを出す。
+                KeyCode::Enter => {
+                    picker.confirming = Some(scroll + 1);
+                    picker.confirm_read = false;
+                }
                 _ => {}
             }
             self.mode = Mode::Shortcuts(picker);
@@ -709,7 +718,7 @@ impl App {
         self.mode = Mode::Shortcuts(picker);
     }
 
-    /// 本文として投稿してよいか確かめる画面のキー。案内を末尾まで出したあとの Enter（か `y`）で投稿し、
+    /// 本文として投稿してよいか確かめる画面のキー。案内の末尾を出しているときの Enter（か `y`）で投稿し、
     /// Esc で入力欄に戻る（下書きは残す）。
     pub(super) fn on_command_post_key(&mut self, key: KeyEvent, mut confirm: CommandPostConfirm) {
         match key.code {
@@ -717,16 +726,26 @@ impl App {
                 self.mode = Mode::Insert;
                 return;
             }
-            KeyCode::Char('j') | KeyCode::Down => confirm.scroll += 1,
-            KeyCode::Char('k') | KeyCode::Up => confirm.scroll = confirm.scroll.saturating_sub(1),
+            // 送ったら、次の描画で末尾を出しているか確かめ直すまで投稿しない。
+            KeyCode::Char('j') | KeyCode::Down => {
+                confirm.scroll += 1;
+                confirm.read = false;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                confirm.scroll = confirm.scroll.saturating_sub(1);
+                confirm.read = false;
+            }
             KeyCode::Enter | KeyCode::Char('y') if confirm.read => {
                 self.mode = Mode::Insert;
                 self.encrypted_command.confirmed = Some(confirm.warning);
                 self.submit();
                 return;
             }
-            // 末尾を出すまでは、投稿せずに続きを出す。
-            KeyCode::Enter => confirm.scroll += 1,
+            // 末尾を出していなければ、投稿せずに続きを出す。
+            KeyCode::Enter => {
+                confirm.scroll += 1;
+                confirm.read = false;
+            }
             _ => {}
         }
         self.mode = Mode::ConfirmCommandPost(confirm);
