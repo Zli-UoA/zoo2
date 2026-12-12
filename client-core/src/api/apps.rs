@@ -189,7 +189,8 @@ impl ApiClient {
     }
 
     /// メッセージのショートカットを実行する（`POST /api/apps/{id}/invoke` の `shortcut`）。App には本文を
-    /// 渡さず、メッセージの ID・チャンネル・投稿者・リンクだけが届く。
+    /// 渡さない。メッセージの ID・チャンネル・投稿者の ID・投稿日時・リンクと、実行した利用者の ID・
+    /// 管理者か・タイムゾーン・言語が届く。
     pub async fn invoke_message_shortcut(
         &self,
         shortcut: &MessageShortcut,

@@ -94,6 +94,16 @@ pub enum AppEvent {
         edit_base: Option<u64>,
         /// 補完で選んだコマンドの App。下書きと一緒に戻す（Web の `Composer` と同じ）。
         command: Option<commands::CommandChoice>,
+        /// 戻す理由（App のコマンドの失敗など）。下書きを入力欄に戻せず保存するときも、保存の案内と
+        /// 一緒に出す（別の通知にすると、保存の案内で上書きされる）。
+        reason: Option<String>,
+    },
+    /// 名前で実行したコマンドが、このチャンネルになかった（404）。暗号化を確かめ直してから、普通の
+    /// 投稿として送る。
+    CommandNotFound {
+        channel_id: String,
+        target: Target,
+        content: String,
     },
     ReadStates(Vec<ReadState>),
     Threads {
@@ -262,8 +272,8 @@ struct FormatUndo {
     selection: Option<((usize, usize), (usize, usize))>,
     /// 切り取り・コピーした文字列（`Ctrl+Y` で貼る）。
     yank: String,
-    /// 適用した書式。
-    format: compose_format::Format,
+    /// 適用した書式（`None` は App のコマンドの補完の確定）。
+    format: Option<compose_format::Format>,
     /// その適用が記号を付けた（外したのではない）か。
     added: bool,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
@@ -390,6 +400,8 @@ pub struct App {
     /// 補完で選んだコマンドの App（同じ名前のコマンドが複数の App にあるとき、この App で実行する）。
     /// 本文がそのコマンドでなくなったか、別のチャンネルへ移ったら捨てる。
     command_choice: Option<commands::CommandChoice>,
+    /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
+    app_listing: Option<JoinHandle<()>>,
     /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
     /// たびに OS のタイムゾーンを読む。
     fixed_app_context: Option<zoo2_client_core::api::AppClientContext>,
@@ -537,6 +549,7 @@ impl App {
             command_menu: None,
             command_generation: 0,
             command_choice: None,
+            app_listing: None,
             fixed_app_context: None,
             composer_scroll: (0, 0),
             format_undo: None,
@@ -866,6 +879,11 @@ impl App {
             AppEvent::AppCommands { generation, result } => {
                 self.on_app_commands(generation, result)
             }
+            AppEvent::CommandNotFound {
+                channel_id,
+                target,
+                content,
+            } => self.on_command_not_found(channel_id, target, content),
             AppEvent::MessageShortcuts { generation, result } => {
                 self.on_message_shortcuts(generation, result)
             }
@@ -920,6 +938,7 @@ impl App {
                         content,
                         edit_base,
                         command: None,
+                        reason: None,
                     });
                 }
             }
@@ -1155,6 +1174,7 @@ impl App {
                 content,
                 edit_base,
                 command,
+                reason,
             } => {
                 // 入力欄に書きかけの本文があるか別のチャンネルにいるときは、上書きせずに取っておく。
                 if self.current.as_deref() == Some(channel_id.as_str()) && self.composer.is_empty()
@@ -1163,6 +1183,9 @@ impl App {
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
                     self.command_choice = command;
+                    if let Some(reason) = reason {
+                        self.notify(format!("{reason}（下書きを入力欄に戻しました）"));
+                    }
                 } else {
                     self.failed_drafts.push(FailedDraft {
                         channel_id,
@@ -1171,10 +1194,14 @@ impl App {
                         edit_base,
                         command,
                     });
-                    self.notify(format!(
+                    let saved = format!(
                         "送れなかった本文を保存しました ({}件)。R で入力欄に戻せます",
                         self.failed_drafts.len()
-                    ));
+                    );
+                    self.notify(match reason {
+                        Some(reason) => format!("{reason}。{saved}"),
+                        None => saved,
+                    });
                 }
             }
             AppEvent::ReadStatesPollFinished => self.read_poll.finish(Instant::now(), true),
@@ -2122,6 +2149,8 @@ impl App {
                 self.apply_format(format);
                 self.touch_typing();
             }
+            // 書式で行の先頭が変わる（引用の `> ` など）ので、補完の状態を本文から決め直す。
+            self.sync_command_menu();
             return;
         }
         // `/` の補完を出しているあいだは、選ぶ・入れる・閉じるキーを先に受ける。
@@ -2238,7 +2267,7 @@ impl App {
         // 直前に同じ書式を同じ選択へ当てた直後か（コードブロック内のインラインコードの繰り返し）。
         let repeat = self.format_undo.as_ref().is_some_and(|undo| {
             let ordered = |(a, b): ((usize, usize), (usize, usize))| (a.min(b), a.max(b));
-            undo.format == format
+            undo.format == Some(format)
                 && undo.added
                 && (undo.after_selection.is_some() || undo.after_cursor == self.composer.cursor())
                 && undo.after.as_slice() == self.composer.lines()
@@ -2324,7 +2353,7 @@ impl App {
             yank,
             after_cursor: selection.map_or((row, col), |(_, caret)| caret),
             after_selection: selection,
-            format,
+            format: Some(format),
             added: result.value.chars().count() > value.chars().count(),
             after: lines,
         });
@@ -3974,7 +4003,7 @@ impl App {
         }
         // App のコマンド（`/名前 引数`）は App に送る。編集はコマンドにしない。
         if !matches!(self.target, Target::Edit(_)) && self.submit_command(content.clone()) {
-            self.command_menu = None;
+            self.close_command_menu();
             return;
         }
         let Some(channel_id) = self.current.clone() else {
@@ -4012,7 +4041,7 @@ impl App {
         if !matches!(self.target, Target::Edit(_))
             && zoo2_client_core::api::parse_app_command(&content).is_some()
         {
-            self.command_menu = None;
+            self.close_command_menu();
             self.notify(commands::ENCRYPTED_COMMANDS);
         }
         // 編集は、始めたときの版を基準にする。そのあとに版が進んでいたら（別の端末で編集された）、
@@ -4159,6 +4188,7 @@ impl App {
                         content,
                         edit_base,
                         command: None,
+                        reason: None,
                     });
                 }
             }
@@ -4195,6 +4225,7 @@ async fn send_plain(
             content,
             edit_base: None,
             command: None,
+            reason: None,
         });
     } else {
         let reopened = match target {

@@ -886,6 +886,12 @@ fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<
 /// 入力欄の先頭の `/` で出す、App のコマンドの補完。入力欄のすぐ上に重ねる。
 fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
     let candidates = menu.candidates();
+    let width = composer.width.min(POPUP_WIDTH);
+    // 入力欄の上に出せる、枠の内側の行数。
+    let room = usize::from(composer.y.saturating_sub(2));
+    if room == 0 {
+        return;
+    }
     let mut lines: Vec<Line<'static>> = match &menu.listing {
         Listing::Loading => vec![Line::styled("コマンドを読み込んでいます…", DIM)],
         Listing::Failed(err) => vec![Line::styled(
@@ -904,13 +910,22 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
             DIM,
         )],
         Listing::Loaded(_) => {
+            // 狭い端末でも、確定する候補（選択中）が枠の中に残るように、実際の高さから出す行数を決める。
+            // 候補は 1 行に切り詰め、操作の案内は候補を 1 行以上出せるときだけ出す。
+            let hint = Line::styled("Tab / Enter: 入れる  ↑↓: 選ぶ  Esc: 閉じる", DIM);
+            let hint_rows = popup_rows(std::slice::from_ref(&hint), width);
+            let hint = (room > hint_rows).then_some(hint);
+            let rows = MENU_ROWS
+                .min(room - hint.as_ref().map_or(0, |_| hint_rows))
+                .max(1);
+            let inner = usize::from(width.saturating_sub(2)).max(1);
             let index = menu.index.min(candidates.len() - 1);
-            let first = index.saturating_sub(MENU_ROWS - 1);
+            let first = index.saturating_sub(rows - 1);
             let mut lines: Vec<Line<'static>> = candidates
                 .iter()
                 .enumerate()
                 .skip(first)
-                .take(MENU_ROWS)
+                .take(rows)
                 .map(|(i, command)| {
                     let selected = i == index;
                     let style = if selected {
@@ -930,15 +945,12 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
                         Span::styled(format!("  {}", sanitize_display(&command.app_name)), DIM),
                     ])
                 })
+                .map(|line| timeline::wrap(line, inner).swap_remove(0))
                 .collect();
-            lines.push(Line::styled(
-                "Tab / Enter: 入れる  ↑↓: 選ぶ  Esc: 閉じる",
-                DIM,
-            ));
+            lines.extend(hint);
             lines
         }
     };
-    let width = composer.width.min(POPUP_WIDTH);
     let rows = popup_rows(&lines, width) as u16;
     let height = (rows + 2).min(composer.y);
     if height < 3 {
@@ -960,8 +972,17 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
     );
 }
 
+/// メッセージのショートカットで App に渡すもの（`backend/src/apps/ui.rs` の `invoke` の `shortcut` と、
+/// docs/apps.md の「対話イベントの共通の値」）。
+const SHORTCUT_SHARES: &str = "App には本文を渡しません。メッセージの ID・チャンネル・投稿者の ID・投稿日時・リンクと、実行したあなたの ID・管理者か・タイムゾーン・表示言語を渡します";
+
 /// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。
 fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
+    let footer = vec![
+        Line::from(""),
+        Line::styled(SHORTCUT_SHARES, DIM),
+        Line::styled("j k: 選ぶ / Enter: 実行 / Esc: 閉じる", DIM),
+    ];
     let mut lines: Vec<Line<'static>> = match &picker.listing {
         Listing::Loading => vec![Line::styled("読み込んでいます…", DIM)],
         Listing::Failed(err) => vec![Line::styled(
@@ -976,7 +997,13 @@ fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
             DIM,
         )],
         Listing::Loaded(shortcuts) => {
-            let room = usize::from(frame.area().height).saturating_sub(6).max(1);
+            // 選択中の項目が枠の中に残るように、案内が折り返す行も数えて出す行数を決め、項目は 1 行に
+            // 切り詰める。
+            let width = frame.area().width.min(POPUP_WIDTH);
+            let inner = usize::from(width.saturating_sub(2)).max(1);
+            let room = usize::from(frame.area().height)
+                .saturating_sub(2 + popup_rows(&footer, width))
+                .max(1);
             let index = picker.index.min(shortcuts.len() - 1);
             let first = index.saturating_sub(room - 1);
             shortcuts
@@ -1000,15 +1027,11 @@ fn draw_shortcuts(frame: &mut Frame, picker: &ShortcutPicker) {
                         },
                     )
                 })
+                .map(|line| timeline::wrap(line, inner).swap_remove(0))
                 .collect()
         }
     };
-    lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "App には本文を渡さず、メッセージの ID とリンクだけを渡します",
-        DIM,
-    ));
-    lines.push(Line::styled("j k: 選ぶ / Enter: 実行 / Esc: 閉じる", DIM));
+    lines.extend(footer);
     draw_popup(frame, "App のショートカット", lines);
 }
 
@@ -2208,6 +2231,62 @@ mod tests {
         // 閉じたら出さない。
         app.command_menu.as_mut().unwrap().dismissed = true;
         assert!(!render(&mut app).contains("App のコマンド"));
+    }
+
+    #[tokio::test]
+    async fn narrow_screens_keep_the_selected_command_in_view() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/c");
+        app.current = Some("c1".into());
+        let commands = (1..=6)
+            .map(|i| AppCommand {
+                app_id: format!("a{i}"),
+                app_name: "とても長い名前の App".repeat(3),
+                name: format!("c{i}"),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", "c", commands));
+        for index in 0..6 {
+            app.command_menu.as_mut().unwrap().index = index;
+            for (width, height) in [(30, 10), (40, 12), (100, 20)] {
+                let screen = render_sized(&mut app, width, height);
+                if screen.contains("App のコマンド") {
+                    assert!(
+                        screen.contains(&format!("▶ /c{}", index + 1)),
+                        "{width}x{height} で {index} が見えない:\n{screen}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn narrow_screens_keep_the_selected_shortcut_in_view() {
+        use zoo2_client_core::api::MessageShortcut;
+        let mut app = app();
+        let shortcuts: Vec<_> = (1..=8)
+            .map(|i| MessageShortcut {
+                app_id: format!("a{i}"),
+                app_name: format!("App{i}"),
+                name: format!("s{i}_{}", "長い名前".repeat(10)),
+            })
+            .collect();
+        for index in 0..shortcuts.len() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 12), (40, 16)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&format!("▶ App{}:", index + 1)),
+                    "{width}x{height} で {index} が見えない:\n{screen}"
+                );
+            }
+        }
+        // App に渡すものを案内する。
+        app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts, 0));
+        let screen = render(&mut app);
+        assert!(screen.contains("本文を渡しません"), "{screen}");
     }
 
     #[tokio::test]
@@ -3579,6 +3658,7 @@ mod tests {
             content: "戻す本文".into(),
             edit_base: None,
             command: None,
+            reason: None,
         });
         press(&mut app, KeyCode::Char('R'));
 
@@ -5115,6 +5195,7 @@ mod tests {
             content: "直した返信".into(),
             edit_base: None,
             command: None,
+            reason: None,
         };
 
         // 別のチャンネルの失敗は入力欄に入れず、保存しておく。
@@ -5145,6 +5226,7 @@ mod tests {
             content: "先の本文".into(),
             edit_base: None,
             command: None,
+            reason: None,
         });
         assert_eq!(app.composer.lines(), ["次の本文"]);
         assert_eq!(app.failed_drafts.len(), 1);
@@ -5668,6 +5750,7 @@ mod tests {
             content: "版 0 から直した本文".into(),
             edit_base: Some(0),
             command: None,
+            reason: None,
         });
         assert_eq!(app.failed_drafts.len(), 1);
         app.composer = tui_textarea::TextArea::default();
