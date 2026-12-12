@@ -309,18 +309,18 @@ async fn blocks_and_purges_remove_the_right_rows() {
     channel.post_grant_id = Some("g1".into());
     store.create(&channel, &limits).await.unwrap();
     store.complete(channel.id).await.unwrap();
-    // 許可は作成者×チャンネルで 1 つ。新しく取った許可に差し替えると、完了済みの行も新しい許可になり、
+    // 許可は作成者×チャンネルで 1 つ。新しく取った許可で作ると、完了済みの行も新しい許可になり、
     // 古い許可を返す（取り消す）。
     let mut second = channel.clone();
     second.id = Uuid::new_v4();
     second.source_event_id = Some("e3".into());
     second.post_grant_id = Some("g2".into());
-    store.create(&second, &limits).await.unwrap();
     assert_eq!(
         store
-            .adopt_grant("carol", "c1", "g2")
+            .create_with_grant(&second, &limits)
             .await
             .unwrap()
+            .1
             .as_deref(),
         Some("g1")
     );
@@ -1566,4 +1566,118 @@ async fn the_date_goes_last_and_snooze_takes_only_a_date() {
     .unwrap();
     let text = reply(4).await;
     assert!(text.contains("日時だけ"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn creating_swaps_the_channel_grant_in_the_same_transaction() {
+    let store = store().await;
+    let limits = Limits::default();
+    let channel = |event: &str, grant: &str| {
+        let mut r = new("carol", future(600));
+        r.kind = TargetKind::Channel;
+        r.target_user_id = None;
+        r.target_channel_id = Some("c1".into());
+        r.post_grant_id = Some(grant.into());
+        r.source_event_id = Some(event.into());
+        r
+    };
+    let first = channel("e1", "g1");
+    assert_eq!(
+        store.create_with_grant(&first, &limits).await.unwrap(),
+        (Created::Created { number: 1 }, None)
+    );
+    // 新しい許可での作成は、その場で差し替えて古い許可を返す（作成の直後に止まっても、差し替え済み）。
+    let second = channel("e2", "g2");
+    assert_eq!(
+        store.create_with_grant(&second, &limits).await.unwrap(),
+        (Created::Created { number: 2 }, Some("g1".into()))
+    );
+    let grant = store.get(first.id).await.unwrap().unwrap().post_grant_id;
+    assert_eq!(grant.as_deref(), Some("g2"));
+    // 再送は作り直さず、差し替えも返さない。
+    assert_eq!(
+        store.create_with_grant(&second, &limits).await.unwrap(),
+        (Created::Existing { number: 2 }, None)
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn completing_cancels_fires_waiting_for_a_retry() {
+    let store = store().await;
+    let tz = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+    let parsed = zoobot::schedule::parse("薬 毎日 9時", past(3 * 86400), &tz).unwrap();
+    let zoobot::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
+        panic!()
+    };
+    let mut r = new("alice", rec.first.timestamp());
+    r.rule = Some(StoredRule::from_recurrence(rec));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let now = Timestamp::now();
+    store
+        .confirm_due(now, 10, |row, at| fire::confirm(row, at, now))
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    store.fire_failed(&fires[0], "500", Some(0)).await.unwrap();
+    assert!(store.complete(r.id).await.unwrap());
+    assert_eq!(fire_state(&store, r.id).await, "cancelled");
+    assert!(store.claim_fires(10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn channel_reminders_need_neither_channels_read_nor_the_bot_dm() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    // Bot DM を開けない（優先して返す）。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/dms"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "forbidden" })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    // 標準 App は `channels:read` を持たないので、参加を確かめられない（Shape は 403）。
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "scope" })))
+        .mount(&server)
+        .await;
+    // 管理者が未参加チャンネルへの投稿を止めている。
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "off", "code": "UNJOINED_POSTS_DISABLED"
+        })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.set_bot_user("zoobot");
+    bot.handle(
+        &app,
+        &command("here 水やり 毎日9時", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let list = store.list_active("alice", 10).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].kind, TargetKind::Channel);
+    assert_eq!(list[0].post_grant_id, None);
+    // DM に送れないので、実行したチャンネルの一時メッセージで結果を出す。
+    let responses: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path().starts_with("/api/app-responses/"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        responses
+            .iter()
+            .any(|b| b.contains("リマインダー #1") && b.contains("参加していないと届きません")),
+        "{responses:?}"
+    );
 }

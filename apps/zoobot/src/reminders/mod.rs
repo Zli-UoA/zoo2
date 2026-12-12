@@ -257,14 +257,21 @@ impl Reminders {
         {
             // DM を開けない・送れない（App の権限・相手の状態）。再送しても直らないので、記録して終える
             // （ACK しないと Zoo が再送し、済んだ操作を繰り返す）。操作そのもの（作成など）は済んでいる。
-            Err(HandleError::Zoo(error))
-                if matches!(error.status(), Some(400 | 403 | 404 | 410 | 422)) =>
-            {
+            Err(HandleError::Zoo(error)) if is_refusal(&error) => {
                 tracing::warn!(
                     status = error.status().unwrap_or(0),
                     code = error.api().and_then(|e| e.code()).unwrap_or(""),
                     "zoobot could not reply in the bot DM"
                 );
+                // DM に送れなくても、コマンドを実行したチャンネルに一時メッセージで結果を出す（任意）。
+                if let Some(path) = event.data_str("response_path")
+                    && let Err(error) = app.respond(path, &render::status(text)).await
+                {
+                    tracing::debug!(
+                        status = error.status().unwrap_or(0),
+                        "zoobot could not send an ephemeral reply"
+                    );
+                }
                 Ok(())
             }
             other => other,
@@ -449,7 +456,24 @@ impl Reminders {
             ));
         }
         let channel = event.channel_id.clone().unwrap_or_default();
-        let dm = self.dm(app, actor).await?;
+        // Bot DM は、実行したチャンネルが Bot DM かを見分けるのに使う（自分宛ての発火は、その時に DM を
+        // 開く）。開けない（4xx）ときは、ここが Bot DM ではないとして作成を続ける（作成を DM の開設に
+        // 依存させない。返事を送れなければ `reply` が記録して終える）。
+        let dm = match target {
+            Target::Me => None,
+            _ => match self.dm(app, actor).await {
+                Ok(dm) => Some(dm),
+                Err(HandleError::Zoo(error)) if is_refusal(&error) => {
+                    tracing::info!(
+                        status = error.status().unwrap_or(0),
+                        "zoobot could not open the bot DM while creating a reminder"
+                    );
+                    None
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let in_dm = !channel.is_empty() && dm.as_deref() == Some(channel.as_str());
         let mut new = NewReminder {
             id: Uuid::new_v4(),
             creator_id: actor.to_owned(),
@@ -472,10 +496,12 @@ impl Reminders {
         let mut label = render::target_label(TargetKind::SelfDm, None);
         // このイベントで新しく取った投稿許可（断ったときに取り消す）。
         let mut new_grant: Option<String> = None;
+        // 許可なしで、zoobot の参加を確かめられないまま作るか。
+        let mut unverified_join = false;
         match target {
             Target::Me => {}
             // Bot との DM で here と書いたら、自分宛て。
-            Target::Here if channel.is_empty() || channel == dm => {}
+            Target::Here if channel.is_empty() || in_dm => {}
             Target::Here => {
                 // zoobot が参加済みと確かめられたチャンネルでは、許可を取らずに Bot として投稿する（管理者が
                 // 未参加チャンネルへの投稿を止めていても使える）。確かめられなければ許可を取る。
@@ -497,8 +523,14 @@ impl Reminders {
                             Some(grant.id)
                         }
                         Err(error) => match error.api().and_then(|e| e.code()) {
-                            // 非公開チャンネル（Bot が参加している）: 許可は作れないが、Bot として投稿できる。
-                            Some("UNJOINED_CHANNEL_UNSUPPORTED") => None,
+                            // 非公開チャンネル（許可は作れない）・未参加チャンネルへの投稿が止められている: 許可は
+                            // 取れないが、zoobot が参加していれば Bot として投稿できる。標準 App の権限
+                            // （`channels:read` が無い）では参加を確かめられないので、作って、参加していなければ
+                            // 発火の時に失敗を作成者に知らせる（確認にも書く）。
+                            Some("UNJOINED_CHANNEL_UNSUPPORTED" | "UNJOINED_POSTS_DISABLED") => {
+                                unverified_join = true;
+                                None
+                            }
                             Some("APP_GRANT_LIMIT") => {
                                 return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
                             }
@@ -536,7 +568,7 @@ impl Reminders {
                     if user.is_bot || user.deactivated {
                         return Ok(format!("⚠️ @{} には作れません。", user.user_name));
                     }
-                    if channel.is_empty() || channel == dm {
+                    if channel.is_empty() || in_dm {
                         return Ok("⚠️ 他の人宛てのリマインダーは、その人と一緒にいるチャンネルで実行してください。".into());
                     }
                     match directory::members(app, &channel, &[actor, &user.id]).await {
@@ -561,15 +593,18 @@ impl Reminders {
                 }
             }
         }
-        let outcome = self.store.create(&new, &self.settings.limits).await?;
+        // 作成と、作成者×チャンネルの許可の差し替えは同じトランザクションで確定する。古い許可はコミット後に
+        // 取り消す（取り消す前に止まると古い許可は Zoo に残るが、使われはしない）。
+        let (outcome, replaced) = self
+            .store
+            .create_with_grant(&new, &self.settings.limits)
+            .await?;
+        if let Some(old) = replaced {
+            revoke_grants(app, &[old]).await;
+        }
         match (&outcome, &new_grant) {
-            (Created::Created { .. }, Some(grant)) => {
-                if let Some(old) = self.store.adopt_grant(actor, &channel, grant).await? {
-                    revoke_grants(app, &[old]).await;
-                }
-            }
-            // 同じイベントの再送は、同じ許可を使う作成済みの行がある。
-            (Created::Existing { .. }, _) | (_, None) => {}
+            // 作成済み（差し替え済み）。再送は、同じ許可を使う作成済みの行がある。
+            (Created::Created { .. } | Created::Existing { .. }, _) | (_, None) => {}
             // 上限で断った: 取った許可を残さない（インストールごとの上限 1000 件を使い切らないため）。
             (_, Some(grant)) => revoke_grants(app, std::slice::from_ref(grant)).await,
         }
@@ -605,6 +640,12 @@ impl Reminders {
         }
         if new.kind == TargetKind::User {
             notes.push("相手には、zoobot との DM に届きます（相手は止められます）。".into());
+        }
+        if unverified_join {
+            notes.push(
+                "ℹ️ zoobot がこのチャンネルに参加していないと届きません（届かなかったときは DM で知らせます）。"
+                    .into(),
+            );
         }
         Ok(render::created(
             number,
@@ -864,6 +905,11 @@ fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
         ),
         Snoozed::Blocked | Snoozed::ReceivedLimit => "⚠️ このリマインダーは戻せません。".into(),
     }
+}
+
+/// 再送しても直らない Zoo の拒否（権限・相手の状態・入力）。
+fn is_refusal(error: &SdkError) -> bool {
+    matches!(error.status(), Some(400 | 403 | 404 | 410 | 422))
 }
 
 /// 日時だけの指定（スヌーズ・ショートカットの「20分後」など）を読む。繰り返しなら最初の回。

@@ -92,7 +92,7 @@ CREATE TABLE reminder_fires (
     channel_id text,
     rendered_content text NOT NULL,
     attempts integer NOT NULL DEFAULT 0,
-    -- cancelled: 投稿前に取り消した（受け取る人が作成者をブロックした）。
+    -- cancelled: 投稿前に取り消した（受け取る人が作成者をブロックした、利用者が完了にした）。
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed', 'cancelled')),
     -- 次に試す時刻。取り出した行には、投稿の間のリース（数分後）を入れる。
     next_attempt_at timestamptz NOT NULL DEFAULT now(),

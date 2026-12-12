@@ -267,6 +267,17 @@ impl ReminderStore {
     }
 
     pub async fn create(&self, new: &NewReminder, limits: &Limits) -> Result<Created, sqlx::Error> {
+        Ok(self.create_with_grant(new, limits).await?.0)
+    }
+
+    /// 作成する。チャンネル宛てで投稿許可があれば、作成者×チャンネルの許可を同じトランザクションで
+    /// それに差し替え、差し替えた古い許可を返す（呼び出し側がコミット後に Zoo で取り消す）。作成と差し替えを
+    /// 一緒に確定するので、作成の直後に止まって再送（`Existing`）になっても、古い許可を使い続けない。
+    pub async fn create_with_grant(
+        &self,
+        new: &NewReminder,
+        limits: &Limits,
+    ) -> Result<(Created, Option<String>), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let mut users = vec![new.creator_id.as_str()];
         if new.kind == TargetKind::User
@@ -282,7 +293,7 @@ impl ReminderStore {
                     .fetch_optional(&mut *tx)
                     .await?;
             if let Some(number) = existing {
-                return Ok(Created::Existing { number });
+                return Ok((Created::Existing { number }, None));
             }
         }
         let creator = new.creator_id.as_str();
@@ -294,7 +305,7 @@ impl ReminderStore {
         )
         .await?;
         if active >= limits.active_per_creator {
-            return Ok(Created::ActiveLimit);
+            return Ok((Created::ActiveLimit, None));
         }
         let minute = Self::count_upto(
             &mut tx,
@@ -311,15 +322,15 @@ impl ReminderStore {
         )
         .await?;
         if minute >= limits.per_minute || day >= limits.per_day {
-            return Ok(Created::RateLimit);
+            return Ok((Created::RateLimit, None));
         }
         if new.kind == TargetKind::User {
             let target = new.target_user_id.as_deref().unwrap_or_default();
             match Self::user_target_check(&mut tx, creator, target, limits).await? {
                 None => {}
-                Some(Snoozed::Blocked) => return Ok(Created::Blocked),
-                Some(Snoozed::UserTargetLimit) => return Ok(Created::UserTargetLimit),
-                Some(_) => return Ok(Created::ReceivedLimit),
+                Some(Snoozed::Blocked) => return Ok((Created::Blocked, None)),
+                Some(Snoozed::UserTargetLimit) => return Ok((Created::UserTargetLimit, None)),
+                Some(_) => return Ok((Created::ReceivedLimit, None)),
             }
         }
         // 番号は作成者ごとに最後に発行したものの次（削除した番号を使い回さない）。記録が無い・古い
@@ -361,19 +372,12 @@ impl ReminderStore {
         .bind(new.first_fire_at.as_microsecond())
         .execute(&mut *tx)
         .await?;
-        // 許可の行が無ければ作る（あれば、呼び出し側が adopt_grant で新しい許可に差し替える）。
+        // 作成者×チャンネルの許可を、このイベントで取った許可に差し替える（作成と同じトランザクション）。
+        let mut replaced = None;
         if let (TargetKind::Channel, Some(channel), Some(grant)) =
             (new.kind, &new.target_channel_id, &new.post_grant_id)
         {
-            sqlx::query(
-                "INSERT INTO reminder_grants (creator_id, channel_id, grant_id) VALUES ($1, $2, $3) \
-                 ON CONFLICT (creator_id, channel_id) DO NOTHING",
-            )
-            .bind(creator)
-            .bind(channel)
-            .bind(grant)
-            .execute(&mut *tx)
-            .await?;
+            replaced = Self::swap_grant(&mut tx, creator, channel, grant).await?;
         }
         sqlx::query("INSERT INTO reminder_creations (reminder_id, creator_id) VALUES ($1, $2)")
             .bind(new.id)
@@ -381,7 +385,7 @@ impl ReminderStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(Created::Created { number })
+        Ok((Created::Created { number }, replaced))
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Reminder>, sqlx::Error> {
@@ -425,14 +429,27 @@ impl ReminderStore {
     }
 
     /// 完了にする。有効だった行なら true。
+    ///
+    /// 利用者が明示的に完了したので、同じトランザクションで、その行の未投稿の発火（再試行待ちを含む）も
+    /// `cancelled` にする（完了の返事の後に通知が届かないように）。期限で自動的に完了する 1 回の予定は
+    /// ここを通らず、その回は投稿する。
     pub async fn complete(&self, id: Uuid) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE reminders SET status = 'done', completed_at = now(), snoozed_until = NULL \
              WHERE id = $1 AND status = 'active'",
         )
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
+             WHERE reminder_id = $1 AND state = 'pending'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -591,12 +608,24 @@ impl ReminderStore {
         grant: &str,
     ) -> Result<Option<String>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        let old = Self::swap_grant(&mut tx, creator, channel, grant).await?;
+        tx.commit().await?;
+        Ok(old)
+    }
+
+    /// 作成者×チャンネルの許可を `grant` にし、違う古い許可があれば返す。
+    async fn swap_grant(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        creator: &str,
+        channel: &str,
+        grant: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
         let old: Option<String> = sqlx::query_scalar(
             "SELECT grant_id FROM reminder_grants WHERE creator_id = $1 AND channel_id = $2 FOR UPDATE",
         )
         .bind(creator)
         .bind(channel)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         sqlx::query(
             "INSERT INTO reminder_grants (creator_id, channel_id, grant_id) VALUES ($1, $2, $3) \
@@ -605,9 +634,8 @@ impl ReminderStore {
         .bind(creator)
         .bind(channel)
         .bind(grant)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-        tx.commit().await?;
         Ok(old.filter(|old| old != grant))
     }
 

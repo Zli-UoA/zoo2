@@ -71,9 +71,12 @@ pub fn list(reminders: &[Reminder], tz: &TimeZone, now: Timestamp) -> String {
             .due_at
             .map(|t| format_short(&in_zone(t, tz), &now))
             .unwrap_or_else(|| "—".into());
+        // 規則どおりの次回があるときだけ繰り返しと出す（完了済みを 1 回だけスヌーズで戻したものは
+        // `next_fire_at` が NULL で、あと 1 回だけ）。
         let repeat = r
             .rule
             .as_ref()
+            .filter(|_| r.next_fire_at.is_some())
             .and_then(|s| s.to_recurrence())
             .map(|rec| format!(" [{}]", describe_rule(&rec)))
             .unwrap_or_default();
@@ -432,5 +435,24 @@ mod tests {
             "{text}"
         );
         assert_eq!(list(&[], &tz, now), "有効なリマインダーはありません。");
+    }
+
+    #[test]
+    fn lists_show_the_rule_only_while_it_continues() {
+        let now: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let parsed = crate::schedule::parse("薬 毎日 9時", now, &tz).unwrap();
+        let crate::schedule::Schedule::Repeat(rec) = &parsed.schedule else {
+            panic!()
+        };
+        let mut r = reminder(TargetKind::SelfDm);
+        r.rule = Some(super::super::model::StoredRule::from_recurrence(rec));
+        assert!(list(std::slice::from_ref(&r), &tz, now).contains("[毎日"));
+        // 完了済みを 1 回だけスヌーズで戻したもの: 規則どおりの次回は無く、あと 1 回だけ。
+        r.next_fire_at = None;
+        r.snoozed_until = r.due_at;
+        let text = list(&[r], &tz, now);
+        assert!(!text.contains("毎日"), "{text}");
+        assert!(text.contains("（スヌーズ中）"), "{text}");
     }
 }
