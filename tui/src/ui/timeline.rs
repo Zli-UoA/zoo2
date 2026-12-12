@@ -139,10 +139,11 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
 
 /// ファイル名を表示用にする。制御文字と、表示の向きを変える双方向の制御文字（U+202E など。拡張子を偽装できる）は `_` にする。
 fn display_file_name(name: &str) -> String {
-    sanitize_display(name)
-        .chars()
+    name.chars()
         .map(|c| {
-            if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            if c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
                 '_'
             } else {
                 c
@@ -652,7 +653,7 @@ mod tests {
                   "file_name": "report\u{202e}fdp.exe", "file_size": 1536, "content_type": "application/pdf",
                   "storage_key": "k", "is_sensitive": true, "created_at": "2026-11-01 00:00:00" },
                 { "id": "a2", "message_id": "m1", "uploader_id": "u1", "channel_id": "c1",
-                  "file_name": "memo.txt", "file_size": 12, "content_type": "text/plain",
+                  "file_name": "会議\t資料\n1.txt", "file_size": 12, "content_type": "text/plain",
                   "storage_key": "k", "created_at": "2026-11-01 00:00:00" }
             ],
         }))
@@ -681,7 +682,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.trim() == "📎 memo.txt（12 B。TUI では開けません）")
+                .any(|line| line.trim() == "📎 会議_資料_1.txt（12 B。TUI では開けません）")
         );
         assert!(!lines.iter().any(|line| line.contains('\u{202e}')));
     }
