@@ -404,6 +404,9 @@ pub struct App {
     /// 補完で選んだコマンドの App（同じ名前のコマンドが複数の App にあるとき、この App で実行する）。
     /// 本文がそのコマンドでなくなったか、別のチャンネルへ移ったら捨てる。
     command_choice: Option<commands::CommandChoice>,
+    /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内したチャンネル（補完の案内か、
+    /// 送信を一度止めた案内）。案内せずに、App 宛てのつもりの引数をチャンネルに投稿しない。
+    encrypted_command_warned: Option<String>,
     /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
     app_listing: Option<JoinHandle<()>>,
     /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
@@ -553,6 +556,7 @@ impl App {
             command_menu: None,
             command_generation: 0,
             command_choice: None,
+            encrypted_command_warned: None,
             app_listing: None,
             fixed_app_context: None,
             composer_scroll: (0, 0),
@@ -871,9 +875,17 @@ impl App {
             self.follow_pending_link(&channel_id);
         }
         self.restore_sidebar_selection(selected);
+        // チャンネルの行が暗号化に変わったら、開いている補完と選んだ App を確かめ直す。
+        self.refresh_command_state();
     }
 
     pub fn on_app_event(&mut self, event: AppEvent) {
+        self.apply_app_event(event);
+        // 暗号化の状態が変わったかもしれないので、開いている補完と選んだ App を確かめ直す。
+        self.refresh_command_state();
+    }
+
+    fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::AccountProfiles(profiles) => {
                 self.store.account_profiles = profiles;
@@ -4050,6 +4062,14 @@ impl App {
             && zoo2_client_core::api::parse_app_command(&content).is_some()
         {
             self.close_command_menu();
+            self.command_choice = None;
+            // 平文のときに書き始めたコマンドかもしれない。暗号化されたことを見せる前に、App 宛ての
+            // つもりの引数をチャンネルに投稿しない（下書きは残し、もう一度送れば投稿する）。
+            if self.encrypted_command_warned.take().as_deref() != Some(channel_id.as_str()) {
+                self.encrypted_command_warned = Some(channel_id);
+                self.notify(commands::ENCRYPTED_COMMAND_CONFIRM);
+                return;
+            }
             self.notify(commands::ENCRYPTED_COMMANDS);
         }
         // 編集は、始めたときの版を基準にする。そのあとに版が進んでいたら（別の端末で編集された）、

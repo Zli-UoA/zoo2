@@ -31,6 +31,8 @@ pub const ENCRYPTED_COMMANDS: &str =
 const ENCRYPTED_SHORTCUTS: &str = "暗号化チャンネルでは App のショートカットを使えません";
 /// 名前で実行したコマンドが 404 で、普通の投稿に切り替えるまでに、チャンネルが暗号化された。
 const ENCRYPTED_FALLBACK: &str = "チャンネルが暗号化されたため、平文では送りませんでした。もう一度送ると、本文として暗号化して送ります";
+/// 平文のときに書き始めたコマンドを、暗号化されたチャンネルで送ろうとした。一度止めて案内する。
+pub const ENCRYPTED_COMMAND_CONFIRM: &str = "チャンネルが暗号化されたため、App のコマンドは使えません。もう一度送ると、本文として暗号化してチャンネルに投稿します";
 /// チャンネルの行がない・暗号化チャンネルの記録を読めないあいだの案内（送信も止めている）。
 const CHECKING_ENCRYPTION: &str =
     "チャンネルの暗号化を確かめています。少し待ってからやり直してください";
@@ -116,6 +118,11 @@ pub struct ShortcutPicker {
     generation: u64,
     pub listing: Listing<MessageShortcut>,
     pub index: usize,
+    /// 描画で、操作名と App（見分けに要るなら ID も）を最後まで出せた項目（描画が書く）。選択中の項目が
+    /// これでなければ、`Enter` で実行する前に、全文を確かめる画面を出す。
+    pub fully_shown: Option<usize>,
+    /// 全文を確かめる画面を出している。値は操作名のスクロール位置。
+    pub confirming: Option<usize>,
 }
 
 impl ShortcutPicker {
@@ -128,6 +135,8 @@ impl ShortcutPicker {
             generation: 0,
             listing: Listing::Loaded(shortcuts),
             index,
+            fully_shown: None,
+            confirming: None,
         }
     }
 }
@@ -177,20 +186,38 @@ impl App {
             self.close_command_menu();
             return;
         };
+        let unavailable = self.app_unavailable(&channel_id, ENCRYPTED_COMMANDS);
         if let Some(menu) = self
             .command_menu
             .as_mut()
             .filter(|menu| menu.channel_id == channel_id)
         {
             if menu.query != query {
-                menu.query = query;
+                menu.query = query.clone();
                 menu.index = 0;
             }
-            return;
+            // 開いたあとに暗号化された（か、確かめられるようになった）なら、候補を決め直す。古い
+            // 候補から App を選べたままにしない。
+            let current = match &menu.listing {
+                Listing::Unavailable(reason) => Some(*reason),
+                _ => None,
+            };
+            if current == unavailable {
+                return;
+            }
+            if menu.dismissed {
+                // `Esc` で閉じた補完は、`/` を書き直すまで出さないので、一覧は取り直さない。
+                menu.listing = unavailable.map_or(Listing::Loading, Listing::Unavailable);
+                return;
+            }
         }
         self.command_generation += 1;
         let generation = self.command_generation;
-        let listing = match self.app_unavailable(&channel_id, ENCRYPTED_COMMANDS) {
+        if unavailable == Some(ENCRYPTED_COMMANDS) {
+            // 送る前に、本文として暗号化して送ることを見せた。
+            self.encrypted_command_warned = Some(channel_id.clone());
+        }
+        let listing = match unavailable {
             Some(reason) => {
                 self.set_app_listing(None);
                 Listing::Unavailable(reason)
@@ -214,6 +241,25 @@ impl App {
             index: 0,
             dismissed: false,
         });
+    }
+
+    /// 暗号化の状態が変わりうる更新（チャンネルの同期・暗号ストアの読み込み・リンク先の取得）のあとに、
+    /// 開いている補完・ショートカットの画面と、補完で選んだ App を確かめ直す。
+    pub(super) fn refresh_command_state(&mut self) {
+        if self.command_menu.is_some() || self.command_choice.is_some() {
+            self.sync_command_menu();
+        }
+        if let Mode::Shortcuts(picker) = &self.mode
+            && !matches!(picker.listing, Listing::Unavailable(_))
+            && let Some(reason) = self.app_unavailable(&picker.channel_id, ENCRYPTED_SHORTCUTS)
+        {
+            self.set_app_listing(None);
+            if let Mode::Shortcuts(picker) = &mut self.mode {
+                picker.listing = Listing::Unavailable(reason);
+                picker.index = 0;
+                picker.confirming = None;
+            }
+        }
     }
 
     /// 補完を閉じ、進行中の一覧の取得を中断する。
@@ -317,7 +363,10 @@ impl App {
     pub(super) fn drop_stale_command_choice(&mut self) {
         let content = self.composer.lines().join("\n");
         if self.command_choice.as_ref().is_some_and(|choice| {
-            !choice.matches(&content) || self.current.as_deref() != Some(choice.channel_id.as_str())
+            !choice.matches(&content)
+                || self.current.as_deref() != Some(choice.channel_id.as_str())
+                // 選んだあとに暗号化されたチャンネルでは、App に送らない。
+                || self.channel_encryption(&choice.channel_id) != ChannelEncryption::Plain
         }) {
             self.command_choice = None;
         }
@@ -417,6 +466,10 @@ impl App {
         content: String,
     ) {
         if let Some(reason) = self.app_unavailable(&channel_id, ENCRYPTED_FALLBACK) {
+            if reason == ENCRYPTED_FALLBACK {
+                // 本文として投稿することは、この案内で見せた。
+                self.encrypted_command_warned = Some(channel_id.clone());
+            }
             self.on_app_event(AppEvent::RestoreDraft {
                 channel_id,
                 target,
@@ -461,6 +514,8 @@ impl App {
             generation,
             listing: Listing::Loading,
             index: 0,
+            fully_shown: None,
+            confirming: None,
         });
     }
 
@@ -469,11 +524,34 @@ impl App {
             Listing::Loaded(shortcuts) => shortcuts.len(),
             _ => 0,
         };
+        if let Some(scroll) = picker.confirming {
+            // 全文を確かめる画面。`Esc` で一覧に戻り、`Enter` で実行する。
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => picker.confirming = None,
+                KeyCode::Char('j') | KeyCode::Down => picker.confirming = Some(scroll + 1),
+                KeyCode::Char('k') | KeyCode::Up => {
+                    picker.confirming = Some(scroll.saturating_sub(1))
+                }
+                KeyCode::Enter if count > 0 => {
+                    picker.fully_shown = Some(picker.index);
+                    picker.confirming = None;
+                    return self.on_shortcuts_key(key, picker);
+                }
+                _ => {}
+            }
+            self.mode = Mode::Shortcuts(picker);
+            return;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.mode = Mode::Normal;
                 self.set_app_listing(None);
                 return;
+            }
+            // 選択中の操作名を最後まで出せていなければ、実行する前に全文を見せる（末尾だけが違う操作を
+            // 取り違えない）。
+            KeyCode::Enter if count > 0 && picker.fully_shown != Some(picker.index) => {
+                picker.confirming = Some(0);
             }
             KeyCode::Char('j') | KeyCode::Down if count > 0 => {
                 picker.index = (picker.index + 1).min(count - 1)
@@ -972,6 +1050,13 @@ mod tests {
             panic!("一覧の結果が届く");
         };
         app.on_message_shortcuts(generation, result);
+        // 描画で操作名を最後まで出せたと分かるまでは、Enter で全文を確かめる画面を出す。
+        app.on_terminal_event(key(KeyCode::Enter));
+        let Mode::Shortcuts(picker) = &app.mode else {
+            panic!("全文を確かめる画面を出す");
+        };
+        assert_eq!(picker.confirming, Some(0));
+        assert!(requests(&server).await.iter().all(|(m, _, _)| m == "GET"));
         app.on_terminal_event(key(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         let AppEvent::Notice(notice) = next_event(&mut rx).await else {
@@ -1066,6 +1151,77 @@ mod tests {
             .mount(&server)
             .await;
         server
+    }
+
+    fn encrypt(app: &mut App, id: &str) {
+        upsert_rows(
+            app,
+            ShapeId::Channels,
+            &[(
+                id,
+                json!({"id": id, "channel_name": "general", "is_private": "f",
+                       "encrypted": "t"}),
+            )],
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypting_the_channel_updates_the_open_menu_and_drops_the_chosen_app() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/re");
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        assert_eq!(app.command_menu.as_ref().unwrap().candidates().len(), 2);
+        // 補完を開いたまま、チャンネルが暗号化された。古い候補から App を選べたままにしない。
+        encrypt(&mut app, "c1");
+        let menu = app.command_menu.as_ref().unwrap();
+        assert_eq!(menu.listing, Listing::Unavailable(ENCRYPTED_COMMANDS));
+        assert!(menu.candidates().is_empty());
+        app.on_terminal_event(key(KeyCode::Tab));
+        assert!(app.command_choice.is_none());
+        // 補完で案内したので、送ると本文として暗号化して送る（App には送らない）。
+        assert_eq!(
+            app.encrypted_command_warned.as_deref(),
+            Some("c1"),
+            "補完の案内で、本文として送ることを見せた"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_begun_before_encryption_is_held_once_before_posting() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        type_text(&mut app, "/re");
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        app.on_terminal_event(key(KeyCode::Tab));
+        type_text(&mut app, "秘密の引数");
+        assert!(app.command_choice.is_some());
+        assert!(app.command_menu.is_none());
+        // 引数を書いているあいだに、チャンネルが暗号化された。選んだ App は捨てる。
+        encrypt(&mut app, "c1");
+        assert!(app.command_choice.is_none());
+        // 1 回目の Enter では投稿せず、本文として投稿することを案内して下書きを残す。
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_eq!(app.composer.lines(), ["/remind 秘密の引数"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        // もう一度送ると、本文として暗号化して送る（App には送らない）。
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert_ne!(app.notice.as_ref().unwrap().0, ENCRYPTED_COMMAND_CONFIRM);
+        assert!(app.encrypted_command_warned.is_none());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let sent = requests(&server).await;
+        assert!(
+            sent.iter().all(|(method, _, _)| method == "GET"),
+            "{sent:?}"
+        );
     }
 
     #[tokio::test]
@@ -1268,9 +1424,15 @@ mod tests {
                        "encrypted": "t"}),
             )],
         );
+        // 同期の行が届いた時点で、一覧を使えない案内に変える（古い候補を選べたままにしない）。
+        let Mode::Shortcuts(picker) = &app.mode else {
+            panic!("画面は開いたまま");
+        };
+        assert_eq!(picker.listing, Listing::Unavailable(ENCRYPTED_SHORTCUTS));
         app.on_terminal_event(key(KeyCode::Enter));
+        app.on_terminal_event(key(KeyCode::Enter));
+        app.on_terminal_event(key(KeyCode::Esc));
         assert_eq!(app.mode, Mode::Normal);
-        assert_eq!(app.notice.as_ref().unwrap().0, ENCRYPTED_SHORTCUTS);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let sent = requests(&server).await;
         assert!(
