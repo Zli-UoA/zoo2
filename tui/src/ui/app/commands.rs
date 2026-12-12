@@ -502,7 +502,7 @@ impl App {
                             format!("{} の {} を実行しました", shortcut.app_name, shortcut.name)
                         }
                         Err(err) if is_timeout(&err) => format!(
-                            "{} の {} の応答がありませんでした。実行されたかもしれないので、確かめてからやり直してください",
+                            "{} の {} の応答がなく、実行されたかもしれません。確かめてからやり直してください",
                             shortcut.app_name, shortcut.name
                         ),
                         Err(err) => format!(
@@ -591,12 +591,16 @@ fn is_timeout(err: &anyhow::Error) -> bool {
     })
 }
 
+/// コマンドの実行が期限を過ぎたときの理由。狭い端末の状態欄でも、下書きの戻し方と一緒に読める
+/// 長さにする。
+pub(in crate::ui) fn timeout_reason(name: &str) -> String {
+    format!("/{name} の応答がなく、実行されたかもしれません")
+}
+
 /// コマンドの失敗の理由。下書きを戻す案内は、戻した先（入力欄か保存）に合わせて `RestoreDraft` で足す。
 fn command_failure_reason(name: &str, err: &anyhow::Error) -> String {
     if is_timeout(err) {
-        return format!(
-            "/{name} の応答がありませんでした。実行されたかもしれないので、確かめてからやり直してください"
-        );
+        return timeout_reason(name);
     }
     match ApiError::status_of(err) {
         Some(reqwest::StatusCode::CONFLICT) => {
@@ -1281,7 +1285,7 @@ mod tests {
         // 下書きは保存し、実行されたかもしれない警告と戻し方を一緒に出す。
         assert_eq!(app.failed_drafts.len(), 1);
         let notice = &app.notice.as_ref().unwrap().0;
-        assert!(notice.contains("実行されたかもしれない"), "{notice}");
+        assert!(notice.contains("実行されたかもしれません"), "{notice}");
         assert!(notice.contains("R で入力欄に戻せます"), "{notice}");
     }
 
