@@ -155,6 +155,10 @@ IME 変換中も候補を表示します。半角の `$` では関数名、半�
 
 ## ライセンス
 
+Android 版の標準インライン構文には mfm.kt を使います。v0.0.4 の公式リリースには JAR の添付がないため、公式 JAR を取得できる v0.0.3 に固定し、Gradle が GitHub Releases から認証なしで取得します。[mfm.kt v0.0.3](https://github.com/samunohito/mfm.kt/releases/tag/v0.0.3)
+Zoo の見出し、絵文字エイリアス、入れ子やエスケープの境界、対応していない構文の原文表示は Zoo 側で処理します。
+MIT ライセンスは Android の `assets/licenses/mfm-kt.txt` に収録しています。
+
 依存ライブラリとデータのライセンス全文・著作権表記は
 [`frontend/public/licenses/README.txt`](../frontend/public/licenses/README.txt) を参照してください。
 依存更新時は各通知も更新してください。絵文字コード表は `pnpm sync:emojibase` で再生成できます。

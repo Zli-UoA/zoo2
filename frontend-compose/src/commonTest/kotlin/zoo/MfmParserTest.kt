@@ -149,4 +149,32 @@ class MfmParserTest {
         assertEquals(listOf("$[spin [docs](https://example.test) tail]" to true),
             richSegments("$[spin [docs](https://example.test) tail]"))
     }
+
+    @Test
+    fun upstreamAndZooSyntaxKeepTheirOriginalRangesAndText() {
+        val alias = ":お祝い 猫:"
+        val link = "https://example.test/a_(b)"
+        val parts = listOf(
+            "🎉 " to Inline("🎉 "),
+            "**bold**" to Inline("bold", "bold"),
+            "\\* " to Inline("* "),
+            alias to Inline(alias, "emoji"),
+            ":@first.last:" to Inline(":@first.last:", "accountEmoji"),
+            " " to Inline(" "),
+            "@first.last" to Inline("@first.last", "mention"),
+            " " to Inline(" "),
+            "#123" to Inline("#123", "hashtag"),
+            " " to Inline(" "),
+            "?[docs]($link)" to Inline("docs", "link", link),
+            "<plain>\n# heading\n</plain>" to Inline("\n# heading\n", "plain"),
+            "$[unknown.tab=+1.2 body]" to Inline("$[unknown.tab=+1.2 body]", "effect"),
+            "\\[x+y\\]" to Inline("\\[x+y\\]", "mathLiteral"),
+        )
+        val source = parts.joinToString("") { it.first }
+        var offset = 0
+        val slices = parts.map { (raw, token) ->
+            InlineSlice(token, offset, offset + raw.length).also { offset = it.end }
+        }
+        assertEquals(slices, inlineSlices(source, setOf(alias)))
+    }
 }
