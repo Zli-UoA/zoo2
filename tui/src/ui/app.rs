@@ -406,7 +406,7 @@ pub struct App {
     command_choice: Option<commands::CommandChoice>,
     /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内したチャンネル（補完の案内か、
     /// 送信を一度止めた案内）。案内せずに、App 宛てのつもりの引数をチャンネルに投稿しない。
-    encrypted_command_warned: Option<String>,
+    pub(super) encrypted_command_warned: Option<String>,
     /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
     app_listing: Option<JoinHandle<()>>,
     /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の

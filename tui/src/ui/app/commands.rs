@@ -60,6 +60,8 @@ pub struct CommandMenu {
     pub index: usize,
     /// `Esc` で閉じた。`/` を消して書き直すまで出さない。
     pub dismissed: bool,
+    /// 平文のチャンネルで開いた（候補から App 宛てのつもりで書き始めたかもしれない）。
+    pub began_plain: bool,
 }
 
 impl CommandMenu {
@@ -84,6 +86,7 @@ impl CommandMenu {
             query: query.into(),
             index: 0,
             dismissed: false,
+            began_plain: true,
         }
     }
 
@@ -187,6 +190,7 @@ impl App {
             return;
         };
         let unavailable = self.app_unavailable(&channel_id, ENCRYPTED_COMMANDS);
+        let mut began_plain = unavailable.is_none();
         if let Some(menu) = self
             .command_menu
             .as_mut()
@@ -205,6 +209,8 @@ impl App {
             if current == unavailable {
                 return;
             }
+            began_plain |= menu.began_plain || current.is_none();
+            menu.began_plain = began_plain;
             if menu.dismissed {
                 // `Esc` で閉じた補完は、`/` を書き直すまで出さないので、一覧は取り直さない。
                 menu.listing = unavailable.map_or(Listing::Loading, Listing::Unavailable);
@@ -213,10 +219,8 @@ impl App {
         }
         self.command_generation += 1;
         let generation = self.command_generation;
-        if unavailable == Some(ENCRYPTED_COMMANDS) {
-            // 送る前に、本文として暗号化して送ることを見せた。
-            self.encrypted_command_warned = Some(channel_id.clone());
-        }
+        // 本文として暗号化して送る案内は、描画で最後まで出せたときに、案内したとみなす（画面に入らない
+        // 案内で、送信を止めずに投稿しない）。
         let listing = match unavailable {
             Some(reason) => {
                 self.set_app_listing(None);
@@ -240,6 +244,7 @@ impl App {
             query,
             index: 0,
             dismissed: false,
+            began_plain,
         });
     }
 
@@ -1181,14 +1186,11 @@ mod tests {
         let menu = app.command_menu.as_ref().unwrap();
         assert_eq!(menu.listing, Listing::Unavailable(ENCRYPTED_COMMANDS));
         assert!(menu.candidates().is_empty());
+        // 平文のときに書き始めたので、補完の案内があっても最初の送信は止める。
+        assert!(menu.began_plain);
         app.on_terminal_event(key(KeyCode::Tab));
         assert!(app.command_choice.is_none());
-        // 補完で案内したので、送ると本文として暗号化して送る（App には送らない）。
-        assert_eq!(
-            app.encrypted_command_warned.as_deref(),
-            Some("c1"),
-            "補完の案内で、本文として送ることを見せた"
-        );
+        assert!(app.encrypted_command_warned.is_none());
     }
 
     #[tokio::test]

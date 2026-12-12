@@ -118,7 +118,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .as_ref()
             .filter(|menu| !menu.dismissed && app.current.as_ref() == Some(&menu.channel_id))
     {
-        draw_command_menu(frame, menu, composer);
+        let complete = draw_command_menu(frame, menu, composer);
+        // 暗号化チャンネルで書き始めたコマンドは、本文として暗号化して送る案内を最後まで見せたら、
+        // 1 回の Enter で送る。平文のときに書き始めたコマンドは、案内を見せても最初の送信を止める。
+        if complete
+            && menu.listing == Listing::Unavailable(super::app::commands::ENCRYPTED_COMMANDS)
+            && !menu.began_plain
+        {
+            app.encrypted_command_warned = Some(menu.channel_id.clone());
+        }
     }
 
     match &app.mode {
@@ -910,13 +918,14 @@ fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<
 }
 
 /// 入力欄の先頭の `/` で出す、App のコマンドの補完。入力欄のすぐ上に重ねる。
-fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
+/// 補完を描く。返すのは、中身を最後まで出せたか。
+fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) -> bool {
     let candidates = menu.candidates();
     let width = composer.width.min(POPUP_WIDTH);
     // 入力欄の上に出せる、枠の内側の行数。
     let room = usize::from(composer.y.saturating_sub(2));
     if room == 0 {
-        return;
+        return false;
     }
     let mut lines: Vec<Line<'static>> = match &menu.listing {
         Listing::Loading => vec![Line::styled("コマンドを読み込んでいます…", DIM)],
@@ -985,8 +994,9 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
     let rows = popup_rows(&lines, width) as u16;
     let height = (rows + 2).min(composer.y);
     if height < 3 {
-        return;
+        return false;
     }
+    let complete = rows + 2 <= height;
     lines.truncate(usize::from(height - 2).max(1));
     let area = Rect {
         x: composer.x,
@@ -1001,6 +1011,7 @@ fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) {
             .block(pane(Line::from(" App のコマンド "), true)),
         area,
     );
+    complete
 }
 
 /// 補完の選択中の候補の行（名前の行と、App 名の行）。`rows` に入らなければ、名前を 1 行に切り詰め、
@@ -1115,25 +1126,15 @@ fn draw_shortcuts(frame: &mut Frame, picker: &mut ShortcutPicker) {
                 .saturating_sub(3 + footer.len())
                 .max(1);
             let index = picker.index.min(shortcuts.len() - 1);
-            let current = &shortcuts[index];
-            let mut name_lines = timeline::wrap(
-                Line::styled(format!("▶ {}", sanitize_display(&current.name)), style),
-                inner,
-            );
-            let app_line = Line::styled(shortcut_app_text(shortcuts, index, inner), style);
-            let cut = name_lines.len() + 1 > room;
-            if cut {
+            let mut selected = shortcut_selected_lines(shortcuts, index, inner);
+            if selected.len() <= room {
+                picker.fully_shown = Some(index);
+            } else {
                 // 入らない分は省き、Enter で全文を確かめる画面に移る。
-                name_lines.truncate(room);
-                if let Some(last) = name_lines.last_mut() {
+                selected.truncate(room);
+                if let Some(last) = selected.last_mut() {
                     *last = Line::styled(truncate_width(&format!("{last}…"), inner), style);
                 }
-            } else {
-                picker.fully_shown = Some(index);
-            }
-            let mut selected = name_lines;
-            if !cut {
-                selected.push(app_line);
             }
             let others = room.saturating_sub(selected.len()).min(shortcuts.len() - 1);
             let first = index
@@ -1164,13 +1165,15 @@ fn draw_shortcuts(frame: &mut Frame, picker: &mut ShortcutPicker) {
     draw_popup(frame, "App のショートカット", lines);
 }
 
-/// 選択中のショートカットの App の行。App の表示名と操作名がほかの項目と同じなら、送り先を見分けられる
-/// ように App の ID を添え、末尾を残して縮める（違いが必ず見えるようにする）。
-fn shortcut_app_text(
+/// 選択中のショートカットの行。操作名と App 名を別の行にして、どちらも折り返して最後まで出す（末尾
+/// だけが違う操作や App を見分けられるように）。App の表示名と操作名がほかの項目と同じなら、送り先を
+/// 見分けられるように App の ID も添える。
+fn shortcut_selected_lines(
     shortcuts: &[zoo2_client_core::api::MessageShortcut],
     index: usize,
     inner: usize,
-) -> String {
+) -> Vec<Line<'static>> {
+    let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
     let current = &shortcuts[index];
     let app_name = sanitize_display(&current.app_name);
     let ambiguous = shortcuts
@@ -1178,19 +1181,21 @@ fn shortcut_app_text(
         .filter(|s| s.app_name == current.app_name && s.name == current.name)
         .count()
         > 1;
-    if ambiguous {
-        let id = sanitize_display(&current.app_id);
-        format!(
-            "    {}",
-            tail_width(&format!("{app_name} (ID: {id})"), inner.saturating_sub(4))
-        )
+    let app_text = if ambiguous {
+        format!("    {app_name} (ID: {})", sanitize_display(&current.app_id))
     } else {
-        truncate_width(&format!("    {app_name}"), inner)
-    }
+        format!("    {app_name}")
+    };
+    let mut lines = timeline::wrap(
+        Line::styled(format!("▶ {}", sanitize_display(&current.name)), style),
+        inner,
+    );
+    lines.extend(timeline::wrap(Line::styled(app_text, style), inner));
+    lines
 }
 
-/// 実行する前に、選択中のショートカットの操作名を全文で見せる画面の行。入りきらなければ `j` `k` で
-/// 送る。返すのは、行と、画面に合わせて詰めたスクロール位置。
+/// 実行する前に、選択中のショートカットの操作名と App を全文で見せる画面の行。入りきらなければ `j` `k`
+/// で送る。返すのは、行と、画面に合わせて詰めたスクロール位置。
 fn shortcut_confirm_lines(
     shortcuts: &[zoo2_client_core::api::MessageShortcut],
     index: usize,
@@ -1198,24 +1203,17 @@ fn shortcut_confirm_lines(
     inner: usize,
     height: usize,
 ) -> (Vec<Line<'static>>, usize) {
-    let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
-    let current = &shortcuts[index];
-    let app_line = Line::styled(shortcut_app_text(shortcuts, index, inner), style);
-    let name_lines = timeline::wrap(
-        Line::styled(format!("▶ {}", sanitize_display(&current.name)), style),
-        inner,
-    );
-    // 枠と、App の行・操作の案内の分を除いた行に、操作名を出す。
-    let room = height.saturating_sub(4).max(1);
-    let overflow = name_lines.len() > room;
-    let scroll = scroll.min(name_lines.len().saturating_sub(room));
+    let body = shortcut_selected_lines(shortcuts, index, inner);
+    // 枠と操作の案内の分を除いた行に、操作名と App を出す。
+    let room = height.saturating_sub(3).max(1);
+    let overflow = body.len() > room;
+    let scroll = scroll.min(body.len().saturating_sub(room));
     let keys = if overflow {
         "j k: 送る / Enter: 実行 / Esc: 戻る"
     } else {
         "Enter: 実行 / Esc: 戻る"
     };
-    let mut lines: Vec<Line<'static>> = name_lines.into_iter().skip(scroll).take(room).collect();
-    lines.push(app_line);
+    let mut lines: Vec<Line<'static>> = body.into_iter().skip(scroll).take(room).collect();
     lines.push(Line::styled(truncate_width(keys, inner), DIM));
     (lines, scroll)
 }
@@ -2566,6 +2564,65 @@ mod tests {
             picker.confirming = None;
         }
         screen
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_command_notice_counts_only_when_fully_shown() {
+        use crate::ui::app::commands::ENCRYPTED_COMMANDS;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.current = Some("c1".into());
+        app.composer.insert_str("/re");
+        let mut menu = CommandMenu::loaded("c1", "re", vec![]);
+        menu.listing = Listing::Unavailable(ENCRYPTED_COMMANDS);
+        menu.began_plain = false;
+        app.command_menu = Some(menu);
+        // 案内を最後まで出せたら、本文として暗号化して送ることを見せたとみなす。
+        render_sized(&mut app, 100, 20);
+        assert_eq!(app.encrypted_command_warned.as_deref(), Some("c1"));
+        // 入力欄の上に案内が入らなければ、見せたとみなさない（最初の送信を止める）。
+        app.encrypted_command_warned = None;
+        let screen = render_sized(&mut app, 30, 8);
+        assert!(
+            !screen
+                .replace([' ', '│'], "")
+                .contains("本文として暗号化して送ります"),
+            "{screen}"
+        );
+        assert!(app.encrypted_command_warned.is_none(), "{screen}");
+        // 平文のときに開いた補完なら、案内を出せても最初の送信は止める。
+        app.command_menu.as_mut().unwrap().began_plain = true;
+        render_sized(&mut app, 100, 20);
+        assert!(app.encrypted_command_warned.is_none());
+    }
+
+    #[tokio::test]
+    async fn shortcut_app_names_are_shown_in_full_before_running() {
+        use zoo2_client_core::api::MessageShortcut;
+        let mut app = app();
+        // 末尾だけが違う App 名（表示名が違うので ID は出さない）。
+        let shortcuts: Vec<_> = ["A", "B"]
+            .into_iter()
+            .map(|tail| MessageShortcut {
+                app_id: format!("id-{tail}"),
+                app_name: format!("abcdefghijklmnopqrstuvwx{tail}"),
+                name: "保存".into(),
+            })
+            .collect();
+        for (index, tail) in ["A", "B"].into_iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 24), (30, 10), (20, 8)] {
+                let screen = shown_before_running(&mut app, width, height);
+                let joined: String = screen.lines().collect::<String>().replace([' ', '│'], "");
+                assert!(
+                    joined.contains(&format!("vwx{tail}")),
+                    "{width}x{height}:\n{screen}"
+                );
+            }
+            // 高さに余裕があれば、一覧のまま App 名を折り返して最後まで出す。
+            render_sized(&mut app, 30, 24);
+            assert!(matches!(&app.mode, Mode::Shortcuts(p) if p.fully_shown == Some(index)));
+        }
     }
 
     #[tokio::test]
