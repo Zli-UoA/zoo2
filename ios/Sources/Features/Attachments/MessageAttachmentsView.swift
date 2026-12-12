@@ -110,7 +110,7 @@ private struct AttachmentView: View {
             } else if let error = state.error {
                 if attachment.isImage, attachment.is_sensitive == true { hideButton }
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption)
-                Button("再読み込み") { state.retryLoading() }
+                if !attachment.encryptedBlocked { Button("再読み込み") { state.retryLoading() } }
             } else if attachment.isImage {
                 if attachment.is_sensitive == true { hideButton }
                 loadingPlaceholder

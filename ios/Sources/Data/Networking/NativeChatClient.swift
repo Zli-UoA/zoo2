@@ -256,6 +256,7 @@ struct NativeChatClient: ChatClient {
 
     func attachmentData(_ attachment: MessageAttachment, channelID: String? = nil, reload: Bool = false) async throws -> Data {
         if let fileID = attachment.encryptedFileID {
+            guard !attachment.encryptedBlocked else { throw ZooError.rejected(422, "この種類のファイルは開けません。") }
             // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はキャッシュに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()

@@ -336,11 +336,11 @@ struct MessageEncryptionTests {
         defer { registry.removeAll() }
         let first = encryptAttachment(plaintext: Data("最初の本文".utf8))
         let second = encryptAttachment(plaintext: Data("別の本文".utf8))
-        func attachment(_ file: String) -> MessageAttachment {
+        func attachment(_ file: String, size: Int) -> MessageAttachment {
             MessageAttachment(decrypted: AttachmentInfo(attachmentId: "same", name: "資料.txt", mimetype: "text/plain",
-                size: 15, width: nil, height: nil, sensitive: false, file: file))
+                size: UInt64(size), width: nil, height: nil, sensitive: false, file: file))
         }
-        let a = attachment(first.file), b = attachment(second.file)
+        let a = attachment(first.file, size: 15), b = attachment(second.file, size: 12)
         let aID = try #require(a.encryptedFileID), bID = try #require(b.encryptedFileID)
         #expect(aID != bID)
         #expect(registry.decrypt(first.ciphertext, id: aID) == Data("最初の本文".utf8))
@@ -351,6 +351,38 @@ struct MessageEncryptionTests {
         #expect(try JSONDecoder().decode(MessageAttachment.self, from: encoded).encryptedFileID == nil)
         registry.removeAll()
         #expect(registry.decrypt(first.ciphertext, id: aID) == nil)
+    }
+
+    @Test func 復号した長さが本文の大きさと違う添付は復号できなかったものとして扱う() throws {
+        defer { EncryptedAttachmentFiles.shared.removeAll() }
+        let encrypted = encryptAttachment(plaintext: Data("abc".utf8))
+        func shown(size: UInt64) -> MessageAttachment {
+            MessageAttachment(decrypted: AttachmentInfo(attachmentId: "size", name: "a.txt", mimetype: "text/plain",
+                size: size, width: nil, height: nil, sensitive: false, file: encrypted.file))
+        }
+        let ok = try #require(shown(size: 3).encryptedFileID), wrong = try #require(shown(size: 4).encryptedFileID)
+        #expect(EncryptedAttachmentFiles.shared.decrypt(encrypted.ciphertext, id: ok) == Data("abc".utf8))
+        #expect(EncryptedAttachmentFiles.shared.decrypt(encrypted.ciphertext, id: wrong) == nil)
+    }
+
+    @Test func 受け取った添付は実行ファイルを遮断し双方向制御文字を置き換えサーバーの機密指定を引き継ぐ() {
+        defer { EncryptedAttachmentFiles.shared.removeAll() }
+        func shown(name: String, type: String, sensitive: Bool = false, server: Bool = false) -> MessageAttachment {
+            MessageAttachment(decrypted: AttachmentInfo(attachmentId: "a", name: name, mimetype: type, size: 1,
+                                                        width: nil, height: nil, sensitive: sensitive, file: "{}"),
+                              serverSensitive: server)
+        }
+        #expect(shown(name: "setup.EXE", type: "text/plain").encryptedBlocked)
+        #expect(shown(name: "run", type: "application/x-sh").encryptedBlocked)
+        #expect(shown(name: "run.sh", type: "text/plain").content_type == "application/octet-stream")
+        #expect(!shown(name: "メモ.txt", type: "text/plain").encryptedBlocked)
+        // U+202E で「exe.txt」に見せかけた「txt.exe」を表示しない。
+        let spoofed = shown(name: "report\u{202E}txt.exe", type: "application/octet-stream")
+        #expect(spoofed.file_name == "report_txt.exe" && spoofed.encryptedBlocked)
+        #expect(shown(name: "a\u{200F}b\u{2066}c.txt", type: "text/plain").file_name == "a_b_c.txt")
+        #expect(shown(name: "a.png", type: "image/png").is_sensitive == nil)
+        #expect(shown(name: "a.png", type: "image/png", sensitive: true).is_sensitive == true)
+        #expect(shown(name: "a.png", type: "image/png", server: true).is_sensitive == true)
     }
 
     @Test func 暗号化した添付は暗号文の中にだけ入り受信端末が復号できる() async throws {

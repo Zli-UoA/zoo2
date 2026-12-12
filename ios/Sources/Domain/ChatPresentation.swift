@@ -49,6 +49,8 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
     var blurhash: String? = nil
     // 復号情報はメモリーだけで参照し、APIやキャッシュへ書き出さない。
     var encryptedFileID: String? = nil
+    /// 暗号化チャンネルの添付で、平文の添付なら拒否される種類（実行ファイルなど）。取得も保存もしない。
+    var encryptedBlocked = false
 
     private enum CodingKeys: String, CodingKey {
         case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash

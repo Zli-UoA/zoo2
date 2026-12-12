@@ -32,6 +32,10 @@ final class AttachmentRenderState {
 
     func load(workspace: WorkspaceStore, channelID: String) async {
         guard !Task.isCancelled else { return }
+        guard !attachment.encryptedBlocked else {
+            error = "この種類のファイルは開けません。"
+            return
+        }
         guard attachment.is_sensitive != true || revealed,
               url == nil, image == nil, pdfThumbnail == nil, error == nil else { return }
         if let loadTask { await loadTask.value; return }
