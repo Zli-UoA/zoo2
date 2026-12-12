@@ -39,6 +39,15 @@ impl Spec {
         self.recur.is_some()
     }
 
+    pub fn has_time(&self) -> bool {
+        self.time.is_some()
+    }
+
+    /// 日付・繰り返しを含むか（時刻・時間帯だけではない）。
+    pub fn has_date_like(&self) -> bool {
+        self.date.is_some() || self.recur.is_some() || self.weekday_check.is_some()
+    }
+
     /// 語を足す。曖昧な語・対応しない語はエラー、組み合わせられない語は `Conflict`。
     pub fn add(&mut self, tok: Tok) -> Result<Result<(), Conflict>, ScheduleError> {
         let ok = match tok {

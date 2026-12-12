@@ -218,6 +218,12 @@ fn run(t: &Text, start: usize) -> Option<Run> {
             }
         }
         if conflict {
+            // 「毎日9時、17時」: 区切りで続く 2 つ目の時刻。続く時刻の終わりまでを並びとする。
+            if spec.has_time() && toks.iter().any(|x| matches!(x, Tok::Time(_))) {
+                err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
+                end = e;
+                break;
+            }
             // 「毎日 明日から」: 繰り返しに、開始・終了の日付が続く。対応しない指定の終わりまでを並びとする。
             if (spec.has_recur() || toks.iter().any(|x| matches!(x, Tok::Recur(_))))
                 && has_date_like(&toks)
@@ -331,10 +337,8 @@ fn end_condition(t: &Text, i: usize) -> Option<usize> {
     }
     // 「until friday」「till 12/31」「through friday」
     if let Some(e) = t.word_any(i, &["until", "till", "through"]) {
-        return Some(match token(t, t.skip_ws(e)) {
-            Some((_, e2)) => e2,
-            None => e,
-        });
+        // 期限の日時の並びの終わりまで（「until friday at 5pm」の「at 5pm」も）。
+        return Some(run(t, t.skip_ws(e)).map_or(e, |r| r.end));
     }
     // 「for 2 weeks」「3 times」
     let j = t.word_any(i, &["for"]).map_or(i, |e| t.skip_ws(e));
@@ -372,10 +376,26 @@ fn check_range_before(t: &Text, s: &Run, spec: &Spec) -> Result<(), ScheduleErro
         let n = w.chars().count();
         j >= n && t.lit(j - n, w) == Some(j)
     };
-    if ends_with("から") || ends_with("まで") {
+    if (ends_with("から") || ends_with("まで")) && date_ends_at(t, j - 2) {
         return Err(ScheduleError::Unsupported(Unsupported::RepeatRange));
     }
     Ok(())
+}
+
+/// 位置 `m` の直前が、日付の語で終わるか（「来月まで」「明日から」「12/31まで」。「総務まで」は違う）。
+fn date_ends_at(t: &Text, m: usize) -> bool {
+    let words = [
+        "来週", "来月", "今週", "今月", "今年", "来年", "年末", "年内",
+    ];
+    if words.iter().any(|w| {
+        let n = w.chars().count();
+        m >= n && t.lit(m - n, w) == Some(m)
+    }) {
+        return true;
+    }
+    // 日付の語の並びが、ちょうど `m` で終わる。
+    (m.saturating_sub(24)..m)
+        .any(|k| run(t, k).is_some_and(|r| r.end == m && r.spec.has_date_like()))
 }
 
 /// `from` 以降で、末尾まで日時の語だけが続く最も前の位置から読む。
@@ -411,7 +431,12 @@ fn suffix(t: &Text, from: usize) -> Result<Option<Run>, ScheduleError> {
     Ok(None)
 }
 
-/// 末尾の日時が `i` から始まってよいか（英数字の語・数の途中でなく、小数「1.5」の小数点の後でもない）。
+/// 末尾の日時が `i` から始まってよいか。次の途中からは始めない。
+///
+/// - 英数字の語・数の途中。
+/// - 数と数の間の記号の後（小数「1.5」、秒付きの時刻「14:05:00」、「10-11時」「2026/12/25/10」）。
+/// - 日時ではない語の途中（「深夜」「昨夜」の「夜」、「先月末」の「月末」、「先週月曜」の「月曜」、「毎晩」の「晩」）。
+///   直前の文字が、日時の語に付いて別の語を作る漢字のとき。
 fn boundary_before(t: &Text, i: usize) -> bool {
     let (Some(prev), Some(cur)) = (t.at(i - 1), t.at(i)) else {
         return true;
@@ -419,11 +444,18 @@ fn boundary_before(t: &Text, i: usize) -> bool {
     if prev.is_ascii_alphanumeric() && cur.is_ascii_alphanumeric() {
         return false;
     }
-    let decimal = prev == '.'
+    let between_digits = matches!(prev, '.' | ':' | '/' | '-')
         && cur.is_ascii_digit()
         && i >= 2
         && t.at(i - 2).is_some_and(|c| c.is_ascii_digit());
-    !decimal
+    if between_digits {
+        return false;
+    }
+    const COMPOUND_PREFIX: &[char] = &[
+        '先', '昨', '前', '深', '徹', '早', '翌', '真', '終', '一', '半', '隔', '毎', '今', '来',
+        '再', '明', '本', '当', '同', '週', '月', '年', '第',
+    ];
+    !(COMPOUND_PREFIX.contains(&prev) && !cur.is_ascii())
 }
 
 /// 本文の前後の空白と区切りを除く。

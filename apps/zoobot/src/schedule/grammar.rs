@@ -376,9 +376,20 @@ fn colon_clock(t: &Text, n: Num) -> Option<(TimeTok, usize)> {
     ))
 }
 
-/// 漢数字の語（「一時」「一日」）は、直後が区切りのときだけ日時として読む（「一時的」「一日中」を避ける）。
+/// 漢数字の語（「一時」「一日」）は、直後が区切りか時刻のときだけ日時として読む（「一時的」「一日中」を避け、
+/// 「十二月二十五日午後三時」は読む）。
 fn kanji_ok(t: &Text, n: Num, end: usize) -> bool {
-    !n.kanji || ja_boundary(t, end)
+    !n.kanji || ja_boundary(t, end) || time_starts(t, end)
+}
+
+/// `i` から時刻が始まりそうか（数と「時」、または時間帯の語）。再帰せずに、始まりだけを見る。
+fn time_starts(t: &Text, i: usize) -> bool {
+    if let Some(n) = t.number(i) {
+        return t.lit_any(n.end, &["時", ":"]).is_some();
+    }
+    PART_PREFIXES
+        .iter()
+        .any(|(pat, _)| !pat.is_ascii() && t.lit(i, pat).is_some())
 }
 
 /// 数で始まる日本語の語（年月日・N日後・N時間後・H時 など）。

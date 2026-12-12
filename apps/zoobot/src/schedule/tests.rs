@@ -1906,8 +1906,85 @@ fn long_inputs_are_read_to_the_end() {
         pad("1.", "5時間後"),
         pad("毎日 ", "9時"),
         pad("monday, ", "monday"),
+        pad("一時", ""),
+        pad("十二月二十五日", "午後三時"),
+        pad("深夜", ""),
     ] {
         assert!(input.chars().count() <= MAX_INPUT_CHARS);
         let _ = p(&input);
     }
+}
+
+// ---------------------------------------------------------------- 3 回目のレビューで見つかった境界
+
+#[test]
+fn comma_separated_times_are_multiple() {
+    let u = ScheduleError::Unsupported(Unsupported::MultipleTimes);
+    assert_err(&[
+        ("服薬 毎日9時、17時", u.clone()),
+        ("会議 9時、17時", u.clone()),
+        ("服薬 毎日9時,17時", u.clone()),
+        ("standup every day at 9am, 5pm", u),
+    ]);
+}
+
+#[test]
+fn kanji_date_followed_by_time() {
+    assert_once(&[
+        ("集金 十二月二十五日午後三時", "2026-12-25 15:00", "集金"),
+        ("集金 十二月二十五日十五時", "2026-12-25 15:00", "集金"),
+        ("集金 十二月二十五日夜7時", "2026-12-25 19:00", "集金"),
+    ]);
+}
+
+/// 日時ではない語の途中（「深夜」の「夜」、「先月末」の「月末」、時刻の秒の「05:00」）から、末尾の日時を読み直さない。
+#[test]
+fn no_restart_inside_words() {
+    assert_err(&[
+        ("バックアップ 深夜", ScheduleError::NotFound),
+        ("振り返り 昨夜", ScheduleError::NotFound),
+        ("報告 先月末", ScheduleError::NotFound),
+        ("報告 先週月曜", ScheduleError::NotFound),
+        ("会議 14:05:00", ScheduleError::NotFound),
+        ("会議 2026/12/25/10", ScheduleError::NotFound),
+        ("会議 10-11時", ScheduleError::NotFound),
+    ]);
+    // 日時の語の前に本文を詰めて書いても読める。
+    assert_once(&[
+        ("牛乳を買う明日9時", "2026-12-17 09:00", "牛乳を買う"),
+        ("ランチ お昼", "2026-12-16 12:00", "ランチ お"),
+    ]);
+    assert_repeat(&[(
+        "掃除 毎晩",
+        Rule::Days { every: 1 },
+        &["2026-12-16 20:00"],
+        "掃除",
+    )]);
+}
+
+#[test]
+fn until_with_time_is_unsupported() {
+    let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
+    assert_err(&[
+        ("standup every day until friday at 5pm", u.clone()),
+        ("standup every day until 12/31 9:00", u.clone()),
+        ("standup daily till tomorrow 5pm", u),
+    ]);
+}
+
+#[test]
+fn made_ending_message_is_not_a_range() {
+    assert_repeat(&[(
+        "問い合わせは総務まで 毎日9時",
+        Rule::Days { every: 1 },
+        &["2026-12-17 09:00"],
+        "問い合わせは総務まで",
+    )]);
+    let u = ScheduleError::Unsupported(Unsupported::RepeatRange);
+    assert_err(&[
+        ("来月まで毎日", u.clone()),
+        ("連絡 明日まで 毎日9時", u.clone()),
+        ("連絡 12/31まで 毎日9時", u.clone()),
+        ("連絡 来週から 毎日9時", u),
+    ]);
 }
