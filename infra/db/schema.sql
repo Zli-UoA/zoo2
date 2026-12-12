@@ -5380,7 +5380,7 @@ INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM
 
 -- 自分宛てのイベント（scope messages:read.addressed）。docs/apps.md の「参加していないチャンネルでのコマンド」。
 -- Bot が参加していない公開チャンネルで、次のイベントだけを、その App に渡してよいかを決める。
---   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（投稿したゲストが今もメンバーである間だけ）。
+--   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（投稿者が無効化されておらず、ゲストは今もメンバーである間だけ）。
 --   * 利用者の操作（command / shortcut / action / view / options）: command_availability が workspace の App で、
 --     操作した利用者（actor）が今もその公開チャンネルを見られる間（ゲストはメンバーであるときだけ）。
 -- 非公開チャンネルは、Bot を招待（参加）したときだけ（Bot が参加しているチャンネルの判定は呼び出し側の
@@ -5392,6 +5392,7 @@ CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,e
   WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
   AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
   AND (event_name='app.mentioned'
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_deactivated)
     AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND u.is_guest
      AND NOT EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id))
    OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
@@ -5410,7 +5411,10 @@ $$;
 -- 句読点・括弧だけなので、そのうえで、直前が先頭・空白・明確な区切り（`(`・`（`・`「`・`『`・`、`・`。`）の `@` から
 -- 表示と同じくメンションのトークン（英数字と `._-@` の続く限り）を取り出し、末尾の `.` と `@` を句読点として
 -- 除いたものが登録名全体と一致するときだけ一致とする（`@name@host` はリモート宛て、末尾が `.` の登録名は表示で
--- メンションにならないので、どちらも一致しない）。
+-- メンションにならないので、どちらも一致しない）。Web の mfm-js は名前の末尾の `-` も除き、先頭が `-`・`.` の名前を
+-- メンションにしない（`@a-` は `a` 宛て、`@-a`・`@.a` は文字のまま）。client-types/src/mfm.rs は末尾の `-` を名前に
+-- 含めるので、2 つの表示が食い違う、末尾が `-` の登録名と先頭が `-`・`.` の登録名は一致させない（`@name-` も、
+-- mfm.rs では `name-` 宛てなので一致しない）。
 -- 表示でメンションにならないものは一致させず（apps_test の表示との突き合わせで確かめる）、表示でメンションに
 -- なるものを見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
 CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
@@ -5418,6 +5422,7 @@ CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolea
   AND content !~* '(?n)[ 　]\[?(search|検索)\]?[[:space:]]*$'
   AND EXISTS(SELECT 1 FROM regexp_matches(content,'(^|[[:space:]　(（「『、。])@([A-Za-z0-9._@-]+)','g') token
    WHERE regexp_replace(token[2],'[.@]+$','')=username)
+  AND username !~ '^[-.]|-$'
 $$;
 
 -- 配信の可否に、イベント名と操作者を渡す（app_emit と app_delivery_allowed から）。Bot が参加している
@@ -5456,9 +5461,16 @@ $$;
 -- チャンネルでは Bot が参加していても渡さない（コマンドの文字などが平文で App に届くため）。対話イベントで
 -- actor_id のある行は、Bot に加えて操作者も確かめる（Bot が参加していても、操作者が無効化されておらず今もメンバーか、
 -- app_addressed_access で見られる公開チャンネルであること）。
+-- 対話イベントは、invoke が受け付けたときに求めた scope（コマンドは commands:read、ホーム・操作・送信・選択肢は
+-- ui:write、メッセージのショートカットは messages:read）を配信行の required_scope に保存し、再送のときも今の承認の
+-- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める。
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT app_event_access(delivery.installation_id,
- COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
+ COALESCE(delivery.required_scope,
+  CASE WHEN delivery.event_type='command.invoked' THEN 'commands:read'
+   WHEN delivery.event_type IN('home.opened','action.invoked','view.submitted','options.requested') THEN 'ui:write'
+   WHEN delivery.event_type='shortcut.invoked' AND jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object' THEN 'messages:read' END,
+  (SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
  delivery.channel_id,delivery.subject_user_id,
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
  delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),

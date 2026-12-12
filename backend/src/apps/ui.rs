@@ -538,12 +538,15 @@ async fn invoke(
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
             .await?;
     let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale}});
-    // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので、配信行に messages:read を
-    // 保存する。app_delivery_allowed が再送のときも今の承認の scope と照らし合わせる（再承認で外れたら渡さない）。
-    let required_scope = if shortcut_message.is_some() {
-        "messages:read"
-    } else {
-        ""
+    // 受け付けたときに求めた scope を配信行に保存する。app_delivery_allowed が再送のときも今の承認の scope と
+    // 照らし合わせる（再承認で外れたら渡さない）。コマンドは commands:read、ホーム・操作・送信・選択肢は ui:write、
+    // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので messages:read。
+    // グローバルのショートカットは scope を求めない。
+    let required_scope = match b.kind.as_str() {
+        "command" => "commands:read",
+        "home" | "action" | "submit" | "options" => "ui:write",
+        "shortcut" if shortcut_message.is_some() => "messages:read",
+        _ => "",
     };
     if let Some(message) = shortcut_message {
         payload["data"]["message"] = message;
