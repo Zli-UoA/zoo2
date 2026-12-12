@@ -33,6 +33,32 @@ pub trait EventStore: Send + Sync + 'static {
     fn mark<'a>(&'a self, event_id: &'a str) -> BoxFuture<'a, std::result::Result<(), BoxError>>;
 }
 
+/// WebSocket の受信の状態の通知（[`crate::ZooAppBuilder::socket_observer`]）。監視（接続の有無・ACK の遅れ）に使う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SocketEvent {
+    /// WebSocket が接続した。
+    Connected,
+    /// 接続していた WebSocket が切れた。`error` は切れた理由（秘密の値は含まない）。
+    /// 取り消しやサーバーからの正常な切断では `None`。
+    Disconnected { error: Option<String> },
+    /// 配信を処理して ACK を送った（重複排除で処理を省いた配信も含む）。
+    Acknowledged {
+        event_id: String,
+        event_type: String,
+        /// Zoo の試行の回数（1 が初回。2 以上は再送）。
+        attempt: u32,
+        /// イベントの発生時刻（RFC 3339）。ACK までの遅れの計測に使う。
+        occurred_at: String,
+    },
+    /// ハンドラーか `EventStore` が失敗して、ACK しなかった（Zoo が再送する）。
+    NotAcknowledged {
+        event_id: String,
+        event_type: String,
+        attempt: u32,
+    },
+}
+
 #[derive(Clone)]
 enum Failure {
     Handler(SharedError),
@@ -130,6 +156,12 @@ where
 }
 
 impl ZooApp {
+    fn observe(&self, event: SocketEvent) {
+        if let Some(observer) = &self.inner.observer {
+            observer(event);
+        }
+    }
+
     /// 1 件の配信を処理する。同じイベント ID の処理は、このクライアントの中で 1 つにまとめる
     /// （同時に届いたものは同じ結果を待つ）。直近 1,000 件と `EventStore` で処理済みのものは、
     /// ハンドラーを呼ばずに成功を返す。HTTP で受けた配信にも使える。
@@ -255,8 +287,29 @@ impl ZooApp {
             socket = tokio_tungstenite::connect_async(url.as_str()) => socket?,
         };
         *backoff = INITIAL_BACKOFF;
+        self.observe(SocketEvent::Connected);
+        let result = self.receive(socket, handler, cancel).await;
+        self.observe(SocketEvent::Disconnected {
+            error: result.as_ref().err().map(ToString::to_string),
+        });
+        result
+    }
+
+    async fn receive<H, Fut, E>(
+        &self,
+        socket: tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        handler: &Arc<H>,
+        cancel: &CancellationToken,
+    ) -> Result<()>
+    where
+        H: Fn(AppEvent) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Into<BoxError> + 'static,
+    {
         let (mut sink, mut stream) = socket.split();
-        let (ack_tx, mut ack_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (ack_tx, mut ack_rx) = tokio::sync::mpsc::unbounded_channel::<(String, SocketEvent)>();
         let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut last_frame = Instant::now();
         loop {
@@ -265,7 +318,10 @@ impl ZooApp {
                     let _ = sink.send(Message::Close(None)).await;
                     return Ok(());
                 }
-                Some(ack) = ack_rx.recv() => sink.send(Message::Text(ack.into())).await?,
+                Some((ack, acknowledged)) = ack_rx.recv() => {
+                    sink.send(Message::Text(ack.into())).await?;
+                    self.observe(acknowledged);
+                }
                 _ = ping.tick() => sink.send(Message::Ping(Default::default())).await?,
                 _ = tokio::time::sleep_until(last_frame + IDLE_TIMEOUT) => {
                     return Err(Error::SocketTimeout);
@@ -284,15 +340,29 @@ impl ZooApp {
                             let ack_tx = ack_tx.clone();
                             tokio::spawn(async move {
                                 let ack = json!({ "ack": delivery.delivery_id, "ack_token": delivery.ack_token }).to_string();
+                                let event_type = delivery.event.event_type.clone();
+                                let attempt = delivery.attempt;
                                 match app.dispatch(&delivery, move |event| handler(event)).await {
                                     // 切断後の ACK は捨てる（Zoo が再送し、重複排除で済ませる）。
-                                    Ok(()) => drop(ack_tx.send(ack)),
-                                    Err(error) => tracing::warn!(
-                                        event_id = %delivery.event.id,
-                                        delivery_id = %delivery.delivery_id,
-                                        error = %error,
-                                        "Zoo event was not acknowledged"
-                                    ),
+                                    Ok(()) => drop(ack_tx.send((ack, SocketEvent::Acknowledged {
+                                        event_id: delivery.event.id.clone(),
+                                        event_type,
+                                        attempt,
+                                        occurred_at: delivery.event.occurred_at.clone(),
+                                    }))),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            event_id = %delivery.event.id,
+                                            delivery_id = %delivery.delivery_id,
+                                            error = %error,
+                                            "Zoo event was not acknowledged"
+                                        );
+                                        app.observe(SocketEvent::NotAcknowledged {
+                                            event_id: delivery.event.id.clone(),
+                                            event_type,
+                                            attempt,
+                                        });
+                                    }
                                 }
                             });
                         }

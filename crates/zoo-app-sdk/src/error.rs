@@ -81,6 +81,9 @@ pub enum Error {
     /// 401・429 の再試行を使い切った。
     #[error("Zoo API retry limit reached")]
     RetryLimit,
+    /// `refresh_with` で置き換えた更新の処理が、Zoo の応答以外の理由（保存先の失敗など）で失敗した。
+    #[error("credential refresh failed")]
+    Refresh(#[source] BoxError),
     /// 資格情報の更新の処理が途中で止まった（ランタイムの停止など）。
     #[error("credential refresh was aborted")]
     RefreshAborted,

@@ -1,7 +1,7 @@
 //! App API のクライアント（TypeScript の SDK の `ZooApp`）。
 
 use crate::error::{BoxError, Error, Result, ZooError};
-use crate::events::{Dedup, EventStore};
+use crate::events::{Dedup, EventStore, SocketEvent};
 use crate::types::{AuthInfo, Created, Credentials, PostMessage, Shape, SocketTicket, Surface};
 use futures_util::future::BoxFuture;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
@@ -22,6 +22,53 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub(crate) type SaveFn =
     dyn Fn(Credentials) -> BoxFuture<'static, std::result::Result<(), BoxError>> + Send + Sync;
 
+pub(crate) type RefreshFn =
+    dyn Fn(Credentials, TokenExchange) -> BoxFuture<'static, Result<Credentials>> + Send + Sync;
+
+pub(crate) type ObserverFn = dyn Fn(SocketEvent) + Send + Sync;
+
+/// 更新トークンを Zoo で交換する処理（`POST /api/apps/oauth/token`）。[`ZooAppBuilder::refresh_with`]
+/// の中から呼ぶ。更新トークンは単回使用なので、交換した結果は必ず保存する。
+#[derive(Clone)]
+pub struct TokenExchange {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl fmt::Debug for TokenExchange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenExchange")
+            .field("base_url", &self.base)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TokenExchange {
+    /// [`ZooApp`] を介さずに使うとき（保存先の管理ツールやテスト）の組み立て。`base_url` は Zoo の origin。
+    pub fn new(base_url: &str, http: reqwest::Client) -> Self {
+        Self {
+            http,
+            base: base_url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    /// 更新トークンを新しい資格情報に交換する。Zoo が拒んだとき（失効・使用済み）は [`Error::Api`]
+    /// （401 など）を返す。
+    pub async fn exchange(&self, refresh_token: &str) -> Result<Credentials> {
+        let response = self
+            .http
+            .post(format!("{}/api/apps/oauth/token", self.base))
+            .json(&json!({ "grant_type": "refresh_token", "refresh_token": refresh_token }))
+            .send()
+            .await
+            .map_err(Error::http)?;
+        if !response.status().is_success() {
+            return Err(api_error(response, "Could not refresh app credentials").await);
+        }
+        response.json().await.map_err(Error::http)
+    }
+}
+
 pub(crate) struct Inner {
     /// 末尾の `/` を除いた origin（とパス）。
     pub(crate) base: String,
@@ -32,6 +79,8 @@ pub(crate) struct Inner {
     /// 更新は単回使用なので、同時に 1 つだけ走らせる（保存のやり直しも、この中で行う）。
     refresh_lock: tokio::sync::Mutex<()>,
     save: Option<Arc<SaveFn>>,
+    refresher: Option<Arc<RefreshFn>>,
+    pub(crate) observer: Option<Arc<ObserverFn>>,
     pub(crate) event_store: Option<Arc<dyn EventStore>>,
     pub(crate) dedup: Mutex<Dedup>,
 }
@@ -55,6 +104,8 @@ pub struct ZooAppBuilder {
     base_url: String,
     credentials: Credentials,
     save: Option<Arc<SaveFn>>,
+    refresher: Option<Arc<RefreshFn>>,
+    observer: Option<Arc<ObserverFn>>,
     event_store: Option<Arc<dyn EventStore>>,
     http: Option<reqwest::Client>,
 }
@@ -83,6 +134,35 @@ impl ZooAppBuilder {
             let future = save(credentials);
             Box::pin(async move { future.await.map_err(Into::into) })
         }));
+        self
+    }
+
+    /// 資格情報の更新そのものを置き換える。複数のプロセスで資格情報を共有するときに、更新を外部のロック
+    /// （DB の行ロックなど）で直列化し、保存と同じ場所で行うために使う。
+    ///
+    /// 401 を受けると、そのとき使っていた資格情報（`stale`）と [`TokenExchange`] を渡して呼ぶ。
+    /// 返した資格情報を以後の呼び出しに使う。プロセス内では、これまでどおり同時に 1 回だけ呼ぶ。
+    /// 設定すると [`ZooAppBuilder::save_credentials`] は呼ばない（保存もこの処理が行う）。
+    /// 保存などの失敗は [`Error::Refresh`] で返す。失敗したときは古い資格情報のままにし、
+    /// 保存のやり直しは行わない。
+    pub fn refresh_with<F, Fut>(mut self, refresh: F) -> Self
+    where
+        F: Fn(Credentials, TokenExchange) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Credentials>> + Send + 'static,
+    {
+        self.refresher = Some(Arc::new(move |stale, exchange| {
+            Box::pin(refresh(stale, exchange))
+        }));
+        self
+    }
+
+    /// WebSocket の接続・切断・ACK を知らせる処理（監視用）。受信の処理の中で同期的に呼ぶので、
+    /// 待たずに戻る（メトリクスの更新やログ程度にする）。
+    pub fn socket_observer<F>(mut self, observer: F) -> Self
+    where
+        F: Fn(SocketEvent) + Send + Sync + 'static,
+    {
+        self.observer = Some(Arc::new(observer));
         self
     }
 
@@ -122,6 +202,8 @@ impl ZooAppBuilder {
                 unsaved: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 save: self.save,
+                refresher: self.refresher,
+                observer: self.observer,
                 event_store: self.event_store,
                 dedup: Mutex::new(Dedup::default()),
             }),
@@ -136,6 +218,8 @@ impl ZooApp {
             base_url: base_url.into(),
             credentials,
             save: None,
+            refresher: None,
+            observer: None,
             event_store: None,
             http: None,
         }
@@ -349,24 +433,28 @@ impl Inner {
         if current.access_token != used_access {
             return Ok(());
         }
-        let response = self
-            .http
-            .post(format!("{}/api/apps/oauth/token", self.base))
-            .json(&json!({ "grant_type": "refresh_token", "refresh_token": current.refresh_token }))
-            .send()
-            .await
-            .map_err(Error::http)?;
-        if !response.status().is_success() {
-            return Err(api_error(response, "Could not refresh app credentials").await);
+        let exchange = TokenExchange {
+            http: self.http.clone(),
+            base: self.base.clone(),
+        };
+        if let Some(refresher) = &self.refresher {
+            // 交換と保存は refresher が行う。失敗したら古い資格情報のままにする。
+            let credentials = refresher(current, exchange).await?;
+            self.set(credentials);
+            return Ok(());
         }
-        let credentials: Credentials = response.json().await.map_err(Error::http)?;
+        let credentials = exchange.exchange(&current.refresh_token).await?;
         // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
+        self.set(credentials.clone());
+        self.save(credentials).await
+    }
+
+    fn set(&self, credentials: Credentials) {
         *self
             .credentials
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = credentials.clone();
+            .unwrap_or_else(PoisonError::into_inner) = credentials;
         self.set_pending_save(None);
-        self.save(credentials).await
     }
 
     fn pending_save(&self) -> Option<Credentials> {

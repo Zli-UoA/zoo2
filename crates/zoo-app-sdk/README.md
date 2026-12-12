@@ -44,6 +44,8 @@ app.connect(
 - `delivery_id` があるのに配信として読めないフレームは、ACK できないので警告のログを出します（本文や秘密の値は出しません）。
 - 再起動をまたぐ重複排除には `EventStore`（`has`・`mark`）を実装し、`builder(..).event_store(..)` で渡します。設定しなければ、プロセス内の直近 1,000 件だけで重複を除きます。
 - 部品は [`zoo-components`](../zoo-components) の型（`Document`・`Component`）をそのまま使います。利用者の入力など信頼できない文字は `plain()` で囲みます。
+- 資格情報を複数のプロセスで共有するときは、`builder(..).refresh_with(|stale, exchange| ..)` で更新そのものを置き換えます。401 を受けた資格情報（`stale`）と `TokenExchange`（`POST /api/apps/oauth/token` の交換）を渡すので、DB の行ロックなどの下で「保存先の値が `stale` のままなら交換して保存し、変わっていればそれを使う」処理を書けます（[`apps/zoobot`](../../apps/zoobot/README.md) の `Store::refresh`）。設定すると `save_credentials` は呼びません。保存の失敗などは `Error::Refresh` で返し、そのときは古い資格情報のままにします（下の「保存の失敗」のやり直しは行いません。交換した後に保存できなかったときの扱いは、`refresh_with` に渡す処理が決めます）。
+- `builder(..).socket_observer(|event| ..)` で、WebSocket の接続（`SocketEvent::Connected`）・切断（`Disconnected`）・ACK の送信（`Acknowledged`。イベント ID・種類・試行回数・発生時刻）・ACK しなかった配信（`NotAcknowledged`）を受け取れます。受信の処理の中で同期的に呼ぶので、メトリクスの更新程度にします。
 
 ## TypeScript の SDK との対応
 
@@ -62,6 +64,7 @@ app.connect(
 | `EVENT_TYPES` | `EVENT_TYPES` |
 | `ZooError`（`status`・`body`・`code`） | `Error::Api(ZooError)`（`status`・`message`・`body`・`code()`・`retry_after`） |
 | — | `auth`、`add_reaction` / `remove_reaction`、`respond`（`response_path` への応答）、`socket_ticket` |
+| — | `refresh_with`（更新の置き換え）・`TokenExchange`、`socket_observer`（`SocketEvent`） |
 
 挙動の違い:
 
@@ -82,4 +85,4 @@ TypeScript にあって、まだ入れていないもの: 静的なアクセス�
 make zoo-app-sdk-check   # fmt・clippy（-D warnings）・test
 ```
 
-テストは backend を起動しません。HTTP はモックの Zoo（wiremock）、WebSocket はテストの中で立てるサーバーに対して、資格情報の更新（401 → 更新 → 再試行、同時 10 件で更新 1 回、取り消し、保存の失敗とやり直し）、429 の `Retry-After`、冪等キー、ACK・再接続・重複排除（呼び出し側の取り消し・ハンドラーの panic を含む）、無通信での切断の検出（tokio の時間を止めて確かめる）、署名の検証を確かめます。実際の backend（DB を使う）に対する統合テストは、`backend/tests/apps_test.rs` と同じ起動が要るので、この crate には入れていません。最初の利用者（`apps/zoobot`）の PR で、実 backend に対する確認を行います。CI は [CI Zoo App SDK](../../.github/workflows/ci-zoo-app-sdk.yaml) です。
+テストは backend を起動しません。HTTP はモックの Zoo（wiremock）、WebSocket はテストの中で立てるサーバーに対して、資格情報の更新（401 → 更新 → 再試行、同時 10 件で更新 1 回、取り消し、保存の失敗とやり直し）、429 の `Retry-After`、冪等キー、ACK・再接続・重複排除（呼び出し側の取り消し・ハンドラーの panic を含む）、無通信での切断の検出（tokio の時間を止めて確かめる）、署名の検証を確かめます。実際の backend（DB を使う）に対する統合テストは、`backend/tests/apps_test.rs` と同じ起動が要るので、この crate には入れていません。実 backend に対する確認は、最初の利用者の [`apps/zoobot`](../../apps/zoobot/README.md) の統合テスト（`make zoobot-it`）で行います。CI は [CI Zoo App SDK](../../.github/workflows/ci-zoo-app-sdk.yaml) です。
