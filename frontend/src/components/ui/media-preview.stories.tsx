@@ -88,6 +88,59 @@ export const MultiPagePDF: Story = {
     );
   },
 };
+export const ZoomedPDF: Story = {
+  args: { src: pdfUrl, name: "sample.pdf", contentType: "application/pdf", initialOpen: true },
+  play: async ({ canvasElement }) => {
+    await assertPdfPainted(canvasElement);
+    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
+    const user = userEvent.setup();
+    const pageInput = within(dialog).getByRole("textbox", { name: "ページ番号" });
+    const scrollRegion = within(dialog).getByRole("region", { name: "PDFページ一覧" });
+    await user.click(within(dialog).getByRole("button", { name: "次のページ" }));
+    await waitFor(() => expect(pageInput).toHaveValue("2"), { timeout: 10_000 });
+    const slot = (page: number) => dialog.querySelector(`[data-pdf-page="${page}"]`) as HTMLElement;
+    const canvasWidth = () =>
+      (slot(2).querySelector("canvas") as HTMLCanvasElement | null)?.width ?? 0;
+    await waitFor(() => expect(canvasWidth()).toBeGreaterThan(0), { timeout: 10_000 });
+    const pixelsBefore = canvasWidth();
+    const widthBefore = slot(2).getBoundingClientRect().width;
+    const zoomIn = within(dialog).getByRole("button", { name: "拡大" });
+    const zoomOut = within(dialog).getByRole("button", { name: "縮小" });
+    await user.click(zoomIn);
+    await user.click(zoomIn);
+    await expect(within(dialog).getByText("150%")).toBeVisible();
+    await waitFor(() => expect(slot(2).getBoundingClientRect().width).toBeGreaterThan(widthBefore));
+    await expect(pageInput).toHaveValue("2");
+    // 拡大すると、描画の画素数も増える（引き伸ばしてぼやけない）。
+    await waitFor(() => expect(canvasWidth()).toBeGreaterThan(pixelsBefore), { timeout: 10_000 });
+    for (let i = 0; i < 4; i += 1) await user.click(zoomOut);
+    // 50% では、100% のときの表示幅の半分になる（表示領域が狭くても縮む）。
+    await waitFor(() =>
+      expect(slot(2).getBoundingClientRect().width).toBeLessThan(widthBefore * 0.6),
+    );
+    await expect(within(dialog).getByText("50%")).toBeVisible();
+    await expect(zoomOut).toBeDisabled();
+    // 縮小しても、ページは表示領域の左右中央に残る。
+    await waitFor(async () => {
+      const region = scrollRegion.getBoundingClientRect();
+      const rect = slot(2).getBoundingClientRect();
+      // 縦スクロールバーを除いた、実際に使える幅の中心と比べる。
+      const center = region.left + scrollRegion.clientLeft + scrollRegion.clientWidth / 2;
+      await expect(Math.abs(rect.left + rect.width / 2 - center)).toBeLessThan(4);
+    });
+    // 最終ページを縮小しても、そのページが上端にそろう。
+    await user.click(pageInput);
+    await user.keyboard("12{Enter}");
+    await waitFor(() => expect(pageInput).toHaveValue("12"), { timeout: 10_000 });
+    await user.click(zoomIn);
+    await user.click(zoomOut);
+    await waitFor(() =>
+      expect(
+        Math.abs(slot(12).getBoundingClientRect().top - scrollRegion.getBoundingClientRect().top),
+      ).toBeLessThan(20),
+    );
+  },
+};
 export const Video: Story = {
   args: { src: videoUrl, name: "sample.webm", contentType: "video/webm" },
 };

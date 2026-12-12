@@ -444,6 +444,8 @@
     "nextPage": "다음 페지",
     "pageNumber": "페지 번호",
     "pdfPages": "PDF 페지 목록",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
     "pdfPage": "PDF {{page}}페지",
     "mail": {
       "subject": "제목",

@@ -444,6 +444,8 @@
     "nextPage": "다음 페이지",
     "pageNumber": "페이지 번호",
     "pdfPages": "PDF 페이지 목록",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
     "pdfPage": "PDF {{page}}페이지",
     "mail": {
       "subject": "제목",
