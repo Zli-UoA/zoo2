@@ -1,6 +1,6 @@
 //! App API のクライアント（TypeScript の SDK の `ZooApp`）。
 
-use crate::error::{BoxError, Error, Result, ZooError};
+use crate::error::{BoxError, Error, Result, SharedError, ZooError};
 use crate::events::{Dedup, EventStore};
 use crate::types::{AuthInfo, Created, Credentials, PostMessage, Shape, SocketTicket, Surface};
 use futures_util::future::BoxFuture;
@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 use zoo_components::Document;
@@ -26,11 +27,17 @@ pub(crate) struct Inner {
     /// 末尾の `/` を除いた origin（とパス）。
     pub(crate) base: String,
     pub(crate) http: reqwest::Client,
+    /// Shape の読み取り用。継続購読（`live=true`）の本文を読み続けるので、全体の時間制限を付けない。
+    shape_http: reqwest::Client,
     credentials: RwLock<Credentials>,
     /// 更新できたが保存に失敗した資格情報。次の API 呼び出しで保存をやり直す。
     unsaved: Mutex<Option<Credentials>>,
     /// 更新は単回使用なので、同時に 1 つだけ走らせる（保存のやり直しも、この中で行う）。
     refresh_lock: tokio::sync::Mutex<()>,
+    /// 終わった更新の数（成功・失敗とも）。更新を待っている間に終わった更新があるかを見分ける。
+    refreshes: AtomicU64,
+    /// 最後の更新の失敗。その更新を待っていた呼び出しに同じ失敗を返す（同じ更新を繰り返さない）。
+    refresh_failure: Mutex<Option<RefreshFailure>>,
     save: Option<Arc<SaveFn>>,
     pub(crate) event_store: Option<Arc<dyn EventStore>>,
     pub(crate) dedup: Mutex<Dedup>,
@@ -92,7 +99,9 @@ impl ZooAppBuilder {
         self
     }
 
-    /// 使う HTTP クライアント（既定は接続 10 秒・全体 30 秒の時間制限）。
+    /// 使う HTTP クライアント。既定では、API は接続 10 秒・全体 30 秒、Shape は継続購読の本文を
+    /// 読み続けるので接続 10 秒だけの時間制限にする。指定したクライアントは Shape にも使うので、
+    /// 継続購読をするなら全体の時間制限（`timeout`）を付けないでおく。
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http = Some(client);
         self
@@ -106,21 +115,30 @@ impl ZooAppBuilder {
         {
             return Err(Error::Invalid("base_url"));
         }
-        let http = match self.http {
-            Some(http) => http,
-            None => reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(Error::http)?,
+        let (http, shape_http) = match self.http {
+            Some(http) => (http.clone(), http),
+            None => {
+                let builder =
+                    || reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+                (
+                    builder()
+                        .timeout(Duration::from_secs(30))
+                        .build()
+                        .map_err(Error::http)?,
+                    builder().build().map_err(Error::http)?,
+                )
+            }
         };
         Ok(ZooApp {
             inner: Arc::new(Inner {
                 base: self.base_url.trim_end_matches('/').to_owned(),
                 http,
+                shape_http,
                 credentials: RwLock::new(self.credentials),
                 unsaved: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
+                refreshes: AtomicU64::new(0),
+                refresh_failure: Mutex::new(None),
                 save: self.save,
                 event_store: self.event_store,
                 dedup: Mutex::new(Dedup::default()),
@@ -194,11 +212,13 @@ impl ZooApp {
         Err(Error::RetryLimit)
     }
 
-    /// 資格情報を更新する。同時に呼ばれても更新は 1 回だけ行う。呼び出し側が取り消されても、
-    /// 更新（単回使用）と保存は最後まで行う。
+    /// 資格情報を更新する。同時に呼ばれても更新は 1 回だけ行い、その結果（失敗も）を待っていた
+    /// 呼び出しで共有する。呼び出し側が取り消されても、更新（単回使用）と保存は最後まで行う。
     async fn refresh(&self, used_access: String) -> Result<()> {
         let inner = self.inner.clone();
-        tokio::spawn(async move { inner.refresh(&used_access).await })
+        // 更新の順番を待つ前に数えておき、待っている間に終わった更新の結果を使う。
+        let seen = inner.refreshes.load(Ordering::SeqCst);
+        tokio::spawn(async move { inner.refresh(&used_access, seen).await })
             .await
             .map_err(|_| Error::RefreshAborted)?
     }
@@ -302,6 +322,9 @@ impl ZooApp {
     }
 
     /// Shape（Electric の読み取り）を 1 回読む。401 では 1 回だけ更新してやり直す。
+    ///
+    /// 継続購読（`live=true`・`live_sse=true`）の本文を読み続けられるよう、既定のクライアントでは
+    /// 全体の時間制限を付けない（接続 10 秒だけ）。期限が要るなら呼び出し側で付ける。
     pub async fn shape(&self, shape: Shape, params: &[(&str, &str)]) -> Result<reqwest::Response> {
         let url = format!("{}/api/apps/v1/shapes/{}", self.inner.base, shape.as_str());
         self.retry_save().await;
@@ -309,7 +332,7 @@ impl ZooApp {
             let access = self.inner.current().access_token;
             let response = self
                 .inner
-                .http
+                .shape_http
                 .get(&url)
                 .query(params)
                 .bearer_auth(&access)
@@ -342,31 +365,68 @@ impl Inner {
             .clone()
     }
 
-    async fn refresh(&self, used_access: &str) -> Result<()> {
+    /// `seen` は、更新の順番を待ち始める前に終わっていた更新の数。
+    async fn refresh(&self, used_access: &str, seen: u64) -> Result<()> {
         let _guard = self.refresh_lock.lock().await;
         let current = self.current();
         // 待っている間に別の呼び出しが更新していれば、それを使う。
         if current.access_token != used_access {
             return Ok(());
         }
+        // 待っている間に終わった更新が失敗していれば、同じ失敗を返す。その更新の後に来た呼び出しは
+        // 更新をやり直す。
+        if self.refreshes.load(Ordering::SeqCst) != seen
+            && let Some(failure) = self.last_refresh_failure()
+        {
+            return Err(failure.error());
+        }
+        let refreshed = self.request_credentials(&current.refresh_token).await;
+        let failure = match refreshed {
+            Ok(credentials) => {
+                // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
+                *self
+                    .credentials
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = credentials.clone();
+                self.finish_refresh(None);
+                self.set_pending_save(None);
+                return self.save(credentials).await;
+            }
+            Err(Error::Api(error)) => RefreshFailure::Api(error),
+            Err(error) => RefreshFailure::Other(SharedError(Arc::new(error))),
+        };
+        self.finish_refresh(Some(failure.clone()));
+        Err(failure.error())
+    }
+
+    async fn request_credentials(&self, refresh_token: &str) -> Result<Credentials> {
         let response = self
             .http
             .post(format!("{}/api/apps/oauth/token", self.base))
-            .json(&json!({ "grant_type": "refresh_token", "refresh_token": current.refresh_token }))
+            .json(&json!({ "grant_type": "refresh_token", "refresh_token": refresh_token }))
             .send()
             .await
             .map_err(Error::http)?;
         if !response.status().is_success() {
             return Err(api_error(response, "Could not refresh app credentials").await);
         }
-        let credentials: Credentials = response.json().await.map_err(Error::http)?;
-        // 古いリフレッシュトークンは使い切ったので、保存の成否にかかわらず新しい資格情報を使う。
+        response.json().await.map_err(Error::http)
+    }
+
+    /// 更新の結果を記録する。更新の順番を持ったまま呼ぶ。
+    fn finish_refresh(&self, failure: Option<RefreshFailure>) {
         *self
-            .credentials
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = credentials.clone();
-        self.set_pending_save(None);
-        self.save(credentials).await
+            .refresh_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = failure;
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn last_refresh_failure(&self) -> Option<RefreshFailure> {
+        self.refresh_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn pending_save(&self) -> Option<Credentials> {
@@ -401,6 +461,22 @@ impl Inner {
                 self.save(credentials).await
             }
             None => Ok(()),
+        }
+    }
+}
+
+/// 更新の失敗。待っていた呼び出しにも同じものを返せるよう、複製できる形で持つ。
+#[derive(Clone)]
+enum RefreshFailure {
+    Api(Box<ZooError>),
+    Other(SharedError),
+}
+
+impl RefreshFailure {
+    fn error(&self) -> Error {
+        match self {
+            Self::Api(error) => Error::Api(error.clone()),
+            Self::Other(error) => Error::Refresh(error.clone()),
         }
     }
 }
