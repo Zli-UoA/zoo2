@@ -198,3 +198,32 @@ it("replaces only image references with cid images and respects the size limit",
   expect(big.sections[0].html).toBeUndefined();
   expect(big.sections[0].text).toBe("");
 });
+
+it("ignores commented-out charset declarations and cid examples in visible text", async () => {
+  const utf8 = new TextEncoder().encode(
+    '<!-- <meta charset="Shift_JIS"> --><meta charset="utf-8"><p>日本</p>',
+  );
+  expect((await parseDocument(utf8, "a.html", "text/html")).sections[0].text).toContain("日本");
+  const eml = [
+    "From: a@example.test",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/related; boundary="b"',
+    "",
+    "--b",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    '<p>例: src="cid:logo" と url(cid:logo)</p><style>i{background:url(cid:logo)}</style><img src=cid:logo>',
+    "--b",
+    "Content-Type: image/png",
+    "Content-ID: <logo>",
+    "Content-Transfer-Encoding: base64",
+    "",
+    "iVBORw0KGgo=",
+    "--b--",
+    "",
+  ].join("\r\n");
+  const html = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
+    .sections[0].html!;
+  expect(html).toContain('<p>例: src="cid:logo" と url(cid:logo)</p>');
+  expect(html.match(/data:image\/png;base64,/g)).toHaveLength(2);
+});

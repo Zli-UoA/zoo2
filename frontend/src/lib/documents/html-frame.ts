@@ -6,7 +6,8 @@ const HTML_FRAME_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 
 /** Elements that load or navigate to something, or script the page. Dropped from the rendered copy. */
-const REMOVED = "base, script, link, iframe, frame, object, embed, meta[http-equiv]";
+/** `template` is removed as well: declarative shadow DOM would make its (unscanned) content live. */
+const REMOVED = "base, script, link, iframe, frame, object, embed, template, meta[http-equiv]";
 
 /**
  * Build the `srcdoc` for an `<iframe sandbox="">`. An empty sandbox still lets a frame navigate

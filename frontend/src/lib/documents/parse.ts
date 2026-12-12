@@ -40,7 +40,9 @@ function htmlFileText(bytes: Uint8Array, type: string) {
     const value = decode(declared);
     if (value !== undefined) return value;
   }
-  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
+  const head = new TextDecoder("latin1")
+    .decode(bytes.subarray(0, 1024))
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   const meta = /<meta\b[^>]*?charset\s*=\s*["']?\s*([^\s"';>/]+)/i.exec(head)?.[1];
   return (meta && decode(meta)) || decode("utf-8")!;
 }
@@ -120,9 +122,18 @@ function inlineCidImages(
     const url = lookup(id);
     return url ? `${prefix}${url}` : match;
   };
+  // Only inside start tags (attributes) and <style> blocks, never in text the reader sees.
+  const inTag = (tag: string) =>
+    tag
+      .replace(/(\b(?:src|background)\s*=\s*["']?\s*)cid:([^"'\s>]+)/gi, replaceRef)
+      .replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef);
   const result = html
-    .replace(/(\b(?:src|background)\s*=\s*["']?\s*)cid:([^"'\s>]+)/gi, replaceRef)
-    .replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef);
+    .replace(/<[a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, inTag)
+    .replace(
+      /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+      (_, open: string, css: string, close: string) =>
+        open + css.replace(/(url\(\s*["']?\s*)cid:([^"')\s]+)/gi, replaceRef) + close,
+    );
   return exceeded ? undefined : result;
 }
 function address(value: Address): string {
