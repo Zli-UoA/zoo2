@@ -2175,8 +2175,40 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "posts"
+              ]
+            },
+            "description": "kind=audit のときだけ。posts で、参加していないチャンネルへの投稿の記録を返す。省略時は管理操作だけ。"
+          },
+          {
+            "name": "before_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "category=posts のときだけ。前のページの最後の行の created_at。before_id と組で指定する。"
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "category=posts のときだけ。前のページの最後の行の id。before_at と組で指定する。"
           }
-        ]
+        ],
+        "description": "kind は versions・audit・credentials など。audit は既定で管理操作だけを新しい順に 100 件返す。category=posts を付けると、参加していないチャンネルへの投稿の記録（action が unjoined. で始まる）を新しい順（created_at・id の降順）に 100 件返す。続きは、前のページの最後の行の created_at と id を before_at と before_id に組で渡す（keyset）。片方だけの指定、kind=audit・category=posts 以外での category・before_at・before_id の指定、時刻でない before_at は 400。"
       }
     },
     "/api/apps/{id}/credentials/{credential}": {

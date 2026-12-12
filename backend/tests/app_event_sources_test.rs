@@ -3376,7 +3376,7 @@ async fn delivery_role_runs_the_dispatch_path_but_cannot_read_messages_or_creden
     let f = fixture().await?;
     // messages:read.addressed と command_availability: workspace は、Bot が参加していないチャンネルへの
     // 配信の判定（app_addressed_access）を、このロールで確かめるため。
-    reconfigure(&f,json!({"scopes":["messages:read","messages:read.addressed"],"command_availability":"workspace","events":["message.created","app.rate_limited","command.invoked"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
+    reconfigure(&f,json!({"scopes":["messages:read","messages:read.addressed","commands:read"],"command_availability":"workspace","events":["message.created","app.rate_limited","command.invoked"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
     post_messages(&f, 3).await;
     // zoo_dispatcher 自体は NOLOGIN のまま。接続のため、そのロールのメンバーである使い捨てのロールを作る。
     // パスワードは短時間で失効させる（テストが途中で落ちても、既知のパスワードのログインが残らない）。
@@ -3519,7 +3519,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         let mut tx = admin.transaction().await?;
         let row = apps::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
         assert_eq!(row["bot"], false, "the bot must not be a member");
-        apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
+        apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,'commands:read',now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
         tx.commit().await?;
     }
     let mut role_db = db.clone();
