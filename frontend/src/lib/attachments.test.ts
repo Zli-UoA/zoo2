@@ -155,6 +155,19 @@ describe("mediaPreviewKind", () => {
     ])
       expect(mediaPreviewKind(mime)).toBe("document");
     expect(mediaPreviewKind("application/octet-stream", "mail.eml")).toBe("document");
+    for (const name of [
+      "main.go",
+      "App.java",
+      "a.swift",
+      "x.c",
+      "x.cpp",
+      "App.tsx",
+      "a.jsx",
+      "flake.nix",
+      "n.ipynb",
+    ])
+      expect(mediaPreviewKind("application/octet-stream", name)).toBe("document");
+    expect(mediaPreviewKind("application/octet-stream", "photo.raw")).toBeNull();
     for (const mime of ["image/svg+xml", "application/x-msdownload"]) {
       expect(mediaPreviewKind(mime)).toBeNull();
     }

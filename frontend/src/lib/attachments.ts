@@ -178,7 +178,7 @@ export function mediaPreviewKind(
     return "document";
   if (
     ["application/octet-stream", "binary/octet-stream", ""].includes(mime) &&
-    /\.(?:eml|msg|docx|xlsx|pptx|odt|ods|odp|zip|txt|md|csv|json|xml|html?|log|ya?ml|toml|ini|ics|vcf|sql|js|ts|py|rs|kt|css)$/i.test(
+    /\.(?:eml|msg|docx|xlsx|pptx|odt|ods|odp|zip|txt|md|csv|json|xml|html?|log|ya?ml|toml|ini|ics|vcf|sql|js|ts|py|rs|kt|css|go|java|swift|c|h|cc|cpp|hpp|cs|rb|php|lua|scala|dart|zig|kts|gradle|tsx|jsx|mjs|cjs|nix|ipynb|tex|conf|cfg|properties)$/i.test(
       name,
     )
   )

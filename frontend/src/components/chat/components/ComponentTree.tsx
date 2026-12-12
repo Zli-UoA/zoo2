@@ -11,6 +11,9 @@ import {
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { useDesktopSave } from "../../../hooks/useDesktopSave";
+import { AttachmentDownloadError } from "../../../lib/api/attachments";
+import { DownloadProgressButton } from "../../desktop/DownloadProgressButton";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
@@ -62,7 +65,9 @@ interface Ctx extends ComponentTarget {
   set: (id: string, value: Value) => void;
   invoke: (kind: string, actionId?: string, value?: Value) => Promise<unknown>;
   media: string;
-  download: (id: string) => void;
+  download: (id: string) => Promise<void>;
+  /** ファイルの署名付き URL を取る（デスクトップ版の保存で使う）。 */
+  resolveFileUrl: (id: string) => Promise<string>;
 }
 const ComponentContext = createContext<Ctx | null>(null);
 const useCtx = () => useContext(ComponentContext)!;
@@ -158,11 +163,14 @@ export function ComponentTree({
       setBusy(false);
     }
   }
+  async function resolveFileUrl(id: string) {
+    const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
+    if (!result.url.startsWith("https://")) throw new Error("Unsupported file URL");
+    return result.url;
+  }
   async function download(id: string) {
     try {
-      const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
-      if (result.url.startsWith("https://"))
-        window.open(result.url, "_blank", "noopener,noreferrer");
+      window.open(await resolveFileUrl(id), "_blank", "noopener,noreferrer");
     } catch {
       setError(t("apps.actionError"));
     }
@@ -182,7 +190,8 @@ export function ComponentTree({
       ),
     invoke,
     media,
-    download: (id) => void download(id),
+    download,
+    resolveFileUrl,
   };
   const body = (
     <div className="my-2 flex min-w-0 flex-col gap-2 text-sm">
@@ -483,22 +492,71 @@ function Container({ c }: { c: Component }) {
   );
 }
 
-function FileLink({ c }: { c: Component }) {
-  const { attachments, download } = useCtx();
-  const url = c.file?.url ?? "";
-  const name = c.name ?? url.split("/").pop() ?? "file";
-  if (url.startsWith("attachment://")) {
-    const file = attachments?.find((a) => a.name === url.slice("attachment://".length));
-    return file ? (
+/**
+ * アプリのファイルの保存。デスクトップ版では、ほかの添付と同じ保存の経路（保存先の選択・進捗・通知）を使い、
+ * Web と古いアプリでは今までどおり別タブで開く。
+ */
+function AppFileLink({ file }: { file: { id: string; name: string } }) {
+  const { t } = useTranslation();
+  const { download, resolveFileUrl } = useCtx();
+  // 配信元が CORS で GET を許可していないと、アプリ内の保存は本文を取得できない。その後は、
+  // 今までどおり署名付き URL を別タブで開く操作に切り替える。
+  const [useLink, setUseLink] = useState(false);
+  const {
+    state,
+    pending,
+    download: save,
+    cancel,
+  } = useDesktopSave({
+    id: `app-file:${file.id}`,
+    fileName: file.name,
+    source: { kind: "url", resolveUrl: () => resolveFileUrl(file.id) },
+    fallback: () => download(file.id),
+    describeError: (error) =>
+      error instanceof AttachmentDownloadError && error.reason === "network"
+        ? { message: t("attachments.previewSaveUnsupported") }
+        : undefined,
+    onFailure: (error) => {
+      if (error instanceof AttachmentDownloadError && error.reason === "network") setUseLink(true);
+    },
+  });
+  const busy = pending || state !== undefined;
+  return (
+    <span className="inline-flex items-center gap-1">
       <Button
         type="button"
         variant="link"
         className="h-auto justify-start"
-        onClick={() => download(file.id)}
+        disabled={busy && !useLink}
+        onClick={() => (useLink ? void download(file.id) : void save())}
       >
         {file.name}
       </Button>
-    ) : null;
+      {busy && !useLink ? (
+        <DownloadProgressButton
+          state={state}
+          pending={pending}
+          downloadLabel={t("attachments.download", { name: file.name })}
+          downloadShortLabel={t("attachments.downloadShort")}
+          cancelLabel={t("attachments.cancelDownload", { name: file.name })}
+          cancelShortLabel={t("attachments.cancelDownloadShort")}
+          finishingLabel={t("attachments.saving")}
+          progressLabel={t("attachments.downloading")}
+          onDownload={() => {}}
+          onCancel={cancel}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+function FileLink({ c }: { c: Component }) {
+  const { attachments } = useCtx();
+  const url = c.file?.url ?? "";
+  const name = c.name ?? url.split("/").pop() ?? "file";
+  if (url.startsWith("attachment://")) {
+    const file = attachments?.find((a) => a.name === url.slice("attachment://".length));
+    return file ? <AppFileLink key={file.id} file={file} /> : null;
   }
   const safe = safeUrl(url);
   return safe ? <ExternalLink href={safe}>{name}</ExternalLink> : <span>{name}</span>;
