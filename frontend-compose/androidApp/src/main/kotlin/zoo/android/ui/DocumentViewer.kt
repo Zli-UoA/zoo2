@@ -15,13 +15,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -29,10 +34,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 
 internal sealed interface DocumentViewerState {
     data object Loading : DocumentViewerState
@@ -201,11 +210,39 @@ private fun DocumentPages(
             }
         }
         }
-        Text("${list.firstVisibleItemIndex + 1} / $count",
-            Modifier.align(Alignment.BottomCenter).padding(16.dp)
-                .background(colors.foreground.copy(alpha = 0.8f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 4.dp).testTag("document-page-number"),
-            color = colors.background, fontSize = 13.sp)
+        PageBar(count, list, colors, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+    }
+}
+
+/**
+ * 前後のページへの移動と、ページ番号の入力による移動（Web 版の PDF プレビューと同じ操作）。表示中のページは、
+ * スクロールに合わせて更新する。
+ */
+@Composable
+private fun PageBar(count: Int, list: LazyListState, colors: AndroidColors, modifier: Modifier) {
+    val scope = rememberCoroutineScope()
+    val current = list.firstVisibleItemIndex.coerceIn(0, count - 1)
+    var input by remember(current) { mutableStateOf((current + 1).toString()) }
+    fun jump(index: Int) {
+        scope.launch { list.animateScrollToItem(index.coerceIn(0, count - 1)) }
+    }
+    val previousLabel = androidLabel("attachments.previousPage", "前のページ")
+    val nextLabel = androidLabel("attachments.nextPage", "次のページ")
+    val pageLabel = androidLabel("attachments.pageNumber", "ページ番号")
+    Row(modifier.background(colors.foreground.copy(alpha = 0.8f), CircleShape).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        UiIconButton(UiIcon.ChevronLeft, previousLabel, colors.background, { jump(current - 1) },
+            enabled = current > 0, modifier = Modifier.testTag("document-page-previous"))
+        BasicTextField(input, { value -> input = value.filter(Char::isDigit).take(5) },
+            Modifier.width(44.dp).testTag("document-page-number").semantics { contentDescription = pageLabel },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { input.toIntOrNull()?.let { jump(it - 1) } }),
+            textStyle = LocalTextStyle.current.copy(color = colors.background, fontSize = 13.sp, textAlign = TextAlign.Center),
+            cursorBrush = SolidColor(colors.background))
+        Text("/ $count", color = colors.background, fontSize = 13.sp)
+        UiIconButton(UiIcon.Next, nextLabel, colors.background, { jump(current + 1) },
+            enabled = current < count - 1, modifier = Modifier.testTag("document-page-next"))
     }
 }
 

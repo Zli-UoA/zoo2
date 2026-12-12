@@ -67,7 +67,8 @@ class IosParityLayoutSamplesTest {
                 page = { index, width -> fakePage(index, width).asImageBitmap() }, save = { saved++ }, retry = {}, dismiss = {})
         }
         ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").assertExists()
-        ui.onNodeWithTag("document-page-number").assertTextEquals("1 / 3")
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithText("/ 3").assertExists()
         capture("document-pdf-light", dialog = true)
         ui.runOnIdle { dark = true }
         capture("document-pdf-dark", dialog = true)
@@ -195,6 +196,22 @@ class IosParityLayoutSamplesTest {
         capture("document-wide-page-failed-light", dialog = true)
         ui.onNodeWithTag("document-share").performClick()
         ui.runOnIdle { assertEquals(1, shared) }
+    }
+
+    @Test
+    fun pdfPagesMoveWithTheButtonsAndThePageNumber() {
+        ui.setContent {
+            DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(3), ratio = { 1.414f },
+                page = { index, width -> fakePage(index, width).asImageBitmap() }, save = {}, retry = {}, dismiss = {})
+        }
+        ui.onNodeWithTag("document-page-previous").assertIsNotEnabled()
+        ui.onNodeWithTag("document-page-next").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("2")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("3")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-next").assertIsNotEnabled()
     }
 
     @Test
