@@ -23,7 +23,8 @@ derived="$work/DerivedData"
 result="$work/ScreenCapture.xcresult"
 # 前回の結果バンドルは撮影の前に消す。出力先がその中にあると既存の画像も消えるので、出力先から親をたどり、
 # 結果バンドルと同じディレクトリー（-ef。大文字・小文字を区別しないボリュームでの別の綴りも含む）があれば止める。
-if [[ -e "$result" ]]; then
+# 結果バンドルがリンクなら、rm -rf はリンクだけを消し、リンク先は残るので照合しない。
+if [[ -d "$result" && ! -L "$result" ]]; then
   dir="$out"
   while :; do
     if [[ "$dir" -ef "$result" ]]; then
