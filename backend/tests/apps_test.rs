@@ -3571,6 +3571,14 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
         }
     }
 
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // Posting with a context that does not point at the target: a missing channel, a deleted channel, a
     // private channel, an encrypted channel and another public channel answer the same (with and without a
     // post ID), so the text does not tell whether the channel exists or what kind it is.
@@ -3607,6 +3615,14 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
         );
     }
 
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // The bot's own post gets the channel's reason, for delete as for edit.
     let own = Uuid::new_v4().to_string();
     let (status, v) = req(
@@ -3702,6 +3718,14 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let (status, v) = pending.await?;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["data"]["id"], own.as_str(), "{v}");
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // Concurrent posts with the same ID and a grant: the ones that lose the insert race read the stored post
     // back after checking the grant in the same transaction. After the grant is revoked, no retry (single or
     // concurrent) hands the stored post back.
@@ -3772,6 +3796,14 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     .await;
     assert_eq!(code(&v), "E2EE_APPS_FORBIDDEN", "{status} {v}");
 
+    // This test sends more than the per-minute limit of one installation (120); start each part afresh so
+    // a 429 cannot stand in for the answer being compared.
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id=$1 RETURNING '{}'::text",
+        &[&installation],
+    )
+    .await?;
     // Surfaces in channels the bot has not joined need their own proof before the channel is looked at:
     // a home surface, an ephemeral message without its event or a modal without its trigger answer the same
     // 404 whether the channel is public, private or missing. A post grant is not proof for a surface (400).
