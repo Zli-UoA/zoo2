@@ -214,9 +214,12 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
   }
 
   const canManage = detail.owner_id === currentUserId || isAdmin;
+  // Zoo manages a standard app's configuration; administrators only approve, issue tokens and disable it.
+  const standard = Boolean(detail.system_key);
   const sections = visibleSections(draft.manifest);
   const current = sections.includes(section) ? section : "basic";
-  const dirty = isDirty(saved, draft);
+  const readOnlySection = standard && STANDARD_READ_ONLY.has(current);
+  const dirty = !standard && isDirty(saved, draft);
   const changed = dirtySections(saved, draft);
   const props: SectionProps = {
     detail,
@@ -274,6 +277,7 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
           <p className="text-xs text-muted-foreground">
             {t(`apps.status.${detail.status}`)} ·{" "}
             {t("appConsole.revision", { revision: detail.revision })}
+            {standard ? ` · ${t("appConsole.standard.label")}` : ""}
           </p>
         </div>
       </PaneHeader>
@@ -328,8 +332,22 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
                   ))}
                 </Select>
               </label>
+              {standard ? (
+                <p
+                  role="note"
+                  className="rounded-lg border bg-muted px-3 py-2 text-sm text-muted-foreground"
+                >
+                  {t("appConsole.standard.notice")}
+                </p>
+              ) : null}
               <h2 className="text-base font-semibold">{t(`appConsole.section.${current}`)}</h2>
-              <SectionBody section={current} {...props} />
+              {readOnlySection ? (
+                <fieldset disabled className="min-w-0 space-y-4">
+                  <SectionBody section={current} {...props} />
+                </fieldset>
+              ) : (
+                <SectionBody section={current} {...props} />
+              )}
             </div>
             {dirty || conflict ? (
               <div
@@ -395,6 +413,17 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     </section>
   );
 }
+
+/** Sections that edit the configuration; a standard app shows them without letting anyone change them. */
+const STANDARD_READ_ONLY: ReadonlySet<ConsoleSection> = new Set([
+  "basic",
+  "permissions",
+  "events",
+  "webhooks",
+  "interactivity",
+  "home",
+  "manifest",
+]);
 
 function SectionBody({ section, ...props }: SectionProps & { section: ConsoleSection }) {
   switch (section) {

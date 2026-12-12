@@ -62,7 +62,7 @@ async fn list(State(state): State<AppState>, actor: AuthUser) -> Result<Json<Val
     let admin =
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, state.config.dev_auth_enabled)
             .await?;
-    let values=query(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'revision',revision,'manifest',CASE WHEN owner_id=$1 OR $2::boolean THEN manifest::jsonb ELSE manifest::jsonb - 'event_url' END,'can_manage',owner_id=$1 OR $2::boolean)::text FROM apps WHERE status='installed' OR owner_id=$1 OR $2::boolean ORDER BY name,id",&[&actor.id,if admin {"true"}else{"false"}]).await?;
+    let values=query(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'revision',revision,'manifest',CASE WHEN owner_id=$1 OR $2::boolean THEN manifest::jsonb ELSE manifest::jsonb - 'event_url' END,'can_manage',owner_id=$1 OR $2::boolean,'system_key',system_key)::text FROM apps WHERE status='installed' OR owner_id=$1 OR $2::boolean ORDER BY name,id",&[&actor.id,if admin {"true"}else{"false"}]).await?;
     Ok(Json(json!(values)))
 }
 async fn detail(
@@ -72,7 +72,7 @@ async fn detail(
 ) -> Result<Json<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let mut app=one(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'manifest',manifest::jsonb,'revision',revision,'updated_at',updated_at,'bot_username',(SELECT user_name FROM users WHERE id=apps.bot_user_id))::text FROM apps WHERE id=$1",&[&id]).await?;
+    let mut app=one(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'manifest',manifest::jsonb,'revision',revision,'updated_at',updated_at,'bot_username',(SELECT user_name FROM users WHERE id=apps.bot_user_id),'system_key',system_key)::text FROM apps WHERE id=$1",&[&id]).await?;
     if app["status"] != "installed" && app["status"] != "disabled" {
         can_manage(&mut tx, &state, &actor, &id).await?;
     }
@@ -84,7 +84,7 @@ async fn detail(
     }
     if manager {
         // The approved installation is what deliveries and endpoint checks use; it can differ from the draft.
-        app["installation"]=one(&mut tx,"SELECT COALESCE((SELECT json_build_object('revision',revision,'active',active,'transport',manifest::jsonb->>'transport','event_url',manifest::jsonb->>'event_url','endpoint_verified_at',endpoint_verified_at) FROM app_installations WHERE app_id=$1),'null'::json)::text",&[&id]).await?;
+        app["installation"]=one(&mut tx,"SELECT COALESCE((SELECT json_build_object('revision',revision,'active',active,'transport',manifest::jsonb->>'transport','event_url',manifest::jsonb->>'event_url','endpoint_verified_at',endpoint_verified_at,'rate_limit_per_minute',rate_limit_per_minute) FROM app_installations WHERE app_id=$1),'null'::json)::text",&[&id]).await?;
     }
     Ok(Json(app))
 }
@@ -169,6 +169,7 @@ async fn update(
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let app = can_manage(&mut tx, &state, &actor, &id).await?;
+    standard_app_is_read_only(&app)?;
     if let Some(expected) = &input.expected_updated_at {
         let current = one(&mut tx,"SELECT json_build_object('same',updated_at=$2::text::timestamp)::text FROM apps WHERE id=$1",&[&id,expected]).await
             .map_err(|_| AppError::BadRequest("Invalid expected_updated_at".into()))?;
@@ -214,16 +215,27 @@ async fn action(
   if app["status"]!="pending" {return Err(AppError::BadRequest("Submit the app for approval first".into()));}
   let manifest:Manifest=serde_json::from_str(app["manifest"].as_str().unwrap()).map_err(|e|AppError::Internal(e.into()))?;manifest.validate()?;
   invalidate_ui(&mut tx,&id).await?;
+  let system_key=app["system_key"].as_str();
+  // 標準 App は、有効なインストールの scope を狭めない再承認なら、資格情報（と OAuth の code）を失効させない
+  // （docs/apps.md の「標準 App」）。Secret の差し替えなしに manifest を更新できるようにするため。投稿グラントは、
+  // scope から messages:write.unjoined が外れたときだけトリガー（app_post_grants_revoke）が失効させる。
+  let keep_credentials=system_key.is_some() && keeps_scopes(&mut tx,&id,&manifest).await?;
   let installation=uuid::Uuid::new_v4().to_string();
-  toasty::sql::statement("INSERT INTO app_installations(id,app_id,approved_by,scopes,manifest,revision) SELECT $2,id,$3,(manifest::jsonb->'scopes')::text,manifest,revision FROM apps WHERE id=$1 ON CONFLICT(app_id) DO UPDATE SET active=true,approved_by=EXCLUDED.approved_by,scopes=EXCLUDED.scopes,manifest=EXCLUDED.manifest,revision=EXCLUDED.revision")
-  .bind(id.as_str()).bind(installation).bind(actor.id.as_str()).exec(&mut tx).await?;
-  toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
-  toasty::sql::statement("UPDATE app_oauth_codes SET used_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+  let rate_limit=rate_limit_for(system_key).to_string();
+  toasty::sql::statement("INSERT INTO app_installations(id,app_id,approved_by,scopes,manifest,revision,rate_limit_per_minute) SELECT $2,id,$3,(manifest::jsonb->'scopes')::text,manifest,revision,$4::integer FROM apps WHERE id=$1 ON CONFLICT(app_id) DO UPDATE SET active=true,approved_by=EXCLUDED.approved_by,scopes=EXCLUDED.scopes,manifest=EXCLUDED.manifest,revision=EXCLUDED.revision,rate_limit_per_minute=EXCLUDED.rate_limit_per_minute")
+  .bind(id.as_str()).bind(installation).bind(actor.id.as_str()).bind(rate_limit).exec(&mut tx).await?;
+  if keep_credentials {
+   audit(&mut tx,&id,&actor.id,"install.credentials_kept").await?;
+  } else {
+   toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+   toasty::sql::statement("UPDATE app_oauth_codes SET used_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+  }
   toasty::sql::statement("UPDATE app_deliveries SET expires_at=now(),lease_token=NULL,last_error='App authorization changed' WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1) AND acked_at IS NULL").bind(id.as_str()).exec(&mut tx).await?;
   toasty::sql::statement("UPDATE apps SET status='installed' WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;
   json!({"status":"installed"})
  },
  "delete" | "disable"=>{
+  if action=="delete" && app["system_key"].as_str().is_some() {return Err(AppError::Forbidden("Standard apps cannot be deleted; disable them instead".into()));}
   // The bot leaves every channel below. In encrypted channels it may have joined as an E2EE device
   // (#366): bump their membership_epoch first, so members stop using sessions it holds. The bulk bump
   // takes the bot's member lock and then the channel rows (the lock order in routes/e2ee.rs).
@@ -672,4 +684,32 @@ async fn invalidate_ui(tx: &mut toasty::Transaction<'_>, app: &str) -> Result<()
         toasty::sql::statement(format!("DELETE FROM {table} WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)")).bind(app).exec(tx).await?;
     }
     Ok(())
+}
+
+/// 標準 App（`system_key`）の名前・説明・アイコン・manifest は、Zoo のマイグレーションが管理する。
+fn standard_app_is_read_only(app: &Value) -> Result<(), AppError> {
+    if app["system_key"].as_str().is_some() {
+        return Err(AppError::Forbidden(
+            "Standard apps are configured by Zoo and cannot be edited".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 有効なインストールがあり、承認する manifest の scope がその scope をすべて含むか（狭めない再承認か）。
+/// インストールの行は `can_manage` がロックしている。
+async fn keeps_scopes(
+    tx: &mut toasty::Transaction<'_>,
+    app: &str,
+    manifest: &Manifest,
+) -> Result<bool, AppError> {
+    let scopes =
+        serde_json::to_string(&manifest.scopes).map_err(|e| AppError::Internal(e.into()))?;
+    let rows = query(
+        tx,
+        "SELECT json_build_object('keep',active AND scopes::jsonb <@ $2::jsonb)::text FROM app_installations WHERE app_id=$1",
+        &[app, &scopes],
+    )
+    .await?;
+    Ok(rows.first().is_some_and(|row| row["keep"] == true))
 }

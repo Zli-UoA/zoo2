@@ -768,6 +768,51 @@ describe("App console", () => {
     });
   });
 
+  it("shows a standard app read-only, without deletion, with its own disable warning", async () => {
+    api.admin = true;
+    current = {
+      ...current,
+      owner_id: "bot",
+      system_key: "zoobot",
+      status: "pending",
+      manifest: { ...current.manifest, transport: "websocket" },
+      installation: {
+        ...current.installation!,
+        transport: "websocket",
+        rate_limit_per_minute: 600,
+      },
+    } as AppDetail;
+    open("install");
+    expect((await screen.findByRole("note")).textContent).toContain(
+      "Zoo に同梱された標準 App です",
+    );
+    expect(screen.getByText(/標準 App$/)).toBeVisible();
+    expect(screen.getByText("App API の上限: 1 分あたり 600 リクエスト")).toBeVisible();
+    expect(screen.getByText(/標準 App は削除できませんが、無効化はできます/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Appを削除" })).toBeNull();
+    // Administrators still approve and disable it.
+    expect(
+      screen.getByRole("button", { name: /リビジョン 2 を承認してインストール/ }),
+    ).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "無効化" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("リマインダーなど");
+  });
+
+  it("does not let anyone edit a standard app's configuration", async () => {
+    api.admin = true;
+    current = { ...current, owner_id: "bot", system_key: "zoobot" };
+    open("basic");
+    const name = await screen.findByDisplayValue("Echo");
+    expect(name).toBeDisabled();
+    fireEvent.change(name, { target: { value: "Renamed" } });
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+    expect(api.request).not.toHaveBeenCalledWith(
+      "/api/apps/echo",
+      expect.objectContaining({ method: "PATCH" }),
+    );
+  });
+
   it("confirms deletion and returns to the app list", async () => {
     open("install");
     await userEvent.click(await screen.findByRole("button", { name: "Appを削除" }));

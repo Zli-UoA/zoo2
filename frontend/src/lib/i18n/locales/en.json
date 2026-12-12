@@ -1529,7 +1529,8 @@
       "warnings": "With this configuration, the app works in channels its bot has not joined",
       "warning_addressed": "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined.",
       "warning_workspaceCommands": "Commands work in every channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Not available in encrypted channels and DMs.",
-      "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (within 15 minutes, up to 3 posts per action). A post grant made from such an action lets it keep posting to that channel later (for reminders). Administrators can turn this off for every app."
+      "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (within 15 minutes, up to 3 posts per action). A post grant made from such an action lets it keep posting to that channel later (for reminders). Administrators can turn this off for every app.",
+      "rateLimit": "App API limit: {{limit}} requests per minute"
     },
     "deliveries": {
       "help": "The latest 100 event deliveries. Undelivered ones can be retried.",
@@ -1557,6 +1558,12 @@
       "list": "Webhooks for this app",
       "hidden_one": "{{count}} more webhook is in a channel you do not manage and is not shown.",
       "hidden_other": "{{count}} more webhooks are in channels you do not manage and are not shown."
+    },
+    "standard": {
+      "label": "Standard app",
+      "notice": "This is a standard app that ships with Zoo. Zoo manages its name, description, permissions and other settings, so they cannot be changed here.",
+      "approvalHelp": "Standard apps cannot be deleted, but they can be disabled. When a configuration update does not narrow the permissions, issued tokens keep working after re-approval.",
+      "disableHelp": "Disabling stops this app's features (such as reminders) and removes the bot from every channel and DM. Issued credentials are revoked; using it again requires approval and a new token."
     }
   },
   "e2ee": {

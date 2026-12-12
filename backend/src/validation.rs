@@ -11,8 +11,11 @@ pub const MAX_MESSAGE_CONTENT_LENGTH: usize = 40_000;
 pub const MAX_BUBBLE_CHAT_CONTENT_LENGTH: usize = 1_000;
 
 const RESERVED_CHANNEL_NAMES: &[&str] = &["all", "channel", "everyone", "here", "general"];
-pub(crate) const RESERVED_USER_NAMES: &[&str] =
-    &["all", "channel", "everyone", "here", "slackbot", "admin"];
+/// `zoobot` は標準 App（docs/apps.md の「標準 App」）の Bot が使う。Bot はマイグレーションで作るので、
+/// 利用者や一般の App の Bot がこの名前を取らないようにする。
+pub(crate) const RESERVED_USER_NAMES: &[&str] = &[
+    "all", "channel", "everyone", "here", "slackbot", "admin", "zoobot",
+];
 
 /// チャンネル名のバリデーション:
 /// - 1 文字以上 80 文字以下
@@ -74,7 +77,7 @@ pub fn validate_channel_description(desc: Option<&str>) -> Result<(), AppError> 
 /// ユーザー名のバリデーション (Slack 準拠):
 /// - 1 文字以上 80 文字以下
 /// - 半角英小文字、数字、ピリオド (`.`)、ハイフン (`-`)、アンダースコア (`_`) のみ許可
-/// - 予約語 (`all`, `channel`, `everyone`, `here`, `slackbot`, `admin`) の禁止
+/// - 予約語 (`all`, `channel`, `everyone`, `here`, `slackbot`, `admin`, `zoobot`) の禁止
 pub fn validate_user_name(name: &str) -> Result<(), AppError> {
     if name.is_empty() {
         return Err(AppError::BadRequest("Username cannot be empty".to_string()));

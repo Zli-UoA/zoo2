@@ -1529,7 +1529,8 @@
       "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会运作",
       "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也会收到公开频道中对 Bot 的提及（包括消息正文）。",
       "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。加密频道和 DM 中不可用。",
-      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（操作后 15 分钟内，每次操作最多 3 条）。如有由操作创建的发帖授权，之后也可以在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。"
+      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（操作后 15 分钟内，每次操作最多 3 条）。如有由操作创建的发帖授权，之后也可以在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。",
+      "rateLimit": "App API 上限：每分钟 {{limit}} 次请求"
     },
     "deliveries": {
       "help": "最近 100 条事件投递。未送达的可以重新投递。",
@@ -1557,6 +1558,12 @@
       "list": "此 App 的 Webhook",
       "hidden_one": "另有 {{count}} 个（不显示你无法管理的频道中的 Webhook）。",
       "hidden_other": "另有 {{count}} 个（不显示你无法管理的频道中的 Webhook）。"
+    },
+    "standard": {
+      "label": "标准 App",
+      "notice": "这是 Zoo 自带的标准 App。名称、说明、权限等设置由 Zoo 管理，无法在此更改。",
+      "approvalHelp": "标准 App 无法删除，但可以停用。如果配置更新没有缩小权限，重新批准后已签发的令牌仍可继续使用。",
+      "disableHelp": "停用后，此 App 的功能（如提醒）将停止，Bot 会退出所有频道和私信。已签发的凭据将失效，再次使用需要批准并重新签发令牌。"
     }
   },
   "e2ee": {

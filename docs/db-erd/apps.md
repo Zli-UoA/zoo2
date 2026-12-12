@@ -129,6 +129,7 @@ erDiagram
       timestamptz endpoint_verified_at
       timestamptz last_http_dispatch_at
       timestamptz authorized_at
+      integer rate_limit_per_minute
     }
     app_installations |o--o| apps : app_installations_app_id_fkey
     app_installations }o--o| users : app_installations_approved_by_fkey
@@ -258,6 +259,7 @@ erDiagram
       timestamp(3) created_at
       timestamp(3) updated_at
       timestamptz deleted_at
+      text system_key
     }
     apps |o--o| users : apps_bot_user_id_fkey
     apps }o--o| users : apps_owner_id_fkey
