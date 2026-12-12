@@ -22,7 +22,7 @@ use jiff::{Timestamp, Zoned};
 
 pub use rule::{Recurrence, Rule, WeekdaySet};
 
-use grammar::{Tok, separator, token, trailing};
+use grammar::{RANGE_CONNECTORS, Tok, list_connector, separator, token, trailing};
 use resolve::{Spec, resolve};
 use text::Text;
 
@@ -205,7 +205,7 @@ fn run(t: &Text, start: usize) -> Option<Run> {
     while let Some((toks, e)) = token(t, i) {
         // 「毎日9時、夕方」「毎日 夕方、9時」: 時刻を決めた後に、区切りを挟んで時刻を決める語が続く（時刻の列挙）。
         // 区切りを挟まない「今夜9時」「夕方 5時」は、時間帯を時刻で詳しくしたもの。
-        let listed = found && t.lit_any(t.skip_ws(end), &["、", ","]).is_some();
+        let listed = found && list_connector(t, t.skip_ws(end)).is_some();
         if listed && spec.fixes_time() && fixes_time(&toks) {
             err.get_or_insert(ScheduleError::Unsupported(Unsupported::MultipleTimes));
             end = time_chain_end(t, item_end(t, i, e));
@@ -352,16 +352,6 @@ fn item_end(t: &Text, i: usize, e: usize) -> usize {
     end.max(e)
 }
 
-/// 列挙の区切り（「と」「、」「,」「and」「&」と、英語の最後の区切り「, and」「, &」）が `i` から始まるなら、
-/// その終わり。曜日の列挙（`en_weekday_list`）と同じく、カンマに続く `and` までを 1 つの区切りとする。
-fn list_connector(t: &Text, i: usize) -> Option<usize> {
-    if let Some(e) = t.lit_any(i, &["、", ","]) {
-        let k = t.skip_ws(e);
-        return Some(t.word_any(k, &["and", "&"]).unwrap_or(e));
-    }
-    t.lit(i, "と").or_else(|| t.word_any(i, &["and", "&"]))
-}
-
 /// 時刻 `end` の後に「と」「、」「,」「and」「, and」で続く時刻の並びの終わり（続かなければ `end`）。
 /// 列挙の各項目は、時刻を決める語から始まる日時の並び全体（「every evening at 6pm」「夕方6時」）。
 fn time_chain_end(t: &Text, end: usize) -> usize {
@@ -465,8 +455,8 @@ fn range_before(t: &Text, s: usize) -> bool {
     while j > 0 && t.at(j - 1) == Some(' ') {
         j -= 1;
     }
-    let connectors = ["~", "-", "から", "to", "until", "till", "through"];
-    let Some((m, symbol)) = connectors.iter().find_map(|c| {
+    // 範囲の区切りは後ろから照合する。英字の語は直前が英単語の境界のときだけ（「goto」の「to」は違う）。
+    let Some((m, symbol)) = RANGE_CONNECTORS.iter().find_map(|c| {
         let n = c.chars().count();
         let k = j.checked_sub(n)?;
         let ascii_word = c.chars().all(|x| x.is_ascii_alphabetic());
