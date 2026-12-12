@@ -50,6 +50,52 @@ function paneProps(overrides: Partial<ThreadPaneProps> = {}): ThreadPaneProps {
   };
 }
 
+it.each([390, 1280])("幅 %ipx で親と返信を一緒にスクロールできる", async (width) => {
+  await page.viewport(width, 640);
+  const onLoadOlder = vi.fn();
+  const root = message({ content: "親メッセージ\n".repeat(30) });
+  const replies = Array.from({ length: 24 }, (_, i) =>
+    message({ id: String(i), parent_id: root.id, content: `返信 ${i}` }),
+  );
+  const pane = (items: FeedMessage[]) => (
+    <LocaleProvider>
+      <div style={{ display: "flex", height: 640 }}>
+        <ThreadPane {...paneProps({ root, replies: items, onLoadOlder })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(pane([]));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  const parent = within(scroll).getByRole("listitem");
+  expect(scroll.scrollTop).toBe(0);
+  expect(parent.getBoundingClientRect().height).toBeGreaterThan(scroll.clientHeight);
+
+  view.rerender(pane(replies));
+  const top = scroll.getBoundingClientRect().top;
+  expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(top);
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+  const firstReply = scroll.querySelector<HTMLElement>('[data-message-id="0"]')!;
+  scroll.scrollTop += firstReply.getBoundingClientRect().top - top + 24;
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).toHaveBeenCalledOnce();
+  const before = firstReply.getBoundingClientRect().top;
+  const older = message({ id: "older", parent_id: root.id });
+  view.rerender(pane([older, ...replies]));
+  expect(firstReply.getBoundingClientRect().top).toBeCloseTo(before, 0);
+
+  scroll.scrollTop = 0;
+  fireEvent.scroll(scroll);
+  expect(parent.getBoundingClientRect().top).toBeGreaterThanOrEqual(top);
+  view.rerender(pane([message({ id: "oldest", parent_id: root.id }), older, ...replies]));
+  expect(scroll.scrollTop).toBe(0);
+  scroll.scrollTop = scroll.scrollHeight;
+  expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(top);
+  expect(within(scroll).getByText("返信 23").getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    scroll.getBoundingClientRect().bottom,
+  );
+});
+
 it("regroups replies when a time zone change puts midnight between them", async () => {
   const replies = [
     message({ id: "r1", created_at: "2026-10-19T14:59:00Z" }),
@@ -59,7 +105,9 @@ it("regroups replies when a time zone change puts midnight between them", async 
     await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
     const view = render(
       <LocaleProvider>
-        <ThreadPane {...paneProps({ replies })} />
+        <ThreadPane
+          {...paneProps({ root: message({ created_at: "2026-10-19T14:58:00Z" }), replies })}
+        />
       </LocaleProvider>,
     );
     const separators = () => view.container.querySelectorAll('[role="separator"][aria-label]');
