@@ -662,6 +662,9 @@ struct MessageLinkPreviewTests {
         let channel = "11111111-1111-4111-8111-111111111111"
         let thread = "33333333333343338333333333333333"
         let url = try #require(MessageLink.url(serverURL: "https://zoo.test", channelID: channel, messageID: message, threadID: thread))
+        #expect(MessageLinks.forwardContent(url: url, comment: "  ") == url.absoluteString)
+        let content = MessageLinks.forwardContent(url: url, comment: "  共有します\n確認してください  ")
+        #expect(content == url.absoluteString + "\n共有します\n確認してください")
         #expect(MessageLink.target(url, serverURL: "https://zoo.test") == MessageLink.Target(channelID: channel, messageID: message, threadID: thread))
         let malformed = URL(string: "https://zoo.test/channels/\(channel)?message=invalid")!
         #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)

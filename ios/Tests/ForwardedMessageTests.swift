@@ -4,6 +4,34 @@ import Testing
 
 @MainActor @Suite("転送元メッセージ", .timeLimit(.minutes(1)))
 struct ForwardedMessageTests {
+    @Test("転送はリンクとコメントを含む通常投稿を1件送り、参加していないチャンネルと暗号化会話を除外する")
+    func forwardAsLink() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        await workspace.refresh()
+        let channel = try #require(workspace.channels.first { $0.id == PreviewChatClient.channelID })
+        let conversation = workspace.conversation(for: channel)
+        workspace.channelPath = [.channel(channel.id)]
+        let work = Task { await conversation.run() }
+        defer { work.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while conversation.loading, .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let id = UUID()
+        let sent = try await workspace.forward(in: conversation, messageID: PreviewChatClient.messageID,
+                                               to: channel.id, comment: "  共有します  ", requestID: id)
+        #expect(sent.id == id.uuidString.lowercased())
+        #expect(sent.channel_id == channel.id)
+        #expect(sent.parent_id == nil)
+        #expect(sent.forwarded_message_ids == nil)
+        #expect(sent.content == client.serverURL + "/channels/" + channel.id + "?message=" + PreviewChatClient.messageID + "\n共有します")
+        let unjoined = Channel(id: "unjoined", channel_name: "公開", is_private: false, is_dm: false)
+        #expect(!workspace.canForward(to: unjoined))
+        var encrypted = channel
+        encrypted.encrypted = true
+        #expect(!workspace.canForward(to: encrypted))
+    }
+
     @Test("元投稿の本文・投稿者・添付と、削除済み・閲覧不可の状態を読み分ける")
     func resolveResponse() async throws {
         let harness = try ChatHarness()

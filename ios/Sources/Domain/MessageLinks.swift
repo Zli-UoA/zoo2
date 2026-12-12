@@ -69,14 +69,19 @@ enum MessageLinks {
         return label.isEmpty ? nil : label
     }
 
-    static func excerpt(_ message: Message, encrypted: Bool) -> String {
+    static func forwardContent(url: URL, comment: String) -> String {
+        let extra = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        return extra.isEmpty ? url.absoluteString : url.absoluteString + "\n" + extra
+    }
+
+    static func excerpt(_ message: Message, encrypted: Bool, hasForwards: Bool = false) -> String {
         if encrypted || message.ciphertext != nil || message.epoch != nil { return "このメッセージは暗号化されています" }
         if hidesBody(message) { return "アプリのメッセージ" }
         let text = MfmDocument(message.content).nodes.map(\.plainText).joined()
         if !text.isEmpty { return String(text.prefix(300)) }
         // フラグのない部品だけの投稿（本文なし）も、表示する部品があるので読める投稿として扱う。
         if !isEncryptedRow(message), MessageComponents.parse(message.components) != nil { return "アプリのメッセージ" }
-        if message.forwarded_message_ids?.isEmpty == false { return "メッセージを転送しました" }
+        if hasForwards || message.forwarded_message_ids?.isEmpty == false { return "メッセージを転送しました" }
         let count = message.display_data?.attachments.count ?? 0
         return count > 0 ? "添付ファイル \(count)件" : ""
     }

@@ -11,6 +11,7 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     var encrypted: Bool?
     var created_user_id: String? = nil
     var updated_at: String? = nil
+    var posting_policy: String? = nil
     // 送信を止めるための合成値を、サーバーで観測した暗号化履歴へ混ぜない。
     var encryptionIsLocalOverride = false
 
@@ -22,7 +23,7 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, channel_name, description, is_private, is_dm, archive_at, deleted_at, encrypted, created_user_id, updated_at
+        case id, channel_name, description, is_private, is_dm, archive_at, deleted_at, encrypted, created_user_id, updated_at, posting_policy
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -36,6 +37,7 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
         try values.encodeIfPresent(deleted_at, forKey: .deleted_at)
         try values.encodeIfPresent(withoutEncryptionOverride.encrypted, forKey: .encrypted)
         try values.encodeIfPresent(created_user_id, forKey: .created_user_id)
+        try values.encodeIfPresent(posting_policy, forKey: .posting_policy)
         try values.encodeIfPresent(updated_at, forKey: .updated_at)
     }
 
@@ -89,6 +91,7 @@ extension Channel {
         archive_at = try values.decodeIfPresent(String.self, forKey: .archive_at)
         deleted_at = try values.decodeIfPresent(String.self, forKey: .deleted_at)
         created_user_id = try values.decodeIfPresent(String.self, forKey: .created_user_id)
+        posting_policy = try values.decodeIfPresent(String.self, forKey: .posting_policy)
         updated_at = try values.decodeIfPresent(String.self, forKey: .updated_at)
         func flag(_ key: CodingKeys) throws -> Bool? {
             guard let raw = try values.decodeIfPresent(JSONValue.self, forKey: key) else { return nil }
