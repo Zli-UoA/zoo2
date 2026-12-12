@@ -23,7 +23,7 @@ test('アプリが使う API の利用理由を本体で申告する', () => {
 });
 
 test('アカウントに結び付く情報と通話の診断情報を分け、収集目的を確認する', () => {
-  const linked = ['UserID', 'Name', 'EmailAddress', 'DeviceID', 'EmailsOrTextMessages', 'PhotosorVideos',
+  const linked = ['UserID', 'Name', 'EmailAddress', 'DeviceID', 'Contacts', 'EmailsOrTextMessages', 'PhotosorVideos',
     'AudioData', 'OtherUserContent', 'SearchHistory', 'ProductInteraction'];
   const diagnostics = ['PerformanceData', 'OtherDiagnosticData'];
   const types = manifest.NSPrivacyCollectedDataTypes;
