@@ -315,6 +315,51 @@ it("uses the already fetched lookahead to recognize unread rows at the start of 
   expect(requests.get).toHaveBeenCalledTimes(1);
 });
 
+it.each([false, true])(
+  "recovers after a boundary failure (return to latest: %s)",
+  async (latest) => {
+    const saved = { last_read_at: "2026-10-23T00:00:00Z", has_unread: true };
+    const boundary = { id: "old-unread", created_at: "2026-10-23T00:00:00.500Z" };
+    requests.get
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce(latest ? saved : { ...saved, unread_boundary: boundary });
+    requests.post.mockResolvedValue({ data: cursor(last) });
+    const { result, rerender } = renderHook(
+      ({ seek }) =>
+        useMessageReadState(
+          channel,
+          user,
+          messages,
+          false,
+          false,
+          true,
+          seek ? { hasOlder: true } : undefined,
+        ),
+      { initialProps: { seek: true } },
+    );
+    await waitFor(() => expect(result.current.boundaryFailed).toBe(true));
+    expect(result.current.boundary).toBeUndefined();
+    expect(requests.get).toHaveBeenCalledTimes(2);
+    if (latest) {
+      rerender({ seek: false });
+      await act(async () => result.current.markRead());
+      expect(requests.get.mock.calls[2]?.[0]).toBe(`/api/channels/${channel}/read-state`);
+      await act(async () => result.current.markRead());
+      expect(requests.post).toHaveBeenCalledWith(`/api/channels/${channel}/read-state`, {
+        message_id: "last",
+      });
+    } else {
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(result.current.boundary).toEqual(boundary);
+      expect(result.current.boundaryFailed).toBe(false);
+      expect(requests.get.mock.calls[2]?.[0]).toBe(
+        `/api/channels/${channel}/read-state?boundary=1&window=1`,
+      );
+    }
+  },
+);
+
 it("aborts the boundary lookup while hidden and ignores the response from the previous account", async () => {
   const older = { last_read_at: "2026-10-23T00:00:00Z", has_unread: true };
   const delayed = deferred<

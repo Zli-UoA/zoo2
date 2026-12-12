@@ -191,7 +191,7 @@ export function MessagePane({
   const messagesCollection = messages(channelId);
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
-  const latest = messagesQuery.data ?? [];
+  const latest = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
   const { currentUserId, isAdmin } = useCurrentUser();
   const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
   const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
@@ -223,20 +223,14 @@ export function MessagePane({
   );
   const latestContainsBoundary = latest.some((row) => row.id === readState.boundary?.id);
   const historyAnchor = useMemo(() => {
-    if (
-      !isActive ||
-      !seekUnread ||
-      !readState.needsHistory ||
-      !readState.boundary ||
-      latestContainsBoundary
-    )
+    if (!seekUnread || !readState.needsHistory || !readState.boundary || latestContainsBoundary)
       return null;
     // PostgreSQL JSON uses T and the messages Shape uses a space. Preserve microseconds.
     return {
       ...readState.boundary,
       created_at: readState.boundary.created_at.replace("T", " ").replace(/Z$/, ""),
     };
-  }, [isActive, seekUnread, readState.needsHistory, readState.boundary, latestContainsBoundary]);
+  }, [seekUnread, readState.needsHistory, readState.boundary, latestContainsBoundary]);
   const history = useUnreadHistory(
     channelId,
     historyAnchor,
@@ -244,14 +238,18 @@ export function MessagePane({
     latest,
     currentUserId,
     usersQuery.data ?? [],
+    isActive,
   );
   const showingHistory = Boolean(historyAnchor && history.ready && history.rows.length);
+  // Keep the initial unread jump pending through failures so a retry can still land there.
   const waitingForUnread =
-    isOnline &&
     readState.needsHistory &&
     (readState.boundary === undefined ||
-      (historyAnchor !== null && readState.window !== null && !history.ready && !history.failed));
-  const unreadUnavailable = readState.needsHistory && !latestContainsBoundary && !waitingForUnread;
+      (historyAnchor !== null && readState.window !== null && !history.ready));
+  const unreadUnavailable =
+    readState.needsHistory &&
+    !latestContainsBoundary &&
+    (!waitingForUnread || readState.boundaryFailed || history.failed);
   const feed = showingHistory ? history.rows : latest;
   // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
   // 下書きの翻訳を出すかの判定にも使うので、Labs の翻訳がオンなら DM でも確認する。
@@ -429,13 +427,9 @@ export function MessagePane({
   const decryptionRows = useMemo(
     () =>
       treatAsEncrypted
-        ? [
-            ...(messagesQuery.data ?? []),
-            ...(threadQuery.data ?? []),
-            ...(threadRoot ? [threadRoot] : []),
-          ]
+        ? [...feed, ...(threadQuery.data ?? []), ...(threadRoot ? [threadRoot] : [])]
         : [],
-    [treatAsEncrypted, messagesQuery.data, threadQuery.data, threadRoot],
+    [treatAsEncrypted, feed, threadQuery.data, threadRoot],
   );
   const workerDecryptions = useMessageDecryptions(channelId, decryptionRows);
   // 暗号化チャンネルの、暗号文がなく `epoch` だけがある（削除されていない）行は、暗号ストアがなくても本文を
@@ -1265,6 +1259,7 @@ export function MessagePane({
               onLoadNewer={
                 showingHistory && history.hasNewer && isOnline ? history.loadNewer : undefined
               }
+              historyNewerEdgeId={showingHistory ? history.newerEdgeId : undefined}
               onReturnToLatest={
                 showingHistory || (unreadUnavailable && isOnline)
                   ? () => setDismissedHistory(visit)

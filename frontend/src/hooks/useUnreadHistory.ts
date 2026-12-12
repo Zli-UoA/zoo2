@@ -73,28 +73,33 @@ export function useUnreadHistory(
   latest: FeedMessage[],
   readerId: string | null,
   users: readonly UserRow[],
+  isPaneActive = true,
 ) {
   const { messages, config } = useCollections();
   const source = messages(channelId);
   const { t } = useTranslation();
   const visit = useMemo(
-    () => anchor && initialWindow && { anchor, window: initialWindow, source },
-    [anchor, initialWindow, source],
+    () => anchor && initialWindow && { anchor, window: initialWindow, source, readerId },
+    [anchor, initialWindow, source, readerId],
   );
   const [snapshot, setSnapshot] = useState<{ visit: typeof visit; history: History }>();
   const activeSnapshot = snapshot?.visit === visit ? snapshot : undefined;
   const history = activeSnapshot?.history ?? INITIAL_HISTORY;
-  const controls = useRef<{ visit: typeof visit; load: (newer: boolean) => Promise<void> } | null>(
-    null,
-  );
+  const controls = useRef<{
+    visit: typeof visit;
+    load: (newer: boolean) => Promise<void>;
+    setPaneActive: (active: boolean) => void;
+  } | null>(null);
 
   useEffect(() => {
     if (!visit) return;
     let current = INITIAL_HISTORY;
     let request: AbortController | undefined;
     let active = true;
+    let paneActive = false;
     const publish = () => setSnapshot({ visit, history: current });
-    const canLoad = () => active && navigator.onLine && document.visibilityState !== "hidden";
+    const canLoad = () =>
+      active && paneActive && navigator.onLine && document.visibilityState !== "hidden";
     const subscription = source.subscribeChanges(publish, {
       includeInitialState: false,
       whereExpression: visibleRoot,
@@ -173,8 +178,14 @@ export function useUnreadHistory(
       if (canLoad()) resume();
       else request?.abort();
     };
-    controls.current = { visit, load };
-    resume();
+    controls.current = {
+      visit,
+      load,
+      setPaneActive: (visible) => {
+        paneActive = visible;
+        onVisibility();
+      },
+    };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("offline", onVisibility);
     window.addEventListener("online", onVisibility);
@@ -188,10 +199,17 @@ export function useUnreadHistory(
       window.removeEventListener("online", onVisibility);
     };
   }, [channelId, config, source, t, visit]);
+  useEffect(() => {
+    controls.current?.setPaneActive(isPaneActive);
+  }, [channelId, config, source, t, visit, isPaneActive]);
 
   const newer = history.newer;
   const older = history.older;
-  const overlaps = Boolean(newer && latest[0] && compareCursor(latest[0], newer.cursor) <= 0);
+  // The latest page can contain only part of its oldest timestamp group.
+  // Continue through that group using the bounded ID pages before joining it.
+  const overlaps = Boolean(
+    newer && latest[0] && (!newer.hasMore || newer.cursor.created_at > latest[0].created_at),
+  );
   const authors = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
   const rows = useMemo(() => {
     if (!activeSnapshot || !visit || !newer) return EMPTY;
@@ -221,6 +239,7 @@ export function useUnreadHistory(
     loadNewer: () => load(true),
     hasOlder: older?.hasMore ?? false,
     hasNewer: !overlaps && (newer?.hasMore ?? false),
+    newerEdgeId: newer?.cursor.id,
     loading: history.loading,
     boundaryId: anchor
       ? (data.find((row) => row.user_id !== readerId && compareCursor(row, anchor) >= 0)?.id ??

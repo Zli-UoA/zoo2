@@ -33,6 +33,7 @@ const rows = Array.from({ length: TOTAL }, (_, index) => {
     apub: "false",
   };
 });
+rows[64]!.created_at = rows[63]!.created_at;
 
 /** Electric の subset snapshot を、必要な範囲だけで再現する (`parent_id IS NULL` と `created_at < $1`)。 */
 function subsetPage(params: URLSearchParams) {
@@ -68,7 +69,12 @@ function idPage(start: number, end: number, hasMore = true) {
   };
 }
 
-function installShapeMock(requests: URLSearchParams[], continuations: URL[] = []) {
+function installShapeMock(
+  requests: URLSearchParams[],
+  continuations: URL[] = [],
+  continuationResponse = (_signal?: AbortSignal | null) =>
+    Promise.resolve(Response.json(idPage(64, 114))),
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>((input, init) => {
@@ -78,7 +84,7 @@ function installShapeMock(requests: URLSearchParams[], continuations: URL[] = []
       );
       if (url.pathname.endsWith("/read-state")) {
         continuations.push(url);
-        return Promise.resolve(Response.json(idPage(64, 114)));
+        return continuationResponse(init?.signal);
       }
       const hang = () =>
         new Promise<Response>((_resolve, reject) => {
@@ -237,6 +243,68 @@ it("fetches one bounded ID set per unread page on the existing Shape", async () 
       expect(ids).toHaveLength(50);
     }
     expect(result.current.latest.data?.[0]?.id).toBe("msg-0108");
+  } finally {
+    unmount();
+    await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
+  }
+});
+
+it("pages through the latest page's oldest timestamp and retains history while hidden", async () => {
+  const requests: URLSearchParams[] = [];
+  const continuations: URL[] = [];
+  let interrupted: AbortSignal | null | undefined;
+  installShapeMock(requests, continuations, (signal) => {
+    if (continuations.length > 1) return Promise.resolve(Response.json(idPage(64, 114)));
+    interrupted = signal;
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const bundle = bundleFor("ondemand-tie-test");
+  const anchor = rows[39]!;
+  const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
+  // The timestamp-only latest query need not contain the other row at its oldest timestamp.
+  const latest = [rows[63]!, ...rows.slice(114)] as unknown as NonNullable<
+    ReturnType<typeof useMessageFeed>["data"]
+  >;
+  const { result, rerender, unmount } = renderHook(
+    ({ active }) => useUnreadHistory(channelId, anchor, initial, latest, "reader", [], active),
+    {
+      initialProps: { active: true },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(CollectionsProvider, { value: bundle, children }),
+    },
+  );
+  try {
+    await waitFor(() => expect(result.current.rows.at(-1)?.id).toBe("msg-0064"));
+    expect(result.current.hasNewer).toBe(true);
+    act(() => {
+      void result.current.loadNewer();
+    });
+    await waitFor(() => expect(interrupted).toBeDefined());
+    rerender({ active: false });
+    expect(interrupted?.aborted).toBe(true);
+    await act(() => result.current.loadNewer());
+    expect(continuations).toHaveLength(1);
+    expect(result.current.rows.at(-1)?.id).toBe("msg-0064");
+    rerender({ active: true });
+    await act(() => result.current.loadNewer());
+    await waitFor(() => expect(result.current.rows.at(-1)?.id).toBe("msg-0157"));
+    expect(
+      result.current.rows
+        .filter((row) => row.created_at === rows[63]!.created_at)
+        .map((row) => row.id),
+    ).toEqual(["msg-0064", "msg-0065"]);
+    expect(result.current.hasNewer).toBe(false);
+    const subsetCount = requests.filter((params) =>
+      params.get("subset__where")?.includes("ANY"),
+    ).length;
+    rerender({ active: false });
+    rerender({ active: true });
+    expect(result.current.rows.at(-1)?.id).toBe("msg-0157");
+    expect(requests.filter((params) => params.get("subset__where")?.includes("ANY"))).toHaveLength(
+      subsetCount,
+    );
   } finally {
     unmount();
     await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);

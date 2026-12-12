@@ -102,10 +102,14 @@ interface MessageListProps {
   isOffline?: boolean;
   /** 未読区切りを明示する（読み取り専用画面では既読 API を使わずに渡す）。 */
   unreadBoundaryId?: string | null;
-  readState?: ReturnType<typeof useMessageReadState>;
+  readState?: Pick<
+    ReturnType<typeof useMessageReadState>,
+    "firstUnreadId" | "lastRead" | "markRead" | "isLoading" | "isError"
+  >;
   unreadNavigationPending?: boolean;
   pauseMarkRead?: boolean;
   onLoadNewer?: () => Promise<void>;
+  historyNewerEdgeId?: string;
   onReturnToLatest?: () => void;
   /** 境界時刻。読み足した後に未読の先頭へ戻る判定に使う。 */
   unreadBoundaryAt?: number | null;
@@ -213,6 +217,7 @@ interface MessageScrollViewportProps {
   onOpenThread?: (messageId: string) => void;
   onForward?: (message: FeedMessage, attachments: AttachmentRow[]) => void;
   loadOlder: () => void;
+  historyNewerEdgeId?: string;
   waitForScrollInput: boolean;
   hasOlder: boolean;
   isLoadingOlder: boolean;
@@ -261,6 +266,7 @@ export function MessageList({
   unreadNavigationPending = false,
   pauseMarkRead = false,
   onLoadNewer,
+  historyNewerEdgeId,
   onReturnToLatest,
   unreadBoundaryAt,
   autoLoadToUnread = true,
@@ -373,7 +379,7 @@ export function MessageList({
     !showSkeleton && !showOffline && !isError && !readStateError && !stalled && items.length === 0;
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {!showSkeleton && !showOffline && !showError && !showEmpty ? (
         <div
           role="status"
@@ -458,6 +464,7 @@ export function MessageList({
           onOpenThread={onOpenThread}
           onForward={onForward}
           loadOlder={loadOlder}
+          historyNewerEdgeId={historyNewerEdgeId}
           waitForScrollInput={readState !== undefined && !targetMessageId}
           hasOlder={hasOlder}
           isLoadingOlder={isLoadingOlder}
@@ -468,7 +475,7 @@ export function MessageList({
       )}
 
       {onReturnToLatest ? (
-        <div className="flex flex-wrap justify-center gap-2 py-2">
+        <div className="flex shrink-0 flex-wrap justify-center gap-2 py-2">
           {onLoadNewer ? (
             <Button
               variant="outline"
@@ -527,6 +534,7 @@ function MessageScrollViewport({
   onOpenThread,
   onForward,
   loadOlder,
+  historyNewerEdgeId,
   waitForScrollInput,
   hasOlder,
   isLoadingOlder,
@@ -669,6 +677,7 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
+  const previousHistoryEdge = useRef(historyNewerEdgeId);
   const pendingHiddenNewMessageIdsRef = useRef<Set<string>>(new Set());
   const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
   const restoringAnchorRef = useRef(false);
@@ -1192,6 +1201,12 @@ function MessageScrollViewport({
     }
     const ids = items.map((item) => item.message.id);
     const next = snapshot(ids);
+    const pagedNewer = Boolean(
+      previousHistoryEdge.current &&
+      historyNewerEdgeId &&
+      previousHistoryEdge.current !== historyNewerEdgeId,
+    );
+    previousHistoryEdge.current = historyNewerEdgeId;
     if (!isActive) {
       const hiddenChange = classifyScrollChange(snapshotRef.current, next, new Set(ids));
       if (hiddenChange === "append") {
@@ -1221,6 +1236,7 @@ function MessageScrollViewport({
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
     const change = classifyScrollChange(snapshotRef.current, next, new Set(ids));
+    if (pagedNewer) atBottomRef.current = false;
 
     // 件数の上限で、新着の分だけ最古の行が外れたとき (先頭が変わる append)。最下部にいなければ、
     // 読んでいる行の位置を保つ。
@@ -1247,7 +1263,10 @@ function MessageScrollViewport({
       // 初回表示の位置合わせはマウント直後の useLayoutEffect が担当する。
     } else if (
       !awaitingUnread &&
-      (change === "prepend" || (slid && !atBottomRef.current) || preserveReadingOnReplace)
+      (pagedNewer ||
+        change === "prepend" ||
+        (slid && !atBottomRef.current) ||
+        preserveReadingOnReplace)
     ) {
       // Estimates for unmounted rows must not decide which message the reader sees.
       const anchor = scrollAnchorRef.current;
@@ -1314,7 +1333,7 @@ function MessageScrollViewport({
         };
         restore();
       }
-      if (slid) {
+      if (slid && !pagedNewer) {
         notifiedNewBelow = true;
         setHasNewBelow(true);
         if (lastItem) onLiveAnnouncementChange(newMessageAnnouncement(lastItem.message, t));
@@ -1394,6 +1413,7 @@ function MessageScrollViewport({
     unreadCovered,
     hasOlder,
     isLoadingOlder,
+    historyNewerEdgeId,
     currentUserId,
     scrollToBottom,
     alignIndexSync,
@@ -1546,7 +1566,7 @@ function MessageScrollViewport({
   }, [hasNewBelow, onLiveAnnouncementChange]);
 
   return (
-    <>
+    <div className="relative min-h-0 flex-1">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -1662,6 +1682,6 @@ function MessageScrollViewport({
           </Button>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

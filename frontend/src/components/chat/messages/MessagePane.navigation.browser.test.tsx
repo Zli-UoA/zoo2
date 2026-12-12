@@ -54,7 +54,9 @@ const fixture = vi.hoisted(() => {
     }[],
     closeThread: vi.fn(),
     openThread: vi.fn(),
-    api: { request: vi.fn(), post: vi.fn().mockResolvedValue({}) },
+    api: { request: vi.fn(), get: vi.fn(), post: vi.fn().mockResolvedValue({}) },
+    historyRows: [] as (typeof root)[],
+    decryptions: vi.fn(() => new Map()),
     /** useWriteRunner の失敗を差し替えてトーストの文言を検証する。 */
     writeError: null as string | null,
     writeErrorCause: null as unknown,
@@ -105,6 +107,15 @@ vi.mock("../../../lib/api/client", async (original) => ({
 }));
 vi.mock("../../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "alice", isAdmin: false }),
+}));
+vi.mock("../../../hooks/useUnreadHistory", () => ({
+  useUnreadHistory: (_channelId: string, anchor: unknown) => ({
+    ready: Boolean(anchor),
+    rows: fixture.historyRows,
+  }),
+}));
+vi.mock("../../../hooks/useMessageDecryptions", () => ({
+  useMessageDecryptions: fixture.decryptions,
 }));
 vi.mock("../../../hooks/useThreadMembership", async (original) => ({
   ...(await original<typeof import("../../../hooks/useThreadMembership")>()),
@@ -314,6 +325,9 @@ beforeEach(() => {
   fixture.replies = [];
   fixture.insert.mockClear();
   fixture.api.post.mockClear();
+  fixture.api.get.mockReset();
+  fixture.historyRows = [];
+  fixture.decryptions.mockClear();
   fixture.root.deleted_at = null;
   fixture.root.parent_id = null;
   fixture.rootRows = [fixture.root];
@@ -353,6 +367,49 @@ beforeEach(() => {
 });
 
 describe("links and threads whose rows are older than the loaded range", () => {
+  it("decrypts the visible unread history, including rows added by paging", async () => {
+    const channelId = "encrypted-unread-history";
+    const old = {
+      ...fixture.root,
+      channel_id: channelId,
+      id: "unread-encrypted",
+      user_id: "bob",
+      ciphertext: "ciphertext",
+    };
+    const next = { ...old, id: "next-encrypted", created_at: "2020-01-02 00:00:00.000" };
+    fixture.feed = [{ ...old, id: "latest-encrypted", created_at: "2020-01-03 00:00:00.000" }];
+    fixture.hasOlder = true;
+    fixture.historyRows = [old];
+    fixture.api.get.mockResolvedValue({
+      last_read_at: "2019-12-31T00:00:00Z",
+      has_unread: true,
+      unread_boundary: old,
+    });
+    const view = (
+      <LocaleProvider>
+        <MessagePane channelId={channelId} isMember={false} encrypted />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view);
+    await waitFor(() =>
+      expect(fixture.decryptions).toHaveBeenLastCalledWith(
+        channelId,
+        expect.arrayContaining([expect.objectContaining({ id: old.id })]),
+      ),
+    );
+    fixture.historyRows = [old, next];
+    rerender(
+      <LocaleProvider>
+        <MessagePane channelId={channelId} isMember={false} encrypted />
+      </LocaleProvider>,
+    );
+    await waitFor(() =>
+      expect(fixture.decryptions).toHaveBeenLastCalledWith(
+        channelId,
+        expect.arrayContaining([expect.objectContaining({ id: next.id })]),
+      ),
+    );
+  });
   it.each([
     { isMember: true, readOnly: false, actionId: "alice", mentionId: "alice" },
     { isMember: true, readOnly: true, actionId: "", mentionId: "alice" },

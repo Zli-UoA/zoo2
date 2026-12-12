@@ -98,6 +98,7 @@ export function useMessageReadState(
     isError: boolean;
     saved: number | null;
     verifyBeforeWrite?: boolean;
+    boundaryFailed?: boolean;
     boundary?: MessageCursor | null;
     window?: UnreadWindow | null;
     hasUnread?: boolean;
@@ -107,12 +108,14 @@ export function useMessageReadState(
   const fallback = visit && (visit.fresh || !isOnline) ? visit.cached?.lastReadAt : null;
   const lastRead = current ? current.lastRead : (fallback ?? null);
   const isError = current?.isError ?? false;
+  const canSeekHistory = useRef(false);
   const visitStateRef = useRef<{
     visit: typeof visit;
     confirmed: boolean;
     saved: number | null;
     resetObserved: boolean;
     lastAutomaticWrite: number | null;
+    boundaryFailed: boolean;
   } | null>(null);
   const controls = useRef<{
     visit: typeof visit;
@@ -144,6 +147,7 @@ export function useMessageReadState(
             saved: null,
             resetObserved: false,
             lastAutomaticWrite: null,
+            boundaryFailed: false,
           };
     visitStateRef.current = visitState;
     let loading = false;
@@ -199,6 +203,8 @@ export function useMessageReadState(
         // Keep a newer POST even when an already issued GET returns after it.
         const newerPosition = localWrite?.timestamp ?? changedOnDisk;
         if (newerPosition !== undefined) {
+          visitState.confirmed = false;
+          visitState.saved = null;
           setResult({
             visit,
             lastRead: newerPosition,
@@ -209,6 +215,7 @@ export function useMessageReadState(
           return;
         }
         visitState.confirmed = true;
+        if (includeBoundary) visitState.boundaryFailed = false;
         const baseline = Math.max(
           written?.timestamp ?? cached?.lastReadAt ?? 0,
           visit.cached?.lastReadAt ?? 0,
@@ -227,6 +234,7 @@ export function useMessageReadState(
           isError: false,
           saved: visitState.saved,
           hasUnread: state.has_unread,
+          boundaryFailed: visitState.boundaryFailed,
           window: includeBoundary
             ? (state.unread_window ?? null)
             : previous?.visit === visit && previous.lastRead === timestamp
@@ -240,25 +248,25 @@ export function useMessageReadState(
         }));
       } catch {
         if (!isActive() || request.signal.aborted) return;
+        if (includeBoundary) {
+          visitState.confirmed = false;
+          visitState.saved = null;
+          visitState.boundaryFailed = true;
+        }
         const cached = loadReadPosition(visit.namespace, visit.channelId) ?? visit.cached;
         setResult((previous) => {
-          const visitBoundary = previous?.visit === visit ? previous.lastRead : null;
-          const lastRead = visitBoundary ?? cached?.lastReadAt ?? null;
+          const prior = previous?.visit === visit ? previous : null;
+          const lastRead = prior?.lastRead ?? cached?.lastReadAt ?? null;
           return {
             visit,
             lastRead,
             isError: lastRead === null,
             saved: null,
-            window: includeBoundary
-              ? null
-              : previous?.visit === visit
-                ? previous.window
-                : undefined,
-            boundary: includeBoundary
-              ? null
-              : previous?.visit === visit
-                ? previous.boundary
-                : undefined,
+            verifyBeforeWrite: includeBoundary,
+            hasUnread: prior?.hasUnread,
+            boundaryFailed: visitState.boundaryFailed,
+            window: prior?.window,
+            boundary: prior?.boundary,
           };
         });
       } finally {
@@ -271,6 +279,10 @@ export function useMessageReadState(
     };
 
     const resume = () => {
+      if (visitState.boundaryFailed && canSeekHistory.current) {
+        void verify(true);
+        return;
+      }
       if (needsVerification || (!visitState.confirmed && !isFreshReadPosition(visit.cached))) {
         void verify();
       }
@@ -287,7 +299,7 @@ export function useMessageReadState(
     const reconnect = () => {
       visitState.confirmed = false;
       visitState.saved = null;
-      void verify();
+      void verify(visitState.boundaryFailed && canSeekHistory.current);
     };
     controls.current = {
       visit,
@@ -373,11 +385,18 @@ export function useMessageReadState(
     oldest !== undefined &&
     parseUtcTimestamp(oldest.created_at).getTime() > lastRead;
   const boundary = current?.boundary;
+  const boundaryFailed = current?.boundaryFailed ?? false;
+  canSeekHistory.current = needsHistory;
   useEffect(() => {
-    if (needsHistory && boundary === undefined && controls.current?.visit === visit) {
+    if (
+      needsHistory &&
+      boundary === undefined &&
+      !boundaryFailed &&
+      controls.current?.visit === visit
+    ) {
       controls.current?.verify(true);
     }
-  }, [needsHistory, boundary, lastRead, visit, isPaneActive]);
+  }, [needsHistory, boundary, boundaryFailed, lastRead, visit, isPaneActive]);
   const markRead = useCallback(() => {
     if (
       !isPaneActive ||
@@ -410,6 +429,7 @@ export function useMessageReadState(
     lastRead,
     needsHistory,
     boundary,
+    boundaryFailed,
     window: current?.window ?? null,
     markRead,
     isLoading: enabled && lastRead === null && !isError,
