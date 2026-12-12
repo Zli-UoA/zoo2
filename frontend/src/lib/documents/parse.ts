@@ -153,7 +153,11 @@ function odsText(xml: Uint8Array) {
   let paragraphs = 0;
   let depth = 0; // セルの中の段落（`p`）の入れ子。
   let column = 0; // 行の中の次の列の位置（空のセルの繰り返しも数える）。
-  let total = 0; // 出力する文字数の見込み（繰り返しの展開前に上限を確かめる）。
+  // 出力する文字数（本文・タブ・改行の実際の個数）。繰り返しを広げる前に上限を確かめる。
+  let total = 0;
+  let lastContentRow = 0; // 表の中で、最後に値のあった行の位置。
+  let contentTables = 0; // 値のある表の数（表の間の空行 2 つを数える）。
+  let tableHasContent = false;
   const add = (length: number) => {
     total += length;
     if (total > MAX_PREVIEW_TEXT) throw new PreviewLimitError();
@@ -164,6 +168,8 @@ function odsText(xml: Uint8Array) {
   parser.on("opentag", (node) => {
     if (node.local === "table") {
       rows = [];
+      lastContentRow = 0;
+      tableHasContent = false;
     } else if (node.local === "table-row") {
       cells = [];
       column = 0;
@@ -175,7 +181,10 @@ function odsText(xml: Uint8Array) {
       );
       repeat = Math.max(1, Number(attribute?.value) || 1);
     } else if (node.local === "p") {
-      if (depth++ === 0 && paragraphs++ > 0) cell += "\n";
+      if (depth++ === 0 && paragraphs++ > 0) {
+        cell += "\n";
+        add(1);
+      }
     }
   });
   const append = (content: string) => {
@@ -194,17 +203,24 @@ function odsText(xml: Uint8Array) {
       } else {
         // 値のあるセルが列の上限を超えるときは、黙って捨てずに表示を断る。
         if (column + repeat > 1024) throw new PreviewLimitError();
-        // 値は繰り返しの数だけ出力されるので、広げる前に上限を確かめる（`cell` の分は追記時に数えた）。
-        add(cell.length * (repeat - 1) + repeat);
+        // 値は繰り返しの数だけ出力されるので、広げる前に上限を確かめる（`cell` の 1 回分は追記時に数えた）。
+        // 区切りのタブは、値のあるセルまでの空列の分も含めて、行のタブの増える分だけ数える。
+        add(cell.length * (repeat - 1) + (column + repeat - 1 - Math.max(cells.length - 1, 0)));
         while (cells.length < column) cells.push("");
         for (let i = 0; i < repeat; i++) cells.push(cell);
         column += repeat;
       }
     } else if (node.local === "table-row") {
+      // 値のある行の前には、前の値のある行からの行数だけ改行が入る（末尾の空行は出力しない）。
+      if (cells.length) {
+        add(rows.length - lastContentRow);
+        lastContentRow = rows.length;
+        tableHasContent = true;
+      }
       rows.push(cells.join("\t"));
-      add(1);
     } else if (node.local === "table") {
       while (rows.length && rows[rows.length - 1] === "") rows.pop();
+      if (tableHasContent && contentTables++ > 0) add(2);
       tables.push(rows.join("\n"));
     }
   });

@@ -556,7 +556,7 @@ function FileLink({ c }: { c: Component }) {
   const name = c.name ?? url.split("/").pop() ?? "file";
   if (url.startsWith("attachment://")) {
     const file = attachments?.find((a) => a.name === url.slice("attachment://".length));
-    return file ? <AppFileLink file={file} /> : null;
+    return file ? <AppFileLink key={file.id} file={file} /> : null;
   }
   const safe = safeUrl(url);
   return safe ? <ExternalLink href={safe}>{name}</ExternalLink> : <span>{name}</span>;

@@ -196,3 +196,19 @@ it("checks the ODS output size before expanding repeated cells", async () => {
     parseDocument(bytes, "sheet.ods", "application/octet-stream"),
   ).rejects.toBeInstanceOf(PreviewLimitError);
 });
+
+it("counts ODS output by the characters actually produced", async () => {
+  // 49 文字のセルが 1 つだけの行を 10,000 行（本文 + 行間の改行で 499,999 文字）は、上限内で開ける。
+  const row = `<table:table-row><table:table-cell><text:p>${"x".repeat(49)}</text:p></table:table-cell></table:table-row>`;
+  const result = await parseDocument(
+    ods(row.repeat(10_000)),
+    "sheet.ods",
+    "application/octet-stream",
+  );
+  expect(result.sections[0].text.length).toBe(499_999);
+  // 空の列を挟んだタブも数える（各行 1,000 個のタブ + 1 文字の行を 500 行で、50 万文字を超える）。
+  const sparse = `<table:table-row><table:table-cell table:number-columns-repeated="1000"/><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row>`;
+  await expect(
+    parseDocument(ods(sparse.repeat(500)), "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
+});
