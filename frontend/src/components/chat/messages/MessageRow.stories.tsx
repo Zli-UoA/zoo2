@@ -7,6 +7,8 @@ import { StoryShell } from "../../../../.storybook/shell";
 import { storyUsers } from "../../../../.storybook/fixtures";
 import encryptedAttachmentImage from "../../../../.storybook/fixtures/encrypted-attachment.png?inline";
 import { reactionUserLabel } from "../../../lib/emoji/reactions";
+import { createI18n } from "../../../lib/i18n";
+import { isLocale } from "../../../lib/i18n/locale";
 import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
 import {
   EncryptedChannelContext,
@@ -95,8 +97,68 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+const appName = "Zooリリースアシスタント".repeat(4);
+
+export const McpAttribution: Story = {
+  render: (args) => (
+    <div className="w-72 max-w-full">
+      <MessageRow
+        {...args}
+        item={{ ...item, message: { ...item.message, mcp_app_name: appName } }}
+      />
+      <MessageRow
+        {...args}
+        item={{
+          ...item,
+          message: {
+            ...item.message,
+            id: "reply",
+            parent_id: item.message.id,
+            mcp_app_name: appName,
+          },
+        }}
+      />
+      <MessageRow {...args} item={{ ...item, message: { ...item.message, id: "ordinary" } }} />
+    </div>
+  ),
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    const label = i18n.t("messages.mcpPostedBy", { app: appName });
+    const notes = await canvas.findAllByText(label);
+    await expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      await expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth);
+    }
+  }),
+};
+
+export const McpAttributionDark: Story = {
+  ...McpAttribution,
+  globals: { theme: "dark", locale: "en" },
+};
+
 export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },
+};
+
+export const GroupedPastDay: Story = {
+  args: {
+    item: {
+      ...item,
+      isGroupStart: false,
+      message: { ...item.message, created_at: "2025-01-02T00:04:00.000Z" },
+    },
+  },
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    const time = await canvas.findByText(/^\d{2}:\d{2}$/);
+    // 日付は付けず、ホバー・フォーカスのときだけ出す。
+    await expect(getComputedStyle(time).opacity).toBe("0");
+    canvas.getByRole("button", { name: i18n.t("messages.more") }).focus();
+    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
+  }),
 };
 
 export const GroupedToday: Story = {
@@ -426,6 +488,14 @@ export const ActivityPubGrouped: Story = {
       message: { ...item.message, apub: true, apub_visibility: "public" },
     },
   },
+  // 連投の続きでは、連合の印だけを行の上に残し、時刻はアバターの列にホバーで出す。
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("img", { name: "ActivityPub" })).toBeVisible();
+    const time = canvasElement.querySelector("time")!;
+    await expect(canvasElement.querySelectorAll("time")).toHaveLength(1);
+    await expect(getComputedStyle(time).opacity).toBe("0");
+  }),
 };
 
 export const SensitiveAttachments: Story = {
@@ -1124,6 +1194,60 @@ export const TranslateMenu: Story = {
     await openMoreMenu(canvasElement);
     const labels = screen.getAllByRole("menuitem").map((menuItem) => menuItem.textContent);
     await expect(labels.indexOf("翻訳")).toBe(labels.indexOf("メッセージを転送…") + 1);
+  }),
+};
+
+const foreignItem: MessageItem = {
+  ...item,
+  message: {
+    ...item.message,
+    content: "Hi all! **Today's release** is at 18:00. See https://example.com/docs for details.",
+  },
+};
+const suggestedHandlers = [
+  translateHandler(
+    () =>
+      "皆さん、こんにちは。**今日のリリース**は 18:00 です。詳細は https://example.com/docs を参照してください。",
+  ),
+];
+
+/**
+ * 本文の文字の種類が表示言語と違う系統なら、本文の下に「翻訳する」を出す。表示しただけでは訳さず、
+ * 押したときにメニューの「翻訳」と同じく訳文を出す。
+ */
+export const TranslationSuggested: Story = {
+  parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: foreignItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("button", { name: "翻訳する" })).toBeVisible();
+    await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
+  }),
+};
+
+/** 「翻訳する」を押すと、メニューの「翻訳」と同じく訳文を出し、「翻訳する」は消す。 */
+export const TranslationSuggestedOpened: Story = {
+  ...TranslationSuggested,
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "翻訳する" }));
+    await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
+    await expect(canvas.getByText("今日のリリース").tagName).toBe("STRONG");
+    await expect(canvas.queryByRole("button", { name: "翻訳する" })).not.toBeInTheDocument();
+  }),
+};
+
+/** タッチ端末の幅でも、本文の下に「翻訳する」を出す。 */
+export const TranslationSuggestedMobile: Story = {
+  globals: { viewport: { value: "mobile" } },
+  parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: foreignItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await expect(
+      await within(canvasElement).findByRole("button", { name: "翻訳する" }),
+    ).toBeVisible();
   }),
 };
 

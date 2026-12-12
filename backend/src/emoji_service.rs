@@ -12,7 +12,11 @@ struct Cache {
     etag: Option<String>,
     rows: Option<Vec<Value>>,
     checked: Option<Instant>,
+    /// 取得した一覧が入れ替わるたびに増える。DBへ反映済みの版を判定する。
+    version: u64,
 }
+/// 直近にDBへ反映した（接続先, 版）。同じ版の再反映（DBロックと全件照合）を省く。
+static PROJECTED: LazyLock<Mutex<Option<(String, u64)>>> = LazyLock::new(|| Mutex::new(None));
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
 pub fn service_url() -> Result<Option<reqwest::Url>, AppError> {
     let Some(value) = std::env::var("EMOJI_SERVICE_URL")
@@ -80,7 +84,8 @@ fn decode(value: &Value, origin: &reqwest::Url) -> Result<Vec<Value>, AppError> 
         Ok(json!({"name":name,"aliases":aliases,"category":e["category"],"url":url.as_str(),"updated_at":e["updated_at"],"created_by":"","image_id":image_id,"width":dimension("width"),"height":dimension("height")}))
     }).collect()
 }
-async fn refresh_shared() -> Result<Option<Vec<Value>>, AppError> {
+/// 共有カタログの一覧と、その一覧の版（同じ読み取りで得る）。
+async fn refresh_shared() -> Result<Option<(Vec<Value>, u64)>, AppError> {
     let Some(origin) = service_url()? else {
         return Ok(None);
     };
@@ -93,7 +98,7 @@ async fn refresh_shared() -> Result<Option<Vec<Value>>, AppError> {
             .filter(|value| !value.trim().is_empty()),
     )
     .await?;
-    Ok(rows)
+    Ok(rows.map(|rows| (rows, cache.version)))
 }
 async fn refresh(
     cache: &mut Cache,
@@ -115,6 +120,7 @@ async fn refresh(
             && let Ok(rows) = decode(&saved["catalog"], &origin)
         {
             cache.rows = Some(rows);
+            cache.version += 1;
             cache.etag = saved["etag"].as_str().map(str::to_owned);
         }
     }
@@ -188,6 +194,7 @@ async fn refresh(
                 }
             }
             cache.rows = Some(rows);
+            cache.version += 1;
             cache.etag = etag;
         }
         Ok(None) => {}
@@ -276,7 +283,7 @@ pub async fn initialize(state: &AppState) -> Result<(), AppError> {
         return project_catalog(state, None, &[]).await;
     };
     match refresh_shared().await {
-        Ok(Some(rows)) => project_catalog(state, Some(&origin), &rows).await,
+        Ok(Some((rows, version))) => project_shared(state, &origin, &rows, version).await,
         _ => {
             // Preserve a previous projection only when it belongs to the configured service.
             let mut db = state.db.clone();
@@ -298,13 +305,51 @@ pub async fn initialize(state: &AppState) -> Result<(), AppError> {
         }
     }
 }
+/// 利用者の同期操作。refreshの60秒ゲートを最短間隔とし、共有カタログがなければ何もしない。
+pub async fn sync(state: &AppState) -> Result<(), AppError> {
+    if let (Some(origin), Some((rows, version))) = (service_url()?, refresh_shared().await?) {
+        // 同時の同期は直列にし、反映済みの版では全件の照合を繰り返さない。
+        let mut projected = PROJECTED.lock().await;
+        if projected
+            .as_ref()
+            .is_some_and(|(o, v)| o == origin.as_str() && *v >= version)
+        {
+            return Ok(());
+        }
+        project_catalog(state, Some(&origin), &rows).await?;
+        *projected = Some((origin.to_string(), version));
+    }
+    Ok(())
+}
+/// worker・起動時の反映。反映した版を記録し、直後の同期で再反映しないようにする。
+async fn project_shared(
+    state: &AppState,
+    origin: &reqwest::Url,
+    rows: &[Value],
+    version: u64,
+) -> Result<(), AppError> {
+    let mut projected = PROJECTED.lock().await;
+    // 後から取得した新しい一覧が反映済みなら、古い一覧で上書きしない。
+    if projected
+        .as_ref()
+        .is_some_and(|(o, v)| o == origin.as_str() && *v > version)
+    {
+        return Ok(());
+    }
+    project_catalog(state, Some(origin), rows).await?;
+    *projected = Some((origin.to_string(), version));
+    Ok(())
+}
 pub async fn worker(state: AppState) {
     if !matches!(service_url(), Ok(Some(_))) {
         return;
     }
     loop {
-        if let (Ok(Some(origin)), Ok(Some(rows))) = (service_url(), refresh_shared().await)
-            && project_catalog(&state, Some(&origin), &rows).await.is_err()
+        if let (Ok(Some(origin)), Ok(Some((rows, version)))) =
+            (service_url(), refresh_shared().await)
+            && project_shared(&state, &origin, &rows, version)
+                .await
+                .is_err()
         {
             tracing::warn!("Shared emoji projection update failed");
         }

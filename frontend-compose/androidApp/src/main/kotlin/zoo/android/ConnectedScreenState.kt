@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -765,6 +766,7 @@ internal class ConnectedScreenState(
             mediaName,
         )
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
+        app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
         return withLinkCard(entry)
     }
@@ -1279,6 +1281,27 @@ internal class ConnectedScreenState(
             .filterNot { it.flag("archived") }.map { it.text("channel_id") }
     }
 
+    var themeTopics by mutableStateOf(emptyList<ThemeTopic>())
+        private set
+
+    suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
+        reconnects.collectLatest { refreshThemeTopics() }
+    }
+
+    private suspend fun refreshThemeTopics() {
+        try {
+            themeTopics = app.api.request("/api/workspace/theme-topics").jsonObject.array("topics").rows().mapNotNull { row ->
+                val prefix = row.text("prefix")
+                val name = row.text("name")
+                if (prefix.isNotEmpty() && name.isNotEmpty()) ThemeTopic(prefix, name) else null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed registry refresh must not hide joined channels or their last known folders.
+        }
+    }
+
     suspend fun loadThread(id: String, operation: String? = null) {
         val path = "/api/threads/${id.encodeURLParameter()}"
         val result = if (operation == null) app.api.request(path)
@@ -1301,7 +1324,7 @@ internal class ConnectedScreenState(
 
     fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
-        return channelSections(channels, users, members, app.config.userId, app.env.locale, pins,
+        return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
             threads = { id ->
                 threads[id].orEmpty().map {
@@ -2049,6 +2072,9 @@ internal class ConnectedScreenState(
             AndroidUiAction.HangUp -> phone.hangup()
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
+            AndroidUiAction.ToggleCamera -> phone.toggleCamera()
+            AndroidUiAction.SwitchCamera -> phone.switchCamera()
+            AndroidUiAction.DismissCameraError -> phone.clearCameraError()
             is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
@@ -2644,7 +2670,7 @@ internal class ConnectedScreenState(
                     }
                 } finally { saving = false }
             }
-            InputTool.Format, InputTool.Emoji -> inputMenu = tool
+            InputTool.Emoji -> inputMenu = tool
         }
     }
 

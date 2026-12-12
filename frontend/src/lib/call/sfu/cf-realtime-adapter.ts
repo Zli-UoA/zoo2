@@ -239,7 +239,11 @@ export class CfRealtimeAdapter implements SfuAdapter {
     const run = this.enqueue(async () => {
       // ミュート中なら、publish する前に無音にしておく。
       if (this.muted) this.mic.enabled = false;
-      const transceiver = this.pc.addTransceiver(this.mic, { direction: "sendonly" });
+      // 音声を優先して送る（mesh と同じ。LiveKit は SDK が既定で high にする）。対応しないブラウザーは無視する
+      const transceiver = this.pc.addTransceiver(this.mic, {
+        direction: "sendonly",
+        sendEncodings: [{ priority: "high", networkPriority: "high" }],
+      });
       this.sender = transceiver.sender;
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription({ type: "offer", sdp: enableOpusDtx(offer.sdp ?? "") });

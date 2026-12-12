@@ -131,17 +131,30 @@ export function useMessageTranslation(
 /** 本文の下に出す訳文。MFM で描き、出典と「原文を表示」の切り替えを付ける。 */
 export function MessageTranslationView({
   state,
+  suggest = false,
   emojis,
   onShowOriginal,
   onShowTranslation,
 }: {
   state: MessageTranslationState;
+  /** 本文が表示言語と違う系統と判定したとき、まだ訳していない間に「翻訳する」を出す。 */
+  suggest?: boolean;
   emojis?: Record<string, DisplayEmoji>;
   onShowOriginal: () => void;
   onShowTranslation: () => void;
 }) {
   const { t } = useTranslation();
-  if (state.status === "idle") return null;
+  if (state.status === "idle") {
+    if (!suggest) return null;
+    return (
+      <div className="mt-1" data-testid="message-translation-suggestion">
+        <Button variant="link" size="xs" onClick={onShowTranslation}>
+          <LanguagesIcon aria-hidden />
+          {t("translation.suggest")}
+        </Button>
+      </div>
+    );
+  }
   if (state.status === "loading") {
     return (
       <p

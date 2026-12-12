@@ -11,7 +11,8 @@
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
-| チャンネル | [一覧](images/android-design/channels.png) | 参加中、DM。右上の＋から「チャンネルを探す」「チャンネルを作成」を選ぶ。新デザインは名前を1行で表示し、チャンネル名は未読時に700、個人DMのユーザー名は500で表示する。説明文と区切り線は省く。 |
+| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | ピン留め・参加中・DMは見出しから開閉する。右上の虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。個人DMには相手のアバターか名前の頭文字を、グループDMには複数人のアイコンを表示する。未読のチャンネル名とDM名は太字にし、ダークでは既読名の明るさを抑える。 |
+| チャンネルフォルダ | [未読あり](images/android-design/rebuild/channels-folder-mixed-dark.png)・[すべて既読](images/android-design/rebuild/channels-folder-read-dark.png) | フォルダ名は通常のチャンネル名と同じ位置に揃える。配下に未読があれば、展開時も折りたたみ時もフォルダ名の色と太さで未読を示す。すべて既読になると、フォルダ名も既読のチャンネル名と同じ表示に戻る。 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
@@ -20,7 +21,7 @@
 
 [Bubble・設定のモック](images/android-design/reference/bubble-settings.png) · [投稿詳細・会話・スレッドのモック](images/android-design/reference/detail.png) · [初回のチャンネル一覧とスレッドの比較](images/android-design/agreed-comparison.png)
 
-チャンネル一覧の現在のデザインは上表の実キャプチャを参照する。初回比較には2行だった頃の一覧が含まれる。
+初回比較には2行だった頃のチャンネル一覧が含まれる。
 
 ## チャンネルヘッダーと入力欄
 
@@ -32,6 +33,7 @@
 | --- | --- | --- |
 | チャンネルヘッダー | [名前と説明の比較の右側](images/android-design/reference/channel-header.png)。名前が主、説明は通常ウェイトで一行、長い場合は末尾を省略。名前から設定を開く。 | [会話ヘッダー](images/android-design/channel-editor-idle.png) |
 | 待機 → 入力中 | [入力の変化](images/android-design/reference/composer-focus.png)。タップで入力欄が広がり、上端のつまみはドラッグに追従する。 | [待機](images/android-design/channel-editor-idle.png)・[入力中](images/android-design/channel-editor-focused.png) |
+| 書式行 | 入力欄の下の操作行（添付・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
 | 全画面入力 | [操作列と書式アイコン](images/android-design/reference/composer-fullscreen.png)。操作列は下端に置く。 | [全画面](images/android-design/channel-editor-expanded.png) |
 | アイコン操作 | [投稿、送信、装飾](images/android-design/reference/icon-actions.png)。識別できる操作はアイコンで表示し、読み上げ名を付ける。 | [320dp ライト](images/android-design/primitives-320-light.png)・[320dp ダーク・文字倍率180%](images/android-design/primitives-320-large-text-dark.png)・[600dp ダーク](images/android-design/primitives-600-dark.png) |
 

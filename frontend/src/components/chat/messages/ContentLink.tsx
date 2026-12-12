@@ -3,6 +3,7 @@ import { useCallback, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { useNearViewport } from "../../../hooks/useNearViewport";
 import { ExternalLink, inlineLinkClassName } from "../../ui/external-link";
+import { nextJumpNonce } from "../../layout/navigation";
 import { useChannelLinkInfo } from "./channelLinkInfo";
 import { useShortChannelLinkLabel } from "./channelLinkLabel";
 import { parseChannelLink, requestMessageJump, type ChannelLinkTarget } from "./messageLink";
@@ -28,16 +29,6 @@ export function useChannelLinkParser(): (href: string) => ChannelLinkTarget | nu
 /** {@link useChannelLinkParser} を 1 つの URL に使う。 */
 export function useChannelLinkTarget(href: string): ChannelLinkTarget | null {
   return useChannelLinkParser()(href);
-}
-
-/**
- * 履歴に残す移動先の識別子。同じメッセージへのリンクを続けて押しても、
- * 一覧がそれぞれ一度だけ処理できるよう、履歴の状態ごとに増やす。
- */
-let jumpNonce = Date.now() * 1000;
-function nextJumpNonce(): number {
-  jumpNonce += 1;
-  return jumpNonce;
 }
 
 /**

@@ -102,6 +102,9 @@ erDiagram
       text sfu_room
       text cf_session_id
       text livekit_identity
+      boolean video_capable
+      boolean is_video_on
+      boolean is_screen_sharing
     }
     call_presence }o--o| channels : call_presence_channel_id_fkey
     call_presence }o--o| users : call_presence_user_id_fkey
@@ -317,6 +320,42 @@ erDiagram
       text post_id PK
       bigint n
     }
+    mcp_oauth_clients {
+      text id PK
+      text redirect_uris
+      timestamptz expires_at
+      character_varying(80) display_name
+      boolean allows_refresh
+    }
+    mcp_oauth_credentials {
+      text access_hash PK
+      text refresh_hash
+      text grant_hash FK
+      timestamptz expires_at
+      timestamptz rotated_at
+      timestamptz retain_until
+    }
+    mcp_oauth_credentials }o--o| mcp_oauth_grants : mcp_oauth_credentials_grant_hash_fkey
+    mcp_oauth_grants {
+      text code_hash PK
+      text client_id FK
+      text user_id FK
+      text redirect_uri
+      text code_challenge
+      text resource
+      text scopes
+      timestamptz code_expires_at
+      timestamptz expires_at
+      timestamptz used_at
+      timestamptz revoked_at
+      integer rotations
+    }
+    mcp_oauth_grants }o--o| mcp_oauth_clients : mcp_oauth_grants_client_id_fkey
+    mcp_oauth_grants }o--o| users : mcp_oauth_grants_user_id_fkey
+    mcp_oauth_registration_capacity {
+      boolean singleton PK
+      integer used
+    }
     message_reactions {
       text id PK
       text message_id FK
@@ -343,6 +382,7 @@ erDiagram
       text app_attachments
       text app_unfurls
       text app_origin_id FK
+      character_varying(80) mcp_app_name
       text message_kind
       boolean broadcast
       text metadata
@@ -626,5 +666,6 @@ erDiagram
       text name
       text preferences
       text profile_fields
+      jsonb theme_topics
     }
 ```

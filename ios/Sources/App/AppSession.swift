@@ -210,7 +210,12 @@ final class AppSession {
         userID = user.id
         let client = NativeChatClient(api: api, sync: sync)
         let journal = KeychainCallSessionJournal(account: SyncCache.connectionKey(api.settings) + ":" + user.id)
-        let calls = CallStore(client: client, userID: user.id, sessionJournal: Self.isUITesting ? nil : journal)
+        let settings = api.settings, transport = api.transport
+        let calls = CallStore(client: client, userID: user.id, sessionJournal: Self.isUITesting ? nil : journal,
+                              reportConnect: { report in
+                                  guard !Self.isUITesting else { return }
+                                  CallConnectTelemetry.send(report, settings: settings, transport: transport)
+                              })
         let workspace = WorkspaceStore(client: client, user: user, calls: calls, linkPreviewSync: sync)
         if !Self.isUITesting {
             do {
@@ -305,6 +310,7 @@ final class AppSession {
         destinationDelivery?.task.cancel()
         destinationDelivery = nil
         systemCalls?.disconnect()
+        workspace?.forgetEmojiCatalog()
         workspace?.shutdown()
         workspace = nil
         userID = nil

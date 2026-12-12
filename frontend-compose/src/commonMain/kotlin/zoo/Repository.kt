@@ -44,6 +44,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
          * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
          */
         beforeSend: (suspend () -> Unit)? = null,
+        /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `JsonNull` で返す。 */
+        ifNoneMatch: String? = null,
+        /** 応答のステータスと ETag を受け取る。 */
+        onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
         beforeSend?.invoke()
@@ -52,7 +56,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 val result =
                     http.request(endpoint(config.apiBaseUrl, path)) {
                         this.method = HttpMethod.parse(method)
-                        headers { auth.forEach { (key, value) -> append(key, value) } }
+                        headers {
+                            auth.forEach { (key, value) -> append(key, value) }
+                            if (ifNoneMatch != null) append("If-None-Match", ifNoneMatch)
+                        }
                         if (body != null) {
                             contentType(ContentType.Application.Json)
                             setBody(body.toString())
@@ -65,6 +72,8 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
+        onResponse?.invoke(response.status.value, response.headers["ETag"])
+        if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)
             throw ApiException(
                 response.status.value,
@@ -77,9 +86,13 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         return if (raw.isBlank()) JsonNull else json.parseToJsonElement(raw)
     }
 
-    /** Audio-call signaling is a call-owned stream, independent of screen visibility. `sfu=1`: the engine can move to the SFU (docs/calls-sfu.md). */
-    suspend fun streamCall(channelId: String, sessionId: String, event: suspend (String, Row) -> Unit) =
-        streamEvents("/api/channels/${channelId.encodeURLPathPart()}/call/stream", HttpMethod.Get, mapOf("session_id" to sessionId, "sfu" to "1"), event)
+    /**
+     * Audio-call signaling is a call-owned stream, independent of screen visibility. `sfu=1`: the engine can move to the SFU (docs/calls-sfu.md).
+     * `video=1`: the engine can carry mesh video (docs/calls.md「ビデオと画面共有」).
+     */
+    suspend fun streamCall(channelId: String, sessionId: String, event: suspend (String, Row) -> Unit, video: Boolean = false) =
+        streamEvents("/api/channels/${channelId.encodeURLPathPart()}/call/stream", HttpMethod.Get,
+            mapOf("session_id" to sessionId, "sfu" to "1") + (if (video) mapOf("video" to "1") else emptyMap()), event)
     suspend fun streamPhone(sessionId: String, event: suspend (String, Row) -> Unit) =
         streamEvents("/api/phone/sessions/${sessionId.encodeURLPathPart()}/stream", HttpMethod.Post, emptyMap(), event)
     private suspend fun streamEvents(path: String, method: HttpMethod, parameters: Map<String, String>, event: suspend (String, Row) -> Unit) {

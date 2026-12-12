@@ -4,16 +4,13 @@
   "mainBinaryName": "zoo2-desktop-tauri",
   "identifier": "chat.zli.desktop",
   "build": {
-    "beforeDevCommand": { "script": "trunk serve --port 1420", "cwd": "../ui", "wait": false },
-    "beforeBuildCommand": { "script": "trunk build --release", "cwd": "../ui" },
-    "devUrl": "http://localhost:1420",
-    "frontendDist": "../ui/dist"
+    "frontendDist": "../ui/public"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'"
     }
   },
   "bundle": {

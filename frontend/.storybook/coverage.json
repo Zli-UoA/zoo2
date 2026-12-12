@@ -2,6 +2,10 @@
   "$comment": "Required visible states, not a percentage of visual correctness. Composed coverage is explained; controller exclusions are counted separately.",
   "stories": [
     {
+      "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "states": ["RegisterAndRename", "Empty", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/OnboardingTour.stories.tsx",
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
@@ -29,6 +33,47 @@
     {
       "file": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
       "states": ["Settings", "Panel", "Unavailable", "AllOff"]
+    },
+    {
+      "file": "src/components/call/CallStage.stories.tsx",
+      "states": [
+        "Cameras",
+        "ScreenShare",
+        "WaitingForVideo",
+        "QualityPaused",
+        "QualityReduced",
+        "ReceivePaused",
+        "LongNames",
+        "Collapse"
+      ]
+    },
+    {
+      "file": "src/components/call/CallBarView.stories.tsx",
+      "states": [
+        "Connected",
+        "Connecting",
+        "Calling",
+        "DirectMessage",
+        "ManyParticipants",
+        "WithVideo",
+        "VideoUnavailable",
+        "ScreenShareUnsupported",
+        "LongChannelName",
+        "Mobile"
+      ]
+    },
+    {
+      "file": "src/components/call/CallPane.stories.tsx",
+      "states": [
+        "Grid",
+        "ScreenShareFocused",
+        "SwitchFocus",
+        "ChatOpen",
+        "AudioOnly",
+        "LongNames",
+        "Mobile",
+        "MobileChatOpen"
+      ]
     },
     {
       "file": "src/components/call/CallInvitePicker.stories.tsx",
@@ -63,7 +108,15 @@
     },
     {
       "file": "src/components/chat/AppConsent.stories.tsx",
-      "states": ["Default", "Loading", "LoadError", "InvalidRequest", "Mobile"]
+      "states": [
+        "Default",
+        "Loading",
+        "LoadError",
+        "InvalidRequest",
+        "Mobile",
+        "McpOptionalWriteConsent",
+        "McpSelfReportedName"
+      ]
     },
     {
       "file": "src/components/chat/AppEncryptedChannelConsent.stories.tsx",
@@ -125,7 +178,15 @@
     },
     {
       "file": "src/components/chat/ChannelListItem.stories.tsx",
-      "states": ["Default", "Active", "Unread", "Nsfw", "DropIndicator", "ActiveCall"]
+      "states": [
+        "Default",
+        "Active",
+        "Unread",
+        "ActiveUnread",
+        "Nsfw",
+        "DropIndicator",
+        "ActiveCall"
+      ]
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
@@ -158,6 +219,10 @@
       "file": "src/components/chat/ChannelSidebar.stories.tsx",
       "states": [
         "Default",
+        "ThemeFolders",
+        "MobileThemeFolders",
+        "UnreadThemeFolders",
+        "SelectedThemeFolder",
         "Empty",
         "Loading",
         "LoadError",
@@ -195,6 +260,7 @@
         "Default",
         "Active",
         "Unread",
+        "ActiveUnread",
         "DropIndicator",
         "LongName",
         "UserAvatar",
@@ -233,6 +299,7 @@
       "file": "src/components/chat/CatchUpScreen.stories.tsx",
       "states": [
         "Default",
+        "SyncingWithSavedMessages",
         "AuthorWithoutUserRow",
         "LongUnread",
         "Empty",
@@ -321,6 +388,8 @@
     {
       "file": "src/components/chat/messages/Composer.stories.tsx",
       "states": [
+        "LiveFormatting",
+        "FormattingToolbar",
         "Default",
         "SingleLineActionsAlignWithText",
         "SingleLineActionsAlignWithTextMobile",
@@ -430,6 +499,8 @@
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
+        "McpAttribution",
+        "McpAttributionDark",
         "CopyOriginalMenu",
         "Edited",
         "WithAttachments",
@@ -437,6 +508,7 @@
         "ActivityPubUnlisted",
         "ActivityPubGrouped",
         "Grouped",
+        "GroupedPastDay",
         "GroupedToday",
         "SensitiveAttachments",
         "EncryptedDecrypted",
@@ -459,6 +531,9 @@
         "Translated",
         "TranslationCollapsed",
         "TranslatedMobile",
+        "TranslationSuggested",
+        "TranslationSuggestedOpened",
+        "TranslationSuggestedMobile",
         "TranslationHiddenInEncryptedChannel"
       ]
     },
@@ -583,6 +658,7 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "EnglishStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -610,13 +686,16 @@
         "Mobile",
         "UserAvatar",
         "ProfileWithoutUserRow",
+        "ProfileUnavailable",
         "AboutZoo",
-        "AboutZooUnknownVersion"
+        "AboutZooUnknownVersion",
+        "UpdateAvailable",
+        "UpdateAvailableMobile"
       ]
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default", "Mobile", "Settings", "PrerenderedInEnglish"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
@@ -734,7 +813,7 @@
     },
     {
       "file": "src/components/pwa/AppUpdateNotice.stories.tsx",
-      "states": ["Available", "Mobile"]
+      "states": ["Available", "NotAvailable"]
     },
     {
       "file": "src/components/pwa/PwaControls.stories.tsx",
@@ -1128,6 +1207,12 @@
       "story": "src/components/layout/DefaultChannelsSettings.stories.tsx"
     },
     {
+      "file": "src/components/layout/ThemeTopicsSettings.tsx",
+      "story": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "reason": "RegisterAndRename で z-・z_・z を同時に登録し、重複時の入力エラーと修正後の保存を確認する。",
+      "checks": ["src/components/chat/ChannelSidebar.browser.test.tsx"]
+    },
+    {
       "file": "src/components/SyncStatus.tsx",
       "story": "src/components/SyncStatus.stories.tsx"
     },
@@ -1168,7 +1253,7 @@
       "file": "src/components/chat/AppIdentity.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "AppMessageでBotアバター・著者名・APP表示を組み合わせて確認する。"
+      "reason": "AppMessage で Bot アバター・著者名・APP 表示、Pages/Shell の Startup と MobileStartup でアカウント情報の読込中に表示する人物アイコンを確認する。"
     },
     {
       "file": "src/components/chat/messages/RecentReactions.tsx",
@@ -1205,12 +1290,43 @@
     },
     {
       "file": "src/components/call/CallDeviceSelects.tsx",
-      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー選択と音声処理の切替。一覧の整形と選択値の保存は call-devices.test.ts、音声処理の表示は Features/Calls/AudioProcessing、その保存は call-audio-processing.test.ts で検証する。",
+      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー/カメラ選択と音声処理の切替。カメラの選択は映像に対応したクライアントだけに出す。一覧の整形と選択値の保存は call-devices.test.ts、音声処理の表示は Features/Calls/AudioProcessing、その保存は call-audio-processing.test.ts で検証する。",
       "checks": ["src/lib/call/call-devices.test.ts", "src/lib/call/call-audio-processing.test.ts"]
     },
     {
       "file": "src/components/call/CallInvitePicker.tsx",
       "story": "src/components/call/CallInvitePicker.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallStage.tsx",
+      "story": "src/components/call/CallStage.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallBarView.tsx",
+      "story": "src/components/call/CallBarView.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallPane.tsx",
+      "story": "src/components/call/CallPane.stories.tsx"
+    },
+    {
+      "file": "src/components/call/CallControls.tsx",
+      "story": "src/components/call/CallPane.stories.tsx",
+      "composed": true,
+      "reason": "通話の操作のボタン（CallControls・CallMenu）は、通話の画面（CallPane）と通話バーの中だけで使う。Grid でカメラ・画面共有・ミュート・退出のボタン、AudioOnly で SFU の部屋での無効化と理由を確認する。通話バーでの並びと招待・状態・機器のポップオーバーは CallBarView.stories.tsx で確認する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/call/call-screen-context.tsx",
+      "reason": "通話の画面を出すかとチャットの開閉を持つ状態だけの層で、見た目を持たない。通話中のチャンネルでの表示、ほかのチャンネルへ移ったときの通話バーへの切り替え、小さくして開き直す操作、画面共有の案内は CallBar.browser.test.tsx で検証する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/call/VideoTile.tsx",
+      "story": "src/components/call/CallStage.stories.tsx",
+      "composed": true,
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰めを確認する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
     },
     {
       "file": "src/components/call/IncomingCallCard.tsx",
@@ -1230,8 +1346,12 @@
     },
     {
       "file": "src/components/call/CallStatusPanel.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
-      "checks": ["src/lib/call/call-diagnostics.test.ts", "src/lib/call/call-context.tsx"]
+      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
+      "checks": [
+        "src/lib/call/call-diagnostics.test.ts",
+        "src/components/call/CallStatusPanel.browser.test.tsx",
+        "src/lib/call/call-context.tsx"
+      ]
     },
     {
       "file": "src/components/call/CallSoundsSwitch.tsx",
@@ -1240,7 +1360,7 @@
     },
     {
       "file": "src/components/chat/CallBar.tsx",
-      "reason": "通話バーのWebRTCシグナリングおよびUI制御層。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
+      "reason": "通話バーの、通話の状態・招待・映像のタイルを組み立てて CallBarView に渡す層。見た目の状態は CallBarView.stories.tsx で確認する。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
       "checks": [
         "src/components/chat/CallBar.browser.test.tsx",
         "src/lib/call/call-context.test.ts",
@@ -1275,14 +1395,16 @@
       "file": "src/components/chat/ChannelPinMenu.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
-      "reason": "Pinned Story の行メニューで対象名入りの aria-label、ピン留め・解除・上下移動を確認し、下へ移動で PATCH /api/channel-pins/order が呼ばれることまで検証する。DmSection の PinFromMenu も使う。409 の回復は usePinnedChannels.test.ts で検証する。"
+      "reason": "Pinned Story でピン留め行の Shift+F10 メニューから下へ移動すると PATCH /api/channel-pins/order が呼ばれることを確認する。右クリック、ピン留め・解除、フォーカス復帰、チャンネルリンクのコピーと失敗時の通知は ChannelSidebar.browser.test.tsx、DM のボタンは DmSection の PinFromMenu でも確認する。"
     },
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
+      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。SelectedThemeFolder で既読の選択行と未読行の混在を確認する。既読化と移動後の表示・フォーカス、開閉の復元、アカウント・接続先ごとの分離、ピン留め解除後のフォーカス復帰は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
-        "src/components/chat/ChannelSidebar.browser.test.tsx"
+        "src/components/chat/ChannelSidebar.browser.test.tsx",
+        "src/components/chat/themeTopicFolders.test.ts"
       ]
     },
     {
@@ -1336,7 +1458,7 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示を確認する。"
+      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。上部バナーから本文への同期中表示の切り替えは CatchUpMessagePage.test.ts で確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
@@ -1374,6 +1496,16 @@
     {
       "file": "src/components/chat/WelcomePanel.tsx",
       "story": "src/components/chat/WelcomePanel.stories.tsx"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerHighlightMirror.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "LiveFormatting が、記号を打つと装飾されることと、文字列が変わらないことを検証する"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerFormatToolbar.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "FormattingToolbar が開閉・太字・翻訳ボタンの位置を検証する"
     },
     {
       "file": "src/components/chat/messages/ComposerEmojiButton.tsx",
@@ -1541,7 +1673,7 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバターを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバター、ProfileUnavailable でプロフィールが取得できない場合の人物アイコンを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
@@ -1553,17 +1685,18 @@
       "file": "src/components/layout/RailNavigation.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
       "composed": true,
-      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+      "reason": "通常のレールは LeftRail、認証確認中は Pages/Skeleton、認証後のデータ準備中は Pages/Shell の Startup・MobileStartup・EnglishStartup で確認する。"
     },
     {
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
+      "reason": "Startup・MobileStartup・EnglishStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
-      "story": "src/components/layout/ShellSkeleton.stories.tsx"
+      "story": "src/components/layout/ShellSkeleton.stories.tsx",
+      "reason": "Default と Mobile で認証確認中のレール、Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定を確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",
@@ -2043,7 +2176,7 @@
       "file": "src/components/chat/messages/MessageTranslation.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを確認する。"
+      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを、TranslationSuggested・TranslationSuggestedOpened・TranslationSuggestedMobile で表示言語と違う本文に自動で出す「翻訳する」を確認する。"
     },
     {
       "file": "src/components/chat/messages/ComposerTranslateButton.tsx",

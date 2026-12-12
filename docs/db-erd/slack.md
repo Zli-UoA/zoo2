@@ -43,6 +43,7 @@ erDiagram
       text slack_channel_id PK
       text channel_id FK
       text last_ts
+      text creator_slack_user_id
       timestamptz created_at
       timestamptz updated_at
     }
@@ -107,6 +108,20 @@ erDiagram
     }
     slack_import_jobs }o--o| users : slack_import_jobs_created_by_fkey
     slack_import_jobs }o--o| slack_import_jobs : slack_import_jobs_source_id_fkey
+    slack_link_moves {
+      text team_id PK
+      text slack_user_id PK
+      text user_id FK
+      timestamptz linked_at
+      jsonb cursors
+      timestamptz available_at
+      timestamptz lease_until
+      integer attempts
+      text last_error
+      timestamptz created_at
+      timestamptz updated_at
+    }
+    slack_link_moves }o--o| users : slack_link_moves_user_id_fkey
     slack_message_hints {
       text team_id PK,FK
       text slack_channel_id PK,FK

@@ -31,6 +31,7 @@ export function PinnedSection({
   unreadChannelIds,
   threads,
   onObserveThread,
+  getChannelFolder,
   onOpen,
   loading,
   className,
@@ -45,6 +46,7 @@ export function PinnedSection({
   /** サイドバー全体で共有するスレッド一覧（`useThreadIndex`）。ピン留めのために取り直さない。 */
   threads: ThreadSummary[];
   onObserveThread?: (thread: ThreadSummary) => void;
+  getChannelFolder: (channelId: string) => HTMLElement | null;
   onOpen: () => void;
   loading: boolean;
   className?: string;
@@ -101,6 +103,8 @@ export function PinnedSection({
   const pendingFocusTarget = useRef<string | null>(null);
   const pinnedChannelsRef = useRef(pinnedChannels);
   pinnedChannelsRef.current = pinnedChannels;
+  const getChannelFolderRef = useRef(getChannelFolder);
+  getChannelFolderRef.current = getChannelFolder;
 
   useEffect(() => {
     const previous = previousIds.current;
@@ -132,18 +136,16 @@ export function PinnedSection({
       const link = Array.from(document.querySelectorAll<HTMLElement>("aside a")).find(
         (anchor) => anchor.getAttribute("href") === `/channels/${target}`,
       );
-      if (link) {
-        link.focus();
-        // 折りたたまれた一覧（`<div hidden>`）の中のリンクはフォーカスを受け取れない。
-        if (document.activeElement === link) {
-          return;
-        }
-        // 節を開き直せるよう、フォーカスはその節の見出しへ移す。
-        const sectionHeading = link.closest("section")?.querySelector<HTMLElement>("h2 button");
-        sectionHeading?.focus();
-        if (sectionHeading && document.activeElement === sectionHeading) {
-          return;
-        }
+      link?.focus();
+      if (link && document.activeElement === link) {
+        return;
+      }
+      // 行が非表示なら、節を開き直せるように見出しへ移す。
+      const section = link?.closest("section") ?? getChannelFolderRef.current(target);
+      const sectionHeading = section?.querySelector<HTMLElement>("h2 button");
+      sectionHeading?.focus();
+      if (sectionHeading && document.activeElement === sectionHeading) {
+        return;
       }
       // 一覧に同じ項目が無いとき（未参加の公開チャンネルなど）は、ピンが残っていれば
       // ピン留めの節の見出しへ、全部消えたらサイドバー先頭の節の見出しへ移す。
@@ -298,17 +300,12 @@ export function PinnedSection({
             const label = channel.is_dm
               ? (dmLabels.get(channel.id) ?? t("dms.untitled"))
               : channel.channel_name;
-            const menu = (
-              <ChannelPinMenu
-                channelId={channel.id}
-                itemLabel={label}
-                isDm={channel.is_dm}
-                canMoveUp={!busy && index > 0}
-                canMoveDown={!busy && index < pinnedChannels.length - 1}
-                onMoveUp={() => reorderTo(channel.id, index - 1)}
-                onMoveDown={() => reorderTo(channel.id, index + 1)}
-              />
-            );
+            const pinMoves = {
+              canMoveUp: !busy && index > 0,
+              canMoveDown: !busy && index < pinnedChannels.length - 1,
+              onMoveUp: () => reorderTo(channel.id, index - 1),
+              onMoveDown: () => reorderTo(channel.id, index + 1),
+            };
             const dragHandle = (
               <span
                 aria-hidden="true"
@@ -326,7 +323,7 @@ export function PinnedSection({
                 }}
               >
                 {dragHandle}
-                {menu}
+                <ChannelPinMenu channelId={channel.id} itemLabel={label} isDm {...pinMoves} />
               </div>
             );
             const dragProps = dragHandlers(channel.id);
@@ -376,7 +373,10 @@ export function PinnedSection({
                   active={active}
                   unread={unread}
                   onOpen={onOpen}
-                  actions={actions}
+                  pinMoves={pinMoves}
+                  onFocusCapture={() => {
+                    lastFocusedPinId.current = channel.id;
+                  }}
                   onKeyDown={(event) => handleKeyDown(channel.id, event)}
                   draggable={dragProps.draggable}
                   dragging={draggingId === channel.id}

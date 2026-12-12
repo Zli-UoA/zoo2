@@ -4,7 +4,7 @@
 
 - チャンネルを開いたとき、新しい方から 50 件だけを初期表示し、上スクロールで古い方へ 1 ページずつ広げる。
 - **メッセージ本体は、いま見ている範囲だけ**を端末に同期する（全件を同期しない）。Slack から取り込んだ数万件の履歴があるチャンネルでも、メッセージの初回の同期は 1 ページ（約 30 KB）で済む。
-  ただし `message_reactions` はチャンネル全件を eager に同期し（`useChannelReactions`）、添付も `display_data` を持たない行があれば購読する。メッセージ本体と同じ範囲にはなっていない。
+  表示用のリアクション・添付は `messages.display_data` に同梱されるため、別 Shape は購読しない。サーバーで確定済みなのに `display_data` を持たない旧キャッシュ行があるときだけ、`message_reactions`（チャンネル全件）と `attachments` の Shape を購読する（`hasLegacyDisplayRows`）。リアクションの追加・解除は REST の `txid` を `messages` コレクションで待ち、待つ間は `optimisticReactions` で楽観表示する。
 - 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは、各チャンネルの最新ページの控え（IndexedDB）で表示する（下の「永続化」を参照）。
 - Service Worker で静的 app shell を配信し、オフラインでリロードしてもアプリを起動する。
 

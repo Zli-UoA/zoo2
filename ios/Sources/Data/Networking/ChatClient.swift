@@ -1,14 +1,23 @@
 import Foundation
 
 @MainActor
-protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
+protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel
+    /// 同じチャンネルに参加している人（`scope=shared`）。
     func people() async throws -> [Person]
+    /// `fresh` が偽のときは、オフラインのため保存済みの共有ユーザーを返している。
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool)
+    /// 全ユーザー。DM 作成・メンバー追加など、全員が必要な画面だけで使う。
+    func allPeople() async throws -> [Person]
+    /// `fresh` が偽のときは、オフラインのため保存済みの名簿を返している。
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool)
+    /// 全ユーザーの保存済み名簿。共有ユーザーだけの `cachedPeople()` とは別に持つ。
+    func cachedDirectory() async throws -> [Person]?
     func person(id: String) async throws -> Person
     func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins
     func observeChannelPinChanges(receive: @MainActor () -> Void) async throws
@@ -17,7 +26,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings
     func setChannelNotificationSettings(id: String, level: ChannelNotificationLevel) async throws -> Envelope<ChannelNotificationSettings>
     func observeChannelNotificationSettings(receive: @MainActor (ChannelNotificationSnapshot) -> Void) async throws
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState
+    /// `boundary` が真のときは最初の未読の位置も返す（50 件より古い未読へ移動するときだけ使う。保存済みの値は使わない）。
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState
     func attachmentURL(id: String) async throws -> URL
     /// アプリが付けたファイル（`app_attachments`）の、署名つきの取得 URL。押したときだけ呼ぶ。
     func appFileURL(id: String) async throws -> URL
@@ -36,6 +46,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
     func removeReaction(messageID: String, emoji: String) async throws
     func emojis() async throws -> [WorkspaceEmoji]
+    /// 一覧が `etag` から変わっていなければ `nil`（304）。
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse?
     func emojiAccounts() async throws -> [EmojiAccount]
     func upload(_ attachment: DraftAttachment, channelID: String) async throws -> String
     /// 暗号化チャンネルの添付の暗号文を上げ、添付の ID を返す。
@@ -76,7 +88,10 @@ extension ChatClient {
     }
     func channelPins() async throws -> ChannelPins { try await channelPins(allowOfflineFallback: true) }
     func readState(channelID: String) async throws -> ChannelReadState {
-        try await readState(channelID: channelID, allowCached: true)
+        try await readState(channelID: channelID, allowCached: true, boundary: false)
+    }
+    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+        try await readState(channelID: channelID, allowCached: allowCached, boundary: false)
     }
     func readStates() async throws -> [ChannelReadState] {
         try await readStates(allowCached: true)
@@ -91,6 +106,10 @@ extension ChatClient {
         }
         return plaintext
     }
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) { (try await people(), true) }
+    func allPeople() async throws -> [Person] { try await people() }
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) { (try await allPeople(), true) }
+    func cachedDirectory() async throws -> [Person]? { nil }
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
@@ -108,5 +127,12 @@ extension ChatClient {
 
     func directMessage(userIDs: [String]) async throws -> Channel {
         try await directMessage(userIDs: userIDs, encrypted: false)
+    }
+}
+
+extension ChatClient {
+    /// ETag を扱わない実装（プレビューなど）は、毎回全件を返す。
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse? {
+        EmojiCatalogResponse(emojis: try await emojis(), etag: nil)
     }
 }

@@ -15,6 +15,15 @@ class TranslationsTest {
         assertEquals("missing", translateDictionary(dictionary, "ja", "missing", emptyMap()))
     }
 
+    @Test fun interpolatesOnlyPlaceholdersInTheTranslation() {
+        val labels = Json.parseToJsonElement(
+            """{"attribution":"Posted from {{app}}","legacy":"{app} by {{name}} ({unknown})"}"""
+        ).jsonObject
+        val args = mapOf("app" to "Foo {app} {{name}}", "name" to "Alice")
+        assertEquals("Posted from Foo {app} {{name}}", translateDictionary(labels, "en", "attribution", args))
+        assertEquals("Foo {app} {{name}} by Alice ({unknown})", translateDictionary(labels, "en", "legacy", args))
+    }
+
     /** Web の `locale.test.ts` と同じ対応。 */
     @Test fun matchesDeviceLanguageTagsToTheSupportedDictionaries() {
         mapOf(

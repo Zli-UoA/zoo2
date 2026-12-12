@@ -1,17 +1,9 @@
 import { useLiveQuery } from "@tanstack/react-db";
-import { Link } from "@tanstack/react-router";
-import { Popover } from "@base-ui/react/popover";
-import {
-  ActivityIcon,
-  HeadphonesIcon,
-  MicIcon,
-  MicOffIcon,
-  PhoneOffIcon,
-  Settings2Icon,
-  UserPlusIcon,
-  XIcon,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { ActivityIcon, Settings2Icon, UserPlusIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 
 import { useCallInviteApi, useCallInvites } from "../../hooks/useCallInvites";
@@ -23,13 +15,16 @@ import { startRingback } from "../../lib/call/call-sounds";
 import { useOptionalCollections } from "../../lib/electric/collections-context";
 import type { ChannelRow } from "../../lib/electric/types";
 import { isLocale } from "../../lib/i18n/locale";
-import { Button } from "../ui/button";
+import { CallBarView } from "../call/CallBarView";
+import { CallControls, CallMenu, CallMoreMenu } from "../call/CallControls";
+import { CallPane } from "../call/CallPane";
+import { useCallScreen } from "../call/call-screen-context";
+import { CallPortalContainerContext } from "../call/call-portal";
 import { CallDeviceSelects } from "../call/CallDeviceSelects";
 import { CallInvitePicker, type CallInviteCandidate } from "../call/CallInvitePicker";
+import { CallStage, type StageTile } from "../call/CallStage";
 import { CallStatusPanel } from "../call/CallStatusPanel";
 import { formatDmDisplayName, resolveDmDisplayName } from "./dm";
-
-import { AppAvatar } from "./AppIdentity";
 
 interface CallBarProps {
   channels?: ChannelRow[];
@@ -57,7 +52,48 @@ export function CallBar({ channels = [] }: CallBarProps) {
     selectedSpeakerId,
     setMicrophone,
     setSpeaker,
+    currentSessionId,
+    roomMode,
+    videoSupported,
+    screenShareSupported,
+    localCamera,
+    localScreen,
+    remoteVideos,
+    toggleCamera,
+    toggleScreenShare,
+    stopScreenShare,
+    selectedCameraId,
+    setCamera,
+    sendQuality,
+    setRemoteVideoVisible,
+    setVideoDocument,
+    receivePausedVideo,
   } = useCall();
+  const [stageCollapsed, setStageCollapsed] = useState(false);
+  const callScreen = useCallScreen();
+  const restoreCallScreen = callScreen.restore;
+  // 別のウィンドウに出している間は、そのウィンドウが見えているかで、映像を止めてもらうかを決める
+  // （メインのタブを隠しても、別のウィンドウで見続けられる）
+  // 別のウィンドウで取った画面共有は、そのウィンドウを閉じたら止める（閉じた文書のトラックには、
+  // 終わりの知らせ（ended）が届かないことがある）
+  const screenCaptureWindowRef = useRef<Window | null>(null);
+  const popoutWindow = callScreen.popout;
+  useEffect(() => {
+    const from = screenCaptureWindowRef.current;
+    if (!from || from === popoutWindow) return;
+    screenCaptureWindowRef.current = null;
+    void stopScreenShare();
+  }, [popoutWindow, stopScreenShare]);
+  useEffect(() => {
+    // 自分で止めた・共有が終わったら、覚えたウィンドウを忘れる
+    if (!localScreen) screenCaptureWindowRef.current = null;
+  }, [localScreen]);
+  const popoutDocument = callScreen.popout?.document ?? null;
+  useEffect(() => {
+    setVideoDocument(popoutDocument);
+    return () => setVideoDocument(null);
+  }, [popoutDocument, setVideoDocument]);
+  const router = useRouter({ warn: false });
 
   // 通話中だけ招待候補の名前が必要。起動時の全件 Shape は購読しない。
   const users = useAllUsers(connectionState !== "idle").data ?? [];
@@ -134,236 +170,309 @@ export function CallBar({ channels = [] }: CallBarProps) {
     return formatDmDisplayName(resolved, t);
   }, [channel, currentUserId, locale, memberships, t, users]);
 
+  // 参加者のタイル。映像は mesh の部屋だけで送る。右下のステージには映像のあるものだけを、
+  // 通話の画面には映像のない人もアバターのタイルで出す。
+  const { stageTiles, paneTiles } = useMemo(() => {
+    const stage: StageTile[] = [];
+    const pane: StageTile[] = [];
+    for (const p of participants) {
+      const isSelf = p.session_id === currentSessionId;
+      const remote = isSelf || roomMode !== "mesh" ? null : remoteVideos.get(p.session_id);
+      const common = {
+        name: p.display_name || p.user_name,
+        avatarUrl: users.find((user) => user.id === p.user_id)?.avatar_url,
+        isMuted: p.is_muted,
+        isSpeaking: speakingUserIds.has(p.user_id),
+      };
+      const video: StageTile[] = [];
+      // 映像の m-line がない相手（映像に対応していない組み合わせ）からは届かない
+      if (roomMode === "mesh" && (isSelf || remote)) {
+        const screen = isSelf ? localScreen : (remote?.screen ?? null);
+        const camera = isSelf ? localCamera : (remote?.camera ?? null);
+        if (isSelf ? screen : p.is_screen_sharing)
+          video.push({
+            ...common,
+            key: `${p.session_id}:screen`,
+            kind: "screen",
+            track: screen,
+            quality: isSelf ? (sendQuality?.screen ?? null) : null,
+            onVisibleChange: isSelf
+              ? undefined
+              : (visible: boolean) => setRemoteVideoVisible(p.session_id, "screen", visible),
+          });
+        if (isSelf ? camera : p.is_video_on)
+          video.push({
+            ...common,
+            key: `${p.session_id}:camera`,
+            kind: "camera",
+            track: camera,
+            isSelf,
+            // 段階は、カメラと画面それぞれのタイルに、その種類の段階を出す
+            quality: isSelf ? (sendQuality?.camera ?? null) : null,
+            receivePaused: !isSelf && receivePausedVideo.has(p.session_id),
+            onVisibleChange: isSelf
+              ? undefined
+              : (visible: boolean) => setRemoteVideoVisible(p.session_id, "camera", visible),
+          });
+      }
+      stage.push(...video);
+      pane.push(...video);
+      // カメラを使っていない人は、通話の画面ではアバターのタイルで出す
+      if (!video.some((tile) => tile.kind === "camera"))
+        pane.push({
+          ...common,
+          key: `${p.session_id}:camera`,
+          kind: "camera",
+          track: null,
+          isSelf,
+        });
+    }
+    return { stageTiles: stage, paneTiles: pane };
+  }, [
+    currentSessionId,
+    localCamera,
+    localScreen,
+    participants,
+    receivePausedVideo,
+    remoteVideos,
+    roomMode,
+    sendQuality,
+    setRemoteVideoVisible,
+    speakingUserIds,
+    users,
+  ]);
+
+  // ほかの人が画面共有を始めたら、通話の画面を出していないときだけ案内する。自動では切り替えない。
+  const sharingSessions = useMemo(
+    () =>
+      participants
+        .filter((p) => p.is_screen_sharing && p.session_id !== currentSessionId)
+        .map((p) => ({ sessionId: p.session_id, name: p.display_name || p.user_name })),
+    [currentSessionId, participants],
+  );
+  // 比べる基準は、通話に入って最初に届いた参加者の一覧（自分が入っている一覧）。通話先は
+  // 参加者より先に決まるので、通話先が変わった時点の空の一覧を基準にすると、入室前から続く
+  // 共有を「始めた」と案内してしまう。
+  const announcedShares = useRef<{ channelId: string | null; sessions: Set<string> | null }>({
+    channelId: null,
+    sessions: null,
+  });
+  const screenOpenRef = useRef(callScreen.open);
+  // 通話の画面（チャンネルの中か別のウィンドウ）を出している間は案内しない
+  screenOpenRef.current = callScreen.open || !!callScreen.popout;
+  const roomStateReady =
+    connectionState !== "idle" && participants.some((p) => p.session_id === currentSessionId);
+  useEffect(() => {
+    if (announcedShares.current.channelId !== currentChannelId)
+      announcedShares.current = { channelId: currentChannelId, sessions: null };
+    if (!currentChannelId || !roomStateReady) return;
+    const known = announcedShares.current.sessions;
+    const current = new Set(sharingSessions.map((share) => share.sessionId));
+    announcedShares.current = { channelId: currentChannelId, sessions: current };
+    // 最初の一覧では、すでに共有している人を案内しない（共有の開始ではない）
+    if (!known) return;
+    for (const share of sharingSessions) {
+      // 共有を止めた人は一覧から外れるので、次に始めたときにもう一度案内する
+      if (known.has(share.sessionId) || screenOpenRef.current) continue;
+      const channelId = currentChannelId;
+      toast(t("call.screenShareStarted", { name: share.name }), {
+        id: `call-screen-share:${share.sessionId}`,
+        action: {
+          label: t("call.openCallScreen"),
+          onClick: () => {
+            restoreCallScreen();
+            void router?.navigate({ to: "/channels/$channelId", params: { channelId } });
+          },
+        },
+      });
+    }
+  }, [currentChannelId, restoreCallScreen, roomStateReady, router, sharingSessions, t]);
+
   if (!currentChannelId || connectionState === "idle") {
     return null;
   }
 
+  const videoDisabledReason =
+    roomMode === "sfu"
+      ? t("call.videoUnavailableSfu")
+      : connectionState !== "connected"
+        ? t("call.connecting")
+        : null;
+  const camera = videoSupported
+    ? {
+        on: !!localCamera,
+        disabledReason: videoDisabledReason,
+        onToggle: () => void toggleCamera(),
+      }
+    : undefined;
+  const screen = videoSupported
+    ? {
+        on: !!localScreen,
+        disabledReason: videoDisabledReason,
+        supported: screenShareSupported,
+        // 別のウィンドウで押したときは、メインのウィンドウには操作の許可がない（ポップアップの
+        // クリックは開いた側を活性にしない）ので、そのウィンドウで画面を選ぶ。Document
+        // Picture-in-Picture は開いた側にも許可が伝わるので、メインのウィンドウで選ぶ
+        onToggle: () => {
+          const win = callScreen.popout;
+          const mainActive = navigator.userActivation?.isActive ?? true;
+          const fromPopout = !!win && !mainActive;
+          // 押すたびに、どこで取ったかを記録し直す（メインのウィンドウで始めた共有を、前に
+          // 選択を取り消した別のウィンドウの記録で止めない）
+          screenCaptureWindowRef.current = fromPopout ? win : null;
+          void toggleScreenShare(fromPopout ? win.navigator.mediaDevices : undefined);
+        },
+      }
+    : undefined;
+  const inviteMenu =
+    channel && !channel.is_dm ? (
+      <CallMenu
+        label={t("call.inviteButton")}
+        icon={<UserPlusIcon className="size-4" />}
+        disabled={connectionState !== "connected"}
+        onOpenChange={(open) => !open && setInviteError(null)}
+      >
+        <CallInvitePicker
+          candidates={inviteCandidates}
+          slots={inviteSlots}
+          busy={inviteBusy}
+          error={inviteError}
+          onInvite={(ids) => void sendInvites(ids)}
+        />
+      </CallMenu>
+    ) : null;
+  const outgoingInvites = channelOutgoing.map((invite) => ({
+    id: invite.id,
+    name: userName(invite.invitee_id),
+    onCancel: () => void cancelCallInvite(inviteApi, invite.id).catch(() => {}),
+  }));
+  const statusPanel = <CallStatusPanel />;
+  const deviceSelects = (
+    <CallDeviceSelects
+      variant="panel"
+      micId={selectedMicId}
+      speakerId={selectedSpeakerId}
+      onMicChange={(id) => void setMicrophone(id)}
+      onSpeakerChange={(id) => void setSpeaker(id)}
+      cameraId={selectedCameraId}
+      onCameraChange={videoSupported ? (id) => void setCamera(id) : undefined}
+    />
+  );
+
+  // 通話の画面を出している間は、右下の通話バーとステージを丸ごと消し、操作は通話の画面の下端に置く
+  const paneStatus =
+    connectionState !== "connected"
+      ? t("call.connecting")
+      : t("call.participantCount", { count: participants.length });
+  const paneControls = (
+    <CallControls
+      isMuted={isMuted}
+      onToggleMute={() => void toggleMute()}
+      onLeave={() => void leaveCall()}
+      camera={camera}
+      screen={screen}
+      menus={inviteMenu}
+      more={<CallMoreMenu devices={deviceSelects} status={statusPanel} />}
+    />
+  );
+  const windowTitle = t("call.windowTitle", { name: channelName });
+
+  // 通話の画面を出している間は、右下の通話バーとステージを丸ごと消し、操作は通話の画面の下端に置く
+  if (callScreen.open && callScreen.element) {
+    return createPortal(
+      <CallPane
+        channelName={channelName}
+        status={paneStatus}
+        tiles={paneTiles}
+        chatOpen={callScreen.chatOpen}
+        onChatOpenChange={callScreen.setChatOpen}
+        onMinimize={callScreen.minimize}
+        onPopOut={() => callScreen.openPopout(windowTitle)}
+        outgoing={outgoingInvites}
+        controls={paneControls}
+      />,
+      callScreen.element,
+    );
+  }
+
+  // 別のウィンドウに出している間は、通話の画面をそのウィンドウに描き、メインのウィンドウには
+  // 映像のない通話バーだけを残す（映像のタイルを2か所に出すと、見えているかの知らせが食い違う）
+  const popout = callScreen.popout;
+  const popoutBody = popout ? popout.document.body : null;
+  const popoutPane = popoutBody
+    ? createPortal(
+        <CallPortalContainerContext.Provider value={popoutBody}>
+          <CallPane
+            channelName={channelName}
+            status={paneStatus}
+            tiles={paneTiles}
+            onMinimize={callScreen.closePopout}
+            inWindow
+            outgoing={outgoingInvites}
+            controls={paneControls}
+          />
+        </CallPortalContainerContext.Provider>,
+        popoutBody,
+      )
+    : null;
+
   return (
-    <aside
-      aria-label={t("call.inCall")}
-      className="fixed bottom-4 right-4 left-4 z-50 flex items-center justify-between gap-3 rounded-2xl border bg-card/95 px-4 py-2.5 shadow-xl backdrop-blur supports-backdrop-filter:bg-card/85 md:left-auto md:w-96"
-    >
-      <div className="flex min-w-0 items-center gap-3">
-        <div className="relative flex size-3 shrink-0 items-center justify-center">
-          {connectionState === "connected" ? (
-            <>
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-75" />
-              <span className="relative inline-flex size-2.5 rounded-full bg-success" />
-            </>
-          ) : (
-            <span className="relative inline-flex size-2.5 animate-pulse rounded-full bg-warning" />
-          )}
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <HeadphonesIcon
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden="true"
+    <>
+      {popoutPane}
+      <CallBarView
+        channelId={currentChannelId}
+        channelName={channelName}
+        connecting={connectionState !== "connected"}
+        participants={participants.map((p) => ({
+          key: p.session_id,
+          name: p.display_name,
+          avatarUrl: users.find((user) => user.id === p.user_id)?.avatar_url,
+          isMuted: p.is_muted,
+          isSpeaking: speakingUserIds.has(p.user_id),
+        }))}
+        outgoing={outgoingInvites}
+        sharingScreen={!!localScreen}
+        onOpenCallScreen={() => {
+          callScreen.closePopout();
+          restoreCallScreen();
+        }}
+        stage={
+          popoutPane ? undefined : (
+            <CallStage
+              tiles={stageTiles}
+              collapsed={stageCollapsed}
+              onCollapsedChange={setStageCollapsed}
             />
-            <Link
-              to="/channels/$channelId"
-              params={{ channelId: currentChannelId }}
-              className="truncate text-xs font-semibold hover:underline"
-            >
-              {channelName}
-            </Link>
-          </div>
-
-          {channelOutgoing.map((invite) => (
-            <div
-              key={invite.id}
-              className="mt-0.5 flex items-center gap-1 text-micro text-muted-foreground"
-            >
-              <span className="min-w-0 truncate">
-                {t("call.calling", { name: userName(invite.invitee_id) })}
-              </span>
-              <button
-                type="button"
-                className="-m-1 shrink-0 rounded-full p-1.5 hover:bg-muted"
-                aria-label={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
-                title={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
-                onClick={() => void cancelCallInvite(inviteApi, invite.id).catch(() => {})}
-              >
-                <XIcon className="size-3" aria-hidden="true" />
-              </button>
-            </div>
-          ))}
-
-          <div className="mt-0.5 flex items-center gap-1">
-            <span className="text-micro text-muted-foreground">
-              {connectionState === "connecting"
-                ? t("call.connecting")
-                : t("call.participantCount", { count: participants.length })}
-            </span>
-            <div className="flex -space-x-1 overflow-hidden">
-              {participants.slice(0, 4).map((p) => {
-                const isSpeaking = speakingUserIds.has(p.user_id);
-                const statusDetails: string[] = [];
-                if (isSpeaking) statusDetails.push(t("call.speaking"));
-                if (p.is_muted) statusDetails.push(t("call.muted"));
-                const label =
-                  statusDetails.length > 0
-                    ? `${p.display_name} (${statusDetails.join(", ")})`
-                    : p.display_name;
-
-                return (
-                  <div
-                    key={p.session_id}
-                    role="img"
-                    aria-label={label}
-                    title={label}
-                    className={`relative flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-medium transition-shadow ${
-                      isSpeaking ? "ring-2 ring-success" : ""
-                    }`}
-                  >
-                    <AppAvatar
-                      label={p.display_name}
-                      src={users.find((user) => user.id === p.user_id)?.avatar_url}
-                      className="size-5"
-                    />
-                    {p.is_muted ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -bottom-0.5 -right-0.5 rounded-full bg-destructive p-0.5 text-destructive-foreground"
-                      >
-                        <MicOffIcon className="size-2" />
-                      </span>
-                    ) : null}
-                  </div>
-                );
-              })}
-              {participants.length > 4 ? (
-                <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-3xs text-muted-foreground">
-                  +{participants.length - 4}
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        {channel && !channel.is_dm ? (
-          <Popover.Root onOpenChange={(open) => !open && setInviteError(null)}>
-            <Popover.Trigger
-              render={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon-lg"
-                  shape="circle"
-                  aria-label={t("call.inviteButton")}
-                  title={t("call.inviteButton")}
-                  disabled={connectionState !== "connected"}
-                />
-              }
-            >
-              <UserPlusIcon className="size-4" />
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-                <Popover.Popup className="w-[min(20rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
-                  <Popover.Title className="mb-3 text-sm font-semibold">
-                    {t("call.inviteButton")}
-                  </Popover.Title>
-                  <CallInvitePicker
-                    candidates={inviteCandidates}
-                    slots={inviteSlots}
-                    busy={inviteBusy}
-                    error={inviteError}
-                    onInvite={(ids) => void sendInvites(ids)}
-                  />
-                </Popover.Popup>
-              </Popover.Positioner>
-            </Popover.Portal>
-          </Popover.Root>
-        ) : null}
-
-        <Popover.Root>
-          <Popover.Trigger
-            render={
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-lg"
-                shape="circle"
-                aria-label={t("call.statusButton")}
-                title={t("call.statusButton")}
-              />
+          )
+        }
+        controls={
+          <CallControls
+            isMuted={isMuted}
+            onToggleMute={() => void toggleMute()}
+            onLeave={() => void leaveCall()}
+            camera={camera}
+            screen={screen}
+            menus={
+              <>
+                {inviteMenu}
+                <CallMenu
+                  label={t("call.statusButton")}
+                  icon={<ActivityIcon className="size-4" />}
+                  wide
+                >
+                  {statusPanel}
+                </CallMenu>
+                <CallMenu
+                  label={t("call.devicesButton")}
+                  icon={<Settings2Icon className="size-4" />}
+                >
+                  {deviceSelects}
+                </CallMenu>
+              </>
             }
-          >
-            <ActivityIcon className="size-4" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-              <Popover.Popup className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
-                <Popover.Title className="mb-3 text-sm font-semibold">
-                  {t("call.statusButton")}
-                </Popover.Title>
-                <CallStatusPanel />
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-
-        <Popover.Root>
-          <Popover.Trigger
-            render={
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-lg"
-                shape="circle"
-                aria-label={t("call.devicesButton")}
-                title={t("call.devicesButton")}
-              />
-            }
-          >
-            <Settings2Icon className="size-4" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-              <Popover.Popup className="max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
-                <Popover.Title className="mb-3 text-sm font-semibold">
-                  {t("call.devicesButton")}
-                </Popover.Title>
-                <CallDeviceSelects
-                  variant="panel"
-                  micId={selectedMicId}
-                  speakerId={selectedSpeakerId}
-                  onMicChange={(id) => void setMicrophone(id)}
-                  onSpeakerChange={(id) => void setSpeaker(id)}
-                />
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-
-        <Button
-          type="button"
-          variant={isMuted ? "destructive" : "secondary"}
-          size="icon-lg"
-          shape="circle"
-          aria-label={isMuted ? t("call.unmute") : t("call.mute")}
-          title={isMuted ? t("call.unmute") : t("call.mute")}
-          onClick={() => void toggleMute()}
-        >
-          {isMuted ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-        </Button>
-
-        <Button
-          type="button"
-          variant="destructive"
-          size="icon-lg"
-          shape="circle"
-          aria-label={t("call.leave")}
-          title={t("call.leave")}
-          onClick={() => void leaveCall()}
-        >
-          <PhoneOffIcon className="size-4" />
-        </Button>
-      </div>
-    </aside>
+          />
+        }
+      />
+    </>
   );
 }

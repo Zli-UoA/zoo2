@@ -1,4 +1,5 @@
 import { SipPanel } from "../sip/SipPanel";
+import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createConfiguredApiClient } from "../../lib/api/client";
@@ -37,6 +38,7 @@ import { AppsPanel } from "../chat/AppsDialog";
 import { CallSettingsDevices } from "../call/CallSettingsDevices";
 import { CallSoundsSwitch } from "../call/CallSoundsSwitch";
 import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
+import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
 import { SlackImportPanel } from "./SlackImportPanel";
@@ -258,6 +260,7 @@ export function ZooSettings() {
           <Tabs.Panel value="members" className="min-h-0 space-y-4">
             <h2 className="sr-only">{t("members.title")}</h2>
             {isAdmin ? <DefaultChannelsSettings /> : null}
+            {isAdmin ? <ThemeTopicsSettings /> : null}
             <WorkspaceMembers />
           </Tabs.Panel>
           <Tabs.Panel value="slack" className="min-h-0">
@@ -533,6 +536,32 @@ function ActivityPubSettings() {
   );
 }
 
+/** 共有カタログを再検証し、変更があれば一覧を取り直す。連打は進行中の取得に合流する。 */
+function EmojiSyncButton({ onSynced }: { onSynced?: () => void }) {
+  const { t } = useTranslation();
+  const { sync, syncing, failed } = useWorkspaceEmojis(false);
+  const [error, setError] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={syncing}
+        onClick={() => {
+          setError(false);
+          void sync()
+            .then(onSynced)
+            .catch(() => setError(true));
+        }}
+      >
+        {syncing ? t("customEmoji.syncing") : t("customEmoji.sync")}
+      </Button>
+      {syncing ? <span role="status">{t("home.loading")}</span> : null}
+      {error || failed ? <span role="alert">{t("home.controlsError")}</span> : null}
+    </div>
+  );
+}
+
 function CustomEmojiSettings() {
   const { t } = useTranslation();
   const { config } = useCollections();
@@ -556,6 +585,7 @@ function CustomEmojiSettings() {
       {service?.url && /^https?:\/\//.test(service.url) ? (
         <ExternalLink href={service.url}>{t("customEmoji.manageService")}</ExternalLink>
       ) : null}
+      {service?.url ? <EmojiSyncButton /> : null}
       {!service && !failed ? <p role="status">{t("home.loading")}</p> : null}
       {failed ? (
         <p role="alert">
@@ -726,6 +756,7 @@ function LocalCustomEmojiSettings() {
           </Button>
         ) : null}
       </form>
+      <EmojiSyncButton onSynced={() => void load()} />
       {loading ? <p role="status">{t("home.loading")}</p> : null}
       {failed ? (
         <p role="alert">

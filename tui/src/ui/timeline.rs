@@ -210,6 +210,16 @@ fn message_lines(
                 &ctx.store.account_profiles,
                 &links.inline,
             ));
+            if let Some(app) = message
+                .mcp_app_name
+                .as_deref()
+                .filter(|_| message.deleted_at.is_none())
+            {
+                lines.push(Line::from(Span::styled(
+                    format!("{}から投稿されました", sanitize_display(app)),
+                    DIM,
+                )));
+            }
             if !ctx.encrypted
                 && message
                     .forwarded_message_ids
@@ -541,6 +551,47 @@ mod tests {
         assert!(timeline.lines[8].to_string().contains("返信 3 件"));
         assert!(timeline.lines[5].to_string().starts_with("▌ "));
         assert!(timeline.lines[1].to_string().starts_with("  "));
+    }
+
+    #[test]
+    fn displays_mcp_attribution_as_text_after_post_and_reply_bodies() {
+        let name = "<b>記録ツール</b> & 🐈";
+        let message = |id: &str, parent_id: Option<&str>, app_name: Option<&str>| -> Message {
+            serde_json::from_value(json!({
+                "id": id, "user_id": "u1", "channel_id": "c1", "parent_id": parent_id,
+                "content": "本文", "created_at": "2026-11-01 00:00:00", "mcp_app_name": app_name,
+            }))
+            .unwrap()
+        };
+        let store = Store::default();
+        let decryptions = Decryptions::default();
+        let ctx = Context {
+            store: &store,
+            me_name: "alice",
+            me_id: "u1",
+            decryptions: &decryptions,
+            encrypted: false,
+            encrypted_since: None,
+            selected: None,
+            reply_counts: None,
+            reactions: &HashMap::new(),
+            links: None,
+        };
+        for entry in [
+            message("post", None, Some(name)),
+            message("reply", Some("post"), Some(name)),
+            message("fallback", None, Some("MCP")),
+            message("ordinary", None, None),
+        ] {
+            let timeline = build(&[&entry], &ctx, 80);
+            let lines: Vec<String> = timeline.lines.iter().map(ToString::to_string).collect();
+            let expected = entry
+                .mcp_app_name
+                .as_ref()
+                .map(|app| format!("{app}から投稿されました"))
+                .unwrap_or_else(|| "本文".into());
+            assert_eq!(lines.last().unwrap().trim(), expected);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import { ApiError } from "../../../lib/api/client";
@@ -43,6 +43,8 @@ const fixture = vi.hoisted(() => {
     channels: [] as Record<string, unknown>[],
     memberships: [] as { user_id: string; channel_id: string; joined_at: string }[],
     users: [] as { id: string; display_name: string; user_name: string }[],
+    // サーバー確定済みで display_data を持たない旧キャッシュ行の id。
+    legacyIds: [] as string[],
     reactions: [] as {
       id: string;
       message_id: string;
@@ -82,6 +84,9 @@ const collection = {
   insert: fixture.insert,
   get: (id: string) => fixture.collectionRows.find((row) => row.id === id),
   values: () => fixture.empty.values(),
+  // サーバー確定済みの状態。ここに行が無ければ、旧キャッシュ行として別 Shape を購読しない。
+  base: { get: (id: string) => (fixture.legacyIds.includes(id) ? { id } : undefined) },
+  utils: {},
 };
 const collectionsBundle = {
   messages: () => collection,
@@ -323,6 +328,7 @@ beforeEach(() => {
   fixture.memberships = [];
   fixture.users = [];
   fixture.reactions = [];
+  fixture.legacyIds = [];
   fixture.closeThread.mockClear();
   fixture.openThread.mockClear();
   fixture.loadOlder.mockClear();
@@ -559,6 +565,8 @@ describe("links and threads whose rows are older than the loaded range", () => {
 
   it("passes resolved reaction user names to the message list", async () => {
     fixture.users = [{ id: "alice", display_name: "Alice", user_name: "alice" }];
+    // display_data の無い旧キャッシュ行だけが、message_reactions の Shape にフォールバックする。
+    fixture.legacyIds = ["old-root"];
     fixture.reactions = [
       {
         id: "r1",
@@ -989,7 +997,9 @@ describe("background suppression while hidden (isActive=false)", () => {
   describe("draft translation gate", () => {
     // 前のテストが "general" を暗号化チャンネルとして覚えていることがあるので、別の ID を使う。
     const DM_ID = "dm-translation";
+    // 翻訳ボタンは書式ツールバーの末尾にあるので、開いた状態で描画する（閉じたままでは「出ない」が自明になる）。
     function renderDm() {
+      localStorage.setItem("zoo2.composer.formatting", "1");
       return render(
         <LocaleProvider>
           <MessagePane channelId={DM_ID} isMember />
@@ -997,6 +1007,7 @@ describe("background suppression while hidden (isActive=false)", () => {
       );
     }
     const translateButton = () => screen.queryByRole("button", { name: "下書きを翻訳" });
+    afterEach(() => localStorage.removeItem("zoo2.composer.formatting"));
 
     it("checks saved pages even without onCiphertextStateChange (DM) while the lab is on", () => {
       fixture.translationLab = true;

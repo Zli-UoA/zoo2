@@ -18,6 +18,7 @@ on:
       - "CI Frontend Auth E2E"
       - "CI Frontend E2EE E2E"
       - "CI GitHub Bot"
+      - "CI MCP"
       - "CI sfu-bridge"
       - "CI TUI"
       - "Check DB ER diagram"
@@ -28,6 +29,7 @@ on:
       - "Search query budget"
       - "Message components query budget"
       - "OpenTofu R2"
+      - "PR images"
       - "Read state and worker query budget"
       - "Validate Flux production status"
     types: [requested, in_progress, completed]

@@ -94,7 +94,10 @@ final class SiriMessageHandler: NSObject, Sendable, INSendMessageIntentHandling 
 
     @MainActor private func candidates(for input: SiriMessageRequest.Recipient) async throws -> [ShortcutRecipient] {
         let workspace = try await prepare()
-        let recipients = try await ShortcutActions(workspace: workspace).recipients()
+        // 選択済みの ID があるときは名簿の更新を待たない（送信前に resolve が相手を再確認する）。
+        let actions = ShortcutActions(workspace: workspace)
+        let recipients = if let id = input.identifier { try await actions.recipients(including: [id]) }
+                         else { try await actions.recipients() }
         return Self.matchingRecipients(identifier: input.identifier, name: input.name, handle: input.handle,
                                        siriMatches: input.matches, in: recipients)
     }
@@ -129,7 +132,7 @@ final class SiriMessageHandler: NSObject, Sendable, INSendMessageIntentHandling 
             let workspace = try await prepare()
             let actions = ShortcutActions(workspace: workspace)
             // 解決時のアカウント付き識別子を使い、確認後のアカウント切替でも別人へ送らない。
-            guard let recipient = try await actions.recipients().first(where: { $0.id == identifier }) else { return .failure }
+            guard let recipient = try await actions.recipients(including: [identifier]).first(where: { $0.id == identifier }) else { return .failure }
             if send { try await actions.send(content, to: recipient) }
             else { _ = try await actions.resolve(recipient) }
             return send ? .success : .ready

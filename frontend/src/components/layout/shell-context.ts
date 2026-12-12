@@ -22,6 +22,8 @@ export interface ShellContextValue {
   closeThread: () => void;
   /** 現在選択中のチャンネル id（未選択なら null）。 */
   selectedChannelId: string | null;
+  /** 上部バナーでチャンネル一覧の初回同期を知らせる状態。 */
+  isChannelListSyncing?: boolean;
 }
 
 export const ShellContext = createContext<ShellContextValue | null>(null);

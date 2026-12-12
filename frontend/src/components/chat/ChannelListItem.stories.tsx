@@ -43,6 +43,10 @@ export const Unread: Story = {
   args: { unread: true },
 };
 
+export const ActiveUnread: Story = {
+  args: { active: true, unread: true },
+};
+
 /** 通常の一覧とピン留めの両方で、NSFW の印を出す。 */
 export const Nsfw: Story = {
   args: { channel: { ...channel, is_nsfw: true } },

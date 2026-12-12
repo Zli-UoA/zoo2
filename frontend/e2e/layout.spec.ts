@@ -254,25 +254,30 @@ test.describe("grouped timestamps", () => {
     await expect(toolbar.getByRole("button", { name: "Edit message", exact: true })).toBeVisible();
   });
 
-  test("older grouped rows show their date above the body when a tab regains focus", async ({
+  test("older grouped rows keep only the clock in the avatar column when a tab regains focus", async ({
     page,
+    isMobile,
   }) => {
     await page.clock.setFixedTime(new Date("2026-01-02T00:00:00Z"));
     await page.goto("/e2e/fixtures/layout.html");
     const row = page.locator('[data-index="39"]');
     const stamp = row.locator("time");
     await expect(stamp).toHaveText("09:00");
+    const height = (await row.boundingBox())!.height;
+    // 日付が変わってタブに戻っても、連投の続きは日付を出さない（日付は日付区切りが示す, #983）。
     await page.clock.setFixedTime(new Date("2027-01-02T00:00:00Z"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(stamp).toHaveText("2026/01/02 09:00");
+    await expect(stamp).toHaveCount(1);
+    await expect(stamp).toHaveText("09:00");
+    // 時刻はアバターの列に、ホバー・フォーカスのときだけ出し、本文の上に日時の行を足さない。
+    await expect(stamp).toHaveCSS("opacity", "0");
+    expect((await row.boundingBox())!.height).toBe(height);
+    if (isMobile) return; // ホバーのない端末は、操作シートで日時を確かめる。
+    await row.hover();
     await expect(stamp).toHaveCSS("opacity", "1");
-    // スクロール位置の復元をまたがないよう、同じフレームで両方の位置を測る。
-    const gap = await row.evaluate((element) => {
-      const time = element.querySelector("time")!.getBoundingClientRect();
-      const body = element.querySelector(".mfm-body")!.getBoundingClientRect();
-      return body.top - time.bottom;
-    });
-    expect(gap).toBeGreaterThanOrEqual(0);
+    const time = await stamp.boundingBox();
+    const body = await row.locator(".mfm-body").boundingBox();
+    expect(time!.x + time!.width).toBeLessThanOrEqual(body!.x);
   });
 });
 

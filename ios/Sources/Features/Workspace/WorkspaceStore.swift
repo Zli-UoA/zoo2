@@ -10,6 +10,8 @@ enum WorkspaceSheet: Identifiable {
     case draftDirectMessage(String)
     case channelDetails(Channel)
     case messageActions(MessageActionSheet)
+    /// アプリのモーダル（`AppSurfaces`）。
+    case appModal(String)
 
     var id: String {
         switch self {
@@ -22,6 +24,7 @@ enum WorkspaceSheet: Identifiable {
         case .verification: "verification"
         case .channelDetails(let channel): "details-\(channel.id)"
         case .messageActions(let sheet): sheet.id.uuidString
+        case .appModal(let id): "app-modal-\(id)"
         }
     }
 }
@@ -60,6 +63,7 @@ final class WorkspaceStore {
     let channelNotifications: ChannelNotifications
     let threads: ChannelThreads
     let search: GlobalSearchStore
+    let appSurfaces: AppSurfaces
     let calls: CallStore
     @ObservationIgnored weak var systemCalls: SystemCallController?
     let videoPlayback = AttachmentVideoPlayback()
@@ -71,6 +75,27 @@ final class WorkspaceStore {
     let recentEmojis: RecentEmojiStore
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
+    /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
+    private(set) var directory: [String: Person]?
+    private var directoryTask: Task<Void, Never>?
+    /// 全件名簿の取得に失敗した（共有ユーザーだけを表示している）。画面から再取得できる。
+    private(set) var directoryFailed = false
+    private var sessionToken = UUID()
+    private var peopleInFlight: Task<(people: [Person], fresh: Bool), Error>?
+    /// 取得の開始順。共有ユーザーと全件名簿のどちらが新しいかは、応答の到着順ではなくこの開始順で決める。
+    private var fetchClock = 0
+    private var peopleInFlightStamp = 0
+    private var peopleAppliedStamp = 0
+    private var directoryStamp = 0
+    private(set) var peopleDirectoryLoading = false
+    /// 直近の全件名簿の取得が、サーバーから最新を確認できたか（保存済みの復元や失敗では偽）。
+    private(set) var directoryLastFresh = false
+    /// 直近の共有ユーザーの応答で実際に受け取った行（過去に個別取得した作者は含まない）。
+    private var lastSharedPeople: [Person] = []
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    private var prefetchedChannelIDs: Set<String> = []
+    /// 開く前に先読みする未読チャンネルの上限（同時実行と、セッション中の試行の両方）。
+    static let prefetchLimit = 3
     /// サーバーが平文だと返したが、暗号化チャンネルだったはずのチャンネル（格下げ。送信を止める）。
     private(set) var downgradedChannelIDs = Set<String>()
     @ObservationIgnored var onPeopleChanged: (() -> Void)?
@@ -180,16 +205,21 @@ final class WorkspaceStore {
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
+        // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
+        emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
+            ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
         inbox = InboxStore(client: client, userID: user.id)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
+        appSurfaces = AppSurfaces(client: client)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
     func name(for channel: Channel) -> String {
@@ -242,10 +272,17 @@ final class WorkspaceStore {
                 Task { await refresh() }
             }
         }
+        // 共有ユーザーの同期は一覧・未読の反映を待たせない。完了後に別の世代ガードで反映する。
+        // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
+        let sharedPeople = peopleInFlight
+        let peopleTask = sharedPeople ?? Task { try await client.peopleSnapshot() }
+        if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
+        let peopleStamp = peopleInFlightStamp
+        peopleInFlight = peopleTask
+        var peopleHandedOff = false
+        defer { if !peopleHandedOff, sharedPeople == nil { peopleTask.cancel(); peopleInFlight = nil } }
         do {
-            async let channelResult = client.channels()
-            async let peopleResult = client.people()
-            let (channels, people) = try await (channelResult, peopleResult)
+            let channels = try await client.channels()
             // 一覧のキャッシュ除外が終わった世代で既読状態を取得する。
             var states = try await client.readStates()
             try Task.checkCancellation()
@@ -263,10 +300,8 @@ final class WorkspaceStore {
             self.channels = channels.filter { $0.deleted_at == nil }.map { reconcileChannel($0, confirmsWrite: true) }.sorted {
                 $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending
             }
-            let previousPeople = self.people
-            self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            self.people.merge(resolvedAuthors) { current, _ in current }
-            if self.people != previousPeople { onPeopleChanged?() }
+            peopleHandedOff = true
+            Task { await applyPeople(peopleTask, epoch: epoch, stamp: peopleStamp) }
             unread = Set(states.filter(\.has_unread).map(\.channel_id))
             readStateRevision = UUID()
             applyListedMemberships(states)
@@ -285,6 +320,7 @@ final class WorkspaceStore {
             }
             hasLoaded = true
             error = nil
+            prefetchUnread(states)
             let groups = Set(self.channels.filter(\.isGroupDM).map(\.id))
             if !groups.isEmpty {
                 let members = try await client.dmMemberships()
@@ -294,6 +330,134 @@ final class WorkspaceStore {
                     .mapValues { $0.map(\.user_id) }
             } else { groupMembers = [:] }
         } catch { report(error) }
+    }
+
+    /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
+    var directoryPeople: [Person] { Array((directory ?? people).values) }
+
+    /// 全員が必要な画面を開くたびに呼ぶ。同時に開いた画面は進行中の取得を共有し、再訪時は shape の差分で最新にする。
+    func loadDirectory() async {
+        guard active else { return }
+        if let directoryTask { await directoryTask.value; return }
+        // チャンネルの増減では破棄せず、サインアウト・アカウント切替（sessionToken の更新）でだけ破棄する。
+        let token = sessionToken
+        fetchClock += 1
+        let stamp = fetchClock
+        peopleDirectoryLoading = true
+        directoryLastFresh = false
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if sessionToken == token { peopleDirectoryLoading = false } }
+            let all: [Person], fresh: Bool
+            do { (all, fresh) = try await client.directorySnapshot() }
+            catch {
+                guard active, sessionToken == token else { return }
+                if case ZooError.expiredSession = error { report(error) }
+                directoryFailed = true
+                directoryLastFresh = false
+                return
+            }
+            guard active, sessionToken == token else { return }
+            // 保存済みの名簿を復元しただけのときは、古い一覧の案内と再読み込みを出す。
+            directoryFailed = !fresh
+            var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            directoryLastFresh = fresh
+            if !fresh {
+                // オフラインで保存済みの名簿を復元したときは、保持中の名簿を維持する（共有ユーザーの更新は applyPeople が重ねている）。
+                // 名簿がまだないときだけ、このセッションで受け取った共有ユーザーの行を重ねる。
+                if let directory { next = directory }
+                else { for person in lastSharedPeople { next[person.id] = person } }
+            } else if peopleAppliedStamp > stamp {
+                // この取得より後に始めた共有ユーザーの結果が先に届いていたときは、その応答の行だけを保つ。
+                for person in lastSharedPeople { next[person.id] = person }
+            }
+            if fresh { directoryStamp = stamp }
+            guard next != directory else { return }
+            directory = next
+            onPeopleChanged?()
+        }
+        directoryTask = task
+        await task.value
+        if directoryTask == task { directoryTask = nil }
+    }
+
+    /// 未読チャンネルの最新の窓を、開く前に保存しておく。非暗号化のチャンネルだけを、1 回ずつ（セッション中）、
+    /// live に追いついた時点で止める。開いた会話の同期とは同じキーに書かないよう、開いたら中断する。
+    private func prefetchUnread(_ states: [ChannelReadState]) {
+        guard active else { return }
+        // 枠を使い切った後は、未読やチャンネルの数にかかわらず何も探索しない。
+        guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit else { return }
+        let byID = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let unreadStates = states.filter(\.has_unread).sorted { ($0.last_read_at ?? "") > ($1.last_read_at ?? "") }
+        for state in unreadStates {
+            guard prefetchTasks.count < Self.prefetchLimit, prefetchedChannelIDs.count < Self.prefetchLimit else { break }
+            guard let channel = byID[state.channel_id],
+                  channel.encrypted != true, channel.deleted_at == nil, channel.archive_at == nil,
+                  !prefetchedChannelIDs.contains(channel.id), conversations[channel.id] == nil,
+                  !path.contains(where: { $0.channelID == channel.id }) else { continue }
+            prefetchedChannelIDs.insert(channel.id)
+            let id = channel.id
+            let task = Task { [weak self] in
+                guard let self else { return }
+                var retry = true
+                // 最新の窓を取得できたのに保存に失敗したときだけ、次の応答を待たず 1 秒後に取り直す（20 秒の上限まで）。
+                // 閲覧の拒否など、取得できなかったときは再試行せず終了する。
+                while retry, !Task.isCancelled {
+                    var unsaved = false
+                    // 保存できたら購読全体を止める（読み取りの子タスクだけでなく、購読を持つこのタスクを止める）。
+                    var attemptTask: Task<Void, Never>?
+                    let attempt = Task { @MainActor in
+                        do {
+                            try await client.observeMessageFeed(channelID: id, request: MessageFeedRequest()) { update in
+                                guard update.messages != nil, !update.fromCache, update.settled else { return }
+                                unsaved = !update.persisted
+                                attemptTask?.cancel()
+                            }
+                        } catch {}
+                    }
+                    attemptTask = attempt
+                    await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
+                    retry = unsaved
+                    if retry { try? await Task.sleep(for: .seconds(1)) }
+                }
+                prefetchTasks[id] = nil
+            }
+            prefetchTasks[id] = task
+            // 追いつけないまま接続を持ち続けないよう、一定時間で止める。
+            Task { try? await Task.sleep(for: .seconds(20)); task.cancel() }
+        }
+    }
+
+    private func cancelPrefetch(_ channelID: String) {
+        prefetchTasks[channelID]?.cancel()
+        prefetchTasks[channelID] = nil
+    }
+
+    private func applyPeople(_ task: Task<(people: [Person], fresh: Bool), Error>, epoch: UUID, stamp: Int) async {
+        let result: Result<(people: [Person], fresh: Bool), Error>
+        do { result = .success(try await task.value) } catch { result = .failure(error) }
+        if peopleInFlight == task { peopleInFlight = nil }
+        guard active, channelGeneration == epoch else { return }
+        let people: [Person], fresh: Bool
+        switch result {
+        case .success(let value): (people, fresh) = (value.people, value.fresh)
+        case .failure(let error):
+            // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
+            if case ZooError.expiredSession = error { report(error) }
+            return
+        }
+        let previousPeople = self.people
+        let previousDirectory = directory
+        self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        self.people.merge(resolvedAuthors) { current, _ in current }
+        // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
+        // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
+        // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
+        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
+        if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
+        if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
+        // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
+        if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
     }
 
     func run() async {
@@ -619,6 +783,7 @@ final class WorkspaceStore {
     func conversation(for channel: Channel) -> ConversationStore {
         let channel = applyingDowngradeCheck(channel)
         if let existing = conversations[channel.id] { return existing }
+        cancelPrefetch(channel.id)
         let store = ConversationStore(channel: channel, client: client, userID: user.id) { [weak self] in
             self?.joinedChannelIDs.contains(channel.id) == true
         }
@@ -643,23 +808,77 @@ final class WorkspaceStore {
         return store
     }
 
-    func loadEmojis() async {
+    /// カスタム絵文字はほぼ変わらないので、取得済みの一覧はこの間は再取得しない。端末にも保存し、
+    /// 期限後・起動時は ETag で再検証する（304 なら一覧を保つ）。手動の再読み込みは `force` で期限を待たない。
+    private static let emojiFreshness: TimeInterval = 24 * 60 * 60
+    @ObservationIgnored private var emojisCheckedAt: Date?
+    @ObservationIgnored private var emojiEtag: String?
+    @ObservationIgnored private var emojiCatalogStore: EmojiCatalogStore?
+    @ObservationIgnored private var emojisHydrated = false
+
+    private func applyEmojis(_ catalog: [WorkspaceEmoji]) {
+        var byKey: [String: WorkspaceEmoji] = [:]
+        for emoji in catalog {
+            for name in [emoji.name] + emoji.aliases {
+                byKey[":\(name):"] = emoji
+            }
+        }
+        emojisByKey = byKey
+        emojis = catalog
+    }
+
+    /// ログアウトで、端末に保存した一覧を消す。
+    func forgetEmojiCatalog() { emojiCatalogStore?.remove() }
+
+    @ObservationIgnored private var emojiMisses: [String: String?] = [:]
+    @ObservationIgnored private var emojiMissAt: Date?
+    @ObservationIgnored private var emojiMissTask: Task<Void, Never>?
+
+    /// 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+    /// 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
+    private func noteUnknownEmoji(_ name: String) {
+        // 連合リアクション（`apub:`）はワークスペースの一覧にない。
+        guard active, emojisCheckedAt != nil, emojiMissTask == nil, !name.hasPrefix("apub:"),
+              emojisByKey[":\(name):"] == nil else { return }
+        if let tried = emojiMisses[name], tried == emojiEtag { return }
+        if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
+        emojiMissAt = Date()
+        if emojiMisses.count > 512 { emojiMisses.removeAll() }
+        let tried = emojiEtag
+        emojiMisses[name] = tried
+        emojiMissTask = Task { [weak self] in
+            await self?.loadEmojis(force: true)
+            // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+            if self?.emojiError != nil, self?.emojiMisses[name] == tried { self?.emojiMisses[name] = nil }
+            self?.emojiMissTask = nil
+        }
+    }
+
+    func loadEmojis(force: Bool = false) async {
         guard active else { return }
+        if !emojisHydrated {
+            emojisHydrated = true
+            if emojisCheckedAt == nil, let saved = emojiCatalogStore?.load() {
+                applyEmojis(saved.emojis)
+                emojiEtag = saved.etag
+                emojisCheckedAt = saved.checkedAt
+            }
+        }
+        if !force, emojiError == nil, let checked = emojisCheckedAt,
+           Date().timeIntervalSince(checked) < Self.emojiFreshness { return }
         let epoch = UUID()
         emojiGeneration = epoch
         do {
-            let catalog = try await client.emojis()
+            let response = try await client.emojiCatalog(ifNoneMatch: emojiEtag)
             try Task.checkCancellation()
             guard active, emojiGeneration == epoch else { return }
-            var byKey: [String: WorkspaceEmoji] = [:]
-            for emoji in catalog {
-                for name in [emoji.name] + emoji.aliases {
-                    byKey[":\(name):"] = emoji
-                }
+            if let response {
+                applyEmojis(response.emojis)
+                emojiEtag = response.etag
             }
-            emojisByKey = byKey
-            emojis = catalog
+            emojisCheckedAt = Date()
             emojiError = nil
+            emojiCatalogStore?.save(EmojiCatalogSnapshot(emojis: emojis, etag: emojiEtag, checkedAt: emojisCheckedAt ?? Date()))
         } catch {
             guard active, emojiGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
@@ -704,6 +923,7 @@ final class WorkspaceStore {
             return (url, key)
         }
         let custom = emoji(for: key)
+        if custom == nil, message?.display_data?.emojis[name] != nil { noteUnknownEmoji(name) }
         let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
         for spelling in spellings {
             if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
@@ -889,7 +1109,9 @@ final class WorkspaceStore {
 
     func resolveAuthors(in messages: [Message]) async {
         // 一覧 API に含まれない bot も、個別 API の閲覧権限を確認して補完する。
-        let ids = Set(messages.map(\.user_id)).subtracting(people.keys)
+        // 投稿に含まれる作者情報（display_data.author）で足りる人は取得しない。
+        let embedded = Set(messages.compactMap { $0.display_data?.author != nil ? $0.user_id : nil })
+        let ids = Set(messages.map(\.user_id)).subtracting(people.keys).subtracting(embedded)
         for id in ids.sorted() {
             guard active, !Task.isCancelled else { return }
             do {
@@ -1046,6 +1268,7 @@ final class WorkspaceStore {
 
     func shutdown() {
         active = false
+        appSurfaces.shutdown()
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.clear(in: self) }
         destinationGeneration = UUID()
         channelGeneration = UUID()
@@ -1072,11 +1295,20 @@ final class WorkspaceStore {
         channels = []
         channelWrites = [:]
         people = [:]
+        directory = nil
+        directoryFailed = false
+        peopleDirectoryLoading = false
+        directoryStamp = 0; peopleAppliedStamp = 0
+        directoryLastFresh = false; lastSharedPeople = []
+        sessionToken = UUID()
+        directoryTask?.cancel(); directoryTask = nil
+        peopleInFlight?.cancel(); peopleInFlight = nil
+        prefetchTasks.values.forEach { $0.cancel() }; prefetchTasks = [:]; prefetchedChannelIDs = []
         resolvedAuthors = [:]
         unread = []
         markingReadChannelIDs = []
         readUpdateError = nil
-        emojis = []
+        emojis = []; emojisCheckedAt = nil; emojiEtag = nil
         emojisByKey = [:]
         emojiError = nil
         emojiAccounts = []

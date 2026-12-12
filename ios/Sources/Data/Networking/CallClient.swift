@@ -26,7 +26,10 @@ extension NativeChatClient {
 
     func observeCall(channelID: String, sessionID: String, receive: @MainActor (CallEvent) async throws -> Void) async throws {
         guard UUID(uuidString: channelID) != nil, UUID(uuidString: sessionID) != nil else { throw ZooError.invalidResponse }
-        var request = try await api.request("api/channels/\(channelID)/call/stream", query: ["session_id": sessionID])
+        // 映像を送受信できるなら申告する（docs/calls.md「対応の申告とネゴシエーション」）。CallStore も同じ値で送受信する。
+        var query = ["session_id": sessionID]
+        if CallSdpPacking.isAvailable { query["video"] = "1" }
+        var request = try await api.request("api/channels/\(channelID)/call/stream", query: query)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await api.transport.session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ZooError.invalidResponse }
@@ -87,5 +90,20 @@ extension NativeChatClient {
         guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
         do { _ = try await api.data("api/call-invites/\(id)/cancel", method: "POST") }
         catch ZooError.rejected(let status, _) where status == 404 || status == 409 { }
+    }
+}
+
+/// 通話の接続時間を `POST /api/telemetry` へ送る。
+/// 認証不要のエンドポイントなので Authorization は付けない（送信元のユーザーを特定する値を送らない）。
+/// 通話の処理は待たせず、送信の失敗は無視する。
+enum CallConnectTelemetry {
+    static func send(_ report: CallConnectReport, settings: ConnectionSettings, transport: HTTPTransport) {
+        guard let base = try? ConnectionSettings.secureURL(settings.server),
+              let body = try? report.telemetryBody() else { return }
+        var request = URLRequest(url: base.appendingPathComponent("api/telemetry"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        Task.detached { _ = try? await transport.send(request, timeout: .seconds(10)) }
     }
 }

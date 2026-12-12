@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -39,6 +40,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
+import zoo.android.phone.CallVideoSurface
 import zoo.android.phone.rememberCallImage
 
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
@@ -49,6 +51,7 @@ internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
     phone: PhoneController,
+    reconnects: StateFlow<Long>,
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
@@ -73,6 +76,8 @@ internal fun ConnectedScreens(
     notificationNavigation: Int = 0,
     openIncomingSettings: (() -> Unit)? = null,
     openPictureInPicture: ((String) -> Unit)? = null,
+    /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
+    callVideoView: () -> android.view.View? = { null },
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -100,6 +105,7 @@ internal fun ConnectedScreens(
         homeScroll.open(homeAccountKey, homeTimeline)
     }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
+    val themeTopicFolderState = remember(platform) { platform.loadThemeTopicFolderState() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
@@ -108,6 +114,9 @@ internal fun ConnectedScreens(
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
+    LaunchedEffect(state, reconnects, env.online, env.visible) {
+        if (env.online && env.visible) state.observeThemeTopics(reconnects)
+    }
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
@@ -610,6 +619,14 @@ internal fun ConnectedScreens(
             channelRoom = call.kind == "channel",
             incomingChannel = call.channelLabel.takeIf { call.status == "incoming" }.orEmpty(),
             audioProcessing = state.callAudioGroups().takeIf { call.status == "active" },
+            camera = if (call.kind != "sip" && call.status == "active" && phone.videoAvailable && phone.cameraSupported) CallCamera(
+                on = phone.cameraOn, busy = phone.cameraBusy, enabled = !phone.sfuRoom, error = phone.cameraError,
+                disabledReason = session.t("call.videoUnavailableSfu").takeIf { phone.sfuRoom },
+                switchable = phone.cameraSwitchable,
+            ) else null,
+            video = callVideoView().takeIf { phone.videoVisible && call.kind != "sip" && call.status == "active" }?.let { view ->
+                { CallVideoSurface(view) }
+            },
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
@@ -990,7 +1007,8 @@ internal fun ConnectedScreens(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
-            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
+            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
+            themeTopics = state.themeTopics)
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1027,6 +1045,8 @@ internal fun ConnectedScreens(
         channelSections, state.joinedThreads.hasMore,
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
         threadsLoading = state.joinedThreads.loading,
+        themeTopics = state.themeTopics,
+        openChannelId = channelId.takeIf { listBeside },
     ) else null
     // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
@@ -1259,6 +1279,7 @@ internal fun ConnectedScreens(
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering, channelListState = channelListState,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
+                        themeTopicFolderState = themeTopicFolderState,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = { phone.remoteAudioLevel },
@@ -1396,11 +1417,6 @@ internal fun ConnectedScreens(
                 state.insertText(screen, channelId.orEmpty(), value)
             }
         }
-        }
-    }
-    if (state.inputMenu == InputTool.Format) {
-        FormattingDialog(onDismiss = { state.inputMenu = null }) { value ->
-            state.insertText(screen, channelId.orEmpty(), value)
         }
     }
     state.confirmingEntry?.takeIf { it.operation == EntryOperation.Delete }?.let { action ->

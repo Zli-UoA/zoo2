@@ -500,11 +500,14 @@ async fn apply(
                         )
                         .await?;
                         if let Some(zoo_user) = found.first().and_then(|r| r["id"].as_str()) {
+                            // 連携した人のリアクションは、付け替えが終わるまでプレースホルダに残っていることがある
+                            // (`link::run_moves`)。本人とプレースホルダの両方から外す
+                            let placeholder = super::user_id(team, user);
                             query(
                                 &mut tx,
-                                "DELETE FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3 \
+                                "DELETE FROM message_reactions WHERE message_id=$1 AND user_id IN ($2,$4) AND emoji=$3 \
                                  RETURNING json_build_object('ok',true)::text",
-                                &[&id, zoo_user, emoji],
+                                &[&id, zoo_user, emoji, &placeholder],
                             )
                             .await?;
                         }

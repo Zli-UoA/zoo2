@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
-import { toast } from "sonner";
+import { ArrowUpCircleIcon } from "lucide-react";
 
 import { isDesktopSession } from "../../lib/desktop";
 import { isShellOutdated } from "../../lib/pwa/shell-update";
+import { setAppUpdateAvailable, useAppUpdateAvailable } from "../../lib/pwa/update-available";
+import { Button } from "../ui/button";
 
 /** 新しい版を確かめる間隔。 */
 export const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -15,19 +16,32 @@ export const UPDATE_CHECK_MIN_GAP_MS = 60 * 1000;
  * 保存済みの画面を返し、裏で新しい画面を保存する。そのときも、すぐに知らせられるように。
  */
 export const UPDATE_CHECK_FIRST_DELAY_MS = 10 * 1000;
-const TOAST_ID = "app-update";
 
-/** 新しい版があることを知らせる。読み込み直すかは利用者が決める (入力の途中や通話中に画面を変えない)。 */
-export function showAppUpdateToast(
-  t: TFunction,
-  reload: () => void = () => window.location.reload(),
-) {
-  toast(t("appUpdate.title"), {
-    id: TOAST_ID,
-    description: t("appUpdate.description"),
-    duration: Infinity,
-    action: { label: t("appUpdate.reload"), onClick: reload },
-  });
+/**
+ * 新しい版があるときだけ、レールの「ツアー」の上に出すアイコン。押すと読み込み直す。
+ * 読み込み直すかは利用者が決める (入力の途中や通話中に画面を変えない)。トーストは出さない。
+ */
+export function AppUpdateButton({
+  reload = () => window.location.reload(),
+}: {
+  reload?: () => void;
+}) {
+  const { t } = useTranslation();
+  const available = useAppUpdateAvailable();
+  if (!available) return null;
+  const label = `${t("appUpdate.title")} - ${t("appUpdate.reload")}`;
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="size-10"
+      onClick={reload}
+      aria-label={label}
+      title={label}
+    >
+      <ArrowUpCircleIcon aria-hidden="true" className="size-5 text-brand-muted-foreground" />
+    </Button>
+  );
 }
 
 /** デスクトップ版の F5 と Ctrl+R (⌘R) で読み込み直す。WebView には、ブラウザーのような再読み込みのキーがない。 */
@@ -39,13 +53,11 @@ export function isReloadShortcut(
 }
 
 /**
- * デプロイされた画面が新しくなったら知らせる。開いたままのタブやデスクトップ版は、起動したときの
+ * デプロイされた画面が新しくなったら、共有の状態に記録する (表示は `AppUpdateButton`)。開いたままのタブやデスクトップ版は、起動したときの
  * 確認 (`reloadIfShellUpdated`) のあと、新しい版に気づく手段がないため。
  * 開いた少し後、一定の間隔、ウィンドウを前に出したときに確かめる。
  */
 export function AppUpdateNotice() {
-  const { t } = useTranslation();
-
   useEffect(() => {
     let stopped = false;
     let found = false;
@@ -61,7 +73,7 @@ export function AppUpdateNotice() {
       try {
         if ((await isShellOutdated()) && !stopped && !found) {
           found = true;
-          showAppUpdateToast(t);
+          setAppUpdateAvailable(true);
         }
       } finally {
         checking = false;
@@ -97,7 +109,7 @@ export function AppUpdateNotice() {
       window.removeEventListener("online", checkIfDue);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [t]);
+  }, []);
 
   return null;
 }

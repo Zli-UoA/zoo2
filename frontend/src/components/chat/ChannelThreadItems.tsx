@@ -12,7 +12,7 @@ import {
 import { useThreadRoot } from "../../hooks/useThread";
 import type { ChannelRow } from "../../lib/electric/types";
 import { useShell } from "../layout/shell-context";
-import { sidebarItemClassName } from "./sidebarStyles";
+import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 
 export function ChannelThreadItems({
   channel,

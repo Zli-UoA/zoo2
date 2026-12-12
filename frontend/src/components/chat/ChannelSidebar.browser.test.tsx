@@ -1,11 +1,15 @@
 import "../../styles.css";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { toast } from "sonner";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
+import { ThemeTopicsProvider, useThemeTopics, type ThemeTopic } from "../../hooks/useThemeTopics";
+import { ThemeTopicsSettings } from "../layout/ThemeTopicsSettings";
 import { ChannelSidebar } from "./ChannelSidebar";
+import { themeTopicFolderStorageKey } from "./themeTopicFolders";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ThreadSummary } from "../../hooks/useThreadIndex";
 
@@ -24,6 +28,8 @@ const fixture = vi.hoisted(() => ({
   del: vi.fn(),
   patch: vi.fn(),
   selectedId: null as string | null,
+  activeChannelId: null as string | null,
+  userId: "me",
   users: [] as Array<Record<string, unknown>>,
   pins: [] as Array<{
     user_id: string;
@@ -37,6 +43,7 @@ const fixture = vi.hoisted(() => ({
   membershipsLoading: false,
   syncError: false,
   activeCalls: new Map<string, number>(),
+  unreadChannelIds: new Set<string>(),
   pinChannel: vi.fn(),
   unpinChannel: vi.fn(),
   reorderPins: vi.fn(),
@@ -86,14 +93,14 @@ vi.mock("../../hooks/useThread", () => ({
   }),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: "me", isLoading: false }),
+  useCurrentUser: () => ({ currentUserId: fixture.userId, isLoading: false }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useUsers: () => ({ data: fixture.users, isLoading: false }),
 }));
 vi.mock("../../hooks/useUnread", () => ({
   READ_STATE_CHANGED: "zoo-read-state-changed",
-  useUnread: () => ({ unreadChannelIds: new Set() }),
+  useUnread: () => ({ unreadChannelIds: fixture.unreadChannelIds }),
 }));
 vi.mock("../../hooks/useChannelLeaveDates", () => ({ useChannelLeaveDates: () => new Map() }));
 vi.mock("../../lib/electric/collections-context", () => ({
@@ -112,6 +119,7 @@ vi.mock("../../lib/api/client", async (importOriginal) => {
       post: fixture.post,
       delete: fixture.del,
       patch: fixture.patch,
+      request: fixture.patch,
     }),
   };
 });
@@ -120,7 +128,7 @@ vi.mock("../../lib/call/call-context", () => ({
 }));
 vi.mock("../layout/shell-context", () => ({
   useShell: () => ({
-    selectedChannelId: "general",
+    selectedChannelId: fixture.activeChannelId,
     threadRootId: fixture.selectedId,
     showChat: vi.fn(),
   }),
@@ -161,10 +169,12 @@ function mockedPinnedChannels() {
 }
 
 beforeEach(() => {
+  fixture.userId = "me";
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
   fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
+  fixture.activeChannelId = null;
   fixture.navigate.mockClear();
   fixture.config = {};
   fixture.users = [];
@@ -172,6 +182,7 @@ beforeEach(() => {
   fixture.pinError = null;
   fixture.pinsLoading = false;
   fixture.activeCalls = new Map();
+  fixture.unreadChannelIds = new Set();
   fixture.pinChannel.mockReset().mockResolvedValue(undefined);
   fixture.unpinChannel.mockReset().mockResolvedValue(undefined);
   fixture.reorderPins.mockReset().mockResolvedValue(undefined);
@@ -187,6 +198,204 @@ beforeEach(() => {
   }));
   vi.mocked(usePinnedChannels).mockReset();
   vi.mocked(usePinnedChannels).mockImplementation(mockedPinnedChannels);
+});
+
+it("共有した登録からフォルダを開き、同じチャンネル ID へ移動する", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  const path = "/api/workspace/theme-topics";
+  let resolveRegistry!: (registry: { topics: ThemeTopic[] }) => void;
+  const pendingRegistry = () =>
+    new Promise<{ topics: ThemeTopic[] }>((resolve) => {
+      resolveRegistry = resolve;
+    });
+  const pending = pendingRegistry();
+  let registryCalls = 0;
+  fixture.get.mockImplementation(async (url: string) => {
+    if (url !== path) return { items: [], next_cursor: null };
+    return ++registryCalls === 1 ? pending : { topics: [{ prefix: "dev-", name: "開発" }] };
+  });
+  function RegistryCount() {
+    const registry = useThemeTopics();
+    return <div data-testid="registry-count">{registry?.topics?.length}</div>;
+  }
+  const view = () => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        <RegistryCount />
+        <ChannelSidebar
+          channels={[{ ...generalChannel, channel_name: "dev-api" }]}
+          loading={false}
+          error={false}
+        />
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  expect(await screen.findByRole("link", { name: "dev-api" })).toBeVisible();
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
+  expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+  resolveRegistry({ topics: [{ prefix: "dev-", name: "更新前の設定" }] });
+  await waitFor(() =>
+    expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(2),
+  );
+  const folder = await screen.findByRole("button", { name: "開発" });
+  expect(screen.getByTestId("registry-count").textContent).toBe("1");
+  await userEvent.click(folder);
+  expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
+  await userEvent.click(folder);
+  await userEvent.click(screen.getByRole("link", { name: "dev-api" }));
+  expect(fixture.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: { channelId: "general" } }),
+  );
+
+  const previousAccount = pendingRegistry();
+  let oldSignal: AbortSignal | undefined;
+  fixture.get.mockImplementation(async (url: string, options?: { signal: AbortSignal }) => {
+    if (url !== path) return { items: [], next_cursor: null };
+    if (fixture.userId === "me") {
+      oldSignal = options?.signal;
+      return previousAccount;
+    }
+    return { topics: [{ prefix: "dev-", name: "技術" }] };
+  });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(oldSignal).toBeUndefined();
+  hidden.mockRestore();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(oldSignal?.aborted).toBe(false);
+  fixture.userId = "other";
+  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  rerender(view());
+  await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+  expect(await screen.findByRole("button", { name: "技術" })).toBeVisible();
+  await act(async () => {
+    resolveRegistry({ topics: [{ prefix: "dev-", name: "古い設定" }] });
+    await previousAccount;
+  });
+  expect(screen.queryByRole("button", { name: "古い設定" })).toBeNull();
+});
+
+it("テーマトピックの開閉を接続先とアカウントごとに復元する", async () => {
+  const apiBaseUrl = "https://theme-folders.example.test";
+  const otherApiBaseUrl = "https://other-theme-folders.example.test";
+  const storageKey = themeTopicFolderStorageKey(apiBaseUrl, "me", "dev-");
+  localStorage.removeItem(storageKey);
+  fixture.config = { apiBaseUrl };
+  fixture.memberships = [
+    { user_id: "me", channel_id: "general" },
+    { user_id: "me", channel_id: "design" },
+    { user_id: "other", channel_id: "general" },
+  ];
+  fixture.unreadChannelIds = new Set(["design"]);
+  let name = "開発";
+  fixture.get.mockImplementation(async (path: string) =>
+    path === "/api/workspace/theme-topics"
+      ? { topics: [{ prefix: "dev-", name }] }
+      : { items: [], next_cursor: null },
+  );
+  const view = (showSidebar = true) => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        {showSidebar && (
+          <ChannelSidebar
+            channels={[
+              { ...generalChannel, channel_name: "dev-api" },
+              { ...designChannel, channel_name: "dev-design" },
+            ]}
+            loading={false}
+            error={false}
+          />
+        )}
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  try {
+    const first = render(view());
+    const folder = await screen.findByRole("button", { name: `${name} · 未読` });
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(folder);
+    first.rerender(view(false));
+    first.rerender(view());
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByRole("link", { name: /dev-design.*未読/ })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
+    first.unmount();
+
+    name = "技術";
+    const restarted = render(view());
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    fixture.userId = "other";
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+
+    fixture.userId = "me";
+    fixture.config = { apiBaseUrl: otherApiBaseUrl };
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    fixture.config = { apiBaseUrl };
+    restarted.rerender(view());
+    const restored = await screen.findByRole("button", { name: `${name} · 未読` });
+    expect(restored).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(restored);
+    restarted.rerender(view(false));
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByRole("link", { name: "dev-api" })).toBeVisible();
+  } finally {
+    localStorage.removeItem(storageKey);
+  }
+});
+
+it("設定画面を開き直しても進行中のテーマトピック保存を共有する", async () => {
+  const path = "/api/workspace/theme-topics";
+  let resolveSave!: (registry: { topics: ThemeTopic[] }) => void;
+  const pending = new Promise<{ topics: ThemeTopic[] }>((resolve) => {
+    resolveSave = resolve;
+  });
+  fixture.get.mockResolvedValue({ topics: [{ prefix: "design-", name: "デザイン" }] });
+  fixture.patch.mockReturnValue(pending);
+  const view = (showSettings: boolean) => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>{showSettings && <ThemeTopicsSettings />}</ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true));
+  const name = await screen.findByRole("textbox", { name: "表示名" });
+  fireEvent.change(name, { target: { value: "デザイン部" } });
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(fixture.patch).toHaveBeenCalledExactlyOnceWith(
+    path,
+    expect.objectContaining({
+      method: "PATCH",
+      body: { topics: [{ prefix: "design-", name: "デザイン部" }] },
+    }),
+  );
+
+  rerender(view(false));
+  rerender(view(true));
+  const reopened = screen.getByRole("textbox", { name: "表示名" });
+  expect(reopened).toBeDisabled();
+  expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+  await act(async () => resolveSave({ topics: [{ prefix: "design-", name: "デザイン部" }] }));
+  expect(reopened).toBeEnabled();
+  expect(reopened).toHaveValue("デザイン部");
+  expect(fixture.patch).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])("ピン留めと通常の一覧を同時に表示する（ピンあり: %s）", (hasPins) => {
@@ -399,10 +608,174 @@ it("shows pinned channels and unpins them from the row menu", async () => {
     </LocaleProvider>,
   );
   expect(await screen.findAllByRole("link", { name: "general" })).toHaveLength(2);
-  const menus = screen.getAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = screen.getAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
+  expect(fixture.navigate).not.toHaveBeenCalled();
+});
+
+it("distinguishes unread styling on a selected channel or DM without changing the selected background", async () => {
+  fixture.memberships = [
+    { user_id: "me", channel_id: generalChannel.id },
+    { user_id: "me", channel_id: dmChannel.id },
+  ];
+  const view = () => (
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel, dmChannel]} loading={false} error={false} />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  for (const channelId of [generalChannel.id, dmChannel.id]) {
+    fixture.activeChannelId = channelId;
+    fixture.unreadChannelIds = new Set();
+    rerender(view());
+    const selected = screen.getByRole("link", { current: "page" });
+    const { fontWeight, backgroundColor } = getComputedStyle(selected);
+    fixture.unreadChannelIds = new Set([channelId]);
+    rerender(view());
+    expect(screen.getByRole("link", { current: "page" })).toBe(selected);
+    expect(Number(getComputedStyle(selected).fontWeight)).toBeGreaterThan(Number(fontWeight));
+    expect(getComputedStyle(selected).backgroundColor).toBe(backgroundColor);
+  }
+});
+
+it("copies the row's link without navigating and reports a denied clipboard write", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: generalChannel.id }];
+  const copy = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new DOMException("Clipboard denied", "NotAllowedError"));
+  const copied = vi.spyOn(toast, "success");
+  const failed = vi.spyOn(toast, "error");
+  try {
+    render(
+      <LocaleProvider>
+        <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+      </LocaleProvider>,
+    );
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "general" });
+    fireEvent.contextMenu(link);
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
+    );
+    expect(copy).toHaveBeenCalledWith(link.href);
+    expect(copied).toHaveBeenCalledWith("チャンネルリンクをコピーしました");
+    fireEvent.contextMenu(link);
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
+    );
+    expect(failed).toHaveBeenCalledWith("チャンネルリンクをコピーできませんでした");
+    expect(copied).toHaveBeenCalledTimes(1);
+    expect(fixture.navigate).not.toHaveBeenCalled();
+  } finally {
+    copy.mockRestore();
+    copied.mockRestore();
+    failed.mockRestore();
+  }
+});
+
+it.each([true, false])("keeps focus when a read channel is left (%s)", async (inside) => {
+  fixture.memberships = [
+    { user_id: "me", channel_id: "general" },
+    { user_id: "me", channel_id: "design" },
+    { user_id: "me", channel_id: dmChannel.id },
+  ];
+  fixture.pins = [pinRow("design", 0), pinRow(dmChannel.id, 1)];
+  fixture.unreadChannelIds = new Set(["design", dmChannel.id]);
+  fixture.get.mockImplementation(async (url: string) =>
+    url === "/api/workspace/theme-topics"
+      ? { topics: [{ prefix: "dev-", name: "開発" }] }
+      : { items: [], next_cursor: null },
+  );
+  const view = () => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        <ChannelSidebar
+          channels={[generalChannel, { ...designChannel, channel_name: "dev-api" }, dmChannel]}
+          loading={false}
+          error={false}
+        />
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  const folder = await screen.findByRole("button", { name: "開発 · 未読" });
+  expect(screen.getAllByRole("img", { name: "未読メッセージあり" })).toHaveLength(4);
+  for (const label of screen.getAllByRole("img", { name: "未読メッセージあり" })) {
+    expect(label.classList.contains("sr-only")).toBe(true);
+  }
+  expect(screen.queryByRole("button", { name: /のチャンネル操作/ })).toBeNull();
+  await userEvent.click(folder);
+  const region = screen.getByRole("region", { name: "開発 · 未読" });
+  const child = within(region).getByRole("link", { name: /dev-api.*未読/ });
+  expect(folder).toHaveAttribute("aria-expanded", "false");
+  await userEvent.tab();
+  expect(child).toHaveFocus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  expect(await screen.findByRole("menuitem", { name: "ピン留めを解除" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(child).toHaveFocus());
+  await userEvent.keyboard("{Enter}");
+  expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ params: { channelId: "design" } }),
+  );
+  fixture.activeChannelId = "design";
+  rerender(view());
+  expect(child).toHaveAttribute("aria-current", "page");
+  expect(within(region).getAllByRole("link")).toEqual([child]);
+  fixture.activeChannelId = "general";
+  rerender(view());
+  expect(child).toBeVisible();
+  expect(child).not.toHaveAttribute("aria-current");
+  fixture.activeChannelId = "design";
+  rerender(view());
+  const outsideButton = screen.getByRole("button", { name: "チャンネルを探す" });
+  if (!inside) outsideButton.focus();
+  expect(inside ? child : outsideButton).toHaveFocus();
+  fixture.unreadChannelIds = new Set();
+  rerender(view());
+  expect(screen.getByRole("button", { name: "開発" })).toBe(folder);
+  expect(folder).toHaveAttribute("aria-expanded", "false");
+  expect(within(region).getByRole("link", { name: "dev-api" })).toBe(child);
+  expect(within(region).getAllByRole("link")).toHaveLength(1);
+  expect(child).toHaveAttribute("aria-current", "page");
+  expect(inside ? child : outsideButton).toHaveFocus();
+  expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
+
+  fixture.activeChannelId = inside ? "general" : null;
+  rerender(view());
+  expect(child).not.toBeInTheDocument();
+  expect(region.querySelector('[data-slot="theme-topic-connector"]')).toBeNull();
+  expect(fixture.navigate).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(inside ? folder : outsideButton).toHaveFocus());
+  await userEvent.click(folder);
+  expect(within(region).getByRole("link", { name: "dev-api" })).not.toHaveAttribute("aria-current");
+});
+
+it("opens the row context menu on touch hold and cancels it on a scroll gesture", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  render(
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+    </LocaleProvider>,
+  );
+  const link = await screen.findByRole("link", { name: "general" });
+  const position = { identifier: 0, target: link, clientX: 20, clientY: 80 };
+  const touch = new Touch(position);
+  fireEvent.touchStart(link, { touches: [touch] });
+  fireEvent.touchMove(link, { touches: [new Touch({ ...position, clientY: 120 })] });
+  // ジェスチャー中は、長押しの時間を過ぎてもメニューが出ない。
+  await expect(screen.findByRole("menu", {}, { timeout: 550 })).rejects.toThrow();
+  fireEvent.touchEnd(link, { touches: [] });
+
+  fireEvent.touchStart(link, { touches: [touch] });
+  expect(await screen.findByRole("menu")).toBeVisible();
+  expect(fireEvent.touchEnd(link, { touches: [] })).toBe(false);
+  fireEvent.click(link);
+  expect(fixture.navigate).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留め" }));
+  expect(fixture.pinChannel).toHaveBeenCalledWith("general");
 });
 
 it("shows the thread tree under a pinned channel as well as in the channel list, but not under a pinned DM", async () => {
@@ -489,8 +862,8 @@ it("keeps focus in the regular list when the last pin disappears", async () => {
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -516,8 +889,8 @@ it("keeps focus in the regular list when a pin is removed while other pins remai
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -531,6 +904,56 @@ it("keeps focus in the regular list when a pin is removed while other pins remai
   });
 });
 
+it.each([
+  { remainingPins: "none", pins: [] },
+  { remainingPins: "other", pins: [pinRow("design", 1)] },
+])(
+  "focuses the closed theme folder after unpinning a read channel (remaining pins: $remainingPins)",
+  async ({ pins: remainingPins }) => {
+    const apiBaseUrl = "https://pin-focus.example.test";
+    fixture.config = { apiBaseUrl };
+    localStorage.removeItem(themeTopicFolderStorageKey(apiBaseUrl, "me", "dev-"));
+    fixture.memberships = [
+      { user_id: "me", channel_id: "general" },
+      { user_id: "me", channel_id: "design" },
+    ];
+    fixture.pins = [pinRow("general", 0), ...remainingPins];
+    fixture.get.mockImplementation(async (path: string) =>
+      path === "/api/workspace/theme-topics"
+        ? { topics: [{ prefix: "dev-", name: "開発" }] }
+        : { items: [], next_cursor: null },
+    );
+    const view = () => (
+      <LocaleProvider>
+        <ThemeTopicsProvider>
+          <ChannelSidebar
+            channels={[{ ...generalChannel, channel_name: "dev-api" }, designChannel]}
+            loading={false}
+            error={false}
+          />
+        </ThemeTopicsProvider>
+      </LocaleProvider>
+    );
+    const { rerender } = render(view());
+    const folder = await screen.findByRole("button", { name: "開発" });
+    await userEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    const pinned = screen.getByRole("region", { name: "ピン留め" });
+    within(pinned).getByRole("link", { name: "dev-api" }).focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
+    expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
+
+    fixture.pins = remainingPins;
+    rerender(view());
+    await waitFor(() => expect(folder).toHaveFocus());
+    expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "dev-api" })).toBeVisible();
+  },
+);
+
 it("keeps focus when the sidebar rerenders before the focus frame runs", async () => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
@@ -543,8 +966,8 @@ it("keeps focus when the sidebar rerenders before the focus frame runs", async (
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -582,8 +1005,8 @@ it.each([
     await userEvent.click(heading);
     expect(heading.getAttribute("aria-expanded")).toBe("false");
 
-    const menus = screen.getAllByRole("button", { name: "general のチャンネル操作" });
-    await userEvent.click(menus[0]!);
+    const links = screen.getAllByRole("link", { name: "general" });
+    fireEvent.contextMenu(links[0]!);
     await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
     expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -613,7 +1036,7 @@ it("keeps focus on the pinned row menu while a failed unpin is pending", async (
       : { items: [], next_cursor: null },
   );
   // 解除は 200ms 待ってから失敗する。待っている間にメニューが閉じても、
-  // 行のメニューボタンへフォーカスが戻ることを確かめる。
+  // チャンネルのリンクへフォーカスが戻ることを確かめる。
   fixture.del.mockImplementation(
     () =>
       new Promise((_resolve, reject) => {
@@ -629,9 +1052,9 @@ it("keeps focus on the pinned row menu while a failed unpin is pending", async (
     </LocaleProvider>,
   );
   const section = await screen.findByRole("region", { name: "ピン留め" });
-  const trigger = within(section).getByRole("button", { name: "general のチャンネル操作" });
+  const trigger = within(section).getByRole("link", { name: "general" });
   trigger.focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   const unpin = await screen.findByRole("menuitem", { name: "ピン留めを解除" });
   unpin.focus();
   await userEvent.keyboard("{Enter}");
@@ -684,9 +1107,9 @@ it("keeps focus on the row menu while pinning from the regular list is pending",
       </actual.PinnedChannelsProvider>
     </LocaleProvider>,
   );
-  const trigger = await screen.findByRole("button", { name: "design のチャンネル操作" });
+  const trigger = await screen.findByRole("link", { name: "design" });
   trigger.focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   const pin = await screen.findByRole("menuitem", { name: "ピン留め" });
   pin.focus();
   await userEvent.keyboard("{Enter}");
@@ -697,9 +1120,7 @@ it("keeps focus on the row menu while pinning from the regular list is pending",
   expect(document.activeElement).not.toBe(document.body);
 
   // 完了してピンの節に行が増えても、同じメニューボタンにフォーカスが残る。
-  await waitFor(() =>
-    expect(screen.getAllByRole("button", { name: "design のチャンネル操作" })).toHaveLength(2),
-  );
+  await waitFor(() => expect(screen.getAllByRole("link", { name: "design" })).toHaveLength(2));
   expect(document.activeElement).toBe(trigger);
 });
 

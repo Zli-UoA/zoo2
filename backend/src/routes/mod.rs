@@ -34,6 +34,7 @@ pub mod shape_limit;
 pub mod shapes;
 pub mod sip;
 pub mod telemetry;
+pub mod theme_topics;
 pub mod threads;
 pub mod translate;
 pub mod typing;
@@ -77,6 +78,7 @@ pub fn create_router(state: AppState) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::ACCEPT,
+            header::IF_NONE_MATCH,
             HeaderName::from_static("x-dev-user"),
             HeaderName::from_static(e2ee_reauth::REAUTH_HEADER),
             HeaderName::from_static("x-zoo-backup-proof"),
@@ -84,6 +86,7 @@ pub fn create_router(state: AppState) -> Router {
             HeaderName::from_static("tracestate"),
         ])
         .expose_headers([
+            header::ETAG,
             HeaderName::from_static("electric-handle"),
             HeaderName::from_static("electric-offset"),
             HeaderName::from_static("electric-schema"),
@@ -95,12 +98,14 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .merge(health::router())
         .merge(default_channels::router())
+        .merge(theme_topics::router())
         .merge(home::router())
         .merge(crate::activitypub::router())
         .merge(crate::apps::management::router())
         .merge(crate::apps::api::router())
         .merge(crate::apps::e2ee::router())
         .merge(crate::apps::oauth::router())
+        .merge(crate::apps::mcp_oauth::consent_routes())
         .merge(crate::apps::delivery::router())
         .merge(crate::apps::ui::router())
         .merge(crate::apps::files::router())

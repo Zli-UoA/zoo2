@@ -1,4 +1,5 @@
 import AVFAudio
+import AVFoundation
 import Foundation
 @preconcurrency import WebRTC
 
@@ -11,13 +12,49 @@ protocol CallMedia: AnyObject {
     func mute(_ muted: Bool)
     func speaker(_ enabled: Bool) throws
     func diagnostics() async -> [CallPeerDiagnostics]
+    /// 相手との使用中の経路の種類（host / srflx / prflx / relay）。取れなければ nil。
+    func candidateType(peerID: String) async -> String?
     /// 自分のマイクのトラック状態（live / ended / disabled）。デバイス名は返さない。
     var microphoneState: String? { get }
     func close()
+    /// 映像（docs/calls.md「ビデオと画面共有」）。この通話で映像を送受信できるか。
+    var videoAvailable: Bool { get }
+    /// 相手ごとの映像の transceiver・送るカメラ・自分のタイルの段階が変わったときに呼ぶ。
+    func setVideoObserver(_ observer: (@MainActor () -> Void)?)
+    /// カメラのオン・オフと、前面・背面の切り替え。送信は `replaceTrack`（sender.track の差し替え）だけで行う。
+    func setCamera(_ on: Bool, front: Bool) async throws
+    /// 相手から届いているカメラ・画面共有の映像。
+    func remoteVideo(peerID: String) -> CallRemoteVideo?
+    /// 送っているカメラの映像（自分のタイル用）。止めていれば nil。
+    var localCamera: RTCVideoTrack? { get }
+    /// 自分のカメラのタイルに出す段階。
+    var cameraTileQuality: CallTileQuality? { get }
+    /// 前面と背面を切り替えられるか（カメラが 2 台以上あるか）。
+    var cameraSwitchable: Bool { get }
+    /// 実際に開いているカメラが前面か。開始のときは要求と違う向きで始めることがある。分からなければ nil。
+    var openedCameraFront: Bool? { get }
 }
 
 extension CallMedia {
     var microphoneState: String? { nil }
+    func candidateType(peerID: String) async -> String? { nil }
+    var videoAvailable: Bool { false }
+    func setVideoObserver(_ observer: (@MainActor () -> Void)?) {}
+    func setCamera(_ on: Bool, front: Bool) async throws { if on { throw CallCameraError.unavailable } }
+    func remoteVideo(peerID: String) -> CallRemoteVideo? { nil }
+    var localCamera: RTCVideoTrack? { nil }
+    var cameraTileQuality: CallTileQuality? { nil }
+    var cameraSwitchable: Bool { false }
+    var openedCameraFront: Bool? { nil }
+}
+
+struct CallRemoteVideo {
+    let camera: RTCVideoTrack?
+    let screen: RTCVideoTrack?
+}
+
+enum CallCameraError: Error, Equatable {
+    case unavailable, notFound
 }
 
 @MainActor
@@ -89,8 +126,13 @@ final class NativeCallMedia: NSObject, CallMedia {
     private final class Peer {
         let connection: RTCPeerConnection
         var candidates: [CallSignal.Candidate] = []
-        var lastAnswer: (offer: String, answer: String)?
-        var lastOffer: String?
+        var lastAnswer: (offer: String, signal: CallSignal)?
+        var lastOffer: CallSignal?
+        /// 映像の transceiver。双方が映像に対応しているときだけある。
+        var video: PeerVideo?
+        /// 受信側の `video_pause` で受け取った最大の番号と、カメラを止める希望（docs/calls.md「受信側からの停止の依頼」）。
+        var pauseSeq = -1
+        var cameraPaused = false
         var state: CallPeerState = .connecting
         var recovery: Task<Void, Never>?
         var recoveryID = UUID()
@@ -100,7 +142,19 @@ final class NativeCallMedia: NSObject, CallMedia {
         var ignoringOffer = false
         init(_ connection: RTCPeerConnection) { self.connection = connection }
     }
-    private let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
+    private struct PeerVideo {
+        let camera: RTCRtpTransceiver
+        let screen: RTCRtpTransceiver
+        var mids: CallVideoMids? {
+            let mids = CallVideoMids(camera: camera.mid, screen: screen.mid)
+            return mids.isValid ? mids : nil
+        }
+    }
+    // 映像を送受信するため、VP8 などの既定のコーデックを持つ factory を使う（nil だと映像のコーデックがなく、m=video を交渉できない）。
+    private let factory = RTCPeerConnectionFactory(
+        encoderFactory: RTCDefaultVideoEncoderFactory(),
+        decoderFactory: RTCDefaultVideoDecoderFactory()
+    )
     private let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
     private var peers: [String: Peer] = [:]
     private var early: [String: [CallSignal.Candidate]] = [:]
@@ -121,6 +175,30 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var failed: (@MainActor () -> Void)?
     private let connectionTimeout: Duration
     private let restartTimeout: Duration
+    /// この通話で映像に対応すると申告したか（`GET /call/stream?video=1`）。申告と同じ値にする。
+    var videoEnabled = false
+    private var videoCapable: [String: Bool] = [:]
+    /// 映像付きでつなげなかった相手。以後は音声だけでオファーする。
+    private var audioOnly: Set<String> = []
+    /// session_id の大きい側が、音声だけでつなぎ直すためにオファーする相手。
+    private var forcedOfferer: Set<String> = []
+    private var videoObserver: (@MainActor () -> Void)?
+    private var cameraSource: RTCVideoSource?
+    private var capturer: RTCCameraVideoCapturer?
+    private var cameraTrack: RTCVideoTrack?
+    private var cameraRequest = 0
+    private(set) var cameraOn = false
+    private(set) var openedCameraFront: Bool?
+    private var linkQuality: [String: CallLinkQuality] = [:]
+    /// 相手ごとに、カメラの送信に実際に設定できた段階。
+    private var appliedLevels: [String: CallQualityLevel] = [:]
+    /// 設定を拒まれた相手。成功するまで、次のポーリングでかけ直す（Web の `encodingFailed`）。
+    private var encodingFailed: Set<String> = []
+    private var cpuLimited = false
+    private var cpuHoldUntil: TimeInterval = 0
+    private var lastVideoPeerCount = -1
+    private var qualityTask: Task<Void, Never>?
+    private(set) var cameraTileQuality: CallTileQuality?
 
     init(connectionTimeout: Duration = .seconds(20), restartTimeout: Duration = .seconds(12),
          waitingAudio: any CallWaitingAudio = NativeCallWaitingAudio()) {
@@ -189,7 +267,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         try updateWaitingAudio()
     }
 
-    private func peer(_ id: String) throws -> Peer {
+    private func peer(_ id: String, video withVideo: Bool = false) throws -> Peer {
         if let peer = peers[id] { return peer }
         guard track != nil, id != sessionID, UUID(uuidString: id) != nil, !left.contains(id), peers.count < 5 else {
             throw ZooError.invalidResponse
@@ -202,8 +280,13 @@ final class NativeCallMedia: NSObject, CallMedia {
         }
         connection.add(track, streamIds: ["zoo-stream"])
         let peer = Peer(connection)
+        // オファー側だけが映像の transceiver を足す。アンサー側は相手のオファーから受け取る（adoptVideo）。
+        if withVideo, let camera = addVideoTransceiver(connection), let screen = addVideoTransceiver(connection) {
+            peer.video = PeerVideo(camera: camera, screen: screen)
+        }
         peer.candidates = early.removeValue(forKey: id) ?? []
         peers[id] = peer
+        if peer.video != nil { attachLocalVideo(id, peer: peer); videoChanged() }
         onPeerState?(id, .connecting)
         scheduleRecovery(id, delay: connectionTimeout)
         return peer
@@ -212,13 +295,59 @@ final class NativeCallMedia: NSObject, CallMedia {
     private func join(_ id: String) async throws {
         guard id != sessionID, !left.contains(id), peers[id] == nil else { return }
         let epoch = generation
-        let peer = try peer(id)
-        guard sessionID < id else { return }
+        let offerer = sessionID < id || forcedOfferer.contains(id)
+        let withVideo = videoEnabled && videoCapable[id] == true && !audioOnly.contains(id)
+        let peer = try peer(id, video: offerer && withVideo)
+        guard offerer else { return }
         peer.sendingDescription = true
         let sdp = try await description(peer.connection, offer: true)
         try await setDescription(peer.connection, sdp: sdp, type: .offer, local: true)
-        guard generation == epoch else { return }
-        sendDescription(id, peer: peer, type: "offer", sdp: sdp)
+        guard generation == epoch, peers[id] === peer else { return }
+        guard let offer = offerSignal(peer, sdp: sdp) else {
+            // 圧縮しても上限を超える。音声だけのオファーで作り直す。
+            peer.sendingDescription = false
+            peer.localCandidates = []
+            try await reofferAudioOnly(id)
+            return
+        }
+        sendDescription(id, peer: peer, signal: offer)
+    }
+
+    /// 映像付きでつなげない相手と、音声だけのオファーでつなぎ直す。
+    /// session_id の大きい側も、ICE の再接続で映像のオファーを送った相手とは、この相手との接続だけを作り直す。
+    private func reofferAudioOnly(_ id: String) async throws {
+        guard !audioOnly.contains(id), !left.contains(id) else { return }
+        audioOnly.insert(id)
+        if sessionID > id { forcedOfferer.insert(id) }
+        drop(id)
+        try await join(id)
+    }
+
+    /// 相手との接続を閉じて忘れる。退出・作り直しで使う。
+    private func drop(_ id: String) {
+        guard let removed = peers.removeValue(forKey: id) else { return }
+        removed.recovery?.cancel()
+        removed.connection.close()
+        statsSamples[id] = nil
+        linkQuality[id] = nil
+        appliedLevels[id] = nil
+        encodingFailed.remove(id)
+        if removed.video != nil { videoChanged() }
+    }
+
+    /// オファーのシグナル。映像付きなら SDP を圧縮し、mids を添える。上限を超えるなら nil。
+    private func offerSignal(_ peer: Peer, sdp: String) -> CallSignal? {
+        guard let video = peer.video else { return CallSignal(type: "offer", sdp: sdp) }
+        guard let mids = video.mids, let z = CallSdpPacking.pack(sdp) else { return nil }
+        let signal = CallSignal(type: "offer", z: z, mids: mids)
+        return signal.fitsSignalLimit ? signal : nil
+    }
+
+    private func answerSignal(_ peer: Peer, sdp: String) -> CallSignal? {
+        guard peer.video != nil else { return CallSignal(type: "answer", sdp: sdp) }
+        guard let z = CallSdpPacking.pack(sdp) else { return nil }
+        let signal = CallSignal(type: "answer", z: z)
+        return signal.fitsSignalLimit ? signal : nil
     }
 
     func handle(_ event: CallEvent) async throws {
@@ -246,19 +375,24 @@ final class NativeCallMedia: NSObject, CallMedia {
         let epoch = generation
         switch event {
         case .room(let room):
+            for participant in room.participants where participant.id != sessionID {
+                videoCapable[participant.id] = participant.video_capable
+            }
             for participant in room.participants {
                 try Task.checkCancellation()
                 try await join(participant.session_id)
             }
-        case .joined(let participant): try await join(participant.session_id)
-        case .updated: break
+        case .joined(let participant):
+            if participant.id != sessionID { videoCapable[participant.id] = participant.video_capable }
+            try await join(participant.session_id)
+        case .updated, .modeChanged: break
         case .left(let id):
             left.insert(id)
-            let removed = peers.removeValue(forKey: id)
-            removed?.recovery?.cancel()
-            removed?.connection.close()
+            drop(id)
             early[id] = nil
-            statsSamples[id] = nil
+            videoCapable[id] = nil
+            audioOnly.remove(id)
+            forcedOfferer.remove(id)
             if peers.isEmpty {
                 webRTCAudioRunning = false
                 try updateWaitingAudio()
@@ -267,11 +401,18 @@ final class NativeCallMedia: NSObject, CallMedia {
             guard id != sessionID, !left.contains(id), UUID(uuidString: id) != nil else { return }
             switch value.type {
             case "offer":
-                guard let sdp = value.sdp else { throw ZooError.invalidResponse }
-                let peer = try peer(id)
-                if let cached = peer.lastAnswer, cached.offer == sdp {
-                    signal?(id, CallSignal(type: "answer", sdp: cached.answer)); return
+                guard value.sdp != nil || value.z != nil else { throw ZooError.invalidResponse }
+                guard let sdp = value.sdp ?? value.z.flatMap(CallSdpPacking.unpack) else {
+                    // 圧縮した SDP を展開できない。オファー側に音声だけで作り直してもらう。
+                    signal?(id, CallSignal(type: "video_declined")); return
                 }
+                if let existing = peers[id] {
+                    if let cached = existing.lastAnswer, cached.offer == sdp { signal?(id, cached.signal); return }
+                    // 相手が接続を作り直した（音声だけのオファーなど）。古い接続には重ねない。
+                    if let remote = existing.connection.remoteDescription,
+                       CallSdpPacking.origin(remote.sdp) != CallSdpPacking.origin(sdp) { drop(id) }
+                }
+                let peer = try peer(id)
                 // 更新済みiOS同士が同時に再接続しても、片側だけが自分のofferを取り下げる。
                 if peer.connection.signalingState == .haveLocalOffer {
                     guard sessionID > id else { peer.ignoringOffer = true; return }
@@ -281,17 +422,53 @@ final class NativeCallMedia: NSObject, CallMedia {
                 peer.ignoringOffer = false
                 peer.sendingDescription = true
                 try await setDescription(peer.connection, sdp: sdp, type: .offer, local: false)
+                // 相手が映像の m-line を付けてきたら、その transceiver から送受信する。
+                if videoEnabled, peer.video == nil, let mids = value.mids, let video = adoptVideo(peer.connection, mids: mids) {
+                    peer.video = video
+                    attachLocalVideo(id, peer: peer)
+                    videoChanged()
+                }
+                if videoEnabled, peer.video == nil, value.z != nil || value.mids != nil {
+                    // 映像のオファーなのに、mids を対応付けられない。映像を受け取れないまま交渉を終えず、音声だけで作り直してもらう。
+                    drop(id)
+                    signal?(id, CallSignal(type: "video_declined"))
+                    return
+                }
                 try await flush(peer)
                 let answer = try await description(peer.connection, offer: false)
                 try await setDescription(peer.connection, sdp: answer, type: .answer, local: true)
-                guard epoch == generation else { return }
-                peer.lastAnswer = (sdp, answer)
-                sendDescription(id, peer: peer, type: "answer", sdp: answer)
+                guard epoch == generation, peers[id] === peer else { return }
+                guard let reply = answerSignal(peer, sdp: answer) else {
+                    // 映像付きのアンサーを送れない。オファー側に音声だけで作り直してもらう。
+                    peer.sendingDescription = false
+                    peer.localCandidates = []
+                    signal?(id, CallSignal(type: "video_declined"))
+                    return
+                }
+                peer.lastAnswer = (sdp, reply)
+                sendDescription(id, peer: peer, signal: reply)
             case "answer":
-                guard let sdp = value.sdp, let peer = peers[id], peer.connection.signalingState == .haveLocalOffer else { return }
+                guard let peer = peers[id], peer.connection.signalingState == .haveLocalOffer else { return }
+                guard let sdp = value.sdp ?? value.z.flatMap(CallSdpPacking.unpack) else {
+                    // 圧縮したアンサーを展開できない。音声だけで作り直す。
+                    if value.z != nil { try await reofferAudioOnly(id) }
+                    return
+                }
                 try await setDescription(peer.connection, sdp: sdp, type: .answer, local: false)
                 peer.ignoringOffer = false
                 try await flush(peer)
+                applyVideoEncoding(id, peer: peer)
+            case "video_declined":
+                try await reofferAudioOnly(id)
+            case "video_pause":
+                // 受信側がその時点の希望の全体を送る。受け取った最大の番号より小さい依頼は、順が入れ替わったものとして捨てる。
+                guard let peer = peers[id], let seq = value.seq, seq >= peer.pauseSeq else { return }
+                peer.pauseSeq = seq
+                let paused = value.camera == true
+                guard paused != peer.cameraPaused else { return }
+                peer.cameraPaused = paused
+                applyVideoEncoding(id, peer: peer)
+                videoChanged()
             case "candidate":
                 // 空文字は候補収集の終了通知なので、接続候補として保留・追加しない。
                 guard let candidate = value.candidate, !candidate.candidate.isEmpty else { return }
@@ -307,9 +484,9 @@ final class NativeCallMedia: NSObject, CallMedia {
         }
     }
 
-    private func sendDescription(_ id: String, peer: Peer, type: String, sdp: String) {
-        if type == "offer" { peer.lastOffer = sdp }
-        signal?(id, CallSignal(type: type, sdp: sdp))
+    private func sendDescription(_ id: String, peer: Peer, signal description: CallSignal) {
+        if description.type == "offer" { peer.lastOffer = description }
+        signal?(id, description)
         peer.sendingDescription = false
         // シグナル送信は直列。SDPのPOSTが成功するまで新しいICE候補を対向に送らない。
         let candidates = peer.localCandidates
@@ -345,7 +522,7 @@ final class NativeCallMedia: NSObject, CallMedia {
                     if let pendingOffer {
                         // 応答を失った交渉は同じofferを再送し、対向の保存済みanswerを受け取る。
                         peer.restartCount += 1
-                        sendDescription(id, peer: peer, type: "offer", sdp: pendingOffer)
+                        sendDescription(id, peer: peer, signal: pendingOffer)
                         scheduleRecovery(id, delay: restartTimeout)
                         return
                     }
@@ -369,7 +546,12 @@ final class NativeCallMedia: NSObject, CallMedia {
                         return
                     }
                     peer.restartCount += 1
-                    sendDescription(id, peer: peer, type: "offer", sdp: sdp)
+                    guard let offer = offerSignal(peer, sdp: sdp) else {
+                        // 映像付きのオファーが上限を超えた。オファー側なら音声だけで作り直す。
+                        try await reofferAudioOnly(id)
+                        return
+                    }
+                    sendDescription(id, peer: peer, signal: offer)
                     scheduleRecovery(id, delay: restartTimeout)
                 }
             } catch {
@@ -387,6 +569,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             peer.recovery?.cancel(); peer.recovery = nil
             peer.restartCount = 0
             peer.state = .connected
+            applyVideoEncoding(id, peer: peer)
         case .disconnected, .failed:
             peer.state = .reconnecting
             scheduleRecovery(id, delay: .seconds(3))
@@ -417,7 +600,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             let summary: CallStatsSummary = await withCheckedContinuation { continuation in
                 peer.connection.statistics { report in
                     // 候補のアドレスなどは表示用の値に変換する前に捨て、保持しない。
-                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
                     continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: previous))
                 }
             }
@@ -429,6 +612,18 @@ final class NativeCallMedia: NSObject, CallMedia {
         }
         statsSamples = statsSamples.filter { peers[$0.key] != nil }
         return results.filter { peers[$0.id] === observedPeers[$0.id] }
+    }
+
+    func candidateType(peerID: String) async -> String? {
+        guard let peer = peers[peerID] else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        return await withCheckedContinuation { continuation in
+            peer.connection.statistics { report in
+                // 候補のアドレスなどは捨て、経路の種類だけを返す。
+                let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
+                continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: nil).candidateType)
+            }
+        }
     }
 
     var microphoneState: String? {
@@ -480,6 +675,232 @@ final class NativeCallMedia: NSObject, CallMedia {
         for value in candidates { try await add(value, to: peer.connection) }
     }
 
+    // MARK: - 映像
+
+    var videoAvailable: Bool { videoEnabled }
+
+    func setVideoObserver(_ observer: (@MainActor () -> Void)?) { videoObserver = observer }
+
+    private func videoChanged() { videoObserver?() }
+
+    /// VP8 と再送（rtx）だけを使う。どのブラウザーも VP8 を復号でき、オファーがシグナルの上限に収まる。
+    private lazy var vp8Codecs: [RTCRtpCodecCapability]? = {
+        let codecs = self.factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo).codecs.filter {
+            ["video/vp8", "video/rtx"].contains($0.mimeType.lowercased())
+        }
+        return codecs.contains { $0.mimeType.lowercased() == "video/vp8" } ? codecs : nil
+    }()
+
+    private func preferVP8(_ transceiver: RTCRtpTransceiver) {
+        guard let vp8Codecs else { return }
+        // 非推奨の setCodecPreferences: と名前が重なるため、error: 付きの版を明示して呼ぶ。
+        // 設定できなくても、既定のコーデックで送受信できる（オファーが大きくなるだけ）。
+        try? transceiver.setCodecPreferences(vp8Codecs, error: ())
+    }
+
+    private func addVideoTransceiver(_ connection: RTCPeerConnection) -> RTCRtpTransceiver? {
+        let initial = RTCRtpTransceiverInit()
+        initial.direction = .sendRecv
+        guard let transceiver = connection.addTransceiver(of: .video, init: initial) else { return nil }
+        preferVP8(transceiver)
+        return transceiver
+    }
+
+    /// アンサー側: 相手のオファーが作った映像の transceiver を mids で選び、送信もできるようにする。
+    private func adoptVideo(_ connection: RTCPeerConnection, mids: CallVideoMids) -> PeerVideo? {
+        func transceiver(_ mid: String) -> RTCRtpTransceiver? {
+            connection.transceivers.first { $0.mid == mid && $0.mediaType == .video }
+        }
+        guard let camera = transceiver(mids.camera), let screen = transceiver(mids.screen) else { return nil }
+        for item in [camera, screen] {
+            item.setDirection(.sendRecv, error: nil)
+            preferVP8(item)
+        }
+        return PeerVideo(camera: camera, screen: screen)
+    }
+
+    /// 送っているカメラを、相手の transceiver に付ける（途中参加・作り直しのとき）。画面共有は送らない。
+    private func attachLocalVideo(_ id: String, peer: Peer) {
+        guard let video = peer.video else { return }
+        video.camera.sender.track = cameraOn ? cameraTrack : nil
+        applyVideoEncoding(id, peer: peer)
+    }
+
+    /// カメラをエンコードしている相手の数（Web の `videoPeerCount`）。まだつながっていない・切れた相手は数えない。
+    /// 一時的な disconnected は数える（数が揺れると、ほかの相手の段階も揺れる）。
+    /// 回線の悪化でカメラを止めている相手（`paused`・`audio`）もエンコードしていないので数えない。
+    /// 求めた段階ではなく、最後に設定できた段階で見る（止める設定が拒まれたら、送り続けている）。
+    private var videoPeerCount: Int {
+        peers.filter { id, peer in
+            peer.video != nil && !peer.cameraPaused
+                && CallVideoQuality.encodings[.camera]![appliedLevels[id] ?? .high]!.active
+                && (peer.connection.connectionState == .connected || peer.connection.connectionState == .disconnected)
+        }.count
+    }
+
+    /// 段階に合わせて、相手へのカメラの送信を設定する（docs/calls.md「通信状況に応じた調整」）。
+    private func applyVideoEncoding(_ id: String, peer: Peer) {
+        guard cameraOn, let sender = peer.video?.camera.sender else { return }
+        let level = CallVideoQuality.effectiveLevel(linkQuality[id]?.sendLevel ?? .high, peerCount: videoPeerCount,
+                                                    cpuLimited: cpuLimited)
+        let encoding = CallVideoQuality.encodings[.camera]![level]!
+        let parameters = sender.parameters
+        guard let first = parameters.encodings.first else { return }
+        // 受信側が止めるよう頼んだ相手は、段階の判定は続けたまま送らない。
+        let active = encoding.active && !peer.cameraPaused
+        first.isActive = active
+        first.maxBitrateBps = NSNumber(value: encoding.maxBitrate)
+        first.maxFramerate = NSNumber(value: encoding.maxFramerate)
+        first.scaleResolutionDownBy = NSNumber(value: encoding.scaleResolutionDownBy)
+        parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.balanced.rawValue)
+        sender.parameters = parameters
+        // 設定を拒まれても例外にならないので、読み直して確かめる。拒まれたら前に設定できた段階のまま表示する。
+        let applied = sender.parameters.encodings.first
+        if applied?.isActive == active, applied?.maxBitrateBps?.intValue == encoding.maxBitrate {
+            appliedLevels[id] = level
+            encodingFailed.remove(id)
+        } else {
+            encodingFailed.insert(id)
+        }
+    }
+
+    var localCamera: RTCVideoTrack? { cameraOn ? cameraTrack : nil }
+    var cameraSwitchable: Bool { RTCCameraVideoCapturer.captureDevices().count >= 2 }
+
+    func remoteVideo(peerID: String) -> CallRemoteVideo? {
+        guard let video = peers[peerID]?.video else { return nil }
+        return CallRemoteVideo(camera: video.camera.receiver.track as? RTCVideoTrack,
+                               screen: video.screen.receiver.track as? RTCVideoTrack)
+    }
+
+    /// 要求した向きのカメラ。開始のときはなければ別のカメラで始め、切り替え（`exact`）のときは nil を返す。
+    private static func cameraDevice(front: Bool, exact: Bool) -> AVCaptureDevice? {
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        let requested = devices.first { $0.position == (front ? .front : .back) }
+        return exact ? requested : requested ?? devices.first
+    }
+
+    /// 640×360 以上でいちばん小さい形式。なければ最大の形式。
+    private static func cameraFormat(_ device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
+        func size(_ format: AVCaptureDevice.Format) -> (Int32, Int32) {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return (dimensions.width, dimensions.height)
+        }
+        let large = formats.filter { size($0).0 >= 640 && size($0).1 >= 360 }
+        return large.min { size($0).0 * size($0).1 < size($1).0 * size($1).1 }
+            ?? formats.max { size($0).0 * size($0).1 < size($1).0 * size($1).1 }
+    }
+
+    func setCamera(_ on: Bool, front: Bool) async throws {
+        cameraRequest += 1
+        let request = cameraRequest
+        // 止めるときは待たずに送信を止める。
+        guard on else { stopCamera(); return }
+        guard videoEnabled, track != nil else { throw CallCameraError.unavailable }
+        guard let device = Self.cameraDevice(front: front, exact: cameraOn), let format = Self.cameraFormat(device) else {
+            throw CallCameraError.notFound
+        }
+        let source = cameraSource ?? factory.videoSource()
+        source.adaptOutputFormat(toWidth: 640, height: 360, fps: 15)
+        cameraSource = source
+        let capturer = self.capturer ?? RTCCameraVideoCapturer(delegate: source)
+        self.capturer = capturer
+        let cameraTrack = self.cameraTrack ?? factory.videoTrack(with: source, trackId: "zoo-camera")
+        self.cameraTrack = cameraTrack
+        let maxRate = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 15
+        let fps = max(1, min(15, Int(maxRate)))
+        // 起動中のカメラを切り替えるときも、同じ capturer で開き直す（キャプチャーの設定を差し替える）。
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            // キャプチャーのキューで呼ばれるため、MainActor の隔離を継承させない。
+            capturer.startCapture(with: device, format: format, fps: fps, completionHandler: { @Sendable error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+        // 起動を待つ間に止めた・別のカメラを選んだ・通話を終えたら、この結果は使わない。
+        guard request == cameraRequest, track != nil else { throw CancellationError() }
+        cameraOn = true
+        openedCameraFront = switch device.position {
+        case .front: true
+        case .back: false
+        default: nil
+        }
+        for (id, peer) in peers { attachLocalVideo(id, peer: peer) }
+        watchQuality()
+        videoChanged()
+    }
+
+    private func stopCamera(notify: Bool = true) {
+        cameraRequest += 1
+        qualityTask?.cancel(); qualityTask = nil
+        linkQuality = [:]; appliedLevels = [:]; encodingFailed = []
+        cpuLimited = false; cpuHoldUntil = 0; lastVideoPeerCount = -1
+        cameraTileQuality = nil
+        capturer?.stopCapture()
+        guard cameraOn else { return }
+        cameraOn = false
+        openedCameraFront = nil
+        for peer in peers.values { peer.video?.camera.sender.track = nil }
+        if notify { videoChanged() }
+    }
+
+    /// 送信の段階のポーリング（docs/calls.md「ポーリング」）。必要な理由: 送信側の統計は通知されない。
+    /// 頻度: 2 秒ごと、前の取得が終わる前には始めない。動く条件: カメラを送っている間。
+    /// 止まる条件: カメラを止めた・SFU に移った・退出した。サーバーへのリクエストは増えない。
+    private func watchQuality() {
+        guard qualityTask == nil else { return }
+        let epoch = generation
+        qualityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: CallVideoQuality.pollInterval) } catch { return }
+                guard let self, generation == epoch, cameraOn else { return }
+                await sampleQuality(epoch: epoch)
+            }
+        }
+    }
+
+    private func sampleQuality(epoch: UUID) async {
+        let connected = peers.filter { $0.value.video != nil && $0.value.connection.connectionState == .connected }
+        let now = ProcessInfo.processInfo.systemUptime
+        var changed: [String] = []
+        for (id, peer) in connected.sorted(by: { $0.key < $1.key }) {
+            let sample: CallLinkSample = await withCheckedContinuation { continuation in
+                peer.connection.statistics { report in
+                    // 候補のアドレスなどは読まず、送信の統計だけを数値にする。
+                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values, timestampUs: $0.timestamp_us) }
+                    continuation.resume(returning: CallLinkSample.read(entries, at: now * 1000))
+                }
+            }
+            guard !Task.isCancelled, generation == epoch, cameraOn, peers[id] === peer else { return }
+            var quality = linkQuality[id] ?? CallLinkQuality()
+            if quality.push(sample) != nil { changed.append(id) }
+            linkQuality[id] = quality
+        }
+        if connected.keys.contains(where: { linkQuality[$0]?.reading?.cpuLimited == true }) {
+            cpuHoldUntil = now + CallVideoQuality.cpuHold
+        }
+        let cpu = now < cpuHoldUntil
+        let count = videoPeerCount
+        let all = cpu != cpuLimited || count != lastVideoPeerCount
+        cpuLimited = cpu
+        lastVideoPeerCount = count
+        for (id, peer) in peers where peer.video != nil && (all || changed.contains(id) || encodingFailed.contains(id)) {
+            applyVideoEncoding(id, peer: peer)
+        }
+        // 止めた・再開した設定が通って、エンコードしている相手の数が 3 人の境目をまたいだら、新しい数で全員に
+        // かけ直す（数は記録する）
+        let after = videoPeerCount
+        lastVideoPeerCount = after
+        if (after >= CallVideoQuality.crowdPeers) != (count >= CallVideoQuality.crowdPeers) {
+            for (id, peer) in peers where peer.video != nil { applyVideoEncoding(id, peer: peer) }
+        }
+        let quality = CallVideoQuality.summarize(.camera, levels: connected.filter { !$0.value.cameraPaused }.keys.map { appliedLevels[$0] ?? .high })
+        if quality != cameraTileQuality {
+            cameraTileQuality = quality
+            videoChanged()
+        }
+    }
+
     func mute(_ muted: Bool) { track?.isEnabled = !muted }
 
     func speaker(_ enabled: Bool) throws {
@@ -490,6 +911,10 @@ final class NativeCallMedia: NSObject, CallMedia {
     }
 
     func close() {
+        stopCamera(notify: false)
+        capturer = nil; cameraSource = nil; cameraTrack = nil
+        videoObserver = nil
+        videoCapable = [:]; audioOnly = []; forcedOfferer = []
         generation = UUID()
         systemAudioActive = false
         waitingAudio.stop()

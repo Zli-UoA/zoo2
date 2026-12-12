@@ -1,0 +1,99 @@
+name: PR images
+# CI が撮った画像の成果物を、PR のコメントに貼る（docs/pr-images.md）。
+# 特権のあるトリガー（workflow_run・pull_request_target）では、既定ブランチの .github だけを checkout して実行する。
+# PR のコードは checkout も実行もしない。成果物は PR のコードが作ったデータとして、zip を読んで PNG を取り出すだけにする。
+on:
+  workflow_run:
+    # .github/pr-images.json の sources[].workflow と同じ一覧にする（pr-images.test.mjs が検査する）。
+    workflows:
+      - "CI Android"
+    types: [completed]
+  pull_request_target:
+    types: [closed]
+  pull_request:
+    paths:
+      - .github/pr-images.json
+      - .github/scripts/pr-images*.mjs
+      - .github/workflows/pr-images.yaml
+  schedule:
+    - cron: "41 18 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report images to remove without changing the branch or comments
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - run: node --test .github/scripts/pr-images.test.mjs
+
+  publish:
+    # fork の PR と、PR 以外の実行では何もしない。Dependabot の実行は読み取り専用のトークンなので、スクリプトが 403 を見て何もしない。
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      # 画像のブランチへの書き込みを、掃除（強制更新）も含めて直列にする。どの実行も取り消さない。
+      group: pr-images-branch
+      queue: max
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      # Never check out the PR head in this privileged workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const {publish} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-images.mjs`);
+            await publish({github, context, core});
+
+  cleanup:
+    if: github.event_name == 'pull_request_target' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pr-images-branch
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Never check out the PR head in this privileged workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        with:
+          script: |
+            const {cleanup} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-images.mjs`);
+            await cleanup({github, context, core, dryRun: process.env.DRY_RUN === 'true'});

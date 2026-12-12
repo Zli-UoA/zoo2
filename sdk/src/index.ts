@@ -1,11 +1,14 @@
 export { EVENT_TYPES, type EventType } from "./events.ts";
 export * from "./components.ts";
 import type { ComponentDocument, SelectOption } from "./components.ts";
+import { waitForShared } from "./abort.ts";
 export interface Credentials { access_token: string; refresh_token: string; expires_in?: number }
 export interface AppEvent { id: string; version: 1; type: string; actor_id: string | null; channel_id?: string | null; subject_user_id?: string | null; data: Record<string, unknown> }
 export interface Delivery { delivery_id: string; ack_token: string; event: AppEvent; attempt: number }
 export interface EventStore { has(id: string): Promise<boolean>; mark(id: string): Promise<void> }
 export interface Options { baseUrl: string; credentials: Credentials; saveCredentials?: (credentials: Credentials) => Promise<void>; fetch?: typeof fetch; eventStore?: EventStore }
+/** Use an access token supplied by the caller until it expires, without refreshing it. */
+export type StaticTokenOptions = Omit<Options, "credentials" | "saveCredentials"> & { accessToken: string };
 export class ZooError extends Error {
   readonly status: number;
   /** The error body returned by Zoo (for example `{error, code, current_epoch}`), if any. */
@@ -15,29 +18,36 @@ export class ZooError extends Error {
   get code(): string | undefined { const code = (this.body as { code?: unknown } | undefined)?.code; return typeof code === "string" ? code : undefined; }
 }
 export class ZooApp {
-  private credentials: Credentials;
+  private credentials: Omit<Credentials, "refresh_token"> & { refresh_token?: string };
   private refreshPromise: Promise<void> | undefined;
   private readonly fetcher: typeof fetch;
   private readonly base: string;
   private readonly seen = new Set<string>();
   private readonly inFlight = new Map<string, Promise<void>>();
-  private readonly options: Options;
-  constructor(options: Options) { this.options=options; this.base = options.baseUrl.replace(/\/$/, ""); this.credentials = options.credentials; this.fetcher = options.fetch ?? fetch; }
-  private async refresh() {
+  private readonly options: Options | StaticTokenOptions;
+  constructor(options: Options | StaticTokenOptions) {
+    this.options = options;
+    this.base = options.baseUrl.replace(/\/$/, "");
+    this.credentials = "accessToken" in options ? { access_token: options.accessToken } : options.credentials;
+    this.fetcher = options.fetch ?? fetch;
+  }
+  private async refresh(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     this.refreshPromise ??= (async () => {
       const response = await this.fetcher(`${this.base}/api/apps/oauth/token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token", refresh_token: this.credentials.refresh_token }) });
       if (!response.ok) throw new ZooError(response.status, "Could not refresh app credentials");
-      this.credentials = await response.json() as Credentials;
-      await this.options.saveCredentials?.(this.credentials);
+      const credentials = await response.json() as Credentials;
+      this.credentials = credentials;
+      if ("credentials" in this.options) await this.options.saveCredentials?.(credentials);
     })().finally(() => { this.refreshPromise = undefined; });
-    await this.refreshPromise;
+    await waitForShared(this.refreshPromise, signal);
   }
   async request<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//")) throw new Error("An API path is required");
     for (let attempt = 0; attempt < 3; attempt++) {
       const access = this.credentials.access_token;
       const response = await this.fetcher(`${this.base}/api/apps/v1${path}`, { method, signal, headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-      if (response.status === 401 && attempt < 2) { if (this.credentials.access_token === access) await this.refresh(); continue; }
+      if (response.status === 401 && attempt < 2 && "credentials" in this.options) { if (this.credentials.access_token === access) await this.refresh(signal); continue; }
       if (response.status === 429 && attempt < 2) { await delay(Math.min(60, Number(response.headers.get("retry-after")) || 1) * 1000, signal); continue; }
       const value: unknown = await response.json();
       if (!response.ok) throw new ZooError(response.status, typeof value === "object" && value && "error" in value ? String(value.error) : "Zoo API request failed", value);
@@ -46,7 +56,7 @@ export class ZooApp {
     }
     throw new Error("Zoo API retry limit reached");
   }
-  postMessage(input: { channel_id: string; content: string; parent_id?: string; id?: string; kind?: "message" | "emote"; broadcast?: boolean; metadata?: Record<string, unknown> }) { return this.request<{ id: string }>("POST", "/messages", { ...input, id: input.id ?? crypto.randomUUID() }); }
+  postMessage(input: { channel_id: string; content: string; parent_id?: string; id?: string; kind?: "message" | "emote"; broadcast?: boolean; metadata?: Record<string, unknown> }, signal?: AbortSignal) { return this.request<{ id: string }>("POST", "/messages", { ...input, id: input.id ?? crypto.randomUUID() }, signal); }
   updateMessage(id: string, content: string) { return this.request("PATCH", `/messages/${encodeURIComponent(id)}`, { content }); }
   deleteMessage(id: string) { return this.request("DELETE", `/messages/${encodeURIComponent(id)}`); }
   /** @deprecated Use {@link setComponents}. Accepts the legacy block list or Slack Block Kit (`{ blocks }`). */
@@ -104,7 +114,7 @@ export class ZooApp {
     for(let attempt=0;attempt<2;attempt++) {
       const access=this.credentials.access_token;
       const response = await this.fetcher(`${this.base}/api/apps/v1${path}`, { headers: { authorization: `Bearer ${access}` }, signal });
-      if (response.status === 401 && attempt===0) { if(this.credentials.access_token===access) await this.refresh(); continue; }
+      if (response.status === 401 && attempt===0 && "credentials" in this.options) { if(this.credentials.access_token===access) await this.refresh(signal); continue; }
       if (!response.ok) throw new ZooError(response.status, "Shape request failed");
       return response;
     }

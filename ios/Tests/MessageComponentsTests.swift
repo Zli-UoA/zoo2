@@ -125,16 +125,6 @@ struct MessageComponentsTests {
         #expect(content.unfurls[1].card?.title == "カード")
     }
 
-    @Test("押せない操作部品がある木にだけ、Web 版の案内を出す。リンクボタンは操作に数えない")
-    func disabledControls() throws {
-        func parse(_ components: [JSONValue]) throws -> [Component] { try #require(MessageComponents.parse(document(components))).components }
-        let link: JSONValue = .object(["type": .number(2), "style": .number(5), "label": .string("開く"), "url": .string("https://example.test")])
-        let button: JSONValue = .object(["type": .number(2), "label": .string("実行"), "custom_id": .string("go")])
-        #expect(!ComponentTreeView.hasDisabledControl(try parse([text("a"), .object(["type": .number(1), "components": .array([link])])])))
-        #expect(ComponentTreeView.hasDisabledControl(try parse([.object(["type": .number(1), "components": .array([link, button])])])))
-        #expect(ComponentTreeView.hasDisabledControl(try parse([.object(["type": .number(17), "components": .array([.object(["type": .number(18), "label": .string("l"), "component": .object(["type": .number(4), "custom_id": .string("t")])])])])])))
-    }
-
     @Test("カテゴリは件数を切り詰めず、dateTimePicker の UNIX 秒は端末のタイムゾーンの日時にする")
     func categoriesAndDateTime() throws {
         let names: [JSONValue] = (0..<250).map { .string("c\($0)") }

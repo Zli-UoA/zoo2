@@ -32,6 +32,8 @@ CREATE TABLE channels (
 );
 
 CREATE INDEX idx_channels_is_dm ON channels (is_dm);
+-- Slack の連携でプレースホルダが持つチャンネルの所有者を本人へ移すときに、所有者で引く
+CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
@@ -216,7 +218,8 @@ CREATE INDEX idx_messages_thread_channel_archived ON messages (channel_id, threa
 CREATE INDEX idx_messages_thread_idle ON messages (thread_activity_at, id)
   WHERE deleted_at IS NULL AND thread_archive_at IS NULL AND thread_activity_at IS NOT NULL;
 CREATE INDEX idx_message_reactions_message_id ON message_reactions (message_id);
-CREATE INDEX idx_message_reactions_user_id ON message_reactions (user_id);
+-- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
+CREATE INDEX message_reactions_user_message ON message_reactions (user_id, message_id);
 
 CREATE TABLE notifications (
   id text NOT NULL,
@@ -316,6 +319,10 @@ CREATE TABLE channel_read_states (
 
 CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
+
+-- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
+CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
+  WHERE deleted_at IS NULL;
 
 CREATE TABLE push_subscriptions (
   id text NOT NULL PRIMARY KEY,
@@ -627,6 +634,7 @@ END $$;
 CREATE TRIGGER app_lifecycle AFTER UPDATE ON apps FOR EACH ROW EXECUTE FUNCTION enqueue_app_lifecycle();
 
 ALTER TABLE messages ADD COLUMN app_origin_id text REFERENCES apps(id);
+ALTER TABLE messages ADD COLUMN mcp_app_name varchar(80);
 
 -- Extended event sources, resource state and delivery authorization.
 CREATE TABLE app_event_types(name text PRIMARY KEY, required_scope text, audience text NOT NULL);
@@ -906,7 +914,7 @@ CREATE TABLE conversation_views(user_id text NOT NULL REFERENCES users(id),chann
 CREATE TABLE channel_pins(channel_id text NOT NULL REFERENCES channels(id),item_type text NOT NULL CHECK(item_type IN('message','file')),item_id text NOT NULL,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(channel_id,item_type,item_id));
 CREATE TABLE saved_items(user_id text NOT NULL REFERENCES users(id),item_type text NOT NULL CHECK(item_type IN('message','channel','file')),item_id text NOT NULL,channel_id text REFERENCES channels(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(user_id,item_type,item_id));
 CREATE TABLE workspace_emojis(width integer,height integer,image_id text,name text PRIMARY KEY,url text NOT NULL,created_by text NOT NULL REFERENCES users(id),updated_at timestamptz NOT NULL DEFAULT now(),category text NOT NULL DEFAULT '',aliases jsonb NOT NULL DEFAULT '[]'::jsonb);
-CREATE TABLE workspace_settings(id text PRIMARY KEY CHECK(id='workspace'),name text NOT NULL DEFAULT 'Zoo',preferences text NOT NULL DEFAULT '{}',profile_fields text NOT NULL DEFAULT '[]');
+CREATE TABLE workspace_settings(id text PRIMARY KEY CHECK(id='workspace'),name text NOT NULL DEFAULT 'Zoo',preferences text NOT NULL DEFAULT '{}',profile_fields text NOT NULL DEFAULT '[]',theme_topics jsonb NOT NULL DEFAULT '[]');
 INSERT INTO workspace_settings(id) VALUES('workspace');
 CREATE TABLE usergroups(id text PRIMARY KEY,name text NOT NULL,handle text NOT NULL UNIQUE,description text NOT NULL DEFAULT '',active boolean NOT NULL DEFAULT true,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE usergroup_members(group_id text NOT NULL REFERENCES usergroups(id),user_id text NOT NULL REFERENCES users(id),PRIMARY KEY(group_id,user_id));
@@ -1503,6 +1511,13 @@ CREATE TABLE call_presence (
   -- The LiveKit identity of this assignment ('{session_id}.{n}', new for each assignment). The departure
   -- worker removes exactly this identity, so a late removal never matches a later assignment's connection.
   livekit_identity text,
+  -- The client can send and receive camera and screen video in mesh rooms (docs/calls.md). Peers add
+  -- video m-lines only when both sides can. iOS, Android and older web clients never set it.
+  video_capable boolean NOT NULL DEFAULT false,
+  -- The participant is sending camera video or sharing a screen. Only mesh rooms carry video, so the
+  -- switch to SFU clears both and update_state keeps them false in SFU rooms.
+  is_video_on boolean NOT NULL DEFAULT false,
+  is_screen_sharing boolean NOT NULL DEFAULT false,
   PRIMARY KEY (channel_id, session_id),
   CONSTRAINT call_presence_channel_id_fkey
     FOREIGN KEY (channel_id) REFERENCES channels (id)
@@ -2068,6 +2083,10 @@ CREATE TABLE slack_channels (
   slack_channel_id text NOT NULL,
   channel_id text NOT NULL,
   last_ts text,
+  -- Slack でチャンネルを作った人の Slack ID。取り込みで作ったチャンネル (slack_import_kind='created') の所有者
+  -- (channels.created_user_id) を、この人の Zoo ユーザー (未連携ならプレースホルダ) にそろえる。
+  -- NULL はまだ分からない (この列より前の取り込み)。同期が conversations.info で取り直して埋める
+  creator_slack_user_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (team_id, slack_channel_id),
@@ -2509,6 +2528,30 @@ UNION ALL
 SELECT width,height,image_id,name,url,created_by,updated_at,category,aliases FROM workspace_emojis
 WHERE NOT EXISTS(SELECT 1 FROM shared_emoji_source WHERE id='workspace' AND url IS NOT NULL);
 
+-- 連携した人のプレースホルダの投稿などを本人へ移す待ち行列 (slack::link::run_moves)。連携と同じ
+-- トランザクションで入れ、移し終えたら消す。行があるのは、移し終えていない連携だけ
+CREATE TABLE slack_link_moves (
+  team_id text NOT NULL,
+  slack_user_id text NOT NULL,
+  user_id text NOT NULL,
+  -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
+  linked_at timestamptz NOT NULL DEFAULT now(),
+  -- 連携した時点で、プレースホルダが参加していたチャンネルの同期カーソル ({"<channels.id>": "<last_ts>" か null})。
+  -- 新しく参加するチャンネルの既読の位置にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
+  cursors jsonb,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  lease_until timestamptz,
+  attempts integer NOT NULL DEFAULT 0,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (team_id, slack_user_id),
+  CONSTRAINT slack_link_moves_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX idx_slack_link_moves_user_id ON slack_link_moves (user_id);
+
 -- 各ユーザーによる Slack アカウントの連携 (#291)
 -- ユーザートークンは AES-256-GCM で暗号化して保存する。Electric の Shape には載せない。
 CREATE TABLE slack_user_links (
@@ -2530,7 +2573,8 @@ CREATE TABLE slack_user_links (
 
 -- Slack アカウント連携の付け替え (slack::link::move_content) は、プレースホルダの投稿・添付を
 -- 投稿者で引き、Home の返信先も付け替える。連携済みユーザーごとに投稿テーブルを全件走査しないよう、インデックスを足す。
-CREATE INDEX idx_messages_user_id ON messages (user_id);
+-- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
+CREATE INDEX messages_user_id_id ON messages (user_id, id);
 CREATE INDEX idx_slack_files_uploader_id ON slack_files (uploader_id);
 CREATE INDEX idx_home_posts_reply_user_id ON home_posts (reply_user_id) WHERE reply_user_id IS NOT NULL;
 -- Display read models, atomically cached for Electric replication.
@@ -2802,14 +2846,42 @@ $$;
 -- One item per transaction: no workspace-wide gate and no multi-message lock
 -- order to invert with old backends. Busy rows are retried on a later pass.
 CREATE FUNCTION refresh_next_display() RETURNS boolean LANGUAGE plpgsql SET jit=off AS $$
-DECLARE job record;
+-- 1回の呼び出しで、新規の行 (attempts=0) を最大32行、最初の行から約50ms以内に始められる分だけ
+-- 1トランザクションで投影する。再試行の行 (attempts>0) は、呼び出し側が行ごとに広げた
+-- statement_timeout で動くため、必ず単独で (ループで最初に取得した行として) 処理し、
+-- 新規の行とは混ぜない。先頭の行が編集中でスキップされた場合も、後続の再試行の行は次の呼び出しに回す。
+-- 50ms は GUC zoo.display_refresh_budget_ms で上書きできる (テスト用)。
+-- 表示名の変更などで同じ投稿者の全投稿を書き直すとき、行ごとに別トランザクションにすると、
+-- Electric が行ごとに別の更新として配信し、購読側の要求数が行数に比例して増える。
+-- ロックの保持は、この呼び出しの間に限る (呼び出し側の statement_timeout が上限)。
+DECLARE job record; i integer; started timestamptz := clock_timestamp(); processed integer := 0; fetched integer := 0;
+  skipped_kinds text[] := '{}'; skipped_targets text[] := '{}'; skipped_generations bigint[] := '{}';
+  budget interval := COALESCE(NULLIF(current_setting('zoo.display_refresh_budget_ms',true),'')::integer,50) * interval '1 millisecond';
 BEGIN
   FOR job IN SELECT * FROM display_refresh_queue WHERE kind IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 32 FOR UPDATE SKIP LOCKED LOOP
+    -- 再試行の行は、先頭に取得した行でなければ (処理できたかに関わらず) 次の呼び出しに回す。
+    IF fetched>0 AND job.attempts>0 THEN
+      IF processed=0 AND cardinality(skipped_targets)>0 THEN
+        -- 先頭の行が編集中で飛ばされ、何も処理できなかった。飛ばした行を短く延期して、次の呼び出しが
+        -- この再試行の行を (自分の attempts のタイムアウトで) 先頭として予約できるようにする。
+        FOR i IN 1..cardinality(skipped_targets) LOOP
+          UPDATE display_refresh_queue SET retry_at=clock_timestamp()+interval '500 milliseconds'
+            WHERE kind=skipped_kinds[i] AND target=skipped_targets[i] AND generation=skipped_generations[i];
+        END LOOP;
+        RETURN true;
+      END IF;
+      EXIT;
+    END IF;
+    EXIT WHEN processed>0 AND clock_timestamp()-started>budget;
+    fetched := fetched+1;
     BEGIN
     IF job.kind='message' THEN
       IF EXISTS(SELECT 1 FROM messages WHERE id=job.target) THEN
         PERFORM 1 FROM messages WHERE id=job.target FOR NO KEY UPDATE SKIP LOCKED;
-        IF NOT FOUND THEN CONTINUE; END IF;
+        IF NOT FOUND THEN
+          skipped_kinds := skipped_kinds||job.kind; skipped_targets := skipped_targets||job.target; skipped_generations := skipped_generations||job.generation;
+          CONTINUE;
+        END IF;
         PERFORM set_config('zoo.display_refresh','metadata',true);
         PERFORM refresh_message_display(job.target);
         PERFORM set_config('zoo.display_refresh','',true);
@@ -2817,20 +2889,26 @@ BEGIN
     ELSE
       IF EXISTS(SELECT 1 FROM notification_events WHERE id=job.target) THEN
         PERFORM 1 FROM notification_events WHERE id=job.target FOR NO KEY UPDATE SKIP LOCKED;
-        IF NOT FOUND THEN CONTINUE; END IF;
+        IF NOT FOUND THEN
+          skipped_kinds := skipped_kinds||job.kind; skipped_targets := skipped_targets||job.target; skipped_generations := skipped_generations||job.generation;
+          CONTINUE;
+        END IF;
         PERFORM refresh_notification_display(job.target);
       END IF;
     END IF;
     DELETE FROM display_refresh_queue WHERE kind=job.kind AND target=job.target AND generation=job.generation;
+    processed := processed+1;
+    EXIT WHEN job.attempts>0;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
       UPDATE display_refresh_queue SET attempts=attempts+1,
         retry_at=clock_timestamp()+LEAST(60,power(2,LEAST(job.attempts,6))) * interval '1 second'
         WHERE kind=job.kind AND target=job.target AND generation=job.generation;
       RAISE WARNING 'Display row %/% deferred (SQLSTATE %)',job.kind,job.target,SQLSTATE;
+      -- 時間切れの後に続けても同じ予算を使い切るため、ここまでの成果を確定して終える。
+      RETURN true;
     END;
-    RETURN true;
   END LOOP;
-  RETURN false;
+  RETURN processed>0;
 END;
 $$;
 
@@ -2847,17 +2925,31 @@ CREATE FUNCTION enqueue_emoji_display_scopes(changes jsonb) RETURNS void LANGUAG
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text)
+CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
 RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
-  SELECT 'message'::text,m.id FROM messages m WHERE
-    (scope_kind='user_messages' AND (m.user_id=scope_target OR EXISTS (
-      SELECT 1 FROM message_reactions r WHERE r.message_id=m.id AND r.user_id=scope_target))) OR
-    (scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
-      SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))) OR
-    (scope_kind='emoji_image' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)) OR
-    (scope_kind='actor' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target))
+  -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
+  -- リアクション側は投稿IDごとに索引を引き直すため、同じ投稿に絵文字が多くても読む行数は batch 行で済む。
+  SELECT 'message'::text,t.id FROM (
+    (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
+      ORDER BY m.id LIMIT batch)
+    UNION
+    (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>after_id
+         ORDER BY x.message_id LIMIT 1),1 WHERE scope_kind='user_messages'
+       UNION ALL
+       SELECT (SELECT x.message_id FROM message_reactions x WHERE x.user_id=scope_target AND x.message_id>r.id
+         ORDER BY x.message_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL)
+  ) t
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
+      SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji_image' AND EXISTS (
+      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)
+  UNION ALL
+  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='actor' AND EXISTS (
+      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target)
   UNION ALL
   SELECT 'notification',n.id FROM notification_events n WHERE n.source='channel' AND (
     (scope_kind='user_notifications' AND n.actor_id=scope_target) OR
@@ -2871,7 +2963,7 @@ BEGIN
     WHERE kind NOT IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
-  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target)
+  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target,job.cursor_id,128)
     WHERE row_id>job.cursor_id ORDER BY row_id LIMIT 128 LOOP
     INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
     last_id := item.row_id;
@@ -5204,3 +5296,46 @@ WHERE origin_verified AND deleted_at IS NULL AND audience_hidden
   AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
   AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
     OR origin_unlisted_at=updated_at AND visibility='public');
+
+CREATE TABLE mcp_oauth_clients (
+  id text PRIMARY KEY,
+  redirect_uris text NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE mcp_oauth_grants (
+  code_hash text PRIMARY KEY,
+  client_id text NOT NULL REFERENCES mcp_oauth_clients(id),
+  user_id text NOT NULL REFERENCES users(id),
+  redirect_uri text NOT NULL,
+  code_challenge text NOT NULL,
+  resource text NOT NULL,
+  scopes text NOT NULL,
+  code_expires_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  used_at timestamptz,
+  revoked_at timestamptz,
+  rotations integer NOT NULL DEFAULT 0
+);
+CREATE INDEX mcp_oauth_grants_client ON mcp_oauth_grants(client_id);
+CREATE INDEX mcp_oauth_grants_user ON mcp_oauth_grants(user_id);
+CREATE TABLE mcp_oauth_credentials (
+  access_hash text PRIMARY KEY,
+  refresh_hash text UNIQUE NOT NULL,
+  grant_hash text NOT NULL REFERENCES mcp_oauth_grants(code_hash),
+  expires_at timestamptz NOT NULL,
+  rotated_at timestamptz
+);
+CREATE INDEX mcp_oauth_credentials_grant ON mcp_oauth_credentials(grant_hash);
+
+ALTER TABLE mcp_oauth_clients ADD COLUMN display_name varchar(80) NOT NULL DEFAULT 'MCP';
+ALTER TABLE mcp_oauth_credentials ADD COLUMN retain_until timestamptz NOT NULL DEFAULT (now() + interval '30 days');
+CREATE INDEX mcp_oauth_credentials_expiry ON mcp_oauth_credentials(retain_until, access_hash);
+CREATE INDEX mcp_oauth_grants_expiry ON mcp_oauth_grants(expires_at, code_hash);
+CREATE INDEX mcp_oauth_clients_expiry ON mcp_oauth_clients(expires_at, id);
+ALTER TABLE mcp_oauth_clients ADD COLUMN allows_refresh boolean NOT NULL DEFAULT false;
+ALTER TABLE mcp_oauth_credentials ALTER COLUMN refresh_hash DROP NOT NULL;
+CREATE TABLE mcp_oauth_registration_capacity (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
+);
+INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;

@@ -5,6 +5,7 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -70,6 +71,22 @@ class PhoneController(
     private val saveAudioProcessing: (CallAudioProcessing) -> Unit = {},
     /** 高品質の AI ノイズ除去の取得元。null なら高品質は使えず、選んでも軽量で代わりをする。 */
     val deepFilter: DeepFilterSource? = null,
+    /**
+     * 入室から最初の相手とつながるまでの計測（`call_connect`）を送る。送信は呼び出し側で行い、通話の処理を待たせない。
+     * 送る値に IP・ユーザー ID・session ID は入れない。
+     */
+    private val reportCallConnect: (CallConnectReport) -> Unit = {},
+    /**
+     * 通話の映像（docs/calls.md「ビデオと画面共有」）を受けられる端末か。通話の申告（`video=1`）と、
+     * エンジンへの `rtc.start` の `video` に同じ値を使う（stream も同じ値で申告すること）。
+     */
+    val videoSupported: Boolean = false,
+    /** カメラを送れる端末か（カメラがある）。 */
+    val cameraSupported: Boolean = false,
+    /** カメラを使う前の準備（権限の要求）。拒否されたら例外にする。 */
+    private val prepareCamera: suspend () -> Unit = {},
+    /** 映像タイルの文言（WebView には翻訳がない）。キーは `video.ts` の `parseVideoLabels`。 */
+    private val videoLabels: () -> Row = { obj() },
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -104,6 +121,33 @@ class PhoneController(
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
+    /** この通話で映像を送受信できる（エンジンの検査が通った）。 */
+    var videoAvailable by mutableStateOf(false); private set
+    /** SFU の部屋（映像を送れない。docs/calls-sfu.md）。 */
+    var sfuRoom by mutableStateOf(false); private set
+    var cameraOn by mutableStateOf(false); private set
+    /** 使うカメラ。"user"（前面）か "environment"（背面）。 */
+    var cameraFacing by mutableStateOf("user"); private set
+    /** 前面・背面を切り替えられるか（エンジンが数えたカメラが 2 台以上で、切り替えに失敗していない）。分からないうちは true。 */
+    var cameraSwitchable by mutableStateOf(true); private set
+    /** 直前のカメラの操作でエンジンが報告した向き（`camera_facing`）。 */
+    private var reportedFacing: String? = null
+    var cameraBusy by mutableStateOf(false); private set
+    /** カメラを開始・切り替えできなかった（権限の拒否を含む）。 */
+    var cameraError by mutableStateOf(false); private set
+    /** 表示している相手の映像の数（エンジンが描いている映像タイル）。 */
+    var remoteVideoTiles by mutableStateOf(0); private set
+    /** 映像の面（エンジンの WebView）を通話画面に出すか。 */
+    val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
+    private val cameraLock = Mutex()
+    private var cameraPending = 0
+    /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
+    private var cameraStops = 0
+    private var cameraStopJob: Job? = null
+    /** 止めたことを確かめられずにオンの表示にした。サーバーの is_video_on はまだ送っていない（false のまま）。 */
+    private var cameraOnUnsent = false
+    private var callStateJob: Job? = null
+    private var callStateSending = false
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
     var audioProcessing by mutableStateOf(initialAudioProcessing); private set
     /**
@@ -147,6 +191,11 @@ class PhoneController(
     private var setupExpiry: Job? = null
     private var inviteExpiry: Job? = null
     private val seenInvites = linkedSetOf<String>()
+    private val connectClock = heartbeatClock.markNow()
+    /** 入室から最初の相手とつながるまでの計測。1 入室につき 1 回だけ送る（Web の `connect-timing.ts` と同じ決まり）。 */
+    private val connectTimer = CallConnectTimer { connectClock.elapsedNow().inWholeMilliseconds }
+    /** 音声エンジンが知らせた、相手ごとの最初の経路の candidate の種類。キーは session ID。 */
+    private val peerCandidates = mutableMapOf<String, CompletableDeferred<String>>()
     private fun data(value: JsonElement) = value.jsonObject["data"]?.jsonObject ?: error("Invalid phone response")
     private suspend fun api(path: String, method: String = "GET", body: Row? = null) = withTimeout(15_000) { request(path, method, body) }
     private fun path(id: String) = "/api/sip/lines/${id.encodeURLPathPart()}"
@@ -307,6 +356,7 @@ class PhoneController(
         if (!lifetime.isActive || call != null || busy) return
         val next = PhoneCall(uuid(), kind, channelId, label, if (kind == "dm") "dialing" else "connecting", peerUserId = peerUserId)
         call = next; val epoch = ++callEpoch
+        connectTimer.start()
         operation(epoch) {
             prepare(); if (epoch != callEpoch) return@operation
             telecom.outgoing(next); telecom.startAudio(next.id)
@@ -316,7 +366,7 @@ class PhoneController(
     fun answer() {
         val next = call?.takeIf { it.status == "incoming" } ?: return
         if (busy) return
-        if (next.kind != "sip") answeringInvite = invite?.text("id")
+        if (next.kind != "sip") { answeringInvite = invite?.text("id"); connectTimer.start() }
         val epoch = callEpoch
         operation(epoch) {
             prepare()
@@ -349,6 +399,7 @@ class PhoneController(
         setupExpiry = scope.launch {
             delay(45_000)
             if (epoch == callEpoch && call?.status != "active") {
+                connectFailed()
                 hangup()
                 if (next.kind == "channel") error = true
             }
@@ -363,6 +414,10 @@ class PhoneController(
                         early.add(event to value); return@stream
                     }
                     if (event == "room_state" && dm == null) {
+                        connectTimer.roomState(
+                            value["participants"]?.rows().orEmpty().count { it.text("session_id") != session },
+                            if (value.text("mode") == "sfu") "sfu" else "mesh",
+                        )
                         roomConnected = true
                         val presenceStarted = heartbeatClock.markNow()
                         val engine = media(next.kind) { type, payload ->
@@ -373,22 +428,37 @@ class PhoneController(
                                 // 接続待ちに受けた設定を、マイクの取得後に反映できなかった（audio.processing は成功を返している）
                                 "audio_processing_failed" -> audioProcessingFailedNow()
                                 "ended" -> hangup()
-                                "failed" -> { hangup(); error = true }
+                                "failed" -> { connectFailed(); hangup(); error = true }
+                                "media_ready" -> connectTimer.media()
+                                "peer_candidate" -> peerCandidate(payload.text("session_id")).complete(callCandidateType(payload.text("candidate_type")))
                                 "peer_state" -> {
                                     val id = payload.text("session_id")
                                     if (participants.any { it.text("session_id") == id }) {
-                                        peerStates = peerStates + (id to payload.text("state"))
+                                        val state = payload.text("state")
+                                        peerStates = peerStates + (id to state)
+                                        // 相手 1 人の失敗では計測を終えない（ほかの相手とつながれば、その時間を送る）
+                                        if (state == "connected") peerConnected(id)
                                     }
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
+                                "video_available" -> videoAvailable = payload.flag("available")
+                                "video_tiles" -> remoteVideoTiles = (payload["remote"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+                                // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
+                                "camera_ended" -> cameraStopped(next.target, session, epoch)
+                                // 実際に開いたカメラの向き（要求と違うことがある。次の切り替えはこの反対を要求する）
+                                "camera_switchable" -> cameraSwitchable = payload.flag("switchable")
+                                // 自分の映像の右上の切り替えボタン（エンジンの WebView が描く）。操作中は受け付けない
+                                "camera_switch_request" -> if (!cameraBusy) switchCamera()
+                                "camera_facing" -> payload.text("facing").takeIf { it == "user" || it == "environment" }?.let { reportedFacing = it; cameraFacing = it }
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
                             }
                         }
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
-                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
-                            "audio_processing" to engineAudioProcessing().toRow()))
+                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"), "ice_recovery" to true,
+                            "audio_processing" to engineAudioProcessing().toRow(),
+                            "video" to videoSupported, "video_labels" to videoLabels()))
                         if (epoch != callEpoch) return@stream
                         if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
                         if (next.kind == "channel") {
@@ -404,11 +474,12 @@ class PhoneController(
                     }
                     early.clear()
                 }
-                if (epoch == callEpoch) { hangup(); error = true }
-            } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { hangup(); error = true } }
+                if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
+            } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { connectFailed(); hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 if (epoch == callEpoch) {
+                    connectFailed()
                     roomFull = next.kind == "channel" && !roomConnected && failure is ApiException && failure.status == 409
                     hangup()
                     error = true
@@ -422,9 +493,15 @@ class PhoneController(
             "room_state" -> {
                 participants = value["participants"]?.rows().orEmpty()
                 roomCapacity = value["max_participants"]?.jsonPrimitive?.intOrNull ?: 6
+                sfuRoom = value.text("mode") == "sfu"
             }
-            "mode_changed" -> value["max_participants"]?.jsonPrimitive?.intOrNull?.let {
-                roomCapacity = it
+            "mode_changed" -> {
+                // SFU の部屋では映像を送らない。サーバーは切り替えと同時に映像の状態を false にする
+                sfuRoom = value.text("mode") == "sfu"
+                if (sfuRoom && cameraOn) cameraOn = false
+                // つながる前に SFU へ切り替わった入室は送らない（つながった後なら、送り済みなので何もしない）
+                if (value.text("mode") == "sfu") connectTimer.cancel()
+                value["max_participants"]?.jsonPrimitive?.intOrNull?.let { roomCapacity = it }
             }
             "participant_joined", "participant_updated" -> (value["participant"] as? JsonObject)?.let { participant ->
                 participants = participants.filterNot { it.text("session_id") == participant.text("session_id") } + participant
@@ -536,11 +613,11 @@ class PhoneController(
                 }
             }
         } catch (_: TimeoutCancellationException) {
-            if (epoch == callEpoch) { hangup(); error = true }
+            if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            if (epoch == callEpoch) { hangup(); error = true }
+            if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
         }
     }
     private fun signal(channel: String, session: String, epoch: Int, payload: Row) {
@@ -559,9 +636,9 @@ class PhoneController(
                         delay(200L * attempt)
                     }
                 }
-            } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
+            } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { connectFailed(); hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
+            catch (_: Exception) { if (!advisory && epoch == callEpoch) { connectFailed(); hangup(); error = true } }
         }
     }
     /** The media engine delegates authenticated SFU requests here (docs/calls-sfu.md). */
@@ -590,9 +667,9 @@ class PhoneController(
         busy = true; clearError()
         scope.launch {
             try { if (epoch == callEpoch) block() }
-            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) finishFailedCall(); error = true } }
+            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) { connectFailed(); finishFailedCall() }; error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { finishFailedCall(); if (sipCall) disconnectSip() }; error = true } }
+            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { connectFailed(); finishFailedCall(); if (sipCall) disconnectSip() }; error = true } }
             finally { if (epoch == callEpoch) busy = false }
         }
     }
@@ -607,6 +684,159 @@ class PhoneController(
             }
         }
         finishCall()
+    }
+    /**
+     * カメラのオン・オフと切り替え（docs/calls.md「ビデオと画面共有」）。1 本の直列の処理で順に行い、
+     * エンジンが送信を切り替えたあとで `POST /call/state` の `is_video_on` を送る。mesh の部屋だけ。
+     */
+    fun setCamera(on: Boolean, facing: String = cameraFacing) {
+        // オフは直列の処理を待たずに止める（初回を含めて 2 回まで試す）
+        if (!on) { stopCamera(); return }
+        val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
+        val engine = dm ?: return
+        val session = sessionId ?: return
+        if (on && (!videoAvailable || !cameraSupported || sfuRoom)) return
+        val face = if (facing == "environment") "environment" else "user"
+        val epoch = callEpoch
+        val stops = cameraStops
+        cameraError = false
+        cameraPending++; cameraBusy = true
+        scope.launch {
+            try {
+                cameraLock.withLock {
+                    if (epoch != callEpoch || stops != cameraStops) return@withLock
+                    var sent = false
+                    try {
+                        if (on) prepareCamera()
+                        if (epoch != callEpoch || stops != cameraStops) return@withLock
+                        sent = true
+                        reportedFacing = null
+                        engine.command("video.camera", obj("on" to on, "facing" to face))
+                        // 待つ間に利用者が止めた（stopCamera）。エンジンは開きかけの要求も取り消している
+                        if (epoch != callEpoch || stops != cameraStops) return@withLock
+                        if (on && reportedFacing == null) cameraFacing = face
+                        // 止めたか確かめられずにオンの表示にしていたら、開けた時点で is_video_on = true を送る
+                        if (cameraOn != on || cameraOnUnsent) { cameraOn = on; cameraOnUnsent = false; sendVideoState(current.target, session, epoch) }
+                    } catch (cancel: CancellationException) {
+                        // 応答の 15 秒の制限（PhoneWebView）は CancellationException の派生。エンジンの処理は続いているので、失敗として扱う
+                        if (cancel !is TimeoutCancellationException) throw cancel
+                        if (stops == cameraStops) cameraFailed(engine, on, sent, current.target, session, epoch)
+                    } catch (_: Exception) { if (stops == cameraStops) cameraFailed(engine, on, sent, current.target, session, epoch) }
+                }
+            } finally {
+                if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
+            }
+        }
+    }
+    /**
+     * カメラの操作が失敗・タイムアウトしたとき。エンジンは前のカメラも止めている。タイムアウトでは
+     * エンジンがまだカメラを開いている途中のことがあるので、オフの指示で開きかけの要求も無効にする
+     * （オフはエンジンのキューを待たずに返る）。
+     */
+    private suspend fun cameraFailed(engine: PhoneMedia, on: Boolean, sent: Boolean, channel: String, session: String, epoch: Int) {
+        if (epoch != callEpoch) return
+        // 権限の拒否などでエンジンへ送る前に失敗したときは、取り消すものがない
+        val stopped = !sent || stopEngineCamera(engine)
+        if (epoch != callEpoch) return
+        // オフにできたか確かめられないときは、オンの表示にする（撮影が続いているかもしれないので、もう一度押して
+        // オフにできる。エンジンが止めれば camera_ended でオフになる）。初回の開始では is_video_on は送らない
+        if (!stopped) {
+            if (!cameraOn) { cameraOn = true; cameraOnUnsent = true }
+            return
+        }
+        // SFU へ移ったために無効になった要求は、失敗として表示しない
+        if (on && !sfuRoom) cameraError = true
+        if (cameraOn) { cameraOn = false; sendVideoState(channel, session, epoch) }
+    }
+    /** エンジンのカメラを止める（開きかけの要求も無効にする）。2 回まで試し、止めた応答を受けたら true。 */
+    private suspend fun stopEngineCamera(engine: PhoneMedia): Boolean {
+        repeat(2) {
+            try { engine.command("video.camera", obj("on" to false)); return true }
+            catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel }
+            catch (_: Exception) {}
+        }
+        return false
+    }
+    /** オン、または開始・切り替えの途中ならすぐに止める。止まっていればオンにする。 */
+    fun toggleCamera() { if (cameraOn || cameraBusy) stopCamera() else setCamera(true) }
+    /**
+     * カメラをすぐに止める（docs/calls.md「止まる条件」）。開始・切り替えの途中でも、直列の処理を待たずに
+     * エンジンへオフを送る（エンジンのオフはキューを待たず、開きかけの要求も取り消す）。止める要求は 1 件に
+     * まとめ、応答を待つ間は操作中（cameraBusy）にして切り替えを受け付けない。止めた応答を受けられなければ、
+     * オンの表示にする（撮影が続いているかもしれないので、もう一度押して止められる。エンジンが止めれば
+     * camera_ended でオフになる）。
+     */
+    fun stopCamera() {
+        val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
+        val engine = dm ?: return
+        val session = sessionId ?: return
+        if (cameraStopJob?.isActive == true) return
+        val epoch = callEpoch
+        cameraStops++
+        cameraError = false
+        cameraPending++; cameraBusy = true
+        cameraStopJob = scope.launch {
+            try {
+                val stopped = stopEngineCamera(engine)
+                if (epoch != callEpoch) return@launch
+                if (!stopped) {
+                    // 撮影が続いているかもしれないので、オンの表示にしてもう一度止められるようにする
+                    if (!cameraOn) { cameraOn = true; cameraOnUnsent = true }
+                    return@launch
+                }
+                cameraOnUnsent = false
+                if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
+            } finally {
+                if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
+            }
+        }
+    }
+    /** アプリがバックグラウンドに移った。Android がカメラを止めるのを待たず、こちらから止める。 */
+    fun stopCameraInBackground() { if (cameraOn || cameraBusy) stopCamera() }
+    fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
+    fun clearCameraError() { cameraError = false }
+    private fun cameraStopped(channel: String, session: String, epoch: Int) {
+        if (epoch != callEpoch || !cameraOn) return
+        cameraOnUnsent = false
+        cameraOn = false
+        sendVideoState(channel, session, epoch)
+    }
+    /**
+     * 自分のミュートと映像の状態をサーバーへ送る（`POST /call/state`）。ミュートとカメラで 1 本の経路を使い、
+     * 送るたびに最新の値を読む。送っている間に値が変わったら、送り終えてから最新の値を送り直す
+     * （古い値の要求が新しい値を上書きしないよう、要求は重ねない）。失敗・タイムアウトでは 10 秒ごとに送り直す
+     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。
+     */
+    private fun sendCallState(channel: String, session: String, epoch: Int) {
+        if (callStateSending && callStateJob?.isActive == true) return
+        callStateJob?.cancel()
+        callStateJob = scope.launch {
+            while (epoch == callEpoch) {
+                val muted = call?.muted ?: false
+                val video = sentVideo()
+                try {
+                    callStateSending = true
+                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST",
+                        obj("session_id" to session, "is_muted" to muted, "is_video_on" to video))
+                } catch (cancel: CancellationException) {
+                    // api() の 15 秒の制限は送り直す。通話の終了によるキャンセルはここで止める
+                    if (cancel !is TimeoutCancellationException) throw cancel
+                    callStateSending = false; delay(10_000); continue
+                } catch (_: Exception) {
+                    callStateSending = false; delay(10_000); continue
+                } finally { callStateSending = false }
+                if (muted == (call?.muted ?: false) && video == sentVideo()) return@launch
+            }
+        }
+    }
+    /** サーバーと相手に知らせる映像の状態。止めたか確かめられずにオンの表示にしただけなら、送らない（オフのまま）。 */
+    private fun sentVideo() = cameraOn && !cameraOnUnsent
+    private fun sendVideoState(channel: String, session: String, epoch: Int) {
+        val value = sentVideo()
+        participants = participants.map { participant ->
+            if (participant.text("session_id") == session) JsonObject(participant + obj("is_video_on" to value)) else participant
+        }
+        sendCallState(channel, session, epoch)
     }
     /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
     fun watchDiagnostics(on: Boolean) {
@@ -656,8 +886,27 @@ class PhoneController(
         val value = (payload["level"] as? JsonPrimitive)?.floatOrNull ?: return
         if (value.isFinite()) remoteAudioLevel = value.coerceIn(0f, 1f)
     }
+    private fun peerCandidate(id: String) = peerCandidates.getOrPut(id) { CompletableDeferred() }
+    /** 最初の相手と `connected` になった。経路の種類はエンジンの `peer_candidate` を少し待ってから足す（来なければ `unknown`）。 */
+    private fun peerConnected(id: String) {
+        val report = connectTimer.connected() ?: return
+        val candidate = peerCandidate(id)
+        scope.launch {
+            val type = withTimeoutOrNull(5_000) { candidate.await() } ?: "unknown"
+            sendCallConnect(report.copy(candidateType = type))
+        }
+    }
+    /** 通話全体が、つながる前に失敗して終わる（hangup の前に呼ぶ。つながった後や送らない入室では何もしない）。 */
+    private fun connectFailed() { connectTimer.failed()?.let(::sendCallConnect) }
+    private fun sendCallConnect(report: CallConnectReport) {
+        // 計測の送信は補助なので、失敗しても通話は続ける。
+        try { reportCallConnect(report) } catch (_: Exception) {}
+    }
     private fun finishCall() {
         val previous = call
+        // つながる前に抜けた。失敗を先に送っていれば何もしない。
+        connectTimer.abandon()?.let(::sendCallConnect)
+        peerCandidates.clear()
         remoteAudioLevel = 0f
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
@@ -665,6 +914,8 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
+        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
+        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }
@@ -681,7 +932,9 @@ class PhoneController(
                     else participant
                 }
             }
-            if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
+            // カメラの状態と同じ経路で送る（重なった古い要求がミュートを上書きしないように）
+            val session = sessionId
+            if (current.kind != "sip" && epoch == callEpoch && session != null) sendCallState(current.target, session, epoch)
         }
     }
     /**

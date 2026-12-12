@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-local",
-  "description": "同梱の Leptos の画面 ((a)) とログイン画面。トークンを受け取るコマンドは許さない。",
+  "description": "同梱のログイン画面。トークンを受け取るコマンドは許さない。",
   "windows": ["main"],
   "local": true,
   "permissions": [
@@ -15,12 +15,6 @@
     "allow-zoo-notification-settings",
     "allow-zoo-set-notifications",
     "allow-zoo-channel-notification-settings",
-    "allow-zoo-set-channel-notification-level",
-    "allow-zoo-open-channel",
-    "allow-zoo-resync",
-    "allow-zoo-account-profiles",
-    "allow-zoo-send-message",
-    "allow-zoo-invoke-app-action",
-    "allow-zoo-watch-links"
+    "allow-zoo-set-channel-notification-level"
   ]
 }

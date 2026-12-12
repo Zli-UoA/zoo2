@@ -399,6 +399,37 @@ pub async fn lock_members(
     Ok(())
 }
 
+/// `lock_members` と同じロックを、人数によらず 2 回の往復で取る (多数の人を一度に加えるとき用)。
+/// 順序は `lock_members` と同じ: 全員の users 行 → 全員のメンバー単位の advisory lock。どちらも ID のバイト順
+/// (Rust の `sort_unstable` と同じ。`COLLATE "C"`) で取る。users は主キーで 1 行ずつ引く (`= ANY(ARRAY(...))`。
+/// `IN (副問い合わせ)` だと、汎用の実行計画で users 全体を読むことがある)
+pub async fn lock_members_batch(
+    tx: &mut toasty::Transaction<'_>,
+    user_ids: &[&str],
+) -> Result<(), AppError> {
+    if user_ids.is_empty() {
+        return Ok(());
+    }
+    let ids = serde_json::to_string(user_ids).map_err(|e| AppError::Internal(e.into()))?;
+    first(
+        tx,
+        "SELECT json_build_object('locked',count(*))::text FROM (SELECT id FROM users \
+         WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb))) \
+         ORDER BY id COLLATE \"C\" FOR NO KEY UPDATE) u",
+        &[&ids],
+    )
+    .await?;
+    first(
+        tx,
+        "SELECT json_build_object('locked',count(*))::text FROM (SELECT pg_advisory_xact_lock(3, hashtext(id)) \
+         FROM (SELECT id FROM (SELECT DISTINCT id FROM jsonb_array_elements_text($1::jsonb) AS t(id)) d \
+         ORDER BY id COLLATE \"C\" OFFSET 0) o) a",
+        &[&ids],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Lock all users whose channel memberships will be inserted, in stable ID order.
 /// The database trigger takes the same row lock as a final guard for direct SQL paths.
 pub async fn lock_membership_users(

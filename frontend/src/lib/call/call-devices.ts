@@ -1,13 +1,14 @@
 /**
- * 通話で使うマイク/スピーカーの選択状態と、デバイス一覧の取得。
+ * 通話で使うマイク/スピーカー/カメラの選択状態と、デバイス一覧の取得。
  */
 import { useEffect, useState } from "react";
 
-export type CallDeviceKind = "mic" | "speaker";
+export type CallDeviceKind = "mic" | "speaker" | "camera";
 
 const STORAGE_KEYS: Record<CallDeviceKind, string> = {
   mic: "zoo-call-mic",
   speaker: "zoo-call-speaker",
+  camera: "zoo-call-camera",
 };
 const CHANGE_EVENT = "zoo-call-device-change";
 
@@ -85,7 +86,7 @@ export async function applySink(audio: HTMLMediaElement, deviceId: string): Prom
 /** 一覧を整形する。ラベルは権限付与前は空なので連番の汎用名にする。 */
 export function toDeviceOptions(
   devices: Pick<MediaDeviceInfo, "kind" | "deviceId" | "label">[],
-  kind: "audioinput" | "audiooutput",
+  kind: MediaDeviceKind,
   fallbackLabel: (index: number) => string,
 ): CallDeviceOption[] {
   const out: CallDeviceOption[] = [];

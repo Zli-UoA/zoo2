@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { parseUtcTimestamp } from "../../lib/timestamps";
@@ -17,13 +17,16 @@ import { groupAttachmentsByMessage } from "../../lib/attachments";
 import { useOfflineStatus } from "../../lib/offline/offline-context";
 import { MessageList } from "./messages/MessageList";
 import { ReactionPicker } from "./messages/ReactionPicker";
+import { useCollections } from "../../lib/electric/collections-context";
+import { hasLegacyDisplayRows } from "../../lib/electric/legacyDisplay";
 import { useChannelReactions } from "./messages/useChannelReactions";
 import type { FeedMessage } from "./messages/messageFormat";
+import { MAX_UNREAD_PAGES } from "./messages/messageUnreadBoundary";
+import { ShellContext } from "../layout/shell-context";
 
 /** How many pages back we look for the unread divider before leaving it to scrolling. */
-const MAX_UNREAD_PAGES = 5;
 /** 未読の範囲を少ない往復で覆うため、通常の投稿一覧より大きいページを使う。 */
-const CATCHUP_PAGE_SIZE = 150;
+export const CATCHUP_PAGE_SIZE = 150;
 
 /**
  * One conversation's unread history, rendered with the ordinary message list
@@ -37,6 +40,7 @@ export function CatchUpMessagePage({
   firstUnreadAt,
   onBoundaryMessage,
   onRangeReady,
+  onInitialSync,
   loadOlderRef,
 }: {
   channelId: string;
@@ -46,14 +50,23 @@ export function CatchUpMessagePage({
   firstUnreadAt: string | null;
   onBoundaryMessage: (messageId: string | null, createdAt: number | null) => void;
   onRangeReady?: (ready: boolean, exhausted: boolean, boundaryTooOld: boolean) => void;
+  /** このチャンネルの初回ネットワーク同期が済んだとき。次の会話の先読みを始める合図。 */
+  onInitialSync?: (channelId: string) => void;
   loadOlderRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useTranslation();
   const feed = useMessageFeed(channelId, { pageSize: CATCHUP_PAGE_SIZE });
+  const { messages: messagesTable } = useCollections();
+  const messagesCollection = messagesTable(channelId);
+  useEffect(() => {
+    if (!feed.isInitialSyncLoading) onInitialSync?.(channelId);
+  }, [feed.isInitialSyncLoading, onInitialSync, channelId]);
   const { currentUserId } = useCurrentUser();
   const messages = feed.data as FeedMessage[];
   const usersQuery = useUsers();
-  const { isOnline } = useOfflineStatus();
+  const { isOnline, sessionSync } = useOfflineStatus();
+  const isChannelListSyncing = useContext(ShellContext)?.isChannelListSyncing;
+  const isFeedError = feed.isLoadingError || feed.isCrashed;
   const {
     reactionGroups,
     kitchenCatalog,
@@ -68,11 +81,13 @@ export function CatchUpMessagePage({
     currentUserId,
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
-    readOnly: readOnly || !isOnline || feed.isLoading || feed.isLoadingError || feed.isCrashed,
+    readOnly: readOnly || !isOnline || feed.isLoading || isFeedError,
+    syncStopped: feed.isSyncError,
+    rows: messages,
   });
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    messages.some((row) => !row.display_data),
+    hasLegacyDisplayRows(messagesCollection, messages),
   );
   const attachments = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),
@@ -148,11 +163,15 @@ export function CatchUpMessagePage({
   // Read far enough back that the oldest unread message is inside the loaded
   // range; `firstUnreadId` alone cannot tell us whether older rows are missing.
   const loadedPages = useRef(0);
+  const [loadCapReached, setLoadCapReached] = useState(false);
   useEffect(() => {
     const oldest = messages[0]?.created_at;
     if (!firstUnreadAt || !oldest) return;
     if (parseUtcTimestamp(oldest).getTime() <= parseUtcTimestamp(firstUnreadAt).getTime()) return;
-    if (loadedPages.current >= MAX_UNREAD_PAGES) return;
+    if (loadedPages.current >= MAX_UNREAD_PAGES) {
+      setLoadCapReached(true);
+      return;
+    }
     if (!feed.hasOlder || feed.isLoadingOlder || feed.isLoading) return;
     loadedPages.current += 1;
     void feed.loadOlder();
@@ -217,7 +236,15 @@ export function CatchUpMessagePage({
           channelId={undefined}
           messages={messages}
           isLoading={feed.isLoading}
-          isError={feed.isLoadingError || feed.isCrashed}
+          isSyncing={
+            isOnline &&
+            !sessionSync &&
+            !isChannelListSyncing &&
+            feed.isInitialSyncLoading &&
+            !isFeedError &&
+            !feed.isSyncError
+          }
+          isError={isFeedError}
           currentUserId={null}
           viewerId={currentUserId}
           editingId={null}
@@ -236,6 +263,8 @@ export function CatchUpMessagePage({
           canCompose={false}
           isOffline={!isOnline}
           unreadBoundaryId={firstUnreadId}
+          autoLoadToUnread={false}
+          unreadLoadCapReached={loadCapReached}
           unreadBoundaryAt={firstUnreadAt ? parseUtcTimestamp(firstUnreadAt).getTime() : null}
           hasOlder={feed.hasOlder}
           isLoadingOlder={feed.isLoadingOlder}

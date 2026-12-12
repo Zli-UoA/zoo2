@@ -5,6 +5,8 @@ import java.util.Locale
 import kotlinx.serialization.json.*
 import zoo.Row
 
+private val translationPlaceholder = Regex("""\{\{([^{}]+)\}\}|\{([^{}]+)\}""")
+
 internal fun readAndroidDictionary(context: Context, locale: String): Row =
     context.assets.open("locales/$locale.json").bufferedReader().use { zoo.json.parseToJsonElement(it.readText()).jsonObject }
 
@@ -17,11 +19,12 @@ internal fun translateDictionary(dictionary: Row, locale: String, key: String, a
     val count = args["count"]?.toDoubleOrNull()
     // English uses one/other; ja, zh, yue and ko use other.
     val plural = if (Locale.forLanguageTag(locale).language == "en" && count == 1.0) "one" else "other"
-    var text = (if (count != null) lookup("${key}_$plural") else null) ?: lookup(key) ?: key
-    args.forEach { (name, replacement) ->
-        text = text.replace("{{$name}}", replacement).replace("{$name}", replacement)
+    val text = (if (count != null) lookup("${key}_$plural") else null) ?: lookup(key) ?: key
+    if (args.isEmpty()) return text
+    return translationPlaceholder.replace(text) { match ->
+        val name = match.groups[1]?.value ?: match.groupValues[2]
+        args[name] ?: match.value
     }
-    return text
 }
 
 /** 辞書のある表示言語（`frontend/src/lib/i18n/locale.ts` の `LOCALES` と同じ）。 */

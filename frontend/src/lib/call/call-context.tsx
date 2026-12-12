@@ -1,3 +1,4 @@
+import { discardPendingTracks, pendingTrack } from "./pending-track";
 import {
   loadCallAudioProcessing,
   sameCallAudioProcessing,
@@ -7,13 +8,62 @@ import { adoptMicrophone, microphoneLabel } from "./denoise/pipeline";
 import { openCallStream, readCallEvents } from "./signaling";
 import {
   acquireCallMicrophone as acquireMicStream,
+  applyAudioEncoding,
   createAudioPeer,
-  createAudioOffer,
   answerAudioOffer,
   applyAudioAnswer,
   closePeerConnection,
+  flushAudioCandidates,
   replaceSenderTrack,
 } from "./rtc-audio";
+import {
+  VIDEO_SLOTS,
+  acquireCamera,
+  type AcquiredCamera,
+  acquireScreen,
+  addVideoTransceivers,
+  adoptVideoTransceivers,
+  applyVideoEncoding,
+  isVideoMids,
+  MAX_SIGNAL_BYTES,
+  packSdp,
+  sdpOfSignal,
+  signalBytes,
+  probeMeshVideo,
+  supportsScreenShare,
+  videoMidsOf,
+  type PeerVideo,
+  type VideoSlot,
+} from "./rtc-video";
+import {
+  audioBitrateFor,
+  encodingFor,
+  explainSendLevel,
+  isCrowded,
+  sendsVideo,
+  type SendReason,
+  LinkQuality,
+  QUALITY_POLL_MS,
+  sampleLink,
+  type QualityLevel,
+  summarizeSendLevels,
+} from "./media-quality";
+import {
+  candidateForOtherGeneration,
+  sameDtlsSession,
+  createIceRestartOffer,
+  ICE_RESTART_REQUEST,
+  IceRecovery,
+} from "./ice-recovery";
+import {
+  desiredPause,
+  readVideoPause,
+  ReceiveHealth,
+  sampleReceive,
+  samePause,
+  VIDEO_PAUSE,
+  type VideoPause,
+} from "./video-demand";
 import { visiblePoll } from "../visiblePoll";
 import {
   createContext,
@@ -38,6 +88,8 @@ import {
   type CallConnectionState,
   type CallContextValue,
   type CallParticipant,
+  type RemoteVideo,
+  type SendQuality,
 } from "./types";
 import {
   playCallSound,
@@ -54,11 +106,16 @@ import {
 } from "./call-devices";
 import {
   kindsOfIceServers,
+  summarizeOutboundVideo,
   summarizeStats,
+  type SendDiagnostics,
   type CallDiagnostics,
   type PeerStatsSample,
 } from "./call-diagnostics";
-import { reportWebrtcEvent } from "../telemetry/capture";
+import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
+import { getTelemetryReporter } from "../telemetry/reporter";
+import { callStatsCache, type StatsSnapshot } from "./stats-cache";
+import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
 import { createSfuMicSync, type SfuMicSync } from "./sfu/mic-sync";
@@ -98,7 +155,53 @@ const defaultCallContext: CallContextValue = {
     iceServerKinds: [],
     peers: [],
   }),
+  currentSessionId: null,
+  roomMode: "mesh",
+  videoSupported: false,
+  screenShareSupported: false,
+  localCamera: null,
+  localScreen: null,
+  remoteVideos: new Map(),
+  toggleCamera: async () => {},
+  toggleScreenShare: async () => {},
+  stopScreenShare: async () => {},
+  selectedCameraId: "",
+  setCamera: async () => {},
+  sendQuality: null,
+  setRemoteVideoVisible: () => {},
+  setVideoDocument: () => {},
+  receivePausedVideo: new Set(),
 };
+
+/**
+ * オファーのシグナル。映像の transceiver がある相手には SDP を圧縮し、mids を付ける。
+ * 上限（MAX_SIGNAL_BYTES）を超える・圧縮できないときは null。
+ */
+async function meshOfferSignal(
+  video: PeerVideo | undefined,
+  sdp: string,
+  extra: Record<string, unknown> = {},
+): Promise<Record<string, unknown> | null> {
+  if (!video) return { type: "offer", sdp, ...extra };
+  const mids = videoMidsOf(video);
+  if (!mids) return null;
+  let z: string;
+  try {
+    z = await packSdp(sdp);
+  } catch {
+    return null;
+  }
+  const signal = { type: "offer", z, mids, ...extra };
+  // signal_id（送信時に付ける）の分を見込む
+  return signalBytes(signal) + 64 <= MAX_SIGNAL_BYTES ? signal : null;
+}
+
+/** 参加者の映像の状態を落とす（SFU に移ったとき。映像は mesh だけで送る）。 */
+function withoutVideo<T extends { is_video_on?: boolean; is_screen_sharing?: boolean }>(p: T): T {
+  return p.is_video_on || p.is_screen_sharing
+    ? { ...p, is_video_on: false, is_screen_sharing: false }
+    : p;
+}
 
 export const CallContext = createContext<CallContextValue | null>(null);
 
@@ -252,6 +355,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const heartbeatOkAtRef = useRef<number | null>(null);
   const heartbeatFailuresRef = useRef(0);
   const statsPrevRef = useRef<Map<string, PeerStatsSample>>(new Map());
+  /**
+   * 送信の調整・受信の状態・通信状況の 3 つが、同じ接続の getStats を同じ時期に読むときは 1 回にまとめる
+   * （stats-cache.ts）。それぞれ自分の前回の値との差分を読むので、合計値を共有すればよい。
+   */
+  const statsCacheRef = useRef(callStatsCache);
   // マイク切替中 (置換待ち) の新トラック。ミュート操作の対象に含める
   const pendingMicTrackRef = useRef<MediaStreamTrack | null>(null);
 
@@ -263,14 +371,119 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // 実際に送信へ使われているマイク（切替失敗時に選択値を戻す先）
   const activeMicIdRef = useRef(selectedMicId);
 
+  // ---- 映像（docs/calls.md「映像と画面共有」）。mesh の部屋だけで送る ----
+  // 映像に対応しているかは、圧縮の形式まで実際に試してから決める（probeMeshVideo）
+  const [videoSupported, setVideoSupported] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void probeMeshVideo().then((ok) => {
+      if (live) setVideoSupported(ok);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const screenShareSupported = videoSupported && supportsScreenShare();
+  // この通話で映像を扱うか。入室時に検査の結果を待って決め、申告（video=1）と送受信の処理で同じ値を使う
+  // （state の videoSupported は、検査が済む前に始めた処理の closure に古い値が残る）
+  const sessionVideoRef = useRef(false);
+  // 映像を断られた相手（圧縮した SDP を読めない、アンサーが上限を超えたなど）。以後は音声だけでオファーする
+  const audioOnlyPeersRef = useRef<Set<string>>(new Set());
+  const [roomMode, setRoomMode] = useState<RoomMode>("mesh");
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const [localCamera, setLocalCamera] = useState<MediaStreamTrack | null>(null);
+  const [localScreen, setLocalScreen] = useState<MediaStreamTrack | null>(null);
+  const localVideoRef = useRef<Record<VideoSlot, MediaStreamTrack | null>>({
+    camera: null,
+    screen: null,
+  });
+  const [remoteVideos, setRemoteVideos] = useState<Map<string, RemoteVideo>>(new Map());
+  const [sendQuality, setSendQuality] = useState<SendQuality | null>(null);
+  const [selectedCameraId, setSelectedCameraId] = useState(() => loadSelectedDevice("camera"));
+  const cameraIdRef = useRef(selectedCameraId);
+  cameraIdRef.current = selectedCameraId;
+  // 同じ枠（カメラ・画面）の開始と停止を 1 件ずつ行い、取得中の二重押しで 2 本取らないようにする
+  const videoQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  // 押した操作から決まる、枠ごとの希望（オンかオフか）。キューの処理は、この希望に合わせる
+  const wantVideoRef = useRef<Record<VideoSlot, boolean>>({ camera: false, screen: false });
+  // 枠ごとの操作の連番。失敗や停止で希望をオフに戻すのは、そのあとに操作がないときだけ（オフ・オンと
+  // 続けて押した最後のオンを取り消さない）
+  const videoOpSeqRef = useRef<Record<VideoSlot, number>>({ camera: 0, screen: 0 });
+  // 選んだがまだ採用していない画面（キューが前の処理を待っている間）を捨てる関数。停止・退出・SFU への
+  // 切り替えですぐ止める（まだ選択中なら、選ばれた時点で止める）
+  const pendingScreenPicksRef = useRef(new Set<() => void>());
+  // カメラの選択の連番（setCamera）。requested は最後に選んだもの、committed は表示と保存値に反映したもの。
+  // 表示は、実際に送っているカメラ（またはオフのときの次に使うカメラ）に合わせる
+  const cameraSelectSeqRef = useRef(0);
+  // ストレージの購読（setCamera より前で登録する）から setCamera を呼ぶため
+  const setCameraRef = useRef<(deviceId: string) => Promise<void>>(async () => {});
+  const cameraCommittedSeqRef = useRef(0);
+  // サーバーへの状態（ミュート・映像）の送信が失敗した。次の heartbeat で 1 件だけ送り直す
+  const stateSyncFailedRef = useRef(false);
+  // 段階の判定の CPU の上限（どの相手のエンコーダーも同じ CPU を使うので、全員にかける）
+  const cpuLimitedRef = useRef(false);
+
   interface PeerEntry {
     pc: RTCPeerConnection;
     userId: string;
     audio?: HTMLAudioElement;
     cleanupAudio?: () => void;
     pendingCandidates: RTCIceCandidateInit[];
+    /** 相手も映像に対応しているときの、カメラと画面の transceiver。 */
+    video?: PeerVideo;
+    /** この相手への送信の段階（media-quality.ts）。 */
+    quality?: LinkQuality;
+    /**
+     * 送信側の設定（applyPeerEncodings）の直列のキュー。同じ sender の getParameters・setParameters が
+     * 重なると、ブラウザーが後の呼び出しを拒否する（Chromium の InvalidStateError）。
+     */
+    encodingQueue?: Promise<void>;
+    /** 前回の設定が失敗した。次のポーリングでかけ直す。 */
+    encodingFailed?: boolean;
+    /**
+     * この相手の送信に、カメラと画面ごとに実際に設定できた段階（人数と CPU の上限、音声の保護を含む）。
+     * 表示はこれで決める。
+     */
+    appliedLevel?: Partial<Record<VideoSlot, QualityLevel>>;
+    /** 通信状況の表示用: `appliedLevel` を設定したときの理由と、受信側の依頼で止めたか。 */
+    appliedSend?: Partial<Record<VideoSlot, { reasons: SendReason[]; requested: boolean }>>;
+    /** 音声の送信側に実際に設定できた Opus の上限（bps）。上限なし・未設定は null。 */
+    appliedAudioCapBps?: number | null;
+    /** ICE が切れたときのつなぎ直し（ice-recovery.ts）。 */
+    recovery?: IceRecovery;
+    /** 相手（受信側）が止めるよう頼んだ映像（video-demand.ts）。止めた種類は `active = false` で送らない。 */
+    remotePause?: VideoPause;
   }
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
+  // 受信側からの停止の依頼（video-demand.ts）。タイルが画面に出ているか（`${session_id}:${slot}`）
+  const remoteVisibleRef = useRef<Map<string, boolean>>(new Map());
+  // 相手ごとの、受信の回線・デコードの状態（カメラを止めてもらうかの判定）
+  const receiveHealthRef = useRef<Map<string, ReceiveHealth>>(new Map());
+  // 受信判定ごとに、最後に渡した取得の識別子（同じ取得を二度渡さない）
+  const receiveStatsIdsRef = useRef(new WeakMap<ReceiveHealth, number>());
+  const [receivePausedVideo, setReceivePausedVideo] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  // 相手のカメラのタイルが画面に出ている間だけ、受信の状態を読む
+  const [watchingRemoteCamera, setWatchingRemoteCamera] = useState(false);
+  // 相手の映像のタイルを描いている文書（別のウィンドウ）。null ならメインの文書
+  const videoDocumentRef = useRef<Document | null>(null);
+  const [videoDocument, setVideoDocumentState] = useState<Document | null>(null);
+  const setVideoDocument = useCallback((doc: Document | null) => {
+    videoDocumentRef.current = doc;
+    setVideoDocumentState(doc);
+  }, []);
+  // 送った依頼の通し番号。この通話の間は増えるだけなので、送信側は遅れて届いた古い依頼を捨てられる
+  const pauseSeqRef = useRef(0);
+  // 相手ごとに、最後に届けた依頼と、そのときの接続（作り直したら送り直す）
+  const sentPauseRef = useRef<Map<string, { pc: RTCPeerConnection; pause: VideoPause }>>(new Map());
+  // 送信側として、相手ごとに受け取った依頼の最新の通し番号
+  const seenPauseSeqRef = useRef<Map<string, number>>(new Map());
+  const demandTimerRef = useRef<number | null>(null);
+  // つなぎ直しのシグナル（ice_restart_request・video_pause・restart/rebuild のオファー）を送ってきた相手。
+  // 作り直した接続のオファーに、接続を作り直して応答できる（iOS は同じ接続に適用するので作り直さない）
+  const recoveryPeersRef = useRef<Set<string>>(new Set());
+  const demandDueRef = useRef(0);
   // SFU モード（docs/calls-sfu.md）。mesh の peersRef とは別に、SFU のアダプタと話者ごとの音声を持つ。
   const roomModeRef = useRef<RoomMode>("mesh");
   const sfuAdapterRef = useRef<SfuAdapter | null>(null);
@@ -296,13 +509,38 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     for (const entry of sfuAudioRef.current.values()) list.push(entry.audio);
     return list;
   };
+  /** 相手の映像の一覧を peersRef から作り直す。ピアの作成・破棄・映像のネゴシエーションのたびに呼ぶ。 */
+  const refreshRemoteVideos = useCallback(() => {
+    const next = new Map<string, RemoteVideo>();
+    for (const [sid, entry] of peersRef.current) {
+      if (!entry.video) continue;
+      next.set(sid, {
+        camera: entry.video.camera.receiver.track,
+        screen: entry.video.screen.receiver.track,
+      });
+    }
+    setRemoteVideos((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const [sid, v] of next) {
+          const p = prev.get(sid);
+          if (!p || p.camera !== v.camera || p.screen !== v.screen) same = false;
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
   const pendingEarlyCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }]);
   const callGenerationRef = useRef(0);
+  // 入室から最初の相手とつながるまでの計測（1 入室につき 1 回だけ送る）
+  const connectTimerRef = useRef<CallConnectTimer | null>(null);
+  connectTimerRef.current ??= new CallConnectTimer(reportCallConnect);
   const leftSessionIdsRef = useRef<Set<string>>(new Set());
   const cachedAuthHeadersRef = useRef<Headers | null>(null);
   const lastHandledOffersRef = useRef<
-    Map<string, { signalId?: string; sdp: string; answerSdp?: string }>
+    Map<string, { signalId?: string; sdp: string; answer?: Record<string, unknown> }>
   >(new Map());
   const muteSerialQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -350,6 +588,61 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     },
     [apiClient],
   );
+
+  /**
+   * 受信したい映像を相手ごとに決め、変わった相手にだけ `video_pause` を送る（video-demand.ts）。
+   * スクロールなどで続けて変わっても 1 回にまとめる。送れなかったら、5 秒後に送り直す。
+   */
+  const syncVideoDemand = useCallback(
+    (delay = 300) => {
+      const due = performance.now() + delay;
+      if (demandTimerRef.current !== null) {
+        // 先に予定した送信の方が早ければ、それにまとめる（送り直しの待ちより、新しい変更を先に送る）
+        if (demandDueRef.current <= due) return;
+        window.clearTimeout(demandTimerRef.current);
+      }
+      demandDueRef.current = due;
+      demandTimerRef.current = window.setTimeout(() => {
+        demandTimerRef.current = null;
+        const channelId = currentChannelIdRef.current;
+        const mySessionId = sessionIdRef.current;
+        if (!channelId || !mySessionId || roomModeRef.current !== "mesh") return;
+        const gen = callGenerationRef.current;
+        // タイルを描いている文書（別のウィンドウに出している間は、その文書）が見えているか
+        const viewDocument =
+          videoDocumentRef.current ?? (typeof document === "undefined" ? null : document);
+        const documentVisible = !viewDocument || viewDocument.visibilityState === "visible";
+        for (const [sid, entry] of peersRef.current) {
+          if (!entry.video || entry.pc.connectionState !== "connected") continue;
+          const pause = desiredPause({
+            visible: {
+              camera: remoteVisibleRef.current.get(`${sid}:camera`) === true,
+              screen: remoteVisibleRef.current.get(`${sid}:screen`) === true,
+            },
+            documentVisible,
+            cameraUnhealthy: receiveHealthRef.current.get(sid)?.paused === true,
+          });
+          const sent = sentPauseRef.current.get(sid);
+          if (sent?.pc === entry.pc && samePause(sent.pause, pause)) continue;
+          const pc = entry.pc;
+          // 送っている間に別の変更があっても、届いた順に関係なく新しい番号の方が残る
+          sentPauseRef.current.set(sid, { pc, pause });
+          void sendSignalWithRetry(channelId, mySessionId, sid, {
+            type: VIDEO_PAUSE,
+            seq: ++pauseSeqRef.current,
+            ...pause,
+          }).catch(() => {
+            if (callGenerationRef.current !== gen) return;
+            if (sentPauseRef.current.get(sid)?.pc === pc) sentPauseRef.current.delete(sid);
+            syncVideoDemandRef.current(5_000);
+          });
+        }
+      }, delay);
+    },
+    [sendSignalWithRetry],
+  );
+  const syncVideoDemandRef = useRef(syncVideoDemand);
+  syncVideoDemandRef.current = syncVideoDemand;
 
   // アクティブな通話一覧の定期取得 (10秒ごと)
   const pollActiveCalls = useCallback(
@@ -406,9 +699,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const cleanupPeers = useCallback(() => {
     closeSfu();
     roomModeRef.current = "mesh";
+    setRoomMode("mesh");
+    setCurrentSessionId(null);
+    setRemoteVideos(new Map());
+    setSendQuality(null);
+    cpuLimitedRef.current = false;
     latestSfuTracksRef.current = null;
     sfuReassignPendingRef.current = false;
     for (const entry of peersRef.current.values()) {
+      entry.recovery?.dispose();
       entry.cleanupAudio?.();
       closePeerConnection(entry.pc);
     }
@@ -421,7 +720,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     statsPrevRef.current.clear();
     heartbeatOkAtRef.current = null;
     heartbeatFailuresRef.current = 0;
+    audioOnlyPeersRef.current.clear();
+    receiveHealthRef.current.clear();
+    sentPauseRef.current.clear();
+    seenPauseSeqRef.current.clear();
+    recoveryPeersRef.current.clear();
+    setReceivePausedVideo(new Set());
+    if (demandTimerRef.current !== null) window.clearTimeout(demandTimerRef.current);
+    demandTimerRef.current = null;
     muteSerialQueueRef.current = Promise.resolve();
+    stateSyncFailedRef.current = false;
   }, [closeSfu]);
 
   const closeMedia = useCallback(() => {
@@ -438,6 +746,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     // （切替の処理は、閉じた接続から解放されたあとで古い通話の要求として破棄する）
     pendingMicTrackRef.current?.stop();
     pendingMicTrackRef.current = null;
+    // カメラと画面も止める（退出・切断・アンマウント・アカウント切替はすべてここを通る）
+    discardPendingTracks(pendingScreenPicksRef.current);
+    for (const slot of VIDEO_SLOTS) {
+      localVideoRef.current[slot]?.stop();
+      localVideoRef.current[slot] = null;
+    }
+    setLocalCamera(null);
+    setLocalScreen(null);
+    wantVideoRef.current = { camera: false, screen: false };
+    videoQueueRef.current = Promise.resolve();
   }, []);
 
   // Provider アンマウント時のクリーンアップ
@@ -454,6 +772,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     async (options?: { advanceGen?: boolean; abortJoin?: boolean; silent?: boolean }) => {
       const advanceGen = options?.advanceGen ?? true;
       const abortJoin = options?.abortJoin ?? true;
+      connectTimerRef.current?.abandon();
 
       // 世代を進めて古い非同期コールバックや SSE ループを無効化 ([P1])
       if (advanceGen) {
@@ -528,11 +847,19 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
     };
 
+    // つながる前にタブを閉じたら `abandoned` を送り、ページが消える前に keepalive で送り出す。
+    // `beforeunload` は離脱の確認で取り消されることがあるので、離脱が決まった `pagehide` だけで行う。
+    const handlePageHide = () => {
+      connectTimerRef.current?.abandon();
+      void getTelemetryReporter().flush({ keepalive: true });
+    };
     window.addEventListener("beforeunload", handleUnload);
     window.addEventListener("pagehide", handleUnload);
+    window.addEventListener("pagehide", handlePageHide);
     return () => {
       window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
+      window.removeEventListener("pagehide", handlePageHide);
     };
   }, [config.apiBaseUrl]);
 
@@ -548,11 +875,24 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           const targetMuted = isMutedRef.current;
           await apiClient.request(apiPath`/api/channels/${currentChannel}/call/state`, {
             method: "POST",
-            body: { session_id: currentSession, is_muted: targetMuted },
+            body: {
+              session_id: currentSession,
+              is_muted: targetMuted,
+              // 映像に対応していないクライアントは送らない（サーバーは今の値を保つ）
+              ...(sessionVideoRef.current
+                ? {
+                    is_video_on: !!localVideoRef.current.camera,
+                    is_screen_sharing: !!localVideoRef.current.screen,
+                  }
+                : {}),
+            },
           });
+          if (sessionIdRef.current === currentSession) stateSyncFailedRef.current = false;
         })
         .catch((err) => {
           console.error("Failed to sync mute state to server", err);
+          // heartbeat で送り直す（映像の状態が届かないと、相手はタイルを出さない）
+          if (sessionIdRef.current === sessionId) stateSyncFailedRef.current = true;
         });
 
       muteSerialQueueRef.current = currentPromise;
@@ -560,6 +900,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     },
     [apiClient],
   );
+
+  const syncMuteStateToServerRef = useRef(syncMuteStateToServer);
+  syncMuteStateToServerRef.current = syncMuteStateToServer;
 
   const toggleMute = useCallback(async () => {
     const channelId = currentChannelIdRef.current;
@@ -609,6 +952,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const sessionId = sessionIdRef.current;
       const sentGen = callGenerationRef.current;
       if (channelId && sessionId) {
+        // 送れなかった状態（ミュート・映像）を送り直す。失敗が確定したときだけ、1 件ずつ（送信中は積まない）。
+        // 送り直しも失敗したら、次の heartbeat でまた 1 件。成功するか退出するまで続ける
+        if (stateSyncFailedRef.current) {
+          stateSyncFailedRef.current = false;
+          void syncMuteStateToServerRef.current(channelId, sessionId);
+        }
         void apiClient
           .request(apiPath`/api/channels/${channelId}/call/heartbeat`, {
             method: "POST",
@@ -637,6 +986,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const status =
               err instanceof ApiError ? err.status : (err as { status?: number })?.status;
             if (status === 404 || status === 403) {
+              connectTimerRef.current?.failed();
               void leaveCall({ silent: true });
             }
           });
@@ -646,6 +996,123 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return () => window.clearInterval(interval);
   }, [apiClient, connectionState, currentChannelId, leaveCall]);
 
+  /**
+   * 映像を送っている相手の数。エンコーダーは相手ごとに動くので、多いときは送信を抑える。
+   * カメラも画面も止めるよう頼まれた相手には送らないので、数えない。
+   */
+  const videoPeerCount = () => {
+    let n = 0;
+    for (const entry of peersRef.current.values()) {
+      const video = entry.video;
+      // まだつながっていない・切れた相手や、送る track のない種類・止めるよう頼まれた種類は、
+      // エンコードしていないので数えない。一時的な disconnected は数える（数が揺れると、ほかの相手の段も揺れる）
+      const state = entry.pc.connectionState;
+      if (
+        video &&
+        (state === "connected" || state === "disconnected") &&
+        VIDEO_SLOTS.some(
+          (slot) =>
+            video[slot].sender.track &&
+            !entry.remotePause?.[slot] &&
+            // 回線の悪化で止めている種類（カメラの paused・audio、画面の audio）もエンコードしていない。
+            // 求めた段階ではなく、送信側に最後に設定できた段階で見る（止める設定が拒まれたら、送り続けている）
+            sendsVideo(slot, entry.appliedLevel?.[slot] ?? "high"),
+        )
+      )
+        n++;
+    }
+    return n;
+  };
+
+  /**
+   * 相手への送信の段階を、音声・カメラ・画面の送信側に反映する。音声は常に優先度を high にし、
+   * 音声の保護（段階 `audio`）の間だけ Opus の上限をかける。相手ごとに 1 件ずつ、実行する時点の段階で
+   * かける（呼び出しが重なっても、古い段階で上書きしない）。失敗したら、次のポーリングでかけ直す。
+   */
+  const applyPeerEncodings = useCallback((entry: PeerEntry): Promise<void> => {
+    const run = async () => {
+      const level = entry.quality?.sendLevel ?? "high";
+      let failed = false;
+      const audioSender = entry.pc.getSenders().find((s) => s.track?.kind === "audio");
+      const audioCap = audioBitrateFor(level);
+      const applyAudio = audioSender
+        ? applyAudioEncoding(audioSender, audioCap).then(
+            (applied) => {
+              // encodings がまだなく設定できなかったときは、前の値のまま、次のポーリングでかけ直す
+              if (applied) entry.appliedAudioCapBps = audioCap;
+              else failed = true;
+            },
+            () => {
+              failed = true;
+            },
+          )
+        : Promise.resolve();
+      const video = entry.video;
+      const count = videoPeerCount();
+      const { level: effective, reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
+      await Promise.all([
+        applyAudio,
+        ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
+          const sender = video![slot].sender;
+          if (!sender.track) return;
+          // 設定と表示の記録で、同じ時点の依頼を使う（設定中に届いた依頼は、次の設定で反映する）
+          const requested = entry.remotePause?.[slot] ?? false;
+          try {
+            const encoding = encodingFor(slot, level, count, cpuLimitedRef.current);
+            // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す）
+            await applyVideoEncoding(
+              sender,
+              slot,
+              requested ? { ...encoding, active: false } : encoding,
+            );
+            // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
+            entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
+            entry.appliedSend = {
+              ...entry.appliedSend,
+              [slot]: { reasons, requested },
+            };
+          } catch {
+            // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
+            failed = true;
+          }
+        }),
+      ]);
+      entry.encodingFailed = failed;
+    };
+    const next = (entry.encodingQueue ?? Promise.resolve()).then(run, run);
+    entry.encodingQueue = next;
+    return next;
+  }, []);
+
+  /** 送信中のカメラと画面を、相手の transceiver に付ける（ピアを作り直したとき・途中参加のとき）。 */
+  const attachLocalVideo = useCallback(
+    async (entry: PeerEntry) => {
+      const video = entry.video;
+      if (!video) return;
+      for (const slot of VIDEO_SLOTS) {
+        // 差し替えを待つ間に送る track が変わったら（カメラの巻き戻しなど）、今の track で付け直す
+        for (let i = 0; i < 3; i++) {
+          const track = localVideoRef.current[slot];
+          if (video[slot].sender.track === track) break;
+          await replaceSenderTrack(entry.pc, video[slot].sender, track).catch(() => false);
+        }
+      }
+      await applyPeerEncodings(entry);
+    },
+    [applyPeerEncodings],
+  );
+
+  // つなぎ直しで接続を作り直す（sendMeshOffer は createPeer のあとで作るので、ref で渡す）
+  const rebuildPeerRef = useRef<
+    (
+      channelId: string,
+      mySessionId: string,
+      sid: string,
+      attempts: number,
+      isStale: () => boolean,
+    ) => Promise<void>
+  >(async () => {});
+
   const createPeer = useCallback(
     (
       channelId: string,
@@ -653,9 +1120,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       targetSessionId: string,
       targetUserId: string,
       iceServers: RTCIceServer[],
+      withVideo = false,
+      recoveryAttempts = 0,
     ): RTCPeerConnection => {
       const existing = peersRef.current.get(targetSessionId);
       if (existing) {
+        existing.recovery?.dispose();
         existing.cleanupAudio?.();
         closePeerConnection(existing.pc);
       }
@@ -668,13 +1138,28 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       });
       pc.addEventListener("connectionstatechange", () => {
         if (pc.connectionState === "failed") {
+          // 1 人の相手との失敗では、計測を終えない（ほかの相手とつながることがある）。
           reportWebrtcEvent({ state: "connection_failed" });
+        } else if (pc.connectionState === "connected") {
+          // ネゴシエーション前には設定できなかった送信の段階を、つながったところで反映する。
+          void applyPeerEncodings(entry);
+          // 受信したい映像を伝える（作り直した接続にも送り直す）
+          if (entry.video) syncVideoDemandRef.current(0);
+          connectTimerRef.current?.connected(() =>
+            pc.getStats().then((report) => {
+              const items: Record<string, unknown>[] = [];
+              report.forEach((v) => items.push(v as Record<string, unknown>));
+              return toCandidateType(summarizeStats(items, performance.now()).candidateType);
+            }),
+          );
         }
       });
       const entry: PeerEntry = {
         pc,
         userId: targetUserId,
-        pendingCandidates: [],
+        // 作り直すとき、新しい接続の候補がオファーより先に届いて古い接続に保留されていることがある
+        // （古い接続の候補は追加に失敗するだけ）
+        pendingCandidates: existing ? [...existing.pendingCandidates] : [],
       };
 
       // peer 作成前に届いていた ICE candidate があればマージ ([P2])
@@ -686,11 +1171,61 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
       peersRef.current.set(targetSessionId, entry);
 
+      // ICE が切れたら、オファー側は同じ接続で ICE restart し、戻らなければ作り直す。
+      // アンサー側はオファー側に頼む（ice-recovery.ts）。
+      const generation = callGenerationRef.current;
+      const current = () =>
+        callGenerationRef.current === generation &&
+        peersRef.current.get(targetSessionId) === entry &&
+        roomModeRef.current === "mesh";
+      // 映像の相手（Web）と、つなぎ直しのシグナルを送ってきた相手だけ、接続を作り直す
+      const canRebuild = () => !!entry.video || recoveryPeersRef.current.has(targetSessionId);
+      const recovery = new IceRecovery({
+        pc,
+        offerer: mySessionId.localeCompare(targetSessionId) < 0,
+        attemptsSoFar: recoveryAttempts,
+        canRebuild,
+        restart: async () => {
+          if (!current()) return false;
+          const offer = await createIceRestartOffer(pc, { rollback: !canRebuild() });
+          if (!offer?.sdp || !current()) return false;
+          const signal = await meshOfferSignal(entry.video, offer.sdp, { restart: true });
+          if (!signal || !current()) return false;
+          await sendSignalWithRetry(channelId, mySessionId, targetSessionId, signal);
+          return true;
+        },
+        rebuild: async () => {
+          if (!current()) return;
+          await rebuildPeerRef.current(
+            channelId,
+            mySessionId,
+            targetSessionId,
+            recovery.attemptCount,
+            () => callGenerationRef.current !== generation,
+          );
+        },
+        request: async () => {
+          if (!current()) return;
+          await sendSignalWithRetry(channelId, mySessionId, targetSessionId, {
+            type: ICE_RESTART_REQUEST,
+          });
+        },
+      });
+      entry.recovery = recovery;
+
       if (localStreamRef.current) {
         for (const track of localStreamRef.current.getAudioTracks()) {
           pc.addTrack(track, localStreamRef.current);
         }
+        // 音声の優先度は最初からかける（つながったときにもかけ直す）
+        void applyPeerEncodings(entry);
       }
+      // オファー側だけが映像の transceiver を足す。アンサー側は相手のオファーから受け取る。
+      if (withVideo) {
+        entry.video = addVideoTransceivers(pc);
+        void attachLocalVideo(entry);
+      }
+      refreshRemoteVideos();
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -702,6 +1237,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       };
 
       pc.ontrack = (event) => {
+        // 映像は transceiver の受信側から直接取る（refreshRemoteVideos）。ここは音声だけ。
+        if (event.track.kind !== "audio") return;
         const stream = event.streams[0];
         if (!stream) return;
 
@@ -736,8 +1273,97 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
       return pc;
     },
-    [applySpeakerToAll, sendSignalWithRetry, updateSpeakingUser],
+    [
+      applyPeerEncodings,
+      applySpeakerToAll,
+      attachLocalVideo,
+      refreshRemoteVideos,
+      sendSignalWithRetry,
+      updateSpeakingUser,
+    ],
   );
+
+  /**
+   * 相手へオファーを送る。双方が映像に対応していれば、映像の m-line を足して SDP を圧縮して送る。
+   * 上限（MAX_SIGNAL_BYTES）を超える・サーバーに断られたら、音声だけのオファーで作り直す
+   * （映像のせいで音声までつながらなくなることを防ぐ）。
+   */
+  const sendMeshOffer = useCallback(
+    async (
+      channelId: string,
+      mySessionId: string,
+      target: Pick<CallParticipant, "session_id" | "user_id" | "video_capable">,
+      iceServers: RTCIceServer[],
+      isStale: () => boolean,
+      /** つなぎ直しで作り直すとき（`{ rebuild: true }`）。相手も接続を作り直す。 */
+      extra: Record<string, unknown> = {},
+      recoveryAttempts = 0,
+    ) => {
+      const prepare = async (withVideo: boolean) => {
+        const pc = createPeer(
+          channelId,
+          mySessionId,
+          target.session_id,
+          target.user_id,
+          iceServers,
+          withVideo,
+          recoveryAttempts,
+        );
+        const offer = await pc.createOffer();
+        if (isStale()) {
+          closePeerConnection(pc);
+          return null;
+        }
+        await pc.setLocalDescription(offer);
+        if (isStale()) {
+          closePeerConnection(pc);
+          return null;
+        }
+        if (!withVideo)
+          return { type: "offer", sdp: offer.sdp, ...extra } as Record<string, unknown>;
+        const video = peersRef.current.get(target.session_id)?.video;
+        if (!video || !offer.sdp) return {};
+        return (await meshOfferSignal(video, offer.sdp, extra)) ?? {};
+      };
+      const withVideo =
+        sessionVideoRef.current &&
+        target.video_capable === true &&
+        !audioOnlyPeersRef.current.has(target.session_id);
+      let signal = await prepare(withVideo);
+      if (!signal) return;
+      if (withVideo && signal.type) {
+        try {
+          await sendSignalWithRetry(channelId, mySessionId, target.session_id, signal);
+          return;
+        } catch (err) {
+          const status =
+            err instanceof ApiError ? err.status : (err as { status?: number })?.status;
+          if (status !== 400) throw err;
+        }
+      }
+      if (withVideo) {
+        console.warn("Video offer did not fit the signal limit; offering audio only");
+        if (isStale()) return;
+        signal = await prepare(false);
+        if (!signal) return;
+      }
+      await sendSignalWithRetry(channelId, mySessionId, target.session_id, signal);
+    },
+    [createPeer, sendSignalWithRetry],
+  );
+  rebuildPeerRef.current = async (channelId, mySessionId, sid, attempts, isStale) => {
+    const target = participantsRef.current.find((p) => p.session_id === sid);
+    if (!target || leftSessionIdsRef.current.has(sid)) return;
+    await sendMeshOffer(
+      channelId,
+      mySessionId,
+      target,
+      iceServersRef.current,
+      isStale,
+      { rebuild: true },
+      attempts,
+    );
+  };
 
   const switchMicrophone = useCallback(
     async (deviceId: string, expectedGen: number): Promise<boolean> => {
@@ -905,6 +1531,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const speakerId = loadSelectedDevice("speaker");
         setSelectedMicId(micId);
         setSelectedSpeakerId(speakerId);
+        // カメラは切替の処理を通す。送信中なら取り直しに成功してから表示を変え、表示は送っているカメラに合わせる
+        const cameraId = loadSelectedDevice("camera");
+        if (cameraId !== cameraIdRef.current) void setCameraRef.current(cameraId);
         if (micId !== appliedMicIdRef.current) {
           appliedMicIdRef.current = micId;
           // 通話外・切断後の選択も「より新しい要求」として扱い、進行中の切替失敗で上書きされないようにする
@@ -936,21 +1565,579 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return subscribeCallAudioProcessing(enqueue);
   }, [enqueueMicSwitch]);
 
+  // ---- 映像の開始・停止（docs/calls.md「映像と画面共有」） ----
+
+  /** 枠（カメラ・画面）の送信トラックを替え、全ピアに反映してサーバーへ状態を送る。 */
+  const setLocalVideo = useCallback(
+    async (slot: VideoSlot, track: MediaStreamTrack | null, sync = true): Promise<boolean> => {
+      const prev = localVideoRef.current[slot];
+      const sessionId = sessionIdRef.current;
+      const gen = callGenerationRef.current;
+      const flag = slot === "camera" ? "is_video_on" : "is_screen_sharing";
+      const show = (value: MediaStreamTrack | null) => {
+        localVideoRef.current[slot] = value;
+        if (slot === "camera") setLocalCamera(value);
+        else setLocalScreen(value);
+        setParticipants((list) =>
+          list.map((p) => (p.session_id === sessionId ? { ...p, [flag]: !!value } : p)),
+        );
+      };
+      show(track);
+      // 接続中のピアが差し替えを拒んだら（交渉済みの条件に合わないなど）、全ピアを元の track に戻す。
+      // 接続が閉じて差し替えが打ち切られたものは、拒否として扱わない
+      let rejected = false;
+      await Promise.all(
+        [...peersRef.current.values()].map(async (entry) => {
+          const video = entry.video;
+          if (!video) return;
+          try {
+            await replaceSenderTrack(entry.pc, video[slot].sender, track);
+          } catch {
+            if (entry.pc.signalingState !== "closed") rejected = true;
+          }
+        }),
+      );
+      // 送信の設定は、全ピアの差し替えが終わってからまとめてかける。人数の上限は全ピアの送る track で
+      // 決まるので、途中でかけると、まだ差し替えていないピアの分を数え違える（Android の setLocalVideo と同じ）
+      const applyAll = () =>
+        Promise.all(
+          [...peersRef.current.values()]
+            .filter((entry) => entry.video)
+            .map((entry) => applyPeerEncodings(entry)),
+        );
+      if (rejected && track) {
+        // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
+        // 元の track も戻さずに止める
+        const left = () =>
+          callGenerationRef.current !== gen ||
+          sessionIdRef.current !== sessionId ||
+          localVideoRef.current[slot] !== track;
+        const abandon = () => {
+          track.stop();
+          if (prev && prev !== track) prev.stop();
+          return false;
+        };
+        if (left()) return abandon();
+        // 先に送る track を元に戻す。巻き戻しの間に参加したピアは、元の track を付ける
+        // （付けている途中で変わったものは、attachLocalVideo が付け直す）
+        show(prev);
+        // 新しい track を載せた送信側をすべて元に戻す（差し替えの間に参加し、新しい track で
+        // つながったピアも含める）
+        await Promise.all(
+          [...peersRef.current.values()].map(async (entry) => {
+            const sender = entry.video?.[slot].sender;
+            if (sender && sender.track === track)
+              await replaceSenderTrack(entry.pc, sender, prev).catch(() => false);
+          }),
+        );
+        // 巻き戻しを待つ間に退出していたら、元の track は退出の処理が止めている（表示中だったため）
+        track.stop();
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== sessionId) {
+          prev?.stop();
+          return false;
+        }
+        // 戻した track の数で、全ピアの設定をかけ直す（失敗の前に差し替えたピアの数え違いを残さない）
+        await applyAll();
+        return false;
+      }
+      await applyAll();
+      if (prev && prev !== track) prev.stop();
+      const channelId = currentChannelIdRef.current;
+      // 応答は待たない。待つと、次の操作（特に停止）が応答の遅れの分だけ遅れる。送信は直列で、送る時点の状態を読む
+      if (sync && channelId && sessionId) void syncMuteStateToServer(channelId, sessionId);
+      return true;
+    },
+    [applyPeerEncodings, syncMuteStateToServer],
+  );
+
+  /** SFU に移ったら映像を止める（SFU は音声だけ。サーバーも映像の状態を落とす）。 */
+  const enterSfuMode = useCallback(() => {
+    roomModeRef.current = "sfu";
+    setRoomMode("sfu");
+    discardPendingTracks(pendingScreenPicksRef.current);
+    for (const slot of VIDEO_SLOTS) {
+      localVideoRef.current[slot]?.stop();
+      localVideoRef.current[slot] = null;
+    }
+    wantVideoRef.current = { camera: false, screen: false };
+    setLocalCamera(null);
+    setLocalScreen(null);
+    setSendQuality(null);
+    setParticipants((list) => list.map(withoutVideo));
+  }, []);
+
+  const enqueueVideo = useCallback((task: () => Promise<void>) => {
+    const run = videoQueueRef.current.then(task);
+    videoQueueRef.current = run.catch(() => {});
+    return run;
+  }, []);
+
+  /**
+   * 映像のオン・オフ。押した時点で、どの通話（世代とセッション）の、どちらの操作かを決めてからキューに積む。
+   * 退出して別の通話に入ったあとで、古い操作を新しい通話に当てないため。停止は、キューを待たずにすぐ送信を止める。
+   */
+  const startOrStopVideo = useCallback(
+    (slot: VideoSlot, devices?: MediaDevices) => {
+      const gen = callGenerationRef.current;
+      const session = sessionIdRef.current;
+      if (!session || roomModeRef.current !== "mesh" || !sessionVideoRef.current)
+        return Promise.resolve();
+      const want = !wantVideoRef.current[slot];
+      wantVideoRef.current[slot] = want;
+      const seq = ++videoOpSeqRef.current[slot];
+      /** この操作のあとに操作がなければ、希望をオフに戻す */
+      const giveUp = () => {
+        if (videoOpSeqRef.current[slot] === seq) wantVideoRef.current[slot] = false;
+      };
+      // 止めた track は何も送らない。ピアからの取り外しとサーバーへの通知はキューで続ける
+      if (!want) {
+        localVideoRef.current[slot]?.stop();
+        if (slot === "screen") discardPendingTracks(pendingScreenPicksRef.current);
+      }
+      // 画面の選択は、クリックの処理の中で開く（キューを待つと、操作による許可が切れて開けない）。
+      // 採用はキューで行う。採用しないと決まったら（停止・退出を含む）、キューを待たずに止める
+      const screenPick =
+        slot === "screen" && want
+          ? pendingTrack(acquireScreen(devices), pendingScreenPicksRef.current)
+          : null;
+      const discardPick = () => screenPick?.discard();
+      const stale = () =>
+        callGenerationRef.current !== gen ||
+        sessionIdRef.current !== session ||
+        roomModeRef.current !== "mesh";
+      return enqueueVideo(async () => {
+        if (stale()) {
+          discardPick();
+          return;
+        }
+        // 処理は、押した操作（want）のとおりに行う。オフの操作は外すだけで、取り直しはしない
+        // （オフ・オンと続けて押したとき、取り直しは後のオンの処理だけが行う）
+        if (!want) {
+          if (localVideoRef.current[slot]) await setLocalVideo(slot, null);
+          return;
+        }
+        // オンの操作のあとでオフにした
+        if (!wantVideoRef.current[slot]) {
+          discardPick();
+          return;
+        }
+        // オフの操作で止めた track は、キューがまだ外していなくても「無い」と扱い、取り直す
+        if (localVideoRef.current[slot]?.readyState === "live") {
+          discardPick();
+          return;
+        }
+        let acquired: AcquiredCamera | MediaStreamTrack;
+        try {
+          acquired =
+            slot === "screen"
+              ? await (screenPick?.promise ?? acquireScreen())
+              : await acquireCamera(cameraIdRef.current);
+        } catch (err) {
+          if (stale()) return;
+          giveUp();
+          const name = (err as Error).name;
+          if (slot === "screen") {
+            // 共有する画面を選ばずに閉じたときも NotAllowedError になる。知らせない。
+            if (name !== "NotAllowedError" && name !== "AbortError")
+              toast.error(t("call.screenShareFailed"));
+          } else {
+            toast.error(
+              name === "NotAllowedError" || name === "PermissionDeniedError"
+                ? t("call.cameraPermissionDenied")
+                : name === "NotFoundError" || name === "DevicesNotFoundError"
+                  ? t("call.cameraNotFound")
+                  : t("call.cameraFailed"),
+            );
+          }
+          return;
+        }
+        const track = "track" in acquired ? acquired.track : acquired;
+        screenPick?.adopt();
+        if (screenPick?.dropped || stale() || !wantVideoRef.current[slot]) {
+          track.stop();
+          return;
+        }
+        // 採用を待つ間に、ブラウザーの「共有を停止」などで止まっていた
+        if (track.readyState !== "live") {
+          giveUp();
+          return;
+        }
+        // ブラウザーの「共有を停止」やカメラの取り外しで止まったら、状態も戻す
+        track.addEventListener("ended", () => {
+          if (localVideoRef.current[slot] !== track) return;
+          wantVideoRef.current[slot] = false;
+          void enqueueVideo(async () => {
+            if (localVideoRef.current[slot] === track) await setLocalVideo(slot, null);
+          });
+        });
+        if (!(await setLocalVideo(slot, track))) {
+          giveUp();
+          toast.error(t(slot === "camera" ? "call.cameraFailed" : "call.screenShareFailed"));
+          return;
+        }
+        // 送り始めるまでの間に止まった（ended の通知は、送信中と登録する前に来て無視されている）
+        if (track.readyState !== "live" && localVideoRef.current[slot] === track) {
+          giveUp();
+          await setLocalVideo(slot, null);
+          return;
+        }
+        if ("track" in acquired && acquired.fellBack) toast.warning(t("call.cameraFellBack"));
+      });
+    },
+    [enqueueVideo, setLocalVideo, t],
+  );
+  const toggleCamera = useCallback(() => startOrStopVideo("camera"), [startOrStopVideo]);
+  const toggleScreenShare = useCallback(
+    (devices?: MediaDevices) => startOrStopVideo("screen", devices),
+    [startOrStopVideo],
+  );
+  /** 画面共有を止める。止めると決めた後（共有していない・停止の途中）なら何もしない。 */
+  const stopScreenShare = useCallback(
+    () => (wantVideoRef.current.screen ? startOrStopVideo("screen") : Promise.resolve()),
+    [startOrStopVideo],
+  );
+
+  /** カメラの選択。通話中にカメラを送っていれば取り直し、取れたときだけ選択を確定する。 */
+  const setCamera = useCallback(
+    (deviceId: string) => {
+      // 選択の連番。より新しい選択を反映済みなら、古い要求は表示も保存値も変えない
+      const seq = ++cameraSelectSeqRef.current;
+      const commit = () => {
+        if (cameraCommittedSeqRef.current > seq) return;
+        cameraCommittedSeqRef.current = seq;
+        // 保存は同じタブの購読にも届くので、先に反映しておく（購読から setCamera を呼び直さない）
+        cameraIdRef.current = deviceId;
+        setSelectedCameraId(deviceId);
+        saveSelectedDevice("camera", deviceId);
+      };
+      // カメラを送っていない（起動中でもない）なら、選ぶだけ
+      if (!wantVideoRef.current.camera) {
+        commit();
+        return Promise.resolve();
+      }
+      // 送信中または起動中。起動と同じキューに積むので、起動が済んでから選んだカメラに替える
+      const gen = callGenerationRef.current;
+      const session = sessionIdRef.current;
+      return enqueueVideo(async () => {
+        // 後から選び直していれば、その要求に任せる
+        if (callGenerationRef.current !== gen || cameraSelectSeqRef.current !== seq) return;
+        const current = localVideoRef.current.camera;
+        // 起動に失敗した、またはその間にオフにした。次にオンにするときに使う
+        if (!current || !wantVideoRef.current.camera) {
+          commit();
+          return;
+        }
+        // 取得を待つ間のオン・オフの操作を見分ける
+        const opSeq = videoOpSeqRef.current.camera;
+        let track: MediaStreamTrack;
+        try {
+          // 選んだカメラが使えないときは、別のカメラに替えずに失敗にする（今の映像を送り続ける）
+          track = (await acquireCamera(deviceId, { exact: true })).track;
+        } catch {
+          if (callGenerationRef.current === gen) toast.error(t("call.cameraSwitchFailed"));
+          return;
+        }
+        if (
+          callGenerationRef.current !== gen ||
+          localVideoRef.current.camera !== current ||
+          // 取得を待つ間にオフにした（オフ・オンと押したときも）。切り替え先の映像は送らず、選択だけを
+          // 確定して、後のオンの処理に送信を任せる
+          !wantVideoRef.current.camera ||
+          videoOpSeqRef.current.camera !== opSeq
+        ) {
+          track.stop();
+          if (callGenerationRef.current === gen) commit();
+          return;
+        }
+        // 取得を待つ間に選び直した。送らずに、新しい要求に任せる（失敗しても今のカメラと表示のまま）
+        if (cameraSelectSeqRef.current !== seq) {
+          track.stop();
+          return;
+        }
+        track.addEventListener("ended", () => {
+          if (localVideoRef.current.camera !== track) return;
+          wantVideoRef.current.camera = false;
+          void enqueueVideo(async () => {
+            if (localVideoRef.current.camera === track) await setLocalVideo("camera", null);
+          });
+        });
+        const switched = await setLocalVideo("camera", track, false);
+        // 差し替えを待つ間に退出していたら、古い通話の選択を保存しない
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== session) return;
+        if (!switched) {
+          toast.error(t("call.cameraSwitchFailed"));
+          return;
+        }
+        commit();
+      });
+    },
+    [enqueueVideo, setLocalVideo, t],
+  );
+
+  setCameraRef.current = setCamera;
+
+  // mesh の通話中は、相手ごとの回線の状態を読み、送信の段階と音声の保護を決める（media-quality.ts、
+  // docs/calls.md「音声の保護」）。音声だけの通話でも、Opus の上限のために読む。
+  // 止める条件: SFU に移った・退出した・切断した。タブが非表示でも送信は続くので止めない。
+  const hasLocalVideo = !!localCamera || !!localScreen;
+  const hasLocalVideoRef = useRef(hasLocalVideo);
+  hasLocalVideoRef.current = hasLocalVideo;
+  useEffect(() => {
+    if (!hasLocalVideo) setSendQuality(null);
+  }, [hasLocalVideo]);
+  useEffect(() => {
+    if (roomMode !== "mesh" || connectionState !== "connected") {
+      setSendQuality(null);
+      return;
+    }
+    let disposed = false;
+    let inFlight = false;
+    let lastCount = -1;
+    let lastCpu = false;
+    let cpuHoldUntil = 0;
+    const tick = async () => {
+      // 前の取得が終わる前に次を始めない
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const entries = [...peersRef.current.values()].filter(
+          (e) => e.pc.connectionState === "connected",
+        );
+        const now = performance.now();
+        const changed = new Set<PeerEntry>();
+        await Promise.all(
+          entries.map(async (entry) => {
+            let snapshot: StatsSnapshot;
+            try {
+              snapshot = await statsCacheRef.current.read(entry.pc);
+            } catch {
+              return;
+            }
+            const quality = (entry.quality ??= new LinkQuality());
+            const before = quality.sendLevel;
+            // 時刻は統計を読み始めた時刻（ほかの読み手が少し前に読んだ値を使うことがある）
+            const result = quality.push(sampleLink(snapshot.items, snapshot.at));
+            if (!result) return;
+            changed.add(entry);
+            // テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけ
+            // （entry.video は映像を交渉済みというだけで、音声だけの通話でも Web 同士なら付いている）
+            if (!entry.video || !hasLocalVideoRef.current) return;
+            if (result.level === "high") reportWebrtcEvent({ state: "recovered" });
+            else if (before === "high")
+              reportWebrtcEvent({
+                state: "poor_quality",
+                rttMs: result.reading.rttRiseMs ?? undefined,
+                lossRatio: result.reading.lossRatio ?? undefined,
+              });
+          }),
+        );
+        if (disposed) return;
+        // CPU が足りないと見たら、しばらく全員の送信を抑えたままにする（抑えると制限が消えて、すぐ戻すと揺れる）
+        if (entries.some((e) => e.quality?.reading?.cpuLimited)) cpuHoldUntil = now + 30_000;
+        const cpu = now < cpuHoldUntil;
+        cpuLimitedRef.current = cpu;
+        const count = videoPeerCount();
+        const all = cpu !== lastCpu || count !== lastCount;
+        lastCpu = cpu;
+        lastCount = count;
+        // 段階が変わった相手と、前回の設定に失敗した相手にかけ直す
+        await Promise.all(
+          (all ? entries : entries.filter((e) => changed.has(e) || e.encodingFailed)).map((e) =>
+            applyPeerEncodings(e),
+          ),
+        );
+        if (disposed) return;
+        // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。数は記録し、3 人の境目を
+        // またいだ（上限が変わった）ときだけ、全員にかけ直す（止める・再開するかは人数の上限で変わらないので、
+        // 2 回目で落ち着く）
+        const after = videoPeerCount();
+        lastCount = after;
+        if (isCrowded(after) !== isCrowded(count)) {
+          await Promise.all(entries.map((e) => applyPeerEncodings(e)));
+          if (disposed) return;
+        }
+        // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。
+        // 音声の保護が一部の相手だけなら、ほかの相手には映像が届いているので、そのことが分かる表示にする
+        const shown: SendQuality = { camera: null, screen: null };
+        for (const slot of VIDEO_SLOTS) {
+          const levels: QualityLevel[] = [];
+          for (const e of entries) {
+            if (!e.video?.[slot].sender.track) continue;
+            // 受信側の依頼で止めている相手は、回線の段階の表示に含めない
+            if (e.remotePause?.[slot]) continue;
+            levels.push(e.appliedLevel?.[slot] ?? "high");
+          }
+          shown[slot] = summarizeSendLevels(slot, levels);
+        }
+        setSendQuality((prev) =>
+          prev && prev.camera === shown.camera && prev.screen === shown.screen ? prev : shown,
+        );
+      } finally {
+        inFlight = false;
+      }
+    };
+    const id = window.setInterval(() => void tick(), QUALITY_POLL_MS);
+    return () => {
+      disposed = true;
+      window.clearInterval(id);
+    };
+  }, [applyPeerEncodings, connectionState, roomMode]);
+
+  /** 相手の映像のタイルが画面に出ているか（VideoTile が知らせる）。変わったら受信したい映像を伝え直す。 */
+  const setRemoteVideoVisible = useCallback(
+    (sessionId: string, slot: VideoSlot, visible: boolean) => {
+      const map = remoteVisibleRef.current;
+      const key = `${sessionId}:${slot}`;
+      if (map.has(key) === visible) return;
+      if (visible) map.set(key, true);
+      else map.delete(key);
+      setWatchingRemoteCamera([...map.keys()].some((k) => k.endsWith(":camera")));
+      syncVideoDemand();
+    },
+    [syncVideoDemand],
+  );
+
+  // タブ（別のウィンドウに出している間は、そのウィンドウ）を隠したら映像を止めてもらい、
+  // 戻したら再開してもらう
+  useEffect(() => {
+    const target = videoDocument ?? document;
+    const onVisibility = () => syncVideoDemand(0);
+    target.addEventListener("visibilitychange", onVisibility);
+    // 描く文書が替わったら、その文書の見え方で送り直す
+    syncVideoDemand(0);
+    return () => target.removeEventListener("visibilitychange", onVisibility);
+  }, [syncVideoDemand, videoDocument]);
+
+  // 受信の回線とデコードの状態を読み、見られないほど悪い相手のカメラを止めてもらう（video-demand.ts）。
+  // 動く条件: mesh の部屋で接続済み、相手のカメラのタイルが画面に出ていて、タブ（別のウィンドウに
+  // 出している間は、そのウィンドウ）が表示されている間。
+  // 止まる条件: タイルが消えた・タブを隠した・SFU に移った・退出した。読むのは手元の getStats だけ。
+  useEffect(() => {
+    if (!watchingRemoteCamera || roomMode !== "mesh" || connectionState !== "connected") return;
+    const polling = visiblePoll(
+      async () => {
+        const changed: [string, boolean][] = [];
+        await Promise.all(
+          [...peersRef.current].map(async ([sid, entry]) => {
+            if (!entry.video || entry.pc.connectionState !== "connected") return;
+            if (!remoteVisibleRef.current.has(`${sid}:camera`)) return;
+            let snapshot: StatsSnapshot;
+            try {
+              snapshot = await statsCacheRef.current.read(entry.pc);
+            } catch {
+              return;
+            }
+            if (peersRef.current.get(sid) !== entry) return;
+            let health = receiveHealthRef.current.get(sid);
+            if (!health) {
+              health = new ReceiveHealth();
+              receiveHealthRef.current.set(sid, health);
+            }
+            // 同じ取得をもう一度渡すと、差分ゼロの区間を数えてしまう（再表示・online で 1 秒以内に
+            // 読み直したとき）。処理済みの取得だけを除き、ほかの読み手が取った未処理の統計は使う
+            if (receiveStatsIdsRef.current.get(health) === snapshot.id) return;
+            receiveStatsIdsRef.current.set(health, snapshot.id);
+            const paused = health.push(
+              sampleReceive(snapshot.items, {
+                mid: entry.video.camera.mid,
+                trackId: entry.video.camera.receiver.track.id,
+              }),
+            );
+            if (paused !== null) changed.push([sid, paused]);
+          }),
+        );
+        if (changed.length > 0) {
+          setReceivePausedVideo((prev) => {
+            const next = new Set(prev);
+            for (const [sid, paused] of changed) {
+              if (paused) next.add(sid);
+              else next.delete(sid);
+            }
+            return next;
+          });
+          syncVideoDemand(0);
+        }
+        return true;
+      },
+      { interval: QUALITY_POLL_MS, document: videoDocument ?? undefined },
+    );
+    return () => polling.dispose();
+  }, [connectionState, roomMode, syncVideoDemand, videoDocument, watchingRemoteCamera]);
+
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();
+    // 壁時計の now と同じ時点の performance.now()。共有した統計の時刻を、待った時間を含めずに直す
+    const perfNow = performance.now();
     const track = localStreamRef.current?.getAudioTracks()[0] ?? null;
     const sfuPeers: [string, { pc: RTCPeerConnection; userId: string }][] = (
       sfuAdapterRef.current?.peerConnections() ?? []
     ).map((pc, i) => [`sfu-${sfuAdapterRef.current?.kind}-${i}`, { pc, userId: "sfu" }]);
+    /**
+     * この相手への送信をどれだけ下げているか。メッシュでは回線ごとの段階（media-quality.ts）と、
+     * 人数・CPU の上限、受信側の停止の依頼を、映像の実際の値（outbound-rtp）と合わせて出す。
+     */
+    const sendingOf = (
+      entry: PeerEntry | { pc: RTCPeerConnection; userId: string },
+      items: Record<string, unknown>[],
+    ): SendDiagnostics => {
+      const outbound = summarizeOutboundVideo(items);
+      if (!("pendingCandidates" in entry)) {
+        // SFU: 回線ごとの調整はないので、映像の実際の値とブラウザーの制限だけ
+        return {
+          mode: "sfu",
+          audioCapBps: null,
+          video: outbound
+            .filter((v) => v.width !== null || v.fps !== null)
+            .map(({ mid: _mid, trackId: _trackId, ...v }) => ({
+              ...v,
+              slot: null,
+              level: null,
+              reasons: [],
+              pausedByReceiver: false,
+            })),
+        };
+      }
+      // メッシュ: 送信側に実際に設定できた値（設定に失敗したら、前に設定できた値のまま）
+      const video = entry.video;
+      const sent = video
+        ? VIDEO_SLOTS.flatMap((slot) => {
+            const transceiver = video[slot];
+            const track = transceiver.sender.track;
+            if (!track) return [];
+            const stats = outbound.find(
+              (v) =>
+                (v.mid !== null && v.mid === transceiver.mid) ||
+                (v.trackId !== null && v.trackId === track.id),
+            );
+            const applied = entry.appliedSend?.[slot];
+            return [
+              {
+                slot,
+                level: entry.appliedLevel?.[slot] ?? "high",
+                reasons: applied?.reasons ?? [],
+                pausedByReceiver: applied?.requested ?? false,
+                width: stats?.width ?? null,
+                height: stats?.height ?? null,
+                fps: stats?.fps ?? null,
+                limitation: stats?.limitation ?? null,
+              },
+            ];
+          })
+        : [];
+      return { mode: "mesh", audioCapBps: entry.appliedAudioCapBps ?? null, video: sent };
+    };
     const peers = await Promise.all(
       [...peersRef.current.entries(), ...sfuPeers].map(async ([sessionId, entry]) => {
         let summary: ReturnType<typeof summarizeStats> | null = null;
+        let sending: SendDiagnostics | undefined;
         try {
-          const report = await entry.pc.getStats();
-          const items: Record<string, unknown>[] = [];
-          report.forEach((v) => items.push(v as Record<string, unknown>));
-          summary = summarizeStats(items, now, statsPrevRef.current.get(sessionId));
+          const snapshot = await statsCacheRef.current.read(entry.pc);
+          const items = snapshot.items;
+          // 速度は読んだ時刻の差で求めるので、少し前に読んだ値なら、その時刻（壁時計）に直す
+          const at = snapshot.reused ? now - (perfNow - snapshot.at) : now;
+          summary = summarizeStats(items, at, statsPrevRef.current.get(sessionId), snapshot.id);
           statsPrevRef.current.set(sessionId, summary.sample);
+          sending = sendingOf(entry, items);
         } catch {}
         return {
           sessionId,
@@ -964,6 +2151,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           outboundKbps: summary?.outboundKbps ?? null,
           candidateType: summary?.candidateType ?? null,
           sample: summary?.sample ?? { at: now, bytesReceived: 0, bytesSent: 0 },
+          sending,
         };
       }),
     );
@@ -1022,13 +2210,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   /** mesh の接続をすべて閉じる（SFU に移ったあと）。 */
   const closeMeshPeers = useCallback(() => {
     for (const entry of peersRef.current.values()) {
+      entry.recovery?.dispose();
       entry.cleanupAudio?.();
       closePeerConnection(entry.pc);
     }
     peersRef.current.clear();
     pendingEarlyCandidatesRef.current.clear();
     lastHandledOffersRef.current.clear();
-  }, []);
+    refreshRemoteVideos();
+  }, [refreshRemoteVideos]);
 
   const startSfuRef = useRef<
     (channelId: string, mySessionId: string, gen: number, fallback: boolean) => Promise<void>
@@ -1191,7 +2381,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   startSfuRef.current = startSfu;
 
   const joinCall = useCallback(
-    async (channelId: string) => {
+    async (channelId: string, options?: { startedAt?: number }) => {
       if (currentChannelIdRef.current === channelId && connectionState === "connected") {
         return;
       }
@@ -1222,6 +2412,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       setCurrentChannelId(channelId);
       setConnectionState("connecting");
       setError(null);
+      connectTimerRef.current?.start(options?.startedAt);
 
       // マイク取得前の既存状態クリーンアップ ([P1])
       cleanupPeers();
@@ -1280,6 +2471,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
 
       localStreamRef.current = stream;
+      connectTimerRef.current?.media();
       adoptMicrophone(stream);
       appliedProcessingRef.current = usedProcessing;
       setIsMuted(false);
@@ -1292,6 +2484,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
       const mySessionId = crypto.randomUUID();
       sessionIdRef.current = mySessionId;
+      setCurrentSessionId(mySessionId);
 
       // マイク取得待ちの間に選択や音声処理の設定が変わっていた場合は、最新の選択・設定で取り直す
       if (
@@ -1307,9 +2500,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       sseAbortRef.current = abortController;
 
       try {
+        const canVideo = await probeMeshVideo();
+        if (callGenerationRef.current !== currentGen) return;
+        sessionVideoRef.current = canVideo;
+        setVideoSupported(canVideo);
         const response = await openCallStream(
           config,
-          `${apiPath`/api/channels/${channelId}/call/stream?session_id=${mySessionId}`}&sfu=1`,
+          `${apiPath`/api/channels/${channelId}/call/stream?session_id=${mySessionId}`}&sfu=1${
+            canVideo ? "&video=1" : ""
+          }`,
           {
             signal: abortController.signal,
             onAuth: (headers) => {
@@ -1362,7 +2561,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
           if (eventType === "mode_changed") {
             if (data.mode === "sfu" && roomModeRef.current !== "sfu") {
-              roomModeRef.current = "sfu";
+              // つながる前に SFU に移ったら、mesh の計測から外す。
+              connectTimerRef.current?.cancel();
+              enterSfuMode();
               void startSfu(channelId, mySessionId, currentGen, false);
             }
             return;
@@ -1421,19 +2622,14 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
               // 自身が Offer 送信側 (mySessionId < newP.session_id) の場合は新規参加者へ Offer を送信 ([P2])
               if (mySessionId.localeCompare(newP.session_id) < 0) {
-                const pc = createPeer(
-                  channelId,
-                  mySessionId,
-                  newP.session_id,
-                  newP.user_id,
-                  iceServersRef.current,
-                );
                 try {
-                  const offer = await createAudioOffer(pc);
-                  await sendSignalWithRetry(channelId, mySessionId, newP.session_id, {
-                    type: "offer",
-                    sdp: offer.sdp,
-                  });
+                  await sendMeshOffer(
+                    channelId,
+                    mySessionId,
+                    newP,
+                    iceServersRef.current,
+                    () => callGenerationRef.current !== currentGen,
+                  );
                 } catch (offerErr) {
                   console.error("Failed to send offer to new participant", offerErr);
                 }
@@ -1449,10 +2645,21 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               leftSessionIdsRef.current.add(leftSid);
               const entry = peersRef.current.get(leftSid);
               if (entry) {
+                entry.recovery?.dispose();
                 entry.cleanupAudio?.();
                 closePeerConnection(entry.pc);
                 peersRef.current.delete(leftSid);
+                refreshRemoteVideos();
               }
+              receiveHealthRef.current.delete(leftSid);
+              sentPauseRef.current.delete(leftSid);
+              seenPauseSeqRef.current.delete(leftSid);
+              setReceivePausedVideo((prev) => {
+                if (!prev.has(leftSid)) return prev;
+                const next = new Set(prev);
+                next.delete(leftSid);
+                return next;
+              });
               pendingEarlyCandidatesRef.current.delete(leftSid);
               sessionUserMapRef.current.delete(leftSid);
               setParticipants((prev) => prev.filter((p) => p.session_id !== leftSid));
@@ -1462,44 +2669,183 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const updatedP = isCallParticipant(data.participant) ? data.participant : null;
             if (updatedP) {
               sessionUserMapRef.current.set(updatedP.session_id, updatedP.user_id);
+              const next = roomModeRef.current === "sfu" ? withoutVideo(updatedP) : updatedP;
               setParticipants((prev) =>
-                prev.map((p) => (p.session_id === updatedP.session_id ? updatedP : p)),
+                prev.map((p) => (p.session_id === updatedP.session_id ? next : p)),
               );
             }
           } else if (eventType === "signal") {
             const fromSid = data.from_session_id as string;
             const signal = data.signal as {
-              type: "offer" | "answer" | "candidate";
+              type:
+                | "offer"
+                | "answer"
+                | "candidate"
+                | "video_declined"
+                | typeof ICE_RESTART_REQUEST
+                | typeof VIDEO_PAUSE;
               sdp?: string;
+              /** 圧縮した SDP（映像に対応した相手どうし）。 */
+              z?: string;
+              mids?: unknown;
               candidate?: RTCIceCandidateInit;
+              /** 同じ接続での ICE restart のオファー。 */
+              restart?: boolean;
+              /** つなぎ直しで作り直した接続のオファー。 */
+              rebuild?: boolean;
             };
 
             if (!fromSid || !signal) return;
             // SFU モードでは mesh のシグナルを受けない。
             if (roomModeRef.current === "sfu") return;
+            if (
+              signal.type === ICE_RESTART_REQUEST ||
+              signal.type === VIDEO_PAUSE ||
+              (signal.type === "offer" && (signal.restart === true || signal.rebuild === true))
+            )
+              recoveryPeersRef.current.add(fromSid);
+            const sdp =
+              signal.type === "offer" || signal.type === "answer"
+                ? await sdpOfSignal(signal)
+                : null;
+            if (callGenerationRef.current !== currentGen) return;
 
-            if (signal.type === "offer" && signal.sdp) {
+            // 自分がオファー側で、まだ音声だけにしていなければ、その相手と音声だけのオファーで接続し直す
+            const reofferAudioOnly = async (sid: string) => {
+              if (mySessionId.localeCompare(sid) >= 0 || audioOnlyPeersRef.current.has(sid)) return;
+              audioOnlyPeersRef.current.add(sid);
+              const target = participantsRef.current.find((p) => p.session_id === sid);
+              try {
+                await sendMeshOffer(
+                  channelId,
+                  mySessionId,
+                  {
+                    session_id: sid,
+                    user_id: target?.user_id ?? sessionUserMapRef.current.get(sid) ?? sid,
+                    video_capable: false,
+                  },
+                  iceServersRef.current,
+                  () => callGenerationRef.current !== currentGen,
+                );
+              } catch (err) {
+                console.error("Failed to re-offer audio only", err);
+              }
+            };
+
+            // 映像付きのオファーを扱えなかったことを伝える。オファー側は音声だけで作り直す
+            const declineVideo = async () => {
+              try {
+                await sendSignalWithRetry(channelId, mySessionId, fromSid, {
+                  type: "video_declined",
+                });
+              } catch (err) {
+                console.error("Failed to decline video", err);
+              }
+            };
+
+            if (signal.type === ICE_RESTART_REQUEST) {
+              // アンサー側から見て接続が切れている。オファー側として ICE restart する
+              if (mySessionId.localeCompare(fromSid) >= 0) return;
+              const entry = peersRef.current.get(fromSid);
+              if (entry) entry.recovery?.requested();
+              else if (!leftSessionIdsRef.current.has(fromSid))
+                await rebuildPeerRef.current(
+                  channelId,
+                  mySessionId,
+                  fromSid,
+                  0,
+                  () => callGenerationRef.current !== currentGen,
+                );
+              return;
+            }
+            if (signal.type === VIDEO_PAUSE) {
+              // 受信側が止める・再開するよう頼んだ映像。古い依頼（通し番号が小さい）は捨てる
+              const request = readVideoPause(signal);
+              const entry = peersRef.current.get(fromSid);
+              if (!request || !entry) return;
+              if (request.seq <= (seenPauseSeqRef.current.get(fromSid) ?? -Infinity)) return;
+              seenPauseSeqRef.current.set(fromSid, request.seq);
+              entry.remotePause = request.pause;
+              await applyPeerEncodings(entry);
+              return;
+            }
+
+            if (signal.type === "offer" && !sdp && typeof signal.z === "string") {
+              // 圧縮した SDP を展開できない
+              await declineVideo();
+            } else if (
+              signal.type === "video_declined" ||
+              // 圧縮したアンサーを展開できない
+              (signal.type === "answer" && !sdp && typeof signal.z === "string")
+            ) {
+              await reofferAudioOnly(fromSid);
+            } else if (signal.type === "offer" && sdp) {
               const lastHandled = lastHandledOffersRef.current.get(fromSid);
               const signalId = (signal as { signal_id?: string }).signal_id;
               const isDuplicate =
                 lastHandled &&
-                ((signalId && lastHandled.signalId === signalId) || lastHandled.sdp === signal.sdp);
+                ((signalId && lastHandled.signalId === signalId) || lastHandled.sdp === sdp);
 
               const existingEntry = peersRef.current.get(fromSid);
+              // 自分がオファー側で、自分のオファーが応答待ちなら、相手（iOS のつなぎ直し）のオファーは受けない。
+              // 相手が自分のオファーを取り下げて、こちらのオファーに応答する（NativeCallMedia.swift）
+              if (
+                mySessionId.localeCompare(fromSid) < 0 &&
+                existingEntry?.pc.signalingState === "have-local-offer"
+              )
+                return;
               if (isDuplicate && existingEntry && existingEntry.pc.signalingState !== "closed") {
                 // 再送された同一 Offer の重複処理を防止 ([P2]):
                 // 既存の PeerConnection を破壊せず、生成済み Answer を再送するか処理をスキップする
-                if (lastHandled.answerSdp) {
+                if (lastHandled.answer) {
                   try {
-                    await sendSignalWithRetry(channelId, mySessionId, fromSid, {
-                      type: "answer",
-                      sdp: lastHandled.answerSdp,
-                    });
+                    await sendSignalWithRetry(channelId, mySessionId, fromSid, lastHandled.answer);
                   } catch (reErr) {
                     console.error("Failed to resend answer for duplicated offer", reErr);
                   }
                 }
                 return;
+              }
+
+              // ICE restart は、同じ接続のまま応答する（トラック・transceiver・DTLS を保つ）。
+              // restart の印がなくても、相手の DTLS の指紋が今の接続と同じなら、相手は同じ接続でつなぎ直している
+              // （iOS はオファー側でも答え側でも、印を付けずに ICE restart する）。
+              // 作り直し（rebuild）や、指紋の違うオファーは、今までどおり接続を作り直す。
+              if (
+                existingEntry &&
+                existingEntry.pc.signalingState === "stable" &&
+                existingEntry.pc.remoteDescription &&
+                signal.rebuild !== true &&
+                (signal.restart === true || sameDtlsSession(existingEntry.pc, sdp))
+              ) {
+                const entry = existingEntry;
+                let answerSignal: Record<string, unknown> | null = null;
+                try {
+                  const answer = await answerAudioOffer(entry.pc, sdp, entry.pendingCandidates);
+                  if (peersRef.current.get(fromSid) !== entry || !answer.sdp) return;
+                  answerSignal = entry.video
+                    ? { type: "answer", z: await packSdp(answer.sdp) }
+                    : { type: "answer", sdp: answer.sdp };
+                  lastHandledOffersRef.current.set(fromSid, {
+                    signalId,
+                    sdp,
+                    answer: answerSignal,
+                  });
+                } catch (err) {
+                  // 同じ接続では応答できない。下で接続を作り直して応答する
+                  console.warn("Failed to answer an ICE restart in place; rebuilding", err);
+                  if (callGenerationRef.current !== currentGen) return;
+                }
+                if (answerSignal) {
+                  // 送れなくても接続は壊さない。相手が同じオファーを送り直したら、保存したアンサーを再送する
+                  // （上の重複の扱い）。送り直されなければ、相手の IceRecovery が次の試行に進む
+                  try {
+                    await sendSignalWithRetry(channelId, mySessionId, fromSid, answerSignal);
+                  } catch (err) {
+                    console.error("Failed to send the answer to an ICE restart", err);
+                  }
+                  return;
+                }
               }
 
               const targetUserId =
@@ -1517,30 +2863,64 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
               try {
                 const entry = peersRef.current.get(fromSid);
-                const answer = await answerAudioOffer(
-                  pc,
-                  signal.sdp,
-                  entry?.pendingCandidates ?? [],
-                );
+                await pc.setRemoteDescription({ type: "offer", sdp });
+                // 相手が映像の m-line を付けてきたら、その transceiver から送受信する。
+                const mids =
+                  sessionVideoRef.current && isVideoMids(signal.mids) ? signal.mids : null;
+                if (mids && entry && entry.pc === pc) {
+                  const video = adoptVideoTransceivers(pc, mids);
+                  if (video) {
+                    entry.video = video;
+                    await attachLocalVideo(entry);
+                    refreshRemoteVideos();
+                  }
+                }
+                await flushAudioCandidates(pc, entry?.pendingCandidates ?? []);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                let answerSignal: Record<string, unknown> | null = {
+                  type: "answer",
+                  sdp: answer.sdp,
+                };
+                if (entry?.video && answer.sdp) {
+                  try {
+                    const packed = { type: "answer", z: await packSdp(answer.sdp) };
+                    // signal_id（送信時に付ける）の分を見込む
+                    answerSignal = signalBytes(packed) + 64 <= MAX_SIGNAL_BYTES ? packed : null;
+                  } catch {
+                    answerSignal = null;
+                  }
+                }
+                if (!answerSignal) {
+                  // 映像付きのアンサーを送れない。オファー側に音声だけで作り直してもらう
+                  await declineVideo();
+                  return;
+                }
 
                 lastHandledOffersRef.current.set(fromSid, {
                   signalId,
-                  sdp: signal.sdp,
-                  answerSdp: answer.sdp,
+                  sdp,
+                  answer: answerSignal,
                 });
 
-                await sendSignalWithRetry(channelId, mySessionId, fromSid, {
-                  type: "answer",
-                  sdp: answer.sdp,
-                });
+                try {
+                  await sendSignalWithRetry(channelId, mySessionId, fromSid, answerSignal);
+                } catch (err) {
+                  const status =
+                    err instanceof ApiError ? err.status : (err as { status?: number })?.status;
+                  if (status !== 400 || !entry?.video) throw err;
+                  lastHandledOffersRef.current.delete(fromSid);
+                  await declineVideo();
+                }
               } catch (err) {
                 console.error("Failed to handle offer", err);
               }
-            } else if (signal.type === "answer" && signal.sdp) {
+            } else if (signal.type === "answer" && sdp) {
               const entry = peersRef.current.get(fromSid);
               if (entry && entry.pc.signalingState === "have-local-offer") {
                 try {
-                  await applyAudioAnswer(entry.pc, signal.sdp, entry.pendingCandidates);
+                  await applyAudioAnswer(entry.pc, sdp, entry.pendingCandidates);
+                  void applyPeerEncodings(entry);
                 } catch (err) {
                   console.error("Failed to set answer", err);
                 }
@@ -1548,7 +2928,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             } else if (signal.type === "candidate" && signal.candidate) {
               const entry = peersRef.current.get(fromSid);
               if (entry) {
-                if (entry.pc.remoteDescription) {
+                // ICE restart の新しい候補が、その ufrag を載せたオファー・アンサーより先に届いたら、適用まで待つ
+                if (
+                  entry.pc.remoteDescription &&
+                  !candidateForOtherGeneration(entry.pc, signal.candidate)
+                ) {
                   try {
                     await entry.pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
                   } catch (err) {
@@ -1588,6 +2972,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               sessionUserMapRef.current.set(p.session_id, p.user_id);
               knownSessionIdsRef.current.add(p.session_id);
             }
+            connectTimerRef.current?.roomState(
+              validRoomParticipants.filter((p) => p.session_id !== mySessionId).length,
+              roomMode,
+            );
 
             setParticipants((prev) => {
               const map = new Map<string, CallParticipant>();
@@ -1613,7 +3001,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
             // SFU モードの部屋なら、mesh を張らずに SFU につなぐ。
             if (roomMode === "sfu" && roomModeRef.current !== "sfu") {
-              roomModeRef.current = "sfu";
+              enterSfuMode();
               void startSfu(channelId, mySessionId, currentGen, false);
             }
 
@@ -1625,24 +3013,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               if (p.session_id === mySessionId) continue;
               if (peersRef.current.has(p.session_id)) continue;
               if (mySessionId.localeCompare(p.session_id) < 0) {
-                const pc = createPeer(channelId, mySessionId, p.session_id, p.user_id, ice);
+                const isStale = () => callGenerationRef.current !== currentGen;
                 try {
-                  const offer = await pc.createOffer();
-                  if (callGenerationRef.current !== currentGen) {
-                    closePeerConnection(pc);
-                    return;
-                  }
-                  await pc.setLocalDescription(offer);
-                  if (callGenerationRef.current !== currentGen) {
-                    closePeerConnection(pc);
-                    return;
-                  }
-                  await sendSignalWithRetry(channelId, mySessionId, p.session_id, {
-                    type: "offer",
-                    sdp: offer.sdp,
-                  });
-                  if (callGenerationRef.current !== currentGen) {
-                    closePeerConnection(pc);
+                  await sendMeshOffer(channelId, mySessionId, p, ice, isStale);
+                  if (isStale()) {
+                    const entry = peersRef.current.get(p.session_id);
+                    if (entry) closePeerConnection(entry.pc);
                     return;
                   }
                 } catch (offerErr) {
@@ -1688,6 +3064,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           // 意図しない切断の場合: エラーとして通知し、状態を error に設定 ([P2])
           const disconnectMsg = t("call.disconnected");
           setError(disconnectMsg);
@@ -1708,6 +3085,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           const e = err as Error;
           const errorMsg = e.message || t("call.connectError");
           setError(errorMsg);
@@ -1734,6 +3112,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       syncMuteStateToServer,
       t,
       updateSpeakingUser,
+      applyPeerEncodings,
+      attachLocalVideo,
+      enterSfuMode,
+      refreshRemoteVideos,
+      sendMeshOffer,
+      videoSupported,
     ],
   );
 
@@ -1756,6 +3140,22 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setMicrophone,
         setSpeaker,
         getCallDiagnostics,
+        currentSessionId,
+        roomMode,
+        videoSupported,
+        screenShareSupported,
+        localCamera,
+        localScreen,
+        remoteVideos,
+        toggleCamera,
+        toggleScreenShare,
+        stopScreenShare,
+        selectedCameraId,
+        setCamera,
+        sendQuality,
+        setRemoteVideoVisible,
+        setVideoDocument,
+        receivePausedVideo,
       }}
     >
       {children}

@@ -1,7 +1,16 @@
 /** Poll only while visible, serializing requests and backing off when nothing is active. */
 export function visiblePoll(
   load: (signal: AbortSignal) => Promise<boolean | void>,
-  { interval, maxInterval = interval }: { interval: number; maxInterval?: number },
+  {
+    interval,
+    maxInterval = interval,
+    document: viewDocument = document,
+  }: {
+    interval: number;
+    maxInterval?: number;
+    /** Whose visibility to follow (a call window shows the tiles in its own document). */
+    document?: Document;
+  },
 ) {
   let stopped = false;
   let running = false;
@@ -9,7 +18,7 @@ export function visiblePoll(
   let delay = interval;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
-  const visible = () => document.visibilityState !== "hidden";
+  const visible = () => viewDocument.visibilityState !== "hidden";
   const run = async () => {
     clearTimeout(timer);
     if (stopped || !visible()) return;
@@ -48,7 +57,7 @@ export function visiblePoll(
       controller?.abort();
     }
   };
-  document.addEventListener("visibilitychange", onVisibility);
+  viewDocument.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", refresh);
   refresh();
   return {
@@ -58,7 +67,7 @@ export function visiblePoll(
       pending = false;
       clearTimeout(timer);
       controller?.abort();
-      document.removeEventListener("visibilitychange", onVisibility);
+      viewDocument.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", refresh);
     },
   };

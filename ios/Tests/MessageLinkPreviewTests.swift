@@ -705,7 +705,7 @@ struct MessageLinkPreviewTests {
         let cache = try await SyncCache.open(inMemory: true)
         let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: Person(id: "u", user_name: "you", display_name: "あなた"))
         let sync = SyncSession(cache: cache, lease: lease)
-        let key = "messages-v1:" + channel
+        let key = "messages-v2:" + channel
         try await cache.store(Data("以前の会話".utf8), resource: key, channelID: channel, lease: lease)
         var revoked = false
         sync.onChannelRevoked = { id, _ in revoked = id == channel }

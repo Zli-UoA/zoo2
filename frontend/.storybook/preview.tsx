@@ -19,7 +19,9 @@ if (typeof window !== "undefined") {
 }
 
 const preview: Preview = {
-  beforeEach: () => {
+  beforeEach: async () => {
+    // スタンプ一覧は24時間保持するため、ストーリーごとのMSWの一覧が前のストーリーの保存に隠れないようにする。
+    await (globalThis as { __zooResetEmojiCache?: () => Promise<void> }).__zooResetEmojiCache?.();
     // 暗号化チャンネルのストーリーが覚えた「暗号化と見たチャンネル」を、ほかのストーリーに持ち込まない
     // （同じチャンネル ID の平文チャンネルが格下げと判定され、送信が止まる）。
     resetSeenEncryptedChannels();

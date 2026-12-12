@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -405,9 +407,14 @@ class AndroidSamplesTest {
                 SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
         )
         val channels = AndroidScreen.Channels(listOf(
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true)), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
-                ChannelItem("ops", "運営"), ChannelItem("news", "お知らせ"))),
-            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", isUserName = true)), dm = true),
+                ChannelItem("news", "お知らせ"))),
+            ChannelSection("ダイレクトメッセージ", listOf(
+                ChannelItem("dm", "はる", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar"),
+                ChannelItem("read-dm", "ゆい", isUserName = true, direct = true),
+                ChannelItem("group-dm", "展示の準備", unread = true, direct = true, groupDm = true),
+            ), ChannelSectionKind.DirectMessages),
         ))
         val inbox = AndroidScreen.Notifications(listOf(
             InboxItem("reply", listOf(InboxActor("haru", "はる", "fixture-avatar")),
@@ -710,11 +717,35 @@ class AndroidSamplesTest {
                     ui.onNodeWithContentDescription("はる", useUnmergedTree = true).assertDoesNotExist()
                 }
                 if (name == "channels") {
-                    // The list has no search field; finding and creating channels start from the header's ＋.
+                    // Finding and creating channels use separate actions in the header.
                     ui.onNodeWithText("チャンネルを探す").assertDoesNotExist()
-                    for (label in listOf("チャンネルを探す・作成", "チャンネルを作成", "DMを作成")) {
+                    for (label in listOf("チャンネルを探す", "チャンネルを作成", "DMを作成")) {
                         ui.onNodeWithContentDescription(label).assertHasClickAction()
                             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+                    }
+                    val browse = ui.onNodeWithContentDescription("チャンネルを探す").getUnclippedBoundsInRoot()
+                    val create = ui.onNodeWithContentDescription("チャンネルを作成").getUnclippedBoundsInRoot()
+                    assertEquals(browse.top, create.top)
+                    check(browse.right <= create.left)
+                    val dmAvatar = ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true).assertIsDisplayed()
+                        .assertWidthIsEqualTo(AndroidControlSize.icon).assertHeightIsEqualTo(AndroidControlSize.icon)
+                        .getUnclippedBoundsInRoot()
+                    val colors = AndroidColors(night)
+                    val unreadNameColor = if (night) Color.White else colors.foreground
+                    val titleStart = ui.onNodeWithText("開発", useUnmergedTree = true).getUnclippedBoundsInRoot().left
+                    assertEquals(12.dp, dmAvatar.left)
+                    assertEquals(10.dp, titleStart - dmAvatar.right)
+                    for ((title, unread) in listOf(
+                        "開発" to true, "雑談" to false, "はる" to true, "ゆい" to false, "展示の準備" to true,
+                    )) {
+                        val layouts = mutableListOf<TextLayoutResult>()
+                        val name = ui.onNodeWithText(title, useUnmergedTree = true)
+                        name.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                        val style = layouts.single().layoutInput.style
+                        assertEquals(if (unread) unreadNameColor else colors.readConversationName, style.color)
+                        assertEquals(if (unread) FontWeight.Bold else FontWeight.Normal, style.fontWeight)
+                        assertEquals(16.sp, style.fontSize)
+                        assertEquals(titleStart, name.getUnclippedBoundsInRoot().left)
                     }
                 }
                 if (name == "notifications") {
@@ -921,14 +952,33 @@ class AndroidSamplesTest {
             ))
         }
         ui.runOnIdle { screen = channels }
-        for (item in listOf("チャンネルを探す", "チャンネルを作成")) {
-            ui.onNodeWithContentDescription("チャンネルを探す・作成").performClick()
-            ui.onNodeWithText(item).performClick()
-            ui.onNodeWithText(item).assertDoesNotExist()
+        for (item in listOf("チャンネルを探す", "チャンネルを作成", "DMを作成")) {
+            ui.onNodeWithContentDescription(item).performClick()
         }
         ui.runOnIdle {
-            check(actions.takeLast(2) == listOf(AndroidUiAction.Browse, AndroidUiAction.CreateChannel)) { actions.takeLast(2).toString() }
+            assertEquals(listOf(AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm), actions.takeLast(3))
         }
+        val pinned = ui.onNodeWithText("ピン留め")
+        val joined = ui.onNodeWithText("参加中")
+        pinned.performClick()
+        ui.onNodeWithText("運営").assertDoesNotExist()
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        joined.performSemanticsAction(SemanticsActions.Collapse)
+        ui.onNodeWithText("開発").assertDoesNotExist()
+        ui.onNodeWithText("はる").assertIsDisplayed()
+        pinned.performSemanticsAction(SemanticsActions.Expand)
+        ui.onNodeWithText("運営").assertIsDisplayed()
+        ui.onNodeWithText("開発").assertDoesNotExist()
+        joined.performClick()
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        val dm = ui.onNodeWithText("ダイレクトメッセージ")
+        dm.performClick()
+        ui.onNodeWithText("はる").assertDoesNotExist()
+        ui.onNodeWithContentDescription("DMを作成").performTouchInput { click() }
+        ui.runOnIdle { assertEquals(AndroidUiAction.CreateDm, actions.last()) }
+        ui.onNodeWithText("はる").assertDoesNotExist()
+        dm.performSemanticsAction(SemanticsActions.Expand)
+        ui.onNodeWithText("はる").assertIsDisplayed()
         ui.onNode(isSelectable() and hasText("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")

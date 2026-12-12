@@ -9,6 +9,9 @@ final class PreviewTestControl {
     var incomingDelivered = false
     var waitingForHistory = false
     var openedURL: String?
+    /// アプリの部品の操作で送った本文（`PreviewAppInvoke.swift`）。
+    var invocations: [String] = []
+    var surfaces: [AppSurface] = []
     static var typingVisible = true
     private static var historyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -280,6 +283,25 @@ final class PreviewChatClient: ChatClient {
             allMessages.append(Message(id: "66666666-6666-4666-8666-666666666667", user_id: colleague.id, channel_id: Self.channelID,
                                        content: "読めない部品の本文", created_at: "2026-11-18T09:02:00Z", components: .string("{}")))
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-actions") {
+            // 操作先のアプリ（app_origin_id）がある部品。押す・確認・選ぶ・入力して送信・モーダル・失敗・展開の詳細を試す。
+            let app = "99999999-9999-4999-8999-999999999999"
+            allMessages[0].content = ""
+            allMessages[0].app_origin_id = app
+            allMessages[0].components = .string(#"""
+            {"flags":32768,"components":[
+              {"type":1,"components":[
+                {"type":2,"style":1,"label":"実行","custom_id":"run","value":"v1"},
+                {"type":2,"style":4,"label":"削除","custom_id":"remove","confirm":{"title":"削除しますか？","text":"元に戻せません","confirm":"削除する","deny":"やめる","style":"danger"}},
+                {"type":2,"style":2,"label":"モーダル","custom_id":"modal"},
+                {"type":2,"style":2,"label":"失敗","custom_id":"fail"}]},
+              {"type":18,"label":"お名前","component":{"type":4,"custom_id":"name","placeholder":"名前を入力"}},
+              {"type":18,"label":"種類","component":{"type":3,"custom_id":"pick","placeholder":"種類を選ぶ","options":[{"label":"Aさん","value":"a"},{"label":"Bさん","value":"b"}]}}
+            ]}
+            """#)
+            allMessages[1].app_origin_id = app
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"\#(app)","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
+        }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-thread-directory") {
             allMessages.append(Message(id: "77777777-7777-4777-8777-777777777777", user_id: currentUser.id,
                                        channel_id: Self.channelID, content: "参加中のスレッドです",
@@ -467,7 +489,7 @@ final class PreviewChatClient: ChatClient {
         }
         throw CancellationError()
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-read-retry"), !failedReadOnce {
             failedReadOnce = true
             throw URLError(.notConnectedToInternet)
@@ -640,19 +662,33 @@ final class PreviewChatClient: ChatClient {
             try await observeMessages(channelID: channelID) { receive(MessageFeedSnapshot(messages: $0)) }
             return
         }
-        if request.limit > 50 { await PreviewTestControl.waitForHistory(); try Task.checkCancellation() }
-        historyLimits[request.key] = request.limit
+        let demand = request.demand ?? MessageFeedDemand(request)
+        // 取得済みの件数を超える窓の要求は、画面テストが解放するまで待たせる。
+        var allowed = 50
+        let gate = Task { @MainActor in
+            for await _ in demand.subscribe() where demand.windows.values.contains(where: { $0.limit > 50 }) {
+                await PreviewTestControl.waitForHistory()
+                allowed = .max
+                return
+            }
+        }
+        defer { gate.cancel() }
+        if demand.windows.values.contains(where: { $0.limit > 50 }) { await PreviewTestControl.waitForHistory(); allowed = .max }
         try await observeMessages(channelID: channelID) { rows in
             let rows = rows ?? []
             var selected = Set<String>()
-            for (key, limit) in self.historyLimits {
-                let parent = key == "root" ? nil : key
-                selected.formUnion(rows.filter { $0.parent_id == parent }.suffix(limit).map(\.id))
-                if let parent { selected.insert(parent) }
+            var windows: [String: MessageWindow] = [:]
+            for window in demand.windows.values {
+                let limit = min(window.limit, allowed)
+                self.historyLimits[window.parentID ?? "root"] = limit
+                let count = rows.filter { $0.parent_id == window.parentID }.count
+                windows[window.parentID ?? "root"] = MessageWindow(parentID: window.parentID, limit: limit, hasMore: count > limit)
+                selected.formUnion(rows.filter { $0.parent_id == window.parentID }.suffix(limit).map(\.id))
+                if let parent = window.parentID { selected.insert(parent) }
             }
-            let count = rows.filter { $0.parent_id == request.parentID }.count
+            let active = windows[demand.activeKey]
             receive(MessageFeedSnapshot(messages: rows.filter { selected.contains($0.id) },
-                                        hasMore: count > request.limit, loadedLimit: request.limit))
+                                        hasMore: active?.hasMore ?? false, loadedLimit: active?.limit ?? 0, windows: windows))
         }
     }
 

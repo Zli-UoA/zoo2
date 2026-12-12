@@ -34,6 +34,8 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.ComposerFormatToolbarState
+import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
@@ -94,6 +96,15 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
         check(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         phonePermissionRequest.await { phonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }
+    }
+
+    private val cameraPermissionRequest = PhonePermissionRequest()
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> cameraPermissionRequest.complete(granted) }
+    /** 通話のカメラ（docs/calls.md「ビデオと画面共有」）。拒否されたら例外にする。 */
+    private suspend fun prepareCamera() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        check(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        withContext(Dispatchers.Main) { cameraPermissionRequest.await { cameraPermission.launch(android.Manifest.permission.CAMERA) } }
     }
 
     private val recentPhotos by lazy { RecentPhotos(this) }
@@ -196,8 +207,20 @@ class MainActivity : ComponentActivity() {
         DocumentPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
+        val preferences = getSharedPreferences("preferences", MODE_PRIVATE)
         setContent {
-            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> translator.t(key, *args) }) { AndroidApp() }
+            // 書式ツールバーの開閉は端末に保存する。既定は閉。
+            var formatToolbarOpen by remember { mutableStateOf(preferences.getBoolean(ComposerFormatToolbarPreference, false)) }
+            val formatToolbar = remember(formatToolbarOpen) {
+                ComposerFormatToolbarState(formatToolbarOpen) {
+                    formatToolbarOpen = it
+                    preferences.edit().putBoolean(ComposerFormatToolbarPreference, it).apply()
+                }
+            }
+            CompositionLocalProvider(
+                LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
+                LocalComposerFormatToolbar provides formatToolbar,
+            ) { AndroidApp() }
         }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {
@@ -670,6 +693,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val unbindLifecycle = networkLifecycle.bind(current.networkRevisionAtStart) { visible, returning, resumed ->
                     platform.visible(visible)
+                    // バックグラウンドではカメラを止める（docs/calls.md「止まる条件」）。復帰しても自動では再開しない
+                    if (!visible) current.phone.controller.stopCameraInBackground()
                     updateNetworkStatus(returning)
                     if (resumed) {
                         notificationSettingsVersion++
@@ -695,6 +720,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                reconnects = current.shapeReconnects,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
                 cachedLinkPreviews = cachedLinkPreviews,
@@ -733,6 +759,7 @@ class MainActivity : ComponentActivity() {
                 callPresentation = callPresentation,
                 notificationNavigation = notificationNavigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
+                callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
                 )) { id -> PhonePictureInPictureActivity.open(this, current.phone, id) } else null,
@@ -880,6 +907,7 @@ class MainActivity : ComponentActivity() {
                 override suspend fun headers() = auth.headersWithoutRefresh()
             }, http)
             val phone = AndroidPhoneHost(applicationContext, session, http, ::preparePhone)
+            phone.prepareCamera = ::prepareCamera
             val push = AndroidPushRegistration(this, session, logoutApi, phone.telecomAvailable)
             return RunningSession(session, platform, lifetime, http, transport, networkRevisionAtStart, shapeReconnects, auth, e2ee, AndroidNotifications(this, session), push, phone).also {
                 try {
@@ -945,3 +973,5 @@ private class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
+
+private const val ComposerFormatToolbarPreference = "composer-format-toolbar-open"

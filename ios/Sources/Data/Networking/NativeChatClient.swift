@@ -99,11 +99,22 @@ struct NativeChatClient: ChatClient {
             throw error
         }
     }
-    func people() async throws -> [Person] {
+    func people() async throws -> [Person] { try await peopleSnapshot().people }
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
         // REST のユーザー応答には avatar_url がないため、Web と同じ shape を使う。
-        let people = try await shapes.snapshot("api/shapes/users", as: Person.self)
-        try await sync?.storeRecovery(people, key: "workspace:people")
-        return people
+        // 通常は同じチャンネルに参加している人だけを同期する。全件は DM 作成などで allPeople() が取得する。
+        let result = try await shapes.snapshotResult("api/shapes/users", query: ["scope": "shared"], as: Person.self)
+        try await sync?.storeRecovery(result.values, key: "workspace:people")
+        return (result.values, result.fresh)
+    }
+    func allPeople() async throws -> [Person] { try await directorySnapshot().people }
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let result = try await shapes.snapshotResult("api/shapes/users", as: Person.self)
+        if result.fresh { try await sync?.storeRecovery(result.values, key: "workspace:directory") }
+        return (result.values, result.fresh)
+    }
+    func cachedDirectory() async throws -> [Person]? {
+        try await sync?.load("workspace:directory", as: [Person].self)
     }
     func person(id: String) async throws -> Person { try await api.get("api/users/\(try segment(id))") }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
@@ -209,10 +220,14 @@ struct NativeChatClient: ChatClient {
             receive(ChannelNotificationSnapshot(rows: rows, transactionIDs: transactionIDs, freshSnapshot: freshSnapshot))
         }
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         let id = try segment(channelID)
         if sync?.isRevoked(id) == true { _ = try await channel(id: id) }
         let path = "api/channels/\(id)/read-state"
+        // 境界は保存せず、オフラインでも保存済みの値を信用しない。
+        if boundary {
+            return try await cachedGet(path, query: ["boundary": "1"], channelID: id, allowCached: false, allowOfflineFallback: false)
+        }
         return try await cachedGet(path, channelID: id, allowCached: allowCached)
     }
     func attachmentURL(id: String) async throws -> URL {
@@ -360,6 +375,17 @@ struct NativeChatClient: ChatClient {
         return catalog.map { $0.resolved(relativeTo: serverURL) }
     }
 
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse? {
+        var request = try await api.request("api/emojis")
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let (data, response) = try await api.transport.send(request)
+        if etag != nil, response.statusCode == 304 { return nil }
+        try HTTPTransport.check(data, response)
+        let catalog = try JSONDecoder().decode([WorkspaceEmoji].self, from: data)
+        return EmojiCatalogResponse(emojis: catalog.map { $0.resolved(relativeTo: serverURL) },
+                                    etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
     func emojiAccounts() async throws -> [EmojiAccount] {
         struct Directory: Decodable { let accounts: [EmojiAccount] }
         let directory: Directory = try await api.get("api/emoji-accounts")
@@ -451,7 +477,7 @@ struct NativeChatClient: ChatClient {
         try sync?.check(channelID: id, channelVersion: version)
         // 全履歴や端末のキャッシュではなく、サーバーの最新の親投稿を1件だけ取得する。
         let data = try await api.data("api/shapes/messages", query: [
-            "channel_id": id, "offset": "-1", "log": "changes_only", "replica": "full",
+            "channel_id": id, "offset": "-1", "log": "changes_only",
             "subset__where": "parent_id IS NULL AND deleted_at IS NULL",
             "subset__order_by": "created_at DESC, id DESC", "subset__limit": "1"
         ])

@@ -1,4 +1,4 @@
-import { sidebarItemClassName } from "./sidebarStyles";
+import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 import { DropIndicator } from "./DropIndicator";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
@@ -117,14 +117,7 @@ export function DmListItem({
             <LockKeyholeIcon className="size-3.5" aria-hidden="true" />
           </span>
         ) : null}
-        {unread ? (
-          <span
-            role="img"
-            aria-label={t("channels.unread")}
-            title={t("channels.unread")}
-            className="size-2 shrink-0 rounded-full bg-brand"
-          />
-        ) : null}
+        {unread ? <span role="img" aria-label={t("channels.unread")} className="sr-only" /> : null}
         {trailing}
       </Link>
       {actions ? (

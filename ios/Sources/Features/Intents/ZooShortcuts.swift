@@ -9,12 +9,15 @@ struct ZooRecipientEntity: IndexedEntity {
     let personID: String
     @Property(title: "表示名") var name: String
     @Property(title: "ユーザー名") var username: String
+    /// 名簿どうしで食い違う別名。名前での照合に使うため、Entity との往復でも保つ。
+    let aliases: [String]
 
     init(_ recipient: ShortcutRecipient) {
+        aliases = recipient.aliases
         id = recipient.id; personID = recipient.personID; name = recipient.name; username = recipient.username
     }
 
-    var recipient: ShortcutRecipient { .init(id: id, personID: personID, name: name, username: username) }
+    var recipient: ShortcutRecipient { .init(id: id, personID: personID, name: name, username: username, aliases: aliases) }
     var displayRepresentation: DisplayRepresentation { .init(title: "\(name)", subtitle: "@\(username)") }
 }
 
@@ -24,14 +27,16 @@ struct ZooRecipientQuery: EntityStringQuery, EnumerableEntityQuery {
     init() { self.init { try await AppSession.shared.prepareForShortcut() } }
     init(prepare: @escaping @MainActor @Sendable () async throws -> WorkspaceStore) { self.prepare = prepare }
 
-    @MainActor private func recipients() async throws -> [ZooRecipientEntity] {
+    @MainActor private func recipients(requiresCurrent: Bool = true) async throws -> [ZooRecipientEntity] {
         let workspace = try await prepare()
-        return try await ShortcutActions(workspace: workspace).recipients().map(ZooRecipientEntity.init)
+        return try await ShortcutActions(workspace: workspace).recipients(requiresCurrent: requiresCurrent).map(ZooRecipientEntity.init)
     }
 
     func entities(for identifiers: [String]) async throws -> [ZooRecipientEntity] {
         let ids = Set(identifiers)
-        return try await recipients().filter { ids.contains($0.id) }
+        let workspace = try await prepare()
+        return try await ShortcutActions(workspace: workspace).recipients(including: identifiers)
+            .filter { ids.contains($0.id) }.map(ZooRecipientEntity.init)
     }
 
     func entities(matching string: String) async throws -> [ZooRecipientEntity] {

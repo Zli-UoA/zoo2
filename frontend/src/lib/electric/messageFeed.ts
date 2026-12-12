@@ -71,6 +71,7 @@ export function messageFeedQuery(
         app_attachments: messages.app_attachments,
         app_unfurls: messages.app_unfurls,
         app_origin_id: messages.app_origin_id,
+        mcp_app_name: messages.mcp_app_name,
         home_post_id: messages.home_post_id,
         apub: messages.apub,
         apub_visibility: messages.apub_visibility,

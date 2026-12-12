@@ -74,7 +74,7 @@ it("regroups replies when a time zone change puts midnight between them", async 
 });
 
 it.each(["bottom", "middle", "top", "top-near-bottom", "exact-fit", "middle-with-older"])(
-  "preserves the %s scroll position when grouped replies grow at midnight",
+  "preserves the %s scroll position when replies grow at midnight",
   async (position) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const now = new Date(2026, 9, 19, 23, 59, 59);
@@ -89,8 +89,13 @@ it.each(["bottom", "middle", "top", "top-near-bottom", "exact-fit", "middle-with
       ];
       function CalendarPane({ newReply = false }: { newReply?: boolean }) {
         const { midnight } = useLocalCalendar();
-        const loaded = position === "middle-with-older" && midnight > now.getTime();
-        const history = loaded ? withOlder : replies;
+        const afterMidnight = midnight > now.getTime();
+        const loaded = position === "middle-with-older" && afterMidnight;
+        // 連投の続きの日時は常時出さないので、日付の変わり目で行が伸びる代わりに本文を長くする。
+        const grown = afterMidnight
+          ? replies.map((reply) => ({ ...reply, content: `${reply.content}\n\nmore\nlines` }))
+          : replies;
+        const history = loaded ? [withOlder[0]!, ...grown] : grown;
         const updated = newReply
           ? [...history, message({ id: "new", created_at: new Date().toISOString() })]
           : history;
@@ -151,9 +156,18 @@ it("keeps bottom-follow off when a calendar change shrinks the remaining distanc
     const replies = Array.from({ length: 20 }, (_, i) =>
       message({ id: String(i), created_at: today.toISOString() }),
     );
+    // 日付の変わり目で行が伸びる状況は、本文の長さで再現する（連投の続きの日時は常時出さない）。
+    function CalendarPane({ items }: { items: FeedMessage[] }) {
+      const { midnight } = useLocalCalendar();
+      const grown =
+        midnight > today.getTime()
+          ? items.map((item) => ({ ...item, content: `${item.content}\n\nmore\nlines` }))
+          : items;
+      return <ThreadPane {...paneProps({ replies: grown })} />;
+    }
     const pane = (items: FeedMessage[]) => (
       <LocaleProvider>
-        <ThreadPane {...paneProps({ replies: items })} />
+        <CalendarPane items={items} />
       </LocaleProvider>
     );
     const view = render(pane(replies));

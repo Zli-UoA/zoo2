@@ -1,5 +1,17 @@
 package zoo.android.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import zoo.ComposerHighlight
+import zoo.ComposerHighlightKind
+import zoo.composerHighlights
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,8 +28,6 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -60,6 +70,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zoo.ComposerFormat
+import zoo.applyComposerFormat
 import zoo.codePointCount
 
 internal data class InputState(val text: String = "", val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentions: List<zoo.CompletionOption> = emptyList(),
@@ -77,7 +89,22 @@ internal data class InputState(val text: String = "", val expanded: Boolean = fa
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
 )
-internal enum class InputTool { Attach, Format, Emoji, Send, Expand }
+internal enum class InputTool { Attach, Emoji, Send, Expand }
+
+/** 書式ツールバーの開閉。端末に保存する所有者（MainActivity）から渡す。無ければ画面内だけで持つ。 */
+internal class ComposerFormatToolbarState(val open: Boolean, val setOpen: (Boolean) -> Unit)
+
+internal val LocalComposerFormatToolbar = staticCompositionLocalOf<ComposerFormatToolbarState?> { null }
+
+private fun ComposerFormat.icon() = when (this) {
+    ComposerFormat.Bold -> UiIcon.FormatBold
+    ComposerFormat.Italic -> UiIcon.FormatItalic
+    ComposerFormat.Strike -> UiIcon.FormatStrike
+    ComposerFormat.Link -> UiIcon.FormatLink
+    ComposerFormat.Quote -> UiIcon.FormatQuote
+    ComposerFormat.InlineCode -> UiIcon.FormatCode
+    ComposerFormat.CodeBlock -> UiIcon.FormatCodeBlock
+}
 
 @Composable
 internal fun ConversationInput(
@@ -113,6 +140,11 @@ internal fun ConversationInput(
     var dragDistance by remember(full) { mutableStateOf(0.dp) }
     var compactHeight by remember { mutableStateOf(0.dp) }
     val showTools = full || focused || state.text.isNotEmpty()
+    val persistedToolbar = LocalComposerFormatToolbar.current
+    var localToolbarOpen by remember { mutableStateOf(false) }
+    val toolbarOpen = persistedToolbar?.open ?: localToolbarOpen
+    val setToolbarOpen = persistedToolbar?.setOpen ?: { localToolbarOpen = it }
+    val toolbarVisible = toolbarOpen && showTools && !state.live
     val density = LocalDensity.current
     val expand by rememberUpdatedState { onTool(InputTool.Expand) }
     val resizeChanged by rememberUpdatedState(onResizeChanged)
@@ -131,14 +163,16 @@ internal fun ConversationInput(
             if (maxTravel > 0.dp) minOf(AndroidControlSize.inputExpandThreshold, maxTravel)
             else AndroidControlSize.inputExpandThreshold,
         )
+        val change: (TextFieldValue) -> Unit = {
+            fieldValue = it
+            if (it.text != state.text) textChanged(it.text)
+            if (state.selection != it.selection) onSelection(it.selection)
+        }
+        val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
                 value = value,
-                onValueChange = {
-                    fieldValue = it
-                    if (it.text != state.text) textChanged(it.text)
-                    if (state.selection != it.selection) onSelection(it.selection)
-                },
+                onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown || value.composition != null || options.isEmpty() || !suggestionsVisible ||
@@ -165,6 +199,7 @@ internal fun ConversationInput(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
+                visualTransformation = highlightTransformation,
                 minLines = 1,
                 maxLines = if (adjustable) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
@@ -331,12 +366,26 @@ internal fun ConversationInput(
                                 Modifier.fillMaxWidth().padding(horizontal = AndroidControlSize.inputEdgeInset),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (!state.live) {
-                                    UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
-                                    UiIconButton(UiIcon.Format, androidLabel("android.composer.format", "書式"), colors.inputText, { onTool(InputTool.Format) }, enabled = value.composition == null)
-                                    UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                if (toolbarVisible) {
+                                    // 操作行をその場で書式行に切り替える。フォーカスと選択範囲、IME 変換は入力欄に残す。
+                                    UiIconButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"), colors.inputText,
+                                        { setToolbarOpen(false); focusRequester.requestFocus() },
+                                        fill = colors.suggestionSelected, modifier = Modifier.testTag("format-close"))
+                                    ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f)) { format ->
+                                        val edit = applyComposerFormat(value.text, value.selection, format)
+                                        change(TextFieldValue(edit.text, edit.selection))
+                                        focusRequester.requestFocus()
+                                    }
+                                } else {
+                                    if (!state.live) {
+                                        UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
+                                        UiIconButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"), colors.inputText,
+                                            { setToolbarOpen(true); focusRequester.requestFocus() },
+                                            modifier = Modifier.testTag("format-toggle"))
+                                        UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                    }
+                                    Spacer(Modifier.weight(1f))
                                 }
-                                Spacer(Modifier.weight(1f))
                                 SendAction(state, colors, onTool)
                             }
                         }
@@ -344,7 +393,8 @@ internal fun ConversationInput(
                 },
             ),
         ) { slots, constraints ->
-            val (noticesSlot, suggestionsSlot, handleSlot, editorSlot, controlsSlot) = slots
+            val (noticesSlot, suggestionsSlot, handleSlot) = slots
+            val (editorSlot, controlsSlot) = slots.drop(3)
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -404,26 +454,19 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
 }
 
 
+/** Slack モバイル風の書式行。操作行の代わりに出し、選択範囲へ MFM の記法を入れる。IME 変換中は呼び出し側が無効にする。 */
 @Composable
-internal fun FormattingDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
-    val options = listOf(
-        "B" to "**${androidLabel("composer.bold", "太字")}**",
-        "I" to "*${androidLabel("composer.italic", "斜体")}*",
-        "‹/›" to "`${androidLabel("android.composer.codeSample", "コード")}`",
-        "❝" to "\n> ${androidLabel("android.composer.quoteSample", "引用")}",
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(androidLabel("android.composer.formattingTitle", "文字装飾")) },
-        text = {
-            Row {
-                options.forEach { (label, value) ->
-                    TextButton(onClick = { onSelect(value) }) { Text(label) }
-                }
-            }
-        },
-        confirmButton = {},
-    )
+private fun ComposerFormatRow(colors: AndroidColors, enabled: Boolean, modifier: Modifier, onFormat: (ComposerFormat) -> Unit) {
+    val label = androidLabel("composer.formatting", "書式設定")
+    Row(
+        modifier.testTag("format-toolbar").horizontalScroll(rememberScrollState()).semantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ComposerFormat.entries.forEach { format ->
+            UiIconButton(format.icon(), androidLabel(format.titleKey, format.titleFallback), colors.inputText,
+                { onFormat(format) }, enabled = enabled, modifier = Modifier.testTag("format-${format.name}"))
+        }
+    }
 }
 
 @Composable
@@ -432,4 +475,37 @@ internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
     val remaining = limit - text.codePointCount()
     if (remaining <= 100) Text(if (remaining < 0) androidLabel("android.composer.overLimit", "${-remaining}文字超過", "count" to (-remaining).toString()) else androidLabel("android.composer.remaining", "残り${remaining}文字", "count" to remaining.toString()),
         Modifier.padding(horizontal = 12.dp), color = if (remaining < 0) colors.unread else colors.secondary, fontSize = 12.sp)
+}
+
+/**
+ * 入力欄の即時装飾。記号は残して薄くし、中身に太字・斜体・取り消し線・コード背景・リンク色を当てる。
+ * 文字列は変えず（送信内容・キャレット・選択範囲・IME 変換・読み上げは元のまま）、スタイルだけを付ける。
+ */
+internal class ComposerHighlightTransformation(private val colors: AndroidColors) : VisualTransformation {
+    // 下書きが同じ間（キャレットや選択だけが動くとき）は、再解析しない。
+    private var cachedText = ""
+    private var cachedHighlights = emptyList<ComposerHighlight>()
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.text != cachedText) {
+            cachedHighlights = composerHighlights(text.text)
+            cachedText = text.text
+        }
+        val styled = buildAnnotatedString {
+            append(text.text)
+            cachedHighlights.forEach { h ->
+                val style = when (h.kind) {
+                    ComposerHighlightKind.Marker -> SpanStyle(color = colors.inputHint)
+                    ComposerHighlightKind.Bold -> SpanStyle(fontWeight = FontWeight.Bold)
+                    ComposerHighlightKind.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+                    ComposerHighlightKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                    ComposerHighlightKind.Code, ComposerHighlightKind.Block -> SpanStyle(background = colors.inputBoundary.copy(alpha = 0.5f))
+                    ComposerHighlightKind.Link -> SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)
+                    ComposerHighlightKind.Quote -> SpanStyle(color = colors.secondary)
+                }
+                addStyle(style, h.start, h.end)
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
 }

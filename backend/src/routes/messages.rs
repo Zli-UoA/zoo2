@@ -23,6 +23,9 @@ use crate::{
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMessageRequest {
+    // Set exclusively by the private MCP listener after authenticating the MCP user.
+    #[serde(skip)]
+    pub(crate) mcp_app_name: Option<String>,
     pub id: Option<String>,
     pub channel_id: String,
     pub content: String,
@@ -103,6 +106,8 @@ pub struct MessageResponse {
     pub updated_at: Option<String>,
     pub deleted_at: Option<String>,
     pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_app_name: Option<String>,
     /// 暗号化チャンネルの暗号文（平文チャンネルと削除済みの行は null）。
     #[serde(default)]
     pub ciphertext: Option<serde_json::Value>,
@@ -130,6 +135,7 @@ impl From<Message> for MessageResponse {
             updated_at: m.updated_at.map(|t| t.to_string()),
             deleted_at: m.deleted_at.map(|t| t.to_string()),
             parent_id: m.parent_id,
+            mcp_app_name: m.mcp_app_name,
             // toasty のモデルに含めない列。fill_e2ee_fields で埋める。
             ciphertext: None,
             epoch: None,
@@ -319,6 +325,7 @@ pub(crate) async fn check_idempotent_existing_message(
     metadata: Option<&serde_json::Value>,
     attachment_ids: &[String],
     forwarded_message_ids: &[String],
+    from_mcp: bool,
 ) -> Result<Option<MessageResponse>, AppError> {
     // 本文（モデル）、オプション、revision などの追加の列を別々の SELECT で読むので、同じスナップショットにそろえる。
     // そろえないと、間に編集がコミットしたとき、編集前の本文に編集後の revision を付けて返す（一覧と同じ）。
@@ -338,6 +345,7 @@ pub(crate) async fn check_idempotent_existing_message(
         metadata,
         attachment_ids,
         forwarded_message_ids,
+        from_mcp,
     )
     .await;
     match result {
@@ -365,6 +373,7 @@ async fn idempotent_existing_message_in_snapshot(
     metadata: Option<&serde_json::Value>,
     attachment_ids: &[String],
     forwarded_message_ids: &[String],
+    from_mcp: bool,
 ) -> Result<Option<MessageResponse>, AppError> {
     let existing = Message::filter(Message::fields().id().eq(id))
         .first()
@@ -379,6 +388,10 @@ async fn idempotent_existing_message_in_snapshot(
         return Err(AppError::NotFound(format!(
             "Channel not found: {channel_id}"
         )));
+    }
+
+    if from_mcp != existing_msg.mcp_app_name.is_some() {
+        return Err(AppError::Conflict("Idempotency key already used".into()));
     }
 
     // 暗号化チャンネルでは、同じ id、user_id、channel_id の行があれば、新しい暗号文を保存せずに既存の行を返す
@@ -615,7 +628,7 @@ pub(crate) async fn create_message_impl(
 
     // プライベートチャンネル、Bot、またはゲストの場合、チャンネルに所属していなければ 404 で存在を隠蔽
     // （他人の UUID の存在漏洩防止のため冪等性チェックおよびアーカイブ確認より前に検証）
-    if channel.is_private || bot_actor || guest_actor {
+    if channel.is_private || bot_actor || guest_actor || payload.mcp_app_name.is_some() {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()
@@ -693,6 +706,7 @@ pub(crate) async fn create_message_impl(
             payload.metadata.as_ref(),
             &attachment_ids,
             &forwarded_ids,
+            payload.mcp_app_name.is_some(),
         )
         .await?
     {
@@ -766,6 +780,7 @@ pub(crate) async fn create_message_impl(
                         payload.metadata.as_ref(),
                         &attachment_ids,
                         &forwarded_ids,
+                        payload.mcp_app_name.is_some(),
                     )
                     .await?
                     {
@@ -904,6 +919,20 @@ pub(crate) async fn create_message_impl(
         // FOR KEY SHARE で読むので、切り替え（FOR UPDATE）の前か後のどちらかに並ぶ。
         return Err(e2ee_channels::plaintext_forbidden());
     }
+    if payload.mcp_app_name.is_some()
+        && crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM channel_user WHERE channel_id=$1 AND user_id=$2 FOR KEY SHARE",
+            &[&payload.channel_id, &auth_user.id],
+        )
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::NotFound(format!(
+            "Channel not found: {}",
+            payload.channel_id
+        )));
+    }
     // スレッド親メッセージ検証
     let mut parent_author_id: Option<String> = None;
     let mut thread_root_id: Option<String> = None;
@@ -1008,6 +1037,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await
                 {
@@ -1133,6 +1163,7 @@ pub(crate) async fn create_message_impl(
             updated_at: None,
             deleted_at: None,
             parent_id: payload.parent_id.clone(),
+            mcp_app_name: payload.mcp_app_name.clone(),
         })
         .exec(&mut tx)
         .await
@@ -1158,6 +1189,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await?
                 {
@@ -1232,6 +1264,7 @@ pub(crate) async fn create_message_impl(
                     payload.metadata.as_ref(),
                     &attachment_ids,
                     &forwarded_ids,
+                    payload.mcp_app_name.is_some(),
                 )
                 .await?
                 {
