@@ -430,6 +430,7 @@
     "sensitive": "センシティブな画像",
     "markSensitive": "画像をセンシティブとして投稿",
     "showSensitive": "画像を表示",
+    "showSensitiveFile": "センシティブな添付を表示",
     "hideSensitive": "画像を隠す",
     "showSensitiveVideo": "動画を表示",
     "hideSensitiveVideo": "動画を隠す",

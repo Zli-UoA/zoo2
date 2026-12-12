@@ -140,10 +140,16 @@ internal fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = tr
 internal fun translatedTimelineMediaName(kind: TimelineMediaKind, t: (String) -> String): String =
     t(if (kind == TimelineMediaKind.Video) "android.media.video" else "home.image")
 
-internal fun timelineMediaKind(mimeType: String): TimelineMediaKind? = when (mimeType.lowercase().substringBefore('/')) {
-    "image" -> TimelineMediaKind.Image
-    "video" -> TimelineMediaKind.Video
-    else -> null
+/** Android の `BitmapFactory` がデコードできない画像。インラインにせず、一般の添付として開く・保存する導線に回す。 */
+private val undecodableImageTypes = setOf("image/svg+xml", "image/tiff", "image/x-tiff")
+
+internal fun timelineMediaKind(mimeType: String): TimelineMediaKind? {
+    val type = mimeType.substringBefore(';').trim().lowercase()
+    return when (type.substringBefore('/')) {
+        "image" -> if (type in undecodableImageTypes) null else TimelineMediaKind.Image
+        "video" -> TimelineMediaKind.Video
+        else -> null
+    }
 }
 
 /** 定型文の `{{name}}` に入れる目印。利用者の名前に現れない私用領域の文字にする。 */
