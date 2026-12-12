@@ -423,31 +423,39 @@ struct ComponentInteractionTests {
     @Test("アップロード中は送信しない。選び直した時点で古い添付を外し、失敗しても残さない")
     func uploadBlocksSubmit() async throws {
         let sent = Mutex(0)
+        let started = AsyncStream<String>.makeStream()
         let gate = AsyncStream<Void>.makeStream()
         let harness = try makeHarness { request in
             if request.url?.path.hasSuffix("/invoke") == true {
                 sent.withLock { $0 += 1 }
                 return (200, [:], Data(#"{"event_id":"e","request_id":null}"#.utf8))
             }
+            started.continuation.yield(request.url?.path ?? "")
             var iterator = gate.stream.makeAsyncIterator()
             _ = await iterator.next()
             return (500, [:], Data("{}".utf8))
         }
         defer { harness.close() }
         let document = try doc([label(.object(["type": .number(Double(ComponentType.fileUpload)), "custom_id": .string("f")]))])
-        let model = interaction(document, target: .init(appID: "app-1", messageID: "m", channelID: "c"), client: harness.client)
+        let target = ComponentInteraction.Target(appID: "app-1", messageID: "m", channelID: PreviewChatClient.channelID)
+        let model = interaction(document, target: target, client: harness.client)
         model.set("f", .list(["old-attachment"]))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
         try Data("x".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let uploading = Task { await model.upload(id: "f", urls: [file], maximum: 1) }
-        try await Task.sleep(for: .milliseconds(300))
+        let uploading = Task {
+            defer { started.continuation.finish() }
+            await model.upload(id: "f", urls: [file], maximum: 1)
+        }
+        var requests = started.stream.makeAsyncIterator()
+        let path = await requests.next()
+        #expect(path == "/api/attachments/presign")
         #expect(model.uploading.contains("f"))
         #expect(model.value("f") == .list([]), "選び直した時点で、古い添付は外す")
         await model.submit()
         #expect(sent.withLock { $0 } == 0, "アップロード中は送らない")
-        #expect(model.error != nil)
-        gate.continuation.yield(())
+        #expect(model.error == "ファイルをアップロード中です。終わってから送信してください。")
+        gate.continuation.finish()
         await uploading.value
         #expect(model.uploadErrors["f"] != nil)
         #expect(model.value("f") == .list([]), "失敗しても古い ID は戻らない")
