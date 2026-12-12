@@ -947,6 +947,38 @@ fn en_weekday_plural(t: &Text, i: usize) -> Option<(Weekday, usize)> {
     })
 }
 
+/// 毎週の曜日と特定の週の曜日を同時に指す語（「next mondays」「mondays next week」）。2 つの語は組み合わせられず、
+/// 並びは `Conflict` になる（毎週・1 回のどちらとも決めない）。
+fn weekly_and_date(wd: Weekday, week: WeekRef) -> Vec<Tok> {
+    vec![
+        Tok::Recur(RecurTok::Weeks {
+            every: 1,
+            days: WeekdaySet::single(wd),
+        }),
+        Tok::Date(DateTok::Weekday { weekday: wd, week }),
+    ]
+}
+
+/// 英語の毎週の曜日（`j` から `end` までの並び）。特定の週（「next week」「this week」）が続くなら
+/// （「every monday next week」「mondays next week」）、毎週と特定の週の日付を同時に指すので、組み合わせられない語として返す。
+fn en_weekly(t: &Text, j: usize, every: u32, days: WeekdaySet, end: usize) -> Option<Match> {
+    let k = t.skip_ws(end);
+    let week = [("next week", WeekRef::Next), ("this week", WeekRef::This)]
+        .iter()
+        .find_map(|(w, r)| t.word_any(k, &[w]).map(|e| (*r, e)));
+    match (week, en_weekday(t, j, true)) {
+        (Some((week, e)), Some((wd, _))) => Some((weekly_and_date(wd, week), e)),
+        _ => one(Tok::Recur(RecurTok::Weeks { every, days }), end),
+    }
+}
+
+/// 曜日の語が `i` から始まるなら、その終わり（英語の単数形・複数形・略称、日本語の「月曜」「月曜日」）。
+pub(super) fn weekday_word(t: &Text, i: usize) -> Option<usize> {
+    en_weekday(t, i, true)
+        .or_else(|| ja_weekday_full(t, i))
+        .map(|(_, e)| e)
+}
+
 /// 英語の曜日の並び: 「monday」「mon, wed and fri」「monday and thursday」。
 fn en_weekday_list(t: &Text, i: usize) -> Option<(WeekdaySet, usize)> {
     let (wd, mut j) = en_weekday(t, i, true)?;
@@ -1228,10 +1260,14 @@ fn en_date(t: &Text, i: usize) -> Option<Match> {
     let week = [("this", WeekRef::This), ("next", WeekRef::NextEn)]
         .iter()
         .find_map(|(w, r)| t.word_any(j, &[w]).map(|e| (*r, t.skip_ws(e))));
-    if let Some((week, k)) = week
-        && let Some((wd, e)) = en_weekday(t, k, true)
-    {
-        return one(Tok::Date(DateTok::Weekday { weekday: wd, week }), e);
+    if let Some((week, k)) = week {
+        // 「next mondays」: 毎週（複数形）と特定の週の日付を同時に指す。組み合わせられない語として返す。
+        if let Some((wd, e)) = en_weekday_plural(t, k) {
+            return Some((weekly_and_date(wd, week), e));
+        }
+        if let Some((wd, e)) = en_weekday(t, k, true) {
+            return one(Tok::Date(DateTok::Weekday { weekday: wd, week }), e);
+        }
     }
     if let Some((wd, e)) = en_weekday(t, j, on) {
         // 「monday next week」
@@ -1419,7 +1455,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
     if en_weekday_plural(t, j).is_some()
         && let Some((days, end)) = en_weekday_list(t, j)
     {
-        consider(one(Tok::Recur(RecurTok::Weeks { every: 1, days }), end));
+        consider(en_weekly(t, j, 1, days, end));
     }
     // every [other] <曜日の並び>
     if let Some(e) = t.word_any(i, &["every"]) {
@@ -1429,7 +1465,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             None => (1, j),
         };
         if let Some((days, end)) = en_weekday_list(t, j) {
-            consider(one(Tok::Recur(RecurTok::Weeks { every, days }), end));
+            consider(en_weekly(t, j, every, days, end));
         }
         // every N <単位>
         if every == 1
