@@ -74,9 +74,14 @@ fn split_statements(sql: &str) -> Vec<String> {
     out
 }
 
-/// `DATABASE_URL` のサーバーに使い捨ての DB を作り、`infra/db/migrations` を Atlas と同じ単位（ファイルごとの
-/// トランザクション。`txmode none` は文ごと）で当てる。返り値は接続先の URL と DB 名。
-async fn disposable_database(url: &str) -> anyhow::Result<(String, String)> {
+/// `DATABASE_URL` のサーバーに使い捨ての DB を作り、`infra/db/migrations` を当ててから `test` を動かし、最後に DB を消す。
+/// マイグレーションの失敗・テストのエラー・panic のどれでも、結果を返す（panic なら投げ直す）前に DB を消す
+/// （失敗を調べながら再実行しても、`standard_apps_` の DB が増えない）。panic を受け止めるため、本体は別タスクで動かす。
+async fn with_disposable_database<F, Fut>(url: &str, test: F) -> anyhow::Result<()>
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+{
     let (admin, connection) = tokio_postgres::connect(url, NoTls).await?;
     let admin_task = tokio::spawn(connection);
     let name = format!("standard_apps_{}", Uuid::new_v4().simple());
@@ -94,7 +99,23 @@ async fn disposable_database(url: &str) -> anyhow::Result<(String, String)> {
     } else {
         format!("{server}/{name}?{query}")
     };
-    let (client, connection) = tokio_postgres::connect(&target, NoTls).await?;
+    let outcome = tokio::spawn(async move {
+        migrate_database(&target).await?;
+        test(target).await
+    })
+    .await;
+    let dropped = drop_database(url, &name).await;
+    let result = match outcome {
+        Ok(result) => result,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(error) => Err(error.into()),
+    };
+    result.and(dropped)
+}
+
+/// `infra/db/migrations` を Atlas と同じ単位（ファイルごとのトランザクション。`txmode none` は文ごと）で当てる。
+async fn migrate_database(target: &str) -> anyhow::Result<()> {
+    let (client, connection) = tokio_postgres::connect(target, NoTls).await?;
     let task = tokio::spawn(connection);
     let mut migrations = std::fs::read_dir("../infra/db/migrations")?
         .map(|e| e.map(|e| e.path()))
@@ -121,7 +142,7 @@ async fn disposable_database(url: &str) -> anyhow::Result<(String, String)> {
     }
     drop(client);
     task.await??;
-    Ok((target, name))
+    Ok(())
 }
 
 async fn drop_database(url: &str, name: &str) -> anyhow::Result<()> {
@@ -264,11 +285,11 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let server_url = config.database_url.clone();
-    let (url, name) = disposable_database(&server_url).await?;
-    config.database_url = url;
-    let result = run(config).await;
-    drop_database(&server_url, &name).await?;
-    result
+    with_disposable_database(&server_url, move |url| {
+        config.database_url = url;
+        run(config)
+    })
+    .await
 }
 
 async fn run(config: Config) -> anyhow::Result<()> {
@@ -612,8 +633,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
 async fn converge_migration_repairs_databases_from_the_first_standard_app_migration()
 -> anyhow::Result<()> {
     let server_url = Config::from_env().database_url;
-    let (url, name) = disposable_database(&server_url).await?;
-    let result = async {
+    with_disposable_database(&server_url, |url| async move {
         let (client, connection) = tokio_postgres::connect(&url, NoTls).await?;
         let task = tokio::spawn(connection);
         client
@@ -681,8 +701,58 @@ async fn converge_migration_repairs_databases_from_the_first_standard_app_migrat
         drop(client);
         task.await??;
         anyhow::Ok(())
-    }
+    })
+    .await
+}
+
+/// テストが panic・エラーで終わっても、使い捨ての DB を消してから結果を返す。
+#[tokio::test]
+async fn disposable_database_is_dropped_after_a_failure() -> anyhow::Result<()> {
+    let server_url = Config::from_env().database_url;
+    let database_of = |url: &str| -> String {
+        let base = url.split_once('?').map_or(url, |(b, _)| b);
+        base.rsplit_once('/').unwrap().1.to_owned()
+    };
+    let exists = |name: String| {
+        let server_url = server_url.clone();
+        async move {
+            let (client, connection) = tokio_postgres::connect(&server_url, NoTls).await?;
+            let task = tokio::spawn(connection);
+            let found: bool = client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)",
+                    &[&name],
+                )
+                .await?
+                .get(0);
+            drop(client);
+            task.await??;
+            anyhow::Ok(found)
+        }
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let panicking = sender.clone();
+    let outcome = tokio::spawn({
+        let server_url = server_url.clone();
+        async move {
+            with_disposable_database(&server_url, move |url| async move {
+                panicking.send(database_of(&url)).unwrap();
+                panic!("the test failed");
+            })
+            .await
+        }
+    })
     .await;
-    drop_database(&server_url, &name).await?;
-    result
+    assert!(outcome.unwrap_err().is_panic());
+    let name = receiver.recv()?;
+    assert!(!exists(name).await?, "dropped after a panic");
+    let result = with_disposable_database(&server_url, move |url| async move {
+        sender.send(database_of(&url)).unwrap();
+        anyhow::bail!("the test returned an error")
+    })
+    .await;
+    assert!(result.is_err());
+    let name = receiver.recv()?;
+    assert!(!exists(name).await?, "dropped after an error");
+    Ok(())
 }
