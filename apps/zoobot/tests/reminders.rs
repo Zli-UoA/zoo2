@@ -236,7 +236,9 @@ async fn repeats_advance_and_snoozes_fire_once() {
             .snooze(r.id, snooze, &Limits::default())
             .await
             .unwrap(),
-        Snoozed::Snoozed
+        Snoozed::Snoozed {
+            original: Some(next)
+        }
     );
     let row = store.get(r.id).await.unwrap().unwrap();
     assert_eq!(row.next_fire_at, Some(next));
@@ -408,7 +410,8 @@ async fn snoozing_a_finished_reminder_rechecks_limits_and_fires_only_once() {
             .snooze(daily.id, at, &Limits::default())
             .await
             .unwrap(),
-        Snoozed::Snoozed
+        // 完了済みを戻したので、規則どおりの次回は無い（完了の前の次回が行に残っていても返さない）。
+        Snoozed::Snoozed { original: None }
     );
     let row = store.get(daily.id).await.unwrap().unwrap();
     assert!(row.active);
@@ -492,7 +495,7 @@ async fn snoozing_a_finished_reminder_rechecks_limits_and_fires_only_once() {
             .snooze(to_bob.id, future(60), &Limits::default())
             .await
             .unwrap(),
-        Snoozed::Snoozed
+        Snoozed::Snoozed { original: None }
     );
 }
 
@@ -3561,4 +3564,58 @@ async fn refused_connections_on_the_last_attempt_still_say_the_fire_was_not_deli
 /// 本文を受け取って保存したことにするが、答えは `delay` の後（それまでに App が待つのをやめる）。
 fn echo_after(delay: Duration) -> impl Fn(&Request) -> ResponseTemplate {
     move |request| echo(request).set_delay(delay)
+}
+
+/// スヌーズの返事は、更新の後も届く規則どおりの次回があるときだけ「元の予定もそのまま」と案内する。完了済みを
+/// 戻したときは次回を消すので、完了の前に読んだ次回を案内しない（届くのはスヌーズの 1 回だけ）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn snooze_replies_mention_the_original_schedule_only_when_it_stays() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let reply = |n: usize| {
+        let server = &server;
+        async move {
+            posts(server).await[n]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let run = |text: &'static str| {
+        let (bot, app) = (&bot, &app);
+        async move {
+            bot.handle(app, &command(text, "dm-alice", Some("Asia/Tokyo")))
+                .await
+                .unwrap()
+        }
+    };
+    run("me 薬 毎日 9時").await;
+    let id = store.list_active("alice", 10).await.unwrap()[0].id;
+    // 有効なもの: 規則どおりの次回もそのまま届く。
+    run("snooze 1 1分後").await;
+    let text = reply(1).await;
+    assert!(text.contains("もう一度知らせます"), "{text}");
+    assert!(text.contains("元の予定"), "{text}");
+    // 完了済み: 次回は行に残っているが、戻すときに消すので案内しない。
+    run("done 1").await;
+    assert!(
+        store.get(id).await.unwrap().unwrap().next_fire_at.is_some(),
+        "完了の後も次回が行に残っている（読んだ時点の値で返事を作ると誤る）"
+    );
+    run("snooze 1 1分後").await;
+    let text = reply(3).await;
+    assert!(text.contains("もう一度知らせます"), "{text}");
+    assert!(!text.contains("元の予定"), "{text}");
+    assert!(
+        store.get(id).await.unwrap().unwrap().next_fire_at.is_none(),
+        "完了済みを戻したら、規則どおりの次回は無い"
+    );
 }

@@ -456,10 +456,11 @@ impl Reminders {
                 match parse_when(&when, now, &zone.tz) {
                     Ok(at) => {
                         match store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
-                            Snoozed::Snoozed => {
+                            Snoozed::Snoozed { original } => {
                                 self.wake.notify_one();
-                                // 有効なものは、規則どおりの次回も変えずに届く（スヌーズは 1 回を足す）。
-                                let original = r.next_fire_at.map(|t| t.to_zoned(zone.tz.clone()));
+                                // 有効なものは、規則どおりの次回も変えずに届く（スヌーズは 1 回を足す）。更新の
+                                // 結果の値を使う（読んだ時点の行は、完了済みなら消える次回を持っている）。
+                                let original = original.map(|t| t.to_zoned(zone.tz.clone()));
                                 let mut text = render::snoozed(number, &at, original.as_ref());
                                 if zone.defaulted {
                                     text.push('\n');
@@ -963,7 +964,7 @@ impl Reminders {
                     .snooze(r.id, at.timestamp(), &self.settings.limits)
                     .await?
                 {
-                    Snoozed::Snoozed => {
+                    Snoozed::Snoozed { .. } => {
                         self.wake.notify_one();
                         let mut text = format!(
                             "💤 {} にもう一度知らせます（{label}）。",
@@ -1005,7 +1006,7 @@ const BLOCK_LIMIT_TEXT: &str =
 /// スヌーズを断った理由。
 fn snooze_refused(outcome: Snoozed, limits: &Limits) -> String {
     match outcome {
-        Snoozed::Snoozed => String::new(),
+        Snoozed::Snoozed { .. } => String::new(),
         Snoozed::NotFound => "このリマインダーは削除されています。".into(),
         Snoozed::ActiveLimit => format!(
             "⚠️ 有効なリマインダーは {} 件までなので、完了済みのものを戻せません。`/remind list` で整理してください。",

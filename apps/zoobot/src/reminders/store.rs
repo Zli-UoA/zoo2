@@ -110,7 +110,11 @@ pub enum Created {
 /// スヌーズの結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Snoozed {
-    Snoozed,
+    /// スヌーズした。`original` は、更新の後も届く規則どおりの次回（有効な行の `next_fire_at`）。完了済みを
+    /// 戻したとき（次回を消す）と、次回の無いものは `None`。
+    Snoozed {
+        original: Option<Timestamp>,
+    },
     NotFound,
     /// 完了済みを戻すと、有効な件数の上限を超える。
     ActiveLimit,
@@ -609,17 +613,20 @@ impl ReminderStore {
             return Ok(Snoozed::NotFound);
         };
         if status == "active" {
-            sqlx::query(concat!(
+            // 返事は、更新の後の行から組み立てる（読んだ時点の値ではなく、この更新が残した次回）。
+            let original: Option<i64> = sqlx::query_scalar(concat!(
                 "UPDATE reminders SET snoozed_until = ",
                 ts!("$2"),
-                " WHERE id = $1"
+                " WHERE id = $1 RETURNING ",
+                us!("next_fire_at")
             ))
             .bind(id)
             .bind(until.as_microsecond())
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
             tx.commit().await?;
-            return Ok(Snoozed::Snoozed);
+            let original = original.and_then(|us| Timestamp::from_microsecond(us).ok());
+            return Ok(Snoozed::Snoozed { original });
         }
         let active = Self::count_upto(
             &mut tx,
@@ -649,7 +656,8 @@ impl ReminderStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Snoozed::Snoozed)
+        // 完了済みを 1 回だけ戻した: 規則どおりの次回は無い（`next_fire_at` を NULL にした）。
+        Ok(Snoozed::Snoozed { original: None })
     }
 
     /// メンバー宛ての条件（ブロック・送る側と受け取る側の件数）。満たさなければ断る理由。
