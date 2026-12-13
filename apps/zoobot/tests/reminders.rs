@@ -3076,3 +3076,63 @@ async fn fires_whose_message_is_gone_before_the_buttons_count_as_posted() {
     assert_eq!(posts(&server).await.len(), 1);
     assert_eq!(unsent_notices(&store).await, 0);
 }
+
+/// メンバー宛ての本文は届いたが、ボタンを一時的な失敗（503）で付けられなかった。本文の投稿の失敗として
+/// 扱わない: 上限前は同じ ID で投稿し直してボタンを付け直し、10 回目ならボタン無しで投稿できたことにする。
+/// どちらも作成者に「届けられませんでした」と知らせない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn button_failures_after_the_post_are_not_post_failures() {
+    for tried in [0, 9] {
+        let store = store().await;
+        let server = mock_zoo().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/apps/v1/messages/[^/]+/components$"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "x" })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(echo)
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        let r = to_bob(past(5));
+        store.create(&r, &Limits::default()).await.unwrap();
+        store
+            .confirm_due(Timestamp::now(), 10, plain_confirm)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE reminder_fires SET attempts = $1")
+            .bind(tried)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fires = store.claim_fires(10).await.unwrap();
+        fire::post(&bot, &app, &fires[0]).await.unwrap();
+        send_notices(&bot, &app).await;
+        assert_eq!(unsent_notices(&store).await, 0, "tried={tried}");
+        let posted: Vec<Value> = posts(&server).await;
+        assert_eq!(posted.len(), 1, "tried={tried}: {posted:?}");
+        if tried == 9 {
+            assert_eq!(fire_state(&store, r.id).await, "posted");
+        } else {
+            assert_eq!(fire_state(&store, r.id).await, "pending");
+            // 再試行: 同じ ID で投稿し直し（Zoo は既存のメッセージを返す）、ボタンを付ける。
+            sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+                .execute(store.pool())
+                .await
+                .unwrap();
+            let fires = store.claim_fires(10).await.unwrap();
+            assert_eq!(fires[0].attempts, 1);
+            fire::post(&bot, &app, &fires[0]).await.unwrap();
+            assert_eq!(fire_state(&store, r.id).await, "posted");
+            let again = posts(&server).await;
+            assert_eq!(again.len(), 2);
+            assert_eq!(again[0]["id"], again[1]["id"]);
+        }
+    }
+}

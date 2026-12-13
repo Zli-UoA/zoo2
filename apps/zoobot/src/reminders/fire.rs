@@ -238,6 +238,46 @@ pub async fn post_while(
         return Ok(());
     }
     match deliver(reminders, app, fire).await {
+        // 本文は届いたが、ボタンを一時的な失敗で付けられなかった。本文の投稿の失敗とは分ける: 失敗の通知は
+        // 出さない（届いているので、作成者が作り直すと二重に届く）。試行の上限までは、同じ ID で投稿し直して
+        // （Zoo は既存のメッセージを返す）ボタンを付け直し、上限ならボタン無しで投稿できたことにする。
+        Err(Delivery::Buttons(error)) => {
+            let reason = match classify(&error) {
+                Failure::Retry(reason) | Failure::Permanent(reason) => reason,
+            };
+            if halted(stop, connected) {
+                tracing::info!(
+                    reminder_id = %fire.reminder_id,
+                    reason = %reason,
+                    "zoobot was interrupted while adding buttons; retrying after the lease"
+                );
+                return Ok(());
+            }
+            if fire.attempts + 1 >= store::MAX_ATTEMPTS {
+                tracing::warn!(
+                    reminder_id = %fire.reminder_id,
+                    reason = %reason,
+                    "zoobot posted a reminder but could not add its buttons; giving up on the buttons"
+                );
+                store.fire_posted(fire).await?;
+                metrics.reminder_fires.with_label_values(&["posted"]).inc();
+            } else {
+                tracing::info!(
+                    reminder_id = %fire.reminder_id,
+                    reason = %reason,
+                    "zoobot posted a reminder but could not add its buttons; retrying"
+                );
+                store
+                    .fire_failed(
+                        fire,
+                        &format!("buttons {reason}"),
+                        Some(backoff_seconds(fire.attempts + 1)),
+                        None,
+                    )
+                    .await?;
+                metrics.reminder_fires.with_label_values(&["retry"]).inc();
+            }
+        }
         Ok(()) => {
             store.fire_posted(fire).await?;
             metrics.reminder_fires.with_label_values(&["posted"]).inc();
@@ -246,7 +286,7 @@ pub async fn post_while(
                 metrics.reminder_fire_delay.observe(delay);
             }
         }
-        Err(error) => {
+        Err(Delivery::Post(error)) => {
             let (reason, retry) = match classify(&error) {
                 Failure::Retry(reason) if halted(stop, connected) => {
                     tracing::info!(
@@ -290,7 +330,21 @@ pub async fn post_while(
     Ok(())
 }
 
-async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), HandleError> {
+/// 発火を届けられなかった理由。
+enum Delivery {
+    /// 本文を投稿できなかった。
+    Post(HandleError),
+    /// 本文は投稿したが、ボタンを一時的な失敗で付けられなかった（永続的な拒否は `show_components` が済ませる）。
+    Buttons(HandleError),
+}
+
+impl<E: Into<HandleError>> From<E> for Delivery {
+    fn from(error: E) -> Self {
+        Delivery::Post(error.into())
+    }
+}
+
+async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), Delivery> {
     if fire.kind == TargetKind::Channel {
         let channel = fire.target_channel_id.clone().unwrap_or_default();
         let post = |grant: Option<&String>| {
@@ -354,7 +408,9 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
     // 投稿は済んでいる。ボタンを付ける前に投稿が消されたなど、永続的に拒まれたら投稿できたことにする
     // （失敗にすると、届いた発火を「投稿できなかった」と知らせてしまう）。一時的な失敗は再試行する（同じ ID の
     // 投稿は Zoo が既存のメッセージを返す）。
-    show_components(app, &id, &render::fire_buttons(fire.kind, fire.reminder_id)).await?;
+    show_components(app, &id, &render::fire_buttons(fire.kind, fire.reminder_id))
+        .await
+        .map_err(|error| Delivery::Buttons(error.into()))?;
     Ok(())
 }
 
