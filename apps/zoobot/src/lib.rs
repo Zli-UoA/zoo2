@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod health;
 pub mod metrics;
 pub mod runtime;
+pub mod schedule;
 pub mod state;
 pub mod store;
 
