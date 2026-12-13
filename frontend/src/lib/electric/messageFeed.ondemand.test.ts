@@ -4,6 +4,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { resolveConfig } from "../config";
+import { useUnreadHistory } from "../../hooks/useUnreadHistory";
 import { useMessageFeed } from "../../hooks/useRealtime";
 import { getCollections } from "./collections";
 import { CollectionsProvider } from "./collections-context";
@@ -32,6 +33,7 @@ const rows = Array.from({ length: TOTAL }, (_, index) => {
     apub: "false",
   };
 });
+rows[64]!.created_at = rows[63]!.created_at;
 
 /** Electric の subset snapshot を、必要な範囲だけで再現する (`parent_id IS NULL` と `created_at < $1`)。 */
 function subsetPage(params: URLSearchParams) {
@@ -39,8 +41,12 @@ function subsetPage(params: URLSearchParams) {
   const where = params.get("subset__where") ?? "true = true";
   let out = rows.filter((row) => row.deleted_at === null);
   if (/"parent_id"\s+IS\s+NULL/i.test(where)) out = out.filter((row) => row.parent_id === null);
-  const bound = /"created_at"\s*(<=|=|<)\s*\$(\d+)/.exec(where);
-  if (bound) {
+  const bound = /"created_at"\s*(<=|>=|=|<)\s*\$(\d+)/.exec(where);
+  const any = /"id"\s*=\s*ANY\(\$(\d+)\)/.exec(where);
+  if (any) {
+    const ids = JSON.parse(`[${values[any[1]!]!.slice(1, -1)}]`) as string[];
+    out = out.filter((row) => ids.includes(row.id));
+  } else if (bound) {
     const value = values[bound[2]!]!;
     out = out.filter((row) =>
       bound[1] === "<"
@@ -50,16 +56,37 @@ function subsetPage(params: URLSearchParams) {
           : row.created_at === value,
     );
   }
-  out = [...out].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  const sign = params.get("subset__order_by")?.includes("DESC") ? -1 : 1;
+  out = [...out].sort((a, b) => a.created_at.localeCompare(b.created_at) * sign);
   return out.slice(0, Number(params.get("subset__limit") ?? out.length));
 }
 
-it("loads only one page per request and widens the range page by page", async () => {
-  const requests: URLSearchParams[] = [];
+function idPage(start: number, end: number, hasMore = true) {
+  return {
+    ids: rows.slice(start, end).map((row) => row.id),
+    edge: rows[end - 1]!,
+    has_more: hasMore,
+  };
+}
+
+function installShapeMock(
+  requests: URLSearchParams[],
+  continuations: URL[] = [],
+  continuationResponse = (_signal?: AbortSignal | null) =>
+    Promise.resolve(Response.json(idPage(64, 114))),
+  rejectFirstHistorySnapshot = false,
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>((input, init) => {
-      const url = new URL(typeof input === "string" ? input : (input as Request).url);
+      const url = new URL(
+        typeof input === "string" ? input : (input as Request).url,
+        location.href,
+      );
+      if (url.pathname.endsWith("/read-state")) {
+        continuations.push(url);
+        return continuationResponse(init?.signal);
+      }
       const hang = () =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
@@ -86,6 +113,10 @@ it("loads only one page per request and widens the range page by page", async ()
         // ストリーム (変更の購読)。応答せず、取得中のままにする。
         return hang();
       }
+      if (rejectFirstHistorySnapshot && url.searchParams.get("subset__where")?.includes("ANY")) {
+        rejectFirstHistorySnapshot = false;
+        return Promise.resolve(Response.json({ error: "fixture unavailable" }, { status: 403 }));
+      }
       const data = subsetPage(url.searchParams).map((row) => ({
         key: row.id,
         value: Object.fromEntries(
@@ -111,10 +142,19 @@ it("loads only one page per request and widens the range page by page", async ()
       );
     }),
   );
-  const bundle = getCollections(
+}
+
+function bundleFor(namespace: string) {
+  return getCollections(
     resolveConfig({ DEV: true, VITE_SHAPE_MODE: "proxy", VITE_DEV_USER_ID: "u1" }),
-    { namespace: "ondemand-feed-test", persistence: null },
+    { namespace, persistence: null },
   );
+}
+
+it("loads only one page per request and widens the range page by page", async () => {
+  const requests: URLSearchParams[] = [];
+  installShapeMock(requests);
+  const bundle = bundleFor("ondemand-feed-test");
   const { result, unmount } = renderHook(() => useMessageFeed(channelId), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(CollectionsProvider, { value: bundle, children }),
@@ -158,5 +198,173 @@ it("loads only one page per request and widens the range page by page", async ()
       bundle.users.cleanup(),
       bundle.reactions(channelId).cleanup(),
     ]);
+  }
+});
+
+it("fetches one bounded ID set per unread page on the existing Shape", async () => {
+  const requests: URLSearchParams[] = [];
+  const continuations: URL[] = [];
+  installShapeMock(requests, continuations);
+  const bundle = bundleFor("ondemand-unread-test");
+  const anchor = rows[39]!;
+  const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
+  const { result, rerender, unmount } = renderHook(
+    ({ latestCutoff }) => {
+      const latest = useMessageFeed(channelId);
+      const visible = latest.data?.filter((row) => row.id >= latestCutoff);
+      const history = useUnreadHistory(
+        channelId,
+        latest.isInitialSyncLoading ? null : anchor,
+        initial,
+        visible ?? [],
+        "reader",
+        [],
+      );
+      return { history, latest };
+    },
+    {
+      initialProps: { latestCutoff: "" },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(CollectionsProvider, { value: bundle, children }),
+    },
+  );
+  try {
+    await waitFor(() => expect(result.current.history.rows).toHaveLength(50), { timeout: 4000 });
+    expect(result.current.history.boundaryId).toBe(anchor.id);
+    expect(result.current.history.rows[0]?.id).toBe("msg-0015");
+    expect(result.current.history.rows.at(-1)?.id).toBe("msg-0064");
+    expect(result.current.latest.data?.[0]?.id).toBe("msg-0108");
+    await act(() => result.current.history.loadNewer());
+    await waitFor(() => expect(result.current.history.rows.at(-1)?.id).toBe("msg-0157"));
+    expect(result.current.history.hasNewer).toBe(false);
+    // The shared Shape already holds the rows that fall out of the sliding latest query.
+    rerender({ latestCutoff: "msg-0115" });
+    expect(result.current.history.rows.find((row) => row.id === "msg-0130")).toBeDefined();
+    expect(result.current.history.rows.at(-1)?.id).toBe("msg-0157");
+    expect(result.current.history.hasNewer).toBe(false);
+    expect(continuations).toHaveLength(1);
+    expect(continuations[0]?.searchParams.get("window")).toBe("newer");
+    expect(continuations[0]?.searchParams.get("cursor_id")).toBe("msg-0064");
+    const pages = requests.filter((params) => params.get("subset__where")?.includes("ANY"));
+    const uniquePages = new Set(pages.map((params) => params.get("subset__params")));
+    expect(uniquePages.size).toBe(2);
+    expect(pages.every((params) => !params.has("subset__order_by"))).toBe(true);
+    for (const params of uniquePages) {
+      const values = JSON.parse(params!) as Record<string, string>;
+      const ids = JSON.parse(`[${values["1"]!.slice(1, -1)}]`) as string[];
+      expect(ids).toHaveLength(50);
+    }
+    expect(result.current.latest.data?.[0]?.id).toBe("msg-0108");
+  } finally {
+    unmount();
+    await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
+  }
+});
+
+it("pages through the latest page's oldest timestamp and retains history while hidden", async () => {
+  const requests: URLSearchParams[] = [];
+  const continuations: URL[] = [];
+  let interrupted: AbortSignal | null | undefined;
+  installShapeMock(requests, continuations, (signal) => {
+    if (continuations.length > 1) return Promise.resolve(Response.json(idPage(64, 114)));
+    interrupted = signal;
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const bundle = bundleFor("ondemand-tie-test");
+  const anchor = rows[39]!;
+  const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
+  // The timestamp-only latest query need not contain the other row at its oldest timestamp.
+  const latest = [rows[63]!, ...rows.slice(114)] as unknown as NonNullable<
+    ReturnType<typeof useMessageFeed>["data"]
+  >;
+  const { result, rerender, unmount } = renderHook(
+    ({ active }) => useUnreadHistory(channelId, anchor, initial, latest, "reader", [], active),
+    {
+      initialProps: { active: true },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(CollectionsProvider, { value: bundle, children }),
+    },
+  );
+  try {
+    await waitFor(() => expect(result.current.rows.at(-1)?.id).toBe("msg-0064"));
+    expect(result.current.hasNewer).toBe(true);
+    act(() => {
+      void result.current.loadNewer();
+    });
+    await waitFor(() => expect(interrupted).toBeDefined());
+    rerender({ active: false });
+    expect(interrupted?.aborted).toBe(true);
+    await act(() => result.current.loadNewer());
+    expect(continuations).toHaveLength(1);
+    expect(result.current.rows.at(-1)?.id).toBe("msg-0064");
+    rerender({ active: true });
+    await act(() => result.current.loadNewer());
+    await waitFor(() => expect(result.current.rows.at(-1)?.id).toBe("msg-0157"));
+    expect(
+      result.current.rows
+        .filter((row) => row.created_at === rows[63]!.created_at)
+        .map((row) => row.id),
+    ).toEqual(["msg-0064", "msg-0065"]);
+    expect(result.current.hasNewer).toBe(false);
+    const subsetCount = requests.filter((params) =>
+      params.get("subset__where")?.includes("ANY"),
+    ).length;
+    rerender({ active: false });
+    rerender({ active: true });
+    expect(result.current.rows.at(-1)?.id).toBe("msg-0157");
+    expect(requests.filter((params) => params.get("subset__where")?.includes("ANY"))).toHaveLength(
+      subsetCount,
+    );
+  } finally {
+    unmount();
+    await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
+  }
+});
+
+it("retries a failed initial history snapshot with the same IDs and no new boundary lookup", async () => {
+  const requests: URLSearchParams[] = [];
+  const continuations: URL[] = [];
+  installShapeMock(requests, continuations, undefined, true);
+  const bundle = bundleFor("ondemand-history-retry");
+  const anchor = rows[39]!;
+  const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
+  const { result, unmount } = renderHook(
+    () => {
+      const latest = useMessageFeed(channelId);
+      return useUnreadHistory(
+        channelId,
+        latest.isInitialSyncLoading ? null : anchor,
+        initial,
+        latest.data ?? [],
+        "reader",
+        [],
+      );
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(CollectionsProvider, { value: bundle, children }),
+    },
+  );
+  try {
+    const historyRequests = () =>
+      requests.filter((params) => params.get("subset__where")?.includes("ANY"));
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(result.current.ready).toBe(false);
+    expect(historyRequests()).toHaveLength(1);
+    const ids = historyRequests()[0]?.get("subset__params");
+    await act(() => result.current.retry());
+    await waitFor(() => expect(result.current.rows).toHaveLength(50));
+    expect(result.current.failed).toBe(false);
+    // Electric can replay the snapshot when it re-establishes its stream handle.
+    expect(historyRequests().length).toBeGreaterThan(1);
+    expect(new Set(historyRequests().map((params) => params.get("subset__params")))).toEqual(
+      new Set([ids]),
+    );
+    expect(continuations).toHaveLength(0);
+  } finally {
+    unmount();
+    await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
   }
 });

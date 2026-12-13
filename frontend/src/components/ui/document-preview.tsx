@@ -86,7 +86,12 @@ function DocumentBody({
         <section key={index} aria-label={section.name}>
           <h3 className="mb-2 break-all text-xs font-semibold">{section.name}</h3>
           {section.html ? (
-            <HtmlSection html={section.html} text={section.text} />
+            <HtmlSection
+              html={section.html}
+              text={section.text}
+              source={section.source}
+              showSourceFirst={section.showSourceFirst}
+            />
           ) : (
             <pre className="whitespace-pre-wrap break-words font-mono text-sm">
               {section.text || t("attachments.emptyPreview")}
@@ -113,32 +118,54 @@ function DocumentBody({
  * Attachment HTML is untrusted: it is shown in a frame with an empty `sandbox` (opaque origin,
  * no scripts/forms/popups/navigation) and a CSP that blocks every network fetch.
  */
-function HtmlSection({ html, text }: { html: string; text: string }) {
+function HtmlSection({
+  html,
+  text,
+  source,
+  showSourceFirst,
+}: {
+  html: string;
+  text: string;
+  source?: string;
+  showSourceFirst?: boolean;
+}) {
   const { t } = useTranslation();
-  const [source, setSource] = useState(false);
+  const [mode, setMode] = useState<"rendered" | "text" | "source">(
+    showSourceFirst ? "source" : "rendered",
+  );
+  const views = [
+    { mode: "rendered", label: t("attachments.htmlRendered") },
+    {
+      mode: "text",
+      label:
+        source === undefined && text === html
+          ? t("attachments.htmlSource")
+          : t("attachments.htmlText"),
+    },
+    ...(source === undefined
+      ? []
+      : [{ mode: "source", label: t("attachments.htmlSource") } as const]),
+  ] as const;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant={source ? "outline" : "secondary"}
-          aria-pressed={!source}
-          onClick={() => setSource(false)}
-        >
-          {t("attachments.htmlRendered")}
-        </Button>
-        <Button
-          size="sm"
-          variant={source ? "secondary" : "outline"}
-          aria-pressed={source}
-          onClick={() => setSource(true)}
-        >
-          {t(text === html ? "attachments.htmlSource" : "attachments.htmlText")}
-        </Button>
+        {views.map((view) => (
+          <Button
+            key={view.mode}
+            size="sm"
+            variant={mode === view.mode ? "secondary" : "outline"}
+            aria-pressed={mode === view.mode}
+            onClick={() => setMode(view.mode)}
+          >
+            {view.label}
+          </Button>
+        ))}
         <span className="text-xs text-muted-foreground">{t("attachments.htmlNotice")}</span>
       </div>
-      {source ? (
-        <pre className="whitespace-pre-wrap break-words font-mono text-sm">{text}</pre>
+      {mode !== "rendered" ? (
+        <pre className="whitespace-pre-wrap break-words font-mono text-sm">
+          {mode === "source" ? source : text}
+        </pre>
       ) : (
         <iframe
           title={t("attachments.htmlFrameTitle")}

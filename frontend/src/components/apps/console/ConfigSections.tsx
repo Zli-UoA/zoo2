@@ -399,6 +399,31 @@ export function InteractivitySection(props: SectionProps) {
     <>
       <SettingsSection title={t("appConsole.interactivity.commandsTitle")}>
         {list("commands")}
+        <fieldset className="flex flex-col gap-2 text-sm">
+          <legend className="mb-1">{t("appConsole.interactivity.availability")}</legend>
+          {(["joined", "workspace"] as const).map((availability) => (
+            <label key={availability} className="flex items-start gap-2">
+              <Input
+                type="radio"
+                name="command_availability"
+                className="mt-0.5 size-4 shrink-0"
+                checked={manifest.command_availability === availability}
+                onChange={() =>
+                  updateManifest(props, (current) => ({
+                    ...current,
+                    command_availability: availability,
+                  }))
+                }
+              />
+              <span className="min-w-0">
+                {t(`appConsole.interactivity.availability_${availability}`)}
+                <span className="block text-xs text-muted-foreground">
+                  {t(`appConsole.interactivity.availability_${availability}Help`)}
+                </span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
       </SettingsSection>
       <SettingsSection title={t("appConsole.interactivity.shortcutsTitle")}>
         {list("shortcuts")}
