@@ -36,6 +36,12 @@ use store::{Created, Limits, NewReminder, ReminderStore, Snoozed};
 pub const COMMAND: &str = "remind";
 pub const SHORTCUT: &str = "remind_me";
 
+/// Zoo がイベントから投稿許可を取り直せる期間（イベントの初回の配信から。backend の `EVENT_CONTEXT_TTL` の 15 分）に、
+/// 余裕を足した秒数。これを過ぎても作られていない許可は、再送でも取り直せないので取り消しに回す。
+const EVENT_CONTEXT_SECONDS: u64 = 20 * 60;
+/// メモリに覚える、作成に使えなかった許可の数の上限（DB の長い障害でメモリを使い切らない）。
+const UNSAVED_GRANTS: usize = 10_000;
+
 /// 1 人が 1 分に実行できる `/remind`・ボタンの回数（作成の上限とは別。DB と Zoo への要求を抑える）。
 const COMMANDS_PER_MINUTE: usize = 10;
 /// レートの記録を持つ利用者の数の上限（超えたら古い記録を捨てる）。
@@ -65,6 +71,10 @@ pub struct Reminders {
     rates: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// 作成・スヌーズで、発火のループを起こす。
     wake: Arc<Notify>,
+    /// 通知のループを起こす。
+    notice_wake: Arc<Notify>,
+    /// 投稿許可を取った後に作成が DB の失敗で終わった許可（イベント ID → 許可・覚えた時刻）。
+    unsaved_grants: Mutex<HashMap<String, (String, Instant)>>,
     metrics: Metrics,
     /// zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）。参加済みのチャンネルかを確かめるのに使う。
     bot_user: Mutex<Option<String>>,
@@ -84,6 +94,8 @@ impl Reminders {
             settings,
             rates: Mutex::default(),
             wake: Arc::new(Notify::new()),
+            notice_wake: Arc::new(Notify::new()),
+            unsaved_grants: Mutex::default(),
             metrics,
             bot_user: Mutex::default(),
         }
@@ -106,6 +118,65 @@ impl Reminders {
 
     pub fn wake(&self) -> Arc<Notify> {
         self.wake.clone()
+    }
+
+    /// 通知のループを起こす（失敗の通知・再承認待ちの知らせを残したとき）。
+    pub fn notice_wake(&self) -> Arc<Notify> {
+        self.notice_wake.clone()
+    }
+
+    /// 投稿許可を取った後に、作成が zoobot の DB の失敗で終わった（許可がどこにも記録されていない）。
+    /// Zoo の再送が [`EVENT_CONTEXT_SECONDS`] のうちに届けば、同じイベントから同じ許可を取り直して作るので、
+    /// それを過ぎるまでメモリに覚え、保守（[`Self::settle_unsaved_grants`]）が、作られていなければ取り消しに回す。
+    fn remember_unsaved_grant(&self, event: &str, grant: &str) {
+        let mut grants = self
+            .unsaved_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if grants.len() < UNSAVED_GRANTS {
+            grants
+                .entry(event.to_owned())
+                .or_insert_with(|| (grant.to_owned(), Instant::now()));
+        }
+    }
+
+    /// 覚えた許可のうち、Zoo がそのイベントから許可を取り直せる期間（イベントの初回の配信から 15 分）を過ぎた
+    /// ものを片付ける。そのイベントで作られていれば（再送で作れた）忘れ、作られていなければ取り消しに回す
+    /// （`reminder_grant_revocations`）。DB が使えなければ、覚えたまま次の保守でやり直す。
+    pub async fn settle_unsaved_grants(&self) {
+        let due: Vec<(String, String)> = {
+            let grants = self
+                .unsaved_grants
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            grants
+                .iter()
+                .filter(|(_, (_, at))| at.elapsed() >= Duration::from_secs(EVENT_CONTEXT_SECONDS))
+                .map(|(event, (grant, _))| (event.clone(), grant.clone()))
+                .collect()
+        };
+        for (event, grant) in due {
+            let settled = match self.store.created_number(&event).await {
+                Ok(Some(_)) => true,
+                Ok(None) => match self.store.queue_grant_revocations(&[grant]).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "zoobot could not keep an unsaved post grant to revoke");
+                        false
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(error = %error, "zoobot could not check an unsaved post grant");
+                    false
+                }
+            };
+            if settled {
+                self.unsaved_grants
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&event);
+            }
+        }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -171,7 +242,7 @@ impl Reminders {
             event_type = %event.event_type,
             "zoobot is awaiting approval in Zoo; it will tell the user after the approval"
         );
-        self.wake.notify_one();
+        self.notice_wake.notify_one();
         Ok(())
     }
 
@@ -737,10 +808,21 @@ impl Reminders {
         }
         // 作成と、作成者×チャンネルの許可の差し替えは同じトランザクションで確定する。古い許可はコミット後に
         // 取り消す（取り消す前に止まると古い許可は Zoo に残るが、使われはしない）。
-        let (outcome, replaced) = self
+        let (outcome, replaced) = match self
             .store
             .create_with_grant(&new, &self.settings.limits)
-            .await?;
+            .await
+        {
+            Ok(created) => created,
+            Err(error) => {
+                // ACK しないので Zoo が再送し、15 分のうちなら同じ許可で作れる。それを過ぎても作られなければ、
+                // 保守が許可を取り消しに回す（プロセスが止まると忘れる。そのときは 400 日で失効する）。
+                if let Some(grant) = &new_grant {
+                    self.remember_unsaved_grant(&event.id, grant);
+                }
+                return Err(error.into());
+            }
+        };
         if let Some(old) = replaced {
             revoke_grants(app, &self.store, &[old]).await;
         }
@@ -1182,10 +1264,12 @@ pub async fn revoke_grants(app: &ZooApp, store: &ReminderStore, grants: &[String
     }
 }
 
-/// 残した取り消しをやり直す（保守から呼ぶ）。取り消せた・既に無い（404）ものを表から消す。
+/// 残した取り消しをやり直す（保守のループから呼ぶ。発火とは別のタスクなので、遅くても発火を待たせない）。
+/// 取り消せた・既に無い（404）ものを表から消す。`halted` が真になったら（停止・切断）、残りは次の保守に回す。
 pub async fn retry_grant_revocations(
     app: &ZooApp,
     store: &ReminderStore,
+    halted: impl Fn() -> bool,
 ) -> Result<(), sqlx::Error> {
     let grants = store
         .claim_grant_revocations(store::REVOCATION_BATCH)
@@ -1193,14 +1277,27 @@ pub async fn retry_grant_revocations(
     if grants.is_empty() {
         return Ok(());
     }
-    let (done, _) = revoke_now(app, &grants).await;
+    let (done, _) = revoke_until(app, &grants, halted).await;
     store.grant_revocations_done(&done).await
 }
 
 /// 取り消す。戻り値は（取り消せた・既に無い、取り消せなかった）。
 async fn revoke_now(app: &ZooApp, grants: &[String]) -> (Vec<String>, Vec<String>) {
+    revoke_until(app, grants, || false).await
+}
+
+/// 取り消す。`halted` が真になったら、残りは試さずに「取り消せなかった」に入れる。
+async fn revoke_until(
+    app: &ZooApp,
+    grants: &[String],
+    halted: impl Fn() -> bool,
+) -> (Vec<String>, Vec<String>) {
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for grant in grants {
+        if halted() {
+            failed.push(grant.clone());
+            continue;
+        }
         match app.revoke_post_grant(grant).await {
             Ok(_) => done.push(grant.clone()),
             Err(error) if error.status() == Some(404) => done.push(grant.clone()),

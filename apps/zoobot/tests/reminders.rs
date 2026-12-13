@@ -2668,7 +2668,7 @@ async fn run_until_notices_are_sent(bot: &Arc<Reminders>, app: &ZooApp, store: &
             .execute(store.pool())
             .await
             .unwrap();
-        bot.wake().notify_one();
+        bot.notice_wake().notify_one();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     stop.cancel();
@@ -2972,8 +2972,9 @@ async fn disconnects_while_waiting_do_not_lease_fires() {
         assert_eq!(leased, 0, "maintenance={waiting_in_maintenance}");
         assert!(posts(&server).await.is_empty());
         if waiting_in_maintenance {
-            // 保守の後、切断中は期限の確定も始めない。
-            assert_eq!(state(&store, r.id).await, None);
+            // 保守は別のタスクなので、ロックの間に始めていた確定は、ロックが外れると進むことがある（DB の中だけ）。
+            // 切断中なので、確定してもリースは付けず、投稿もしない（上の `leased`・`posts`）。
+            assert_ne!(state(&store, r.id).await.as_deref(), Some("posted"));
         }
         // 再接続したら、すぐに投稿する。
         tx.send(true).unwrap();
@@ -3969,8 +3970,63 @@ async fn post_grants_that_could_not_be_revoked_are_retried() {
         .await
         .unwrap();
     assert_eq!(queued().await, ["g-1", "g-2"]);
-    zoobot::reminders::retry_grant_revocations(&app, &store)
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
         .await
         .unwrap();
     assert!(queued().await.is_empty());
+}
+
+/// 保守（投稿許可の取り消し直し）は発火と別のタスクで動く。取り消しが遅く（1 件 1 秒）たくさん残っていても、
+/// 期限の来たリマインダーはすぐに投稿する（前は保守の後に発火を始めたので、取り消しの分だけ遅れた）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn slow_grant_revocations_do_not_delay_fires() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(r"^/api/apps/v1/post-grants/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "ok": true }))
+                .set_delay(Duration::from_secs(1)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let grants: Vec<String> = (0..20).map(|n| format!("g-{n}")).collect();
+    store.queue_grant_revocations(&grants).await.unwrap();
+    let r = new("alice", past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let started = std::time::Instant::now();
+    let task = tokio::spawn(fire::run(
+        bot.clone(),
+        app.clone(),
+        stop.clone(),
+        connected(),
+    ));
+    while state(&store, r.id).await.as_deref() != Some("posted") {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the fire waited for the grant revocations"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // 取り消しはまだ続いている（20 件 × 1 秒）。止めると、残りは次の保守に回し、すぐに終わる。
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_grant_revocations")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(left > 0);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .expect("the loops stop without waiting for every revocation")
+        .unwrap();
 }

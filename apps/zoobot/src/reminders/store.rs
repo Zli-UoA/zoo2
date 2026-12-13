@@ -1456,16 +1456,26 @@ impl ReminderStore {
         Ok(give_up)
     }
 
-    /// 次に処理する時刻（期限か、発火の再試行）。無ければ `None`。どちらも索引の先頭 1 行。
+    /// 発火のループが次に処理する時刻（期限か、発火の再試行）。無ければ `None`。どちらも索引の先頭 1 行。
     pub async fn next_wake(&self) -> Result<Option<Timestamp>, sqlx::Error> {
         let us: Option<i64> = sqlx::query_scalar(concat!(
             "SELECT LEAST((SELECT ",
             us!("due_at"),
             " FROM reminders WHERE status = 'active' ORDER BY due_at LIMIT 1), (SELECT ",
             us!("next_attempt_at"),
-            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1), (SELECT ",
+            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1))"
+        ))
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(timestamp(us))
+    }
+
+    /// 通知のループが次に送る時刻（未送信の通知の `next_attempt_at`）。索引 reminder_notices_due の先頭 1 行。
+    pub async fn next_notice_wake(&self) -> Result<Option<Timestamp>, sqlx::Error> {
+        let us: Option<i64> = sqlx::query_scalar(concat!(
+            "SELECT (SELECT ",
             us!("next_attempt_at"),
-            " FROM reminder_notices ORDER BY next_attempt_at LIMIT 1))"
+            " FROM reminder_notices ORDER BY next_attempt_at LIMIT 1)"
         ))
         .fetch_one(&self.pool)
         .await?;
