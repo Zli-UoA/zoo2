@@ -261,15 +261,16 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
     }
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
+  const hasText = !precedingTagsOnly || !endsWithMarkup;
   const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
     if (hasDocumentEnd) return "html";
-    return hasExplicitHtmlStart || hasBodyMarkup ? ambiguousKind : "plain";
+    return hasText && (hasExplicitHtmlStart || hasBodyMarkup) ? ambiguousKind : "plain";
   }
   if (hasDoctype && headClosed && hasLeadingBody && !hasBodyMarkup) return "html";
   if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
-  return hasBodyMarkup ? ambiguousKind : "plain";
+  return hasText && hasBodyMarkup ? ambiguousKind : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {

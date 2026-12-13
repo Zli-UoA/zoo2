@@ -263,6 +263,8 @@ it.each([
   "<html> の直後に <body> を追加してください",
   "<html> <head> <body> の役割を説明してください。",
   "<html>",
+  "<html> <body> <p>",
+  "<html></html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
   "<!DOCTYPE html></html>",
