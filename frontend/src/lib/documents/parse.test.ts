@@ -303,6 +303,7 @@ it.each([
   "<html><head></head> の後で<br>を使ってください。",
   "<html><head></head>の後に<body>と</body>を書いてください。",
   "<html><head></head>の後に<strong>と</strong>を書いてください。",
+  "<html><head></head>の後に<strong>および</strong>を書いてください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
@@ -314,6 +315,8 @@ it.each([
   ["<!doctype html><title>通知</title><p>更新しました</html><!-- end -->", "通知更新しました"],
   ["<html><head></head>受付番号は<strong>123</strong>", "受付番号は123"],
   ["<html><head></head>受付番号は<strong>123</strong>です。", "受付番号は123です。"],
+  ["<html><head></head>受付番号は<strong>1</strong>です。", "受付番号は1です。"],
+  ["<html><head></head>受付番号は<strong>１</strong>です。", "受付番号は１です。"],
   [
     "<!doctype html><body>受付しました<br>結果は明日お知らせします</html>",
     "受付しました\n結果は明日お知らせします",

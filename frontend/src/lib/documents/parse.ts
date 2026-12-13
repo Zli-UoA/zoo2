@@ -172,13 +172,13 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         hasPairedElement ||= hasMatchingStart;
         if (headClosed && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
-          // An isolated inline pair enclosing just a separator can be a mention
-          // of the tags themselves. Inspect a bounded sample for formatted text.
-          const sample = body.slice(start, Math.min(token.index, start + 128)).trim();
+          // A lone inline pair around prose can be a mention of the tags.
+          // Numeric emphasis is recognizable without inspecting the surrounding language.
+          const isFormattedNumber =
+            token.index - start <= 128 &&
+            /^[+−-]?\p{N}+(?:[.,]\p{N}+)*$/u.test(body.slice(start, token.index).trim());
           hasStrongBodyMarkup ||=
-            tag === "/body"
-              ? hasLeadingBody
-              : !bodyStartsWithInlineSpace && /[\p{L}\p{N}]{2}/u.test(sample);
+            tag === "/body" ? hasLeadingBody : !bodyStartsWithInlineSpace && isFormattedNumber;
         }
         if (!headClosed && tag === "/head" && hasLeadingHead) {
           headClosed = true;
