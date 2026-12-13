@@ -4,6 +4,24 @@ import Testing
 
 @MainActor @Suite("転送元メッセージ", .timeLimit(.minutes(1)))
 struct ForwardedMessageTests {
+    @Test("単件取得で投稿ポリシーが省略されても、一覧の転送権限を保つ", arguments: ["managers", "members"])
+    func forwardingPolicyAfterOpeningMessage(policy: String) async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        var channel = try await client.channel(id: "55555555-5555-4555-8555-555555555555")
+        workspace.addAndOpen(channel)
+        #expect(channel.posting_policy == nil)
+        #expect(!workspace.canForward(to: channel))
+        channel.posting_policy = policy
+        workspace.addAndOpen(channel)
+        #expect(await workspace.openMessage(channelID: channel.id, messageID: nil))
+        let opened = try #require(workspace.channels.first { $0.id == channel.id })
+        #expect(opened.posting_policy == policy)
+        #expect(workspace.conversation(for: opened).channel.posting_policy == policy)
+        #expect(workspace.canForward(to: opened) == (policy == "members"))
+    }
+
     @Test("転送はリンクとコメントを含む通常投稿を1件送り、参加していないチャンネルと暗号化会話を除外する")
     func forwardAsLink() async throws {
         let client = PreviewChatClient()

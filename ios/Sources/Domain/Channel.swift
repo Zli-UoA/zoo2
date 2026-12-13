@@ -46,6 +46,14 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     var canCall: Bool { archive_at == nil && deleted_at == nil }
     var symbol: String { encrypted == true ? "lock.shield" : is_dm ? "bubble.left.and.bubble.right" : is_private ? "lock" : "number" }
 
+    // 単件取得や更新の応答には投稿ポリシーがないため、一覧で確認した値を引き継ぐ。
+    func retainingPostingPolicy(from current: Channel?) -> Channel {
+        guard posting_policy == nil, let current, current.id == id else { return self }
+        var result = self
+        result.posting_policy = current.posting_policy
+        return result
+    }
+
     func canManage(by user: Person) -> Bool {
         archive_at == nil && canAdminister(by: user)
     }
