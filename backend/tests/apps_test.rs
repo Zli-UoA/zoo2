@@ -4616,7 +4616,8 @@ fn delete_one(
 /// A token revoked while a write to a channel the bot has not joined waits for a lock does not write: the
 /// delete, a post with a grant, the components, an edit, a thread reply and a new post grant answer 401 and
 /// leave the post, the message, the grant and the audit as they were. An event context that runs out while a
-/// post or a resend waits is refused the same way (403 `APP_CONTEXT_EXPIRED`, the use not counted).
+/// post, a resend or a guest's post grant waits is refused the same way (403 `APP_CONTEXT_EXPIRED`, the use
+/// not counted, no grant).
 #[tokio::test]
 async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> anyhow::Result<()> {
     let _switch = UNJOINED_SWITCH.read().await;
@@ -4857,6 +4858,74 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
         &[&installation, &fourth]
     );
     assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+
+    // A post grant waits on the installation while a re-approval revokes the token: 401 like any request with
+    // a revoked token (not the 404 of a missing event).
+    let fifth =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM app_installations WHERE id=$1 FOR UPDATE",
+        &[&installation],
+        "POST",
+        "/api/apps/v1/post-grants".to_owned(),
+        json!({"event_id":fifth})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+
+    // A guest's post grant waits on the guest's membership while the event runs out: 403, no grant (new or
+    // the one the event already made) is returned and nothing is audited.
+    let guest = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/users",&guest,json!({"id":guest,"user_name":format!("guest_{}",Uuid::new_v4().simple()),"display_name":"Guest"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "UPDATE users SET is_guest=true WHERE id=$1 RETURNING '{}'::text",
+        &[&guest],
+    )
+    .await?;
+    sql(&state,"INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) RETURNING '{}'::text",&[&guest,&public]).await?;
+    let granted =
+        delivered_command(&router, &state, &installation, &guest, &command, &public).await?;
+    let token = new_token().await;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &token,
+        json!({"event_id":granted}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let fresh =
+        delivered_command(&router, &state, &installation, &guest, &command, &public).await?;
+    let grants_audited = || {
+        let state = state.clone();
+        let app_id = app_id.clone();
+        async move {
+            sql(&state,"SELECT json_build_object('n',count(*))::text FROM app_audit_log WHERE app_id=$1 AND action LIKE 'unjoined.grant_created%'",&[&app_id]).await.map(|r| r[0]["n"].as_i64().unwrap())
+        }
+    };
+    let audited = grants_audited().await?;
+    for event in [&granted, &fresh] {
+        let (status, v) = changed_while_waiting!(
+            "SELECT '{}'::text FROM channel_user WHERE channel_id=$1 AND user_id=$2 FOR UPDATE",
+            &[&public, &guest],
+            "POST",
+            "/api/apps/v1/post-grants".to_owned(),
+            json!({"event_id":event}),
+            age,
+            &[&installation, event]
+        );
+        assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+    }
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2",
+        &[&installation, &fresh],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+    assert_eq!(grants_audited().await?, audited);
 
     let (status, v) = req(
         &router,

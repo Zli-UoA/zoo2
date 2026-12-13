@@ -532,7 +532,14 @@ impl Principal {
     ) -> Result<(), AppError> {
         self.require(scope)?;
         lock_installation(tx, &self.installation_id).await?;
-        one(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
+        // インストールのロックを待つ間に再承認・無効化・失効がコミットしていれば、受け付けのときと同じ 401 にする
+        // （404 にすると、App がトークンの失効と対象が無いことを区別できない）。
+        let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
+        if live.is_empty() {
+            return Err(AppError::Unauthorized(
+                "Invalid or expired app token".into(),
+            ));
+        }
         Ok(())
     }
     pub fn actor(&self) -> AuthUser {

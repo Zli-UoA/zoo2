@@ -501,8 +501,9 @@ async fn create_grant(
     let actor = event["actor"].as_str().unwrap().to_owned();
     check_channel(&mut tx, &c).await?;
     check_user(&mut tx, &actor, &channel).await?;
-    // インストール・チャンネル・ゲストの所属の行のロックを待った後に、トークンを今の時刻で確かめ直す。
-    require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;
+    // インストール・チャンネル・ゲストの所属の行のロックを待った後に、トークンとイベントの期限を今の時刻で
+    // 確かめ直す（既存の許可を返すときも、新しく作るときも。期限切れなら 403 で、許可も監査も作らない）。
+    recheck(&mut tx, &u).await?;
     // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
     let existing = query(
         &mut tx,
