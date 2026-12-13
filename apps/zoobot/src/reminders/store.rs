@@ -207,6 +207,21 @@ pub struct Fire {
     pub active: bool,
 }
 
+/// 作成者への、まだ送れていない失敗の通知。
+#[derive(Debug, Clone)]
+pub struct Notice {
+    /// 通知の ID の元（[`notice_id`]）。送る ID は、これと送るチャンネルから決める。
+    pub id: Uuid,
+    pub creator_id: String,
+    pub content: String,
+    pub attempts: i32,
+}
+
+/// 発火の失敗の通知の ID の元（発火のメッセージ ID から決める）。
+pub fn notice_id(fire_message_id: Uuid) -> Uuid {
+    Uuid::new_v5(&fire_message_id, b"failure")
+}
+
 /// 期限の確定で、次の回を決める関数。`(due の行, いまの時刻)` から `(発火の本文, 次の規則どおりの回)`。
 pub struct Confirmed {
     pub content: String,
@@ -1197,27 +1212,18 @@ impl ReminderStore {
     }
 
     /// 投稿に失敗した。`retry_in` があれば、その後に試し直す（試行の上限を超えたら `failed`）。
-    /// `failed` にしたなら true。
+    /// `failed` にしたなら true。そのとき、チャンネル宛てはリマインダーを止め、`notice`（作成者への通知の本文）
+    /// があれば未送信の通知として残す（同じトランザクション）。
     pub async fn fire_failed(
         &self,
         fire: &Fire,
         error: &str,
         retry_in: Option<i64>,
+        notice: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
         let error: String = error.chars().take(200).collect();
         let give_up = retry_in.is_none() || fire.attempts + 1 >= MAX_ATTEMPTS;
-        if give_up {
-            sqlx::query(concat!(
-                "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 \
-                 WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
-                ts!("$2")
-            ))
-            .bind(fire.reminder_id)
-            .bind(fire.fire_at_us)
-            .bind(&error)
-            .execute(&self.pool)
-            .await?;
-        } else {
+        if !give_up {
             sqlx::query(concat!(
                 "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3 \
                  WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
@@ -1226,6 +1232,107 @@ impl ReminderStore {
             .bind(fire.reminder_id)
             .bind(fire.fire_at_us)
             .bind(&error)
+            .bind(retry_in.unwrap_or(60) as i32)
+            .execute(&self.pool)
+            .await?;
+            return Ok(false);
+        }
+        // あきらめる: 発火を failed にし、チャンネル宛てはリマインダーを止め、作成者への通知を未送信として
+        // 残す。すべて同じトランザクションで確定する（通知の前に止まっても、通知を取りこぼさない）。
+        let mut tx = self.pool.begin().await?;
+        let failed = sqlx::query(concat!(
+            "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 \
+             WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            ts!("$2")
+        ))
+        .bind(fire.reminder_id)
+        .bind(fire.fire_at_us)
+        .bind(&error)
+        .execute(&mut *tx)
+        .await?;
+        if failed.rows_affected() == 1 {
+            if fire.kind == TargetKind::Channel {
+                sqlx::query(
+                    "UPDATE reminders SET status = 'done', completed_at = now(), snoozed_until = NULL \
+                     WHERE id = $1 AND status = 'active'",
+                )
+                .bind(fire.reminder_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
+                     WHERE reminder_id = $1 AND state = 'pending'",
+                )
+                .bind(fire.reminder_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            if let Some(content) = notice {
+                sqlx::query(
+                    "INSERT INTO reminder_notices (id, reminder_id, creator_id, content) VALUES ($1, $2, $3, $4) \
+                     ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(notice_id(fire.message_id))
+                .bind(fire.reminder_id)
+                .bind(&fire.creator_id)
+                .bind(content)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// 送る時刻の来た、未送信の通知を取り出す（送る間のリースを付ける。止まったらリースの後に取り直す）。
+    pub async fn claim_notices(&self, batch: i64) -> Result<Vec<Notice>, sqlx::Error> {
+        let rows = sqlx::query(
+            "WITH c AS (SELECT id FROM reminder_notices WHERE next_attempt_at <= now() \
+             ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
+             UPDATE reminder_notices n SET next_attempt_at = now() + make_interval(secs => $2::int) \
+             FROM c WHERE n.id = c.id RETURNING n.id, n.creator_id, n.content, n.attempts",
+        )
+        .bind(batch)
+        .bind(LEASE_SECONDS as i32)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Notice {
+                    id: row.try_get("id")?,
+                    creator_id: row.try_get("creator_id")?,
+                    content: row.try_get("content")?,
+                    attempts: row.try_get("attempts")?,
+                })
+            })
+            .collect()
+    }
+
+    /// 通知を送れた（または、あきらめた）: 行を消す。
+    pub async fn notice_done(&self, notice: &Notice) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM reminder_notices WHERE id = $1")
+            .bind(notice.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// 通知を送れなかった。`retry_in` 秒後に試し直す。試行の上限（[`MAX_ATTEMPTS`]）に達したか、試し直さない
+    /// （`None`）なら、行を消して true（あきらめた）。
+    pub async fn notice_failed(
+        &self,
+        notice: &Notice,
+        retry_in: Option<i64>,
+    ) -> Result<bool, sqlx::Error> {
+        let give_up = retry_in.is_none() || notice.attempts + 1 >= MAX_ATTEMPTS;
+        if give_up {
+            self.notice_done(notice).await?;
+        } else {
+            sqlx::query(
+                "UPDATE reminder_notices SET attempts = attempts + 1, \
+                 next_attempt_at = now() + make_interval(secs => $2::int) WHERE id = $1",
+            )
+            .bind(notice.id)
             .bind(retry_in.unwrap_or(60) as i32)
             .execute(&self.pool)
             .await?;
@@ -1240,7 +1347,9 @@ impl ReminderStore {
             us!("due_at"),
             " FROM reminders WHERE status = 'active' ORDER BY due_at LIMIT 1), (SELECT ",
             us!("next_attempt_at"),
-            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1))"
+            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1), (SELECT ",
+            us!("next_attempt_at"),
+            " FROM reminder_notices ORDER BY next_attempt_at LIMIT 1))"
         ))
         .fetch_one(&self.pool)
         .await?;

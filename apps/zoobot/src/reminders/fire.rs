@@ -12,7 +12,10 @@
 //! - **再試行**: 通信の失敗・5xx・429 は、30 秒から倍にして最大 1 時間の間隔で、最大
 //!   [`store::MAX_ATTEMPTS`] 回。試行の回数は、投稿を試して結果が出たときに数える（取り出しただけで
 //!   停止したものは数えない）。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
-//!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。
+//!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。発火を `failed` に
+//!   するのと同じトランザクションで、リマインダーを止め、作成者への通知を未送信として残す
+//!   （`reminder_notices`）。通知は送れたら消し、一時的な失敗・送る前の停止からは、このループが同じ ID で
+//!   再試行する（元の発火は投稿し直さない。上限は発火と同じ）。
 //! - **DM が変わったとき**: 保存した Bot DM への投稿が 403・404 なら、DM を開き直して 1 回だけ試し直す。
 //!   開き直したチャンネルとメッセージ ID（前の ID とチャンネルから決める）を発火の行に保存するので、
 //!   その後の再試行も新しいチャンネルに同じ ID で送る。
@@ -28,7 +31,7 @@ use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
 
 use super::model::TargetKind;
 use super::render;
-use super::store::{self, Confirmed, Fire, Reminder};
+use super::store::{self, Confirmed, Fire, Notice, Reminder};
 use super::{HandleError, Reminders, revoke_grants};
 
 /// 眠る長さの上限。
@@ -39,6 +42,8 @@ const CONFIRM_BATCH: i64 = 100;
 const POST_BATCH: i64 = 20;
 /// DB の失敗の後に待つ長さ。
 const DB_RETRY: Duration = Duration::from_secs(5);
+/// 1 回に送る、未送信の通知の数。
+const NOTICE_BATCH: i64 = 20;
 /// 保守（保持期間を過ぎた行の削除）の間隔。
 const MAINTENANCE: Duration = Duration::from_secs(600);
 
@@ -142,7 +147,13 @@ async fn tick(
         }
         post(reminders, app, &fire).await?;
     }
-    Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH)
+    // 送れていない失敗の通知（一時的な失敗・送る前の停止）。元の発火は投稿し直さない。
+    let notices_left = if stop.is_cancelled() || !*connected.borrow() {
+        false
+    } else {
+        send_notices(reminders, app).await?
+    };
+    Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH || notices_left)
 }
 
 /// 投稿の失敗の扱い。
@@ -211,7 +222,17 @@ pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<()
                 Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts + 1))),
                 Failure::Permanent(reason) => (reason, None),
             };
-            let failed = store.fire_failed(fire, &reason, retry).await?;
+            // あきらめるなら、作成者への通知（理由）を、発火を failed にするのと同じトランザクションで残す。
+            let explained = match &error {
+                HandleError::Zoo(e) => {
+                    render::zoo_refusal(e.status(), e.api().and_then(|a| a.code()))
+                }
+                HandleError::Db(_) => render::zoo_refusal(None, None),
+            };
+            let notice = failure_notice(fire, explained);
+            let failed = store
+                .fire_failed(fire, &reason, retry, notice.as_deref())
+                .await?;
             tracing::warn!(
                 reminder_id = %fire.reminder_id,
                 attempts = fire.attempts,
@@ -223,14 +244,9 @@ pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<()
                 .reminder_fires
                 .with_label_values(&[if failed { "failed" } else { "retry" }])
                 .inc();
-            if failed {
-                let explained = match &error {
-                    HandleError::Zoo(e) => {
-                        render::zoo_refusal(e.status(), e.api().and_then(|a| a.code()))
-                    }
-                    HandleError::Db(_) => render::zoo_refusal(None, None),
-                };
-                give_up(reminders, app, fire, explained).await;
+            if failed && notice.is_some() {
+                // すぐに送る（送れなければ、発火のループが再試行する）。
+                send_notices(reminders, app).await?;
             }
         }
     }
@@ -303,54 +319,80 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
     Ok(())
 }
 
-/// 投稿をあきらめたとき、作成者に知らせる（自分宛ての DM に届かないときは知らせる先が無い）。
-/// チャンネル宛ては、同じ失敗を繰り返さないよう止める。
-async fn give_up(reminders: &Reminders, app: &ZooApp, fire: &Fire, reason: &str) {
-    let store = reminders.store();
+/// 投稿をあきらめたときの、作成者への通知の本文（自分宛ての DM に届かないときは知らせる先が無いので `None`）。
+/// 番号と理由だけで、リマインダーの本文は入れない。
+fn failure_notice(fire: &Fire, reason: &str) -> Option<String> {
     let what = match fire.kind {
-        TargetKind::SelfDm => return,
-        TargetKind::Channel => {
-            if let Err(error) = store.complete(fire.reminder_id).await {
-                tracing::warn!(error = %error, "zoobot could not stop a failing reminder");
-            }
-            "チャンネルに投稿できなかったため、止めました"
-        }
+        TargetKind::SelfDm => return None,
+        TargetKind::Channel => "チャンネルに投稿できなかったため、止めました",
         TargetKind::User => "相手に届けられませんでした",
     };
-    let text = format!(
+    Some(format!(
         "⚠️ リマインダー #{}: {what}。理由: {reason}。`/remind list` で確かめてください。",
         fire.number
-    );
-    // ID は発火と送るチャンネルから決める（開き直した DM に送った後、発火を `failed` にする前に止まって
-    // 試し直しても、最初から開き直した DM を選ぶので同じ ID になる）。
-    let notice = Uuid::new_v5(&fire.message_id, b"failure");
-    let notice_id = |dm: &str| Uuid::new_v5(&notice, dm.as_bytes());
-    let result = async {
-        let dm = reminders.dm(app, &fire.creator_id).await?;
-        let post = |dm: String, id: Uuid| {
-            app.post_message(PostMessage::new(dm, text.clone()).with_id(id.to_string()))
-        };
-        match post(dm.clone(), notice_id(&dm)).await {
-            Ok(_) => {}
-            // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
-            // 別のチャンネルには同じ ID で投稿できないので、ID は開き直したチャンネルから決める。
-            Err(error) if matches!(error.status(), Some(403 | 404)) => {
-                match reminders.reopen_dm(app, &fire.creator_id, &dm).await? {
-                    Some(reopened) => {
-                        let id = notice_id(&reopened);
-                        post(reopened, id).await?;
-                    }
-                    None => return Err(error.into()),
-                }
+    ))
+}
+
+/// 未送信の失敗の通知を、送る時刻の来たものから送る。取り出した数が上限なら true（まだ残っている）。
+///
+/// - 送れたら行を消す。送った後、消す前に止まっても、同じ ID（通知の ID の元と送るチャンネルから決める）で
+///   送り直すので、Zoo が二重を見分ける（409 は送れたとみなす）。
+/// - 一時的な失敗（通信・5xx・429）は、発火と同じく 30 秒から倍にして最大 1 時間の間隔で、最大
+///   [`store::MAX_ATTEMPTS`] 回試す。4xx（DM を開けない・送れない）と上限に達したものは、ログに残して行を消す。
+/// - 送る前に止まったものは、リース（[`store::LEASE_SECONDS`]）が切れた後に取り直す。
+pub async fn send_notices(reminders: &Reminders, app: &ZooApp) -> Result<bool, sqlx::Error> {
+    let store = reminders.store();
+    let notices = store.claim_notices(NOTICE_BATCH).await?;
+    let claimed = notices.len();
+    for notice in notices {
+        match deliver_notice(reminders, app, &notice).await {
+            Ok(()) => store.notice_done(&notice).await?,
+            Err(error) => {
+                let (reason, retry) = match classify(&error) {
+                    Failure::Retry(reason) => (reason, Some(backoff_seconds(notice.attempts + 1))),
+                    Failure::Permanent(reason) => (reason, None),
+                };
+                let gave_up = store.notice_failed(&notice, retry).await?;
+                tracing::warn!(
+                    attempts = notice.attempts + 1,
+                    reason = %reason,
+                    gave_up,
+                    "zoobot could not tell the creator about a failed reminder"
+                );
             }
-            Err(error) if error.status() == Some(409) => {}
-            Err(error) => return Err(error.into()),
         }
-        Ok::<_, HandleError>(())
     }
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(error = %error, "zoobot could not tell the creator about a failed reminder");
+    Ok(claimed as i64 == NOTICE_BATCH)
+}
+
+async fn deliver_notice(
+    reminders: &Reminders,
+    app: &ZooApp,
+    notice: &Notice,
+) -> Result<(), HandleError> {
+    // ID は通知の ID の元と送るチャンネルから決める（開き直した DM に送った後に止まって試し直しても、
+    // 最初から開き直した DM を選ぶので同じ ID になる）。
+    let id = |dm: &str| Uuid::new_v5(&notice.id, dm.as_bytes());
+    let post = |dm: &str| {
+        app.post_message(PostMessage::new(dm, notice.content.clone()).with_id(id(dm).to_string()))
+    };
+    let dm = reminders.dm(app, &notice.creator_id).await?;
+    match post(&dm).await {
+        Ok(_) => Ok(()),
+        // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
+        Err(error) if matches!(error.status(), Some(403 | 404)) => {
+            match reminders.reopen_dm(app, &notice.creator_id, &dm).await? {
+                Some(reopened) => match post(&reopened).await {
+                    Ok(_) => Ok(()),
+                    Err(error) if error.status() == Some(409) => Ok(()),
+                    Err(error) => Err(error.into()),
+                },
+                None => Err(error.into()),
+            }
+        }
+        // 同じ ID の通知が既にある（送った後、行を消す前に止まった）。
+        Err(error) if error.status() == Some(409) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

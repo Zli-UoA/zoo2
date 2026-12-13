@@ -108,6 +108,25 @@ CREATE INDEX reminder_fires_pending ON reminder_fires (next_attempt_at) WHERE st
 -- 保持期間を過ぎた記録の削除。
 CREATE INDEX reminder_fires_finished ON reminder_fires (finished_at) WHERE state <> 'pending';
 
+-- 作成者への、まだ送れていない失敗の通知（発火を failed にしたときに、同じトランザクションで足す）。
+-- 送れたら・あきらめたら（4xx、試行の上限）行を消す。一時的な失敗・送る前の停止からは、発火のループが
+-- 再試行する（元の発火は投稿し直さない）。ID は通知の ID の元（発火のメッセージ ID から決める UUID v5）で、
+-- 送るときは送るチャンネルと合わせて決めるので、送った後に消す前に止まっても Zoo が二重を見分ける。
+-- 本文は番号と理由だけで、リマインダーの本文は入れない。リマインダーを消すと一緒に消える。
+CREATE TABLE reminder_notices (
+    id uuid PRIMARY KEY,
+    reminder_id uuid NOT NULL REFERENCES reminders (id) ON DELETE CASCADE,
+    creator_id text NOT NULL,
+    content text NOT NULL CHECK (char_length(content) <= 1000),
+    attempts integer NOT NULL DEFAULT 0,
+    -- 次に試す時刻。取り出した行には、送る間のリース（数分後）を入れる。
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+-- 取り出し（next_attempt_at<=now() ORDER BY next_attempt_at LIMIT n）と次の時刻。外部キーの CASCADE 用。
+CREATE INDEX reminder_notices_due ON reminder_notices (next_attempt_at);
+CREATE INDEX reminder_notices_reminder ON reminder_notices (reminder_id);
+
 -- channel 宛ての投稿許可（POST /api/apps/v1/post-grants）。作成者×チャンネルで 1 つにし、作成のたびに
 -- そのイベントから取り直した許可に差し替える（取り消し・期限切れの許可を使い続けない。古い許可は取り消す）。
 -- 行が無いチャンネル宛て（zoobot が参加している非公開チャンネル）は、許可なしで投稿する。

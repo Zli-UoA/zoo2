@@ -98,9 +98,9 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - **接続との連動**: WebSocket が接続している間だけ、確定・投稿します（SDK の `SocketEvent::Connected`・`Disconnected` を発火のループに渡す）。切断中（SDK が再接続している間）は待つので、Zoo の障害の間に投稿の失敗を数えて再試行の上限を使い切りません。切断した時点で取り出し済みのものは投稿せず、リースの後に試します（試行の回数には数えない）。
 
 - **必要性**: 期限は zoobot の DB にしか無く、Zoo からは時刻のイベントが届かないので、zoobot が時刻を見て動く必要があります。
-- **頻度**: 次の期限（`min(due_at)`）か再試行（`min(next_attempt_at)`）まで眠ります。どちらも索引の先頭 1 行で求めます。眠る長さは最大 30 秒です（ほかのプロセスが足した行や時計のずれに追いつく）。作成・スヌーズでは起こします。期限の来た行が残っている間は待たずに続けます。DB の失敗の後は 5 秒待ちます。10 分ごとに保持期間の削除を行います。
+- **頻度**: 次の期限（`min(due_at)`）か、発火・未送信の通知の再試行（`min(next_attempt_at)`）まで眠ります。どれも索引の先頭 1 行で求めます。眠る長さは最大 30 秒です（ほかのプロセスが足した行や時計のずれに追いつく）。作成・スヌーズでは起こします。期限の来た行が残っている間は待たずに続けます。DB の失敗の後は 5 秒待ちます。10 分ごとに保持期間の削除を行います。
 - **停止条件**: Zoo との接続（セッション）が終わったとき（切断・資格情報の失効・停止）。新しい発火は取らずに抜け、投稿中のものは `ZOOBOT_SHUTDOWN_GRACE_SECONDS` まで待ちます。待ちきれなければタスクを abort します（JoinHandle を捨てるだけではタスクが動き続け、次のセッションのループと重なるため）。打ち切った投稿は、リースが切れた後に同じ ID で投稿し直します。接続し直したら、ループも始め直します。
-- **再試行**: 通信の失敗・5xx・429 は 30 秒から倍にして最大 1 時間の間隔で、最大 10 回。400・403・404・409・410・422（チャンネルが見えない、投稿許可の取り消し・期限切れ、メッセージが消されて ID が衝突した、など）は試し直さず `failed` にします。`failed` になったら作成者の DM に「リマインダー #3: チャンネルに投稿できなかったため、止めました。理由: 管理者が、zoobot が参加していないチャンネルへの投稿を止めています。」のように、日本語の理由で知らせます（Zoo のエラーコードは利用者に出さず、ログと `last_error` にだけ残す）。通知の ID は発火と送るチャンネルから決めます。覚えた DM への通知が 403・404 なら、返事と同じく DM を開き直して 1 回だけ送り直します（発火を `failed` にする前に止まって試し直しても、開き直した DM に同じ ID で送る）。チャンネル宛てなら、そのリマインダーを完了にします。
+- **再試行**: 通信の失敗・5xx・429 は 30 秒から倍にして最大 1 時間の間隔で、最大 10 回。400・403・404・409・410・422（チャンネルが見えない、投稿許可の取り消し・期限切れ、メッセージが消されて ID が衝突した、など）は試し直さず `failed` にします。`failed` になったら作成者の DM に「リマインダー #3: チャンネルに投稿できなかったため、止めました。理由: 管理者が、zoobot が参加していないチャンネルへの投稿を止めています。」のように、日本語の理由で知らせます（Zoo のエラーコードは利用者に出さず、ログと `last_error` にだけ残す）。発火を `failed` にするのと同じトランザクションで、チャンネル宛てはリマインダーを止め（完了にする）、作成者への通知を未送信として `reminder_notices` に残します（本文は番号と理由だけ）。通知はすぐに送り、送れたら行を消します。一時的な失敗（通信・5xx・429）や、送る前の停止（再起動）からは、発火のループが通知だけを送り直します（元の発火は投稿し直さない）。間隔と上限は発火と同じ（30 秒から倍にして最大 1 時間、最大 10 回。送る間はリース 2 分）で、4xx（DM を開けない・送れない）か上限に達したら、ログに残して行を消します（あきらめる）。リマインダーを消すと、未送信の通知も一緒に消えます。通知の ID は発火と送るチャンネルから決めます（送った後、行を消す前に止まっても、Zoo が二重を見分ける）。覚えた DM への通知が 403・404 なら、返事と同じく DM を開き直して 1 回だけ送り直します（発火を `failed` にする前に止まって試し直しても、開き直した DM に同じ ID で送る）。チャンネル宛てなら、そのリマインダーを完了にします。
 
 ### ボタン
 
@@ -132,14 +132,18 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - `N`: `reminders` の総行数。`F`: `reminder_fires` の総行数。`B`: `reminder_blocks` の総行数。
 - `A_u ≤ 100`: 1 人の有効なリマインダー。`D_u`: 1 人の完了済み（保持期間 30 日 × 1 日 200 件で `D_u ≤ 6000`）。`R_u = A_u + D_u ≤ 6100`。
 - `T_u`: 1 人が受け取るメンバー宛て（有効は `≤ 50`、完了済みを含めて保持期間で上限がある）。`F_r`: 1 つのリマインダーの発火の記録（15 分間隔の繰り返しで 30 日分 `≤ 2880`）。
-- `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_g = 1000`（保持期間の削除のバッチ）。
+- `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_n = 20`（未送信の通知のバッチ）、`K_g = 1000`（保持期間の削除のバッチ）。
+- `U`: 未送信の失敗の通知（`reminder_notices`）。送れるかあきらめると消えるので、Zoo の障害の間に溜まる分だけ。
 
 | 処理 | SQL | 索引 | 探索上限 |
 | --- | --- | --- | --- |
 | 確定 | `status='active' AND due_at<=$1 ORDER BY due_at LIMIT K_c FOR UPDATE SKIP LOCKED`（投稿許可は `reminder_grants` を主キーで引く副問い合わせ） | `reminders_due (due_at) WHERE active`・`reminder_grants` の主キー | 索引の先頭から `K_c` 行（＋ほかのプロセスがロック中の行）、許可は 1 行 × `K_c` |
 | 確定（行ごと） | `INSERT reminder_fires … ON CONFLICT`・`UPDATE reminders WHERE id` | 主キー | 1 行 × `K_c` |
 | 取り出し | `state='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT K_p FOR UPDATE SKIP LOCKED` ＋主キーで結合（許可は `LEFT JOIN reminder_grants`） | `reminder_fires_pending (next_attempt_at) WHERE pending` | `K_p` 行 |
-| 次の時刻 | 2 つの `ORDER BY … LIMIT 1` | `reminders_due`・`reminder_fires_pending` | 2 行 |
+| 次の時刻 | 3 つの `ORDER BY … LIMIT 1` | `reminders_due`・`reminder_fires_pending`・`reminder_notices_due` | 3 行 |
+| あきらめた発火（`failed`・チャンネル宛ての停止・未投稿の発火の取り消し・通知を残す、同じトランザクション） | 主キー・`reminder_fires` は `reminder_id = $1 AND state = 'pending'` | 主キー・`reminder_fires` の主キーの先頭 | 1 行＋1 行＋その行の発火 `F_r`＋1 行 |
+| 未送信の通知の取り出し | `next_attempt_at<=now() ORDER BY next_attempt_at LIMIT K_n FOR UPDATE SKIP LOCKED` ＋主キーで更新 | `reminder_notices_due`・主キー | `K_n` 行（`U` によらない） |
+| 通知を送れた・あきらめた・再試行 | `reminder_notices WHERE id` | 主キー | 1 行 |
 | 投稿の結果・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at` | 主キー | 1 行 |
 | DM を忘れる・覚える | `zoobot_users WHERE user_id` | 主キー | 1 行 |
 | 作成: 冪等 | `source_event_id = $1`（`reminders`、無ければ削除後も残る `reminder_creations`） | 一意索引・`reminder_creations_event` | 1 行ずつ |
@@ -176,7 +180,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - メンバー宛てを 5050 件（有効 50）受け取る `target`。
 - 15 分ごとの発火を 30 日分（2880 件）持つリマインダー。
 - 500 人をブロックしている人。
-- 作成の記録は直近 32 日分（31 日を過ぎた行を含む）。操作の記録も同じ数を同じ期間に置く（30 万件で 117,836 行、100 万件で 366,712 行）。
+- 作成の記録は直近 32 日分（31 日を過ぎた行を含む）。操作の記録も同じ数を同じ期間に置く（30 万件で 117,836 行、100 万件で 366,712 行）。未送信の通知は、障害で溜まった 20,000 行（送る時刻が過去 1 時間〜先 1 時間に散らばる）。
 
 `VACUUM ANALYZE` の後、`EXPLAIN (ANALYZE, BUFFERS)` を初回と再実行の 2 回、加えて `plan_cache_mode = force_generic_plan` の準備済み文（sqlx は準備済み文を使う）で測りました。どの計画にも Seq Scan はありません。
 
@@ -190,7 +194,10 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 削除後の再送の判定（作成の記録、1 行・0 行） | `reminder_creations_event` | 3・2 | 4・3 |
 | ブロック: 未投稿の発火の取り消し（`target` ← `heavy`） | 300k は `reminder_fires_pending` から、1M は `reminders_target_user`（1,525 行）から | 77 | 6,201 |
 | 投稿の直前の確認（`pending` とブロック） | 主キー | 10 | 10 |
-| 次の時刻 | 2 つの索引の先頭 | 6 | 7 |
+| 次の時刻（未送信の通知を含む） | 3 つの索引の先頭 | 9 | 10 |
+| あきらめた発火（4 文の合計） | 主キー | 60 | 59 |
+| 未送信の通知の取り出し（20 行、未送信 20,000 行） | `reminder_notices_due`・主キー | 340 | 337 |
+| 通知を送れた（削除）・再試行（更新） | 主キー | 6・14 | 6・14 |
 | 冪等・番号・ID で引く | 一意索引 | 4 | 4 |
 | 有効な件数（`heavy`、100 行） | `reminders_active_by_creator`（Index Only） | 6 | 7 |
 | 1 日の件数（`heavy`、200 行） | `reminder_creations_by_creator`（Index Only） | 5 | 5 |
@@ -201,7 +208,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 投稿許可の差し替え（`heavy`・`c1`） | `reminder_grants` の主キー | 5 | 5 |
 | 投稿許可の解放（`heavy`・`c1`、509 行が残る） | `reminder_grants` の主キー・`reminders_channel_grant` | 4 | 3 |
 | ブロックで完了（25 行） | `reminders_received`（2 列が一致） | 439 | 449 |
-| 保持期間（リマインダー 1000 行と発火） | `reminders_completed`・主キー | 9,003 | 9,004 |
+| 保持期間（リマインダー 1000 行と発火、未送信の通知の CASCADE を含む） | `reminders_completed`・主キー・`reminder_notices_reminder` | 9,003 | 9,004 |
 | 保持期間（発火 1000 行） | `reminder_fires_finished`・主キー | 6,002 | 6,004 |
 | 保持期間（作成の記録 1000 行） | `reminder_creations_created`・主キー | 5,286 | 5,287 |
 | 操作の冪等: 返事の確認・処理済みの記録（記録済み）・新しい記録 | 主キー | 4・4・13 | 4・4・14 |
