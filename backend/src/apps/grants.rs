@@ -185,6 +185,40 @@ pub async fn require_live_token(
     Ok(())
 }
 
+/// 書き込みのトランザクションで最後に待つ行のロック（使用回数・スレッドの親・投稿の行など）を取った後、コミットの前に、
+/// トークン（[`require_live_token`]）と文脈の期限を、今の時刻（`clock_timestamp()`）でもう一度確かめる。
+/// ロックを待つ間にトークンが失効していれば 401、イベント文脈が 15 分を過ぎていれば 403 `APP_CONTEXT_EXPIRED`、
+/// 投稿許可が期限切れなら 403 `APP_GRANT_REVOKED`（呼び出し側はロールバックし、投稿・監査・使用回数を残さない）。
+/// 読む行は、資格情報・配信（一意キー）かグラント（主キー）の 1 行ずつ。グラントの行は [`verify`] が FOR SHARE で
+/// 持っているので、取り消しは割り込まず、期限だけが変わりうる。
+pub async fn recheck(tx: &mut toasty::Transaction<'_>, u: &Unjoined) -> Result<(), AppError> {
+    require_live_token(tx, &u.credential_id, &u.installation_id).await?;
+    if let Some(event) = &u.context.event_id {
+        let sql = format!(
+            "SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2"
+        );
+        let row = query(tx, &sql, &[&u.installation_id, event]).await?;
+        if row.first().is_none_or(|r| r["fresh"] != true) {
+            return Err(coded(
+                StatusCode::FORBIDDEN,
+                "APP_CONTEXT_EXPIRED",
+                "The event context has expired; ask the person to run it again",
+            ));
+        }
+    } else {
+        let grant = u.context.grant_id.as_deref().unwrap_or_default();
+        let row = query(tx,"SELECT json_build_object('live',revoked_at IS NULL AND expires_at>clock_timestamp())::text FROM app_post_grants WHERE id=$1 AND installation_id=$2",&[grant,&u.installation_id]).await?;
+        if row.first().is_none_or(|r| r["live"] != true) {
+            return Err(coded(
+                StatusCode::FORBIDDEN,
+                "APP_GRANT_REVOKED",
+                "The post grant was revoked or has expired",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 参加していないチャンネルへの書き込みを、書き込みと同じトランザクションで認可する。
 /// 文脈の利用者（イベントの操作者・グラントの作成者）の ID を返す。投稿制限もこの利用者で判定済み。
 ///
@@ -215,8 +249,8 @@ pub async fn authorize(
                 "The event context was already used for the maximum number of writes",
             ));
         }
-        // 使用回数の行のロックを待った後にも、トークンを確かめ直す。
-        require_live_token(tx, &u.credential_id, &u.installation_id).await?;
+        // 使用回数の行のロックを待った後にも、トークンと文脈の期限を確かめ直す。
+        recheck(tx, u).await?;
     }
     let source = match (&u.context.event_id, &u.context.grant_id) {
         (Some(event), _) => format!("event:{event}"),
@@ -467,6 +501,8 @@ async fn create_grant(
     let actor = event["actor"].as_str().unwrap().to_owned();
     check_channel(&mut tx, &c).await?;
     check_user(&mut tx, &actor, &channel).await?;
+    // インストール・チャンネル・ゲストの所属の行のロックを待った後に、トークンを今の時刻で確かめ直す。
+    require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;
     // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
     let existing = query(
         &mut tx,

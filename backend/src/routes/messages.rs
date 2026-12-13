@@ -422,13 +422,8 @@ pub(crate) async fn stored_retry(
         tx.commit().await?;
         return Ok(None);
     }
-    // 投稿の行のロックを待つ間に、このトークンが失効していれば返さない（401）。
-    crate::apps::grants::require_live_token(
-        &mut tx,
-        &unjoined.credential_id,
-        &unjoined.installation_id,
-    )
-    .await?;
+    // 投稿の行のロックを待つ間に、このトークンが失効したり文脈が期限を過ぎたりしていれば返さない（401・403）。
+    crate::apps::grants::recheck(&mut tx, unjoined).await?;
     let existing = idempotent_existing_message_in_snapshot(
         &mut tx,
         id,
@@ -1420,6 +1415,12 @@ pub(crate) async fn create_message_impl(
         Vec::new()
     };
 
+    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行）の後、
+    // コミットの前に、トークンと文脈の期限を確かめ直す。失効・期限切れなら、投稿・監査・使用回数をまとめて
+    // ロールバックする（401・403）。
+    if unjoined_checked && let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::recheck(&mut tx, unjoined).await?;
+    }
     let txid = get_current_txid(&mut tx).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
@@ -1549,12 +1550,6 @@ pub(crate) async fn update_message(
         if live.is_empty() {
             return Err(AppError::NotFound(format!("Message not found: {id}")));
         }
-        crate::apps::grants::require_live_token(
-            &mut tx,
-            &unjoined.credential_id,
-            &unjoined.installation_id,
-        )
-        .await?;
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -1712,6 +1707,10 @@ pub(crate) async fn update_message(
         .await?;
     }
 
+    // 最後のロック（投稿・添付の行）を待った後、コミットの前に、トークンと文脈の期限を確かめ直す。
+    if let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::recheck(&mut tx, unjoined).await?;
+    }
     let updated_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     let response = with_e2ee_fields(&mut tx, MessageResponse::from(updated_message)).await?;
     let txid = get_current_txid(&mut tx).await?;

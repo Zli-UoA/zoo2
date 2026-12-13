@@ -286,7 +286,7 @@ async fn publish(
             .trigger_id
             .as_deref()
             .ok_or_else(|| AppError::BadRequest("A trigger is required".into()))?;
-        one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING '{}'::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
+        one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING '{}'::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
     }
     let id = uuid::Uuid::new_v4().to_string();
     let sql = if b.kind == "home" {
@@ -456,7 +456,7 @@ async fn invoke(
             // 選んだときに送るので、送信では必須かどうかを確かめない
             let labels_only;
             let stored = if let Some(surface) = &b.surface_id {
-                let row = one(&mut tx,"SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>now()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",&[surface,app["installation"].as_str().unwrap(),&actor.id,b.channel_id.as_deref().unwrap_or("")]).await?;
+                let row = one(&mut tx,"SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",&[surface,app["installation"].as_str().unwrap(),&actor.id,b.channel_id.as_deref().unwrap_or("")]).await?;
                 modal_surface = row["kind"] == "modal";
                 labels_only = row["kind"] == "ephemeral";
                 row["document"].clone()
@@ -912,14 +912,9 @@ async fn blocks(
         }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
-    // 投稿の行のロックを待つ間に、このトークンが失効していれば書かない（ロールバックして 401）。
+    // 投稿の行のロックを待つ間に、このトークンが失効したり文脈が期限を過ぎたりしていれば書かない（ロールバックして 401・403）。
     if let Some(unjoined) = &unjoined {
-        super::grants::require_live_token(
-            &mut tx,
-            &unjoined.credential_id,
-            &unjoined.installation_id,
-        )
-        .await?;
+        super::grants::recheck(&mut tx, unjoined).await?;
     }
     let previous = current["components"]
         .as_str()
@@ -993,7 +988,7 @@ async fn provide_options(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
-    one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>now() RETURNING '{}'::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
+    one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING '{}'::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1294,7 +1289,7 @@ async fn respond(
     let mut tx = db.transaction().await?;
     let installation=one(&mut tx,"SELECT json_build_object('id',installation_id)::text FROM app_responses WHERE token_hash=$1",&[&hash(&token)]).await?;
     lock_installation(&mut tx, installation["id"].as_str().unwrap()).await?;
-    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>now() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked')) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
+    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked')) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,document,expires_at) VALUES($1,$2,$3,$4,'ephemeral',$5,now()+interval '15 minutes')").bind(id.as_str()).bind(row["installation"].as_str().unwrap()).bind(row["user"].as_str().unwrap()).bind(row["channel"].as_str().unwrap()).bind(document).exec(&mut tx).await?;
     tx.commit().await?;

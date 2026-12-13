@@ -532,7 +532,7 @@ impl Principal {
     ) -> Result<(), AppError> {
         self.require(scope)?;
         lock_installation(tx, &self.installation_id).await?;
-        one(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
+        one(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
         Ok(())
     }
     pub fn actor(&self) -> AuthUser {

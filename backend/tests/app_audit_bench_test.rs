@@ -57,6 +57,8 @@ async fn audit_history_latency_statements_and_lock_waits() -> anyhow::Result<()>
     let rounds: usize = std::env::var("BENCH_ROUNDS")
         .unwrap_or_else(|_| "200".into())
         .parse()?;
+    // Each of the 8 concurrent tasks needs at least one request to summarize.
+    anyhow::ensure!(rounds >= 8, "BENCH_ROUNDS must be at least 8");
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let url = config.database_url.clone();
@@ -71,12 +73,11 @@ async fn audit_history_latency_statements_and_lock_waits() -> anyhow::Result<()>
     // A cursor deep in the posts history (about 100,000 rows back).
     let deep = client
         .query_one(
-            "SELECT created_at::text, id FROM app_audit_log WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at DESC,id DESC OFFSET 100000 LIMIT 1",
+            "SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), id FROM app_audit_log WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at DESC,id DESC OFFSET 100000 LIMIT 1",
             &[&app],
         )
         .await?;
     let (at, id): (String, String) = (deep.get(0), deep.get(1));
-    let at = at.replace(' ', "T").replace("+00", "Z");
     let cases = [
         ("admin", format!("/api/apps/{app}/records/audit")),
         (

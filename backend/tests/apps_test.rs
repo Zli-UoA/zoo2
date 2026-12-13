@@ -2047,6 +2047,8 @@ fn code(v: &Value) -> &str {
 /// on the strength of an event context or a post grant (docs/apps.md「参加していないチャンネルへの投稿」).
 #[tokio::test]
 async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Result<()> {
+    // Another test turns the switch off while it holds the write guard; the posts here expect it on.
+    let posting = UNJOINED_SWITCH.read().await;
     let (state, router, owner, stranger, fixture_app, _fixture_access, _fixture_channel) =
         fixture().await?;
     let admin = backend::auth::DEFAULT_DEV_USER_ID;
@@ -2557,6 +2559,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
         .unwrap()
         .to_owned();
     // Other tests post to unjoined channels in parallel; keep them out while the switch is off.
+    drop(posting);
     let switched_off = UNJOINED_SWITCH.write().await;
     let (status, v) = switch(admin.to_string(), false).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -2573,6 +2576,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     let deleted = status;
     let restored = switch(admin.to_string(), true).await.0;
     drop(switched_off);
+    let _posting = UNJOINED_SWITCH.read().await;
     assert_eq!(
         disabled,
         (StatusCode::FORBIDDEN, "UNJOINED_POSTS_DISABLED".to_owned())
@@ -2943,6 +2947,24 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     .await;
     assert_eq!(status, StatusCode::OK, "{rest}");
     assert_eq!(rest.as_array().unwrap()[..], posts[2..], "{rest}");
+    // The same instant with an offset PostgreSQL would not parse (+16:00) reads the same page.
+    let shifted = at
+        .parse::<jiff::Timestamp>()?
+        .display_with_offset(jiff::tz::offset(16))
+        .to_string();
+    let (status, same) = req(
+        &router,
+        "GET",
+        &format!(
+            "/api/apps/{app_id}/records/audit?category=posts&before_at={}&before_id={before}",
+            urlencoding(&shifted)
+        ),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shifted} {same}");
+    assert_eq!(same, rest);
     for query in [
         "category=posts&before_id=x",
         "category=other",
@@ -4592,8 +4614,9 @@ fn delete_one(
 }
 
 /// A token revoked while a write to a channel the bot has not joined waits for a lock does not write: the
-/// delete, a post with a grant, the components and an edit answer 401 and leave the post, the message and
-/// the audit as they were.
+/// delete, a post with a grant, the components, an edit, a thread reply and a new post grant answer 401 and
+/// leave the post, the message, the grant and the audit as they were. An event context that runs out while a
+/// post or a resend waits is refused the same way (403 `APP_CONTEXT_EXPIRED`, the use not counted).
 #[tokio::test]
 async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> anyhow::Result<()> {
     let _switch = UNJOINED_SWITCH.read().await;
@@ -4639,10 +4662,10 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
         token["access_token"].as_str().unwrap().to_owned()
     };
     let mut db = state.db.clone();
-    // Holds `lock` (a statement that takes a row lock), sends `send` with a fresh token, revokes every token
-    // of the installation while the request waits, then lets it go.
-    macro_rules! revoked_while_waiting {
-        ($lock:expr, $params:expr, $method:expr, $path:expr, $body:expr) => {{
+    // Holds `lock` (a statement that takes a row lock), sends the request with a fresh token, runs `during`
+    // while the request waits, then lets it go.
+    macro_rules! changed_while_waiting {
+        ($lock:expr, $params:expr, $method:expr, $path:expr, $body:expr, $during:expr, $during_params:expr) => {{
             let token = new_token().await;
             let mut hold = db.transaction().await?;
             let holder = backend_pid(&mut hold).await?;
@@ -4662,16 +4685,29 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             assert_eq!(waiting, 1, "the request never waited: {}", $path);
-            sql(
-                &state,
-                "UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",
-                &[&installation],
-            )
-            .await?;
+            let changed = sql(&state, $during, $during_params).await?;
+            assert_eq!(changed.len(), 1, "{}", $during);
             hold.commit().await?;
             pending.await?
         }};
     }
+    // The same, revoking every token of the installation while the request waits.
+    macro_rules! revoked_while_waiting {
+        ($lock:expr, $params:expr, $method:expr, $path:expr, $body:expr) => {
+            changed_while_waiting!(
+                $lock,
+                $params,
+                $method,
+                $path,
+                $body,
+                "UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL AND id=(SELECT id FROM app_credentials WHERE installation_id=$1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1) RETURNING '{}'::text",
+                &[&installation]
+            )
+        };
+    }
+    let posts_audited = |state: AppState, app_id: String| async move {
+        sql(&state,"SELECT json_build_object('n',count(*))::text FROM app_audit_log WHERE app_id=$1 AND action LIKE 'unjoined.posted%'",&[&app_id]).await.map(|r| r[0]["n"].as_i64().unwrap())
+    };
 
     // The delete waits on the channel.
     let (status, v) = revoked_while_waiting!(
@@ -4726,6 +4762,101 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     let row = sql(&state,"SELECT json_build_object('content',(SELECT content FROM messages WHERE id=$1),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.edited%'))::text",&[&posted[1],&app_id]).await?;
     assert_eq!(row[0], json!({"content":"kept 1","audits":0}));
+
+    // A reply waits on its thread root (another reply to the same thread holds it).
+    let before = posts_audited(state.clone(), app_id.clone()).await?;
+    let reply = Uuid::new_v4().to_string();
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[0]],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        json!({"id":reply,"channel_id":public,"parent_id":posted[0],"content":"late reply","context":context})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM messages WHERE id=$1",
+        &[&reply],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+    assert_eq!(posts_audited(state.clone(), app_id.clone()).await?, before);
+
+    // A new post grant waits on the channel.
+    let second =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
+        &[&public],
+        "POST",
+        "/api/apps/v1/post-grants".to_owned(),
+        json!({"event_id":second})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2",
+        &[&installation, &second],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+
+    // The event context runs out while a post waits on its use count: 403, and the use is not counted.
+    let third =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let token = new_token().await;
+    let stored = Uuid::new_v4().to_string();
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        json!({"id":stored,"channel_id":public,"content":"first use","context":{"event_id":third}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let age = "UPDATE app_deliveries SET first_delivered_at=first_delivered_at-interval '20 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text";
+    let (status, v) = changed_while_waiting!(
+        "SELECT '{}'::text FROM app_context_uses WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) FOR UPDATE",
+        &[&installation, &third],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        json!({"channel_id":public,"content":"second use","context":{"event_id":third}}),
+        age,
+        &[&installation, &third]
+    );
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+    let row = sql(&state,"SELECT json_build_object('uses',uses)::text FROM app_context_uses WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2)",&[&installation,&third]).await?;
+    assert_eq!(row[0], json!({"uses":1}));
+
+    // A resend of a stored post waits on the post while its event context runs out: 403 like a resend sent
+    // after the deadline.
+    let fourth =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let token = new_token().await;
+    let stored = Uuid::new_v4().to_string();
+    let body =
+        json!({"id":stored,"channel_id":public,"content":"stored","context":{"event_id":fourth}});
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = changed_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&stored],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        body.clone(),
+        age,
+        &[&installation, &fourth]
+    );
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
 
     let (status, v) = req(
         &router,

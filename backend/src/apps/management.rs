@@ -509,10 +509,13 @@ async fn records(
     if kind == "audit" && q.category.as_deref() == Some("posts") {
         let rows = match (&q.before_at, &q.before_id) {
             (Some(at), Some(before)) => {
-                if at.parse::<jiff::Timestamp>().is_err() {
-                    return Err(AppError::BadRequest("before_at must be a timestamp".into()));
-                }
-                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' AND (created_at,id)<($2::timestamptz,$3) ORDER BY created_at DESC,id DESC LIMIT 100",&[&id,at,before]).await?
+                // 解析した時刻を UTC（`Z`）の表記で渡す。jiff は PostgreSQL が受け付けない ±16:00 以上の
+                // オフセットも読めるので、元の文字列のままだと 500 になる。
+                let at = at
+                    .parse::<jiff::Timestamp>()
+                    .map_err(|_| AppError::BadRequest("before_at must be a timestamp".into()))?
+                    .to_string();
+                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' AND (created_at,id)<($2::timestamptz,$3) ORDER BY created_at DESC,id DESC LIMIT 100",&[&id,&at,before]).await?
             }
             (None, None) => {
                 query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at DESC,id DESC LIMIT 100",&[&id]).await?
