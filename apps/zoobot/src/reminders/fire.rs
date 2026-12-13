@@ -321,20 +321,23 @@ async fn give_up(reminders: &Reminders, app: &ZooApp, fire: &Fire, reason: &str)
         "⚠️ リマインダー #{}: {what}。理由: {reason}。`/remind list` で確かめてください。",
         fire.number
     );
-    let notice_id = Uuid::new_v5(&fire.message_id, b"failure");
+    // ID は発火と送るチャンネルから決める（開き直した DM に送った後、発火を `failed` にする前に止まって
+    // 試し直しても、最初から開き直した DM を選ぶので同じ ID になる）。
+    let notice = Uuid::new_v5(&fire.message_id, b"failure");
+    let notice_id = |dm: &str| Uuid::new_v5(&notice, dm.as_bytes());
     let result = async {
         let dm = reminders.dm(app, &fire.creator_id).await?;
         let post = |dm: String, id: Uuid| {
             app.post_message(PostMessage::new(dm, text.clone()).with_id(id.to_string()))
         };
-        match post(dm.clone(), notice_id).await {
+        match post(dm.clone(), notice_id(&dm)).await {
             Ok(_) => {}
             // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
-            // 別のチャンネルには同じ ID で投稿できないので、ID はチャンネルから決め直す。
+            // 別のチャンネルには同じ ID で投稿できないので、ID は開き直したチャンネルから決める。
             Err(error) if matches!(error.status(), Some(403 | 404)) => {
                 match reminders.reopen_dm(app, &fire.creator_id, &dm).await? {
                     Some(reopened) => {
-                        let id = Uuid::new_v5(&notice_id, reopened.as_bytes());
+                        let id = notice_id(&reopened);
                         post(reopened, id).await?;
                     }
                     None => return Err(error.into()),

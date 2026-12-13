@@ -4,7 +4,7 @@
 //! ループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
 //!
 //! - 作成は `source_event_id`（イベント ID）で一意にし、再送では作り直さない。
-//! - 返事の投稿は、イベント ID から決めた ID（[`model::reply_message_id`]）で送る。
+//! - 返事の投稿は、イベント ID・返事の種類・送るチャンネルから決めた ID（[`model::reply_message_id`]）で送る。
 
 pub mod command;
 pub mod directory;
@@ -319,7 +319,9 @@ impl Reminders {
         components: Option<&Document>,
     ) -> Result<(), HandleError> {
         let mut dm = self.dm(app, user).await?;
-        let mut id = reply_message_id(&event.id, part);
+        // ID は送るチャンネルからも決める（開き直した DM に送った後の再送は、最初から開き直した DM を選ぶので、
+        // 同じ宛先には初回と同じ ID になる）。
+        let mut id = reply_message_id(&event.id, part, &dm);
         let post = |dm: &str, id: Uuid| {
             app.post_message(PostMessage::new(dm, text).with_id(id.to_string()).silent())
         };
@@ -328,8 +330,7 @@ impl Reminders {
             && matches!(error.status(), Some(403 | 404))
             && let Some(reopened) = self.reopen_dm(app, user, &dm).await?
         {
-            // 別のチャンネルには同じ ID で投稿できない（Zoo が 404 にする）ので、チャンネルから ID を決め直す。
-            id = Uuid::new_v5(&id, reopened.as_bytes());
+            id = reply_message_id(&event.id, part, &reopened);
             dm = reopened;
             posted = post(&dm, id).await;
         }

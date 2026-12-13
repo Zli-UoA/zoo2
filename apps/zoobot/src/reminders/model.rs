@@ -147,9 +147,11 @@ pub fn fire_message_id(reminder_id: Uuid, fire_at: Timestamp) -> Uuid {
     Uuid::new_v5(&NAMESPACE, name.as_bytes())
 }
 
-/// イベントへの返事（確認など）の投稿の ID。配信の再送でも同じ値になる。`part` で 1 つのイベントの複数の返事を分ける。
-pub fn reply_message_id(event_id: &str, part: &str) -> Uuid {
-    let name = format!("reply:{event_id}:{part}");
+/// イベントへの返事（確認など）の投稿の ID。イベント・返事の種類（`part`）・実際に送るチャンネルだけから決めるので、
+/// 配信の再送でも、DM を開き直した後でも、同じ宛先なら同じ値になる（Zoo が二重の投稿を 409 で見分ける）。
+/// 別のチャンネルには同じ ID で投稿できない（Zoo が 404 にする）ので、チャンネルを含める。
+pub fn reply_message_id(event_id: &str, part: &str, channel: &str) -> Uuid {
+    let name = format!("reply:{event_id}:{part}:{channel}");
     Uuid::new_v5(&NAMESPACE, name.as_bytes())
 }
 
@@ -392,7 +394,18 @@ mod tests {
             fire_message_id(id, at),
             fire_message_id(Uuid::from_u128(2), at)
         );
-        assert_ne!(reply_message_id("e", "a"), reply_message_id("e", "b"));
+        assert_ne!(
+            reply_message_id("e", "a", "c"),
+            reply_message_id("e", "b", "c")
+        );
+        assert_ne!(
+            reply_message_id("e", "a", "c"),
+            reply_message_id("e", "a", "d")
+        );
+        assert_eq!(
+            reply_message_id("e", "a", "c"),
+            reply_message_id("e", "a", "c")
+        );
     }
 
     #[test]

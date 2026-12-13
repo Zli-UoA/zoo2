@@ -2448,3 +2448,109 @@ async fn recorded_creation_replies_do_not_keep_the_content() {
         .to_owned();
     assert!(replay.contains("#1 は作成済み"), "{replay}");
 }
+
+/// 保存した DM が 404 で、開き直した DM への投稿に成功した後、ACK が届かずに同じイベントが再送された。
+/// 再送は最初から開き直した DM を選ぶので、同じ宛先に同じ ID で送る（Zoo が 409・同じ内容で二重を見分ける）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn replies_after_reopening_the_bot_dm_keep_their_id_on_redelivery() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "dm-old" })))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    store.set_dm_channel("alice", "dm-old").await.unwrap();
+    let r = new("alice", future(3600));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let ids = || {
+        let server = &server;
+        async move {
+            posts(server)
+                .await
+                .into_iter()
+                .filter(|p| p["channel_id"] == "dm-alice")
+                .map(|p| p["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    // コマンド（一覧）と、状態を変える操作（完了）の返事。
+    for event in [
+        command("list", "general", Some("Asia/Tokyo")),
+        command("done 1", "general", Some("Asia/Tokyo")),
+    ] {
+        store.set_dm_channel("alice", "dm-old").await.unwrap();
+        let before = ids().await.len();
+        bot.handle(&app, &event).await.unwrap();
+        bot.handle(&app, &event).await.unwrap();
+        let ids = ids().await;
+        assert_eq!(ids.len(), before + 2, "{ids:?}");
+        assert_eq!(ids[before], ids[before + 1], "{ids:?}");
+    }
+}
+
+/// 失敗の通知を開き直した DM に送った後、発火を `failed` にする前に止まって試し直しても、同じ ID で送る。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn failure_notices_after_reopening_the_bot_dm_keep_their_id() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "general" })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "restricted", "code": "POSTING_RESTRICTED"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "dm-old" })))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    store.set_dm_channel("alice", "dm-old").await.unwrap();
+    let mut r = new("alice", past(5));
+    r.kind = TargetKind::Channel;
+    r.target_user_id = None;
+    r.target_channel_id = Some("general".into());
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    // 発火を `failed` にする前に止まったことにして、同じ発火をもう一度試す（保存した DM は開き直したもの）。
+    sqlx::raw_sql(
+        "UPDATE reminder_fires SET state = 'pending', finished_at = NULL, last_error = NULL",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    let notices: Vec<String> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "dm-alice")
+        .map(|p| p["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert_eq!(notices[0], notices[1]);
+}
