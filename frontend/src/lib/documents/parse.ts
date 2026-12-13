@@ -130,7 +130,8 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let hasPairedElement = false;
   let hasOptionalEndTag = false;
   let hasLeadingBody = false;
-  let bodyStartsWithInlineSpace = false;
+  const startsWithInlineSpace = (index: number) => /^[^\S\r\n]+[^\s<]/.test(body.slice(index));
+  let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
   let hasBodyVoidElement = false;
   let hasStrongBodyMarkup = false;
   let htmlClosed = false;
@@ -150,6 +151,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
     if (tag === "html") {
       if (!canOpenHtml || !precedingTagsOnly) return "plain";
       hasExplicitHtmlStart = true;
+      bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
     }
     canOpenHtml = false;
     if (tag.startsWith("/")) {
@@ -157,16 +159,20 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
       htmlClosed = tag === "/html";
       if (htmlClosed) {
         hasDocumentEnd =
-          hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd || hasStrongBodyMarkup;
+          (hasPairedElement && (hasExplicitHtmlStart || hasLeadingElement)) ||
+          hasDocumentEnd ||
+          hasStrongBodyMarkup ||
+          (hasExplicitHtmlStart && hasLeadingElement);
       } else {
-        hasDocumentEnd = hasLeadingElement && openedTags.has(tag.slice(1));
-        hasPairedElement ||= hasDocumentEnd;
+        const hasMatchingStart = openedTags.has(tag.slice(1));
+        hasDocumentEnd = hasLeadingElement && hasMatchingStart;
+        hasPairedElement ||= hasMatchingStart;
       }
     } else {
       if (tag) openedTags.add(tag);
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
-      if (hasLeadingBody && /^(?:br|hr|img|input)$/.test(tag)) {
+      if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
         // In the absence of paired tags, a tag mentioned inline as a separate
         // word is weak evidence. A line break can be document indentation.
         const isolatedInProse =
@@ -178,13 +184,14 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
       }
       if (!hasLeadingBody && hasDoctype && precedingTagsOnly && tag === "body") {
         hasLeadingBody = true;
-        bodyStartsWithInlineSpace = /^[^\S\r\n]+[^\s<]/.test(body.slice(previousEnd));
+        bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
       }
-      hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
+      hasLeadingElement ||= precedingTagsOnly && !/^(?:html|head)$/.test(tag) && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
       // even when the last element's closing tag is omitted.
       hasOptionalEndTag ||=
         hasDoctype &&
+        hasLeadingElement &&
         hasPairedElement &&
         gapIsWhitespace &&
         /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
@@ -196,9 +203,10 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
     if (hasDocumentEnd) return "html";
-    return hasBodyVoidElement ? "ambiguous" : "plain";
+    return hasExplicitHtmlStart || hasBodyVoidElement ? "ambiguous" : "plain";
   }
-  return hasOptionalEndTag || (hasDocumentEnd && endsWithMarkup) ? "html" : "plain";
+  if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
+  return hasBodyVoidElement ? "ambiguous" : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {

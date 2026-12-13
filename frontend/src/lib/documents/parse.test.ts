@@ -295,6 +295,13 @@ it.each(["", " "])(
   },
 );
 
+it("shows the source first when the only markup is a pair of html tags", async () => {
+  const body = "<html> に対応する終了タグは </html>";
+  const section = await parseMailSection(body);
+  expect(section.source?.trim()).toBe(body);
+  expect(section.showSourceFirst).toBe(true);
+});
+
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
   ["<!doctype html><title>通知</title><p>更新しました</html><!-- end -->", "通知更新しました"],
@@ -302,6 +309,7 @@ it.each([
     "<!doctype html><body>受付しました<br>結果は明日お知らせします</html>",
     "受付しました\n結果は明日お知らせします",
   ],
+  ["<!doctype html><body>受付しました<br>結果は明日です", "受付しました\n結果は明日です"],
   [
     "<!doctype html><body>受付しました <br> 結果は明日です</html>",
     "受付しました \n 結果は明日です",
@@ -330,6 +338,10 @@ it.each([
   [
     "<html>更新しました。<br>詳細は明日お知らせします。</html>",
     "更新しました。\n詳細は明日お知らせします。",
+  ],
+  [
+    "<html>更新しました。<strong>詳細</strong>は明日お知らせします。</html>",
+    "更新しました。詳細は明日お知らせします。",
   ],
   ["<html><body><!-- it's --><p>結果</p><!-- don't --></body></html>", "結果"],
   ['<html><body>前<br title="A > B">後</body></html>', "前\n後"],
