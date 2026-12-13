@@ -22,7 +22,7 @@ class PrefetchTest {
             "r1" to read(30),
             "u3" to unread(40),
         )
-        val targets = prefetchTargets(recent = listOf("r1", "u3", "r2"), positions) { _, _ -> true }
+        val targets = prefetchTargets(recent = listOf("r1", "u3", "r2"), positions) { true }
         assertEquals(
             listOf(
                 PrefetchTarget("u3", 40), // 最近開いた未読が先
@@ -36,10 +36,10 @@ class PrefetchTest {
     }
 
     @Test
-    fun limitsUnreadAndRecentSeparatelyAfterFilteringIneligibleChannels() {
+    fun limitsUnreadAndRecentSeparatelyAfterFilteringNonCandidates() {
         val positions = (1..40).associate { "u$it" to unread(it.toLong()) }
         val recent = (1..5).map { "r$it" }
-        val targets = prefetchTargets(recent, positions) { id, _ -> id != "u1" && id != "r1" }
+        val targets = prefetchTargets(recent, positions) { id -> id != "u1" && id != "r1" }
         val unreadTargets = targets.filter { it.unreadSince != null }
         assertEquals(PREFETCH_UNREAD_LIMIT, unreadTargets.size)
         assertEquals("u2", unreadTargets.first().channelId)
@@ -47,13 +47,21 @@ class PrefetchTest {
     }
 
     @Test
-    fun eligibilityReceivesTheReadPositionOnlyForUnreadChannels() {
-        val seen = mutableMapOf<String, Long?>()
-        prefetchTargets(listOf("r1"), mapOf("u1" to unread(5), "r1" to read(7))) { id, since ->
-            seen[id] = since
-            true
+    fun skippingFreshPagesDoesNotChangeWhichTargetsAreKeptInMemory() = runTest {
+        val positions = (1..40).associate { "u$it" to unread(it.toLong()) }
+        val targets = prefetchTargets(emptyList(), positions) { true }
+        val plans = MutableStateFlow(PrefetchPlan(targets, positions.keys, null, 4))
+        val fresh = (1..3).map { "u$it" }.toSet()
+        val started = mutableListOf<Pair<String, Boolean>>()
+        val job = launch {
+            runPrefetches(plans, needsPrefetch = { it.channelId !in fresh }) { id, _, keepInMemory ->
+                started += id to keepInMemory
+            }
         }
-        assertEquals(mapOf("u1" to 5L, "r1" to null), seen)
+        runCurrent()
+        job.cancelAndJoin()
+
+        assertEquals((4..30).map { "u$it" to (it == 4) }, started)
     }
 
     @Test
@@ -65,7 +73,7 @@ class PrefetchTest {
         var running = 0
         var maxRunning = 0
         val job = launch {
-            runPrefetches(plans) { id, _, keepInMemory ->
+            runPrefetches(plans, needsPrefetch = { true }) { id, _, keepInMemory ->
                 started += id to keepInMemory
                 running++
                 maxRunning = maxOf(maxRunning, running)
@@ -97,7 +105,7 @@ class PrefetchTest {
         val started = mutableListOf<String>()
         val cancelled = mutableListOf<String>()
         val job = launch {
-            runPrefetches(plans) { id, _, _ ->
+            runPrefetches(plans, needsPrefetch = { true }) { id, _, _ ->
                 started += id
                 try {
                     gates.getValue(id).await()

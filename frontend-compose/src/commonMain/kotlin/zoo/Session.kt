@@ -35,13 +35,12 @@ internal data class PrefetchPlan(
 internal fun prefetchTargets(
     recent: List<String>,
     positions: Map<String, ChannelReadPosition>,
-    eligible: (String, Long?) -> Boolean,
+    isCandidate: (String) -> Boolean,
 ): List<PrefetchTarget> {
-    fun unreadSince(id: String) = positions[id]?.takeIf { it.hasUnread }?.timestamp
     val unread = (recent.filter { positions[it]?.hasUnread == true } + positions.filterValues { it.hasUnread }.keys).distinct()
     val unreadSet = unread.toSet()
-    return unread.filter { eligible(it, unreadSince(it)) }.take(PREFETCH_UNREAD_LIMIT).map { PrefetchTarget(it, unreadSince(it)) } +
-        recent.filter { it !in unreadSet && eligible(it, null) }.take(PREFETCH_RECENT_LIMIT).map { PrefetchTarget(it, null) }
+    return unread.filter(isCandidate).take(PREFETCH_UNREAD_LIMIT).map { PrefetchTarget(it, positions.getValue(it).timestamp) } +
+        recent.filter { it !in unreadSet && isCandidate(it) }.take(PREFETCH_RECENT_LIMIT).map { PrefetchTarget(it, null) }
 }
 
 /**
@@ -50,6 +49,7 @@ internal fun prefetchTargets(
  */
 internal suspend fun runPrefetches(
     plans: Flow<PrefetchPlan>,
+    needsPrefetch: (PrefetchTarget) -> Boolean,
     prefetch: suspend (channelId: String, unreadSince: Long?, keepInMemory: Boolean) -> Unit,
 ) = coroutineScope {
     val finished = MutableStateFlow(0)
@@ -60,7 +60,8 @@ internal suspend fun runPrefetches(
         running.values.removeAll { it.isCompleted }
         if (currentPlan !== plan) {
             currentPlan = plan
-            pending = plan.targets.withIndex().filter { it.value.channelId !in running }
+            // 鮮度や取得中の状態で見送っても、件数の上限とメモリに残す順位は変えない。
+            pending = plan.targets.withIndex().filter { it.value.channelId !in running && needsPrefetch(it.value) }
             running.forEach { (id, job) ->
                 if (id == plan.activeChannelId || id !in plan.memberIds) job.cancel()
             }
@@ -389,14 +390,12 @@ class Session(
             val active = channelId
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
-                prefetchTargets(recentConversationIds, channelReadPositions) { id, unreadSince ->
-                    id != active && id in members && repo.canPrefetchChannel(id, unreadSince)
-                }
+                prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
             } else emptyList()
             // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
             channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
         }.map { (_, plan) -> plan }
-        runPrefetches(plans) { id, unreadSince, keepInMemory ->
+        runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
         }
     }

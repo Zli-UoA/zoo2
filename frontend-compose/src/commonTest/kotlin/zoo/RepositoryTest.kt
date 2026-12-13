@@ -287,8 +287,11 @@ class RepositoryTest {
 
     @Test
     fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
+        val members = (1..40).map { "channel-$it" }.toSet()
+        val expected = (1..30).map { "channel-$it" }.toSet()
+        val readStates = members.joinToString(prefix = "[", postfix = "]") { """{"channel_id":"$it","has_unread":true}""" }
         var readPolls = 0
-        var firstPages = 0
+        val firstPages = mutableListOf<String>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -296,11 +299,11 @@ class RepositoryTest {
                     when (request.url.encodedPath) {
                         "/api/channel-read-states" -> {
                             readPolls++
-                            respond("""[{"channel_id":"unread","has_unread":true}]""")
+                            respond(readStates)
                         }
                         "/api/shapes/messages" -> {
                             if (request.url.parameters["subset__where"] == null) awaitCancellation()
-                            firstPages++
+                            firstPages += request.url.parameters["channel_id"]!!
                             respond(snapshot(listOf(message(1))), headers = protocolHeaders())
                         }
                         else -> respond("", HttpStatusCode.NotFound)
@@ -312,14 +315,15 @@ class RepositoryTest {
         val repo = Repository(config, FakePlatform(), http, backgroundScope)
         repo.clock = clock
         val app = Session(repo, backgroundScope, Environment(path = "/channels/active"))
-        val prefetch = launch { app.prefetchConversations({ setOf("unread") }) { app.channelReadPositionsChecked } }
+        val prefetch = launch { app.prefetchConversations({ members }) { app.channelReadPositionsChecked } }
         try {
             app.start()
             runCurrent()
             Snapshot.sendApplyNotifications()
             runCurrent()
             assertEquals(1, readPolls)
-            assertEquals(1, firstPages)
+            assertEquals(expected, firstPages.toSet())
+            assertEquals(expected.size, firstPages.size)
 
             repeat(5) {
                 clock += 10.seconds
@@ -327,7 +331,7 @@ class RepositoryTest {
                 runCurrent()
                 Snapshot.sendApplyNotifications()
                 runCurrent()
-                assertEquals(1, firstPages)
+                assertEquals(expected.size, firstPages.size)
             }
             assertEquals(6, readPolls)
 
@@ -337,7 +341,7 @@ class RepositoryTest {
             Snapshot.sendApplyNotifications()
             runCurrent()
             assertEquals(7, readPolls)
-            assertEquals(2, firstPages)
+            assertEquals(expected.associateWith { 2 }, firstPages.groupingBy { it }.eachCount())
         } finally {
             prefetch.cancelAndJoin()
             app.close()
