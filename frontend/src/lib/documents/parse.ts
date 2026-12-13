@@ -130,6 +130,8 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let hasPairedElement = false;
   let hasOptionalEndTag = false;
   let hasLeadingBody = false;
+  let hasLeadingHead = false;
+  let headClosed = false;
   const startsWithInlineSpace = (index: number) => /^[^\S\r\n]+[^\s<]/.test(body.slice(index));
   let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
   let hasBodyVoidElement = false;
@@ -167,21 +169,20 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = openedTags.has(tag.slice(1));
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
+        hasStrongBodyMarkup ||= headClosed && hasMatchingStart && tag !== "/head";
+        headClosed ||= tag === "/head" && hasLeadingHead;
       }
     } else {
       if (tag) openedTags.add(tag);
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
-        // In the absence of paired tags, a tag mentioned inline as a separate
-        // word is weak evidence. A line break can be document indentation.
-        const isolatedInProse =
-          /[^\S\r\n]/.test(body[token.index - 1] ?? "") &&
-          /[^\S\r\n]/.test(body[previousEnd] ?? "");
+        // A tag mentioned after prose that starts with a horizontal space can
+        // be an example. Attributes on an image are additional evidence.
         hasBodyVoidElement = true;
-        hasStrongBodyMarkup ||=
-          imageWithAttributes || !bodyStartsWithInlineSpace || !isolatedInProse;
+        hasStrongBodyMarkup ||= imageWithAttributes || !bodyStartsWithInlineSpace;
       }
+      hasLeadingHead ||= precedingTagsOnly && tag === "head";
       if (!hasLeadingBody && hasDoctype && precedingTagsOnly && tag === "body") {
         hasLeadingBody = true;
         bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);

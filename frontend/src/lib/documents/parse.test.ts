@@ -295,16 +295,20 @@ it.each(["", " "])(
   },
 );
 
-it("shows the source first when the only markup is a pair of html tags", async () => {
-  const body = "<html> に対応する終了タグは </html>";
-  const section = await parseMailSection(body);
-  expect(section.source?.trim()).toBe(body);
-  expect(section.showSourceFirst).toBe(true);
-});
+it.each(["<html> に対応する終了タグは </html>", "<html> の中に<br>を書いてください"])(
+  "shows the source first when markup is used in prose (%s)",
+  async (body) => {
+    const section = await parseMailSection(body);
+    expect(section.source?.trim()).toBe(body);
+    expect(section.showSourceFirst).toBe(true);
+  },
+);
 
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
   ["<!doctype html><title>通知</title><p>更新しました</html><!-- end -->", "通知更新しました"],
+  ["<html><head></head>受付番号は<strong>123</strong>", "受付番号は123"],
+  ["<html><head></head>受付番号は<strong>123</strong>です。", "受付番号は123です。"],
   [
     "<!doctype html><body>受付しました<br>結果は明日お知らせします</html>",
     "受付しました\n結果は明日お知らせします",
