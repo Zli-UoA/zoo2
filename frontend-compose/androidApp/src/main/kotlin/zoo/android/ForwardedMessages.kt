@@ -12,12 +12,6 @@ import zoo.*
 import zoo.android.ui.*
 import kotlin.time.TimeSource
 
-private const val hyphenatedUuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-private val forwardId = Regex(
-    "[0-9a-fA-F]{32}|$hyphenatedUuid|[{]$hyphenatedUuid[}]|urn:uuid:$hyphenatedUuid",
-    RegexOption.IGNORE_CASE,
-)
-
 private fun forwardIdentity(id: String): String =
     id.trim().lowercase().removePrefix("urn:uuid:").removeSurrounding("{", "}").replace("-", "")
 
@@ -25,7 +19,7 @@ internal fun forwardedMessageIds(row: Row): List<String> =
     row.array("forwarded_message_ids")
         .mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
         .map(String::trim)
-        .filter(forwardId::matches)
+        .filter(::isMessageId)
         .distinct()
         .take(5)
 
@@ -191,8 +185,10 @@ internal fun forwardRow(row: Row): Row {
 @Composable
 internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, users: Map<String, Row>): ChannelLinkView {
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+    val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
     val info = resolveChannelLink(
-        ChannelLinkTarget(channel.id, row.text("id")), channel, true, LinkedMessageState(LinkedRow.Found(row)),
+        ChannelLinkTarget(channel.id, row.text("id")), channel, true,
+        LinkedMessageState(LinkedRow.Found(row), hasCiphertext = channel.id in ciphertext),
         session.isEncryptedChannel(channel.id), records, users, hidesContent = ::isAppMessage,
     )
     return channelLinkView(session, info)

@@ -7,7 +7,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import zoo.json
+import zoo.isMessageId
 import zoo.obj
+import zoo.parseChannelLink
 import zoo.text
 import kotlin.test.*
 
@@ -130,6 +132,18 @@ class ForwardedMessagesTest {
         assertEquals("$url\ncomment", forwardContent("https://zoo.example", "room", reply, " comment "))
         assertEquals("https://zoo.example/channels/room?message=root",
             forwardContent("https://zoo.example", "room", obj("id" to "root"), ""))
+    }
+
+    @Test
+    fun forwardLinkPreservesTheStoredUuidSpelling() {
+        val base = "https://zoo.example"
+        val uuid = "12345678-1234-1234-1234-123456789aBc"
+        for (id in listOf("{$uuid}", "URN:UUID:$uuid")) {
+            val link = forwardContent(base, "room", obj("id" to id), "")
+            val target = assertNotNull(parseChannelLink(link, base))
+            assertEquals(id, target.messageId)
+            assertTrue(isMessageId(assertNotNull(target.messageId)))
+        }
     }
 
     @Test

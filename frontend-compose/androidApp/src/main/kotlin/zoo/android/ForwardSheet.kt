@@ -15,6 +15,9 @@ internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: St
     forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
         (channel.text("posting_policy") != "managers" || canManage(channel, userId, isAdmin))
 
+private fun Session.forwardEncryptedIds(channels: List<Row>): Set<String> =
+    encryptedChannelIds(channels) + channels.mapNotNull { row -> row.text("id").takeIf(repo::hasLoadedCiphertext) }
+
 internal fun forwardContent(base: String, channelId: String, source: Row, comment: String) = buildString {
     append(base.trimEnd('/')).append("/channels/").append(channelId.encodeURLParameter()).append('?')
     source.text("parent_id").takeIf(String::isNotBlank)?.let { append("thread=").append(it.encodeURLParameter()).append('&') }
@@ -28,9 +31,10 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
         val channels = checkNotNull(repo.channels.synchronizedRows.value)
         val members = checkNotNull(repo.members.synchronizedRows.value)
         val destination = channels.first { it.text("id") == to }
-        val encrypted = encryptedChannelIds(channels)
+        val source = channels.first { it.text("id") == from }
+        val encrypted = forwardEncryptedIds(listOf(source, destination))
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
-        check(forwardChannelAvailable(channels.first { it.text("id") == from }, from in encrypted))
+        check(forwardChannelAvailable(source, from in encrypted))
         check(shareChannelAvailable(destination, members, config.userId))
         check(forwardDestination(destination, encrypted, config.userId, config.isAdmin))
     })
@@ -47,7 +51,11 @@ internal fun ForwardSheet(
     val scope = rememberCoroutineScope()
     val from = channel.text("id")
     val preview = forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, users)
-    val encrypted = session.encryptedChannelIds(channels)
+    val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
+    val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+    val encrypted = remember(session, channels, ciphertext, records) {
+        session.forwardEncryptedIds(channels)
+    }
     val sections = remember(channels, users, memberships, encrypted, session.env.locale) {
         channelSections(channels.filter { forwardDestination(it, encrypted, config.userId, config.isAdmin) },
             users, memberships, config.userId, session.env.locale, config.apiBaseUrl, translate = { session.t(it) })

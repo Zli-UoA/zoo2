@@ -134,13 +134,41 @@ class LinkedMessagesTest {
             backgroundScope, openRows = { open[it] }, openSource = { FakeSource().also(sources::add) },
             clock = testScheduler.timeSource,
         )
-        for (id in listOf("zzz", "m1", "0000", "12345678-1234-1234-1234-123456789012x")) {
+        val uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        val compact = uuid.replace("-", "")
+        for (id in listOf("zzz", "m1", "0000", "${uuid}x", "{$compact}", "urn:uuid:$compact", "{$uuid")) {
             assertEquals(LinkedRow.Missing, observe(loader, id = id).last.row, id)
             assertEquals(LinkedRow.Missing, loader.peek("c1", id).row, id)
         }
         assertTrue(sources.isEmpty())
-        observe(loader, id = "0f8fad5b-d9cb-469f-a165-70867728950e")
-        assertEquals(listOf("0f8fad5b-d9cb-469f-a165-70867728950e"), sources.single().requests)
+        val ids = listOf(uuid, compact, "{$uuid}", "urn:uuid:$uuid", "URN:UUID:${uuid.uppercase()}")
+        for (id in ids) {
+            val observer = observe(loader, id = id)
+            val row = obj("id" to id, "content" to "本文")
+            sources.single().deliver(row)
+            runCurrent()
+            assertEquals(LinkedRow.Found(row), observer.last.row)
+        }
+        assertEquals(ids, sources.single().requests)
+    }
+
+    @Test
+    fun forwardingChecksLoadedCiphertextWithoutOpeningAnotherSubscription() = runTest {
+        val loader = loader()
+        open["open"] = MutableStateFlow(listOf(obj("id" to "other", "ciphertext" to "{}")))
+        assertFalse(loader.hasCiphertext("unopened"))
+        assertTrue(loader.hasCiphertext("open"))
+        assertTrue(sources.isEmpty())
+
+        observe(loader, channel = "linked")
+        assertFalse(loader.hasCiphertext("linked"))
+        sources.single().state.update { it.copy(hasCiphertext = true) }
+        // リンクの表示が切り替わる前に、送信側で検出する。
+        assertTrue(loader.hasCiphertext("linked"))
+        assertEquals(setOf("open", "linked"), loader.channelsWithCiphertext.value)
+        assertEquals(listOf("m1"), sources.single().requests)
+        loader.close()
+        assertTrue(loader.channelsWithCiphertext.value.isEmpty())
     }
 
     @Test

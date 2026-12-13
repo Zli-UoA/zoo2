@@ -15,7 +15,11 @@ data class ChannelLinkTarget(val channelId: String, val messageId: String? = nul
 
 private val channelLinkPath = Regex("^/channels/([^/]+)/?$")
 
-private val messageIdPattern = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}")
+private const val hyphenatedUuid = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+private val messageIdPattern = Regex(
+    "[0-9a-fA-F]{32}|$hyphenatedUuid|[{]$hyphenatedUuid[}]|urn:uuid:$hyphenatedUuid",
+    RegexOption.IGNORE_CASE,
+)
 
 /**
  * メッセージの ID（UUID）の形か。ほかの値は、どのメッセージも指さない。大文字などにそろえ直さず、書いてあるまま

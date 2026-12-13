@@ -386,8 +386,14 @@ class LinkedMessages(
     private val started = mutableMapOf<Key, TimeMark>()
     /** 暗号文の行を見たチャンネル。増えたら、表示中のリンクも判定し直す。 */
     private val ciphertextChannels = MutableStateFlow(emptySet<String>())
+    val channelsWithCiphertext: StateFlow<Set<String>> = ciphertextChannels.asStateFlow()
     /** 使う行がない購読ができるたびに進め、空きを待つ取得に知らせる。 */
     private val vacancies = MutableStateFlow(0)
+
+    /** 転送直前には、リンク表示への通知を待っている変更や、画面外で届いた行も確認する。 */
+    fun hasCiphertext(channelId: String): Boolean =
+        channelId in ciphertextChannels.value ||
+            sawCiphertext(channelId, openRows(channelId)?.value, entries[channelId]?.source?.state?.value)
 
     /** 要求を出さずに、いま分かっている状態を返す（最初の描画用）。 */
     fun peek(channelId: String, messageId: String): LinkedMessageState {
