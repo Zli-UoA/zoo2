@@ -1,6 +1,6 @@
 //! リマインダーの値（宛先・規則の保存形式・決定的な ID）と、表示の書式。DB にも Zoo にも触れない。
 
-use jiff::civil::{Time, Weekday};
+use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,11 @@ pub struct StoredRule {
     pub time: Option<String>,
     /// 最初の回（`2026-12-14T09:00:00+09:00[Asia/Tokyo]`）。
     pub first: String,
+    /// 周期の起点（最初の回の、規則の上の日付。`2026-12-14`）。普通は `first` の日付と同じで、存在しない日付の
+    /// 補正で最初の回が翌日にずれたときだけ違う（Pacific/Apia の 2011-12-30）。この項目を足す前に保存した
+    /// 値には無く、そのときは `first` の日付を起点とする。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 impl StoredRule {
@@ -80,6 +85,7 @@ impl StoredRule {
             minutes: None,
             time: r.time.map(|t| t.to_string()),
             first: r.first.to_string(),
+            anchor: Some(r.anchor().to_string()),
         };
         match r.rule {
             Rule::Days { every } => {
@@ -126,7 +132,12 @@ impl StoredRule {
             None => None,
         };
         let first: Zoned = self.first.parse().ok()?;
-        Recurrence::new(rule, time, first).ok()
+        match &self.anchor {
+            Some(anchor) => {
+                Recurrence::with_anchor(rule, time, first, anchor.parse::<Date>().ok()?).ok()
+            }
+            None => Recurrence::new(rule, time, first).ok(),
+        }
     }
 }
 
@@ -249,6 +260,7 @@ pub fn summary(content: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::schedule;
+    use serde_json::json;
 
     fn tokyo() -> TimeZone {
         TimeZone::get("Asia/Tokyo").unwrap()
@@ -281,6 +293,59 @@ mod tests {
         }
     }
 
+    /// 補正で最初の回が翌日にずれた隔日も、保存した値から作り直して周期がずれない（起点を保存する）。
+    /// Pacific/Apia では 2011-12-30 が丸ごと無く、その日の 9:00 の回は 12-31 9:00 になる。
+    #[test]
+    fn stored_rules_keep_the_anchor_of_a_shifted_first_fire() {
+        let tz = TimeZone::get("Pacific/Apia").unwrap();
+        let upcoming = |at: (i8, i8, i8)| {
+            let now = jiff::civil::date(2011, 12, at.0)
+                .at(at.1, at.2, 0, 0)
+                .to_zoned(tz.clone())
+                .unwrap()
+                .timestamp();
+            let Schedule::Repeat(r) = schedule::parse("水やり 隔日 9時", now, &tz)
+                .unwrap()
+                .schedule
+            else {
+                panic!("not a repeat");
+            };
+            let json = serde_json::to_value(StoredRule::from_recurrence(&r)).unwrap();
+            let back = serde_json::from_value::<StoredRule>(json)
+                .unwrap()
+                .to_recurrence()
+                .unwrap();
+            assert_eq!(back, r);
+            back.upcoming(2)
+                .iter()
+                .map(|z| z.strftime("%m-%d %H:%M").to_string())
+                .collect::<Vec<_>>()
+        };
+        // 12-31 8:00 の登録: 最初の回は当日 12-31 9:00、周期も 12-31 から数える。
+        assert_eq!(upcoming((31, 8, 0)), ["12-31 09:00", "01-02 09:00"]);
+        // 12-29 10:00 の登録: 最初の回は 12-30 の回（12-31 9:00 にずれる）で、周期は 12-30 から数える。
+        // 起点を保存しないと、作り直したときに 12-31 から数えて 2 回目が 01-02 になる。
+        assert_eq!(upcoming((29, 10, 0)), ["12-31 09:00", "01-01 09:00"]);
+    }
+
+    /// 起点を足す前に保存した値（`anchor` が無い）も読める。起点は `first` の日付。
+    #[test]
+    fn stored_rules_without_an_anchor_still_load() {
+        let old = json!({
+            "kind": "days", "every": 2, "time": "09:00:00",
+            "first": "2026-12-14T09:00:00+09:00[Asia/Tokyo]"
+        });
+        let r = serde_json::from_value::<StoredRule>(old)
+            .unwrap()
+            .to_recurrence()
+            .unwrap();
+        assert_eq!(r.anchor(), jiff::civil::date(2026, 12, 14));
+        assert_eq!(
+            StoredRule::from_recurrence(&r).anchor.as_deref(),
+            Some("2026-12-14")
+        );
+    }
+
     #[test]
     fn broken_stored_rules_are_rejected() {
         let mut s = StoredRule {
@@ -291,10 +356,19 @@ mod tests {
             minutes: None,
             time: Some("09:00:00".into()),
             first: "2026-12-14T09:00:00+09:00[Asia/Tokyo]".into(),
+            anchor: None,
         };
         assert_eq!(s.to_recurrence(), None);
         s.every = Some(1);
         assert!(s.to_recurrence().is_some());
+        // 起点が壊れている・補正でずれた回の日付でないものは受け付けない。
+        for bad in ["not a date", "2026-12-13", "2026-12-15"] {
+            s.anchor = Some(bad.into());
+            assert_eq!(s.to_recurrence(), None, "{bad}");
+        }
+        s.anchor = Some("2026-12-14".into());
+        assert!(s.to_recurrence().is_some());
+        s.anchor = None;
         s.kind = "yearly".into();
         assert_eq!(s.to_recurrence(), None);
         s.kind = "days".into();

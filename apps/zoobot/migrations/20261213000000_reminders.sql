@@ -40,7 +40,7 @@ CREATE TABLE reminders (
     -- メッセージショートカットから作ったときの、元のメッセージ（本文は持たない）。
     source_channel_id text,
     source_message_id text,
-    -- 繰り返しの規則（NULL は 1 回だけ）。形は src/reminders/model.rs の StoredRule。
+    -- 繰り返しの規則（NULL は 1 回だけ）。形は src/reminders/model.rs の StoredRule（周期の起点 anchor を含む）。
     rule jsonb,
     time_zone text NOT NULL,
     -- 次の規則どおりの回（1 回だけのリマインダーが発火した後は NULL）。
