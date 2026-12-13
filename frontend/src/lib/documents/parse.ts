@@ -96,30 +96,44 @@ function mailHtml(html: string | undefined) {
 function isHtmlDocument(text: string) {
   const body = text.trim();
   const tokens = body.matchAll(HTML_MARKUP);
-  const first = tokens.next().value;
-  if (first?.index !== 0) return false;
-
-  const startsWithDoctype = /^!doctype\s+html$/i.test(first[2] ?? "");
-  let hasHtmlTag = first[2]?.toLowerCase() === "html";
-  if (!startsWithDoctype && !hasHtmlTag) return false;
-
-  let previousEnd = first[0].length;
-  let followsMarkup = true;
-  for (const token of tokens) {
-    const end = token.index + token[0].length;
-    followsMarkup &&= body.slice(previousEnd, token.index).trim() === "";
-    const tag = token[2]?.toLowerCase();
-    if (followsMarkup && !hasHtmlTag && tag === "html") {
-      hasHtmlTag = true;
-    } else if (followsMarkup && (token[1] || tag)) {
-      return true;
-    } else if (hasHtmlTag && tag === "/html" && end === body.length) {
-      // An explicit closing tag also identifies a document whose body begins with text.
-      return true;
-    }
-    previousEnd = end;
+  let prefixEnd = 0;
+  let first = tokens.next().value;
+  while (first?.[0].startsWith("<!--") && body.slice(prefixEnd, first.index).trim() === "") {
+    prefixEnd = first.index + first[0].length;
+    first = tokens.next().value;
   }
-  return false;
+  if (!first || body.slice(prefixEnd, first.index).trim() !== "") return false;
+
+  const root = first[2]?.toLowerCase();
+  if (root !== "html" && !/^!doctype\s+html$/i.test(root ?? "")) return false;
+
+  const openedTags = new Set(root === "html" ? [root] : []);
+  let previousEnd = first.index + first[0].length;
+  let precedingTagsOnly = true;
+  let hasLeadingElement = false;
+  let hasDocumentEnd = false;
+  for (const token of tokens) {
+    const gapIsWhitespace = body.slice(previousEnd, token.index).trim() === "";
+    precedingTagsOnly &&= gapIsWhitespace;
+    previousEnd = token.index + token[0].length;
+    if (token[0].startsWith("<!--")) {
+      hasDocumentEnd &&= gapIsWhitespace;
+      continue;
+    }
+
+    const tag = token[2]?.toLowerCase() ?? "";
+    if (tag.startsWith("/")) {
+      const opened = openedTags.has(tag.slice(1));
+      hasDocumentEnd = opened && (tag === "/html" || hasLeadingElement);
+    } else {
+      if (tag) openedTags.add(tag);
+      hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
+      // An image-only document can end with a void element and omit its wrapper end tags.
+      hasDocumentEnd =
+        precedingTagsOnly && tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
+    }
+  }
+  return hasDocumentEnd && body.slice(previousEnd).trim() === "";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };

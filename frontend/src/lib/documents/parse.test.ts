@@ -261,11 +261,13 @@ async function parseMailSection(body: string, type = "text/plain") {
 it.each([
   "<html> タグを追加してください",
   "<html> の直後に <body> を追加してください",
+  "<html> <head> <body> の役割を説明してください。",
   "<html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
   '<html> 属性値に <p title="</html>"> と記載',
   "<html> コメント内に <!-- </html>",
+  "<!-- example --> ここに <!doctype html><html><body>説明</body></html> を追加してください",
 ])("keeps plain-text mail containing markup intact (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.html).toBeUndefined();
@@ -274,6 +276,11 @@ it.each([
 
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
+  [
+    "<!-- generated -->\n \t<!-- mail -->\n<!DOCTYPE html><html><body>通知</body></html><!-- end -->",
+    "通知",
+  ],
+  ['<!doctype html><img src="cid:figure" alt="図">', ""],
   ['<html title="A > B"><body><p title="A > B">結果</p></body></html>', "結果"],
   [
     "<html>更新しました。<br>詳細は明日お知らせします。</html>",
