@@ -313,13 +313,11 @@ pub async fn post_while(
                 Failure::Permanent(reason) => (reason, None),
             };
             // あきらめるなら、作成者への通知（理由）を、発火を failed にするのと同じトランザクションで残す。
-            let explained = match &error {
-                HandleError::Zoo(e) => {
-                    render::zoo_refusal(e.status(), e.api().and_then(|a| a.code()))
-                }
-                HandleError::Db(_) => render::zoo_refusal(None, None),
+            let (status, code) = match &error {
+                HandleError::Zoo(e) => (e.status(), e.api().and_then(|a| a.code())),
+                HandleError::Db(_) => (None, None),
             };
-            let notice = failure_notice(fire, explained);
+            let notice = render::failure_notice(fire.kind, fire.number, fire.unsure, status, code);
             let failed = store
                 .fire_failed(fire, &reason, retry, notice.as_deref(), false)
                 .await?;
@@ -435,27 +433,6 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         .await
         .map_err(|error| Delivery::Buttons(error.into()))?;
     buttons(id).await
-}
-
-/// 投稿をあきらめたときの、作成者への通知の本文（自分宛ての DM に届かないときは知らせる先が無いので `None`）。
-/// 番号と理由だけで、リマインダーの本文は入れない。
-fn failure_notice(fire: &Fire, reason: &str) -> Option<String> {
-    // 前の試行の結果を記録できなかった（DB の失敗・停止）なら、その試行で届いた可能性があるので言い切らない。
-    let what = match (fire.kind, fire.unsure) {
-        (TargetKind::SelfDm, _) => return None,
-        (TargetKind::Channel, false) => "チャンネルに投稿できなかったため、止めました",
-        (TargetKind::Channel, true) => {
-            "チャンネルに投稿できたか確かめられなかったため、止めました（投稿されている場合があります）"
-        }
-        (TargetKind::User, false) => "相手に届けられませんでした",
-        (TargetKind::User, true) => {
-            "相手に届いたか確かめられませんでした（届いている場合があります）"
-        }
-    };
-    Some(format!(
-        "⚠️ リマインダー #{}: {what}。理由: {reason}。`/remind list` で確かめてください。",
-        fire.number
-    ))
 }
 
 /// 未送信の失敗の通知を、送る時刻の来たものから送る。取り出した数が上限なら true（まだ残っている）。

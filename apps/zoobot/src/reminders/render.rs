@@ -241,9 +241,63 @@ pub fn zoo_refusal(status: Option<u16>, code: Option<&str>) -> &'static str {
         }
         (_, Some(403)) => "zoobot に投稿する権限がありません",
         (_, Some(409)) => "同じメッセージが消されたため、投稿し直せません",
-        (_, Some(400 | 410 | 422)) => "Zoo が投稿を受け付けませんでした",
-        _ => "何度か試しましたが、Zoo に届きませんでした",
+        (_, Some(400 | 410 | 422)) => REJECTED,
+        _ => UNREACHED,
     }
+}
+
+/// [`zoo_refusal`] のうち、届かなかったと言い切る（理由の中身が無い）もの。
+const REJECTED: &str = "Zoo が投稿を受け付けませんでした";
+const UNREACHED: &str = "何度か試しましたが、Zoo に届きませんでした";
+
+/// 投稿をあきらめたときの、作成者への通知。`unsure` は、前の試行の結果を記録できなかった（その試行で届いた
+/// 可能性を消せない）とき。そのときは、届かなかったと言い切る語を全文に入れず、最後の投稿し直しで確かめられた
+/// こと（Zoo の答え）だけを書く。番号と理由だけで、リマインダーの本文は入れない。
+pub fn failure_notice(
+    kind: TargetKind,
+    number: i32,
+    unsure: bool,
+    status: Option<u16>,
+    code: Option<&str>,
+) -> Option<String> {
+    let refusal = zoo_refusal(status, code);
+    if !unsure {
+        let what = match kind {
+            TargetKind::SelfDm => return None,
+            TargetKind::Channel => "チャンネルに投稿できなかったため、止めました",
+            TargetKind::User => "相手に届けられませんでした",
+        };
+        return Some(format!(
+            "⚠️ リマインダー #{number}: {what}。理由: {refusal}。`/remind list` で確かめてください。"
+        ));
+    }
+    let (what, check) = match kind {
+        TargetKind::SelfDm => return None,
+        TargetKind::Channel => (
+            "チャンネルに投稿できたか確かめられなかったため、止めました（投稿されている場合があります）",
+            "チャンネルに投稿されているか",
+        ),
+        TargetKind::User => (
+            "相手に届いたか確かめられませんでした（届いている場合があります）",
+            "相手に届いているか",
+        ),
+    };
+    let last = match status {
+        // 通信の失敗・5xx・429（届いたかどうかの答えが無い）。
+        None => "最後の投稿し直しで、Zoo から答えがありませんでした".to_owned(),
+        Some(status) if !matches!(status, 400 | 403 | 404 | 409 | 410 | 422) => {
+            format!("最後の投稿し直しで、Zoo が一時的なエラー（{status}）を返しました")
+        }
+        Some(status) if refusal == REJECTED || refusal == UNREACHED => {
+            format!("最後の投稿し直しで、Zoo がエラー（{status}）を返しました")
+        }
+        Some(status) => {
+            format!("最後の投稿し直しで、Zoo がエラー（{status}）を返しました: {refusal}")
+        }
+    };
+    Some(format!(
+        "⚠️ リマインダー #{number}: {what}。{last}。{check}を確かめてから、作り直してください（`/remind list`）。"
+    ))
 }
 
 /// 発火の投稿に付けるボタン。custom_id にリマインダーの ID を入れる（Zoo は custom_id が投稿の部品に
@@ -513,6 +567,68 @@ mod tests {
                 c.is_whitespace() || zoo.contains(&c),
                 "{c:?}"
             );
+        }
+    }
+
+    /// 前の試行の結果を記録できなかった発火の通知は、どの答えでも、届かなかったと言い切る語を全文に含まない。
+    /// 結果をすべて記録できたときは、これまでどおり言い切る。
+    #[test]
+    fn unsure_failure_notices_never_claim_the_fire_was_lost() {
+        const LOST: [&str; 7] = [
+            "届きませんでした",
+            "届けられませんでした",
+            "届かなかった",
+            "届いていません",
+            "投稿できなかった",
+            "投稿できませんでした",
+            "受け付けませんでした",
+        ];
+        let codes = [
+            None,
+            Some("UNJOINED_POSTS_DISABLED"),
+            Some("E2EE_APPS_FORBIDDEN"),
+            Some("UNJOINED_CHANNEL_UNSUPPORTED"),
+            Some("APP_GRANT_REVOKED"),
+            Some("APP_CONTEXT_USER_FORBIDDEN"),
+            Some("APP_CONTEXT_EXPIRED"),
+            Some("APP_CONTEXT_INVALID"),
+            Some("POSTING_RESTRICTED"),
+            Some("APP_GRANT_LIMIT"),
+            Some("UNKNOWN_CODE"),
+        ];
+        let statuses = [
+            None,
+            Some(400),
+            Some(403),
+            Some(404),
+            Some(409),
+            Some(410),
+            Some(422),
+            Some(429),
+            Some(500),
+            Some(503),
+        ];
+        for kind in [TargetKind::User, TargetKind::Channel] {
+            for status in statuses {
+                for code in codes {
+                    let text = super::failure_notice(kind, 3, true, status, code).unwrap();
+                    for word in LOST {
+                        assert!(!text.contains(word), "{status:?} {code:?}: {text}");
+                    }
+                    assert!(text.contains("#3"), "{text}");
+                }
+            }
+        }
+        let sure = super::failure_notice(TargetKind::User, 3, false, Some(503), None).unwrap();
+        assert!(sure.contains("相手に届けられませんでした"), "{sure}");
+        assert!(sure.contains("Zoo に届きませんでした"), "{sure}");
+        let sure = super::failure_notice(TargetKind::Channel, 3, false, Some(403), None).unwrap();
+        assert!(
+            sure.contains("チャンネルに投稿できなかったため、止めました"),
+            "{sure}"
+        );
+        for unsure in [false, true] {
+            assert!(super::failure_notice(TargetKind::SelfDm, 3, unsure, None, None).is_none());
         }
     }
 

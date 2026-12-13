@@ -3362,11 +3362,17 @@ async fn give_ups_after_an_unrecorded_attempt_do_not_claim_the_fire_was_lost() {
         "{}",
         notices[0]
     );
-    assert!(
-        !notices[0].contains("届けられませんでした"),
-        "{}",
-        notices[0]
-    );
+    // 通知の全文（理由を含む）に、届かなかったと言い切る語が無い。
+    for word in [
+        "届きませんでした",
+        "届けられませんでした",
+        "届かなかった",
+        "届いていません",
+        "投稿できなかった",
+        "受け付けませんでした",
+    ] {
+        assert!(!notices[0].contains(word), "{word}: {}", notices[0]);
+    }
 }
 
 /// 結果をすべて記録できた試行であきらめたときは、これまでどおり言い切る。
@@ -3406,6 +3412,11 @@ async fn give_ups_after_recorded_attempts_say_the_fire_was_not_delivered() {
     assert_eq!(notices.len(), 1);
     assert!(
         notices[0].contains("相手に届けられませんでした"),
+        "{}",
+        notices[0]
+    );
+    assert!(
+        notices[0].contains("Zoo に届きませんでした"),
         "{}",
         notices[0]
     );
