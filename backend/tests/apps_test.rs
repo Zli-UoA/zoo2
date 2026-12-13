@@ -3257,19 +3257,6 @@ async fn revocation_races_with_unjoined_posts() -> anyhow::Result<()> {
                     .await?,
             );
         }
-        if reapprove {
-            let (status, v) = req(&router,"PATCH",&format!("/api/apps/{app_id}"),&owner,json!({"name":name,"description":"","manifest":{"scopes":["messages:write","commands:read","messages:read.addressed"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"}})).await;
-            assert_eq!(status, StatusCode::OK, "{v}");
-            let (status, v) = req(
-                &router,
-                "POST",
-                &format!("/api/apps/{app_id}/actions/submit"),
-                &owner,
-                Value::Null,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{v}");
-        }
         let post = || {
             let router = router.clone();
             let access = access.clone();
@@ -3286,8 +3273,21 @@ async fn revocation_races_with_unjoined_posts() -> anyhow::Result<()> {
                 .await
             }
         };
+        // 再承認（scope を外す変更の申請と承認）も、投稿・許可の作成と並行に始める。申請で App が pending に
+        // なる前に認証を通った要求が、再承認と競合する。
         let revoke = async {
             if reapprove {
+                let (status, v) = req(&router,"PATCH",&format!("/api/apps/{app_id}"),&owner,json!({"name":name,"description":"","manifest":{"scopes":["messages:write","commands:read","messages:read.addressed"],"events":["command.invoked"],"transport":"websocket","commands":[command],"command_availability":"workspace"}})).await;
+                assert_eq!(status, StatusCode::OK, "{v}");
+                let (status, v) = req(
+                    &router,
+                    "POST",
+                    &format!("/api/apps/{app_id}/actions/submit"),
+                    &owner,
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{v}");
                 req(
                     &router,
                     "POST",
@@ -5143,21 +5143,19 @@ async fn deactivated_while_waiting(
         let path = path.clone();
         async move { req(&router, &method, &path, &actor, body).await }
     });
-    let mut waiting = 0;
-    for _ in 0..100 {
-        waiting = lock_waiters(state, &holder, "%").await?;
-        if waiting >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // 失敗はパニックにせず Err で返し、保留した要求を止める（呼び出し側が共有の設定を戻してから伝える）。
+    let ready = async {
+        wait_for_waiter(state, &holder, &path).await?;
+        let changed = sql(state, during.0, during.1).await?.len();
+        anyhow::ensure!(changed == 1, "{} changed {changed} rows", during.0);
+        anyhow::Ok(())
     }
-    assert_eq!(waiting, 1, "the request never waited: {path}");
-    assert_eq!(
-        sql(state, during.0, during.1).await?.len(),
-        1,
-        "{}",
-        during.0
-    );
+    .await;
+    if let Err(err) = ready {
+        pending.abort();
+        hold.rollback().await?;
+        return Err(err);
+    }
     hold.commit().await?;
     Ok(pending.await?)
 }
@@ -5395,15 +5393,28 @@ async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(waiting, 1, "the save never waited on the channel");
-        // The right was live when consumed; let it pass its expiry while the save still waits.
-        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        // The request consumed the right (live for 3 seconds, so a slow start still reaches the save) and waits
+        // on the channel; let the right pass its expiry while the save still waits.
+        let at = expiry[0]["at"].as_str().unwrap_or_default().to_owned();
+        loop {
+            let past = sql(
+                state,
+                "SELECT json_build_object('past',clock_timestamp()>$1::timestamptz)::text",
+                &[&at],
+            )
+            .await?;
+            if past[0]["past"] == true {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         hold.rollback().await?;
         Ok(pending.await?)
     }
     let (status, v) = expire_while_waiting(
         &state,
         &channel,
-        "UPDATE app_ui SET expires_at=clock_timestamp()+interval '1 second' WHERE id=$1 AND kind='trigger' RETURNING '{}'::text",
+        "UPDATE app_ui SET expires_at=clock_timestamp()+interval '3 seconds' WHERE id=$1 AND kind='trigger' RETURNING json_build_object('at',expires_at)::text",
         &[&trigger],
         {
             let (router, access, modal) = (router.clone(), access.clone(), modal.clone());
@@ -5427,7 +5438,7 @@ async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_
     let (status, v) = expire_while_waiting(
         &state,
         &channel,
-        "UPDATE app_responses SET expires_at=clock_timestamp()+interval '1 second' WHERE channel_id=$1 AND user_id=$2 AND used_at IS NULL RETURNING '{}'::text",
+        "UPDATE app_responses SET expires_at=clock_timestamp()+interval '3 seconds' WHERE channel_id=$1 AND user_id=$2 AND used_at IS NULL RETURNING json_build_object('at',expires_at)::text",
         &[&channel, &owner],
         {
             let (router, owner, path) = (router.clone(), owner.clone(), path.clone());
@@ -5587,8 +5598,8 @@ async fn deleting_a_post_in_a_deleted_private_channel_is_not_found() -> anyhow::
 /// - a post that waits on the last use of an event while the event expires: 403 `APP_CONTEXT_EXPIRED`, not
 ///   `APP_CONTEXT_LIMIT`;
 /// - a post and an edit that read an archived channel, then wait on its row while it is unarchived: allowed;
-/// - an edit that waits on its post while another edit advances the revision and the token is revoked: 401,
-///   not 409;
+/// - an edit that waits on its post while another edit advances the revision: 409 with a live event, 403
+///   `APP_CONTEXT_EXPIRED` if the event expired meanwhile, and 401 if the token was revoked meanwhile;
 /// - a revoke of a grant that does not exist, waiting on the rate-limit row while the token is revoked: 401;
 /// - a grant from an expired event in a deleted channel: 404 like the other unjoined writes.
 #[tokio::test]
@@ -5680,6 +5691,51 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
         hold.commit().await?;
         let (status, v) = pending.await?;
         assert_eq!(status, StatusCode::OK, "{method} {path}: {v}");
+    }
+
+    // Another edit advances the revision while this edit waits on the post. With the event still live the
+    // edit answers 409 (it can retry with the new revision); if the event expired meanwhile, 403
+    // `APP_CONTEXT_EXPIRED` (no retry with this event can work).
+    for expire in [false, true] {
+        let event =
+            delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+        let revision = sql(
+            &state,
+            "SELECT json_build_object('r',revision)::text FROM messages WHERE id=$1",
+            &[&target],
+        )
+        .await?[0]["r"]
+            .as_i64()
+            .unwrap();
+        let mut hold = db.transaction().await?;
+        let holder = backend_pid(&mut hold).await?;
+        backend::apps::query(
+            &mut hold,
+            "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
+            &[&target],
+        )
+        .await?;
+        let pending = spawn(
+            "PATCH",
+            format!("/api/apps/v1/messages/{target}"),
+            access.clone(),
+            json!({"content":"stale","revision":revision+1,"context":{"event_id":event}}),
+        );
+        wait_for_waiter(&state, &holder, "the edit").await?;
+        if expire {
+            sql(&state,"UPDATE app_deliveries SET first_delivered_at=now()-interval '16 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",&[&installation,&event]).await?;
+        }
+        hold.commit().await?;
+        let (status, v) = pending.await?;
+        if expire {
+            assert_eq!(
+                (status, code(&v)),
+                (StatusCode::FORBIDDEN, "APP_CONTEXT_EXPIRED"),
+                "{v}"
+            );
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        }
     }
 
     // Another edit advances the revision while this edit waits on the post, and the token is revoked meanwhile.

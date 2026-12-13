@@ -957,17 +957,18 @@ async fn blocks(
     // アプリが自分で書いた本文は変えない
     let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components,'live',deleted_at IS NULL)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
     // ロックする前に削除がコミットしていたら、部品を付けず、使用回数・監査も残さない（ロールバック）。
-    if current["live"] != true {
-        if let Some(unjoined) = &unjoined {
-            // 削除済みの 404 より先に、ロックを待つ間のトークンの失効（401）を返す。
-            return super::grants::token_first(
-                &mut tx,
-                &unjoined.credential_id,
-                &unjoined.installation_id,
-                Err(super::message_not_found()),
-            )
-            .await;
-        }
+    if let Some(unjoined) = &unjoined {
+        // 編集・削除と同じ順（失効 401 → 削除済み 404 → 文脈 403）で、ロックを待った後の状態を判定する。
+        super::grants::after_row_lock(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+            current["live"] == true,
+            super::message_not_found(),
+            Some((unjoined, &m.channel_id, s.config.dev_auth_enabled)),
+        )
+        .await?;
+    } else if current["live"] != true {
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
     let previous = current["components"]

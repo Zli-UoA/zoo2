@@ -306,6 +306,29 @@ pub async fn authorize(
     Ok(user)
 }
 
+/// 投稿の行のロックを待った後の判定（未参加の経路の編集・削除・部品の差し替えで共通）。順序は、資格情報の失効
+/// （401）→ 投稿の存在（`live` でなければ `gone`。削除済みの 404）→ 文脈（`context` があるときだけ。[`recheck`] で、
+/// チャンネルの削除 404・文脈の期限切れ・利用者の停止などの 403・チャンネルの種類やアーカイブ）。版の競合（409）など、
+/// 要求の内容と今の行を比べる判定は、この後で行う（待つ間に失効・期限切れになった要求に、再試行できない 409 を
+/// 返さない）。コミットの前の確かめ直しは別に行う。
+pub async fn after_row_lock(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    installation: &str,
+    live: bool,
+    gone: AppError,
+    context: Option<(&Unjoined, &str, bool)>,
+) -> Result<(), AppError> {
+    require_live_token(tx, credential, installation).await?;
+    if !live {
+        return Err(gone);
+    }
+    if let Some((u, channel, dev)) = context {
+        recheck(tx, u, channel, dev).await?;
+    }
+    Ok(())
+}
+
 /// [`authorize`] の判定だけ（使用回数を数えず、監査も書かない）。同じ投稿 ID の再送に保存済みの投稿を返す前に、
 /// チャンネルの状態と文脈が今も有効かを確かめるのに使う（成功済みの再送で回数を二重に消費しない）。
 /// 文脈の利用者と、イベント文脈なら配信の行の ID を返す。

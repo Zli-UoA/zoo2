@@ -1558,17 +1558,17 @@ pub(crate) async fn update_message(
             &[&id],
         )
         .await?;
-        // 行の有無にかかわらず、ロックを待つ間のトークンの失効（401）を、削除済みの 404 や、待つ間に別の編集が
+        // ロックを待つ間のトークンの失効（401）・投稿の削除（404）・文脈の期限切れなど（403）を、待つ間に別の編集が
         // 進めた revision との競合（409）より先に返す。コミットの前の確かめ直しも残す。
-        crate::apps::grants::require_live_token(
+        crate::apps::grants::after_row_lock(
             &mut tx,
             &unjoined.credential_id,
             &unjoined.installation_id,
+            !live.is_empty(),
+            AppError::NotFound(format!("Message not found: {id}")),
+            Some((unjoined, &message.channel_id, state.config.dev_auth_enabled)),
         )
         .await?;
-        if live.is_empty() {
-            return Err(AppError::NotFound(format!("Message not found: {id}")));
-        }
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -1804,16 +1804,17 @@ pub(crate) async fn delete_message_audited(
             &[&id, &auth_user.id, &channel_id],
         )
         .await?;
-        // ロックを待つ間に再承認・失効がコミットしていれば、投稿・チャンネルの誤り（404・403）より先に 401 を返す。
-        crate::apps::grants::require_live_token(
+        // ロックを待つ間に再承認・失効がコミットしていれば、投稿・チャンネルの誤り（404・403）より先に 401 を返す
+        // （編集・部品の差し替えと同じ順。削除は文脈を使わない）。
+        crate::apps::grants::after_row_lock(
             &mut tx,
             unjoined.credential_id,
             unjoined.installation_id,
+            !live.is_empty() && c["deleted"] != true,
+            hidden(),
+            None,
         )
         .await?;
-        if live.is_empty() || c["deleted"] == true {
-            return Err(hidden());
-        }
         // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
         if c["encrypted"] == true {
             return Err(e2ee_channels::apps_forbidden());
