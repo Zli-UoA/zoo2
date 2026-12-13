@@ -140,6 +140,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
   let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
+  let hasImageContent = false;
   let leadingTableHasCells = false;
   let inLeadingTableCell = false;
   let htmlClosed = false;
@@ -235,6 +236,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
       }
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
+      hasImageContent ||= imageWithAttributes;
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
         // Tags mentioned in prose can include attributes. An image-only
         // document is recognized separately below.
@@ -262,15 +264,16 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
   const hasText = !precedingTagsOnly || !endsWithMarkup;
+  if (!hasText && !hasImageContent) return "plain";
   const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
     if (hasDocumentEnd) return "html";
-    return hasText && (hasExplicitHtmlStart || hasBodyMarkup) ? ambiguousKind : "plain";
+    return hasExplicitHtmlStart || hasBodyMarkup ? ambiguousKind : "plain";
   }
   if (hasDoctype && headClosed && hasLeadingBody && !hasBodyMarkup) return "html";
   if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
-  return hasText && hasBodyMarkup ? ambiguousKind : "plain";
+  return hasBodyMarkup ? ambiguousKind : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {

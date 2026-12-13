@@ -264,6 +264,8 @@ it.each([
   "<html> <head> <body> の役割を説明してください。",
   "<html>",
   "<html> <body> <p>",
+  "<html> <body> <br>",
+  "<html><body><br></body></html>",
   "<html></html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
