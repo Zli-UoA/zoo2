@@ -71,6 +71,7 @@ internal enum class UiIcon(val pathData: String, val outlined: Boolean = false) 
     QuoteRenote("M6.5 4.5h11c2.2 0 3.5 1.5 3.5 3.5v6c0 2.2-1.3 3.5-3.5 3.5h-6L7 21v-3.5h-.5C4.3 17.5 3 16 3 14V8c0-2 1.3-3.5 3.5-3.5Z M9.8 8.5q-2 1.2-1.6 3.5h1.4 M15.5 8.5q-2 1.2-1.6 3.5h1.4", true),
     Back("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"),
     Next("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6-6-6z"),
+    ChevronLeft("M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"),
     ExpandMore("M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"),
     Home("M12 5.69l5 4.5V18h-2v-6H9v6H7v-7.81l5-4.5M12 3L2 12h3v8h6v-6h2v6h6v-8h3L12 3z"),
     Channels("M20,10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4H20z M14,14h-4v-4h4V14z"),
