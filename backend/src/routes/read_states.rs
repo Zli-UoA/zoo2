@@ -28,6 +28,9 @@ pub struct MarkReadRequest {
 pub struct DetailsQuery {
     details: Option<String>,
     boundary: Option<String>,
+    window: Option<String>,
+    cursor_at: Option<String>,
+    cursor_id: Option<String>,
 }
 
 impl DetailsQuery {
@@ -213,6 +216,12 @@ async fn list(
 // One seek per other author. Never return an approximate boundary if the author limit is exceeded.
 #[doc(hidden)]
 pub fn unread_boundary_sql() -> String {
+    unread_boundary_select(
+        "json_build_object('id', first.id, 'created_at', first.created_at)::text",
+    )
+}
+
+fn unread_boundary_select(projection: &str) -> String {
     format!(
         r#"WITH authors AS MATERIALIZED (
             SELECT a.user_id
@@ -222,7 +231,7 @@ pub fn unread_boundary_sql() -> String {
             ORDER BY a.latest_at DESC, a.user_id DESC
             LIMIT {FIRST_UNREAD_AUTHOR_LIMIT} + 1
         )
-        SELECT json_build_object('id', first.id, 'created_at', first.created_at)::text
+        SELECT {projection}
         FROM authors a
         CROSS JOIN LATERAL (
             SELECT m.id, m.created_at FROM messages m
@@ -236,6 +245,76 @@ pub fn unread_boundary_sql() -> String {
     )
 }
 
+// The extra row only determines whether the cursor can advance. Both aggregates
+// and the edge lookup run over the bounded page, including with a generic plan.
+fn history_ids_sql(channel: &str, cursor: &str, newer: bool, inclusive: bool, limit: u8) -> String {
+    let compare = if !newer {
+        "<"
+    } else if inclusive {
+        ">="
+    } else {
+        ">"
+    };
+    let order = if newer { "ASC" } else { "DESC" };
+    let reverse = if newer { "DESC" } else { "ASC" };
+    format!(
+        r#"WITH candidates AS MATERIALIZED (
+            SELECT id, created_at FROM messages
+            WHERE channel_id = {channel} AND parent_id IS NULL AND deleted_at IS NULL
+              AND (created_at, id) {compare} {cursor}
+            ORDER BY created_at {order}, id {order} LIMIT {limit} + 1
+        ), page AS MATERIALIZED (
+            SELECT id, created_at FROM candidates
+            ORDER BY created_at {order}, id {order} LIMIT {limit}
+        )
+        SELECT json_build_object(
+            'ids', COALESCE((SELECT json_agg(id ORDER BY created_at {order}, id {order}) FROM page), '[]'::json),
+            'edge', (SELECT json_build_object('id', id, 'created_at', created_at)
+                     FROM page ORDER BY created_at {reverse}, id {reverse} LIMIT 1),
+            'has_more', (SELECT count(*) > {limit} FROM candidates)
+        )"#
+    )
+}
+
+#[doc(hidden)]
+pub fn unread_boundary_window_sql() -> String {
+    let boundary = unread_boundary_select("first.id, first.created_at");
+    let cursor = "(boundary.created_at, boundary.id)";
+    let older = history_ids_sql("$2", cursor, false, false, 25);
+    let newer = history_ids_sql("$2", cursor, true, true, 25);
+    format!(
+        r#"WITH boundary AS MATERIALIZED ({boundary})
+        SELECT json_build_object(
+            'boundary', json_build_object('id', boundary.id, 'created_at', boundary.created_at),
+            'window', json_build_object('older', ({older}), 'newer', ({newer}))
+        )::text FROM boundary"#
+    )
+}
+
+#[doc(hidden)]
+pub fn unread_history_page_sql(newer: bool) -> String {
+    let page = history_ids_sql("$1", "(cursor.stamp, $3::text)", newer, false, 50);
+    format!(
+        r#"WITH cursor AS (
+            SELECT CASE WHEN pg_input_is_valid($2::text, 'timestamp without time zone')
+                        THEN $2::text::timestamp END AS stamp
+        )
+        SELECT (({page}))::text FROM cursor
+        WHERE cursor.stamp IS NOT NULL AND isfinite(cursor.stamp)"#
+    )
+}
+
+fn single_json(rows: Vec<toasty::stmt::Value>) -> Result<Option<Value>, AppError> {
+    if let Some(toasty::stmt::Value::Record(record)) = rows.into_iter().next()
+        && let Some(toasty::stmt::Value::String(value)) = record.fields.into_iter().next()
+    {
+        return serde_json::from_str(&value)
+            .map(Some)
+            .map_err(|e| AppError::Internal(e.into()));
+    }
+    Ok(None)
+}
+
 async fn show(
     State(state): State<AppState>,
     actor: AuthUser,
@@ -245,25 +324,52 @@ async fn show(
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     authorize(&mut tx, &actor.id, &channel_id).await?;
+    if let Some(direction @ ("older" | "newer")) = query.window.as_deref() {
+        let stamp = query
+            .cursor_at
+            .filter(|value| !value.is_empty() && value.len() <= 64 && !value.contains('\0'));
+        let id = query
+            .cursor_id
+            .filter(|value| !value.is_empty() && value.len() <= 1024 && !value.contains('\0'));
+        let (Some(stamp), Some(id)) = (stamp, id) else {
+            return Err(AppError::BadRequest("Invalid history cursor".into()));
+        };
+        let page = toasty::sql::query(unread_history_page_sql(direction == "newer"))
+            .bind(&channel_id)
+            .bind(&stamp)
+            .bind(&id)
+            .exec(&mut tx)
+            .await?;
+        return single_json(page)?
+            .map(Json)
+            .ok_or_else(|| AppError::BadRequest("Invalid history cursor".into()));
+    }
     let mut state = states(&mut tx, &actor.id, Some(&channel_id), false)
         .await?
         .pop()
         .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
     if query.boundary.as_deref() == Some("1") {
-        state["unread_boundary"] = Value::Null;
+        let window = query.window.as_deref() == Some("1");
+        let sql = if window {
+            unread_boundary_window_sql()
+        } else {
+            unread_boundary_sql()
+        };
         let cursor = state["last_read_at"].as_str().unwrap_or("");
-        let sql = unread_boundary_sql();
-        let result = toasty::sql::query(sql)
-            .bind(&actor.id)
-            .bind(&channel_id)
-            .bind(cursor)
-            .exec(&mut tx)
-            .await?;
-        if let Some(toasty::stmt::Value::Record(rec)) = result.into_iter().next()
-            && let Some(toasty::stmt::Value::String(value)) = rec.fields.into_iter().next()
-        {
-            state["unread_boundary"] =
-                serde_json::from_str(&value).map_err(|e| AppError::Internal(e.into()))?;
+        let result = single_json(
+            toasty::sql::query(sql)
+                .bind(&actor.id)
+                .bind(&channel_id)
+                .bind(cursor)
+                .exec(&mut tx)
+                .await?,
+        )?
+        .unwrap_or(Value::Null);
+        if window {
+            state["unread_boundary"] = result["boundary"].clone();
+            state["unread_window"] = result["window"].clone();
+        } else {
+            state["unread_boundary"] = result;
         }
     }
     Ok(Json(state))

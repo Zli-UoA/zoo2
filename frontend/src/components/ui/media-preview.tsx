@@ -28,6 +28,7 @@ export function MediaPreview({
   embedded = false,
   depth = 0,
   saveId,
+  deferSource = false,
   ...metadata
 }: ImageMetadata & {
   src?: string | null;
@@ -53,6 +54,11 @@ export function MediaPreview({
   depth?: number;
   /** カードと拡大表示で共有する保存ID。未指定時はマウント時の入力から安定IDを作る。 */
   saveId?: string;
+  /**
+   * PDF・文書は拡大表示でだけ本体を使うので、`src` がまだなくてもカードを出し、プレビューを押せるようにする
+   * （押したときに `onOpen` で取得する。#945）。画像・動画・音声には効かない。
+   */
+  deferSource?: boolean;
 }) {
   const { t } = useTranslation();
   // マウント時に決めた ID を使い続ける。src 更新中の保存共有と、作り直し後の同一ファイル復帰を両立する。
@@ -68,6 +74,8 @@ export function MediaPreview({
   const [brokenThumbnail, setBrokenThumbnail] = useState<string | null>(null);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const kind = mediaPreviewKind(contentType, name);
+  // 平文の PDF・文書（`deferSource`）は、本体を拡大表示でだけ使う。暗号化添付（`deferred`）は、開くまで取得しない。
+  const sourceDeferred = deferSource && (kind === "pdf" || kind === "document");
   const error = failed || (!!src && brokenSrc === src);
   const errorHandler = () => {
     setBrokenSrc(src ?? null);
@@ -94,7 +102,9 @@ export function MediaPreview({
           ) : null}
         </div>
       );
+    // 取得を後回しにしたカードには、本体を出さない（開いて取得を待つ）。
     if (deferred && !src && !loading && !expanded && kind !== "image") return null;
+    if (sourceDeferred && !expanded) return null;
     if (loading || !src)
       return kind === "image" ? (
         <div role="status" aria-label={t("attachments.loading")} aria-busy="true">
@@ -239,7 +249,7 @@ export function MediaPreview({
             variant="outline"
             size="sm"
             className="max-w-full truncate"
-            disabled={(!src && !deferred) || loading}
+            disabled={!sourceDeferred && ((!src && !deferred) || loading)}
             aria-label={t("attachments.preview", { name })}
             onClick={() => {
               onOpen?.();

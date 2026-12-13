@@ -9,7 +9,7 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -115,6 +115,63 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
     cleanup();
     fetchSpy.mockRestore();
     clearChannelMeasurementCache();
+  });
+
+  it("keeps the reading position and reserves space for the history controls", async () => {
+    const messages = Array.from({ length: 100 }, (_, i) => makeMessage(`history-${i}`, i));
+    const containerHeight = 420;
+    const noopNewer = vi.fn(async () => {});
+    const view = (count: number) => (
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div
+            style={{
+              width: 640,
+              height: containerHeight,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <MessageList
+              {...listProps("history", messages.slice(0, count))}
+              unreadBoundaryId={null}
+              historyNewerEdgeId={messages[count - 1]!.id}
+              onLoadNewer={noopNewer}
+              onReturnToLatest={noop}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>
+    );
+    const { rerender } = render(view(50));
+    const scroll = screen.getByTestId("message-scroll");
+    const newer = screen.getByRole("button", { name: /load newer messages|新しい方を読み込む/ });
+    await waitFor(() => {
+      expect(scroll.scrollTop).toBeGreaterThan(0);
+      expect(
+        Math.abs(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop),
+      ).toBeLessThanOrEqual(2);
+    });
+    expect(newer.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      scroll.getBoundingClientRect().bottom,
+    );
+    expect(
+      newer.getBoundingClientRect().bottom - scroll.getBoundingClientRect().top,
+    ).toBeLessThanOrEqual(containerHeight);
+    const previousLastTop = () =>
+      scroll.querySelector('[data-message-id="history-49"]')?.getBoundingClientRect().top;
+    const before = previousLastTop()!;
+    fireEvent.click(newer);
+    expect(noopNewer).toHaveBeenCalledOnce();
+    rerender(view(100));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    await waitFor(() => {
+      expect(previousLastTop()).toBeDefined();
+      expect(Math.abs(previousLastTop()! - before)).toBeLessThanOrEqual(3);
+      expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeGreaterThan(300);
+    });
   });
 
   it("mounts uncached channel near bottom without ever mounting index 0, firing false loadOlder, or showing top-to-bottom scroll", async () => {
@@ -1823,6 +1880,56 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
       const targetMid = (tr.top + tr.bottom) / 2;
       expect(Math.abs(targetMid - viewportMid)).toBeLessThan(sr.height * 0.35);
     });
+  });
+
+  it("waits for upward input when a managed unread jump lands at the top", async () => {
+    const channelId = "chan-unread-at-top";
+    const messages = Array.from({ length: 50 }, (_, i) => makeMessage(`top-${i}`, i, 3, channelId));
+    const onLoadOlder = vi.fn();
+    const props = listProps(channelId, messages, { hasOlder: true, onLoadOlder });
+    const { rerender, getByTestId } = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...props}
+              readState={{
+                firstUnreadId: null,
+                lastRead: null,
+                markRead: vi.fn(),
+                isLoading: true,
+                isError: false,
+              }}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const viewport = getByTestId("message-scroll");
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...props}
+              readState={{
+                firstUnreadId: messages[0]!.id,
+                lastRead: 1,
+                markRead: vi.fn(),
+                isLoading: false,
+                isError: false,
+              }}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    await waitFor(() => expect(viewport.scrollTop).toBeLessThanOrEqual(1));
+    fireEvent.scroll(viewport);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    fireEvent.wheel(viewport, { deltaY: -30 });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 
   it("blocks loadOlder and markRead during initial settling even if scroll events fire at top or bottom", async () => {

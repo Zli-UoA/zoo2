@@ -228,6 +228,9 @@ internal class ConnectedScreenState(
      * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
+    /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
+    private val decryptedAttachments = zoo.DecryptedAttachmentCache()
+
     private fun openEncryptedAttachment(raw: String, preview: Boolean) {
         val encryption = platform.messageEncryption ?: return
         val info = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
@@ -243,7 +246,7 @@ internal class ConnectedScreenState(
         val pending = if (pdf) DocumentSource.Decrypting(name).also { documentPreview = it } else null
         val job = app.scope.launch {
             val bytes = try {
-                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info)
+                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。

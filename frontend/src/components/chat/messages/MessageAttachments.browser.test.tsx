@@ -11,8 +11,8 @@ import type { AttachmentUrlState } from "../../../hooks/useAttachments";
 
 const link = vi.hoisted(() => ({ state: {} as AttachmentUrlState, load: vi.fn() }));
 vi.mock("../../../hooks/useAttachments", () => ({
-  useAttachmentUrl: () => {
-    link.load();
+  useAttachmentUrl: (_id: string, options?: { load?: "mount" | "on-demand" }) => {
+    link.load(options);
     return link.state;
   },
 }));
@@ -129,6 +129,49 @@ it("shows BlurHash without requesting the original image until a sensitive image
   expect(link.load).toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "画像を隠す" }));
   expect(screen.queryByRole("img")).toBeNull();
+});
+
+it.each([
+  ["report.pdf", "application/pdf"],
+  ["archive.zip", "application/zip"],
+])("does not request the URL of %s until its preview is opened", async (fileName, contentType) => {
+  link.load.mockClear();
+  const getFreshUrl = vi.fn().mockResolvedValue(`https://files.test/${fileName}`);
+  link.state = { url: null, status: "idle", expiresAt: null, reload: vi.fn(), getFreshUrl };
+  render(
+    <LocaleProvider>
+      <MessageAttachments
+        attachments={[{ ...textAttachment(), file_name: fileName, content_type: contentType }]}
+      />
+    </LocaleProvider>,
+  );
+  expect(link.load).toHaveBeenCalledWith({ load: "on-demand" });
+  // URL の取得を待つ表示を出さず、プレビューを押せる。
+  expect(screen.queryByRole("status", { name: "読み込み中…" })).toBeNull();
+  const open = screen.getByRole("button", { name: `${fileName}をプレビュー` }) as HTMLButtonElement;
+  expect(open.disabled).toBe(false);
+  expect(getFreshUrl).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  expect(getFreshUrl).toHaveBeenCalledTimes(1);
+});
+
+it("requests the URL of an image on mount", () => {
+  link.load.mockClear();
+  link.state = {
+    url: null,
+    status: "loading",
+    expiresAt: null,
+    reload: vi.fn(),
+    getFreshUrl: vi.fn(),
+  };
+  render(
+    <LocaleProvider>
+      <MessageAttachments
+        attachments={[{ ...textAttachment(), file_name: "photo.png", content_type: "image/png" }]}
+      />
+    </LocaleProvider>,
+  );
+  expect(link.load).toHaveBeenCalledWith({ load: "mount" });
 });
 
 it("reports a /url failure with its reason and re-enables the download button", async () => {
