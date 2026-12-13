@@ -688,10 +688,15 @@ export class UplinkBudget {
   private held = new Map<unknown, { congested: boolean; at: number }>();
 
   /**
-   * Feeds the readings updated in one poll, each with the key of its peer's connection. Returns true when
-   * the budget changed.
+   * Feeds readings updated in one poll for the current peer connections. Returns true when the budget
+   * changed.
    */
-  push(at: number, readings: readonly BudgetReading[]): boolean {
+  push(at: number, readings: readonly BudgetReading[], peers: ReadonlySet<unknown>): boolean {
+    if (peers.size === 0) {
+      this.held.clear();
+      this.lastAt = null;
+      return false;
+    }
     const dt = this.lastAt === null ? 0 : Math.min(at - this.lastAt, MAX_SAMPLE_MS);
     this.lastAt = at;
     // Only readings with evidence either way: a new loss report or RTT, or congestion (an estimate below
@@ -700,7 +705,7 @@ export class UplinkBudget {
     let fresh = false;
     let freshCongested = false;
     for (const r of readings)
-      if (r.observed || r.congested) {
+      if (peers.has(r.key) && (r.observed || r.congested)) {
         this.held.set(r.key, { congested: r.congested, at });
         fresh = true;
         if (r.congested) freshCongested = true;
@@ -711,7 +716,8 @@ export class UplinkBudget {
     // congestion, the calm run on a poll with any new evidence. Otherwise they are kept as they are, so
     // one burst of congestion held over the next polls does not add up to a run, even while a clear peer
     // keeps reporting
-    for (const [key, h] of this.held) if (at - h.at > HOLD_MS) this.held.delete(key);
+    for (const [key, h] of this.held)
+      if (!peers.has(key) || at - h.at > HOLD_MS) this.held.delete(key);
     if (dt <= 0 || !fresh) return false;
     const known = [...this.held.values()];
     if (known.length === 0) return false;

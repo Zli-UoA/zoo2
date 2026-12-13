@@ -232,6 +232,11 @@ export class AndroidVideo {
     return this.camera !== null;
   }
 
+  /** 最後の相手が退出したら、予算と取得中の統計を次の相手に引き継がない。 */
+  resetUplinkBudget() {
+    this.budget = new UplinkBudget();
+  }
+
   private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
     const level = this.qualityOf(id)?.sendLevel ?? "high";
@@ -282,7 +287,7 @@ export class AndroidVideo {
     this.failed.clear();
     this.previewHidden = false;
     this.cpuLimited = false;
-    this.budget = new UplinkBudget();
+    this.resetUplinkBudget();
     this.cpuHoldUntil = 0;
     this.lastCount = -1;
     this.sendLevel = null;
@@ -293,7 +298,8 @@ export class AndroidVideo {
     this.inFlight = true;
     // 待つ間にカメラを止めて開き直した・接続を作り直したら、古い読み取りを今のカメラの履歴に書かない
     const camera = this.camera;
-    const current = () => this.camera === camera;
+    const budget = this.budget;
+    const current = () => this.camera === camera && this.budget === budget;
     try {
       const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
       const isVideoPeer = (id: string, pc: RTCPeerConnection) =>
@@ -338,7 +344,8 @@ export class AndroidVideo {
       const count = this.encodingPeerCount();
       // 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
       // 全員の送信の上限を同じ割合で下げる（Web と同じ）
-      const budgetChanged = this.budget.push(now, fresh);
+      const activeConnections = new Set(this.media.peerConnections().map(([, pc]) => pc));
+      const budgetChanged = budget.push(now, fresh, activeConnections);
       const all = cpu !== this.cpuLimited || count !== this.lastCount || budgetChanged;
       this.cpuLimited = cpu;
       this.lastCount = count;

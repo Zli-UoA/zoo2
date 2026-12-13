@@ -432,7 +432,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    * 上り回線の予算（`UplinkBudget.scale`、docs/calls.md「上り回線の予算」）。どの相手のどの種類も、
    * 送信の上限にこの割合を掛ける。null は予算なし。
    */
-  const uplinkBudgetRef = useRef<number | null>(null);
+  const uplinkBudgetRef = useRef<UplinkBudget | null>(null);
   /** 共有中の画面に動きが多いか（`ScreenMotion`）。多いときは解像度より、コマ数を保つ。 */
   const screenMotionRef = useRef(false);
 
@@ -725,6 +725,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       closePeerConnection(entry.pc);
     }
     peersRef.current.clear();
+    uplinkBudgetRef.current = null;
     pendingEarlyCandidatesRef.current.clear();
     sessionUserMapRef.current.clear();
     knownSessionIdsRef.current.clear();
@@ -1073,7 +1074,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           try {
             const plan = planEncoding(slot, level, count, cpuLimitedRef.current, {
               // 上り回線の予算があれば、上限に予算の割合を掛けた中で、段階の中の細かい刻みを選ぶ
-              budgetScale: uplinkBudgetRef.current,
+              budgetScale: uplinkBudgetRef.current?.scale,
               motion: slot === "screen" && screenMotionRef.current,
             });
             const encoding = plan.encoding;
@@ -1920,7 +1921,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     let lastCount = -1;
     let lastCpu = false;
     let cpuHoldUntil = 0;
-    const budget = new UplinkBudget();
     uplinkBudgetRef.current = null;
     let motion = new ScreenMotion();
     let frames = new FrameRate();
@@ -1935,6 +1935,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       if (inFlight) return;
       inFlight = true;
       try {
+        const budget = (uplinkBudgetRef.current ??= new UplinkBudget());
         const entries = [...peersRef.current.values()].filter(
           (e) => e.pc.connectionState === "connected",
         );
@@ -1988,7 +1989,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               });
           }),
         );
-        if (disposed) return;
+        if (disposed || uplinkBudgetRef.current !== budget) return;
         // CPU が足りないと見たら、しばらく全員の送信を抑えたままにする（抑えると制限が消えて、すぐ戻すと揺れる）
         if (entries.some((e) => e.quality?.reading?.cpuLimited)) cpuHoldUntil = now + 30_000;
         const cpu = now < cpuHoldUntil;
@@ -1996,8 +1997,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const count = videoPeerCount();
         // 上り回線の予算: 全員（または 1 人を除く全員）で同時に混雑が見えたら、自分の上りが詰まっているとみて、
         // 全員の送信の上限を同じ割合で下げる
-        const budgetChanged = budget.push(now, fresh);
-        uplinkBudgetRef.current = budget.scale;
+        const activeConnections = new Set([...peersRef.current.values()].map((e) => e.pc));
+        const budgetChanged = budget.push(now, fresh, activeConnections);
         // 画面の動き: 共有を始め直したら、文字の鮮明さを優先する状態から数え直す
         let motionChanged = false;
         if (screen !== motionTrack) {
@@ -2029,7 +2030,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             applyPeerEncodings(e),
           ),
         );
-        if (disposed) return;
+        if (disposed || uplinkBudgetRef.current !== budget) return;
         // 映像を止めた・再開した設定が通ると、エンコードしている相手の数が変わる。数は記録し、3 人の境目を
         // またいだ（上限が変わった）ときだけ、全員にかけ直す（止める・再開するかは人数の上限で変わらないので、
         // 2 回目で落ち着く）
@@ -2037,7 +2038,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         lastCount = after;
         if (isCrowded(after) !== isCrowded(count)) {
           await Promise.all(entries.map((e) => applyPeerEncodings(e)));
-          if (disposed) return;
+          if (disposed || uplinkBudgetRef.current !== budget) return;
         }
         // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。
         // 音声の保護が一部の相手だけなら、ほかの相手には映像が届いているので、そのことが分かる表示にする
@@ -2727,6 +2728,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
                 playCallSound("leave");
               }
               knownSessionIdsRef.current.delete(leftSid);
+              // 次の参加者には予算を引き継がず、取得中の統計も使わない。
+              const sessions = knownSessionIdsRef.current;
+              if (sessions.size === 0 || (sessions.size === 1 && sessions.has(mySessionId)))
+                uplinkBudgetRef.current = null;
               leftSessionIdsRef.current.add(leftSid);
               const entry = peersRef.current.get(leftSid);
               if (entry) {

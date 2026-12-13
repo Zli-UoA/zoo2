@@ -18,6 +18,7 @@ import {
   sendsVideo,
   isCrowded,
   summarizeSendLevels,
+  type BudgetReading,
   type LinkSample,
 } from "./media-quality";
 
@@ -1089,15 +1090,17 @@ describe("UplinkBudget", () => {
   const pending: Kind = { congested: false, observed: false };
   /** One reading per peer, keyed by its position. */
   const peers = (kinds: Kind[]) => kinds.map((k, i) => ({ ...k, key: i }));
+  const push = (b: UplinkBudget, at: number, readings: readonly BudgetReading[]) =>
+    b.push(at, readings, new Set(readings.map(({ key }) => key)));
   /** Pushes the same readings every 2 seconds from `from` up to and including `to`. */
   const run = (b: UplinkBudget, from: number, to: number, kinds: Kind[]) => {
-    for (let at = from; at <= to; at += 2000) b.push(at, peers(kinds));
+    for (let at = from; at <= to; at += 2000) push(b, at, peers(kinds));
   };
   it("scales the caps down when every link, or every link but one, is congested", () => {
     const b = new UplinkBudget();
-    expect(b.push(0, peers([congested, congested, clear]))).toBe(false);
-    expect(b.push(2000, peers([congested, congested, clear]))).toBe(false);
-    expect(b.push(4000, peers([congested, congested, clear]))).toBe(true);
+    expect(push(b, 0, peers([congested, congested, clear]))).toBe(false);
+    expect(push(b, 2000, peers([congested, congested, clear]))).toBe(false);
+    expect(push(b, 4000, peers([congested, congested, clear]))).toBe(true);
     expect(b.scale).toBeCloseTo(0.85);
   });
   it("leaves a link congested alone, or half of them, to their own ladders", () => {
@@ -1120,7 +1123,7 @@ describe("UplinkBudget", () => {
     // The next step needs about 10 seconds more, not 4
     run(b, 6000, 12_000, [congested, congested]);
     expect(b.scale).toBeCloseTo(0.85);
-    b.push(14_000, peers([congested, congested]));
+    push(b, 14_000, peers([congested, congested]));
     expect(b.scale).toBeCloseTo(0.85 * 0.85);
     run(b, 16_000, 400_000, [congested, congested]);
     expect(b.scale).toBe(0.25);
@@ -1129,14 +1132,14 @@ describe("UplinkBudget", () => {
     const b = new UplinkBudget();
     // Two links congested, each reporting every 4 seconds, two seconds apart
     for (let at = 0; at <= 4000; at += 2000)
-      b.push(at, [
+      push(b, at, [
         { ...(at % 4000 === 0 ? congested : pending), key: "a" },
         { ...(at % 4000 === 0 ? pending : congested), key: "b" },
       ]);
     expect(b.scale).toBeCloseTo(0.85);
     // ...and grows back once both report clear, at the same offsets
     for (let at = 6000; at <= 18_000; at += 2000)
-      b.push(at, [
+      push(b, at, [
         { ...(at % 4000 === 0 ? clear : pending), key: "a" },
         { ...(at % 4000 === 0 ? pending : clear), key: "b" },
       ]);
@@ -1144,7 +1147,7 @@ describe("UplinkBudget", () => {
   });
   it("does not scale down on one burst of reports held over the next polls", () => {
     const b = new UplinkBudget();
-    b.push(0, peers([congested, congested]));
+    push(b, 0, peers([congested, congested]));
     // Both congested once, then nothing new: the held reports do not add up to a run
     run(b, 2000, 20_000, [pending, pending]);
     expect(b.scale).toBeNull();
@@ -1152,17 +1155,17 @@ describe("UplinkBudget", () => {
   it("does not count a held burst while a clear peer keeps reporting", () => {
     const b = new UplinkBudget();
     // A and B report loss once; only C reports after that, clear
-    b.push(0, [
+    push(b, 0, [
       { ...congested, key: "a" },
       { ...congested, key: "b" },
       { ...clear, key: "c" },
     ]);
-    b.push(2000, [
+    push(b, 2000, [
       { ...pending, key: "a" },
       { ...pending, key: "b" },
       { ...clear, key: "c" },
     ]);
-    b.push(4000, [
+    push(b, 4000, [
       { ...pending, key: "a" },
       { ...pending, key: "b" },
       { ...clear, key: "c" },
@@ -1173,12 +1176,12 @@ describe("UplinkBudget", () => {
   it("counts the run only on polls that bring new reports", () => {
     const b = new UplinkBudget();
     // Both report every 4 seconds in the same poll; the polls between keep the run as it is
-    b.push(0, peers([congested, congested]));
-    b.push(2000, peers([pending, pending]));
-    b.push(4000, peers([congested, congested]));
-    b.push(6000, peers([pending, pending]));
+    push(b, 0, peers([congested, congested]));
+    push(b, 2000, peers([pending, pending]));
+    push(b, 4000, peers([congested, congested]));
+    push(b, 6000, peers([pending, pending]));
     expect(b.scale).toBeNull();
-    expect(b.push(8000, peers([congested, congested]))).toBe(true);
+    expect(push(b, 8000, peers([congested, congested]))).toBe(true);
     expect(b.scale).toBeCloseTo(0.85);
   });
   it("drops a peer's evidence after a while, and keeps its runs with none standing", () => {
@@ -1191,6 +1194,23 @@ describe("UplinkBudget", () => {
     expect(b.scale).toBeCloseTo(0.85);
     run(b, 32_000, 40_000, [clear, clear]);
     expect(b.scale).toBeCloseTo(0.935);
+  });
+  it("discards held and in-flight observations from departed peers", () => {
+    const b = new UplinkBudget();
+    const initial = peers([congested, congested, clear]);
+    push(b, 0, initial);
+    push(b, 2000, initial);
+    b.push(4000, [initial[0], { ...congested, key: 2 }], new Set([2]));
+    expect(b.scale).toBeNull();
+  });
+  it("starts timing the first congestion run when peers are present", () => {
+    const b = new UplinkBudget();
+    push(b, 0, []);
+    push(b, 2000, []);
+    run(b, 4000, 6000, [congested, congested]);
+    expect(b.scale).toBeNull();
+    push(b, 8000, peers([congested, congested]));
+    expect(b.scale).toBeCloseTo(0.85);
   });
   it("grows back while a single link stays congested", () => {
     const b = new UplinkBudget();
