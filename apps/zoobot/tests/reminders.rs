@@ -3078,12 +3078,14 @@ async fn fires_whose_message_is_gone_before_the_buttons_count_as_posted() {
 }
 
 /// メンバー宛ての本文は届いたが、ボタンを一時的な失敗（503）で付けられなかった。本文の投稿の失敗として
-/// 扱わない: 上限前は同じ ID で投稿し直してボタンを付け直し、10 回目ならボタン無しで投稿できたことにする。
-/// どちらも作成者に「届けられませんでした」と知らせない。
+/// 扱わない: 本文を投稿できたことを発火の行に残し、次の試行は本文を投稿し直さずにボタンだけを付ける
+/// （本文の投稿し直しが失敗しても、発火をあきらめない）。上限ならボタン無しで投稿できたことにする。
+/// どれも作成者に「届けられませんでした」と知らせない。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn button_failures_after_the_post_are_not_post_failures() {
-    for tried in [0, 9] {
+    // 試行済みの回数: 0（1 回目で本文が届く）、8（9 回目で届き、10 回目はボタンだけ）、9（10 回目で届く）。
+    for tried in [0, 8, 9] {
         let store = store().await;
         let server = mock_zoo().await;
         Mock::given(method("POST"))
@@ -3093,9 +3095,18 @@ async fn button_failures_after_the_post_are_not_post_failures() {
             .with_priority(1)
             .mount(&server)
             .await;
+        // 本文の投稿は 1 回目だけ成功し、その後は 503（投稿し直したら失敗する）。
         Mock::given(method("POST"))
             .and(path("/api/apps/v1/messages"))
             .respond_with(echo)
+            .up_to_n_times(1)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "x" })))
+            .with_priority(3)
             .mount(&server)
             .await;
         let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
@@ -3115,24 +3126,32 @@ async fn button_failures_after_the_post_are_not_post_failures() {
         fire::post(&bot, &app, &fires[0]).await.unwrap();
         send_notices(&bot, &app).await;
         assert_eq!(unsent_notices(&store).await, 0, "tried={tried}");
-        let posted: Vec<Value> = posts(&server).await;
-        assert_eq!(posted.len(), 1, "tried={tried}: {posted:?}");
         if tried == 9 {
             assert_eq!(fire_state(&store, r.id).await, "posted");
         } else {
-            assert_eq!(fire_state(&store, r.id).await, "pending");
-            // 再試行: 同じ ID で投稿し直し（Zoo は既存のメッセージを返す）、ボタンを付ける。
+            assert_eq!(fire_state(&store, r.id).await, "pending", "tried={tried}");
+            // 次の試行: 本文は投稿し直さず（し直すと 503）、ボタンだけを付ける。
             sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
                 .execute(store.pool())
                 .await
                 .unwrap();
             let fires = store.claim_fires(10).await.unwrap();
-            assert_eq!(fires[0].attempts, 1);
+            assert_eq!(fires[0].attempts, tried + 1);
+            assert!(fires[0].body_posted);
             fire::post(&bot, &app, &fires[0]).await.unwrap();
-            assert_eq!(fire_state(&store, r.id).await, "posted");
-            let again = posts(&server).await;
-            assert_eq!(again.len(), 2);
-            assert_eq!(again[0]["id"], again[1]["id"]);
+            send_notices(&bot, &app).await;
+            assert_eq!(fire_state(&store, r.id).await, "posted", "tried={tried}");
+            assert_eq!(unsent_notices(&store).await, 0, "tried={tried}");
         }
+        // 本文の投稿は 1 回だけ（投稿し直していない）、ボタンは届くまで付け直した。
+        assert_eq!(posts(&server).await.len(), 1, "tried={tried}");
+        let components = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/components"))
+            .count();
+        assert_eq!(components, if tried == 9 { 1 } else { 2 }, "tried={tried}");
     }
 }

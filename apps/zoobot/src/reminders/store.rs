@@ -196,6 +196,8 @@ pub struct Fire {
     pub message_id: Uuid,
     pub channel_id: Option<String>,
     pub content: String,
+    /// 本文は投稿できた（ボタンを付けることだけが残っている）。
+    pub body_posted: bool,
     pub attempts: i32,
     pub kind: TargetKind,
     pub creator_id: String,
@@ -1076,7 +1078,7 @@ impl ReminderStore {
             "AND g.channel_id = r.target_channel_id WHERE f.reminder_id = c.reminder_id AND f.fire_at = c.fire_at AND r.id = f.reminder_id ",
             "RETURNING f.reminder_id, ",
             us!("f.fire_at"),
-            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.attempts, r.target_kind, r.creator_id, ",
+            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.body_posted_at IS NOT NULL AS body_posted, f.attempts, r.target_kind, r.creator_id, ",
             "r.target_user_id, r.target_channel_id, g.grant_id AS post_grant_id, r.number, r.status"
         ))
         .bind(batch)
@@ -1093,6 +1095,7 @@ impl ReminderStore {
                     message_id: row.try_get("message_id")?,
                     channel_id: row.try_get("channel_id")?,
                     content: row.try_get("rendered_content")?,
+                    body_posted: row.try_get("body_posted")?,
                     attempts: row.try_get("attempts")?,
                     kind: TargetKind::parse(&kind).unwrap_or(TargetKind::SelfDm),
                     creator_id: row.try_get("creator_id")?,
@@ -1104,6 +1107,21 @@ impl ReminderStore {
                 })
             })
             .collect()
+    }
+
+    /// 本文を投稿できたことを記録する（ボタンを付ける前）。再試行では本文を投稿し直さない。
+    pub async fn fire_body_posted(&self, fire: &Fire) -> Result<(), sqlx::Error> {
+        sqlx::query(concat!(
+            // 主キーだけで引く（state の条件を足すと、pending の部分索引を全部読む計画を選ぶことがある）。
+            "UPDATE reminder_fires SET body_posted_at = now() WHERE reminder_id = $1 AND fire_at = ",
+            ts!("$2"),
+            " AND body_posted_at IS NULL"
+        ))
+        .bind(fire.reminder_id)
+        .bind(fire.fire_at_us)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// 発火の投稿先を決めて保存する（再試行でも同じチャンネルに送る）。

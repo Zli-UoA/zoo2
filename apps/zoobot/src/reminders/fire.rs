@@ -239,8 +239,8 @@ pub async fn post_while(
     }
     match deliver(reminders, app, fire).await {
         // 本文は届いたが、ボタンを一時的な失敗で付けられなかった。本文の投稿の失敗とは分ける: 失敗の通知は
-        // 出さない（届いているので、作成者が作り直すと二重に届く）。試行の上限までは、同じ ID で投稿し直して
-        // （Zoo は既存のメッセージを返す）ボタンを付け直し、上限ならボタン無しで投稿できたことにする。
+        // 出さない（届いているので、作成者が作り直すと二重に届く）。試行の上限までは、ボタンだけを付け直す
+        // （本文を投稿できたことは発火の行に記録済み）。上限ならボタン無しで投稿できたことにする。
         Err(Delivery::Buttons(error)) => {
             let reason = match classify(&error) {
                 Failure::Retry(reason) | Failure::Permanent(reason) => reason,
@@ -376,6 +376,17 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         };
     }
     let store = reminders.store();
+    let buttons = |id: String| async move {
+        // ボタンを付ける前に投稿が消されたなど、永続的に拒まれたら投稿できたことにする（失敗にすると、届いた
+        // 発火を「投稿できなかった」と知らせてしまう）。一時的な失敗は、ボタンだけを再試行する。
+        show_components(app, &id, &render::fire_buttons(fire.kind, fire.reminder_id))
+            .await
+            .map_err(|error| Delivery::Buttons(error.into()))
+    };
+    // 本文は前の試行で投稿できた: 投稿し直さず（その失敗で発火をあきらめない）、ボタンだけを付ける。
+    if fire.body_posted {
+        return buttons(fire.message_id.to_string()).await;
+    }
     let user = fire.target_user_id.as_deref().unwrap_or_default();
     let channel = match &fire.channel_id {
         Some(channel) => channel.clone(),
@@ -405,13 +416,12 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         }
         Err(error) => return Err(error.into()),
     };
-    // 投稿は済んでいる。ボタンを付ける前に投稿が消されたなど、永続的に拒まれたら投稿できたことにする
-    // （失敗にすると、届いた発火を「投稿できなかった」と知らせてしまう）。一時的な失敗は再試行する（同じ ID の
-    // 投稿は Zoo が既存のメッセージを返す）。
-    show_components(app, &id, &render::fire_buttons(fire.kind, fire.reminder_id))
+    // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
+    store
+        .fire_body_posted(fire)
         .await
         .map_err(|error| Delivery::Buttons(error.into()))?;
-    Ok(())
+    buttons(id).await
 }
 
 /// 投稿をあきらめたときの、作成者への通知の本文（自分宛ての DM に届かないときは知らせる先が無いので `None`）。

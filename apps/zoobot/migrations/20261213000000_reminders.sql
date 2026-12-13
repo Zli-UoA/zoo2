@@ -91,6 +91,9 @@ CREATE TABLE reminder_fires (
     -- 投稿先。DM は最初の試行で決めて保存し、再試行でも同じチャンネルに送る。
     channel_id text,
     rendered_content text NOT NULL,
+    -- 本文を投稿できた時刻（ボタンを付ける前）。あれば、再試行では本文を投稿し直さず、message_id の投稿に
+    -- ボタンを付けることだけをやり直す（届いた本文の投稿し直しの失敗で、発火をあきらめない）。
+    body_posted_at timestamptz,
     attempts integer NOT NULL DEFAULT 0,
     -- cancelled: 投稿前に取り消した（受け取る人が作成者をブロックした、利用者が完了にした）。
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed', 'cancelled')),
