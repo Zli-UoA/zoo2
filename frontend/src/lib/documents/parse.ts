@@ -120,7 +120,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   const hasDoctype = /^!doctype\s+html$/i.test(root ?? "");
   if (root !== "html" && !hasDoctype) return "plain";
 
-  const openedTags = new Set<string>();
+  const openedTags = new Map<string, number>();
   let canOpenHtml = hasDoctype;
   let hasExplicitHtmlStart = root === "html";
   let previousEnd = first.index + first[0].length;
@@ -166,12 +166,19 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
           hasStrongBodyMarkup ||
           (hasExplicitHtmlStart && hasLeadingElement);
       } else {
-        const hasMatchingStart = openedTags.has(tag.slice(1));
+        const start = openedTags.get(tag.slice(1));
+        const hasMatchingStart = start !== undefined;
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
-        if (headClosed && hasMatchingStart && tag !== "/head") {
+        if (headClosed && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
-          hasStrongBodyMarkup ||= tag === "/body" ? hasLeadingBody : !bodyStartsWithInlineSpace;
+          // An isolated inline pair enclosing just a separator can be a mention
+          // of the tags themselves. Inspect a bounded sample for formatted text.
+          const sample = body.slice(start, Math.min(token.index, start + 128)).trim();
+          hasStrongBodyMarkup ||=
+            tag === "/body"
+              ? hasLeadingBody
+              : !bodyStartsWithInlineSpace && /[\p{L}\p{N}]{2}/u.test(sample);
         }
         if (!headClosed && tag === "/head" && hasLeadingHead) {
           headClosed = true;
@@ -179,7 +186,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         }
       }
     } else {
-      if (tag) openedTags.add(tag);
+      if (tag) openedTags.set(tag, previousEnd);
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
