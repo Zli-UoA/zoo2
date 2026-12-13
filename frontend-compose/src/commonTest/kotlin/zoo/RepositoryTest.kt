@@ -1959,7 +1959,9 @@ class RepositoryTest {
     @Test
     fun onDemandConsecutiveMustRefetchCancelsTheOldRefetchAndPagingResumes() = runTest {
         val platform = FakePlatform()
+        val replacementPage = (10 until 10 + MESSAGE_PAGE_SIZE).reversed().map { message(it) }
         var subsetCalls = 0
+        var olderCursor: String? = null
         var offsetCounter = 1
         val requestLog = mutableListOf<String>()
         // 409 のたびに、サーバーは新しい handle を返す。古い handle のままだと、取り直しが「期限切れの handle」として扱われる。
@@ -1981,11 +1983,11 @@ class RepositoryTest {
                                 1 -> respond(snapshot(listOf(message(1))), headers = protocolHeaders(handle))
                                 // 1 回目の取り直し: 失敗させて、ジョブを再試行の待機に入れる。
                                 2 -> respond("{}", HttpStatusCode.BadRequest)
+                                3 -> if (p["handle"] == "h2") respond(snapshot(replacementPage), headers = protocolHeaders(handle))
+                                    else respond("{}", HttpStatusCode.BadRequest)
                                 else -> {
-                                    // The replacement page belongs to the second generation. A timer retry
-                                    // from the first generation must not serve the second snapshot early.
-                                    if (p["handle"] != "h2") respond("{}", HttpStatusCode.BadRequest)
-                                    else respond(snapshot(listOf(message(10))), headers = protocolHeaders(handle))
+                                    olderCursor = p["subset__params"]?.let { json.parseToJsonElement(it).jsonObject.text("2") }
+                                    respond(snapshot(listOf(message(9))), headers = protocolHeaders(handle))
                                 }
                             }
                         }
@@ -2023,15 +2025,20 @@ class RepositoryTest {
             // must-refetch その 2: 再試行を待つ古いジョブは取り消され、新しい取り直しが範囲を取り直す。
             invalidations.value = 1
             runCurrent()
-            assertEquals(listOf("m010"), table.rows.value.map { it.text("id") }, requestLog.toString())
+            assertEquals(MESSAGE_PAGE_SIZE, table.rows.value.size, requestLog.toString())
             assertTrue(table.pageGeneration.value > firstRefetchGeneration)
-            assertTrue(table.pageStates.value.getValue(PageScope.Main).loaded)
+            val page = table.pageStates.value.getValue(PageScope.Main)
+            assertTrue(page.loaded && page.hasOlder)
+            assertEquals("m010", page.oldest?.second)
+            // 古い再試行が残っていれば、ここで次のページを取得してしまう。
             advanceTimeBy(1_000)
             runCurrent()
             assertEquals(3, subsetCalls, requestLog.toString())
-            // 取り直しが済んでいれば、loadOlder は待たずに終わる（古いジョブが解除できなくても、新しいジョブが解除する）。
-            val result = withTimeout(1_000) { table.loadOlder(PageScope.Main) }
-            assertFalse(result) // 50 件に満たないので、これより古いページはない。
+            assertTrue(withTimeout(1_000) { table.loadOlder(PageScope.Main) })
+            assertEquals(4, subsetCalls, requestLog.toString())
+            assertEquals("m010", olderCursor)
+            assertTrue(table.rows.value.any { it.text("id") == "m009" })
+            assertFalse(table.pageStates.value.getValue(PageScope.Main).hasOlder)
         } finally {
             table.close()
             http.close()
