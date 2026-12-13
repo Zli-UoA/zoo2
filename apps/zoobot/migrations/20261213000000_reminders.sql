@@ -95,6 +95,10 @@ CREATE TABLE reminder_fires (
     -- ボタンを付けることだけをやり直す（届いた本文の投稿し直しの失敗で、発火をあきらめない）。
     body_posted_at timestamptz,
     attempts integer NOT NULL DEFAULT 0,
+    -- 取り出した（リースを取った）回数。結果を記録した試行は attempts に数えるので、取り出す時に leases が
+    -- attempts を上回っていれば、前の試行の結果を記録できなかった（DB の失敗・停止）。その試行で本文が届いた
+    -- 可能性を消せないので、あきらめたときの通知を「届いたか確かめられませんでした」にする。
+    leases integer NOT NULL DEFAULT 0,
     -- cancelled: 投稿前に取り消した（受け取る人が作成者をブロックした、利用者が完了にした）。
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'posted', 'failed', 'cancelled')),
     -- 次に試す時刻。取り出した行には、投稿の間のリース（数分後）を入れる。

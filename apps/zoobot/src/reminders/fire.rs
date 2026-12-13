@@ -440,10 +440,17 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
 /// 投稿をあきらめたときの、作成者への通知の本文（自分宛ての DM に届かないときは知らせる先が無いので `None`）。
 /// 番号と理由だけで、リマインダーの本文は入れない。
 fn failure_notice(fire: &Fire, reason: &str) -> Option<String> {
-    let what = match fire.kind {
-        TargetKind::SelfDm => return None,
-        TargetKind::Channel => "チャンネルに投稿できなかったため、止めました",
-        TargetKind::User => "相手に届けられませんでした",
+    // 前の試行の結果を記録できなかった（DB の失敗・停止）なら、その試行で届いた可能性があるので言い切らない。
+    let what = match (fire.kind, fire.unsure) {
+        (TargetKind::SelfDm, _) => return None,
+        (TargetKind::Channel, false) => "チャンネルに投稿できなかったため、止めました",
+        (TargetKind::Channel, true) => {
+            "チャンネルに投稿できたか確かめられなかったため、止めました（投稿されている場合があります）"
+        }
+        (TargetKind::User, false) => "相手に届けられませんでした",
+        (TargetKind::User, true) => {
+            "相手に届いたか確かめられませんでした（届いている場合があります）"
+        }
     };
     Some(format!(
         "⚠️ リマインダー #{}: {what}。理由: {reason}。`/remind list` で確かめてください。",

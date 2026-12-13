@@ -3289,3 +3289,124 @@ async fn body_records_lost_to_a_db_error_are_retried_when_stopping() {
     assert_eq!(unsent_notices(&store).await, 0);
     assert_eq!(posts(&server).await.len(), 1);
 }
+
+/// 発火の行への書き込みを、次の `n` 回だけ失敗させる（DB に書けない間。シーケンスは失敗でも戻らない）。
+async fn fail_next_fire_writes(store: &ReminderStore, n: i64) {
+    for statement in [
+        "CREATE SEQUENCE fail_fire_writes".to_owned(),
+        format!(
+            "CREATE FUNCTION fail_fire_writes() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF nextval('fail_fire_writes') <= {n} THEN RAISE EXCEPTION 'db is down'; END IF; \
+             RETURN NEW; END $$"
+        ),
+        "CREATE TRIGGER fail_fire_writes BEFORE UPDATE ON reminder_fires \
+         FOR EACH ROW EXECUTE FUNCTION fail_fire_writes()"
+            .to_owned(),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+}
+
+async fn notice_contents(store: &ReminderStore) -> Vec<String> {
+    sqlx::query_scalar("SELECT content FROM reminder_notices")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+}
+
+/// 9 回目に本文が届いたが、本文の投稿の記録も再試行の予約も DB の失敗で残らなかった。リースの後の試行は
+/// 本文を投稿し直すしかなく、それが 10 回目まで一時的に失敗してあきらめても、作成者に「届けられませんでした」
+/// と言い切らない（届いている）。前の試行の結果を記録できなかったことは、取り出した回数で分かる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn give_ups_after_an_unrecorded_attempt_do_not_claim_the_fire_was_lost() {
+    let store = store().await;
+    let server = zoo_accepting_one_body().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = to_bob(past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    // 投稿先の DM は前の試行で決まっている（失敗させる書き込みを、本文の後の 2 つに絞る）。
+    sqlx::query("UPDATE reminder_fires SET attempts = 8, leases = 8, channel_id = 'dm-alice'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert!(!fires[0].unsure);
+    // 本文は届く。その後の本文の投稿の記録と再試行の予約は、どちらも DB の失敗。
+    fail_next_fire_writes(&store, 2).await;
+    assert!(fire::post(&bot, &app, &fires[0]).await.is_err());
+    // リースの後の 2 回（9・10 回目）は、本文の投稿し直しが 503。
+    for _ in 0..2 {
+        sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fires = store.claim_fires(10).await.unwrap();
+        assert!(!fires[0].body_posted);
+        assert!(fires[0].unsure);
+        fire::post(&bot, &app, &fires[0]).await.unwrap();
+    }
+    assert_eq!(fire_state(&store, r.id).await, "failed");
+    let notices = notice_contents(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains("届いたか確かめられませんでした"),
+        "{}",
+        notices[0]
+    );
+    assert!(
+        !notices[0].contains("届けられませんでした"),
+        "{}",
+        notices[0]
+    );
+}
+
+/// 結果をすべて記録できた試行であきらめたときは、これまでどおり言い切る。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn give_ups_after_recorded_attempts_say_the_fire_was_not_delivered() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "x" })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = to_bob(past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE reminder_fires SET attempts = 8, leases = 8")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fires = store.claim_fires(10).await.unwrap();
+        assert!(!fires[0].unsure);
+        fire::post(&bot, &app, &fires[0]).await.unwrap();
+    }
+    assert_eq!(fire_state(&store, r.id).await, "failed");
+    let notices = notice_contents(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains("相手に届けられませんでした"),
+        "{}",
+        notices[0]
+    );
+}

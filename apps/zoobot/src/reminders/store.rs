@@ -203,6 +203,9 @@ pub struct Fire {
     /// 本文は投稿できた（ボタンを付けることだけが残っている）。
     pub body_posted: bool,
     pub attempts: i32,
+    /// 前の試行の結果を記録できなかった（取り出した回数が、結果を記録した試行の数を上回る）。その試行で本文が
+    /// 届いた可能性を消せない。
+    pub unsure: bool,
     pub kind: TargetKind,
     pub creator_id: String,
     pub target_user_id: Option<String>,
@@ -1077,12 +1080,12 @@ impl ReminderStore {
             "WITH c AS (SELECT reminder_id, fire_at FROM reminder_fires WHERE state = 'pending' ",
             "AND next_attempt_at <= now() ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) ",
             "UPDATE reminder_fires f SET ",
-            "next_attempt_at = now() + make_interval(secs => $2::int) ",
+            "next_attempt_at = now() + make_interval(secs => $2::int), leases = f.leases + 1 ",
             "FROM c, reminders r LEFT JOIN reminder_grants g ON g.creator_id = r.creator_id ",
             "AND g.channel_id = r.target_channel_id WHERE f.reminder_id = c.reminder_id AND f.fire_at = c.fire_at AND r.id = f.reminder_id ",
             "RETURNING f.reminder_id, ",
             us!("f.fire_at"),
-            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.body_posted_at IS NOT NULL AS body_posted, f.attempts, r.target_kind, r.creator_id, ",
+            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.body_posted_at IS NOT NULL AS body_posted, f.attempts, f.leases > f.attempts + 1 AS unsure, r.target_kind, r.creator_id, ",
             "r.target_user_id, r.target_channel_id, g.grant_id AS post_grant_id, r.number, r.status"
         ))
         .bind(batch)
@@ -1101,6 +1104,7 @@ impl ReminderStore {
                     content: row.try_get("rendered_content")?,
                     body_posted: row.try_get("body_posted")?,
                     attempts: row.try_get("attempts")?,
+                    unsure: row.try_get("unsure")?,
                     kind: TargetKind::parse(&kind).unwrap_or(TargetKind::SelfDm),
                     creator_id: row.try_get("creator_id")?,
                     target_user_id: row.try_get("target_user_id")?,
