@@ -140,11 +140,13 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
   let leadingTableHasCells = false;
+  let inLeadingTableCell = false;
   let htmlClosed = false;
   for (const token of tokens) {
     const gap = body.slice(previousEnd, token.index);
     const gapIsWhitespace = gap.trim() === "";
     if (!gapIsWhitespace) lastTextEnd = token.index;
+    leadingTableHasCells ||= inLeadingTableCell && !gapIsWhitespace;
     precedingTagsOnly &&= gapIsWhitespace;
     previousEnd = token.index + token[0].length;
     const isComment = token[0].startsWith("<!--");
@@ -156,6 +158,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    if (/^\/?(?:table|tr|thead|tbody|tfoot|td|th)$/.test(tag)) inLeadingTableCell = false;
     const opensBodyAfterHead = canOpenBodyAfterHead && gapIsWhitespace && tag === "body";
     canOpenBodyAfterHead = false;
     if (tag === "html") {
@@ -178,17 +181,6 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = start !== undefined;
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
-        if (start !== undefined && (tag === "/td" || tag === "/th")) {
-          const table = openedTags.get("table");
-          const row = openedTags.get("tr");
-          leadingTableHasCells ||=
-            table !== undefined &&
-            leadingBlockStarts.has(table) &&
-            row !== undefined &&
-            table <= row &&
-            row <= start &&
-            start < lastTextEnd;
-        }
         // A populated leading block remains evidence when it is followed by
         // text and the body or html end tags are omitted.
         if (start !== undefined && leadingBlockStarts.has(start)) {
@@ -216,6 +208,12 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
     } else {
       if (tag) openedTags.set(tag, previousEnd);
       if (tag === "table") leadingTableHasCells = false;
+      if (tag === "td" || tag === "th") {
+        const table = openedTags.get("table");
+        const row = openedTags.get("tr");
+        inLeadingTableCell =
+          table !== undefined && leadingBlockStarts.has(table) && row !== undefined && table <= row;
+      }
       if (
         precedingTagsOnly &&
         /^(?:article|blockquote|div|dl|h[1-6]|ol|p|pre|section|table|ul)$/.test(tag)

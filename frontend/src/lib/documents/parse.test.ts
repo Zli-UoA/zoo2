@@ -309,6 +309,7 @@ it.each([
   "<html><body>の中では<table>と</table>で表を作ってください。",
   "<html><body><table></table>\n上のタグをコピーして、表のひな形にしてください。",
   "<html><body><table><tr><td></td></tr></table>\n上の表に値を書いてください。",
+  "<html><body><table><tr><td></tr></table>\n上の表に値を書いてください。",
   "<html><body><p></p>\n上のタグで文章を囲んでください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
@@ -329,6 +330,11 @@ it.each([
     "<html><body><table><tr><th>状態</th><td>受付済み</td></tr></table>詳細は追ってお知らせします。",
     "状態受付済み\n詳細は追ってお知らせします。",
   ],
+  [
+    "<html><body><table><tr><th>状態<td>受付済み</tr></table>詳細は追ってお知らせします。",
+    "状態受付済み\n詳細は追ってお知らせします。",
+  ],
+  ["<html><body><table><tr><td>受付済み</table>詳細", "受付済み詳細"],
   [
     "<html><body><p>受付済み</p>詳細は追ってお知らせします。",
     "受付済み\n詳細は追ってお知らせします。",
