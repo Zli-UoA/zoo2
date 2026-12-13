@@ -186,6 +186,14 @@ it("shows ODS values that have no paragraph, from the typed value attribute", as
   expect(result.sections[0].text).toBe("Total\t123\t2026-12-14\ttrue");
 });
 
+it("respects an empty display paragraph instead of showing the raw ODS value", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("\tx");
+});
+
 it("keeps ODS cell comments out of the cell value", async () => {
   const bytes = ods(
     '<table:table-row><table:table-cell office:value-type="float" office:value="123"><text:p>123</text:p><office:annotation><text:p>要確認</text:p></office:annotation></table:table-cell><table:table-cell><office:annotation><text:p>comment only</text:p></office:annotation></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',

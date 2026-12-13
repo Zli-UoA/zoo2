@@ -579,7 +579,7 @@ function odsText(xml: Uint8Array) {
     else if (node.local === "p") {
       if (annotation === 0) depth = Math.max(0, depth - 1);
     } else if (node.local === "table-cell" || node.local === "covered-table-cell") {
-      if (cell === "" && valueAttribute) {
+      if (paragraphs === 0 && valueAttribute) {
         // 表示用の段落がないセルは、型に応じた値の属性を使う（`cell` の 1 回分をここで数える）。
         cell = valueAttribute;
         add(cell.length);
