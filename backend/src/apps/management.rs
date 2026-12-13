@@ -505,7 +505,7 @@ async fn records(
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_manage(&mut tx, &s, &actor, &id).await?;
+    super::can_view(&mut tx, &s, &actor, &id).await?;
     if kind == "audit" && q.category.as_deref() == Some("posts") {
         let rows = match (&q.before_at, &q.before_id) {
             (Some(at), Some(before)) => {

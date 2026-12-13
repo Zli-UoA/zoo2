@@ -426,6 +426,40 @@ pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result
     }
     Ok(())
 }
+/// 開発者・管理者だけが読める記録（履歴・資格情報の一覧）の確認。[`can_manage`] と同じ判定だが、
+/// 行をロックしない。読み取りだけの要求を、同じ App への並行した要求や管理操作と直列にしないため。
+pub async fn can_view(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    id: &str,
+) -> Result<Value, AppError> {
+    human(tx, actor).await?;
+    let app = one(
+        tx,
+        "SELECT row_to_json(a)::text FROM apps a WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    require_manager(tx, state, actor, &app).await?;
+    Ok(app)
+}
+async fn require_manager(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    app: &Value,
+) -> Result<(), AppError> {
+    if app["owner_id"] != actor.id
+        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
+            .await?
+    {
+        return Err(AppError::Forbidden(
+            "Only the developer or an administrator can manage this app".into(),
+        ));
+    }
+    Ok(())
+}
 pub async fn can_manage(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
@@ -439,14 +473,7 @@ pub async fn can_manage(
         &[id],
     )
     .await?;
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
-            .await?
-    {
-        return Err(AppError::Forbidden(
-            "Only the developer or an administrator can manage this app".into(),
-        ));
-    }
+    require_manager(tx, state, actor, &app).await?;
     let _ = query(
         tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1 FOR NO KEY UPDATE",

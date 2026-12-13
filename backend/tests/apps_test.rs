@@ -4738,3 +4738,40 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
     assert_eq!(status, StatusCode::OK, "{v}");
     Ok(())
 }
+
+/// Reading the history does not lock the App: it returns while another request holds the App and its
+/// installation rows (a settings change, a revoke), so concurrent reads of one App do not wait on each other.
+#[tokio::test]
+async fn app_records_read_without_locking_the_app() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, id, _access, _private) = fixture().await?;
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
+        &[&id],
+    )
+    .await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM app_installations WHERE app_id=$1 FOR UPDATE",
+        &[&id],
+    )
+    .await?;
+    for path in [
+        format!("/api/apps/{id}/records/audit"),
+        format!("/api/apps/{id}/records/audit?category=posts"),
+        format!("/api/apps/{id}/records/versions"),
+        format!("/api/apps/{id}/records/credentials"),
+    ] {
+        let (status, v) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            req(&router, "GET", &path, &owner, Value::Null),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{path} waited on the App lock"));
+        assert_eq!(status, StatusCode::OK, "{path}: {v}");
+    }
+    hold.rollback().await?;
+    Ok(())
+}
