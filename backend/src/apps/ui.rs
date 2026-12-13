@@ -287,12 +287,15 @@ async fn publish(
             "File uploads need a surface with a channel".into(),
         ));
     }
+    // 消費した trigger の期限。保存の後・コミットの前に、今の時刻でもう一度比べる
+    let mut trigger_expires = None;
     if b.kind == "modal" {
         let trigger = b
             .trigger_id
             .as_deref()
             .ok_or_else(|| AppError::BadRequest("A trigger is required".into()))?;
-        one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING '{}'::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
+        let consumed = one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING json_build_object('expires_at',expires_at)::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
+        trigger_expires = consumed["expires_at"].as_str().map(str::to_owned);
     }
     let id = uuid::Uuid::new_v4().to_string();
     let sql = if b.kind == "home" {
@@ -343,6 +346,19 @@ async fn publish(
             if member.is_empty() {
                 return Err(hidden());
             }
+        }
+    }
+    // trigger は消費の DELETE で期限を見たが、その後の保存がチャンネルの行などを待つ間に期限を過ぎうる。
+    // 期限を過ぎていれば、消費の時点で期限切れだったときと同じ 404 にし、保存も消費もロールバックする。
+    if let Some(expires) = &trigger_expires {
+        let live = one(
+            &mut tx,
+            "SELECT json_build_object('ok',$1::timestamptz>clock_timestamp())::text",
+            &[expires],
+        )
+        .await?;
+        if live["ok"] != true {
+            return Err(AppError::NotFound("App resource not found".into()));
         }
     }
     if let (Some(event), Some(channel)) = (&interaction, &b.channel_id) {
@@ -1324,7 +1340,7 @@ async fn dismiss(
     Ok(Json(json!({"ok":true})))
 }
 /// `response_path` で答えられる条件（[`respond`] の消費と、保存の後・コミットの前の確認で同じものを使う）。
-/// `r` は app_responses、`i`・`a` はそのインストールと App。期限・未使用は消費の側で見る。
+/// `r` は app_responses、`i`・`a` はそのインストールと App。未使用は消費の側で、期限は消費と保存の後の確認の両方で見る。
 const RESPONSE_ALLOWED: &str = "i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked'))";
 
 async fn respond(
@@ -1342,9 +1358,10 @@ async fn respond(
     let row=one(&mut tx,&format!("UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>clock_timestamp() AND {RESPONSE_ALLOWED} RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text"),&[&hash(&token)]).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,document,expires_at) VALUES($1,$2,$3,$4,'ephemeral',$5,now()+interval '15 minutes')").bind(id.as_str()).bind(row["installation"].as_str().unwrap()).bind(row["user"].as_str().unwrap()).bind(row["channel"].as_str().unwrap()).bind(document).exec(&mut tx).await?;
-    // 保存（チャンネル・利用者の外部キーの検査で待ちうる）の後、コミットの前に、同じ条件でもう一度確かめる。
-    // 待つ間にチャンネルが削除された・見られなくなったときは 404 にし、保存も消費（used_at）もロールバックする。
-    let still=one(&mut tx,&format!("SELECT json_build_object('ok',{RESPONSE_ALLOWED})::text FROM app_responses r JOIN app_installations i ON i.id=r.installation_id JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1"),&[&hash(&token)]).await?;
+    // 保存（チャンネル・利用者の外部キーの検査で待ちうる）の後、コミットの前に、同じ条件と応答トークンの期限で
+    // もう一度確かめる。待つ間にチャンネルが削除された・見られなくなった・期限を過ぎたときは 404 にし、
+    // 保存も消費（used_at）もロールバックする。
+    let still=one(&mut tx,&format!("SELECT json_build_object('ok',r.expires_at>clock_timestamp() AND {RESPONSE_ALLOWED})::text FROM app_responses r JOIN app_installations i ON i.id=r.installation_id JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1"),&[&hash(&token)]).await?;
     if still["ok"] != true {
         return Err(AppError::NotFound("App resource not found".into()));
     }

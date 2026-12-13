@@ -5337,3 +5337,117 @@ async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::R
     assert_eq!(row[0], json!({"n":0}));
     Ok(())
 }
+
+/// A modal's trigger and a `response_path` are checked against the clock when they are consumed, but the save
+/// that follows can wait on the channel row (its foreign key). If either expires while the save waits, the
+/// request answers 404 like an expired one, and neither the surface nor the consumption is kept.
+#[tokio::test]
+async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_used()
+-> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, access, channel) = fixture().await?;
+    let (status, invocation) = req(
+        &router,
+        "POST",
+        "/api/apps/commands/echo",
+        &owner,
+        json!({"channel_id":channel,"text":"hello"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{invocation}");
+    let row = sql(
+        &state,
+        "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
+        &[invocation["event_id"].as_str().unwrap()],
+    )
+    .await?;
+    let trigger = row[0]["data"]["trigger_id"].as_str().unwrap().to_string();
+    let path = row[0]["data"]["response_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let modal = json!({"kind":"modal","user_id":owner,"channel_id":channel,"trigger_id":trigger,"blocks":[{"type":"input","action_id":"answer","label":"Answer","required":true}]});
+    // Holds the channel row while the request saves, and lets the consumed right expire before releasing it.
+    async fn expire_while_waiting(
+        state: &AppState,
+        channel: &str,
+        expire: &str,
+        params: &[&str],
+        send: impl std::future::Future<Output = (StatusCode, Value)> + Send + 'static,
+    ) -> anyhow::Result<(StatusCode, Value)> {
+        let mut db = state.db.clone();
+        let mut hold = db.transaction().await?;
+        let holder = backend_pid(&mut hold).await?;
+        backend::apps::query(
+            &mut hold,
+            "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
+            &[channel],
+        )
+        .await?;
+        let expiry = sql(state, expire, params).await?;
+        assert_eq!(expiry.len(), 1, "the right to expire was not found");
+        let pending = tokio::spawn(send);
+        let mut waiting = 0;
+        for _ in 0..100 {
+            waiting = lock_waiters(state, &holder, "%").await?;
+            if waiting >= 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the save never waited on the channel");
+        // The right was live when consumed; let it pass its expiry while the save still waits.
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        hold.rollback().await?;
+        Ok(pending.await?)
+    }
+    let (status, v) = expire_while_waiting(
+        &state,
+        &channel,
+        "UPDATE app_ui SET expires_at=clock_timestamp()+interval '1 second' WHERE id=$1 AND kind='trigger' RETURNING '{}'::text",
+        &[&trigger],
+        {
+            let (router, access, modal) = (router.clone(), access.clone(), modal.clone());
+            async move { req(&router, "POST", "/api/apps/v1/surfaces", &access, modal).await }
+        },
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let kept = sql(
+        &state,
+        "SELECT json_build_object('trigger',count(*) FILTER(WHERE id=$1),'modal',count(*) FILTER(WHERE kind='modal'))::text FROM app_ui WHERE channel_id=$2",
+        &[&trigger, &channel],
+    )
+    .await?;
+    assert_eq!(
+        kept[0],
+        json!({"trigger":1,"modal":0}),
+        "the expired trigger must not be consumed or used"
+    );
+
+    let (status, v) = expire_while_waiting(
+        &state,
+        &channel,
+        "UPDATE app_responses SET expires_at=clock_timestamp()+interval '1 second' WHERE channel_id=$1 AND user_id=$2 AND used_at IS NULL RETURNING '{}'::text",
+        &[&channel, &owner],
+        {
+            let (router, owner, path) = (router.clone(), owner.clone(), path.clone());
+            async move {
+                req(&router, "POST", &path, &owner, json!([{"type":"text","text":"late"}])).await
+            }
+        },
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let kept = sql(
+        &state,
+        "SELECT json_build_object('unused',(SELECT count(*) FROM app_responses WHERE channel_id=$1 AND user_id=$2 AND used_at IS NULL),'ephemeral',(SELECT count(*) FROM app_ui WHERE channel_id=$1 AND kind='ephemeral'))::text",
+        &[&channel, &owner],
+    )
+    .await?;
+    assert_eq!(
+        kept[0],
+        json!({"unused":1,"ephemeral":0}),
+        "the expired response token must not be consumed or used"
+    );
+    Ok(())
+}
