@@ -337,6 +337,8 @@
     "joinToPost": "加入並發言",
     "joinToPostDescription": "加入頻道後即可傳送訊息。",
     "new": "新訊息",
+    "loadNewer": "載入較新的訊息",
+    "returnToLatest": "跳至最新訊息",
     "title": "訊息",
     "fetchError": "無法載入訊息",
     "deleteTitle": "要刪除此訊息嗎？",

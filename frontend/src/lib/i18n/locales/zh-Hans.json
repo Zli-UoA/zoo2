@@ -337,6 +337,8 @@
     "joinToPost": "加入并发言",
     "joinToPostDescription": "加入频道后即可发送消息。",
     "new": "新消息",
+    "loadNewer": "加载较新的消息",
+    "returnToLatest": "跳到最新消息",
     "title": "消息",
     "fetchError": "无法加载消息",
     "deleteTitle": "要删除此消息吗？",
