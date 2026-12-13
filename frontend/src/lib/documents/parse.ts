@@ -74,8 +74,12 @@ function htmlText(value: string) {
         paragraphOpen = true;
         return separator;
       }
-      if (tag === "/p") paragraphOpen = false;
-      return /^(?:br|\/(?:p|div|tr|h[1-6]))$/.test(tag) ? "\n" : "";
+      if (tag === "br") return "\n";
+      if (/^\/(?:p|div|tr|h[1-6])$/.test(tag)) {
+        paragraphOpen = false;
+        return "\n";
+      }
+      return "";
     })
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
@@ -122,11 +126,15 @@ function isHtmlDocument(text: string) {
   let hasLeadingElement = false;
   let hasDocumentEnd = false;
   let hasPairedElement = false;
+  let hasOptionalEndTag = false;
+  let htmlClosed = false;
   for (const token of tokens) {
     const gapIsWhitespace = body.slice(previousEnd, token.index).trim() === "";
     precedingTagsOnly &&= gapIsWhitespace;
     previousEnd = token.index + token[0].length;
-    if (token[0].startsWith("<!--")) {
+    const isComment = token[0].startsWith("<!--");
+    if (htmlClosed && (!isComment || !gapIsWhitespace)) return false;
+    if (isComment) {
       hasDocumentEnd &&= gapIsWhitespace;
       continue;
     }
@@ -134,6 +142,7 @@ function isHtmlDocument(text: string) {
     const tag = token[2]?.toLowerCase() ?? "";
     if (tag.startsWith("/")) {
       const opened = openedTags.has(tag.slice(1));
+      htmlClosed = opened && tag === "/html";
       hasDocumentEnd = opened && (tag === "/html" || hasLeadingElement);
       hasPairedElement ||= hasDocumentEnd;
     } else {
@@ -141,19 +150,19 @@ function isHtmlDocument(text: string) {
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
       // even when the last element's closing tag is omitted.
-      if (
+      hasOptionalEndTag ||=
         hasDoctype &&
         hasPairedElement &&
         gapIsWhitespace &&
-        /^(?:body|p|li|dt|dd|td|th)$/.test(tag)
-      )
-        return true;
+        /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
       // An image-only document can end with a void element and omit its wrapper end tags.
       hasDocumentEnd =
         precedingTagsOnly && tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
     }
   }
-  return hasDocumentEnd && body.slice(previousEnd).trim() === "";
+  const endsWithMarkup = body.slice(previousEnd).trim() === "";
+  if (htmlClosed) return endsWithMarkup;
+  return hasOptionalEndTag || (hasDocumentEnd && endsWithMarkup);
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };

@@ -267,6 +267,9 @@ it.each([
   "<!DOCTYPE html><html>",
   "<!DOCTYPE html> <head> <body> の役割を説明してください。",
   "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
+  "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の <title> を変更してください。",
+  "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の説明",
+  "<html><p>例</p></html> 説明 <!-- 末尾 -->",
   '<html> 属性値に <p title="</html>"> と記載',
   "<html> コメント内に <!-- </html>",
   "<!-- example --> ここに <!doctype html><html><body>説明</body></html> を追加してください",
@@ -309,4 +312,9 @@ it.each([
 it("ignores comment delimiters in attributes and preserves the visible HTML mail text", async () => {
   const body = '<p title="<!--">結果</p><style title="A > B">i{color:red}</style><p>追記</p>';
   expect((await parseMailSection(body, "text/html")).text).toBe("結果\n追記");
+});
+
+it("adds one line break when each container ends with an implicitly closed paragraph", async () => {
+  const body = "<div><p>受付</div><div><p>完了</div>";
+  expect((await parseMailSection(body, "text/html")).text).toBe("受付\n完了");
 });
