@@ -5511,3 +5511,310 @@ async fn an_archived_channel_stops_the_unjoined_delete_of_its_creator_bot() -> a
     assert_eq!(kept[0], json!({"live":true,"audit":0}));
     Ok(())
 }
+
+/// Waits until a request waits on a lock that `holder` holds (or on a waiter of it).
+async fn wait_for_waiter(state: &AppState, holder: &str, what: &str) -> anyhow::Result<()> {
+    for _ in 0..100 {
+        if lock_waiters(state, holder, "%").await? >= 1 {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("{what} never waited on the held lock")
+}
+
+/// A bot's own post in a private channel that was deleted (only the channel row is marked) answers 404 like
+/// any deleted channel, not 403 for the private channel: the channel's state is judged once, under its lock.
+#[tokio::test]
+async fn deleting_a_post_in_a_deleted_private_channel_is_not_found() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, _installation, access, _public, _command) =
+        unjoined_app(&router, &state, &owner, "Deleted private bot").await?;
+    let bot = sql(
+        &state,
+        "SELECT json_build_object('id',bot_user_id)::text FROM apps WHERE id=$1",
+        &[&app_id],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let private = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/channels",&owner,json!({"id":private,"channel_name":format!("p_{}",Uuid::new_v4().simple()),"is_private":true})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) RETURNING '{}'::text",
+        &[&bot, &private],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":private,"content":"in private"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let message = v["data"]["id"].as_str().unwrap().to_owned();
+    sql(
+        &state,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&private],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{message}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let kept = sql(
+        &state,
+        "SELECT json_build_object('live',(SELECT deleted_at IS NULL FROM messages WHERE id=$1),'audit',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.deleted%'))::text",
+        &[&message, &app_id],
+    )
+    .await?;
+    assert_eq!(kept[0], json!({"live":true,"audit":0}));
+    Ok(())
+}
+
+/// Lock waits that end after the state changed answer as a request sent after the change would:
+/// - a post that waits on the last use of an event while the event expires: 403 `APP_CONTEXT_EXPIRED`, not
+///   `APP_CONTEXT_LIMIT`;
+/// - a post and an edit that read an archived channel, then wait on its row while it is unarchived: allowed;
+/// - an edit that waits on its post while another edit advances the revision and the token is revoked: 401,
+///   not 409;
+/// - a revoke of a grant that does not exist, waiting on the rate-limit row while the token is revoked: 401;
+/// - a grant from an expired event in a deleted channel: 404 like the other unjoined writes.
+#[tokio::test]
+async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, installation, access, public, command) =
+        unjoined_app(&router, &state, &owner, "After the wait bot").await?;
+    let mut db = state.db.clone();
+    let spawn = |method: &'static str, path: String, token: String, body: Value| {
+        let router = router.clone();
+        tokio::spawn(async move { req(&router, method, &path, &token, body).await })
+    };
+
+    // The last use of an event, taken while this post waits on the uses row, and the event expires meanwhile.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    for n in 0..2 {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/apps/v1/messages",
+            &access,
+            json!({"channel_id":public,"content":format!("use {n}"),"context":{"event_id":event}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(&mut hold,"UPDATE app_context_uses SET uses=uses+1 WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) RETURNING '{}'::text",&[&installation,&event]).await?;
+    let pending = spawn(
+        "POST",
+        "/api/apps/v1/messages".into(),
+        access.clone(),
+        json!({"channel_id":public,"content":"late","context":{"event_id":event}}),
+    );
+    wait_for_waiter(&state, &holder, "the post").await?;
+    sql(&state,"UPDATE app_deliveries SET first_delivered_at=now()-interval '16 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",&[&installation,&event]).await?;
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(
+        (status, code(&v)),
+        (StatusCode::FORBIDDEN, "APP_CONTEXT_EXPIRED"),
+        "{v}"
+    );
+
+    // Unarchived while the post and the edit wait on the channel row: both use the state after the wait.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"to edit","context":{"event_id":event}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let target = v["data"]["id"].as_str().unwrap().to_owned();
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/apps/v1/messages".to_owned(),
+            json!({"channel_id":public,"content":"after unarchive","context":{"event_id":event}}),
+        ),
+        (
+            "PATCH",
+            format!("/api/apps/v1/messages/{target}"),
+            json!({"content":"edited after unarchive","context":{"event_id":event}}),
+        ),
+    ] {
+        sql(
+            &state,
+            "UPDATE channels SET archive_at=now() WHERE id=$1 RETURNING '{}'::text",
+            &[&public],
+        )
+        .await?;
+        let mut hold = db.transaction().await?;
+        let holder = backend_pid(&mut hold).await?;
+        backend::apps::query(
+            &mut hold,
+            "UPDATE channels SET archive_at=NULL WHERE id=$1 RETURNING '{}'::text",
+            &[&public],
+        )
+        .await?;
+        let pending = spawn(method, path.clone(), access.clone(), body);
+        wait_for_waiter(&state, &holder, method).await?;
+        hold.commit().await?;
+        let (status, v) = pending.await?;
+        assert_eq!(status, StatusCode::OK, "{method} {path}: {v}");
+    }
+
+    // Another edit advances the revision while this edit waits on the post, and the token is revoked meanwhile.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let revision = sql(
+        &state,
+        "SELECT json_build_object('r',revision)::text FROM messages WHERE id=$1",
+        &[&target],
+    )
+    .await?[0]["r"]
+        .as_i64()
+        .unwrap();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
+        &[&target],
+    )
+    .await?;
+    let pending = spawn(
+        "PATCH",
+        format!("/api/apps/v1/messages/{target}"),
+        access.clone(),
+        json!({"content":"stale","revision":revision+1,"context":{"event_id":event}}),
+    );
+    wait_for_waiter(&state, &holder, "the edit").await?;
+    sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&installation]).await?;
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+
+    // A revoke of a grant that does not exist waits on the rate-limit row while the token is revoked.
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    // Both this minute's and the next minute's windows, so a minute boundary cannot skip the wait.
+    backend::apps::query(&mut hold,"INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT $1,w,0 FROM unnest(ARRAY[date_trunc('minute',clock_timestamp()),date_trunc('minute',clock_timestamp())+interval '1 minute']) w ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests RETURNING '{}'::text",&[&installation]).await?;
+    let pending = spawn(
+        "DELETE",
+        format!("/api/apps/v1/post-grants/{}", Uuid::new_v4()),
+        access.clone(),
+        Value::Null,
+    );
+    wait_for_waiter(&state, &holder, "the revoke").await?;
+    sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&installation]).await?;
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+
+    // A grant from an expired event in a deleted channel.
+    let (status, token) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/token"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let access = token["access_token"].as_str().unwrap().to_owned();
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    sql(&state,"UPDATE app_deliveries SET first_delivered_at=now()-interval '16 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",&[&installation,&event]).await?;
+    sql(
+        &state,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    Ok(())
+}
+
+/// The first delivery time of an event (the start of its 15 minutes as a write context) is taken after the
+/// claim gets the installation's dispatch lock, not when its transaction began.
+#[tokio::test]
+async fn the_first_delivery_time_is_taken_after_the_dispatch_lock() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (_app_id, installation, _access, public, command) =
+        unjoined_app(&router, &state, &owner, "Claim time bot").await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/commands/{command}"),
+        &owner,
+        json!({"channel_id":public}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(&mut hold,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{installation}")]).await?;
+    let claim = tokio::spawn({
+        let db = state.db.clone();
+        let installation = installation.clone();
+        async move { backend::apps::delivery::claim(&db, &installation).await }
+    });
+    wait_for_waiter(&state, &holder, "the claim").await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let released = sql(
+        &state,
+        "SELECT json_build_object('at',clock_timestamp())::text",
+        &[],
+    )
+    .await?[0]["at"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hold.commit().await?;
+    let claimed = claim.await??.expect("an event to claim");
+    let row = sql(&state,"SELECT json_build_object('after',first_delivered_at>=$2::timestamptz)::text FROM app_deliveries WHERE id=$1",&[claimed["delivery_id"].as_str().unwrap(),&released]).await?;
+    assert_eq!(
+        row[0],
+        json!({"after":true}),
+        "the first delivery time must not be the claim's start"
+    );
+    Ok(())
+}

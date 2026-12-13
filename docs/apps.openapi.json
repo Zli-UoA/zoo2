@@ -8807,9 +8807,9 @@
           },
           "format": {
             "type": "string",
+            "description": "slack を明示した本文は blocks が必要なので、SlackBlocks の形で送る",
             "enum": [
               "discord",
-              "slack",
               "legacy"
             ]
           }

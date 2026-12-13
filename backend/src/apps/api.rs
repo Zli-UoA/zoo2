@@ -390,8 +390,11 @@ async fn own_live_message(state: &AppState, p: &Principal, id: &str) -> Result<(
     Ok(())
 }
 /// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン）。他人の投稿・無い投稿は
-/// 同じ 404。自分の投稿だけ、投稿・編集と同じ理由で拒否する（暗号化は 403 `E2EE_APPS_FORBIDDEN`、非公開・DM は
-/// 403 `UNJOINED_CHANNEL_UNSUPPORTED`）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+/// 同じ 404。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+///
+/// チャンネルの状態（削除済み 404、暗号化・非公開 403、アーカイブ 400）は、ここでは見ない。削除の処理
+/// （[`m::delete_message_audited`]）がチャンネルの行をロックした後に、投稿・編集と同じ順でまとめて判定する
+/// （ここで非公開を先に返すと、削除済みのチャンネルの 404 に届かない）。
 async fn unjoined_own_message(
     state: &AppState,
     p: &Principal,
@@ -402,19 +405,12 @@ async fn unjoined_own_message(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = query(&mut tx,"SELECT json_build_object('channel',m.channel_id,'encrypted',c.encrypted,'private',c.is_private OR c.is_dm)::text FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
+    let row = query(&mut tx,"SELECT json_build_object('channel',channel_id)::text FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
     let row = row
         .into_iter()
         .next()
         .ok_or_else(super::message_not_found)?;
     tx.commit().await?;
-    // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
-    if row["encrypted"] == true {
-        return Err(crate::routes::e2ee_channels::apps_forbidden());
-    }
-    if row["private"] == true {
-        return Err(super::grants::unsupported_channel());
-    }
     Ok(row["channel"].as_str().unwrap_or_default().to_owned())
 }
 async fn add_reaction(

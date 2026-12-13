@@ -283,7 +283,10 @@ pub async fn authorize(
                 "APP_CONTEXT_LIMIT",
                 "The event context was already used for the maximum number of writes",
             );
-            return token_first(tx, &u.credential_id, &u.installation_id, Err(limit)).await;
+            // 使用回数の行のロックを待つ間にイベントの期限が過ぎた・トークンが失効したときは、待たずに受けたときと
+            // 同じ理由（401・403 APP_CONTEXT_EXPIRED など）を、上限より先に返す。
+            recheck(tx, u, channel, dev).await?;
+            return Err(limit);
         }
         // 使用回数の行のロックを待った後にも、受け付けと同じ判定をやり直す。
         recheck(tx, u, channel, dev).await?;
@@ -537,6 +540,10 @@ async fn create_grant(
         let channel = event["channel"].as_str().unwrap().to_owned();
         // 投稿と同じ順で、チャンネルの行を先にロックする。
         let c = one(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel]).await?;
+        // 削除済みのチャンネルは、イベントの誤り（種類・期限切れ）より先に 404 にする（投稿の verify と同じ順）。
+        if c["deleted"] == true {
+            return Err(not_found());
+        }
         if event["kind"] != true || !event["actor"].is_string() {
             return Err(coded(
                 StatusCode::FORBIDDEN,
@@ -663,30 +670,34 @@ async fn revoke_grant(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let changed = query(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=now() WHERE id=$1 AND installation_id=$2 AND revoked_at IS NULL RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
-    let row =
-        match changed.into_iter().next() {
-            Some(row) => {
-                // 作成の監査（90 日）とグラントの行（取り消しから 30 日）が消えた後も、どのチャンネルへの許可かが
-                // 分かるよう、チャンネルを記録する。
-                let channel = row["channel_id"].as_str().unwrap_or_default().to_owned();
-                audit(
-                    &mut tx,
-                    &p.app_id,
-                    &p.bot_user_id,
-                    &format!("unjoined.grant_revoked grant:{id} channel:{channel}"),
-                )
-                .await?;
-                row
-            }
-            None => one(
+    let row = match changed.into_iter().next() {
+        Some(row) => {
+            // 作成の監査（90 日）とグラントの行（取り消しから 30 日）が消えた後も、どのチャンネルへの許可かが
+            // 分かるよう、チャンネルを記録する。
+            let channel = row["channel_id"].as_str().unwrap_or_default().to_owned();
+            audit(
+                &mut tx,
+                &p.app_id,
+                &p.bot_user_id,
+                &format!("unjoined.grant_revoked grant:{id} channel:{channel}"),
+            )
+            .await?;
+            row
+        }
+        None => {
+            let found = one(
                 &mut tx,
                 &format!(
                     "SELECT {GRANT_JSON} FROM app_post_grants WHERE id=$1 AND installation_id=$2"
                 ),
                 &[&id, &p.installation_id],
             )
-            .await?,
-        };
+            .await;
+            // 対象の無い取り消しでも、受け付けの後（レート制限の行を待つ間など）に失効したトークンには、
+            // 404 より先に 401 を返す。
+            token_first(&mut tx, &p.credential_id, &p.installation_id, found).await?
+        }
+    };
     // 最後の文（取り消しの UPDATE は行のロックを、監査の INSERT は外部キーの検査を待ちうる）の後、コミットの前に、
     // トークンを確かめ直す。失効していれば取り消さない（ロールバックして 401）。
     require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;

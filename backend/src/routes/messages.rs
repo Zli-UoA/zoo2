@@ -717,6 +717,9 @@ pub(crate) async fn create_message_impl(
 
     // プライベートチャンネル、Bot、またはゲストの場合、チャンネルに所属していなければ 404 で存在を隠蔽
     // （他人の UUID の存在漏洩防止のため冪等性チェックおよびアーカイブ確認より前に検証）
+    // 参加していないチャンネルへの App の投稿は、アーカイブを verify がロックした行で判定する（上の読み取りの後に
+    // アーカイブが解除されていれば、解除後の状態で判定する）。
+    let mut unjoined_verified = false;
     if channel.is_private || bot_actor || guest_actor || payload.mcp_app_name.is_some() {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -745,6 +748,7 @@ pub(crate) async fn create_message_impl(
                     )
                     .await?;
                     check.commit().await?;
+                    unjoined_verified = true;
                 }
                 _ => {
                     return Err(AppError::NotFound(format!(
@@ -756,7 +760,7 @@ pub(crate) async fn create_message_impl(
         }
     }
 
-    if channel.archive_at.is_some() {
+    if !unjoined_verified && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot post message to an archived channel".into(),
         ));
@@ -1051,7 +1055,8 @@ pub(crate) async fn create_message_impl(
         }
     }
 
-    if channel.archive_at.is_some() {
+    // 参加していないチャンネルへの App の投稿は、authorize がロックしたチャンネルの行でアーカイブを判定した。
+    if !unjoined_checked && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot post message to an archived channel".into(),
         ));
@@ -1553,16 +1558,16 @@ pub(crate) async fn update_message(
             &[&id],
         )
         .await?;
+        // 行の有無にかかわらず、ロックを待つ間のトークンの失効（401）を、削除済みの 404 や、待つ間に別の編集が
+        // 進めた revision との競合（409）より先に返す。コミットの前の確かめ直しも残す。
+        crate::apps::grants::require_live_token(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+        )
+        .await?;
         if live.is_empty() {
-            // 削除済みの 404 より先に、ロックを待つ間のトークンの失効（401）を返す。
-            let gone = AppError::NotFound(format!("Message not found: {id}"));
-            return crate::apps::grants::token_first(
-                &mut tx,
-                &unjoined.credential_id,
-                &unjoined.installation_id,
-                Err(gone),
-            )
-            .await;
+            return Err(AppError::NotFound(format!("Message not found: {id}")));
         }
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
@@ -1602,7 +1607,9 @@ pub(crate) async fn update_message(
         ));
     }
 
-    if channel.archive_at.is_some() {
+    // 参加していないチャンネルの編集は、authorize がロックしたチャンネルの行でアーカイブを判定した（最初の読み取りの
+    // 後にアーカイブが解除されていれば、解除後の状態で認可している）。
+    if payload.app_unjoined.is_none() && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot edit message in an archived channel".into(),
         ));
