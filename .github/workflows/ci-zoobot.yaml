@@ -10,6 +10,8 @@ on:
       - "crates/zoo-components/**"
       # 統合テストは実際の backend の App API（トークン・WebSocket・配信と ACK）に対して行う。
       - "backend/src/apps/**"
+      # 一斉通知を止める位置を、Zoo のメンションの規則と突き合わせるテストがある（render.rs）。
+      - "backend/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
       - ".github/workflows/ci-zoobot.yaml"
@@ -21,6 +23,7 @@ on:
       - "crates/zoo-app-sdk/**"
       - "crates/zoo-components/**"
       - "backend/src/apps/**"
+      - "backend/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
       - ".github/workflows/ci-zoobot.yaml"

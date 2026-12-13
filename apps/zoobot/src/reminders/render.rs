@@ -177,26 +177,39 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
     text
 }
 
-/// `@channel`・`@here`（大文字小文字を問わない）の `@` の後ろに WORD JOINER（U+2060）を入れ、Zoo の
-/// メンション（`@` の直後の英数字）として読まれないようにする。見た目は変わらない。
+/// `@` の直前がメンションの始まりとして読まれる文字か。Zoo の `backend/src/notifications.rs` の
+/// `is_mention_boundary` と同じ規則（空白・開き括弧・引用符・`。`・`、`）。行頭も始まりとして読む。英数字・`/`・
+/// `.` などの直後（メールアドレスや URL の途中）は、Zoo はメンションとして読まない。
+fn is_mention_boundary(prev: char) -> bool {
+    prev.is_whitespace()
+        || matches!(
+            prev,
+            '(' | '[' | '{' | '<' | '（' | '「' | '『' | '"' | '\'' | '。' | '、'
+        )
+}
+
+/// Zoo が一斉通知として読む `@channel`・`@here`（大文字小文字を問わない）だけ、`@` の後ろに WORD JOINER
+/// （U+2060）を入れ、メンションとして読まれないようにする。見た目は変わらない。Zoo がメンションとして読まない
+/// 位置（URL のパスの中など、`@` の直前が区切りでない）は書き換えない（リンク先を変えない）。
 pub fn quiet_broadcasts(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find('@') {
-        out.push_str(&rest[..=i]);
-        rest = &rest[i + 1..];
-        let word: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-            .collect();
-        // Zoo（`backend/src/notifications.rs`）と同じく、末尾の句読点だけを外して比べる。名前に使える文字のうち
-        // 句読点は `.` だけで、`-`・`_` は外さない（`@here_`・`@channel-` は利用者へのメンション）。
-        let word = word.trim_end_matches('.');
-        if word.eq_ignore_ascii_case("channel") || word.eq_ignore_ascii_case("here") {
-            out.push('\u{2060}');
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        out.push(c);
+        if c == '@' && prev.is_none_or(is_mention_boundary) {
+            let word: String = text[i + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            // Zoo と同じく、末尾の句読点だけを外して比べる。名前に使える文字のうち句読点は `.` だけで、
+            // `-`・`_` は外さない（`@here_`・`@channel-` は利用者へのメンション）。
+            let word = word.trim_end_matches('.');
+            if word.eq_ignore_ascii_case("channel") || word.eq_ignore_ascii_case("here") {
+                out.push('\u{2060}');
+            }
         }
+        prev = Some(c);
     }
-    out.push_str(rest);
     out
 }
 
@@ -408,8 +421,8 @@ mod tests {
     #[test]
     fn quiets_channel_wide_mentions_only() {
         assert_eq!(
-            super::quiet_broadcasts("@channel と @HERE. と @alice、a@here"),
-            "@\u{2060}channel と @\u{2060}HERE. と @alice、a@\u{2060}here"
+            super::quiet_broadcasts("@channel と @HERE. と @alice、@here"),
+            "@\u{2060}channel と @\u{2060}HERE. と @alice、@\u{2060}here"
         );
         assert_eq!(super::quiet_broadcasts("@channels @"), "@channels @");
         // `-`・`_` で終わる名前は利用者（Zoo は外さない）。末尾の `.` は句読点として外す。
@@ -418,6 +431,89 @@ mod tests {
             "@here_ @channel- @here__"
         );
         assert_eq!(super::quiet_broadcasts("@here."), "@\u{2060}here.");
+    }
+
+    /// Zoo がメンションとして読まない位置（`@` の直前が区切りでない）は書き換えない。URL のパス・
+    /// メールアドレス・語の途中。読む位置（行頭・空白・括弧・引用符・句読点の後）では一斉通知を止める。
+    #[test]
+    fn quiets_only_where_zoo_reads_a_mention() {
+        for kept in [
+            "https://example.com/users/@here/profile",
+            "https://example.com/@channel",
+            "a@here",
+            "mail: team@channel.example",
+            "x_@here x-@here x.@here x@@here",
+            "@alice@here",
+            "…@here ・@here ！@here",
+        ] {
+            assert_eq!(super::quiet_broadcasts(kept), kept, "{kept}");
+        }
+        for (input, quieted) in [
+            ("@here", "@\u{2060}here"),
+            ("見て @channel", "見て @\u{2060}channel"),
+            ("改行\n@here", "改行\n@\u{2060}here"),
+            (
+                "(@here) [@here] {@here} <@here>",
+                "(@\u{2060}here) [@\u{2060}here] {@\u{2060}here} <@\u{2060}here>",
+            ),
+            (
+                "（@here）「@here」『@here』",
+                "（@\u{2060}here）「@\u{2060}here」『@\u{2060}here』",
+            ),
+            ("\"@here\" '@here'", "\"@\u{2060}here\" '@\u{2060}here'"),
+            (
+                "終わり。@here、@channel",
+                "終わり。@\u{2060}here、@\u{2060}channel",
+            ),
+            (
+                "https://example.com/@here を見て @here",
+                "https://example.com/@here を見て @\u{2060}here",
+            ),
+        ] {
+            assert_eq!(super::quiet_broadcasts(input), quieted, "{input}");
+        }
+    }
+
+    /// 区切りの規則を Zoo（`backend/src/notifications.rs` の `is_mention_boundary`）と突き合わせる。Zoo の
+    /// 規則が変わったら、このテストが落ちる（同じ規則に直す）。
+    #[test]
+    fn mention_boundaries_match_zoo() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../backend/src/notifications.rs"
+        );
+        let source = std::fs::read_to_string(path).expect("backend/src/notifications.rs");
+        let start = source
+            .find("pub fn is_mention_boundary(prev: char) -> bool {")
+            .expect("is_mention_boundary");
+        let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("prev.is_whitespace()"), "{body}");
+        // `'x'` の形の文字（`'\''` を含む）を取り出す。
+        let mut zoo = Vec::new();
+        let chars: Vec<char> = body.chars().collect();
+        let mut i = 0;
+        while i + 2 < chars.len() {
+            if chars[i] == '\'' && chars[i + 1] == '\\' && chars.get(i + 3) == Some(&'\'') {
+                zoo.push(chars[i + 2]);
+                i += 4;
+            } else if chars[i] == '\'' && chars[i + 2] == '\'' {
+                zoo.push(chars[i + 1]);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(zoo.len() >= 11, "{zoo:?}");
+        let mut candidates: Vec<char> = (0x20u8..0x7f).map(char::from).collect();
+        candidates.extend("\t\n\u{3000}（）「」『』【】。、！？・…＠／：".chars());
+        candidates.extend(zoo.iter().copied());
+        for c in candidates {
+            assert_eq!(
+                super::is_mention_boundary(c),
+                c.is_whitespace() || zoo.contains(&c),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]
