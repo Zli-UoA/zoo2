@@ -21,7 +21,7 @@ pub const HELP: &str = "\
 - `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
 - `/remind list` … 一覧（番号付き。長いときは `/remind list 2` で続き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
-- `/remind snooze 3 30分後` … 次の 1 回だけずらす
+- `/remind snooze 3 30分後` … その日時にもう一度知らせる（元の予定はそのまま。完了済みなら 1 回だけ戻す）
 - `/remind tz Asia/Tokyo` … タイムゾーンを決める（`/remind tz reset` で端末に合わせる）
 - `/remind block @alice` / `/remind unblock @alice` … その人からのリマインダーを止める・戻す
 日時の書き方: 「20分後」「明日 9時」「12/25 15:00」「毎日 18時」「平日 9時」「毎月末」「in 2 hours」「every monday at 10am」";
@@ -243,6 +243,19 @@ pub fn zoo_refusal(status: Option<u16>, code: Option<&str>) -> &'static str {
         (_, Some(409)) => "同じメッセージが消されたため、投稿し直せません",
         (_, Some(400 | 410 | 422)) => REJECTED,
         _ => UNREACHED,
+    }
+}
+
+/// スヌーズ（コマンド）の返事。スヌーズは予定をずらさず 1 回を足すので、規則どおりの次回（`original`）が
+/// あれば、それもそのまま届くと書く。
+pub fn snoozed(number: u32, at: &Zoned, original: Option<&Zoned>) -> String {
+    match original {
+        Some(original) => format!(
+            "💤 #{number} を {} にもう一度知らせます。元の予定（{}）もそのまま届きます。",
+            format_full(at),
+            format_full(original)
+        ),
+        None => format!("💤 #{number} を {} にもう一度知らせます。", format_full(at)),
     }
 }
 
@@ -630,6 +643,29 @@ mod tests {
         for unsure in [false, true] {
             assert!(super::failure_notice(TargetKind::SelfDm, 3, unsure, None, None).is_none());
         }
+    }
+
+    /// スヌーズは予定をずらさず 1 回を足す（有効なものは規則どおりの次回も届く）。ヘルプと返事も、ずらすとは書かない。
+    #[test]
+    fn snooze_texts_say_the_original_schedule_stays() {
+        assert!(!HELP.contains("ずらす"), "{HELP}");
+        assert!(
+            HELP.contains("もう一度知らせる（元の予定はそのまま"),
+            "{HELP}"
+        );
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let at: Timestamp = "2026-12-14T01:20:00Z".parse().unwrap();
+        let original: Timestamp = "2026-12-14T01:00:00Z".parse().unwrap();
+        let text = super::snoozed(
+            3,
+            &at.to_zoned(tz.clone()),
+            Some(&original.to_zoned(tz.clone())),
+        );
+        assert!(text.contains("もう一度知らせます"), "{text}");
+        assert!(text.contains("元の予定"), "{text}");
+        assert!(text.contains("10:00"), "{text}");
+        let text = super::snoozed(3, &at.to_zoned(tz), None);
+        assert!(!text.contains("元の予定"), "{text}");
     }
 
     #[test]

@@ -272,7 +272,7 @@ async fn claimed_fires_are_leased_retried_and_finished() {
     // 再試行は時間をおく。
     assert!(
         !store
-            .fire_failed(&fires[0], "500", Some(0), None, false)
+            .fire_failed(&fires[0], "500", Some(0), None, false, false)
             .await
             .unwrap()
     );
@@ -296,7 +296,7 @@ async fn claimed_fires_are_leased_retried_and_finished() {
     let fires = store.claim_fires(10).await.unwrap();
     assert!(
         store
-            .fire_failed(&fires[0], "403", None, None, false)
+            .fire_failed(&fires[0], "403", None, None, false, false)
             .await
             .unwrap()
     );
@@ -1146,7 +1146,7 @@ async fn blocking_cancels_fires_waiting_for_a_retry() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     store
-        .fire_failed(&fires[0], "500", Some(0), None, false)
+        .fire_failed(&fires[0], "500", Some(0), None, false, false)
         .await
         .unwrap();
     assert!(store.block("bob", "alice", &limits).await.unwrap());
@@ -1647,7 +1647,7 @@ async fn completing_cancels_fires_waiting_for_a_retry() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     store
-        .fire_failed(&fires[0], "500", Some(0), None, false)
+        .fire_failed(&fires[0], "500", Some(0), None, false, false)
         .await
         .unwrap();
     assert!(store.complete(r.id).await.unwrap());
@@ -2727,6 +2727,7 @@ async fn failure_notices_are_sent_after_a_restart() {
                 None,
                 Some("⚠️ リマインダー #1: 止めました"),
                 false,
+                false
             )
             .await
             .unwrap()
@@ -2753,6 +2754,7 @@ async fn three_unsent_notices(store: &ReminderStore) {
                     "403",
                     None,
                     Some("⚠️ リマインダー: 止めました"),
+                    false,
                     false
                 )
                 .await
@@ -3420,4 +3422,143 @@ async fn give_ups_after_recorded_attempts_say_the_fire_was_not_delivered() {
         "{}",
         notices[0]
     );
+}
+
+/// 応答を 300 ミリ秒だけ待つ App（Zoo が保存した後に応答が途切れたのと同じく、送った後に答えを読めない）。
+fn impatient_app(uri: &str) -> ZooApp {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    ZooApp::builder(uri.to_owned(), Credentials::new("a", "r"))
+        .http_client(http)
+        .build()
+        .unwrap()
+}
+
+/// 試行済み `tried` 回（結果はすべて記録済み）で、投稿先の DM も決まっているメンバー宛ての発火を作る。
+async fn fire_tried(store: &ReminderStore, tried: i32) -> Uuid {
+    let r = to_bob(past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE reminder_fires SET attempts = $1, leases = $1, channel_id = 'dm-alice'")
+        .bind(tried)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    r.id
+}
+
+const LOST_WORDS: [&str; 6] = [
+    "届きませんでした",
+    "届けられませんでした",
+    "届かなかった",
+    "届いていません",
+    "投稿できなかった",
+    "受け付けませんでした",
+];
+
+fn assert_not_claimed_lost(notice: &str) {
+    assert!(
+        notice.contains("届いたか確かめられませんでした"),
+        "{notice}"
+    );
+    for word in LOST_WORDS {
+        assert!(!notice.contains(word), "{word}: {notice}");
+    }
+}
+
+/// 9 回の 503 はすべて記録済みで、10 回目は本文の POST を送った後に応答が途切れた（Zoo は保存したかもしれない）。
+/// あきらめても、届かなかったと言い切らない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn lost_responses_on_the_last_attempt_do_not_claim_the_fire_was_lost() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo_after(Duration::from_secs(3)))
+        .mount(&server)
+        .await;
+    let app = impatient_app(&server.uri());
+    let bot = reminders(store.clone());
+    let id = fire_tried(&store, 9).await;
+    let fires = store.claim_fires(10).await.unwrap();
+    assert!(!fires[0].unsure);
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, id).await, "failed");
+    let notices = notice_contents(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert_not_claimed_lost(&notices[0]);
+}
+
+/// 9 回目に応答が途切れ（再試行）、10 回目は 503。届いた可能性は次の試行に引き継ぎ、後の答えで言い切らない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn lost_responses_are_remembered_by_later_attempts() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo_after(Duration::from_secs(3)))
+        .up_to_n_times(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "x" })))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let app = impatient_app(&server.uri());
+    let bot = reminders(store.clone());
+    let id = fire_tried(&store, 8).await;
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, id).await, "pending");
+    sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires[0].attempts, 9);
+    assert!(fires[0].unsure);
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, id).await, "failed");
+    let notices = notice_contents(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert_not_claimed_lost(&notices[0]);
+}
+
+/// 接続そのものができなかった（拒否）なら、本文は送っていないので、これまでどおり言い切る。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn refused_connections_on_the_last_attempt_still_say_the_fire_was_not_delivered() {
+    let store = store().await;
+    // 使っていないポート（閉じたので接続は拒否される）。
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let app = impatient_app(&uri);
+    let bot = reminders(store.clone());
+    let id = fire_tried(&store, 9).await;
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, id).await, "failed");
+    let notices = notice_contents(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains("相手に届けられませんでした"),
+        "{}",
+        notices[0]
+    );
+}
+
+/// 本文を受け取って保存したことにするが、答えは `delay` の後（それまでに App が待つのをやめる）。
+fn echo_after(delay: Duration) -> impl Fn(&Request) -> ResponseTemplate {
+    move |request| echo(request).set_delay(delay)
 }

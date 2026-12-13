@@ -458,7 +458,9 @@ impl Reminders {
                         match store.snooze(r.id, at.timestamp(), &self.settings.limits).await? {
                             Snoozed::Snoozed => {
                                 self.wake.notify_one();
-                                let mut text = format!("💤 #{number} を {} に知らせます。", model::format_full(&at));
+                                // 有効なものは、規則どおりの次回も変えずに届く（スヌーズは 1 回を足す）。
+                                let original = r.next_fire_at.map(|t| t.to_zoned(zone.tz.clone()));
+                                let mut text = render::snoozed(number, &at, original.as_ref());
                                 if zone.defaulted {
                                     text.push('\n');
                                     text.push_str(&render::default_time_zone_notice(&zone.name));

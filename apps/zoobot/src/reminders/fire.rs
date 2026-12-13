@@ -286,6 +286,7 @@ pub async fn post_while(
                         Some(backoff_seconds(fire.attempts + 1)),
                         None,
                         true,
+                        false,
                     )
                     .await?;
                 metrics.reminder_fires.with_label_values(&["retry"]).inc();
@@ -299,7 +300,15 @@ pub async fn post_while(
                 metrics.reminder_fire_delay.observe(delay);
             }
         }
-        Err(Delivery::Post(error)) => {
+        Err(delivery @ (Delivery::Post(_) | Delivery::Body(_))) => {
+            // 本文の POST を送った後に答えを読めなかった（届いたかもしれない）か。
+            let (error, maybe_posted) = match delivery {
+                Delivery::Body(error) => {
+                    let maybe = maybe_posted(&error);
+                    (HandleError::from(error), maybe)
+                }
+                Delivery::Post(error) | Delivery::Buttons(error) => (error, false),
+            };
             let (reason, retry) = match classify(&error) {
                 Failure::Retry(reason) if halted(stop, connected) => {
                     tracing::info!(
@@ -317,9 +326,12 @@ pub async fn post_while(
                 HandleError::Zoo(e) => (e.status(), e.api().and_then(|a| a.code())),
                 HandleError::Db(_) => (None, None),
             };
-            let notice = render::failure_notice(fire.kind, fire.number, fire.unsure, status, code);
+            // 前の試行かこの試行で届いた可能性があるなら、届かなかったと言い切らない。再試行するなら、
+            // 届いた可能性を同じ更新で残す（後の試行の答えで言い切らない）。
+            let unsure = fire.unsure || maybe_posted;
+            let notice = render::failure_notice(fire.kind, fire.number, unsure, status, code);
             let failed = store
-                .fire_failed(fire, &reason, retry, notice.as_deref(), false)
+                .fire_failed(fire, &reason, retry, notice.as_deref(), false, maybe_posted)
                 .await?;
             tracing::warn!(
                 reminder_id = %fire.reminder_id,
@@ -343,8 +355,10 @@ pub async fn post_while(
 
 /// 発火を届けられなかった理由。
 enum Delivery {
-    /// 本文を投稿できなかった。
+    /// 本文の投稿の前（DM を開く・DB）で失敗した。本文は送っていない。
     Post(HandleError),
+    /// 本文の POST が失敗した。答えを読めなかったなら、Zoo が保存した可能性がある（[`maybe_posted`]）。
+    Body(SdkError),
     /// 本文は投稿したが、ボタンを一時的な失敗で付けられなかった（永続的な拒否は `show_components` が済ませる）。
     Buttons(HandleError),
 }
@@ -352,6 +366,23 @@ enum Delivery {
 impl<E: Into<HandleError>> From<E> for Delivery {
     fn from(error: E) -> Self {
         Delivery::Post(error.into())
+    }
+}
+
+/// 本文の POST の失敗のうち、Zoo が保存した可能性を消せないもの（安全側に倒す）。
+///
+/// - 接続できた後の通信の失敗（応答の途切れ・時間切れ・本文の読み取りの失敗）: 送った後かもしれない。
+///   接続そのものの失敗（拒否・DNS・TLS。`is_connect`）だけは、送っていないと言える。
+/// - 2xx の応答の JSON を読めなかった（`Decode`）: 保存された。
+/// - 500・502・504: Zoo の処理の後に、Zoo か前段のプロキシーが失敗を返したかもしれない。
+///
+/// 4xx・429・503 の答え、401・429 の再試行の使い切り、資格情報の更新の失敗は、保存していないと言える。
+fn maybe_posted(error: &SdkError) -> bool {
+    match error {
+        SdkError::Http(error) => !error.is_connect(),
+        SdkError::Decode(_) => true,
+        SdkError::Api(_) => matches!(error.status(), Some(500 | 502 | 504)),
+        _ => false,
     }
 }
 
@@ -377,13 +408,13 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
                     .await?;
                 match current {
                     Some(grant) if Some(&grant) != fire.post_grant_id.as_ref() => {
-                        post(Some(&grant)).await?;
+                        post(Some(&grant)).await.map_err(Delivery::Body)?;
                         Ok(())
                     }
-                    _ => Err(error.into()),
+                    _ => Err(Delivery::Body(error)),
                 }
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(Delivery::Body(error)),
         };
     }
     let store = reminders.store();
@@ -416,16 +447,17 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         Err(error) if matches!(error.status(), Some(403 | 404)) => {
             // 保存した DM が使えない（App の無効化と再承認で変わったなど）。開き直して 1 回だけ試す。
             let Some(reopened) = reminders.reopen_dm(app, user, &channel).await? else {
-                return Err(error.into());
+                return Err(Delivery::Body(error));
             };
             let moved = Uuid::new_v5(&fire.message_id, reopened.as_bytes());
             store.move_fire_channel(fire, &reopened, moved).await?;
             let moved = moved.to_string();
             app.post_message(PostMessage::new(&reopened, &fire.content).with_id(&moved))
-                .await?;
+                .await
+                .map_err(Delivery::Body)?;
             moved
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(Delivery::Body(error)),
     };
     // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
     store

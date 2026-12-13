@@ -203,8 +203,8 @@ pub struct Fire {
     /// 本文は投稿できた（ボタンを付けることだけが残っている）。
     pub body_posted: bool,
     pub attempts: i32,
-    /// 前の試行の結果を記録できなかった（取り出した回数が、結果を記録した試行の数を上回る）。その試行で本文が
-    /// 届いた可能性を消せない。
+    /// 前の試行の結果を記録できなかった（取り出した回数が、結果を記録した試行の数を上回る）か、前の試行の
+    /// 本文の POST の答えを読めなかった（`maybe_posted`）。その試行で本文が届いた可能性を消せない。
     pub unsure: bool,
     pub kind: TargetKind,
     pub creator_id: String,
@@ -1085,7 +1085,7 @@ impl ReminderStore {
             "AND g.channel_id = r.target_channel_id WHERE f.reminder_id = c.reminder_id AND f.fire_at = c.fire_at AND r.id = f.reminder_id ",
             "RETURNING f.reminder_id, ",
             us!("f.fire_at"),
-            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.body_posted_at IS NOT NULL AS body_posted, f.attempts, f.leases > f.attempts + 1 AS unsure, r.target_kind, r.creator_id, ",
+            " AS fire_us, f.message_id, f.channel_id, f.rendered_content, f.body_posted_at IS NOT NULL AS body_posted, f.attempts, (f.maybe_posted OR f.leases > f.attempts + 1) AS unsure, r.target_kind, r.creator_id, ",
             "r.target_user_id, r.target_channel_id, g.grant_id AS post_grant_id, r.number, r.status"
         ))
         .bind(batch)
@@ -1249,13 +1249,14 @@ impl ReminderStore {
         retry_in: Option<i64>,
         notice: Option<&str>,
         body_posted: bool,
+        maybe_posted: bool,
     ) -> Result<bool, sqlx::Error> {
         let error: String = error.chars().take(200).collect();
         let give_up = retry_in.is_none() || fire.attempts + 1 >= MAX_ATTEMPTS;
         if !give_up {
             sqlx::query(concat!(
                 "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3, \
-                 body_posted_at = coalesce(body_posted_at, CASE WHEN $5 THEN now() END) \
+                 body_posted_at = coalesce(body_posted_at, CASE WHEN $5 THEN now() END), maybe_posted = maybe_posted OR $6 \
                  WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
                 ts!("$2")
             ))
@@ -1264,6 +1265,7 @@ impl ReminderStore {
             .bind(&error)
             .bind(retry_in.unwrap_or(60) as i32)
             .bind(body_posted)
+            .bind(maybe_posted)
             .execute(&self.pool)
             .await?;
             return Ok(false);
