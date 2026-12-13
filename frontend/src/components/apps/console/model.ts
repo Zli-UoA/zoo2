@@ -14,7 +14,17 @@ export type AppManifest = {
   link_domains: string[];
   functions: string[];
   user_connections: boolean;
+  /** Where commands, shortcuts and component actions are accepted (`Manifest.command_availability`). */
+  command_availability: CommandAvailability;
 };
+
+export type CommandAvailability = "joined" | "workspace";
+
+/** Lets an app receive events addressed to it in channels its bot has not joined (docs/apps.md). */
+export const ADDRESSED_SCOPE = "messages:read.addressed";
+
+/** Lets an app post in public channels its bot has not joined, in reply to people's actions (docs/apps.md). */
+export const UNJOINED_SCOPE = "messages:write.unjoined";
 
 export type AppStatus = "draft" | "pending" | "installed" | "disabled";
 
@@ -62,6 +72,8 @@ export type EventCatalog = {
 export const APP_SCOPES = [
   "messages:read",
   "messages:write",
+  "messages:read.addressed",
+  "messages:write.unjoined",
   "reactions:write",
   "channels:read",
   "channels:manage",
@@ -138,6 +150,7 @@ export function normalizeManifest(value: Partial<AppManifest> = {}): AppManifest
     link_domains: value.link_domains ?? [],
     functions: value.functions ?? [],
     user_connections: value.user_connections ?? false,
+    command_availability: value.command_availability === "workspace" ? "workspace" : "joined",
   };
 }
 
@@ -152,6 +165,9 @@ export function draftFromDetail(detail: AppDetail): AppDraft {
 }
 
 export function saveBody(draft: AppDraft, saved: AppDraft, expectedUpdatedAt: string) {
+  // The server omits the default `joined` when it stores the manifest; leave it out here as well so a
+  // backend that predates the field (rolling deploys) still accepts the save.
+  const { command_availability, ...manifest } = draft.manifest;
   return {
     name: draft.name.trim(),
     description: draft.description,
@@ -162,7 +178,8 @@ export function saveBody(draft: AppDraft, saved: AppDraft, expectedUpdatedAt: st
         ? draft.bot_username.trim()
         : null,
     manifest: {
-      ...draft.manifest,
+      ...manifest,
+      ...(command_availability === "workspace" ? { command_availability } : {}),
       event_url: draft.manifest.event_url?.trim() || null,
     },
     expected_updated_at: expectedUpdatedAt,
@@ -218,6 +235,7 @@ const manifestSection: Record<keyof AppManifest, ConsoleSection> = {
   message_shortcuts: "interactivity",
   link_domains: "interactivity",
   functions: "interactivity",
+  command_availability: "interactivity",
   dm_enabled: "home",
   notification_only: "manifest",
 };
@@ -271,9 +289,10 @@ export function eventsNeedingScope(
  * Scopes that settings other than event subscriptions require, with the settings that need
  * each one. Mirrors `Manifest::validate()` in backend/src/apps/mod.rs.
  */
-export function settingScopes(manifest: AppManifest): Record<string, (keyof AppManifest)[]> {
-  const needs: Record<string, (keyof AppManifest)[]> = {};
-  const add = (scope: string, setting: keyof AppManifest) => {
+export function settingScopes(manifest: AppManifest): Record<string, string[]> {
+  const needs: Record<string, string[]> = {};
+  // `setting` is a manifest field, or a scope that depends on another scope.
+  const add = (scope: string, setting: keyof AppManifest | string) => {
     needs[scope] = [...(needs[scope] ?? []), setting];
   };
   if (manifest.functions.length > 0) add("functions:execute", "functions");
@@ -283,6 +302,8 @@ export function settingScopes(manifest: AppManifest): Record<string, (keyof AppM
     add("messages:read", "dm_enabled");
     add("dm:write", "dm_enabled");
   }
+  if (manifest.command_availability === "workspace") add(ADDRESSED_SCOPE, "command_availability");
+  if (manifest.scopes.includes(UNJOINED_SCOPE)) add("messages:write", UNJOINED_SCOPE);
   return needs;
 }
 
@@ -332,6 +353,7 @@ const manifestFieldChecks: Record<keyof AppManifest, (value: unknown) => boolean
   link_domains: isStringList,
   functions: isStringList,
   user_connections: (value) => typeof value === "boolean",
+  command_availability: (value) => value === "joined" || value === "workspace",
 };
 
 /** Checks each field at runtime, because the sections read the draft as a typed `AppManifest`. */
@@ -360,4 +382,19 @@ export function revisionChanges(
 ) {
   if (!previous) return [];
   return changedManifestKeys(normalizeManifest(previous), normalizeManifest(next));
+}
+
+/**
+ * Settings in an approved or pending manifest that widen where the app works beyond its bot's channels
+ * (what it receives and where it posts); the approval view warns about each.
+ */
+export type ApprovalWarning = "addressed" | "workspaceCommands" | "unjoined";
+
+export function approvalWarnings(manifest: Partial<AppManifest>): ApprovalWarning[] {
+  const normalized = normalizeManifest(manifest);
+  const warnings: ApprovalWarning[] = [];
+  if (normalized.scopes.includes(ADDRESSED_SCOPE)) warnings.push("addressed");
+  if (normalized.command_availability === "workspace") warnings.push("workspaceCommands");
+  if (normalized.scopes.includes(UNJOINED_SCOPE)) warnings.push("unjoined");
+  return warnings;
 }

@@ -41,6 +41,7 @@ Compose for Android に廃止予定はなく、開発・検証・配布を継続
 | `sdk/` | App・Bot 向け TypeScript SDK（`@zoo/app-sdk`） | [sdk/README.md](sdk/README.md) |
 | `apps/github-bot/` | GitHub のコメント・状態変更を Zoo に通知する外部 Bot | [GitHub 通知 Bot](apps/github-bot/README.md) |
 | `apps/mcp/` | MCP クライアントから Zoo を読み書きするサーバー | [Zoo2 MCP サーバー](apps/mcp/README.md) |
+| `apps/zoobot/` | ワークスペース標準 App（zoobot）。Zoo へ WebSocket で接続する Rust の外部 App（骨組み） | [zoobot](apps/zoobot/README.md) |
 | `infra/` | Docker Compose・PostgreSQL・ElectricSQL・Atlas migration・nginx / Traefik | [infra/README.md](infra/README.md) |
 | `docs/` | 開発手順・機能仕様・設計基準・DB ER 図・運用手順 | [ドキュメント索引](#ドキュメント索引) |
 

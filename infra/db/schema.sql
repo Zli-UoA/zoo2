@@ -218,7 +218,7 @@ CREATE INDEX idx_messages_thread_channel_archived ON messages (channel_id, threa
 CREATE INDEX idx_messages_thread_idle ON messages (thread_activity_at, id)
   WHERE deleted_at IS NULL AND thread_archive_at IS NULL AND thread_activity_at IS NOT NULL;
 CREATE INDEX idx_message_reactions_message_id ON message_reactions (message_id);
--- display_scope_targets が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
+-- display_scope_batch が user_id 単位で message_id>cursor を引くための複合索引（user_id 単独の検索・外部キーの参照もこの索引で足りる）。
 CREATE INDEX message_reactions_user_message ON message_reactions (user_id, message_id);
 
 CREATE TABLE notifications (
@@ -318,6 +318,10 @@ CREATE TABLE channel_read_states (
 );
 
 CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
+  WHERE parent_id IS NULL AND deleted_at IS NULL;
+
+-- 通常チャンネルの履歴は、返信と削除済み投稿を除いて複合カーソルで読む。
+CREATE INDEX idx_messages_root_history ON messages (channel_id, created_at DESC, id DESC)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
 
 -- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
@@ -577,8 +581,12 @@ BEGIN
  END LOOP;
  END LOOP; RETURN NULL;
 END $$;
+-- `:@username:` はアカウント絵文字（docs/account-emojis.md）で、メンションではない。通知の extract_mentions と同じく、
+-- `@` の直前のコロンを区切りと認めない。宛先は表示（client-types/src/mfm.rs の mention、translate.rs の mention_len）と
+-- 同じく、英数字と `._-@` の続く限りを 1 つとし、末尾の `.` と `@` を除いたものがユーザー名と一致するときだけ
+-- メンションとみなす（`@name@host` はリモートアカウント宛てで、ローカルの `name` には当たらない）。
 CREATE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
- SELECT content ~ ('(^|[^[:alnum:]_.@-])@' || replace(username,'.','[.]') || '($|[^[:alnum:]_.-]|[.]+($|[[:space:]]))')
+ SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '[.@]*($|[^[:alnum:]_.@-])')
 $$;
 CREATE TRIGGER app_special_message_events AFTER INSERT ON messages FOR EACH ROW EXECUTE FUNCTION enqueue_app_special_message();
 CREATE FUNCTION enqueue_app_file() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -903,6 +911,13 @@ ALTER TABLE app_deliveries ADD COLUMN required_scope text;
 ALTER TABLE app_deliveries ADD COLUMN subject_user_id text REFERENCES users(id);
 ALTER TABLE app_deliveries ADD COLUMN access_user_id text REFERENCES users(id);
 ALTER TABLE app_deliveries ADD COLUMN allow_departed boolean NOT NULL DEFAULT false;
+-- 利用者の操作・投稿で起きたイベントの操作者（payload の actor_id と同じ）。参加していない Bot への
+-- 自分宛ての配信（app_addressed_access）は、claim 時にこの利用者が今もチャンネルを見られるかを確かめる。
+-- access_user_id と同じく、ユーザー行のロックで書き込みが詰まらないよう外部キーは付けない。
+ALTER TABLE app_deliveries ADD COLUMN actor_id text;
+-- app.mentioned を積んだとき、本文が明確にその Bot 宛て（is_addressed_mention）だったか。ほかのイベントは NULL。
+-- Bot が参加していないときの配信（app_delivery_allowed）は、true の行だけを渡す。
+ALTER TABLE app_deliveries ADD COLUMN mention_addressed boolean;
 CREATE TABLE app_event_limits(installation_id text NOT NULL REFERENCES app_installations(id),window_start timestamptz NOT NULL,events bigint NOT NULL DEFAULT 0,PRIMARY KEY(installation_id,window_start));
 CREATE TABLE user_event_settings(
  user_id text PRIMARY KEY REFERENCES users(id),preferences text NOT NULL DEFAULT '{}',
@@ -948,7 +963,7 @@ CREATE FUNCTION app_event_matches(manifest text,event_name text,channel text,act
 $$;
 
 -- Find an identity that still grants access. Personal events require that exact user's consent.
-CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
+CREATE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
  SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
@@ -1012,7 +1027,8 @@ CREATE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LA
  COALESCE(delivery.required_scope,(SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
  delivery.channel_id,delivery.subject_user_id,
  CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
- delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted')) IS NOT NULL
+ delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
+ delivery.event_type,delivery.actor_id) IS NOT NULL
 $$;
 
 -- Source events commit with their mutations; no endpoint can publish arbitrary events.
@@ -1336,7 +1352,7 @@ CREATE FUNCTION app_delivery_payload(delivery app_deliveries) RETURNS jsonb LANG
 $$;
 
 
-CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
  SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
@@ -2251,7 +2267,7 @@ CREATE INDEX idx_slack_files_pending_rows ON slack_files (created_at) WHERE stat
 -- 過去ログの一括取り込みでアプリへイベントを大量配送しないよう、
 -- トランザクション内で zoo.suppress_app_events=on のときは app_emit を素通りさせる。
 CREATE OR REPLACE FUNCTION app_emit(event_name text,event_data jsonb,actor text,channel text DEFAULT NULL,subject text DEFAULT NULL,target_installation text DEFAULT NULL,departed text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE definition app_event_types; installation record; identity text; effective_subject text; event_uuid text:=md5(CASE WHEN event_name='app.rate_limited' THEN date_trunc('hour',now())::text||COALESCE(target_installation,'') ELSE pg_current_xact_id()::text||event_data::text||COALESCE(actor,'')||COALESCE(channel,'')||COALESCE(subject,'') END||event_name)::uuid::text; count_now bigint; terminal boolean; envelope jsonb;
+DECLARE definition app_event_types; installation record; identity text; effective_subject text; addressed_mention boolean; event_uuid text:=md5(CASE WHEN event_name='app.rate_limited' THEN date_trunc('hour',now())::text||COALESCE(target_installation,'') ELSE pg_current_xact_id()::text||event_data::text||COALESCE(actor,'')||COALESCE(channel,'')||COALESCE(subject,'') END||event_name)::uuid::text; count_now bigint; terminal boolean; envelope jsonb;
 BEGIN
  IF COALESCE(current_setting('zoo.suppress_app_events',true),'')='on' THEN RETURN; END IF;
  SELECT * INTO STRICT definition FROM app_event_types WHERE name=event_name;
@@ -2259,14 +2275,14 @@ BEGIN
  FOR installation IN SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
  WHERE (target_installation IS NULL OR i.id=target_installation)
  AND (definition.audience NOT IN('app','control') OR target_installation IS NOT NULL)
- AND (app_event_matches(i.manifest,event_name,channel,actor,app_event_access(i.id,definition.required_scope,channel,subject,departed,terminal))
- OR event_name IN('member.joined','member.left') AND app_event_access(i.id,definition.required_scope,channel,actor,departed,terminal)=actor AND app_event_matches(i.manifest,event_name,channel,actor,actor))
+ AND (app_event_matches(i.manifest,event_name,channel,actor,app_event_access(i.id,definition.required_scope,channel,subject,departed,terminal,event_name,actor))
+ OR event_name IN('member.joined','member.left') AND app_event_access(i.id,definition.required_scope,channel,actor,departed,terminal,event_name,actor)=actor AND app_event_matches(i.manifest,event_name,channel,actor,actor))
  LOOP
-  identity:=app_event_access(installation.id,definition.required_scope,channel,subject,departed,terminal);
+  identity:=app_event_access(installation.id,definition.required_scope,channel,subject,departed,terminal,event_name,actor);
   effective_subject:=subject;
   IF NOT app_event_matches(installation.manifest,event_name,channel,actor,identity) THEN
    effective_subject:=actor;
-   identity:=app_event_access(installation.id,definition.required_scope,channel,effective_subject,departed,terminal);
+   identity:=app_event_access(installation.id,definition.required_scope,channel,effective_subject,departed,terminal,event_name,actor);
   END IF;
   IF identity IS NULL THEN CONTINUE; END IF;
   -- Suppression applies only to bot-authored message/typing loops, never channel or bot lifecycle changes.
@@ -2288,8 +2304,16 @@ BEGIN
   END IF;
   envelope:=jsonb_build_object('id',event_uuid,'version',1,'type',event_name,'occurred_at',now(),'actor_id',actor,'channel_id',channel,'subject_user_id',effective_subject,'data',event_data);
   envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes);
-  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed)
-   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false)) ON CONFLICT(installation_id,event_id) DO NOTHING;
+  -- app.mentioned だけ、本文が明確にその Bot 宛てかを判定する。ユーザー名は配信のロール（zoo_dispatcher）が
+  -- 読めない列なので、共通の INSERT には入れず（汎用の実行計画に残ると app.rate_limited などの登録で権限エラーになる）、
+  -- この分岐の中の独立した SQL で読む。
+  addressed_mention:=NULL;
+  IF event_name='app.mentioned' THEN
+   SELECT is_addressed_mention(event_data->>'content',u.user_name) INTO addressed_mention FROM users u WHERE u.id=installation.bot_user_id;
+   addressed_mention:=COALESCE(addressed_mention,false);
+  END IF;
+  INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,mention_addressed)
+   VALUES(gen_random_uuid()::text,event_uuid,installation.id,channel,event_name,envelope::text,definition.required_scope,effective_subject,identity,COALESCE(identity=departed,false),actor,addressed_mention) ON CONFLICT(installation_id,event_id) DO NOTHING;
  END LOOP;
 END $$;
 
@@ -2573,7 +2597,7 @@ CREATE TABLE slack_user_links (
 
 -- Slack アカウント連携の付け替え (slack::link::move_content) は、プレースホルダの投稿・添付を
 -- 投稿者で引き、Home の返信先も付け替える。連携済みユーザーごとに投稿テーブルを全件走査しないよう、インデックスを足す。
--- 表示の再構築（display_scope_targets）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
+-- 表示の再構築（display_scope_batch）が user_id 単位で id>cursor のキーセットを引くための複合索引（user_id 単独の検索もこの索引で足りる）。
 CREATE INDEX messages_user_id_id ON messages (user_id, id);
 CREATE INDEX idx_slack_files_uploader_id ON slack_files (uploader_id);
 CREATE INDEX idx_home_posts_reply_user_id ON home_posts (reply_user_id) WHERE reply_user_id IS NOT NULL;
@@ -2925,11 +2949,11 @@ CREATE FUNCTION enqueue_emoji_display_scopes(changes jsonb) RETURNS void LANGUAG
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION display_scope_targets(scope_kind text,scope_target text,after_id text,batch integer)
-RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
+CREATE FUNCTION display_scope_batch(scope_kind text,scope_target text,after_id text,batch integer)
+RETURNS TABLE(row_kind text,row_id text,present boolean) LANGUAGE sql STABLE AS $$
   -- user_messages は各索引から after_id より後の異なる投稿IDを batch 件まで取り、本人の履歴全体を毎回は読まない。
   -- リアクション側は投稿IDごとに索引を引き直すため、同じ投稿に絵文字が多くても読む行数は batch 行で済む。
-  SELECT 'message'::text,t.id FROM (
+  SELECT 'message'::text,t.id,true FROM (
     (SELECT m.id FROM messages m WHERE scope_kind='user_messages' AND m.user_id=scope_target AND m.id>after_id
       ORDER BY m.id LIMIT batch)
     UNION
@@ -2942,16 +2966,25 @@ RETURNS TABLE(row_kind text,row_id text) LANGUAGE sql STABLE AS $$
      SELECT id FROM r WHERE id IS NOT NULL)
   ) t
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
+  SELECT 'message'::text,m.id,true FROM messages m WHERE scope_kind='emoji' AND (strpos(m.content,':'||scope_target||':')>0 OR EXISTS (
       SELECT 1 FROM message_display_reactions r WHERE r.message_id=m.id AND r.emoji=':'||scope_target||':'))
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='emoji_image' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.emoji->>'image_id'=scope_target)
+  -- emoji_image / actor は apub_reactions の索引から after_id より後の「候補の投稿ID」を batch 件までだけ取る。
+  -- ホーム投稿のように messages に行がない候補は present=false で返す（呼び出し側はキューに積まず、
+  -- 調べた候補としてカーソルと件数に数える）。これで messages にない投稿が続いても探索量は batch で止まる。
+  -- emoji_image は同じ投稿に複数の連合ユーザーが付けるため、投稿IDごとに索引を引き直して重複を避ける。
+  SELECT 'message'::text,t.id,EXISTS(SELECT 1 FROM messages m WHERE m.id=t.id) FROM (WITH RECURSIVE r(id,n) AS (
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>after_id
+         ORDER BY x.post_id LIMIT 1),1 WHERE scope_kind='emoji_image'
+       UNION ALL
+       SELECT (SELECT x.post_id FROM apub_reactions x WHERE x.emoji->>'image_id'=scope_target AND x.post_id>r.id
+         ORDER BY x.post_id LIMIT 1),r.n+1 FROM r WHERE r.id IS NOT NULL AND r.n<batch)
+     SELECT id FROM r WHERE id IS NOT NULL) t
   UNION ALL
-  SELECT 'message'::text,m.id FROM messages m WHERE scope_kind='actor' AND EXISTS (
-      SELECT 1 FROM apub_reactions r WHERE r.post_id=m.id AND r.actor_id=scope_target)
+  SELECT 'message'::text,t.id,EXISTS(SELECT 1 FROM messages m WHERE m.id=t.id) FROM (SELECT r.post_id AS id FROM apub_reactions r
+      WHERE scope_kind='actor' AND r.actor_id=scope_target AND r.post_id>after_id ORDER BY r.post_id LIMIT batch) t
   UNION ALL
-  SELECT 'notification',n.id FROM notification_events n WHERE n.source='channel' AND (
+  SELECT 'notification',n.id,true FROM notification_events n WHERE n.source='channel' AND (
     (scope_kind='user_notifications' AND n.actor_id=scope_target) OR
     (scope_kind='channel' AND n.channel_id=scope_target));
 $$;
@@ -2963,9 +2996,12 @@ BEGIN
     WHERE kind NOT IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
-  FOR item IN SELECT * FROM display_scope_targets(job.kind,job.target,job.cursor_id,128)
+  -- present=false（messages に行がない候補）は積まないが、調べた候補としてカーソルと件数には数える。
+  FOR item IN SELECT * FROM display_scope_batch(job.kind,job.target,job.cursor_id,128)
     WHERE row_id>job.cursor_id ORDER BY row_id LIMIT 128 LOOP
-    INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
+    IF item.present THEN
+      INSERT INTO display_refresh_queue(kind,target) VALUES(item.row_kind,item.row_id) ON CONFLICT DO NOTHING;
+    END IF;
     last_id := item.row_id;
     processed := processed+1;
   END LOOP;
@@ -4102,7 +4138,10 @@ BEGIN
   IF NEW.metadata IS NOT NULL THEN PERFORM app_emit('message.metadata_posted',jsonb_build_object('id',NEW.id,'metadata',NEW.metadata::jsonb),NEW.user_id,NEW.channel_id);END IF;
   FOR installation IN SELECT i.*,a.bot_user_id,u.user_name FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN users u ON u.id=a.bot_user_id WHERE i.active AND a.status='installed'
   LOOP
-   IF is_mention(NEW.content,installation.user_name) THEN PERFORM app_emit('app.mentioned',data,NEW.user_id,NEW.channel_id,NULL,installation.id);END IF;
+   -- Bot が参加していないチャンネル（messages:read.addressed）では、本文を渡すので is_addressed_mention で保守的に判定する。
+   IF is_mention(NEW.content,installation.user_name)
+    AND (EXISTS(SELECT 1 FROM channel_user WHERE channel_id=NEW.channel_id AND user_id=installation.bot_user_id) OR is_addressed_mention(NEW.content,installation.user_name))
+   THEN PERFORM app_emit('app.mentioned',data,NEW.user_id,NEW.channel_id,NULL,installation.id);END IF;
    IF EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(installation.manifest::jsonb->'link_domains','[]')) domain WHERE NEW.content ~ ('https://' || replace(domain.value,'.','[.]') || '([/:?#[:space:]]|$)')) THEN
     PERFORM app_emit('link.shared',data,NEW.user_id,NEW.channel_id,NULL,installation.id);
    END IF;
@@ -4375,6 +4414,9 @@ ALTER TABLE apub_repost_recipients ADD COLUMN post_id text NOT NULL DEFAULT '';
 ALTER TABLE apub_repost_recipients ADD COLUMN private_counted boolean NOT NULL DEFAULT false;
 CREATE INDEX apub_blocked_actors ON apub_actors(id) WHERE blocked;
 CREATE INDEX apub_reaction_owner_post ON apub_reactions(post_id,user_id) WHERE user_id IS NOT NULL;
+-- 表示の再構築（display_scope_batch）が actor_id / 絵文字画像ID 単位で post_id>cursor のキーセットを引く索引。
+CREATE INDEX apub_reaction_actor_post ON apub_reactions(actor_id,post_id);
+CREATE INDEX apub_reaction_image_post ON apub_reactions((emoji->>'image_id'),post_id) WHERE (emoji->>'image_id') IS NOT NULL;
 CREATE INDEX apub_repost_owner_post ON apub_reposts(user_id,post_id) WHERE user_id IS NOT NULL;
 
 -- Explicit UTF-8 keeps keys independent of client_encoding; JSONB canonically
@@ -5339,3 +5381,202 @@ CREATE TABLE mcp_oauth_registration_capacity (
   used integer NOT NULL CHECK (used BETWEEN 0 AND 100000)
 );
 INSERT INTO mcp_oauth_registration_capacity (used) SELECT count(*)::integer FROM mcp_oauth_clients;
+
+-- 自分宛てのイベント（scope messages:read.addressed）。docs/apps.md の「参加していないチャンネルでのコマンド」。
+-- Bot が参加していない公開チャンネルで、次のイベントだけを、その App に渡してよいかを決める。
+--   * app.mentioned: 公開チャンネルで Bot がメンションされたとき（投稿者が無効化されておらず、ゲストは今もメンバーである間だけ）。
+--   * 利用者の操作（command / shortcut / action / view / options）: command_availability が workspace の App で、
+--     操作した利用者（actor）が今もその公開チャンネルを見られる間（ゲストはメンバーであるときだけ）。
+-- 非公開チャンネルは、Bot を招待（参加）したときだけ（Bot が参加しているチャンネルの判定は呼び出し側の
+-- channel_user で行う）。暗号化チャンネル・DM（人間同士・グループ）・アーカイブ済み・削除済みのチャンネルでは、
+-- 常に渡さない。
+-- 読む行は、インストール・チャンネル・利用者の主キーと channel_user の主キーが 1 回ずつで、履歴の件数に依存しない。
+CREATE FUNCTION app_addressed_access(installation text,channel text,actor text,event_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT 1 FROM app_installations i JOIN channels c ON c.id=channel
+  WHERE i.id=installation AND i.scopes::jsonb ? 'messages:read.addressed'
+  AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_private
+  AND (event_name='app.mentioned'
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_deactivated)
+    AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND u.is_guest
+     AND NOT EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id))
+   OR event_name IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+    AND i.manifest::jsonb->>'command_availability'='workspace'
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor AND NOT u.is_bot AND NOT u.is_deactivated
+     AND (NOT u.is_guest
+      OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=u.id)))))
+$$;
+
+-- 参加していないチャンネルの App に本文を渡す app.mentioned だけに使う、保守的なメンションの判定。
+-- 表示（Web の mfm-js、client-types/src/mfm.rs）が `@name` をメンションとして描画しない文脈（コード、URL、
+-- リンクの文字、`<plain>` などのタグ、`$[...]` の関数、引用、数式、検索、ハッシュタグ、絵文字、斜体など）を
+-- 個別に除くのではなく、本文から自分の `@name` を除いた残りに、MFM の記法を始めうる ASCII の記号
+-- （`` ` ``・`<`・`>`・`[`・`]`・`\`・`$`・`*`・`~`・`#`・`:`・`/`・`|`・`{`・`}`・`^`・`=`・`+`・`&`・`%`・`;`・`_`）が
+-- 1 つでもある投稿と、行末が「検索」「Search」の投稿（検索の記法）は一致させない。残るのは文字・数字・空白と
+-- 句読点・括弧だけなので、そのうえで、直前が先頭・空白・明確な区切り（`(`・`（`・`「`・`『`・`、`・`。`）の `@` から
+-- 表示と同じくメンションのトークン（英数字と `._-@` の続く限り）を取り出し、末尾の `.` と `@` を句読点として
+-- 除いたものが登録名全体と一致するときだけ一致とする（`@name@host` はリモート宛て、末尾が `.` の登録名は表示で
+-- メンションにならないので、どちらも一致しない）。Web の mfm-js は名前の末尾の `-` も除き、先頭が `-`・`.` の名前を
+-- メンションにしない（`@a-` は `a` 宛て、`@-a`・`@.a` は文字のまま）。client-types/src/mfm.rs は末尾の `-` を名前に
+-- 含めるので、2 つの表示が食い違う、末尾が `-` の登録名と先頭が `-`・`.` の登録名は一致させない（`@name-` も、
+-- mfm.rs では `name-` 宛てなので一致しない）。
+-- 表示でメンションにならないものは一致させず（apps_test の表示との突き合わせで確かめる）、表示でメンションに
+-- なるものを見落とすのは許す。Bot が参加しているチャンネルの判定（is_mention）は変えない。走査は本文の長さに比例する。
+CREATE FUNCTION is_addressed_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT regexp_replace(content,'@' || replace(username,'.','[.]'),' ','g') !~ '[][`<>\\$*~#:/|{}^=+&%;_]'
+  AND content !~* '(?n)[ 　]\[?(search|検索)\]?[[:space:]]*$'
+  AND EXISTS(SELECT 1 FROM regexp_matches(content,'(^|[[:space:]　(（「『、。])@([A-Za-z0-9._@-]+)','g') token
+   WHERE regexp_replace(token[2],'[.@]+$','')=username)
+  AND username !~ '^[-.]|-$'
+$$;
+
+-- 配信の可否に、イベント名と操作者を渡す（app_emit と app_delivery_allowed から）。Bot が参加している
+-- チャンネルの判定は前のとおり。参加していないチャンネルは、Bot 自身の資格（委任トークンでない）で、
+-- 自分宛てのイベントだけを app_addressed_access で通す。event_name が NULL の呼び出し（旧 backend の
+-- 配信の行など、actor_id の無い行）は、前と同じ結果になる。
+CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+ CROSS JOIN LATERAL (
+  SELECT a.bot_user_id AS user_id,true AS bot
+  UNION ALL
+  SELECT t.user_id,false FROM app_credentials t JOIN users u ON u.id=t.user_id
+   WHERE t.installation_id=i.id AND t.revoked_at IS NULL AND t.expires_at>now() AND NOT u.is_deactivated
+   AND t.scopes::jsonb <@ i.scopes::jsonb AND (scope_name IS NULL OR t.scopes::jsonb ? scope_name)
+ ) identity
+ WHERE i.id=installation AND ((i.active AND a.status='installed' AND a.deleted_at IS NULL) OR terminal AND scope_name IS NULL)
+ AND (scope_name IS NULL OR i.scopes::jsonb ? scope_name)
+ AND (subject IS NULL OR identity.user_id=subject)
+ AND (channel IS NULL OR EXISTS(SELECT 1 FROM channels c WHERE c.id=channel
+  AND (c.deleted_at IS NULL OR terminal)
+  AND (EXISTS(SELECT 1 FROM channel_user bot WHERE bot.channel_id=c.id AND bot.user_id=a.bot_user_id)
+   OR departed=a.bot_user_id
+   OR scope_name='channels:read' AND NOT c.is_private AND NOT c.is_dm AND subject IS NULL)
+  AND (identity.user_id=departed OR scope_name='channels:read' AND NOT c.is_private AND NOT c.is_dm AND NOT EXISTS(SELECT 1 FROM users WHERE id=identity.user_id AND is_guest) OR EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=identity.user_id)))
+  OR identity.bot AND subject IS NULL AND NOT terminal
+   AND event_name IN('app.mentioned','command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
+   AND app_addressed_access(i.id,channel,actor,event_name))
+ ORDER BY identity.bot DESC LIMIT 1
+$$;
+
+-- app.mentioned は、Bot が参加している間は is_mention（寛容な判定）で積まれる。配信のときに Bot が参加していなければ、
+-- 積んだときに本文が is_addressed_mention（明確にその Bot 宛て）を満たした行（mention_addressed）だけを渡す。
+-- 参加中に積まれ、オフラインの間に Bot が抜けた行も、判定の結果を持たない既存の行（NULL）も渡さない。
+-- 配信のロール（zoo_dispatcher）はユーザー名を読めないので、判定は積むとき（app_emit）に行う。
+-- チャンネル内の利用者の操作（対話イベントと、チャンネルを指定した home.opened）は、invoke と同じく、暗号化
+-- チャンネルでは Bot が参加していても渡さない（コマンドの文字などが平文で App に届くため）。対話イベントで
+-- actor_id のある行は、Bot に加えて操作者も確かめる（Bot が参加していても、操作者が無効化されておらず今もメンバーか、
+-- app_addressed_access で見られる公開チャンネルであること）。
+-- 対話イベントは、invoke が受け付けたときに求めた scope（コマンドは commands:read、ホーム・操作・送信・選択肢は
+-- ui:write、メッセージのショートカットは messages:read）を配信行の required_scope に保存し、再送のときも今の承認の
+-- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める
+-- （旧バックエンドのメッセージのショートカットは data.message を持たず data.message_id だけを持つので、どちらかで判別する）。
+CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT app_event_access(delivery.installation_id,
+ COALESCE(delivery.required_scope,
+  CASE WHEN delivery.event_type='command.invoked' THEN 'commands:read'
+   WHEN delivery.event_type IN('home.opened','action.invoked','view.submitted','options.requested') THEN 'ui:write'
+   WHEN delivery.event_type='shortcut.invoked' AND (jsonb_typeof(delivery.payload::jsonb #> '{data,message_id}')='string'
+    OR jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object') THEN 'messages:read' END,
+  (SELECT required_scope FROM app_event_types WHERE name=delivery.event_type)),
+ delivery.channel_id,delivery.subject_user_id,
+ CASE WHEN delivery.allow_departed THEN delivery.access_user_id END,
+ delivery.event_type IN('app.uninstalled','app.deleted','tokens.revoked','channel.deleted'),
+ delivery.event_type,delivery.actor_id) IS NOT NULL
+ AND (delivery.event_type<>'app.mentioned' OR delivery.channel_id IS NULL
+  OR EXISTS(SELECT 1 FROM app_installations i JOIN apps a ON a.id=i.app_id JOIN channel_user bot ON bot.user_id=a.bot_user_id
+   WHERE i.id=delivery.installation_id AND bot.channel_id=delivery.channel_id)
+  OR COALESCE(delivery.mention_addressed,false))
+ AND (delivery.channel_id IS NULL
+  OR delivery.event_type NOT IN('command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested','home.opened')
+  OR NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=delivery.channel_id AND c.encrypted)
+   AND (delivery.event_type='home.opened' OR delivery.actor_id IS NULL
+    OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id JOIN users u ON u.id=me.user_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT u.is_deactivated)
+    OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type)))
+$$;
+
+-- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
+-- マイグレーションでは 20261212000001_app_addressed_dispatcher_grant に分けてある（ロールを後から作った環境で
+-- そのファイルだけを psql -f で流せるように）。ロールが無ければ飛ばす（何度流しても同じ結果になる）。
+DO $$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN
+  GRANT SELECT (encrypted, archive_at) ON channels TO zoo_dispatcher;
+ ELSE
+  RAISE NOTICE 'role zoo_dispatcher does not exist yet; create it (CNPG managed role), then run this file again (psql -f) to grant privileges';
+ END IF;
+END $$;
+
+-- 参加していないチャンネルへの投稿（scope messages:write.unjoined）。docs/apps.md の「参加していないチャンネルへの投稿」。
+-- authorized_at: 管理者の承認（再承認・無効化を含む）で App の権限が変わった時刻。イベント文脈は、この時刻より
+-- 後に配信したイベントだけを使える（再承認の前に配信したイベントで投稿させない）。旧 backend の承認でも
+-- 進むよう、承認が書く列の更新をトリガーで拾う。時刻は now()（承認のトランザクションの開始時刻）ではなく、
+-- 行を書き換えた時点の clock_timestamp() にする（承認の処理中に配信したイベントを、承認後の文脈にしない）。
+ALTER TABLE app_installations ADD COLUMN authorized_at timestamptz NOT NULL DEFAULT now();
+CREATE FUNCTION app_installation_authorized() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ NEW.authorized_at:=clock_timestamp();RETURN NEW;
+END $$;
+CREATE TRIGGER app_installation_authorized BEFORE UPDATE OF active,scopes,manifest,revision,approved_by ON app_installations FOR EACH ROW EXECUTE FUNCTION app_installation_authorized();
+-- 管理者が投稿を止める設定（既定は有効）。App の workspace:write（preferences の置き換え）では変えられないよう、
+-- preferences とは別の列にする。
+ALTER TABLE workspace_settings ADD COLUMN apps_unjoined_posts boolean NOT NULL DEFAULT true;
+-- 投稿グラント: 利用者の操作（イベント）を根拠に、その発生元チャンネルへ後から投稿してよいという許可。
+-- 1 イベントにつき 1 件（source_event_id）。使うたびに、作成者（granted_by）が今もチャンネルを見られるかを確かめる。
+CREATE TABLE app_post_grants (
+ id text PRIMARY KEY,
+ installation_id text NOT NULL REFERENCES app_installations(id),
+ channel_id text NOT NULL REFERENCES channels(id),
+ granted_by text NOT NULL REFERENCES users(id),
+ source_event_id text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ expires_at timestamptz NOT NULL,
+ revoked_at timestamptz,
+ UNIQUE(installation_id,source_event_id)
+);
+-- 一覧（インストールごと、id の keyset）と、無効化・scope を外す再承認での一括失効、作成時の件数の上限
+-- （インストールごとに失効していない 1000 件。backend の grants::MAX_LIVE_GRANTS）。上限があるので、失効の
+-- トリガーが書き換える行は 1 インストールにつき 1000 行まで。
+CREATE INDEX app_post_grants_live ON app_post_grants(installation_id,id) WHERE revoked_at IS NULL;
+-- 期限切れの失効（期限の古い順に 1000 件ずつ）と、失効から 30 日を過ぎた行の削除（1000 件ずつ）。
+CREATE INDEX app_post_grants_expiry ON app_post_grants(expires_at) WHERE revoked_at IS NULL;
+CREATE INDEX app_post_grants_revoked ON app_post_grants(revoked_at) WHERE revoked_at IS NOT NULL;
+-- 外部キー（channels・users）の参照元の索引。暗号化されたチャンネルの許可は、使うときに拒否する（暗号化は
+-- 戻せないので、切り替えで行を書き換えない。チャンネルごとの許可の件数に比例する書き込みを切り替えに足さない）。
+CREATE INDEX app_post_grants_channel ON app_post_grants(channel_id);
+CREATE INDEX app_post_grants_granted_by ON app_post_grants(granted_by);
+-- 無効化（active=false）と、messages:write.unjoined を外す再承認で、グラントを失効させる。
+-- インストールの行は件数の上限で 1000 行までだが、取り消し済みの行が多いインストールでは件数の見積もりが
+-- 実際より大きくなり、期限の索引（全インストールの未失効の行）を読む計画になりうる。索引 app_post_grants_live の
+-- (installation_id, id) の順に 1000 件ずつ取り出して、読む行をそのインストールの未失効の行に限る。残りが無くなるまで
+-- 繰り返すので、上限を超えた行があっても取り残さない。
+CREATE FUNCTION app_post_grants_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT NEW.active OR NOT NEW.scopes::jsonb ? 'messages:write.unjoined' THEN
+  LOOP
+   UPDATE app_post_grants SET revoked_at=now() WHERE id IN(SELECT id FROM app_post_grants WHERE installation_id=NEW.id AND revoked_at IS NULL ORDER BY id LIMIT 1000);
+   EXIT WHEN NOT FOUND;
+  END LOOP;
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER app_post_grants_revoke AFTER UPDATE OF active,scopes ON app_installations FOR EACH ROW EXECUTE FUNCTION app_post_grants_revoke();
+-- イベント文脈の使用回数（1 イベントにつき最大 3 回）。配信の行と一緒に消える。
+CREATE TABLE app_context_uses (
+ delivery_id text PRIMARY KEY REFERENCES app_deliveries(id) ON DELETE CASCADE,
+ uses smallint NOT NULL CHECK (uses BETWEEN 1 AND 3)
+);
+-- AppConsole の監査履歴。管理操作（app_id ごとに新しい順 100 件）と、参加していないチャンネルへの投稿の記録
+-- （action が unjoined.。新しい順の keyset）を別の部分索引で読み、投稿の記録の件数が管理操作の履歴の読み取りに
+-- 響かないようにする。投稿の記録は 90 日で消す（作成順に 1000 件ずつ）。
+CREATE INDEX app_audit_log_admin ON app_audit_log(app_id,created_at) WHERE action NOT LIKE 'unjoined.%';
+CREATE INDEX app_audit_log_posts ON app_audit_log(app_id,created_at,id) WHERE action LIKE 'unjoined.%';
+CREATE INDEX app_audit_log_posts_expiry ON app_audit_log(created_at) WHERE action LIKE 'unjoined.%';
+-- ワークスペースの設定の変更履歴（App に属さない管理操作。今は参加していないチャンネルへの投稿の停止・再開）。
+-- 変更したときだけ 1 行書く。管理者の操作の記録なので消さない。
+CREATE TABLE workspace_audit_log (
+ id text PRIMARY KEY,
+ actor_id text NOT NULL REFERENCES users(id),
+ action text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX workspace_audit_log_created ON workspace_audit_log(created_at);
+CREATE INDEX workspace_audit_log_actor ON workspace_audit_log(actor_id);

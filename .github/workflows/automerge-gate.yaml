@@ -21,6 +21,8 @@ on:
       - "CI MCP"
       - "CI sfu-bridge"
       - "CI TUI"
+      - "CI Zoo App SDK"
+      - "CI zoobot"
       - "Check DB ER diagram"
       - "DB ER diagram"
       - "Deployment badges"
