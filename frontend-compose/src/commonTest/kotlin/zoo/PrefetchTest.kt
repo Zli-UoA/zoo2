@@ -3,6 +3,8 @@ package zoo
 import kotlin.test.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -57,12 +59,13 @@ class PrefetchTest {
     @Test
     fun runsTwoAtATimeInOrderAndKeepsOnlyTheFirstInMemory() = runTest {
         val targets = (1..5).map { PrefetchTarget("c$it", null) }
+        val plans = MutableStateFlow(PrefetchPlan(targets, targets.map { it.channelId }.toSet(), null, 2))
         val gates = targets.associate { it.channelId to CompletableDeferred<Unit>() }
         val started = mutableListOf<Pair<String, Boolean>>()
         var running = 0
         var maxRunning = 0
         val job = launch {
-            runPrefetches(targets, inMemory = 2) { id, _, keepInMemory ->
+            runPrefetches(plans) { id, _, keepInMemory ->
                 started += id to keepInMemory
                 running++
                 maxRunning = maxOf(maxRunning, running)
@@ -76,11 +79,46 @@ class PrefetchTest {
         runCurrent()
         assertEquals(listOf("c1", "c2", "c3"), started.map { it.first })
         gates.values.forEach { it.complete(Unit) }
-        job.join()
+        runCurrent()
+        job.cancelAndJoin()
         assertEquals(PREFETCH_CONCURRENCY, maxRunning)
         assertEquals(
             listOf("c1" to true, "c2" to true, "c3" to false, "c4" to false, "c5" to false),
             started,
         )
+    }
+
+    @Test
+    fun unreadUpdateReordersWaitingChannelsWithoutRestartingInFlightRequests() = runTest {
+        val targets = (1..4).map { PrefetchTarget("c$it", it.toLong()) }
+        val members = targets.map { it.channelId }.toSet()
+        val plans = MutableStateFlow(PrefetchPlan(targets.take(3), members, null, 2))
+        val gates = targets.associate { it.channelId to CompletableDeferred<Unit>() }
+        val started = mutableListOf<String>()
+        val cancelled = mutableListOf<String>()
+        val job = launch {
+            runPrefetches(plans) { id, _, _ ->
+                started += id
+                try {
+                    gates.getValue(id).await()
+                } finally {
+                    if (!gates.getValue(id).isCompleted) cancelled += id
+                }
+            }
+        }
+        runCurrent()
+        assertEquals(listOf("c1", "c2"), started)
+        plans.value = PrefetchPlan(listOf(targets[3], targets[2]), members, null, 2)
+        runCurrent()
+        assertTrue(cancelled.isEmpty())
+        gates.getValue("c2").complete(Unit)
+        runCurrent()
+        assertEquals(listOf("c1", "c2", "c4"), started)
+
+        plans.value = PrefetchPlan(emptyList(), members, activeChannelId = "c4", inMemory = 2)
+        runCurrent()
+        assertEquals(listOf("c4"), cancelled)
+        job.cancelAndJoin()
+        assertEquals(listOf("c4", "c1"), cancelled)
     }
 }

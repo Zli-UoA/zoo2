@@ -958,7 +958,7 @@ class RepositoryTest {
     // ---- on-demand（Android の messages）----
 
     private val onDemandSchema =
-        """{"id":{"type":"text"},"content":{"type":"text"},"created_at":{"type":"text"},"parent_id":{"type":"text"}}"""
+        """{"id":{"type":"text"},"content":{"type":"text"},"created_at":{"type":"text"},"parent_id":{"type":"text"},"user_id":{"type":"text"}}"""
 
     private fun protocolHeaders(handle: String = "h", offset: String = "1_0", cursor: String = "1") =
         headersOf(
@@ -969,8 +969,8 @@ class RepositoryTest {
             "content-type" to listOf("application/json"),
         )
 
-    private fun message(index: Int) =
-        """{"key":"m$index","value":{"id":"m${index.toString().padStart(3, '0')}","content":"c$index","created_at":"2026-11-01T${(index / 3600).toString().padStart(2, '0')}:${(index / 60 % 60).toString().padStart(2, '0')}:${(index % 60).toString().padStart(2, '0')}Z","parent_id":null},"headers":{"operation":"insert"}}"""
+    private fun message(index: Int, content: String = "c$index", author: String = "bob") =
+        """{"key":"m$index","value":{"id":"m${index.toString().padStart(3, '0')}","content":"$content","created_at":"2026-11-01T${(index / 3600).toString().padStart(2, '0')}:${(index / 60 % 60).toString().padStart(2, '0')}:${(index % 60).toString().padStart(2, '0')}Z","parent_id":null,"user_id":"$author"},"headers":{"operation":"insert"}}"""
 
     private fun snapshot(messages: List<String>) =
         """{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[${messages.joinToString(",")}]}"""
@@ -1109,14 +1109,14 @@ class RepositoryTest {
 
     @Test
     fun focusedHistoryPagesBothWaysWithAnIndependentCursor() = runTest {
-        val requests = mutableListOf<Map<String, String>>()
+        val requests = Channel<Map<String, String>>(Channel.UNLIMITED)
         val timestamp = "2026-11-01T00:01:40Z"
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
             val where = params["subset__where"]
             when {
                 where != null && where.startsWith("parent_id =") -> {
-                    requests += params.entries().associate { it.key to it.value.first() }
+                    requests.trySend(params.entries().associate { it.key to it.value.first() })
                     val cursor = json.parseToJsonElement(params["subset__params"]!!).jsonObject
                         .text("3").removePrefix("m").toInt()
                     val indices = (23..126).filter { index ->
@@ -1164,12 +1164,18 @@ class RepositoryTest {
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
-            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), requests.map { it["subset__limit"] })
-            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), requests.map {
+            requests.close()
+            val captured = buildList { for (request in requests) add(request) }
+            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), captured.map {
                 json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
             })
-            assertTrue("id >= " in requests[1].getValue("subset__where"))
-            assertTrue("id > " in requests.last().getValue("subset__where"))
+            captured.take(4).chunked(2).forEach { pair ->
+                val clauses = pair.map { it.getValue("subset__where") }
+                assertEquals(1, clauses.count { "id < " in it })
+                assertEquals(1, clauses.count { "id >= " in it })
+            }
+            assertTrue("id > " in captured.last().getValue("subset__where"))
         } finally {
             table.close()
             http.close()
@@ -1615,14 +1621,22 @@ class RepositoryTest {
     }
 
     @Test
-    fun prefetchReturnsAfterTheFirstPageAndKeepsTheFeedOnceItIsWritten() = runTest(timeout = 10.seconds) {
+    fun prefetchReleasesAfterSavingEvenWhenThePageDoesNotFitInMemory() = runTest(timeout = 10.seconds) {
         val platform = FakePlatform()
+        val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     if (request.url.parameters["subset__where"] != null) {
-                        respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        val channel = request.url.parameters["channel_id"]!!
+                        requests += channel
+                        val rows = when (channel) {
+                            "large" -> listOf(message(1, content = "x".repeat(2 * 1024 * 1024)))
+                            "own" -> listOf(message(1, author = "alice"))
+                            else -> listOf(message(1))
+                        }
+                        respond(snapshot(rows), headers = protocolHeaders())
                     } else awaitCancellation()
                 }
             }
@@ -1633,11 +1647,13 @@ class RepositoryTest {
         try {
             val gate = CompletableDeferred<Unit>()
             platform.writeGate = gate
-            repo.prefetchChannel("c1") { null }
-            // 書き込みが済むまで購読を残す（もう一度は取らない）。
+            val prefetch = launch { repo.prefetchChannel("c1") { null } }
+            runCurrent()
+            assertEquals(listOf("c1"), requests)
+            assertTrue(prefetch.isActive)
             assertFalse(repo.canPrefetchChannel("c1", Long.MAX_VALUE))
             gate.complete(Unit)
-            runCurrent()
+            prefetch.join()
 
             val newest = assertNotNull(timestampMillis("2026-11-01T00:00:01Z"))
             assertFalse(repo.canPrefetchChannel("c1"), "既読のチャンネルは、メモリの控えがあれば取らない")
@@ -1647,9 +1663,33 @@ class RepositoryTest {
             assertTrue(repo.canPrefetchChannel("c1", newest - 1), "控えが古ければ、未読のチャンネルは取り直す")
 
             repo.prefetchChannel("c2", keepInMemory = false) { null }
-            runCurrent()
-            assertTrue(repo.canPrefetchChannel("c2"), "メモリに残さないチャンネルは、控えがメモリにない")
+            repo.prefetchChannel("c2", unreadSince = newest - 1, keepInMemory = false) { null }
+            assertEquals(1, requests.count { it == "c2" })
+            assertFalse(repo.canPrefetchChannel("c2", newest - 1))
             assertNotNull(platform.cache[shapeCacheKey(repo.config, "messages", mapOf("channel_id" to "c2"), onDemand = true)])
+
+            val beforeLargePage = currentTime
+            repo.prefetchChannel("large") { null }
+            assertEquals(beforeLargePage, currentTime, "大きいページも書き込み後すぐに購読を閉じる")
+            assertTrue(repo.canPrefetchChannel("large", newest), "保存済みの購読は閉じている")
+            assertFalse(repo.canPrefetchChannel("large", newest - 1))
+
+            repo.prefetchChannel("own") { null }
+            assertTrue(repo.canPrefetchChannel("own", newest - 1), "自分の投稿を未読に含めない")
+
+            platform.writeGate = CompletableDeferred()
+            var activeChannel: String? = null
+            val opening = launch { repo.prefetchChannel("opening") { activeChannel } }
+            val hidden = launch { repo.prefetchChannel("hidden") { activeChannel } }
+            runCurrent()
+            val openedTable = repo.messages("opening")
+            assertTrue(openedTable.pageStates.value[PageScope.Main]?.loaded == true)
+            activeChannel = "opening"
+            opening.cancelAndJoin()
+            hidden.cancelAndJoin()
+            assertSame(openedTable, repo.messages("opening"))
+            assertEquals(1, requests.count { it == "opening" })
+            assertTrue(repo.canPrefetchChannel("hidden"), "保存前に中止したときは先読みし直せる")
         } finally {
             repo.close()
         }

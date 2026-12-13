@@ -6,9 +6,7 @@ import io.ktor.client.call.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
@@ -22,6 +20,13 @@ internal const val PREFETCH_CONCURRENCY = 2
 
 /** 先読みの対象と、未読があるときの既読位置（ミリ秒）。 */
 internal data class PrefetchTarget(val channelId: String, val unreadSince: Long?)
+
+internal data class PrefetchPlan(
+    val targets: List<PrefetchTarget>,
+    val memberIds: Set<String>,
+    val activeChannelId: String?,
+    val inMemory: Int,
+)
 
 /**
  * 先読みの順: 未読（最近開いたものを先に、残りは既読状態の順）を [PREFETCH_UNREAD_LIMIT] 件まで、
@@ -40,18 +45,32 @@ internal fun prefetchTargets(
 }
 
 /**
- * [PREFETCH_CONCURRENCY] 件ずつ、`targets` の順に先読みする。メモリの控えに残すのは先頭の `inMemory` 件だけで、
- * それ以降はディスクの控えだけに書く（メモリの控えは古いものから押し出されるため、優先度の高いものを残す）。
+ * 未読状態の更新時は待機中の順序だけを変え、進行中の取得は続ける。
+ * チャンネルを開いたら画面に引き継ぎ、参加しなくなったチャンネルの取得は中止する。
  */
 internal suspend fun runPrefetches(
-    targets: List<PrefetchTarget>,
-    inMemory: Int,
+    plans: Flow<PrefetchPlan>,
     prefetch: suspend (channelId: String, unreadSince: Long?, keepInMemory: Boolean) -> Unit,
-) {
-    val permits = Semaphore(PREFETCH_CONCURRENCY)
-    coroutineScope {
-        targets.forEachIndexed { index, target ->
-            launch { permits.withPermit { prefetch(target.channelId, target.unreadSince, index < inMemory) } }
+) = coroutineScope {
+    val finished = MutableStateFlow(0)
+    val running = mutableMapOf<String, Job>()
+    var currentPlan: PrefetchPlan? = null
+    var pending = emptyList<IndexedValue<PrefetchTarget>>()
+    combine(plans, finished) { plan, _ -> plan }.collect { plan ->
+        running.values.removeAll { it.isCompleted }
+        if (currentPlan !== plan) {
+            currentPlan = plan
+            pending = plan.targets.withIndex().filter { it.value.channelId !in running }
+            running.forEach { (id, job) ->
+                if (id == plan.activeChannelId || id !in plan.memberIds) job.cancel()
+            }
+        }
+        val next = pending.take(PREFETCH_CONCURRENCY - running.size)
+        pending = pending.drop(next.size)
+        next.forEach { (index, target) ->
+            running[target.channelId] = launch {
+                prefetch(target.channelId, target.unreadSince, index < plan.inMemory)
+            }.also { job -> job.invokeOnCompletion { finished.update { it + 1 } } }
         }
     }
 }
@@ -357,20 +376,26 @@ class Session(
 
     var pending by mutableStateOf<Set<String>>(emptySet())
     private val readPositionsCacheKey = "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
-    private val recentConversationIds = linkedSetOf<String>()
+    private var recentConversationIds by mutableStateOf<List<String>>(emptyList())
 
     fun noteConversationVisit(id: String) {
-        recentConversationIds.remove(id)
-        recentConversationIds.add(id)
-        if (recentConversationIds.size > 8) recentConversationIds.remove(recentConversationIds.first())
+        recentConversationIds = (listOf(id) + recentConversationIds.filterNot { it == id }).take(8)
     }
 
     /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */
-    suspend fun prefetchConversations(memberIds: Set<String>) {
-        val targets = prefetchTargets(recentConversationIds.toList().asReversed(), channelReadPositions) { id, unreadSince ->
-            id != channelId && id in memberIds && repo.canPrefetchChannel(id, unreadSince)
+    suspend fun prefetchConversations(memberIds: () -> Set<String>, ready: () -> Boolean) {
+        val plans = snapshotFlow {
+            val members = if (env.online && env.visible) memberIds() else emptySet()
+            val active = channelId
+            val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
+            val targets = if (members.isNotEmpty() && ready()) {
+                prefetchTargets(recentConversationIds, channelReadPositions) { id, unreadSince ->
+                    id != active && id in members && repo.canPrefetchChannel(id, unreadSince)
+                }
+            } else emptyList()
+            PrefetchPlan(targets, members, active, inMemory)
         }
-        runPrefetches(targets, inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)) { id, unreadSince, keepInMemory ->
+        runPrefetches(plans) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
         }
     }
