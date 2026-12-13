@@ -142,8 +142,9 @@ function isHtmlDocument(text: string) {
     const tag = token[2]?.toLowerCase() ?? "";
     if (tag.startsWith("/")) {
       const opened = openedTags.has(tag.slice(1));
-      htmlClosed = opened && tag === "/html";
-      hasDocumentEnd = opened && (tag === "/html" || hasLeadingElement);
+      // A doctype can introduce a document with an implicit opening <html> tag.
+      htmlClosed = tag === "/html";
+      hasDocumentEnd = htmlClosed ? opened || hasLeadingElement : opened && hasLeadingElement;
       hasPairedElement ||= hasDocumentEnd;
     } else {
       if (tag) openedTags.add(tag);
@@ -161,7 +162,7 @@ function isHtmlDocument(text: string) {
     }
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
-  if (htmlClosed) return endsWithMarkup;
+  if (htmlClosed) return hasDocumentEnd && endsWithMarkup;
   return hasOptionalEndTag || (hasDocumentEnd && endsWithMarkup);
 }
 function mailBody(text: string | undefined, html: string | undefined) {
