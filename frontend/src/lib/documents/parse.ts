@@ -159,6 +159,11 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    hasBodyMarkup ||=
+      hasLeadingBody &&
+      tag !== "/body" &&
+      tag !== "/html" &&
+      (Boolean(token[1]) || /^\/?[a-z]/.test(tag));
     if (/^\/?(?:table|tr|thead|tbody|tfoot|td|th)$/.test(tag)) inLeadingTableCell = false;
     const opensBodyAfterHead = canOpenBodyAfterHead && gapIsWhitespace && tag === "body";
     canOpenBodyAfterHead = false;

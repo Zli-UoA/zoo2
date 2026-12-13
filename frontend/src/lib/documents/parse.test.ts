@@ -314,6 +314,8 @@ it.each([
   "<html> <p>Example</p> is a paragraph element",
   '<html><body> の中では <br> と <img src="photo.png"> を使います。',
   '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:missing">',
+  "<!doctype html><head><title>記入例</title></head><body> 段落の先頭には <p> を書いてください。",
+  "<!doctype html><head><title>記入例</title></head><body> 段落の最後には </p> を書いてください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
