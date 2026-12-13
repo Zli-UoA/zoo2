@@ -43,7 +43,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -96,7 +96,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -159,7 +159,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -230,7 +230,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -293,7 +293,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -364,7 +364,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -427,7 +427,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -490,7 +490,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -561,7 +561,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -624,7 +624,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -697,7 +697,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -770,7 +770,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -843,7 +843,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -916,7 +916,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -979,7 +979,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1063,7 +1063,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1122,7 +1122,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1189,7 +1189,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1252,7 +1252,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1325,7 +1325,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1388,7 +1388,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1451,7 +1451,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1528,7 +1528,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1579,7 +1579,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1642,7 +1642,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1703,7 +1703,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1776,7 +1776,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1863,7 +1863,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1942,7 +1942,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2013,7 +2013,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2076,7 +2076,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2140,7 +2140,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2243,7 +2243,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2314,7 +2314,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2377,7 +2377,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2430,7 +2430,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2505,7 +2505,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2586,7 +2586,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2645,7 +2645,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2746,7 +2746,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2809,7 +2809,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2948,7 +2948,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3001,7 +3001,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3060,7 +3060,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3237,7 +3237,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3310,7 +3310,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3373,7 +3373,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3436,7 +3436,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7370,7 +7370,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7444,7 +7444,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7517,7 +7517,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7588,7 +7588,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7733,7 +7733,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the credentials are valid but the app awaits re-approval; keep them and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"

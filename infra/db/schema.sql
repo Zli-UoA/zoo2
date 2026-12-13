@@ -5661,9 +5661,9 @@ INSERT INTO apps(id,owner_id,bot_user_id,name,description,status,manifest,system
  '7a6f6f62-6f74-4a00-8000-000000000002',
  '7a6f6f62-6f74-4a00-8000-000000000002',
  'Zoo Bot',
- 'Zoo の標準 Bot です。リマインダー（/remind）とヘルプ（/zoobot）を提供します。 / The built-in Zoo bot for reminders (/remind) and help (/zoobot).',
+ 'Zoo の標準 Bot です。リマインダー（/remind）を提供します。 / The built-in Zoo bot for reminders (/remind).',
  'pending',
- '{"scopes":["messages:read","messages:write","messages:read.addressed","messages:write.unjoined","dm:write","commands:read","ui:write","users:read"],"events":["message.created","app.mentioned","command.invoked","shortcut.invoked","action.invoked","view.submitted","home.opened","user.changed"],"dm_enabled":true,"transport":"websocket","commands":["remind","zoobot"],"message_shortcuts":["remind_me"],"command_availability":"workspace"}',
+ '{"scopes":["messages:read","messages:write","messages:read.addressed","messages:write.unjoined","dm:write","commands:read","ui:write","users:read"],"events":["message.created","app.mentioned","command.invoked","shortcut.invoked","action.invoked","view.submitted","home.opened","user.changed"],"dm_enabled":true,"transport":"websocket","commands":["remind"],"message_shortcuts":["remind_me"],"command_availability":"workspace"}',
  'zoobot'
 );
 UPDATE users SET app_id='7a6f6f62-6f74-4a00-8000-000000000001' WHERE id='7a6f6f62-6f74-4a00-8000-000000000002';

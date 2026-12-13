@@ -55,7 +55,7 @@ impl Metrics {
         let state = IntGaugeVec::new(
             Opts::new(
                 "zoobot_state",
-                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・app_disabled・storage_error は人の対応が要る",
+                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・awaiting_approval・app_disabled・storage_error は人の対応が要る",
             ),
             &["state"],
         )

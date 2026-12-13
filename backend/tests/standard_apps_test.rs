@@ -325,6 +325,17 @@ async fn run(config: Config) -> anyhow::Result<()> {
         );
     }
     assert_eq!(app["manifest"]["command_availability"], "workspace");
+    // zoobot が実装したコマンド（/remind）だけを載せる。未実装のヘルプ（/zoobot）は補完に出さず、説明にも書かない。
+    assert_eq!(app["manifest"]["commands"], json!(["remind"]), "{app}");
+    assert_eq!(
+        app["manifest"]["message_shortcuts"],
+        json!(["remind_me"]),
+        "{app}"
+    );
+    assert!(
+        !app["description"].as_str().unwrap().contains("/zoobot"),
+        "{app}"
+    );
     // 一覧にも system_key が出る（管理者は承認待ちの App も見える）。
     let (status, list) = req(&router, "GET", "/api/apps", admin, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{list}");
@@ -475,10 +486,37 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let mut widened = seeded_scopes.as_array().unwrap().clone();
     widened.push(json!("reactions:write"));
     set_scopes(&state, &json!(widened)).await?;
-    assert_eq!(
-        post(&router, &access, &direct).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    // 承認待ちの間、有効な資格情報には 401（失効）ではなく 403 APP_PENDING_APPROVAL を返す。zoobot・SDK は
+    // 401 の後の更新が 401 なら資格情報を捨てる（rejected_at）ので、ここが 401 だと再承認後に戻れない。
+    let (status, v) = post(&router, &access, &direct).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "APP_PENDING_APPROVAL", "{v}");
+    let (status, v) = req(&router, "GET", "/api/apps/v1/auth", &access, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "APP_PENDING_APPROVAL", "{v}");
+    // 更新トークンも 403 で、使用済みにしない（承認の後に同じ更新トークンで更新できる。下の更新で確かめる）。
+    for _ in 0..2 {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/apps/oauth/token",
+            &member,
+            json!({"grant_type":"refresh_token","refresh_token":refresh}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(v["code"], "APP_PENDING_APPROVAL", "{v}");
+    }
+    // 知らないトークンは、承認待ちの App があっても 401 のまま（承認待ちを理由に区別しない）。
+    let (status, v) = req(
+        &router,
+        "GET",
+        "/api/apps/v1/auth",
+        &format!("zoo_at_{}", Uuid::new_v4().simple()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     approve(&router, admin).await;
     assert_eq!(post(&router, &access, &direct).await.0, StatusCode::OK);
     assert!(grant_live().await?);
@@ -507,6 +545,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         "{renewed}"
     );
     let access = renewed["access_token"].as_str().unwrap().to_owned();
+    let refresh = renewed["refresh_token"].as_str().unwrap().to_owned();
     assert_eq!(post(&router, &access, &direct).await.0, StatusCode::OK);
     let (status, delegated) = req(
         &router,
@@ -523,10 +562,18 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // グラントは残る。
     set_scopes(&state, &seeded_scopes).await?;
     approve(&router, admin).await;
-    assert_eq!(
-        post(&router, &access, &direct).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    let (status, v) = post(&router, &access, &direct).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    // 失効した資格情報は、更新も 401（credentials_invalid。zoobot は rejected_at を記録して止まる）。
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/oauth/token",
+        &member,
+        json!({"grant_type":"refresh_token","refresh_token":refresh}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     assert!(grant_live().await?);
 
     // 標準 App は編集・削除できない（無効化はできる）。
@@ -597,9 +644,22 @@ async fn run(config: Config) -> anyhow::Result<()> {
 
     // 無効化から戻したあとの Bot DM: 無効化で Bot は DM からも外れるので、前の DM へそのまま投稿すると 404。
     // DM を開き直す（POST /api/apps/v1/dms）と、同じ DM に Bot が戻り、投稿できる。
+    let (status, token) = action(&router, admin, "token", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let before_disable = token["refresh_token"].as_str().unwrap().to_owned();
     let (status, v) = action(&router, admin, "disable", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert!(!grant_live().await?);
+    // 無効化は資格情報を失効させる。承認待ち（403）ではなく 401 になり、再び承認しても使えない。
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/oauth/token",
+        &member,
+        json!({"grant_type":"refresh_token","refresh_token":before_disable}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     // 無効化した Bot は、DM の宛先候補にも出さない。
     assert_eq!(bot_flags().await?["dm"], false);
     approve(&router, admin).await;
@@ -698,6 +758,58 @@ async fn converge_migration_repairs_databases_from_the_first_standard_app_migrat
                 .await
                 .is_err()
         );
+        drop(client);
+        task.await??;
+        anyhow::Ok(())
+    })
+    .await
+}
+
+/// この PR の途中の版の seed（commands に未実装のヘルプ zoobot を含む）を適用済みの DB を再現し、20261213050000 が
+/// 今の seed（remind だけ）にそろえるか。承認済みのインストールと今の版の履歴も直し、承認の状態は変えない。2 回当てても同じ。
+#[tokio::test]
+async fn remind_only_migration_removes_the_unimplemented_help_command() -> anyhow::Result<()> {
+    let server_url = Config::from_env().database_url;
+    with_disposable_database(&server_url, |url| async move {
+        let (client, connection) = tokio_postgres::connect(&url, NoTls).await?;
+        let task = tokio::spawn(connection);
+        let old_description = "Zoo の標準 Bot です。リマインダー（/remind）とヘルプ（/zoobot）を提供します。 / The built-in Zoo bot for reminders (/remind) and help (/zoobot).";
+        client
+            .batch_execute(&format!(
+                "BEGIN;
+                 SET LOCAL zoo.system_app_migration='on';
+                 UPDATE apps SET description='{old_description}',manifest=jsonb_set(manifest::jsonb,'{{commands}}','[\"remind\",\"zoobot\"]')::text WHERE system_key='zoobot';
+                 UPDATE app_versions v SET manifest=a.manifest FROM apps a WHERE a.id=v.app_id AND v.revision=a.revision AND a.system_key='zoobot';
+                 INSERT INTO app_installations(id,app_id,scopes,revision,manifest)
+                  SELECT 'zoobot-old-install',id,(manifest::jsonb->'scopes')::text,revision,manifest FROM apps WHERE system_key='zoobot';
+                 COMMIT;"
+            ))
+            .await?;
+        let fixup =
+            std::fs::read_to_string("../infra/db/migrations/20261213050000_zoobot_remind_only.sql")?;
+        for _ in 0..2 {
+            // Atlas はこのファイルを 1 トランザクションで流す（SET LOCAL はその中だけで効く）。
+            client
+                .batch_execute(&format!("BEGIN;\n{fixup}\nCOMMIT;"))
+                .await?;
+        }
+        let row = client
+            .query_one(
+                "SELECT a.status,a.description,(a.manifest::jsonb->'commands')::text,(v.manifest::jsonb->'commands')::text,(i.manifest::jsonb->'commands')::text
+                 FROM apps a JOIN app_versions v ON v.app_id=a.id AND v.revision=a.revision JOIN app_installations i ON i.app_id=a.id
+                 WHERE a.system_key='zoobot'",
+                &[],
+            )
+            .await?;
+        assert_eq!(row.get::<_, String>(0), "pending");
+        assert_eq!(
+            row.get::<_, String>(1),
+            "Zoo の標準 Bot です。リマインダー（/remind）を提供します。 / The built-in Zoo bot for reminders (/remind)."
+        );
+        for column in 2..5 {
+            let commands: Value = serde_json::from_str(row.get::<_, &str>(column))?;
+            assert_eq!(commands, json!(["remind"]), "column {column}");
+        }
         drop(client);
         task.await??;
         anyhow::Ok(())

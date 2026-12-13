@@ -130,8 +130,10 @@ enum End {
     Shutdown,
     /// 401。資格情報が拒まれた（DB に `rejected_at` が付いていれば新しい bootstrap が要る）。
     Unauthorized,
-    /// 403。App が無効化されている。
+    /// 403（承認待ち以外）。scope が足りないなど。
     Forbidden,
+    /// 403 `APP_PENDING_APPROVAL`。資格情報は有効で、App が再承認を待っている。
+    AwaitingApproval,
     /// 通信の失敗など。間隔を空けて試し直す。
     Failed(String),
 }
@@ -139,10 +141,22 @@ enum End {
 fn classify(error: &SdkError) -> End {
     match error.status() {
         Some(401) => End::Unauthorized,
-        Some(403) => End::Forbidden,
+        Some(403) => forbidden(error),
         _ => End::Failed(error.to_string()),
     }
 }
+
+/// 403 を、承認待ち（資格情報は有効）とそれ以外に分ける。
+fn forbidden(error: &SdkError) -> End {
+    if error.api().and_then(|api| api.code()) == Some(PENDING_APPROVAL) {
+        End::AwaitingApproval
+    } else {
+        End::Forbidden
+    }
+}
+
+/// Zoo が、有効な資格情報に再承認待ちを知らせるエラーコード（docs/apps.md の「標準 App」）。
+const PENDING_APPROVAL: &str = "APP_PENDING_APPROVAL";
 
 enum Prepared {
     Ready(zoo_app_sdk::Credentials, i64),
@@ -393,10 +407,19 @@ impl Supervisor {
                     // DB に `rejected_at` が付いていれば、次の prepare が bootstrap の置き換えか失効を判断する。
                 }
                 End::Forbidden => {
-                    tracing::error!(
-                        "zoobot is disabled in Zoo (403); an administrator must enable it"
-                    );
+                    tracing::error!("Zoo refused zoobot (403); an administrator must fix the app");
                     self.status.set(State::AppDisabled);
+                    if !self.wait(RECHECK).await {
+                        break;
+                    }
+                    continue;
+                }
+                // 資格情報は有効なまま（rejected_at を付けない）。承認の後、同じ資格情報で接続し直す。
+                End::AwaitingApproval => {
+                    tracing::warn!(
+                        "zoobot is awaiting approval in Zoo (403 APP_PENDING_APPROVAL); an administrator must approve it"
+                    );
+                    self.status.set(State::AwaitingApproval);
                     if !self.wait(RECHECK).await {
                         break;
                     }
@@ -745,7 +768,7 @@ async fn credential_checks(app: ZooApp, interval: Duration, metrics: Metrics) ->
                         .credential_checks
                         .with_label_values(&["forbidden"])
                         .inc();
-                    return End::Forbidden;
+                    return forbidden(&error);
                 }
                 _ => {
                     metrics
@@ -853,6 +876,36 @@ impl InFlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn api_error(status: u16, body: serde_json::Value) -> SdkError {
+        zoo_app_sdk::ZooError {
+            status,
+            message: "refused".into(),
+            body,
+            retry_after: None,
+        }
+        .into()
+    }
+
+    /// 承認待ち（403 `APP_PENDING_APPROVAL`）は、資格情報の拒否（401。`rejected_at` を付けて止まる）とも、
+    /// ほかの 403 とも分ける。承認待ちは資格情報を残して確かめ直し、承認の後に同じ資格情報で接続し直す。
+    #[test]
+    fn pending_approval_is_not_a_credential_rejection() {
+        let pending = api_error(
+            403,
+            serde_json::json!({"error": "awaiting", "code": "APP_PENDING_APPROVAL"}),
+        );
+        assert!(matches!(classify(&pending), End::AwaitingApproval));
+        let forbidden = api_error(403, serde_json::json!({"error": "Missing scope"}));
+        assert!(matches!(classify(&forbidden), End::Forbidden));
+        let rejected = api_error(
+            401,
+            serde_json::json!({"error": "Invalid or consumed OAuth grant"}),
+        );
+        assert!(matches!(classify(&rejected), End::Unauthorized));
+        assert_eq!(State::AwaitingApproval.as_str(), "awaiting_approval");
+        assert!(State::ALL.contains(&State::AwaitingApproval));
+    }
 
     /// 停止を始めた後のハンドラーは ACK 待ちに加えず、ゲージも実際の件数に合わせる。
     #[test]
