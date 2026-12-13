@@ -24,8 +24,8 @@ pub use reqwest::Method;
 pub use signature::{verify_signature, verify_signature_at};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
-    AppEvent, AuthInfo, Created, Credentials, Delivery, MessageKind, PostMessage, Shape,
-    SocketTicket, Surface, SurfaceKind,
+    AppEvent, AuthInfo, Created, Credentials, Delivery, MessageKind, PostContext, PostGrant,
+    PostMessage, Shape, SocketTicket, Surface, SurfaceKind,
 };
 
 /// メッセージ部品（Discord Components V2 形式）のモデルと検証。

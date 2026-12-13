@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use zoo_app_sdk::{
-    Credentials, Document, Error, IS_COMPONENTS_V2, PostMessage, Shape, Surface, SurfaceKind,
-    TokenExchange, ZooApp,
+    Credentials, Document, Error, IS_COMPONENTS_V2, PostContext, PostMessage, Shape, Surface,
+    SurfaceKind, TokenExchange, ZooApp,
 };
 
 fn old() -> Credentials {
@@ -122,6 +122,78 @@ async fn keeps_a_caller_supplied_message_id() {
         .await
         .unwrap();
     assert_eq!(created.id, "fixed");
+}
+
+/// 参加していないチャンネルへの投稿の根拠（`context`）と、通知しない投稿（`silent`）を送る。
+/// 省略したときは、どちらのキーも送らない（古い Zoo でも同じ要求になる）。
+#[tokio::test]
+async fn sends_the_post_context_and_silent_only_when_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo_message)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("old", "refresh")).unwrap();
+    app.post_message(
+        PostMessage::new("c", "hi")
+            .with_id("a")
+            .with_context(PostContext::GrantId("g".into())),
+    )
+    .await
+    .unwrap();
+    app.post_message(
+        PostMessage::new("dm", "quiet")
+            .with_id("b")
+            .with_context(PostContext::EventId("e".into()))
+            .silent(),
+    )
+    .await
+    .unwrap();
+    app.post_message(PostMessage::new("c", "plain").with_id("c"))
+        .await
+        .unwrap();
+    let bodies: Vec<serde_json::Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(bodies[0]["context"], json!({ "grant_id": "g" }));
+    assert!(bodies[0].get("silent").is_none());
+    assert_eq!(bodies[1]["context"], json!({ "event_id": "e" }));
+    assert_eq!(bodies[1]["silent"], json!(true));
+    assert!(bodies[2].get("context").is_none());
+    assert!(bodies[2].get("silent").is_none());
+}
+
+#[tokio::test]
+async fn creates_and_revokes_post_grants() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .and(body_partial_json(json!({ "event_id": "ev" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g1", "channel_id": "c", "granted_by": "u", "source_event_id": "ev",
+            "created_at": "2026-12-13T00:00:00Z", "expires_at": "2028-01-17T00:00:00Z", "revoked_at": null
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("old", "refresh")).unwrap();
+    let grant = app.create_post_grant("ev").await.unwrap();
+    assert_eq!(grant.id, "g1");
+    assert_eq!(grant.channel_id, "c");
+    assert_eq!(grant.granted_by, "u");
+    assert_eq!(grant.revoked_at, None);
+    app.revoke_post_grant("g1").await.unwrap();
 }
 
 #[tokio::test]

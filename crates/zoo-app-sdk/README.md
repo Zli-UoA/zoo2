@@ -83,6 +83,7 @@ app.connect(
 | `EVENT_TYPES` | `EVENT_TYPES` |
 | `ZooError`（`status`・`body`・`code`） | `Error::Api(ZooError)`（`status`・`message`・`body`・`code()`・`retry_after`） |
 | — | `auth`、`add_reaction` / `remove_reaction`、`respond`（`response_path` への応答）、`socket_ticket` |
+| — | `create_post_grant` / `revoke_post_grant`（投稿許可）、`PostMessage` の `context`（`PostContext`）・`silent` |
 | — | `refresh_with`（更新の置き換え）・`TokenExchange`、`socket_observer`（`SocketEvent`） |
 
 挙動の違い:
