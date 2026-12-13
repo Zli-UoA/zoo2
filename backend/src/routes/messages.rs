@@ -1788,15 +1788,6 @@ pub(crate) async fn delete_message_audited(
             return Err(crate::apps::grants::unsupported_channel());
         }
     }
-    // ロックを待つ間に、このトークンが失効・無効化されていれば、消さずに 401（投稿・監査は変えない）。
-    if let Some(unjoined) = &app_audit {
-        crate::apps::grants::require_live_token(
-            &mut tx,
-            unjoined.credential_id,
-            unjoined.installation_id,
-        )
-        .await?;
-    }
 
     let message = Message::get_by_id(&mut tx, id.as_str())
         .await
@@ -1882,8 +1873,18 @@ pub(crate) async fn delete_message_audited(
         .exec(&mut tx)
         .await?;
 
-    if let Some(UnjoinedDelete { app_id, action, .. }) = &app_audit {
+    if let Some(UnjoinedDelete {
+        app_id,
+        action,
+        credential_id,
+        installation_id,
+    }) = &app_audit
+    {
         crate::apps::audit(&mut tx, app_id, &auth_user.id, action).await?;
+        // 最後の文（削除の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる。
+        // 監査の INSERT）の後、コミットの前に、トークンを確かめ直す。失効していれば消さずに 401（投稿・監査は
+        // ロールバックする）。
+        crate::apps::grants::require_live_token(&mut tx, credential_id, installation_id).await?;
     }
     let deleted_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     // 暗号文は DB のトリガーが消している。

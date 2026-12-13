@@ -214,6 +214,8 @@ async fn publish(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
+    // Bot が参加していないチャンネルへの一時メッセージの根拠（イベント）。コミットの前にもう一度確かめる。
+    let mut interaction: Option<String> = None;
     if let Some(channel) = &b.channel_id {
         match p.channel(&mut tx, channel, true).await {
             Ok(()) => {
@@ -246,6 +248,7 @@ async fn publish(
                             &b.user_id,
                         )
                         .await?;
+                        interaction = Some(event);
                     }
                     "modal" => {
                         let trigger = b.trigger_id.as_deref().unwrap_or_default();
@@ -314,6 +317,13 @@ async fn publish(
         ]
     };
     let v = one(&mut tx, sql, &params).await?;
+    // 最後の文（trigger の消費・画面の保存。外部キーの検査で待ちうる）の後、コミットの前に、トークンと一時メッセージの
+    // 根拠の期限を今の時刻で確かめ直す（失効は 401、期限切れは 403。保存も消費もロールバックする）。
+    p.require_live(&mut tx, "ui:write").await?;
+    if let (Some(event), Some(channel)) = (&interaction, &b.channel_id) {
+        super::grants::require_interaction(&mut tx, &p.installation_id, event, channel, &b.user_id)
+            .await?;
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(v)))
 }
@@ -912,10 +922,6 @@ async fn blocks(
         }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
-    // 投稿の行のロックを待つ間に、このトークンが失効したり文脈が期限を過ぎたりしていれば書かない（ロールバックして 401・403）。
-    if let Some(unjoined) = &unjoined {
-        super::grants::recheck(&mut tx, unjoined).await?;
-    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)
@@ -934,6 +940,12 @@ async fn blocks(
     .bind(legacy_input(&b, format).map(|v| v.to_string()).unwrap_or_default())
     .exec(&mut tx)
     .await?;
+    // 最後の文（投稿の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる）の後、
+    // コミットの前に、トークンと文脈の期限を確かめ直す。失効は 401、期限切れは 403 で、部品・使用回数・監査を
+    // まとめてロールバックする。
+    if let Some(unjoined) = &unjoined {
+        super::grants::recheck(&mut tx, unjoined).await?;
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id,"components":doc}))))
 }
@@ -989,6 +1001,8 @@ async fn provide_options(
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
     one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING '{}'::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
+    // 選択肢の行のロックを待った後、コミットの前に、トークンを確かめ直す。
+    p.require_live(&mut tx, "ui:write").await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }

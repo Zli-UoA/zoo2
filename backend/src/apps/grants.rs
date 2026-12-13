@@ -501,9 +501,6 @@ async fn create_grant(
     let actor = event["actor"].as_str().unwrap().to_owned();
     check_channel(&mut tx, &c).await?;
     check_user(&mut tx, &actor, &channel).await?;
-    // インストール・チャンネル・ゲストの所属の行のロックを待った後に、トークンとイベントの期限を今の時刻で
-    // 確かめ直す（既存の許可を返すときも、新しく作るときも。期限切れなら 403 で、許可も監査も作らない）。
-    recheck(&mut tx, &u).await?;
     // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
     let existing = query(
         &mut tx,
@@ -514,6 +511,9 @@ async fn create_grant(
     )
     .await?;
     if let Some(grant) = existing.into_iter().next() {
+        // インストール・チャンネル・ゲストの所属の行のロックを待った後、コミットの前に、トークンとイベントの期限を
+        // 今の時刻で確かめ直す（期限切れなら 403 で、既存の許可も返さない）。
+        recheck(&mut tx, &u).await?;
         tx.commit().await?;
         return Ok(Json(grant));
     }
@@ -540,6 +540,9 @@ async fn create_grant(
         &format!("unjoined.grant_created grant:{id} event:{event_id} channel:{channel}"),
     )
     .await?;
+    // 最後の文（許可の INSERT。同じイベントからの同時の作成と一意キーで待ちうる。監査の INSERT）の後、コミットの
+    // 前に、トークンとイベントの期限を確かめ直す。失効は 401、期限切れは 403 で、許可も監査も残さない。
+    recheck(&mut tx, &u).await?;
     tx.commit().await?;
     Ok(Json(grant))
 }
@@ -586,8 +589,6 @@ async fn revoke_grant(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let changed = query(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=now() WHERE id=$1 AND installation_id=$2 AND revoked_at IS NULL RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
-    // 行のロックを待つ間に、このトークンが失効していれば取り消さない（ロールバックして 401）。
-    require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;
     let row =
         match changed.into_iter().next() {
             Some(row) => {
@@ -612,6 +613,9 @@ async fn revoke_grant(
             )
             .await?,
         };
+    // 最後の文（取り消しの UPDATE は行のロックを、監査の INSERT は外部キーの検査を待ちうる）の後、コミットの前に、
+    // トークンを確かめ直す。失効していれば取り消さない（ロールバックして 401）。
+    require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -698,6 +702,8 @@ async fn update_workspace_settings(
         .await?;
     }
     let row = one(&mut tx,"SELECT json_build_object('unjoined_posts_enabled',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace'",&[]).await?;
+    // 設定の行のロックを待つ間に管理者でなくなった・停止された利用者の変更は、コミットの前に拒否する（403）。
+    require_admin(&mut tx, &s, &user).await?;
     tx.commit().await?;
     Ok(Json(row))
 }

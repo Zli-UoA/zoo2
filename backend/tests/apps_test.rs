@@ -4615,7 +4615,8 @@ fn delete_one(
 
 /// A token revoked while a write to a channel the bot has not joined waits for a lock does not write: the
 /// delete, a post with a grant, the components, an edit, a thread reply and a new post grant answer 401 and
-/// leave the post, the message, the grant and the audit as they were. An event context that runs out while a
+/// leave the post, the message, the grant and the audit as they were, also when the wait comes from a trigger
+/// (the display trigger locks a reply's thread parent when the reply is deleted or its components change). An event context that runs out while a
 /// post, a resend or a guest's post grant waits is refused the same way (403 `APP_CONTEXT_EXPIRED`, the use
 /// not counted, no grant).
 #[tokio::test]
@@ -4926,6 +4927,46 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
     .await?;
     assert_eq!(row[0], json!({"n":0}));
     assert_eq!(grants_audited().await?, audited);
+
+    // Deleting a reply or replacing its components updates the reply, and the display trigger then locks the
+    // thread's parent (another reply to the same thread may hold it). A token revoked or an event context run
+    // out in that wait refuses the write: the reply, its components, the use count and the audit stay as they were.
+    let token = new_token().await;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        json!({"channel_id":public,"parent_id":posted[0],"content":"reply","context":context}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let reply = v["data"]["id"].as_str().unwrap().to_owned();
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[0]],
+        "DELETE",
+        format!("/api/apps/v1/messages/{reply}"),
+        Value::Null
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let action = format!("unjoined.deleted message:{reply}%");
+    let row = sql(&state,"SELECT json_build_object('deleted',(SELECT deleted_at IS NOT NULL FROM messages WHERE id=$1),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE $3))::text",&[&reply,&app_id,&action]).await?;
+    assert_eq!(row[0], json!({"deleted":false,"audits":0}));
+    let sixth =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, v) = changed_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[0]],
+        "POST",
+        format!("/api/apps/v1/messages/{reply}/components"),
+        json!({"components":[{"type":10,"content":"late"}],"context":{"event_id":sixth}}),
+        age,
+        &[&installation, &sixth]
+    );
+    assert_eq!(code(&v), "APP_CONTEXT_EXPIRED", "{status} {v}");
+    let row = sql(&state,"SELECT json_build_object('components',(SELECT components IS NOT NULL FROM messages WHERE id=$1),'uses',(SELECT count(*) FROM app_context_uses WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$2 AND event_id=$3)),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$4 AND action LIKE 'unjoined.components%'))::text",&[&reply,&installation,&sixth,&app_id]).await?;
+    assert_eq!(row[0], json!({"components":false,"uses":0,"audits":0}));
 
     let (status, v) = req(
         &router,
