@@ -262,6 +262,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
     if (hasDocumentEnd) return "html";
     return hasExplicitHtmlStart || hasBodyMarkup ? ambiguousKind : "plain";
   }
+  if (hasDoctype && headClosed && hasLeadingBody && !hasBodyMarkup) return "html";
   if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
   return hasBodyMarkup ? ambiguousKind : "plain";
 }
