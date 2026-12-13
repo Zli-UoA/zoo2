@@ -3682,3 +3682,114 @@ fn missing_day_all_rules_match_reference() {
         failures.join("\n")
     );
 }
+/// `docs/schedule.md` の「時刻」の表の例は、すべて下の結果になる（基準は 2026-12-16（水）10:30:15 Asia/Tokyo）。
+/// 表から例を取り出して突き合わせるので、表に例を足すか結果の説明を変えたら、ここも更新する。
+#[test]
+fn documented_time_examples_resolve_as_documented() {
+    use ScheduleError::*;
+    let want: &[(&str, Result<&str, ScheduleError>)] = &[
+        ("15時", Ok("2026-12-16 15:00")),
+        ("15時5分", Ok("2026-12-16 15:05")),
+        ("9時半", Ok("2026-12-17 09:30")),
+        ("9:30", Ok("2026-12-17 09:30")),
+        ("十五時", Ok("2026-12-16 15:00")),
+        ("at 15:00", Ok("2026-12-16 15:00")),
+        ("at 9", Ok("2026-12-17 09:00")),
+        ("午前11時", Ok("2026-12-16 11:00")),
+        ("午後3時", Ok("2026-12-16 15:00")),
+        ("午後 3時半", Ok("2026-12-16 15:30")),
+        ("午前0時", Ok("2026-12-17 00:00")),
+        ("午後0時", Ok("2026-12-16 12:00")),
+        ("3pm", Ok("2026-12-16 15:00")),
+        ("9:30 p.m.", Ok("2026-12-16 21:30")),
+        ("12am", Ok("2026-12-17 00:00")),
+        ("12pm", Ok("2026-12-16 12:00")),
+        ("朝7時", Ok("2026-12-17 07:00")),
+        ("tomorrow morning at 7", Ok("2026-12-17 07:00")),
+        ("昼1時", Ok("2026-12-16 13:00")),
+        ("夕方5時", Ok("2026-12-16 17:00")),
+        ("夜9時", Ok("2026-12-16 21:00")),
+        ("晩9時", Ok("2026-12-16 21:00")),
+        ("tonight at 9", Ok("2026-12-16 21:00")),
+        ("深夜2時", Ok("2026-12-17 02:00")),
+        ("正午", Ok("2026-12-16 12:00")),
+        ("12時", Ok("2026-12-16 12:00")),
+        ("明日12時", Ok("2026-12-17 12:00")),
+        ("noon", Ok("2026-12-16 12:00")),
+        ("tomorrow at noon", Ok("2026-12-17 12:00")),
+        ("tomorrow at 12", Ok("2026-12-17 12:00")),
+        // 0 時はその日の始まり、24 時はその日の終わり、midnight は 0 時。
+        ("0時", Ok("2026-12-17 00:00")),
+        ("明日0時", Ok("2026-12-17 00:00")),
+        ("24時", Ok("2026-12-17 00:00")),
+        ("明日24時", Ok("2026-12-18 00:00")),
+        ("midnight", Ok("2026-12-17 00:00")),
+        ("at midnight", Ok("2026-12-17 00:00")),
+        ("tomorrow at midnight", Ok("2026-12-17 00:00")),
+        ("朝", Ok("2026-12-17 09:00")),
+        ("昼", Ok("2026-12-16 12:00")),
+        ("夕方", Ok("2026-12-16 17:00")),
+        ("夜", Ok("2026-12-16 20:00")),
+        ("morning", Ok("2026-12-17 09:00")),
+        ("evening", Ok("2026-12-16 17:00")),
+        ("at night", Ok("2026-12-16 20:00")),
+        ("今夜", Ok("2026-12-16 20:00")),
+        ("今晩", Ok("2026-12-16 20:00")),
+        ("tonight", Ok("2026-12-16 20:00")),
+        ("tonight at 12", Ok("2026-12-17 00:00")),
+        ("tonight at 12am", Ok("2026-12-17 00:00")),
+        (
+            "今朝",
+            Err(InPast {
+                at: zoned("2026-12-16T09:00:00+09:00[Asia/Tokyo]"),
+            }),
+        ),
+        (
+            "this morning",
+            Err(InPast {
+                at: zoned("2026-12-16T09:00:00+09:00[Asia/Tokyo]"),
+            }),
+        ),
+        ("this evening", Ok("2026-12-16 17:00")),
+    ];
+    // 表の例の集合と、上の一覧の集合が同じ（表だけに足した例・一覧だけに残った例を見つける）。
+    let doc = include_str!("../../docs/schedule.md");
+    let start = doc.find("### 時刻").unwrap();
+    let end = doc[start..].find("### 繰り返し").unwrap() + start;
+    let mut examples: Vec<&str> = Vec::new();
+    for row in doc[start..end]
+        .lines()
+        .filter(|l| l.starts_with('|') && !l.starts_with("| ---") && !l.starts_with("| 日本語"))
+    {
+        for cell in row.trim_matches('|').split('|').take(2) {
+            for (k, code) in cell.split('`').enumerate() {
+                if k % 2 == 1 && !examples.contains(&code) {
+                    examples.push(code);
+                }
+            }
+        }
+    }
+    let listed: Vec<&str> = want.iter().map(|(x, _)| *x).collect();
+    let missing: Vec<_> = examples.iter().filter(|x| !listed.contains(x)).collect();
+    let extra: Vec<_> = listed.iter().filter(|x| !examples.contains(x)).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "表にだけある例: {missing:?} / 一覧にだけある例: {extra:?}"
+    );
+    let mut failures = Vec::new();
+    for (x, w) in want {
+        let got = p(&format!("本文 {x}")).map(|r| {
+            assert_eq!(r.message, "本文", "{x:?}");
+            fmt(r.schedule.first())
+        });
+        if got.as_deref().map_err(Clone::clone) != *w {
+            failures.push(format!("{x:?}: {got:?} / 文書 {w:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
