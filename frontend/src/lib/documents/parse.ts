@@ -125,6 +125,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let canOpenHtml = hasDoctype;
   let hasExplicitHtmlStart = root === "html";
   let previousEnd = first.index + first[0].length;
+  let lastTextEnd = previousEnd;
   let precedingTagsOnly = true;
   let hasLeadingElement = false;
   let hasDocumentEnd = false;
@@ -138,10 +139,12 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
+  let leadingTableHasCells = false;
   let htmlClosed = false;
   for (const token of tokens) {
     const gap = body.slice(previousEnd, token.index);
     const gapIsWhitespace = gap.trim() === "";
+    if (!gapIsWhitespace) lastTextEnd = token.index;
     precedingTagsOnly &&= gapIsWhitespace;
     previousEnd = token.index + token[0].length;
     const isComment = token[0].startsWith("<!--");
@@ -175,9 +178,22 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = start !== undefined;
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
-        // A complete leading block is structural evidence even when it is
-        // followed by text and the body or html end tags are omitted.
-        hasStrongBodyMarkup ||= hasMatchingStart && leadingBlockStarts.has(start);
+        if (start !== undefined && (tag === "/td" || tag === "/th")) {
+          const table = openedTags.get("table");
+          const row = openedTags.get("tr");
+          leadingTableHasCells ||=
+            table !== undefined &&
+            leadingBlockStarts.has(table) &&
+            row !== undefined &&
+            table <= row &&
+            row <= start &&
+            start < lastTextEnd;
+        }
+        // A populated leading block remains evidence when it is followed by
+        // text and the body or html end tags are omitted.
+        if (start !== undefined && leadingBlockStarts.has(start)) {
+          hasStrongBodyMarkup ||= tag === "/table" ? leadingTableHasCells : start < lastTextEnd;
+        }
         if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
           // A lone inline pair around prose can be a mention of the tags.
@@ -199,6 +215,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
       }
     } else {
       if (tag) openedTags.set(tag, previousEnd);
+      if (tag === "table") leadingTableHasCells = false;
       if (
         precedingTagsOnly &&
         /^(?:article|blockquote|div|dl|h[1-6]|ol|p|pre|section|table|ul)$/.test(tag)

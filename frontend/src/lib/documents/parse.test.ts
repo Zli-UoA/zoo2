@@ -307,6 +307,9 @@ it.each([
   "<html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
   "<!doctype html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
   "<html><body>の中では<table>と</table>で表を作ってください。",
+  "<html><body><table></table>\n上のタグをコピーして、表のひな形にしてください。",
+  "<html><body><table><tr><td></td></tr></table>\n上の表に値を書いてください。",
+  "<html><body><p></p>\n上のタグで文章を囲んでください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
