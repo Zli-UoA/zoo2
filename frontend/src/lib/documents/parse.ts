@@ -105,7 +105,7 @@ function mailHtml(html: string | undefined) {
  * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
-function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
+function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambiguous-with-body" {
   const body = text.trim();
   const tokens = body.matchAll(HTML_MARKUP);
   let prefixEnd = 0;
@@ -186,9 +186,10 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         // text and the body or html end tags are omitted.
         if (start !== undefined && leadingBlockStarts.has(start)) {
           hasBodyMarkup = true;
-          if (!inlineExampleBlockStarts.has(start)) {
-            hasStrongBodyMarkup ||= tag === "/table" ? leadingTableHasCells : start < lastTextEnd;
-          }
+          hasStrongBodyMarkup ||=
+            tag === "/table"
+              ? leadingTableHasCells
+              : !inlineExampleBlockStarts.has(start) && start < lastTextEnd;
         }
         if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
@@ -248,19 +249,21 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         hasLeadingElement &&
         hasPairedElement &&
         gapIsWhitespace &&
+        !(tag === "body" && bodyStartsWithInlineSpace) &&
         /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
       // An image-only document can end with a void element and omit its wrapper end tags.
       hasDocumentEnd = precedingTagsOnly && imageWithAttributes;
     }
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
+  const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
     if (hasDocumentEnd) return "html";
-    return hasExplicitHtmlStart || hasBodyMarkup ? "ambiguous" : "plain";
+    return hasExplicitHtmlStart || hasBodyMarkup ? ambiguousKind : "plain";
   }
   if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
-  return hasBodyMarkup ? "ambiguous" : "plain";
+  return hasBodyMarkup ? ambiguousKind : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {
@@ -270,7 +273,8 @@ function mailBody(text: string | undefined, html: string | undefined) {
         text: htmlText(text),
         html: text,
         source: mailHtml(text),
-        showSourceFirst: kind === "ambiguous",
+        showSourceFirst: kind !== "html",
+        preferHtmlWithCidImage: kind === "ambiguous-with-body",
       };
     }
   }
@@ -281,7 +285,8 @@ function mailSection(name: string, body: ReturnType<typeof mailBody>, html: stri
     ...section(name, html ? body.text : (body.source ?? body.text)),
     html,
     source: html ? body.source : undefined,
-    showSourceFirst: body.showSourceFirst,
+    showSourceFirst:
+      body.showSourceFirst && !(body.preferHtmlWithCidImage && html && html !== body.html),
   };
 }
 const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];

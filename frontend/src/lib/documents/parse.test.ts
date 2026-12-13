@@ -313,6 +313,7 @@ it.each([
   "<html><body><p></p>\n上のタグで文章を囲んでください。",
   "<html> <p>Example</p> is a paragraph element",
   '<html><body> の中では <br> と <img src="photo.png"> を使います。',
+  '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:missing">',
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
@@ -334,6 +335,10 @@ it.each([
   ],
   [
     "<html><body><table><tr><th>状態<td>受付済み</tr></table>詳細は追ってお知らせします。",
+    "状態受付済み\n詳細は追ってお知らせします。",
+  ],
+  [
+    "<html> <table><tr><th>状態<td>受付済み</tr></table>詳細は追ってお知らせします。",
     "状態受付済み\n詳細は追ってお知らせします。",
   ],
   ["<html><body><table><tr><td>受付済み</table>詳細", "受付済み詳細"],
@@ -405,7 +410,10 @@ it("adds one line break when each container ends with an implicitly closed parag
   expect((await parseMailSection(body, "text/html")).text).toBe("受付\n完了");
 });
 
-it("renders CID images in a plain-text HTML document with omitted wrapper tags", async () => {
+it.each([
+  '<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>',
+  '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:figure">',
+])("renders actual CID images by default in an inferred HTML body (%s)", async (body) => {
   const eml = [
     "Subject: s",
     'Content-Type: multipart/related; boundary="mail"',
@@ -413,7 +421,7 @@ it("renders CID images in a plain-text HTML document with omitted wrapper tags",
     "--mail",
     "Content-Type: text/plain; charset=utf-8",
     "",
-    '<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>',
+    body,
     "--mail",
     "Content-Type: image/png",
     "Content-ID: <figure>",
@@ -425,4 +433,6 @@ it("renders CID images in a plain-text HTML document with omitted wrapper tags",
   const section = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
     .sections[0];
   expect(section.html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  expect(section.showSourceFirst).toBe(false);
+  expect(section.source?.trim()).toBe(body);
 });
