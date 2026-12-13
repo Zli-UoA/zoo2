@@ -161,7 +161,14 @@ function isHtmlDocument(text: string) {
       }
     } else {
       if (tag) openedTags.add(tag);
-      hasBodyVoidElement ||= hasLeadingBody && /^(?:br|hr|img|input)$/.test(tag);
+      if (hasLeadingBody && /^(?:br|hr|img|input)$/.test(tag)) {
+        // In the absence of paired tags, a tag mentioned inline as a separate
+        // word is weak evidence. A line break can be document indentation.
+        const isolatedInProse =
+          /[^\S\r\n]/.test(body[token.index - 1] ?? "") &&
+          /[^\S\r\n]/.test(body[previousEnd] ?? "");
+        hasBodyVoidElement ||= !isolatedInProse;
+      }
       hasLeadingBody ||= hasDoctype && precedingTagsOnly && tag === "body";
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
