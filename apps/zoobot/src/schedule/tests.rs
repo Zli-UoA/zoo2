@@ -3171,3 +3171,124 @@ fn repeat_range_with_any_spacing() {
         failures.join("\n")
     );
 }
+
+// ---------------------------------------------------------------- 月の指定（毎月か、今月・来月の 1 回か）
+
+/// 月の指定は、`every` `each` `monthly`・「毎月」を明示したときだけ毎月の繰り返し。`the month` `this month`
+/// `next month`・「今月」「来月」「月末」は 1 回の日付（同じ月末・同じ日を、書き方で繰り返しと 1 回に分けない）。
+#[test]
+fn month_phrases_once_or_monthly() {
+    enum Want {
+        Once(&'static str),
+        Repeat(Rule, &'static str),
+        Fails(ScheduleError),
+    }
+    use Want::*;
+    let last = Rule::MonthLast;
+    let day25 = Rule::MonthDay { day: 25 };
+    let cases: Vec<(&str, Want)> = vec![
+        // 月末・1 回
+        ("at the end of the month", Once("2026-12-31")),
+        ("end of the month", Once("2026-12-31")),
+        ("end of month", Once("2026-12-31")),
+        ("on the last day of the month", Once("2026-12-31")),
+        ("the last day of the month", Once("2026-12-31")),
+        ("last day of this month", Once("2026-12-31")),
+        ("at the end of this month", Once("2026-12-31")),
+        ("on the last day of next month", Once("2027-01-31")),
+        ("at the end of next month", Once("2027-01-31")),
+        ("end of next month", Once("2027-01-31")),
+        ("月末", Once("2026-12-31")),
+        ("今月末", Once("2026-12-31")),
+        ("来月末", Once("2027-01-31")),
+        // 月末・毎月
+        ("on the last day of every month", Repeat(last, "2026-12-31")),
+        ("the last day of each month", Repeat(last, "2026-12-31")),
+        ("at the end of every month", Repeat(last, "2026-12-31")),
+        ("end of each month", Repeat(last, "2026-12-31")),
+        ("every month on the last day", Repeat(last, "2026-12-31")),
+        ("each month on the last day", Repeat(last, "2026-12-31")),
+        ("monthly on the last day", Repeat(last, "2026-12-31")),
+        ("毎月末", Repeat(last, "2026-12-31")),
+        // 日・1 回
+        ("on the 25th of the month", Once("2026-12-25")),
+        ("the 25th of this month", Once("2026-12-25")),
+        ("on the 25th of next month", Once("2027-01-25")),
+        ("the 25th", Once("2026-12-25")),
+        ("今月25日", Once("2026-12-25")),
+        ("来月25日", Once("2027-01-25")),
+        // 日・毎月
+        ("on the 25th of every month", Repeat(day25, "2026-12-25")),
+        ("the 25th of each month", Repeat(day25, "2026-12-25")),
+        ("the 25th every month", Repeat(day25, "2026-12-25")),
+        ("every month on the 25th", Repeat(day25, "2026-12-25")),
+        ("each month on the 25th", Repeat(day25, "2026-12-25")),
+        ("monthly on the 25th", Repeat(day25, "2026-12-25")),
+        ("every 25th", Repeat(day25, "2026-12-25")),
+        ("毎月25日", Repeat(day25, "2026-12-25")),
+        // 過ぎた日（今月 15 日）は 1 回の日付として過ぎている
+        (
+            "the 15th of the month",
+            Fails(ScheduleError::InPast {
+                at: zoned("2026-12-15T09:00:00+09:00[Asia/Tokyo]"),
+            }),
+        ),
+        // 第 N 曜日は、どの月の指定でも対応しない
+        (
+            "the 2nd tuesday of the month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of next month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of every month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of each month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (phrase, want) in &cases {
+        for (prefix, tail, time) in [
+            ("submit report ", "", "09:00"),
+            ("submit report ", " at 5pm", "17:00"),
+            ("submit  report  ", "  at  5pm", "17:00"),
+        ] {
+            // 日本語の語に英語の時刻は付けない。
+            let tail = if !phrase.is_ascii() && !tail.is_empty() {
+                " 17時"
+            } else {
+                tail
+            };
+            let input = format!("{prefix}{phrase}{tail}");
+            let got = p(&input);
+            let ok = match (want, &got) {
+                (Once(d), Ok(x)) => {
+                    matches!(x.schedule, Schedule::Once(_))
+                        && fmt(x.schedule.first()) == format!("{d} {time}")
+                }
+                (Repeat(rule, d), Ok(x)) => matches!(&x.schedule, Schedule::Repeat(r)
+                    if r.rule == *rule && fmt(&r.first) == format!("{d} {time}")),
+                (Fails(ScheduleError::InPast { .. }), Err(ScheduleError::InPast { .. })) => true,
+                (Fails(e), Err(g)) => e == g,
+                _ => false,
+            };
+            let body_ok = got.as_ref().map_or(true, |x| {
+                x.message.split_whitespace().collect::<Vec<_>>() == ["submit", "report"]
+            });
+            if !ok || !body_ok {
+                failures.push(format!("{input:?}: {got:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

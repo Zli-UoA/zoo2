@@ -1253,22 +1253,6 @@ fn en_words(t: &Text, i: usize) -> Option<Match> {
             "end of month",
             &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
         ),
-        (
-            "end of the month",
-            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
-        ),
-        (
-            "at the end of the month",
-            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 0 })],
-        ),
-        (
-            "end of next month",
-            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 1 })],
-        ),
-        (
-            "at the end of next month",
-            &[Tok::Date(DateTok::EndOfMonth { months_ahead: 1 })],
-        ),
     ];
     let mut best: Option<Match> = None;
     for (w, toks) in table {
@@ -1432,6 +1416,43 @@ fn en_year(t: &Text, i: usize) -> (Option<u32>, usize) {
     }
 }
 
+/// 英語の月の指定（`every month` `each month` は毎月で `None`、`the month` `this month` は今月で `Some(0)`、
+/// `next month` は来月で `Some(1)`）。繰り返しは `every` `each` を明示したときだけ（`the month` は 1 回）。
+fn en_month_ref(t: &Text, i: usize) -> Option<(Option<u32>, usize)> {
+    [
+        ("every month", None),
+        ("each month", None),
+        ("the month", Some(0)),
+        ("this month", Some(0)),
+        ("next month", Some(1)),
+    ]
+    .iter()
+    .filter_map(|(w, r)| t.word_any(i, &[w]).map(|e| (*r, e)))
+    .max_by_key(|(_, e)| *e)
+}
+
+/// 日・曜日の後の月の指定（「of every month」「every month」「of the month」「of next month」）。
+fn en_of_month(t: &Text, i: usize) -> Option<(Option<u32>, usize)> {
+    match t.word_any(i, &["of"]) {
+        Some(e) => en_month_ref(t, t.skip_ws(e)),
+        // 「of」なしは繰り返しだけ（「the 15th every month」）。
+        None => en_month_ref(t, i).filter(|(r, _)| r.is_none()),
+    }
+}
+
+/// 月末: `[on|at] [the] last day of <月>` `[at] [the] end of <月>`（<月> は `en_month_ref`）。
+/// 毎月なら繰り返し（`MonthLast`）、今月・来月なら 1 回の日付（`EndOfMonth`）。
+fn en_month_last(t: &Text, i: usize) -> Option<Match> {
+    let j = t.word_any(i, &["on", "at"]).map_or(i, |e| t.skip_ws(e));
+    let j = t.word_any(j, &["the"]).map_or(j, |e| t.skip_ws(e));
+    let k = t.word_any(j, &["last day of", "end of"])?;
+    let (r, e) = en_month_ref(t, t.skip_ws(k))?;
+    match r {
+        None => one(Tok::Recur(RecurTok::MonthLast), e),
+        Some(months_ahead) => one(Tok::Date(DateTok::EndOfMonth { months_ahead }), e),
+    }
+}
+
 /// 英語の繰り返し。
 fn en_recur(t: &Text, i: usize) -> Option<Match> {
     let mut best: Option<Match> = None;
@@ -1502,23 +1523,12 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             &[Tok::Recur(RecurTok::MonthLast)],
         ),
         (
-            "on the last day of every month",
+            "each month on the last day",
             &[Tok::Recur(RecurTok::MonthLast)],
         ),
-        (
-            "on the last day of the month",
-            &[Tok::Recur(RecurTok::MonthLast)],
-        ),
-        (
-            "the last day of every month",
-            &[Tok::Recur(RecurTok::MonthLast)],
-        ),
-        (
-            "at the end of every month",
-            &[Tok::Recur(RecurTok::MonthLast)],
-        ),
-        ("end of every month", &[Tok::Recur(RecurTok::MonthLast)]),
     ];
+    // 月末: 「on the last day of every month」（繰り返し）「at the end of the month」（1 回）
+    consider(en_month_last(t, i));
     for (w, toks) in simple {
         consider(t.word_any(i, &[w]).map(|e| (toks.to_vec(), e)));
     }
@@ -1574,8 +1584,10 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
     // every month on the 15th・monthly on the 15th・on the 15th of every month・every 15th
     for pre in [
         "every month on the",
+        "each month on the",
         "monthly on the",
         "every month on",
+        "each month on",
         "monthly on",
         "on the",
         "the",
@@ -1596,39 +1608,28 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         if end > d.end
             && let Some((_, e)) = en_weekday(t, t.skip_ws(end), true)
         {
-            let k = t.skip_ws(e);
-            let e = t
-                .word_any(
-                    k,
-                    &[
-                        "of every month",
-                        "of each month",
-                        "of the month",
-                        "every month",
-                        "each month",
-                    ],
-                )
-                .unwrap_or(e);
+            let e = en_of_month(t, t.skip_ws(e)).map_or(e, |(_, e)| e);
             consider(one(Tok::Unsupported(Unsupported::NthWeekday), e));
             continue;
         }
-        let starts_monthly = pre.starts_with("every month") || pre.starts_with("monthly");
+        let starts_monthly = pre.starts_with("every month")
+            || pre.starts_with("each month")
+            || pre.starts_with("monthly");
         if starts_monthly || (pre == "every" && end > d.end) {
             consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), end));
             continue;
         }
-        let k = t.skip_ws(end);
-        if let Some(e) = t.word_any(
-            k,
-            &[
-                "of every month",
-                "of each month",
-                "of the month",
-                "every month",
-                "each month",
-            ],
-        ) {
-            consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), e));
+        // 「the 15th of every month」は毎月、「the 15th of the month」「the 15th of next month」は 1 回。
+        match en_of_month(t, t.skip_ws(end)) {
+            Some((None, e)) => consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), e)),
+            Some((Some(n), e)) => consider(one(
+                Tok::Date(DateTok::DayOfMonth {
+                    day: d.value,
+                    months_ahead: Some(n),
+                }),
+                e,
+            )),
+            None => {}
         }
     }
     // weekly on monday・every other week on monday

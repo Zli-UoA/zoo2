@@ -77,6 +77,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 全角の英数字・記号・空白は半角として読みます。英字の大文字・小文字は区別しません。複数の語からなる表記（`next week` `every other week on` `in half an hour` など）の語と語の間の空白は、いくつあっても 1 つと同じです（`Text::lit`）。
 
+英語の月の指定は、`every month` `each month` `monthly` を明示したときだけ毎月の繰り返しです。`the month` `this month` `next month` は今月・来月の 1 回の日付です（`on the last day of the month` は今月末 1 回、`on the last day of every month` は毎月末）。日本語も「毎月」を付けたときだけ繰り返しで、「月末」「今月末」「今月25日」は 1 回です。
+
 ### 日付として読む語・読まない修飾語
 
 日付として読む語は `token` が読みます。次の表の語は、それだけでは日付として読まない修飾語で（`grammar.rs` の `MODIFIERS`）、末尾の日時の探索ではその直後から読み始めません（修飾語を本文に残して、後ろの日時だけの別の日の予定にしない）。修飾語を含めて読めるものは、修飾語の位置から読んだ並びを使います。
@@ -109,7 +111,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `12/25` `12月25日` `十二月二十五日` | `dec 25` `december 25th` `25 dec` `25th of december` | 今年のその日がまだ来ていなければ今年、過ぎていれば来年。`2/29` は次のうるう年 |
 | `25日` | `the 25th` `on the 25th` | 今月のその日がまだ来ていなければ今月、過ぎていれば、その日がある次の月。「3日間」「1日中」「2日目」「3日前」「1日1回」のように語が続くときは日付として読みません |
 | `今月20日` `来月1日` `来月の15日` | | 今月・来月のその日（無い日はエラー） |
-| `月末` `今月末` `来月末` | `end of month` `end of the month` `end of next month` | 月の末日 |
+| `月末` `今月末` `来月末` | `end of month` `end of the month` `at the end of this month` `on the last day of the month` `the last day of next month` | 月の末日（1 回） |
+| `今月25日` `来月25日` | `the 25th of the month` `the 25th of this month` `on the 25th of next month` | 今月・来月のその日（1 回。今月の過ぎた日は `InPast`） |
 | `月曜` `月曜日` `(金)` | `monday` `on monday` `on mon` | 今日を含めて、次に来るその曜日（今日でも時刻が過ぎていれば来週） |
 | `今週金曜` `今週の日曜` | `this friday` `friday this week` | 今週（月曜始まり）のその曜日。週は月曜に始まるので、日曜の「今週の月曜」は 6 日前（過ぎている） |
 | `来週の月曜` `来週水曜` | `friday next week` | 来週（月曜始まり）のその曜日 |
@@ -147,8 +150,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
 | `隔週金曜` `2週間ごと` `2週間ごとの月曜` `2週間おきに月・木` | `every other friday` `every 2 weeks on monday` `every other week` `every other week on monday` | `Weeks { every: n, days }` |
 | `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
-| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `on the 1st of every month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
-| `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` | `MonthLast` |
+| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `each month on the 15th` `on the 1st of every month` `the 1st of each month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
+| `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` `the last day of each month` `monthly on the last day` | `MonthLast` |
 | `毎時` `2時間ごと` `30分おき` | `every hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
 
 最初の回は、今日から規則に合う最初の日で、基準時刻より後のものです（隔日・隔週の周期は、その最初の回から数えます）。
