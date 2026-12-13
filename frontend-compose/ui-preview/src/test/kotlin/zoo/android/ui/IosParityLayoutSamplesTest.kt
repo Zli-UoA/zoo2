@@ -199,6 +199,25 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun attachmentRowShowsItsSizeOnlyWhenKnown() {
+        var size by mutableStateOf<String?>("1.5 MB")
+        ui.setContent { TimelineAttachmentRow("archive.zip", AndroidColors(false), true, preview = {}, download = {}, size = size) }
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertTextEquals("1.5 MB")
+        ui.runOnIdle { size = null }
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun sensitiveAttachmentRowHidesItsSizeUntilRevealed() {
+        ui.setContent {
+            TimelineAttachmentRow("secret.zip", AndroidColors(false), true, preview = {}, download = {}, size = "1.5 MB", sensitive = true)
+        }
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("センシティブな添付を表示").performClick()
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertTextEquals("1.5 MB")
+    }
+
+    @Test
     fun pdfPagesMoveWithTheButtonsAndThePageNumber() {
         ui.setContent {
             DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(3), ratio = { 1.414f },

@@ -90,6 +90,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import zoo.attachmentSize
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -1827,6 +1828,7 @@ private fun Timeline(
                                 entry.attachments.forEach { (id, name) ->
                                     TimelineAttachmentRow(
                                         name, colors, confirmed,
+                                        size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
                                         sensitive = id in entry.sensitiveAttachments,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
@@ -1954,6 +1956,8 @@ internal fun TimelineAttachmentRow(
     enabled: Boolean,
     preview: () -> Unit,
     download: () -> Unit,
+    /** 「1.5 MB」のような大きさ。分からないときは出さない。 */
+    size: String? = null,
     /** センシティブ指定の添付。名前を隠し、最初のタップで覆いを外すまで開かない。 */
     sensitive: Boolean = false,
 ) {
@@ -1974,8 +1978,14 @@ internal fun TimelineAttachmentRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             UiGlyph(UiIcon.Attach, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(if (hidden) showLabel else name, color = colors.foreground, fontSize = entryTextSize,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f)) {
+                Text(if (hidden) showLabel else name, color = colors.foreground, fontSize = entryTextSize,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                size?.takeUnless { hidden }?.let {
+                    Text(it, Modifier.testTag("timeline-attachment-size"), color = colors.secondary, fontSize = metadataTextSize,
+                        maxLines = 1)
+                }
+            }
         }
         UiIconButton(UiIcon.Download,
             if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
