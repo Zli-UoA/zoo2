@@ -266,10 +266,16 @@ function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
   const [requested, setRequested] = useState(false);
   const { state, url, retry } = useDecryptedAttachment(attachment, !deferred || requested);
   // 「再試行」は明示的な取得要求として扱う（行を再表示して `requested` が戻っていても取得に進む）。
+  // 開いていたプレビューが失敗でカードに置き換わったときは、再試行が成功したらそのまま開いた状態に戻す。
+  const [reopen, setReopen] = useState(false);
   const retryRequested = () => {
     setRequested(true);
+    if (deferred) setReopen(true);
     retry();
   };
+  useEffect(() => {
+    if (state.status === "ready") setReopen(false);
+  }, [state.status]);
   if (state.status === "error") {
     return <EncryptedFileCard attachment={attachment} failed onRetry={retryRequested} />;
   }
@@ -280,6 +286,7 @@ function EncryptedPreview({ attachment }: { attachment: AttachmentInfo }) {
       contentType={attachment.mimetype}
       width={attachment.width ?? null}
       height={attachment.height ?? null}
+      initialOpen={reopen}
       loading={state.status === "loading"}
       deferred={deferred && state.status === "idle"}
       onOpen={() => setRequested(true)}

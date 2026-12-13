@@ -174,9 +174,12 @@ it("retries a PDF preview after decryption fails and downloads the cached result
   const retry = await screen.findByRole("button", { name: /再試行|Retry/ });
   expect(loader).toHaveBeenCalledTimes(1);
   retry.click();
-  const download = await screen.findByRole("button", {
+  // 再試行に成功したら、閉じていたプレビューが開いた状態で出る。
+  await screen.findByRole("dialog", {}, { timeout: 10_000 });
+  const downloads = await screen.findAllByRole("button", {
     name: /report\.pdf.*ダウンロード|Download.*report\.pdf/,
   });
+  const download = downloads[downloads.length - 1];
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   download.click();
   await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
