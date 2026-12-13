@@ -88,6 +88,10 @@ pub async fn run(
         if last_maintenance.is_none_or(|t| t.elapsed() >= MAINTENANCE) {
             last_maintenance = Some(tokio::time::Instant::now());
             maintain(&reminders, &app).await;
+            // 保守の間に停止・切断されたら、確定・取り出しを始めない（ループの先頭で再接続を待つ）。
+            if halted(&stop, &connected) {
+                continue;
+            }
         }
         let busy = match tick(&reminders, &app, &stop, &connected).await {
             Ok(busy) => busy,
@@ -127,6 +131,10 @@ async fn tick(
     stop: &CancellationToken,
     connected: &watch::Receiver<bool>,
 ) -> Result<bool, sqlx::Error> {
+    // 停止・切断されていたら何もしない。確定は DB の中だけで済むが、取り出し（リース）は送れるときだけにする。
+    if halted(stop, connected) {
+        return Ok(false);
+    }
     let store = reminders.store();
     let now = Timestamp::now();
     let confirmed = store
@@ -137,6 +145,11 @@ async fn tick(
             .metrics()
             .reminder_confirmed
             .inc_by(confirmed as u64);
+    }
+    // 確定を待つ間に停止・切断されたら、発火にリースを付けない（付けると、再接続してもリースが切れるまで
+    // 届かない）。確定した発火は `pending` のまま、再接続後すぐに取り出す。
+    if halted(stop, connected) {
+        return Ok(false);
     }
     let fires = store.claim_fires(POST_BATCH).await?;
     let claimed = fires.len();

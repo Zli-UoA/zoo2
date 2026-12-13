@@ -2895,3 +2895,88 @@ async fn fires_interrupted_by_a_stop_do_not_count_or_send_notices() {
         }
     }
 }
+
+async fn state(store: &ReminderStore, id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT state FROM reminder_fires WHERE reminder_id = $1")
+        .bind(id)
+        .fetch_optional(store.pool())
+        .await
+        .unwrap()
+}
+
+/// 保守・期限の確定を待つ間に切断されたら、発火にリースを付けない。再接続したらすぐに投稿する（リースの
+/// 2 分を待たない）。`reminders` の表を別の接続でロックして、保守（削除）・確定を待たせる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn disconnects_while_waiting_do_not_lease_fires() {
+    for waiting_in_maintenance in [true, false] {
+        let store = store().await;
+        let server = mock_zoo().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(echo)
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        let lock = || async {
+            let mut tx = store.pool().begin().await.unwrap();
+            sqlx::query("LOCK TABLE reminders IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        };
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        let stop = zoo_app_sdk::CancellationToken::new();
+        let r;
+        let task;
+        let held;
+        if waiting_in_maintenance {
+            // 期限の来たものがある状態で、最初の保守（削除）をロックで待たせる。
+            r = new("alice", past(5));
+            store.create(&r, &Limits::default()).await.unwrap();
+            held = lock().await;
+            task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone(), rx));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        } else {
+            // 保守を終えて期限まで眠っている間にロックし、期限の確定を待たせる。
+            r = new("alice", future(2));
+            store.create(&r, &Limits::default()).await.unwrap();
+            task = tokio::spawn(fire::run(bot.clone(), app.clone(), stop.clone(), rx));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            held = lock().await;
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+        }
+        tx.send(false).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        held.rollback().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let leased: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM reminder_fires WHERE next_attempt_at > now()")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(leased, 0, "maintenance={waiting_in_maintenance}");
+        assert!(posts(&server).await.is_empty());
+        if waiting_in_maintenance {
+            // 保守の後、切断中は期限の確定も始めない。
+            assert_eq!(state(&store, r.id).await, None);
+        }
+        // 再接続したら、すぐに投稿する。
+        tx.send(true).unwrap();
+        for _ in 0..50 {
+            if state(&store, r.id).await.as_deref() == Some("posted") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            state(&store, r.id).await.as_deref(),
+            Some("posted"),
+            "maintenance={waiting_in_maintenance}"
+        );
+        stop.cancel();
+        task.await.unwrap();
+    }
+}
