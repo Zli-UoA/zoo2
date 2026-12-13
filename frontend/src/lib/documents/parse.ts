@@ -105,7 +105,9 @@ function mailHtml(html: string | undefined) {
  * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
-function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambiguous-with-body" {
+function htmlDocumentKind(
+  text: string,
+): "plain" | "html" | "ambiguous" | "ambiguous-with-body" | "cid-only" {
   const body = text.trim();
   const tokens = body.matchAll(HTML_MARKUP);
   let prefixEnd = 0;
@@ -141,6 +143,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
   let hasImageContent = false;
+  let hasBackgroundMarkup = false;
   let leadingTableHasCells = false;
   let inLeadingTableCell = false;
   let htmlClosed = false;
@@ -160,6 +163,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    hasBackgroundMarkup ||= token[1]?.toLowerCase() === "style";
     hasBodyMarkup ||=
       hasLeadingBody &&
       tag !== "/body" &&
@@ -247,6 +251,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
       if (!hasLeadingBody && (opensBodyAfterHead || (precedingTagsOnly && tag === "body"))) {
         hasLeadingBody = true;
         bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
+        hasBackgroundMarkup ||= /^<body[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       }
       hasLeadingElement ||= precedingTagsOnly && !/^(?:html|head)$/.test(tag) && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
@@ -264,7 +269,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
   const hasText = !precedingTagsOnly || !endsWithMarkup;
-  if (!hasText && !hasImageContent) return "plain";
+  if (!hasText && !hasImageContent) return hasBackgroundMarkup ? "cid-only" : "plain";
   const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
@@ -278,25 +283,32 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" | "ambig
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {
     const kind = htmlDocumentKind(text);
-    if (kind !== "plain") {
+    const source = mailHtml(text);
+    if (kind !== "plain" && (kind !== "cid-only" || source)) {
       return {
         text: htmlText(text),
         html: text,
-        source: mailHtml(text),
+        source,
         showSourceFirst: kind !== "html",
-        preferHtmlWithCidImage: kind === "ambiguous-with-body",
+        preferHtmlWithCidImage: kind === "ambiguous-with-body" || kind === "cid-only",
+        requireCidImage: kind === "cid-only",
       };
     }
   }
   return { text: text ?? htmlText(html ?? ""), html };
 }
-function mailSection(name: string, body: ReturnType<typeof mailBody>, html: string | undefined) {
+function mailSection(
+  name: string,
+  body: ReturnType<typeof mailBody>,
+  expanded: string | undefined,
+) {
+  const hasCidImage = Boolean(expanded && expanded !== body.html);
+  const html = body.requireCidImage && !hasCidImage ? undefined : expanded;
   return {
     ...section(name, html ? body.text : (body.source ?? body.text)),
     html,
     source: html ? body.source : undefined,
-    showSourceFirst:
-      body.showSourceFirst && !(body.preferHtmlWithCidImage && html && html !== body.html),
+    showSourceFirst: body.showSourceFirst && !(body.preferHtmlWithCidImage && hasCidImage),
   };
 }
 const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];

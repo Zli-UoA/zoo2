@@ -266,6 +266,7 @@ it.each([
   "<html> <body> <p>",
   "<html> <body> <br>",
   "<html><body><br></body></html>",
+  '<html><body background="cid:missing"></body></html>',
   "<html></html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
@@ -421,28 +422,35 @@ it("adds one line break when each container ends with an implicitly closed parag
 });
 
 it.each([
-  '<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>',
-  '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:figure">',
-])("renders actual CID images by default in an inferred HTML body (%s)", async (body) => {
-  const eml = [
-    "Subject: s",
-    'Content-Type: multipart/related; boundary="mail"',
-    "",
-    "--mail",
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    body,
-    "--mail",
-    "Content-Type: image/png",
-    "Content-ID: <figure>",
-    "Content-Transfer-Encoding: base64",
-    "",
-    "iVBORw0KGgo=",
-    "--mail--",
-  ].join("\r\n");
-  const section = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
-    .sections[0];
-  expect(section.html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
-  expect(section.showSourceFirst).toBe(false);
-  expect(section.source?.trim()).toBe(body);
-});
+  ['<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>', "src"],
+  [
+    '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:figure">',
+    "src",
+  ],
+  ['<html><body background="cid:figure"></body></html>', "background"],
+])(
+  "renders actual CID images by default in an inferred HTML body (%s)",
+  async (body, attribute) => {
+    const eml = [
+      "Subject: s",
+      'Content-Type: multipart/related; boundary="mail"',
+      "",
+      "--mail",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      body,
+      "--mail",
+      "Content-Type: image/png",
+      "Content-ID: <figure>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      "iVBORw0KGgo=",
+      "--mail--",
+    ].join("\r\n");
+    const section = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
+      .sections[0];
+    expect(section.html).toContain(`${attribute}="data:image/png;base64,iVBORw0KGgo="`);
+    expect(section.showSourceFirst).toBe(false);
+    expect(section.source?.trim()).toBe(body);
+  },
+);
