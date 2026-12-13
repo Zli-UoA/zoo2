@@ -143,7 +143,7 @@ function htmlDocumentKind(
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
   let hasImageContent = false;
-  let hasBackgroundMarkup = false;
+  let hasCidMarkup = false;
   let leadingTableHasCells = false;
   let inLeadingTableCell = false;
   let htmlClosed = false;
@@ -163,7 +163,10 @@ function htmlDocumentKind(
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
-    hasBackgroundMarkup ||= token[1]?.toLowerCase() === "style";
+    // Let CID expansion verify the attribute or style and match the image
+    // against attachments. The element itself need not be an image or body.
+    hasCidMarkup ||=
+      (/^[a-z]/.test(tag) || token[1]?.toLowerCase() === "style") && /\bcid:/i.test(token[0]);
     hasBodyMarkup ||=
       hasLeadingBody &&
       tag !== "/body" &&
@@ -251,7 +254,6 @@ function htmlDocumentKind(
       if (!hasLeadingBody && (opensBodyAfterHead || (precedingTagsOnly && tag === "body"))) {
         hasLeadingBody = true;
         bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
-        hasBackgroundMarkup ||= /^<body[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       }
       hasLeadingElement ||= precedingTagsOnly && !/^(?:html|head)$/.test(tag) && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
@@ -269,7 +271,7 @@ function htmlDocumentKind(
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
   const hasText = !precedingTagsOnly || !endsWithMarkup;
-  if (!hasText && !hasImageContent) return hasBackgroundMarkup ? "cid-only" : "plain";
+  if (!hasText && !hasImageContent) return hasCidMarkup ? "cid-only" : "plain";
   const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";

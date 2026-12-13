@@ -428,6 +428,10 @@ it.each([
     "src",
   ],
   ['<html><body background="cid:figure"></body></html>', "background"],
+  [
+    '<html><body><table><tr><td width="600" height="300" background="cid:figure"></td></tr></table></body></html>',
+    "background",
+  ],
 ])(
   "renders actual CID images by default in an inferred HTML body (%s)",
   async (body, attribute) => {
