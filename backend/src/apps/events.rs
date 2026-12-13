@@ -93,8 +93,12 @@ pub async fn active_user(state: &AppState, user: &str) -> Result<(), AppError> {
 }
 /// `active_user` の確認を、渡したトランザクションで行う（`sfu/join` の計測が、接続の取得と分けて測るのに使う）。
 pub async fn active_user_tx(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<(), AppError> {
-    if one(tx,"SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_deactivated))::text",&[user]).await?["disabled"]==true{return Err(AppError::Forbidden("Account is deactivated".into()));}
+    if one(tx,"SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_deactivated))::text",&[user]).await?["disabled"]==true{return Err(deactivated());}
     Ok(())
+}
+/// 停止された利用者の要求への 403（受け付けの [`active_user_tx`] と、管理の要求の [`super::human`] で同じにする）。
+pub fn deactivated() -> AppError {
+    AppError::Forbidden("Account is deactivated".into())
 }
 /// `code` of the 403 for a write to a channel whose `posting_policy` is `managers`, from someone
 /// who is neither its creator nor a workspace administrator.

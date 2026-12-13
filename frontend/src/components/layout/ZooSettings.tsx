@@ -37,6 +37,7 @@ import { DesktopDownloadSettings } from "../desktop/DesktopDownloadSettings";
 import { AppsPanel } from "../chat/AppsDialog";
 import { CallSettingsDevices } from "../call/CallSettingsDevices";
 import { CallSoundsSwitch } from "../call/CallSoundsSwitch";
+import { AppPostingSettings } from "./AppPostingSettings";
 import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
 import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
@@ -254,7 +255,8 @@ export function ZooSettings() {
             <h2 className="sr-only">{t("home.customEmojis")}</h2>
             <CustomEmojiSettings />
           </Tabs.Panel>
-          <Tabs.Panel value="apps" className="min-h-0">
+          <Tabs.Panel value="apps" className="min-h-0 space-y-4">
+            {isAdmin ? <AppPostingSettings /> : null}
             <AppsPanel channelId={search.channel} onClose={() => {}} />
           </Tabs.Panel>
           <Tabs.Panel value="members" className="min-h-0 space-y-4">
