@@ -199,7 +199,7 @@ impl Reminders {
                     return Ok(());
                 };
                 let grants = self.store.purge_user(user).await?;
-                revoke_grants(app, &grants).await;
+                revoke_grants(app, &self.store, &grants).await;
                 tracing::info!(
                     user_id = user,
                     "zoobot removed the reminders of a deactivated user"
@@ -502,7 +502,7 @@ impl Reminders {
             Command::Delete(n) => match store.by_number(actor, n as i32).await? {
                 Some(r) => {
                     if let Some(grant) = store.delete(r.id).await? {
-                        revoke_grants(app, &[grant]).await;
+                        revoke_grants(app, store, &[grant]).await;
                     }
                     reply(format!("🗑️ #{n} を削除しました。")).await
                 }
@@ -644,6 +644,15 @@ impl Reminders {
                     }
                     None => false,
                 };
+                // 名前は任意（引けなくても作る）。再承認待ちだけはエラーで返す（作らずに、`handle` が承認の後に知らせる）。
+                // Zoo への問い合わせは、すべて投稿許可を取る前に済ませる。許可を取った後は、作成（zoobot の DB）
+                // だけにする: 許可を取った後に Zoo の答えで抜けると、許可がリマインダーにも取り消しにも届かずに残り、
+                // インストールごとの上限（1,000 件・400 日）を使ってしまう。
+                new.creator_name = match directory::user_by_id(app, actor).await {
+                    Ok(user) => user.map(|u| u.user_name),
+                    Err(error) if awaiting_approval(&error) => return Err(error.into()),
+                    Err(_) => None,
+                };
                 // 許可は毎回このイベントから取り直す（取り消し・期限切れの許可を使い続けない）。作成できたら、
                 // 作成者×チャンネルの許可をこれに差し替え、古い許可を取り消す（下）。
                 let grant = if joined {
@@ -688,12 +697,6 @@ impl Reminders {
                 new.target_user_id = None;
                 new.target_channel_id = Some(channel.clone());
                 new.post_grant_id = grant;
-                // 名前は任意（引けなくても作る）。再承認待ちだけはエラーで返す（作らずに、`handle` が承認の後に知らせる）。
-                new.creator_name = match directory::user_by_id(app, actor).await {
-                    Ok(user) => user.map(|u| u.user_name),
-                    Err(error) if awaiting_approval(&error) => return Err(error.into()),
-                    Err(_) => None,
-                };
                 label = render::target_label(TargetKind::Channel, None);
             }
             Target::User(name) => {
@@ -739,13 +742,13 @@ impl Reminders {
             .create_with_grant(&new, &self.settings.limits)
             .await?;
         if let Some(old) = replaced {
-            revoke_grants(app, &[old]).await;
+            revoke_grants(app, &self.store, &[old]).await;
         }
         match (&outcome, &new_grant) {
             // 作成済み（差し替え済み）。再送は、同じ許可を使う作成済みの行がある。
             (Created::Created { .. } | Created::Existing { .. }, _) | (_, None) => {}
             // 上限で断った: 取った許可を残さない（インストールごとの上限 1000 件を使い切らないため）。
-            (_, Some(grant)) => revoke_grants(app, std::slice::from_ref(grant)).await,
+            (_, Some(grant)) => revoke_grants(app, &self.store, std::slice::from_ref(grant)).await,
         }
         let limits = &self.settings.limits;
         let number = match outcome {
@@ -1167,18 +1170,51 @@ pub fn event_time(event: &AppEvent) -> Timestamp {
     }
 }
 
-/// 使われなくなった投稿許可を取り消す（失敗してもよい。許可は投稿のたびに Zoo が確かめ、400 日で切れる）。
-pub async fn revoke_grants(app: &ZooApp, grants: &[String]) {
+/// 使われなくなった投稿許可を取り消す。取り消せなかったもの（404 以外の失敗。通信・5xx・App の再承認待ち）は
+/// `reminder_grant_revocations` に残し、保守（[`retry_grant_revocations`]）が取り消し直す（Zoo の許可はインストール
+/// ごとに 1,000 件・400 日なので、取り消せなかった許可で枠を使い切らない）。
+pub async fn revoke_grants(app: &ZooApp, store: &ReminderStore, grants: &[String]) {
+    let (_, failed) = revoke_now(app, grants).await;
+    if !failed.is_empty()
+        && let Err(error) = store.queue_grant_revocations(&failed).await
+    {
+        tracing::warn!(error = %error, "zoobot could not keep post grants to revoke later");
+    }
+}
+
+/// 残した取り消しをやり直す（保守から呼ぶ）。取り消せた・既に無い（404）ものを表から消す。
+pub async fn retry_grant_revocations(
+    app: &ZooApp,
+    store: &ReminderStore,
+) -> Result<(), sqlx::Error> {
+    let grants = store
+        .claim_grant_revocations(store::REVOCATION_BATCH)
+        .await?;
+    if grants.is_empty() {
+        return Ok(());
+    }
+    let (done, _) = revoke_now(app, &grants).await;
+    store.grant_revocations_done(&done).await
+}
+
+/// 取り消す。戻り値は（取り消せた・既に無い、取り消せなかった）。
+async fn revoke_now(app: &ZooApp, grants: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
     for grant in grants {
-        if let Err(error) = app.revoke_post_grant(grant).await
-            && error.status() != Some(404)
-        {
-            tracing::warn!(
-                status = error.status().unwrap_or(0),
-                "zoobot could not revoke a post grant"
-            );
+        match app.revoke_post_grant(grant).await {
+            Ok(_) => done.push(grant.clone()),
+            Err(error) if error.status() == Some(404) => done.push(grant.clone()),
+            Err(error) => {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    code = error.api().and_then(|e| e.code()).unwrap_or(""),
+                    "zoobot could not revoke a post grant; it will retry"
+                );
+                failed.push(grant.clone());
+            }
         }
     }
+    (done, failed)
 }
 
 fn command_label(command: &Command) -> &'static str {

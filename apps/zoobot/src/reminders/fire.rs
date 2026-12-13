@@ -36,7 +36,10 @@ use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
 use super::model::TargetKind;
 use super::render;
 use super::store::{self, Confirmed, Fire, Notice, Reminder};
-use super::{HandleError, Reminders, dm_unusable, is_permanent, revoke_grants, show_components};
+use super::{
+    HandleError, Reminders, dm_unusable, is_permanent, retry_grant_revocations, revoke_grants,
+    show_components,
+};
 use crate::zoo_error::awaiting_approval;
 
 /// 眠る長さの上限。
@@ -602,11 +605,14 @@ async fn maintain(reminders: &Reminders, app: &ZooApp) {
                     "zoobot removed expired reminder data"
                 );
             }
-            revoke_grants(app, &purged.orphan_grants).await;
+            revoke_grants(app, reminders.store(), &purged.orphan_grants).await;
         }
         Err(error) => {
             tracing::warn!(error = %error, "zoobot could not remove expired reminder data")
         }
+    }
+    if let Err(error) = retry_grant_revocations(app, reminders.store()).await {
+        tracing::warn!(error = %error, "zoobot could not retry revoking post grants");
     }
 }
 

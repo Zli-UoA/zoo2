@@ -3878,3 +3878,99 @@ async fn recorded_results_stopped_by_pending_approval_are_sent_after_the_approva
     let sent = posts(&server).await;
     assert_eq!(sent.last().unwrap()["content"], content.as_str());
 }
+
+/// `/remind here` は、Zoo への問い合わせ（作成者の名前など）をすべて投稿許可を取る前に済ませる。名前の検索が
+/// 403 `APP_PENDING_APPROVAL` でも、許可を取らない（取った許可がリマインダーにも取り消しにも届かずに残り、
+/// インストールごとの 1,000 件の枠を使うのを防ぐ）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn channel_reminders_ask_zoo_everything_before_taking_a_post_grant() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/users"))
+        .respond_with(awaiting_approval())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-1", "channel_id": "general", "granted_by": "alice"
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command("here 水やり 明日 9時", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    assert_eq!(
+        notice_rows(&store).await[0].2,
+        zoobot::reminders::render::DEFERRED_RETRY
+    );
+    server.verify().await;
+}
+
+/// 取り消せなかった投稿許可（503・再承認待ち）は残し、保守が取り消し直す。取り消せた・既に無い（404）ものは消す。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn post_grants_that_could_not_be_revoked_are_retried() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-1"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "down" })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-2"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-2"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let queued = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT grant_id FROM reminder_grant_revocations ORDER BY grant_id",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    };
+    zoobot::reminders::revoke_grants(&app, &store, &["g-1".into(), "g-2".into(), "g-3".into()])
+        .await;
+    assert_eq!(queued().await, ["g-1", "g-2"]);
+    // 同じ許可をもう一度残しても 1 行。
+    store
+        .queue_grant_revocations(&["g-1".into()])
+        .await
+        .unwrap();
+    assert_eq!(queued().await, ["g-1", "g-2"]);
+    zoobot::reminders::retry_grant_revocations(&app, &store)
+        .await
+        .unwrap();
+    assert!(queued().await.is_empty());
+}

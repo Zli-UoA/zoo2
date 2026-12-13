@@ -69,6 +69,8 @@ pub const PURGE_BATCH: i64 = 1000;
 pub const MAX_ATTEMPTS: i32 = 10;
 /// 投稿中の発火のリース（この間は別の処理が取らない。プロセスが止まったら、過ぎた後に再試行する）。
 pub const LEASE_SECONDS: i64 = 120;
+/// 保守の 1 回で取り消し直す投稿許可の数（10 分ごと）。
+pub const REVOCATION_BATCH: i64 = 100;
 
 #[derive(Debug, Clone)]
 pub struct NewReminder {
@@ -1333,6 +1335,49 @@ impl ReminderStore {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// 取り消せなかった投稿許可を、後で取り消し直すために残す（同じ許可は 1 行）。
+    pub async fn queue_grant_revocations(&self, grants: &[String]) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO reminder_grant_revocations (grant_id) SELECT unnest($1::text[]) \
+             ON CONFLICT (grant_id) DO NOTHING",
+        )
+        .bind(grants)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 取り消し直す許可を古い順に `batch` 件。許可の期限（400 日）を過ぎた行は、Zoo が失効させるので先に消す
+    /// （どちらも索引 reminder_grant_revocations_created の範囲）。
+    pub async fn claim_grant_revocations(&self, batch: i64) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query(
+            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
+             FROM reminder_grant_revocations WHERE created_at < now() - interval '400 days' \
+             ORDER BY created_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query_scalar(
+            "SELECT grant_id FROM reminder_grant_revocations ORDER BY created_at LIMIT $1",
+        )
+        .bind(batch)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// 取り消せた（既に無い）許可を表から消す。
+    pub async fn grant_revocations_done(&self, grants: &[String]) -> Result<(), sqlx::Error> {
+        if grants.is_empty() {
+            return Ok(());
+        }
+        sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = ANY($1)")
+            .bind(grants)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// App の再承認待ちで続けられなかった操作の知らせを、操作した人（`user`）の Bot DM へ送る通知として残す

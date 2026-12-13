@@ -54,6 +54,8 @@ manifest（標準 App の seed）には、`commands:read`・`ui:write`・`dm:wri
 - 参加済みかは、`channel_users` の Shape で zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）を引いて確かめます（`channels:read` が要る。無ければ確かめられず、許可を取る）。
 - 発火を取り出した後に、同じ作成者の新しいチャンネル宛てで許可が差し替わり、古い許可が取り消されることがあります。投稿が `APP_GRANT_REVOKED` になったら、いまの許可を読み直し、差し替わっていればそれで同じ発火を 1 回だけ送り直します（繰り返しを止めない）。
 - 上限（有効な件数・作成の頻度）で断ったときは、そのイベントで取った許可をすぐに取り消します（インストールごとの上限 1000 件を使い切らないため）。
+- Zoo への問い合わせ（Bot DM の確認・参加の確認・作成者の名前の検索）は、すべて許可を取る前に済ませます。許可を取った後は作成（zoobot の DB）だけで、Zoo の答え（App の再承認待ちの 403 など）で抜けて、取った許可がリマインダーにも取り消しにも届かずに残ることはありません。作成が DB の失敗で終わったときは ACK しないので、Zoo の再送で同じイベントから同じ許可（Zoo は同じイベントには同じ許可を返す）を取り直して作ります。再送が無くなったとき（zoobot の DB が 24 時間を超えて直らない、その間に App の再承認で未 ACK の配信が期限切れになる）だけは、許可が記録されずに残ります。記録する先の DB が使えないので、この場合は許容し、許可は 400 日で失効します。
+- 取り消し（差し替えた古い許可・上限で断った許可・削除・退会・保持期間切れ）が一時的な失敗（通信・5xx・App の再承認待ちの 403）で終わったら、許可を `reminder_grant_revocations` に残し、保守（10 分ごと、100 件ずつ）が取り消し直します（取り消せた・既に無い 404 で消す。400 日を過ぎた行は Zoo が失効させているので消す）。
 - 投稿許可を取れないとき（非公開チャンネル・DM の `UNJOINED_CHANNEL_UNSUPPORTED`、管理者が未参加チャンネルへの投稿を止めている `UNJOINED_POSTS_DISABLED`）は、投稿許可なしで作ります。zoobot が参加していれば Bot として届き、参加していなければ発火の時に失敗して作成者に知らせます。標準 App は `channels:read` を持たず参加を確かめられないので、作成の確認に「zoobot がこのチャンネルに参加していないと届きません」と添えます（参加を確かめる App API は後続）。投稿許可の上限（`APP_GRANT_LIMIT`）に達したときは作りません。そのほかで Zoo が断ったときは、エラーコードではなく日本語の理由を返します（コードはログにだけ出す）。
 - チャンネル宛ての本文の `@channel`・`@here` は、`@` の後ろに WORD JOINER（U+2060）を入れて、メンバー全員への通知にならないようにします（zoobot が参加していない公開チャンネルにも作れるので、作成者が自分では送れない一斉通知を zoobot に送らせないため）。`@user` のメンションはそのままです。判定は Zoo の通知と同じく、末尾の `.` だけを句読点として外して比べます（`@here.` は一斉通知、`@here_`・`@channel-` は同じ名前の利用者へのメンションなのでそのまま）。Zoo がメンションとして読む位置（行頭か、`@` の直前が空白・開き括弧・引用符・`。`・`、`）だけを書き換え、URL のパス・メールアドレス・語の途中（`https://example.com/users/@here/profile`、`a@here`）はそのまま送ります（リンク先を変えない）。この区切りの規則は `backend/src/notifications.rs` の `is_mention_boundary` と同じで、テストで突き合わせています。
 
@@ -144,6 +146,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - `T_u`: 1 人が受け取るメンバー宛て（有効は `≤ 50`、完了済みを含めて保持期間で上限がある）。`F_r`: 1 つのリマインダーの発火の記録（15 分間隔の繰り返しで 30 日分 `≤ 2880`）。
 - `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_n = 20`（未送信の通知のバッチ）、`K_g = 1000`（保持期間の削除のバッチ）。
 - `U`: 未送信の失敗の通知（`reminder_notices`）。送れるかあきらめると消えるので、Zoo の障害の間に溜まる分だけ。
+- `G`: 取り消し直す投稿許可（`reminder_grant_revocations`）。取り消せると消えるので、Zoo の障害・再承認待ちの間に溜まる分だけ（最大は Zoo の上限 1,000）。`K_r = 100`（取り消し直しのバッチ）。
 
 | 処理 | SQL | 索引 | 探索上限 |
 | --- | --- | --- | --- |
@@ -154,6 +157,10 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | あきらめた発火（`failed`・チャンネル宛ての停止・未投稿の発火の取り消し・通知を残す、同じトランザクション） | 主キー・`reminder_fires` は `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires` の主キーの先頭 | 1 行＋1 行＋その行の発火 `F_r`＋1 行 |
 | 未送信の通知の取り出し | `next_attempt_at<=now() ORDER BY next_attempt_at LIMIT K_n FOR UPDATE SKIP LOCKED` ＋主キーで更新 | `reminder_notices_due`・主キー | `K_n` 行（`U` によらない） |
 | 通知を送れた・あきらめた・再試行 | `reminder_notices WHERE id` | 主キー | 1 行 |
+| 再承認待ちの知らせを残す・退会で消す | `INSERT … ON CONFLICT (id)`・`creator_id = $1 AND reminder_id IS NULL` | 主キー・`reminder_notices_deferred (creator_id) WHERE reminder_id IS NULL` | 1 行・その人の知らせだけ（`U` によらない） |
+| 取り消し直す許可を残す | `INSERT … SELECT unnest($1) ON CONFLICT (grant_id)` | 主キー | 渡した数（1 回の取り消しの数） |
+| 取り消し直す許可の取り出し（400 日を過ぎた行の削除を含む） | `created_at < now()-400 days ORDER BY created_at LIMIT K_r` の削除と、`ORDER BY created_at LIMIT K_r` | `reminder_grant_revocations_created` | 各 `K_r` 行（`G` によらない） |
+| 取り消せた許可を消す | `grant_id = ANY($1)` | 主キー | `K_r` 行 |
 | 投稿の結果・再試行の予約・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at AND (state = 'pending') IS TRUE`（再試行の予約は、本文が届いていれば `body_posted_at` を、本文の POST の答えを読めなかったなら `maybe_posted` も同じ更新で記録する） | 主キー | 1 行 |
 | 本文の投稿の記録 | `UPDATE reminder_fires SET body_posted_at WHERE reminder_id AND fire_at AND body_posted_at IS NULL`（`state` の条件は付けない） | 主キー | 1 行 |
 | DM を忘れる・覚える | `zoobot_users WHERE user_id` | 主キー | 1 行 |
