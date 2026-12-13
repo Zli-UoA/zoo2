@@ -189,7 +189,7 @@ beforeEach(() => {
   vi.mocked(usePinnedChannels).mockImplementation(mockedPinnedChannels);
 });
 
-it.each([true, false])("ピン留めと通常の一覧を同時に表示する（ピンあり: %s）", (hasPins) => {
+it.each([true, false])("ピン取得中でも通常の一覧を先に表示する（ピンあり: %s）", (hasPins) => {
   fixture.memberships = [{ user_id: "me", channel_id: "general" }];
   fixture.pinsLoading = true;
   const view = () => (
@@ -197,9 +197,10 @@ it.each([true, false])("ピン留めと通常の一覧を同時に表示する�
       <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
     </LocaleProvider>
   );
-  const { container, rerender } = render(view());
-  expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
-  expect(screen.queryByRole("link", { name: /general/ })).toBeNull();
+  const { rerender } = render(view());
+  // ピン節だけが読み込み中でも、通常の一覧は止めずに表示する。
+  expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: /ピン留め/ })).toBeNull();
   expect(screen.getByRole("button", { name: "チャンネルを探す" }).hasAttribute("disabled")).toBe(
     false,
   );
@@ -207,7 +208,6 @@ it.each([true, false])("ピン留めと通常の一覧を同時に表示する�
   fixture.pins = hasPins ? [pinRow("general", 0)] : [];
   fixture.pinsLoading = false;
   rerender(view());
-  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
   expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(hasPins ? 2 : 1);
   expect(screen.queryByRole("button", { name: /ピン留め/ }) !== null).toBe(hasPins);
 });
@@ -246,7 +246,6 @@ it("waits for the current user's membership even when other users are cached", (
   fixture.membershipsLoading = false;
   rerender(view());
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
-  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
 });
 
 it("通信が切れても保存済みのチャンネル一覧をエラー表示に置き換えない", () => {

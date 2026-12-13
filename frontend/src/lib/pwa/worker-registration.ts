@@ -45,15 +45,24 @@ export function currentShellKey(): string | null {
   return shell ? JSON.stringify([shell.entry, shell.controller.scriptURL]) : null;
 }
 
-/** The cached build and controlling worker previously opened SQLite in this tab. */
+function readWorkingShellKey(): string | null {
+  try {
+    return sessionStorage.getItem(workingShellKey) ?? localStorage.getItem(workingShellKey);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The cached build and controlling worker previously opened SQLite.
+ * The identity survives tab/process restarts in localStorage, but it is only a
+ * hint: the entry and completeness checks below still decide, and a deploy
+ * changes the entry/controller part of the key, so an old shell never passes.
+ */
 export async function canOpenCachedShell(): Promise<boolean> {
   const shell = currentShell();
   if (!shell) return false;
-  try {
-    if (sessionStorage.getItem(workingShellKey) !== currentShellKey()) return false;
-  } catch {
-    return false;
-  }
+  if (readWorkingShellKey() !== currentShellKey()) return false;
   const cachedEntry = await readControllerEntry(shell.controller);
   return (
     cachedEntry?.complete === true &&
@@ -68,6 +77,14 @@ export function rememberWorkingShell(key: string | null): void {
     sessionStorage.setItem(workingShellKey, key);
   } catch {
     // Startup can use the normal update path when storage is disabled.
+  }
+  try {
+    // The build identity (entry + worker URL) is not user data. Keeping it
+    // across restarts lets a verified cached shell open OPFS immediately;
+    // canOpenCachedShell revalidates it against the controlling worker.
+    localStorage.setItem(workingShellKey, key);
+  } catch {
+    // Fall back to the session-scoped identity above.
   }
 }
 

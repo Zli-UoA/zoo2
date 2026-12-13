@@ -126,8 +126,9 @@ export function ChannelSidebar({
   const leaveDates = useChannelLeaveDates(currentUserId, joinedChannelIds);
   const channelsLoading =
     loading || membershipsQuery.isLoading || (currentUserLoading && !currentUserId);
-  // 参加状態とピン留めがそろってから一覧を出し、ピン留めの後挿入で行が動くのを防ぐ。
-  const sidebarLoading = channelsLoading || pins.loading;
+  // 一覧は参加状態がそろえば出す。ピン留めは前回の確定状態を控えから先に出し、
+  // 取得中はピン節だけを隠すため、通常の一覧表示を遅らせない。
+  const sidebarLoading = channelsLoading;
   // 通信断 (isSyncError) は同期の補助表示に留め、保存済みの一覧は隠さない。
   // 一覧をエラーに置き換えるのは取得失敗 (isLoadingError / isCrashed) だけ。
   const sidebarError = error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed;
@@ -184,7 +185,7 @@ export function ChannelSidebar({
           onObserveThread={threadIndex.observeThread}
           threadRootId={shell.threadRootId}
           onOpen={handleOpen}
-          loading={sidebarLoading}
+          loading={channelsLoading || pins.loading}
         />
         <CollapsibleSection
           title={t("channels.title")}

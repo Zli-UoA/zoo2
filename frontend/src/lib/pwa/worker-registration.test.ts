@@ -151,9 +151,16 @@ it("uses a proven cached shell without fetching deployed HTML and rejects a diff
     querySelector: () => ({ src: `${origin}/assets/index-current.js` }),
   });
   const entries = new Map<string, string>();
+  const durable = new Map<string, string>();
   vi.stubGlobal("sessionStorage", {
     getItem: (key: string) => entries.get(key) ?? null,
     setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => durable.get(key) ?? null,
+    setItem: (key: string, value: string) => durable.set(key, value),
+    removeItem: (key: string) => durable.delete(key),
   });
   const { canOpenCachedShell, currentShellKey, rememberWorkingShell } =
     await import("./worker-registration");
@@ -162,6 +169,12 @@ it("uses a proven cached shell without fetching deployed HTML and rejects a diff
   expect(await canOpenCachedShell()).toBe(false);
   complete = true;
   expect(await canOpenCachedShell()).toBe(true);
+  // A process/tab restart loses sessionStorage but keeps the durable identity.
+  entries.clear();
+  expect(await canOpenCachedShell()).toBe(true);
+  durable.clear();
+  expect(await canOpenCachedShell()).toBe(false);
+  rememberWorkingShell(currentShellKey());
   cachedEntry = "/assets/index-new.js";
   expect(await canOpenCachedShell()).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
