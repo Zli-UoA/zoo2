@@ -141,18 +141,15 @@ async fn tick(
     let fires = store.claim_fires(POST_BATCH).await?;
     let claimed = fires.len();
     for fire in fires {
-        if stop.is_cancelled() || !*connected.borrow() {
+        if halted(stop, connected) {
             // 取り出したが投稿しない分は、リースが切れた後に再試行される（試行の回数には数えない）。
             break;
         }
-        post(reminders, app, &fire).await?;
+        post_while(reminders, app, &fire, stop, connected).await?;
     }
-    // 送れていない失敗の通知（一時的な失敗・送る前の停止）。元の発火は投稿し直さない。
-    let notices_left = if stop.is_cancelled() || !*connected.borrow() {
-        false
-    } else {
-        send_notices(reminders, app).await?
-    };
+    // 失敗の通知（発火をあきらめたときに残したもの、一時的な失敗・送る前の停止で残ったもの）。
+    // 元の発火は投稿し直さない。止まる・切断されたら取らない（各通知の直前にも確かめる）。
+    let notices_left = send_notices(reminders, app, stop, connected).await?;
     Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH || notices_left)
 }
 
@@ -195,8 +192,27 @@ pub fn backoff_seconds(attempts: i32) -> i64 {
     (30i64 << exponent).min(3600)
 }
 
-/// 取り出した発火を 1 件投稿し、結果を記録する。
+/// 停止を求められた・Zoo との接続が切れた（新しい送信を始めない。送信中のものの一時的な失敗は数えない）。
+fn halted(stop: &CancellationToken, connected: &watch::Receiver<bool>) -> bool {
+    stop.is_cancelled() || !*connected.borrow()
+}
+
+/// 取り出した発火を 1 件投稿し、結果を記録する（停止・切断を見ない。テストと単発の呼び出し用）。
 pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
+    let (_keep, connected) = watch::channel(true);
+    post_while(reminders, app, fire, &CancellationToken::new(), &connected).await
+}
+
+/// 取り出した発火を 1 件投稿し、結果を記録する。投稿の間に停止・切断され、結果が一時的な失敗なら、
+/// 試行の回数に数えずにリースに任せる（切断による失敗で上限を使い切らない）。Zoo の答え（4xx）は数える。
+/// あきらめたときの通知は、ここでは送らない（`tick` の通知の送信が、停止・切断を確かめてから送る）。
+pub async fn post_while(
+    reminders: &Reminders,
+    app: &ZooApp,
+    fire: &Fire,
+    stop: &CancellationToken,
+    connected: &watch::Receiver<bool>,
+) -> Result<(), sqlx::Error> {
     let store = reminders.store();
     let metrics = reminders.metrics();
     // 取り出した後に完了・削除されたもの、受け取る人が作成者をブロックしたものは届けない（どの宛先でも、
@@ -219,6 +235,14 @@ pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<()
         }
         Err(error) => {
             let (reason, retry) = match classify(&error) {
+                Failure::Retry(reason) if halted(stop, connected) => {
+                    tracing::info!(
+                        reminder_id = %fire.reminder_id,
+                        reason = %reason,
+                        "zoobot was interrupted while posting a reminder; retrying after the lease"
+                    );
+                    return Ok(());
+                }
                 Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts + 1))),
                 Failure::Permanent(reason) => (reason, None),
             };
@@ -245,8 +269,8 @@ pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<()
                 .with_label_values(&[if failed { "failed" } else { "retry" }])
                 .inc();
             if failed && notice.is_some() {
-                // すぐに送る（送れなければ、発火のループが再試行する）。
-                send_notices(reminders, app).await?;
+                // 同じ回の `tick` の通知の送信で送る（停止・切断を確かめてから）。
+                reminders.wake().notify_one();
             }
         }
     }
@@ -339,16 +363,37 @@ fn failure_notice(fire: &Fire, reason: &str) -> Option<String> {
 ///   送り直すので、Zoo が二重を見分ける（409 は送れたとみなす）。
 /// - 一時的な失敗（通信・5xx・429）は、発火と同じく 30 秒から倍にして最大 1 時間の間隔で、最大
 ///   [`store::MAX_ATTEMPTS`] 回試す。4xx（DM を開けない・送れない）と上限に達したものは、ログに残して行を消す。
-/// - 送る前に止まったものは、リース（[`store::LEASE_SECONDS`]）が切れた後に取り直す。
-pub async fn send_notices(reminders: &Reminders, app: &ZooApp) -> Result<bool, sqlx::Error> {
+/// - 停止・切断されていたら取り出さず、取り出した後も各通知の直前に確かめて、送っていない分は試行の回数に
+///   数えずにリース（[`store::LEASE_SECONDS`]）に任せる。送信中に停止・切断され、結果が一時的な失敗なら、
+///   それも数えない（発火と同じ規則。切断による失敗で上限を使い切って、通知を消さない）。
+pub async fn send_notices(
+    reminders: &Reminders,
+    app: &ZooApp,
+    stop: &CancellationToken,
+    connected: &watch::Receiver<bool>,
+) -> Result<bool, sqlx::Error> {
+    if halted(stop, connected) {
+        return Ok(false);
+    }
     let store = reminders.store();
     let notices = store.claim_notices(NOTICE_BATCH).await?;
     let claimed = notices.len();
     for notice in notices {
+        if halted(stop, connected) {
+            // 取り出したが送らない分は、リースが切れた後に取り直す（試行の回数には数えない）。
+            return Ok(false);
+        }
         match deliver_notice(reminders, app, &notice).await {
             Ok(()) => store.notice_done(&notice).await?,
             Err(error) => {
                 let (reason, retry) = match classify(&error) {
+                    Failure::Retry(reason) if halted(stop, connected) => {
+                        tracing::info!(
+                            reason = %reason,
+                            "zoobot was interrupted while telling a creator; retrying after the lease"
+                        );
+                        return Ok(false);
+                    }
                     Failure::Retry(reason) => (reason, Some(backoff_seconds(notice.attempts + 1))),
                     Failure::Permanent(reason) => (reason, None),
                 };

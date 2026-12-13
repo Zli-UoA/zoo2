@@ -59,6 +59,18 @@ fn future(seconds: i64) -> Timestamp {
         .unwrap()
 }
 
+/// 未送信の失敗の通知を送る（停止・切断されていない状態で、発火のループの 1 回分）。
+async fn send_notices(bot: &Reminders, app: &ZooApp) {
+    fire::send_notices(
+        bot,
+        app,
+        &zoo_app_sdk::CancellationToken::new(),
+        &connected(),
+    )
+    .await
+    .unwrap();
+}
+
 /// 接続している状態（送り手は捨てずに残す）。
 fn connected() -> tokio::sync::watch::Receiver<bool> {
     let (tx, rx) = tokio::sync::watch::channel(true);
@@ -2196,6 +2208,7 @@ async fn failure_notices_reopen_a_stale_bot_dm() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     fire::post(&bot, &app, &fires[0]).await.unwrap();
+    send_notices(&bot, &app).await;
     assert_eq!(fire_state(&store, r.id).await, "failed");
     // 古い DM（404）ではなく、開き直した DM に知らせる。
     let notices: Vec<Value> = posts(&server)
@@ -2553,6 +2566,7 @@ async fn failure_notices_after_reopening_the_bot_dm_keep_their_id() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     fire::post(&bot, &app, &fires[0]).await.unwrap();
+    send_notices(&bot, &app).await;
     // 発火を `failed` にする前に止まったことにして、同じ発火をもう一度試す（保存した DM は開き直したもの）。
     sqlx::raw_sql(
         "UPDATE reminder_fires SET state = 'pending', finished_at = NULL, last_error = NULL",
@@ -2561,6 +2575,7 @@ async fn failure_notices_after_reopening_the_bot_dm_keep_their_id() {
     .await
     .unwrap();
     fire::post(&bot, &app, &fires[0]).await.unwrap();
+    send_notices(&bot, &app).await;
     let notices: Vec<String> = posts(&server)
         .await
         .into_iter()
@@ -2724,4 +2739,159 @@ async fn failure_notices_are_sent_after_a_restart() {
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(posts[0]["channel_id"], "dm-alice");
     assert_eq!(posts[0]["content"], "⚠️ リマインダー #1: 止めました");
+}
+
+/// 未送信の通知を 3 件、試行 9 回目まで失敗した状態で残す。
+async fn three_unsent_notices(store: &ReminderStore) {
+    for _ in 0..3 {
+        let (_, fire) = failing_channel_fire(store).await;
+        assert!(
+            store
+                .fire_failed(&fire, "403", None, Some("⚠️ リマインダー: 止めました"))
+                .await
+                .unwrap()
+        );
+    }
+    sqlx::query("UPDATE reminder_notices SET attempts = 9")
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+async fn notice_attempts(store: &ReminderStore) -> Vec<i32> {
+    sqlx::query_scalar("SELECT attempts FROM reminder_notices ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+}
+
+/// 1 件目の通知を送っている間に切断・停止されたら、残りは送らず、送っていた 1 件の一時的な失敗も数えない
+/// （10 回目の試行が切断による失敗で終わっても、通知を消さない）。リースが切れた後に取り直す。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn notices_stop_when_disconnected_or_stopped_mid_batch() {
+    // 送っていた 1 件が一時的な失敗（503）で終わる場合と、送れた（200）場合。
+    for (status, stopping) in [(503, false), (503, true), (200, false), (200, true)] {
+        let store = store().await;
+        let server = mock_zoo().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(move |request: &Request| {
+                let response = if status == 200 {
+                    echo(request)
+                } else {
+                    ResponseTemplate::new(503).set_body_json(json!({ "error": "unavailable" }))
+                };
+                response.set_delay(Duration::from_millis(400))
+            })
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        three_unsent_notices(&store).await;
+        let stop = zoo_app_sdk::CancellationToken::new();
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        let sending = {
+            let (bot, app, stop, rx) = (bot.clone(), app.clone(), stop.clone(), rx.clone());
+            tokio::spawn(async move { fire::send_notices(&bot, &app, &stop, &rx).await })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if stopping {
+            stop.cancel();
+        } else {
+            tx.send(false).unwrap();
+        }
+        sending.await.unwrap().unwrap();
+        assert_eq!(
+            posts(&server).await.len(),
+            1,
+            "{status} stopping={stopping}"
+        );
+        // 503: 送っていた 1 件も数えない。200: 送れた 1 件だけ消え、残りは数えずに残る。
+        let left: &[i32] = if status == 503 { &[9, 9, 9] } else { &[9, 9] };
+        assert_eq!(
+            notice_attempts(&store).await,
+            left,
+            "{status} stopping={stopping}"
+        );
+        // 切断・停止の間は取り出さない（リースが切れても、リースを付け直さない）。
+        sqlx::query("UPDATE reminder_notices SET next_attempt_at = now()")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        fire::send_notices(&bot, &app, &stop, &rx).await.unwrap();
+        assert_eq!(
+            posts(&server).await.len(),
+            1,
+            "{status} stopping={stopping}"
+        );
+        let leased: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM reminder_notices WHERE next_attempt_at > now()",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(leased, 0, "{status} stopping={stopping}");
+    }
+}
+
+/// チャンネルへの投稿の応答を待つ間に停止された。一時的な失敗なら数えず、403 なら発火をあきらめて
+/// 通知を残すが、停止の後には送らない（通知は試行 0 回のまま残る）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn fires_interrupted_by_a_stop_do_not_count_or_send_notices() {
+    for status in [503, 403] {
+        let store = store().await;
+        let server = mock_zoo().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .and(body_partial_json(json!({ "channel_id": "general" })))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(json!({ "error": "x", "code": "POSTING_RESTRICTED" }))
+                    .set_delay(Duration::from_millis(400)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(echo)
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        let (id, _) = failing_channel_fire(&store).await;
+        // 取り出した発火のリースを外し、ループに取らせる。
+        sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let stop = zoo_app_sdk::CancellationToken::new();
+        let task = tokio::spawn(fire::run(
+            bot.clone(),
+            app.clone(),
+            stop.clone(),
+            connected(),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+        task.await.unwrap();
+        let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM reminder_fires")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let dms = posts(&server)
+            .await
+            .into_iter()
+            .filter(|p| p["channel_id"] == "dm-alice")
+            .count();
+        assert_eq!(dms, 0, "status={status}");
+        if status == 503 {
+            assert_eq!(attempts, 0);
+            assert_eq!(fire_state(&store, id).await, "pending");
+        } else {
+            assert_eq!(fire_state(&store, id).await, "failed");
+            assert_eq!(notice_attempts(&store).await, [0]);
+        }
+    }
 }
