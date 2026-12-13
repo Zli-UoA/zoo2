@@ -4,6 +4,10 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
+import {
+  ENCRYPTED_CHANNEL_STORAGE_PREFIX,
+  resetSeenEncryptedChannels,
+} from "../../../lib/e2ee/encryptionGuard";
 import { ApiError } from "../../../lib/api/client";
 import { MessagePane } from "./MessagePane";
 
@@ -89,6 +93,7 @@ const collection = {
   utils: {},
 };
 const collectionsBundle = {
+  hasLoadedCiphertext: vi.fn((_id: string) => false),
   messages: () => collection,
   reactions: () => collection,
   attachments: () => collection,
@@ -797,7 +802,14 @@ describe("forwarding retry idempotency", () => {
         content:
           window.location.origin + "/channels/plain-forward-ch?message=src-1\nfirst comment edited",
       });
+      const options = fixture.api.post.mock.calls[2]?.[2] as { beforeSend: () => void };
+      expect(options.beforeSend).not.toThrow();
+      collectionsBundle.hasLoadedCiphertext.mockImplementation((id) => id === "target-ch");
+      expect(options.beforeSend).toThrow();
     } finally {
+      collectionsBundle.hasLoadedCiphertext.mockReset();
+      localStorage.removeItem(ENCRYPTED_CHANNEL_STORAGE_PREFIX + "target-ch");
+      resetSeenEncryptedChannels();
       fixture.api.post.mockReset().mockResolvedValue({});
       if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
       else localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);

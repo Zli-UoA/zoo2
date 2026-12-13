@@ -48,6 +48,7 @@ import {
 import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
+import { seenAsEncrypted } from "../../../lib/e2ee/encryptionGuard";
 import type { ChannelUserWriteMetadata } from "../../../lib/electric/writes";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
@@ -168,7 +169,7 @@ export function MessagePane({
   onCiphertextStateChange?: (state: PaneCiphertextState) => void;
 }) {
   const { t } = useTranslation();
-  const { messages, channelUsers, config } = useCollections();
+  const { messages, channelUsers, config, hasLoadedCiphertext } = useCollections();
   const appClient = useMemo(() => createConfiguredApiClient(config), [config]);
   const usersQuery = useUsers();
   const mentionUsers = (usersQuery.data ?? []).filter(
@@ -1125,7 +1126,15 @@ export function MessagePane({
           channel_id: destinationChannelId,
           content,
         };
-        await appClient.post<MessageResponse>("/api/messages", body);
+        await appClient.post<MessageResponse>("/api/messages", body, {
+          beforeSend: () => {
+            for (const id of [forwardingSource.channel_id, destinationChannelId]) {
+              if (seenAsEncrypted(id, hasLoadedCiphertext)) {
+                throw new Error(t("e2ee.downgraded"));
+              }
+            }
+          },
+        });
         const targetDest = forwardDestinations.find((dest) => dest.id === destinationChannelId);
         pendingForwardKeyRef.current = null;
         setForwardSelection(null);
@@ -1149,6 +1158,7 @@ export function MessagePane({
       checkingEncryption,
       appClient,
       forwardDestinations,
+      hasLoadedCiphertext,
       t,
     ],
   );
@@ -1443,6 +1453,7 @@ export function MessagePane({
             }}
             source={forwardingSource}
             destinations={forwardDestinations}
+            hasLoadedCiphertext={hasLoadedCiphertext}
             isSubmitting={isForwarding}
             error={forwardError}
             onSubmit={handleSubmitForward}

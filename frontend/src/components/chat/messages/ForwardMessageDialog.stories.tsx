@@ -95,6 +95,23 @@ export const SelectedDestination: Story = {
   }),
 };
 
+export const CiphertextDestination: Story = {
+  args: {
+    destinations: [
+      ...destinations,
+      { id: "ch-locked", label: "locked", isDm: false, isPrivate: true },
+    ],
+    defaultSelectedId: "ch-locked",
+    hasLoadedCiphertext: (id) => id === "ch-locked",
+  },
+  play: playForImplementation(async () => {
+    const dialog = within(await screen.findByRole("dialog"));
+    await expect(await dialog.findByRole("alert")).toHaveTextContent("平文では送信しません");
+    await expect(dialog.queryByRole("option", { name: "locked" })).toBeNull();
+    await expect(dialog.getByRole("button", { name: "転送する" })).toBeDisabled();
+  }),
+};
+
 export const ForwardReply: Story = {
   args: {
     source: { ...source, parent_id: "thread-1" },

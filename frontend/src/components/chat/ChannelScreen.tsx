@@ -31,6 +31,7 @@ import { ChannelHeader } from "./ChannelHeader";
 import { formatDmDisplayName, isGroupDm, resolveDmDisplayName } from "./dm";
 import { withoutDeactivatedMembers } from "./memberCandidates";
 import { MessagePane, type PaneCiphertextState } from "./messages/MessagePane";
+import { rowsHaveCiphertext } from "../../lib/e2ee/encryptionGuard";
 import { ChannelNotesScreen } from "./notes/ChannelNotesScreen";
 import { stripNotesSearch, type ChannelNotesTab } from "./notes/channelSearch";
 import { deriveNotesCapabilities, isNotesSupportedChannel } from "./notes/noteAccess";
@@ -64,11 +65,7 @@ function useOptionalChannelHasCiphertext(channelId: string | null): boolean {
   );
   return useSyncExternalStore(
     subscribe,
-    () => {
-      if (!collection) return false;
-      for (const row of collection.values()) if (row.ciphertext != null) return true;
-      return false;
-    },
+    () => rowsHaveCiphertext(collection?.values()),
     () => false,
   );
 }

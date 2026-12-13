@@ -542,6 +542,7 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "CiphertextDestination",
         "ForwardReply",
         "SearchEmpty",
         "NoDestinations",

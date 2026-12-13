@@ -17,6 +17,7 @@ import { canPostInChannel } from "../../../hooks/channelPermissions";
 import { useEncryptedDisplay } from "../../../hooks/useEncryptedDisplay";
 import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
+import { seenAsEncrypted } from "../../../lib/e2ee/encryptionGuard";
 import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
 import type { Locale } from "../../../lib/i18n/locale";
 import { Button } from "../../ui/button";
@@ -98,6 +99,7 @@ export interface ForwardMessageDialogProps {
   onOpenChange: (open: boolean) => void;
   source: ResolvedForwardMessage | null;
   destinations: readonly ForwardDestination[];
+  hasLoadedCiphertext?: (channelId: string) => boolean;
   isSubmitting?: boolean;
   error?: string | null;
   defaultSelectedId?: string | null;
@@ -113,7 +115,8 @@ export function ForwardMessageDialog({
   open,
   onOpenChange,
   source,
-  destinations,
+  destinations: candidates,
+  hasLoadedCiphertext,
   isSubmitting = false,
   error = null,
   defaultSelectedId = null,
@@ -139,9 +142,13 @@ export function ForwardMessageDialog({
   const commentLength = Array.from(comment.trim()).length;
   const destination = useEncryptedDisplay({
     channelId: open ? selectedId : null,
-    hasCiphertext: false,
+    hasCiphertext: !!(open && selectedId && hasLoadedCiphertext?.(selectedId)),
     holdWhileOpening: true,
   });
+  const destinations = useMemo(
+    () => (open ? candidates.filter(({ id }) => !seenAsEncrypted(id, hasLoadedCiphertext)) : []),
+    [open, candidates, hasLoadedCiphertext, destination.encryptionVersion],
+  );
   const issue = destination.treatAsEncrypted
     ? t("e2ee.downgraded")
     : destination.checkingEncryption
@@ -225,6 +232,7 @@ export function ForwardMessageDialog({
 
   function handleSubmit() {
     if (!selectedDestination || !canSubmit) return;
+    if (seenAsEncrypted(selectedDestination.id, hasLoadedCiphertext)) return;
     const finalizedRaw = finalizeText(comment);
     if (finalizedRaw !== comment) {
       setComment(finalizedRaw);
