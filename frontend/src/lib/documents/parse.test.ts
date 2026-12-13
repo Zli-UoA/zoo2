@@ -304,6 +304,8 @@ it.each([
   "<html><head></head>の後に<body>と</body>を書いてください。",
   "<html><head></head>の後に<strong>と</strong>を書いてください。",
   "<html><head></head>の後に<strong>および</strong>を書いてください。",
+  "<html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
+  "<!doctype html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);

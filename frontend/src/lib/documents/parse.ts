@@ -177,13 +177,15 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
           // A lone inline pair around prose can be a mention of the tags.
-          // Numeric emphasis is recognizable without inspecting the surrounding language.
-          const isFormattedNumber =
+          // Numeric values and structured identifiers provide additional evidence.
+          const isFormattedValue =
             token.index - start <= 128 &&
-            /^[+−-]?\p{N}+(?:[.,]\p{N}+)*$/u.test(body.slice(start, token.index).trim());
+            /^(?:[+−-]|[a-z]+-)?\p{N}+(?:[.,]\p{N}+)*$/iu.test(
+              body.slice(start, token.index).trim(),
+            );
           hasStrongBodyMarkup ||=
-            (hasLeadingBody && (headClosed || !bodyStartsWithInlineSpace)) ||
-            (tag !== "/body" && !bodyStartsWithInlineSpace && isFormattedNumber);
+            (hasLeadingBody && headClosed) ||
+            (tag !== "/body" && !bodyStartsWithInlineSpace && isFormattedValue);
         }
         if (!headClosed && tag === "/head" && hasLeadingHead) {
           headClosed = true;
