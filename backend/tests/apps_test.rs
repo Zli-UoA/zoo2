@@ -4622,7 +4622,7 @@ fn delete_one(
 #[tokio::test]
 async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> anyhow::Result<()> {
     let _switch = UNJOINED_SWITCH.read().await;
-    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (state, router, owner, stranger, _id, _access, _private) = fixture().await?;
     let (app_id, installation, access, public, command) =
         unjoined_app(&router, &state, &owner, "Revoked bot").await?;
     let event =
@@ -4968,6 +4968,29 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
     let row = sql(&state,"SELECT json_build_object('components',(SELECT components IS NOT NULL FROM messages WHERE id=$1),'uses',(SELECT count(*) FROM app_context_uses WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$2 AND event_id=$3)),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$4 AND action LIKE 'unjoined.components%'))::text",&[&reply,&installation,&sixth,&app_id]).await?;
     assert_eq!(row[0], json!({"components":false,"uses":0,"audits":0}));
 
+    // The person behind an event context is deactivated while a reply waits on its thread parent: the final
+    // check is the same as the first (verify), so the reply is refused like a request after the deactivation.
+    let seventh =
+        delivered_command(&router, &state, &installation, &stranger, &command, &public).await?;
+    let late = Uuid::new_v4().to_string();
+    let (status, v) = changed_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[0]],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        json!({"id":late,"channel_id":public,"parent_id":posted[0],"content":"late","context":{"event_id":seventh}}),
+        "UPDATE users SET is_deactivated=true WHERE id=$1 RETURNING '{}'::text",
+        &[&stranger]
+    );
+    assert_eq!(code(&v), "APP_CONTEXT_USER_FORBIDDEN", "{status} {v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM messages WHERE id=$1",
+        &[&late],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+
     let (status, v) = req(
         &router,
         "POST",
@@ -5014,5 +5037,167 @@ async fn app_records_read_without_locking_the_app() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK, "{path}: {v}");
     }
     hold.rollback().await?;
+    Ok(())
+}
+
+/// Holds `lock` in a transaction of its own, sends the request, and runs `during` while the request waits on
+/// that lock. Returns the response once the lock is released.
+async fn deactivated_while_waiting(
+    state: &AppState,
+    router: &Router,
+    lock: (&str, &[&str]),
+    request: (&str, String, &str, Value),
+    during: (&str, &[&str]),
+) -> anyhow::Result<(StatusCode, Value)> {
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(&mut hold, lock.0, lock.1).await?;
+    let (method, path, actor, body) = request;
+    let pending = tokio::spawn({
+        let router = router.clone();
+        let (method, actor) = (method.to_owned(), actor.to_owned());
+        let path = path.clone();
+        async move { req(&router, &method, &path, &actor, body).await }
+    });
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(state, &holder, "%").await?;
+        if waiting >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 1, "the request never waited: {path}");
+    assert_eq!(
+        sql(state, during.0, during.1).await?.len(),
+        1,
+        "{}",
+        during.0
+    );
+    hold.commit().await?;
+    Ok(pending.await?)
+}
+
+/// A person deactivated while their request waits on a lock does not write: an administrator's change of the
+/// app settings is refused (403, the setting and workspace_audit_log unchanged), and a user-delegated token
+/// that saves a surface is refused like any request from a deactivated person's token (401, nothing saved).
+#[tokio::test]
+async fn deactivation_while_waiting_stops_admin_settings_and_delegated_writes() -> anyhow::Result<()>
+{
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+    let (state, router, _owner, stranger, id, _access, _channel) = fixture().await?;
+    let deactivate = "UPDATE users SET is_deactivated=true WHERE id=$1 RETURNING '{}'::text";
+
+    // An administrator re-enables app posts while the settings row is locked, and is deactivated meanwhile.
+    let admin = Uuid::new_v4().to_string();
+    let (status, v) = req(&router,"POST","/api/users",&admin,json!({"id":admin,"user_name":format!("appadmin_{}",Uuid::new_v4().simple()),"display_name":"Admin"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(&state,"INSERT INTO role(id,role_name) VALUES('role_admin','admin') ON CONFLICT DO NOTHING RETURNING '{}'::text",&[]).await?;
+    sql(
+        &state,
+        "INSERT INTO user_role(user_id,role_id) VALUES($1,'role_admin') RETURNING '{}'::text",
+        &[&admin],
+    )
+    .await?;
+    let audits = || {
+        let state = state.clone();
+        let admin = admin.clone();
+        async move {
+            sql(&state,"SELECT json_build_object('n',count(*))::text FROM workspace_audit_log WHERE actor_id=$1",&[&admin]).await.map(|r| r[0]["n"].as_i64().unwrap())
+        }
+    };
+    {
+        // Other tests post to unjoined channels in parallel; keep them out while the switch is off.
+        let _switched_off = UNJOINED_SWITCH.write().await;
+        sql(&state,"UPDATE workspace_settings SET apps_unjoined_posts=false WHERE id='workspace' RETURNING '{}'::text",&[]).await?;
+        let result = deactivated_while_waiting(
+            &state,
+            &router,
+            (
+                "SELECT '{}'::text FROM workspace_settings WHERE id='workspace' FOR UPDATE",
+                &[],
+            ),
+            (
+                "PATCH",
+                "/api/workspace/app-settings".to_owned(),
+                &admin,
+                json!({"unjoined_posts_enabled":true}),
+            ),
+            (deactivate, &[&admin]),
+        )
+        .await;
+        let setting = sql(&state,"SELECT json_build_object('on',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace'",&[]).await;
+        sql(&state,"UPDATE workspace_settings SET apps_unjoined_posts=true WHERE id='workspace' RETURNING '{}'::text",&[]).await?;
+        let (status, v) = result?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(setting?[0], json!({"on":false}));
+    }
+    assert_eq!(audits().await?, 0);
+
+    // A token the stranger delegated to the app saves the stranger's home surface while the installation is
+    // locked, and the stranger is deactivated meanwhile.
+    let verifier = "a".repeat(64);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let (status, grant) = req(&router,"POST","/api/apps/oauth/authorize",&stranger,json!({"app_id":id,"redirect_uri":"https://example.com/callback","code_challenge":challenge,"scopes":["ui:write"],"state":"s"})).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let url = reqwest::Url::parse(grant["redirect_uri"].as_str().unwrap())?;
+    let code = url
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let (status, tokens) = req(&router,"POST","/api/apps/oauth/token",&stranger,json!({"grant_type":"authorization_code","code":code,"redirect_uri":"https://example.com/callback","code_verifier":verifier})).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let delegated = tokens["access_token"].as_str().unwrap().to_owned();
+    let home = json!({"kind":"home","user_id":stranger,"components":[{"type":10,"content":"hi"}]});
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/surfaces",
+        &delegated,
+        home.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let saved = || {
+        let state = state.clone();
+        let stranger = stranger.clone();
+        async move {
+            sql(&state,"SELECT json_build_object('doc',document::jsonb)::text FROM app_ui WHERE user_id=$1 AND kind='home'",&[&stranger]).await.map(|r| r[0]["doc"].to_string())
+        }
+    };
+    let before = saved().await?;
+    let installation = sql(
+        &state,
+        "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
+        &[&id],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut changed = home.clone();
+    changed["components"] = json!([{"type":10,"content":"late"}]);
+    let (status, v) = deactivated_while_waiting(
+        &state,
+        &router,
+        (
+            "SELECT '{}'::text FROM app_installations WHERE id=$1 FOR UPDATE",
+            &[&installation],
+        ),
+        (
+            "POST",
+            "/api/apps/v1/surfaces".to_owned(),
+            &delegated,
+            changed,
+        ),
+        (deactivate, &[&stranger]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(saved().await?, before);
     Ok(())
 }

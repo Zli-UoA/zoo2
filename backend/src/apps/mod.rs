@@ -419,15 +419,56 @@ pub async fn audit(
     .await?;
     Ok(())
 }
+/// 操作する利用者が人間で、停止されていないか（Bot は 403、停止は受け付けの [`events::active_user_tx`] と同じ 403）。
+/// 管理の要求では受け付けの後にも呼び、設定の変更などはコミットの前にもう一度呼ぶ（ロックを待つ間の停止を拒否する）。
 pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result<(), AppError> {
-    let u = crate::models::User::get_by_id(tx, actor.id.as_str()).await?;
-    if u.is_bot {
+    let u = one(
+        tx,
+        "SELECT json_build_object('bot',is_bot,'disabled',is_deactivated)::text FROM users WHERE id=$1",
+        &[&actor.id],
+    )
+    .await?;
+    if u["bot"] == true {
         return Err(AppError::Forbidden("A human account is required".into()));
+    }
+    if u["disabled"] == true {
+        return Err(events::deactivated());
     }
     Ok(())
 }
 /// 開発者・管理者だけが読める記録（履歴・資格情報の一覧）の確認。[`can_manage`] と同じ判定だが、
 /// 行をロックしない。読み取りだけの要求を、同じ App への並行した要求や管理操作と直列にしないため。
+/// 資格情報が使える条件。受け付け（[`Principal`] の抽出）と、書き込みのコミット前の確認（[`live_credential`]）で
+/// 同じ条件を使い、両者が食い違わないようにする。失効・期限切れでなく、インストールが有効で、App が installed
+/// （停止・削除でない）で、トークンの scope がインストールの scope に含まれ、トークンの利用者（ユーザー代理なら
+/// その利用者、Bot トークンなら Bot の利用者）が停止されていないこと。期限は今の時刻（`clock_timestamp()`）で判定する。
+const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
+
+/// 資格情報 `credential`（インストール `installation` のもの）が今も [`LIVE_CREDENTIAL`] を満たし、トークンとインストールの
+/// 両方が `scopes` をすべて持つか（違えば受け付けのときと同じ 401）。書き込みの最後の文の後・コミットの前に呼び、
+/// ロック・トリガー・外部キーの検査を待つ間に、失効・再承認・App の無効化・利用者の停止がコミットしていれば書き込まない。
+/// 資格情報・インストール・App・利用者の主キーの 1 行ずつ。
+pub async fn live_credential(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    installation: &str,
+    scopes: &[&str],
+) -> Result<(), AppError> {
+    let scopes = scopes.join(",");
+    let live = query(
+        tx,
+        &format!("SELECT '{{}}'::text {LIVE_CREDENTIAL} AND t.id=$1 AND t.installation_id=$2 AND t.scopes::jsonb ?& string_to_array($3,',') AND i.scopes::jsonb ?& string_to_array($3,',')"),
+        &[credential, installation, &scopes],
+    )
+    .await?;
+    if live.is_empty() {
+        return Err(AppError::Unauthorized(
+            "Invalid or expired app token".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn can_view(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
@@ -543,13 +584,7 @@ impl Principal {
         tx: &mut toasty::Transaction<'_>,
         scope: &str,
     ) -> Result<(), AppError> {
-        let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
-        if live.is_empty() {
-            return Err(AppError::Unauthorized(
-                "Invalid or expired app token".into(),
-            ));
-        }
-        Ok(())
+        live_credential(tx, &self.credential_id, &self.installation_id, &[scope]).await
     }
     pub fn actor(&self) -> AuthUser {
         AuthUser {
@@ -620,7 +655,7 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
+        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
         let v = rows
             .first()
             .ok_or_else(|| AppError::Unauthorized("Invalid or expired app token".into()))?;

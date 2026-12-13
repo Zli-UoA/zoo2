@@ -944,7 +944,7 @@ async fn blocks(
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効は 401、期限切れは 403 で、部品・使用回数・監査を
     // まとめてロールバックする。
     if let Some(unjoined) = &unjoined {
-        super::grants::recheck(&mut tx, unjoined).await?;
+        super::grants::recheck(&mut tx, unjoined, &m.channel_id, s.config.dev_auth_enabled).await?;
     }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id,"components":doc}))))

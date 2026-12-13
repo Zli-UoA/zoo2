@@ -176,22 +176,32 @@ pub async fn require_live_token(
     credential: &str,
     installation: &str,
 ) -> Result<(), AppError> {
-    let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.installation_id=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb ?& ARRAY['messages:write',$3] AND i.scopes::jsonb ?& ARRAY['messages:write',$3]",&[credential,installation,UNJOINED_SCOPE]).await?;
-    if live.is_empty() {
-        return Err(AppError::Unauthorized(
-            "Invalid or expired app token".into(),
-        ));
-    }
-    Ok(())
+    super::live_credential(
+        tx,
+        credential,
+        installation,
+        &["messages:write", UNJOINED_SCOPE],
+    )
+    .await
 }
 
-/// 書き込みのトランザクションで最後に待つ行のロック（使用回数・スレッドの親・投稿の行など）を取った後、コミットの前に、
-/// トークン（[`require_live_token`]）と文脈の期限を、今の時刻（`clock_timestamp()`）でもう一度確かめる。
-/// ロックを待つ間にトークンが失効していれば 401、イベント文脈が 15 分を過ぎていれば 403 `APP_CONTEXT_EXPIRED`、
-/// 投稿許可が期限切れなら 403 `APP_GRANT_REVOKED`（呼び出し側はロールバックし、投稿・監査・使用回数を残さない）。
-/// 読む行は、資格情報・配信（一意キー）かグラント（主キー）の 1 行ずつ。グラントの行は [`verify`] が FOR SHARE で
-/// 持っているので、取り消しは割り込まず、期限だけが変わりうる。
-pub async fn recheck(tx: &mut toasty::Transaction<'_>, u: &Unjoined) -> Result<(), AppError> {
+/// 書き込みの最後の文の後・コミットの直前に、受け付けの認可（[`verify`]）と同じ判定をすべてやり直す（判定を 1 つの
+/// 関数にして、受け付けと再確認を食い違わせない）。トークン（失効・期限・App とインストールの状態・scope・トークンの
+/// 利用者の停止。401）、文脈（イベントの期限 403 `APP_CONTEXT_EXPIRED`、投稿許可の取り消し・期限 403
+/// `APP_GRANT_REVOKED`）、チャンネル（停止設定・暗号化・非公開・アーカイブ・削除）、文脈の利用者（停止・ゲストの
+/// 所属）、投稿制限。ロックを待つ間に変わっていれば、呼び出し側はロールバックし、投稿・監査・使用回数を残さない。
+/// チャンネル・グラント・ゲストの所属の行は、同じトランザクションの [`verify`] がすでにロックしているので、ここでは待たない。
+pub async fn recheck(
+    tx: &mut toasty::Transaction<'_>,
+    u: &Unjoined,
+    channel: &str,
+    dev: bool,
+) -> Result<(), AppError> {
+    verify(tx, u, channel, dev).await.map(|_| ())
+}
+
+/// トークンと文脈の期限だけの再確認（投稿許可の作成が使う。作成はイベントのチャンネルを対象にし、投稿制限は見ない）。
+async fn recheck_context(tx: &mut toasty::Transaction<'_>, u: &Unjoined) -> Result<(), AppError> {
     require_live_token(tx, &u.credential_id, &u.installation_id).await?;
     if let Some(event) = &u.context.event_id {
         let sql = format!(
@@ -249,8 +259,8 @@ pub async fn authorize(
                 "The event context was already used for the maximum number of writes",
             ));
         }
-        // 使用回数の行のロックを待った後にも、トークンと文脈の期限を確かめ直す。
-        recheck(tx, u).await?;
+        // 使用回数の行のロックを待った後にも、受け付けと同じ判定をやり直す。
+        recheck(tx, u, channel, dev).await?;
     }
     let source = match (&u.context.event_id, &u.context.grant_id) {
         (Some(event), _) => format!("event:{event}"),
@@ -513,7 +523,7 @@ async fn create_grant(
     if let Some(grant) = existing.into_iter().next() {
         // インストール・チャンネル・ゲストの所属の行のロックを待った後、コミットの前に、トークンとイベントの期限を
         // 今の時刻で確かめ直す（期限切れなら 403 で、既存の許可も返さない）。
-        recheck(&mut tx, &u).await?;
+        grant_still_allowed(&mut tx, &u, &channel, &actor).await?;
         tx.commit().await?;
         return Ok(Json(grant));
     }
@@ -542,9 +552,24 @@ async fn create_grant(
     .await?;
     // 最後の文（許可の INSERT。同じイベントからの同時の作成と一意キーで待ちうる。監査の INSERT）の後、コミットの
     // 前に、トークンとイベントの期限を確かめ直す。失効は 401、期限切れは 403 で、許可も監査も残さない。
-    recheck(&mut tx, &u).await?;
+    grant_still_allowed(&mut tx, &u, &channel, &actor).await?;
     tx.commit().await?;
     Ok(Json(grant))
+}
+
+/// 投稿許可の作成で、コミットの直前に、作成の受け付けと同じ判定をやり直す: トークンとイベントの期限
+/// （[`recheck_context`]）、チャンネル（停止設定・暗号化・非公開・アーカイブ・削除）、イベントの操作者（停止・
+/// ゲストの所属）。チャンネルとゲストの所属の行は、同じトランザクションですでにロックしている。
+async fn grant_still_allowed(
+    tx: &mut toasty::Transaction<'_>,
+    u: &Unjoined,
+    channel: &str,
+    actor: &str,
+) -> Result<(), AppError> {
+    recheck_context(tx, u).await?;
+    let c = one(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1",&[channel]).await?;
+    check_channel(tx, &c).await?;
+    check_user(tx, actor, channel).await
 }
 
 #[derive(Deserialize)]
