@@ -193,7 +193,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/MessageUpdateInput"
               }
             }
           }
@@ -2175,8 +2175,40 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "posts"
+              ]
+            },
+            "description": "kind=audit のときだけ。posts で、参加していないチャンネルへの投稿の記録を返す。省略時は管理操作だけ。"
+          },
+          {
+            "name": "before_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "category=posts のときだけ。前のページの最後の行の created_at。before_id と組で指定する。"
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "category=posts のときだけ。前のページの最後の行の id。before_at と組で指定する。"
           }
-        ]
+        ],
+        "description": "kind は versions・audit・credentials など。audit は既定で管理操作だけを新しい順に 100 件返す。category=posts を付けると、参加していないチャンネルへの投稿の記録（action が unjoined. で始まる）を新しい順（created_at・id の降順）に 100 件返す。続きは、前のページの最後の行の created_at と id を before_at と before_id に組で渡す（keyset）。片方だけの指定、kind=audit・category=posts 以外での category・before_at・before_id の指定、時刻でない before_at は 400。"
       }
     },
     "/api/apps/{id}/credentials/{credential}": {
@@ -2748,7 +2780,7 @@
     "/api/apps/{id}/invoke": {
       "post": {
         "operationId": "post_api_apps_id_invoke",
-        "summary": "POST /api/apps/{id}/invoke",
+        "summary": "Send a command, shortcut, home, action, submit or options interaction to an app",
         "security": [
           {
             "humanBearer": []
@@ -2807,11 +2839,77 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "command",
+                      "shortcut",
+                      "home",
+                      "action",
+                      "submit",
+                      "options"
+                    ]
+                  },
+                  "channel_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "surface_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "message_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "action_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "values": {},
+                  "client_timezone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
+                  },
+                  "client_locale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
+                  }
+                }
               }
             }
           }
@@ -3006,7 +3104,7 @@
     "/api/apps/commands/{name}": {
       "post": {
         "operationId": "post_api_apps_commands_name",
-        "summary": "POST /api/apps/commands/{name}",
+        "summary": "Run a slash command in a channel",
         "security": [
           {
             "humanBearer": []
@@ -3035,13 +3133,13 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "An app available to the caller in the channel declares the command, but none of them subscribes to `command.invoked` (the same answer as `invoke`)"
           },
           "404": {
-            "description": "Missing or inaccessible resource"
+            "description": "No app available to the caller in the channel declares the command. Web takes this as \"not a command\" and posts the input as a normal message"
           },
           "409": {
-            "description": "Revision or idempotency conflict"
+            "description": "Several apps subscribed to `command.invoked` provide the command; choose one in Apps & integrations"
           },
           "429": {
             "description": "Installation rate limit",
@@ -3065,15 +3163,46 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "channel_id"
+                ],
+                "properties": {
+                  "channel_id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "default": ""
+                  },
+                  "client_timezone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "pattern": "^(?:[A-Za-z0-9_+\\-][A-Za-z0-9/_+\\-]*)?$",
+                    "description": "IANA time zone of the caller's device (for example `Asia/Tokyo`). Copied to the event's `data.client_timezone`; omitted, null or empty means not sent. Only the shape is checked (letters, digits, `/`, `_`, `+`, `-`; no leading `/` and no `..`)."
+                  },
+                  "client_locale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 35,
+                    "pattern": "^[A-Za-z0-9-]*$",
+                    "description": "BCP 47 language of the caller's interface (for example `ja`). Copied to the event's `data.client_locale`; omitted, null or empty means not sent."
+                  }
+                }
               }
             }
           }
-        }
+        },
+        "description": "Runs the only approved command with this name that is available to the caller in the channel (see `GET /api/apps/commands`). Only apps subscribed to `command.invoked` are candidates. 404 when no app that the caller can use in the channel declares the command (clients treat 404 as \"not a command\" and may post the text as a message). 403 when such apps exist but none subscribes to `command.invoked` (the same answer as `invoke`). 409 when several subscribed apps provide it."
       }
     },
     "/api/apps/v1/messages/{id}/unfurls": {
@@ -3341,12 +3470,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
         },
-        "deprecated": true
+        "deprecated": true,
+        "description": "Bot が参加していないチャンネルのメッセージには、本文に context（PostContext）を加える。"
       }
     },
     "/api/apps/events": {
@@ -6483,7 +6613,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Approved active commands from installed Apps whose bot and current user belong to the channel.",
+            "description": "Approved active commands from installed Apps whose bot and the current user belong to the channel, plus commands of Apps with `command_availability: \"workspace\"` in a public channel the current user can see (guests only in public channels they belong to; not private, encrypted, a DM, archived or deleted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7274,11 +7404,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
-        }
+        },
+        "description": "Bot が参加していないチャンネルのメッセージには、本文に context（PostContext）を加える。"
       }
     },
     "/api/apps/v1/options/{id}": {
@@ -7487,6 +7618,389 @@
           }
         ]
       }
+    },
+    "/api/emojis/sync": {
+      "post": {
+        "operationId": "post_api_emojis_sync",
+        "summary": "POST /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_api_emojis_sync",
+        "summary": "GET /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "delete_api_emojis_sync",
+        "summary": "DELETE /api/emojis/sync",
+        "responses": {
+          "200": {
+            "description": "Success; see apps.md for resource fields and authorization."
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope or role"
+          },
+          "404": {
+            "description": "Resource not visible"
+          }
+        },
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ]
+      }
+    },
+    "/api/apps/v1/post-grants": {
+      "post": {
+        "operationId": "post_api_apps_v1_post_grants",
+        "summary": "投稿許可を作る（同じイベントでは同じ許可を返す）",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope or permission"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "APP_GRANT_LIMIT: the installation already has 1000 post grants that are not revoked (`limit` holds the cap)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostGrantInput"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_api_apps_v1_post_grants",
+        "summary": "投稿許可の一覧（id 順、keyset）",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "grants": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PostGrant"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope, or a user token (only the app's bot token can list post grants)"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100
+            }
+          }
+        ]
+      }
+    },
+    "/api/apps/v1/post-grants/{id}": {
+      "delete": {
+        "operationId": "delete_api_apps_v1_post_grants_id",
+        "summary": "投稿許可を取り消す",
+        "security": [
+          {
+            "appBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired credentials"
+          },
+          "403": {
+            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants)"
+          },
+          "404": {
+            "description": "Missing or inaccessible resource"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Installation rate limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/workspace/app-settings": {
+      "get": {
+        "operationId": "get_api_workspace_app_settings",
+        "summary": "App の未参加チャンネルへの投稿を許可するか（管理者）",
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unjoined_posts_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patch_api_workspace_app_settings",
+        "summary": "App の未参加チャンネルへの投稿の許可を切り替える（管理者）",
+        "security": [
+          {
+            "humanBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "unjoined_posts_enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "unjoined_posts_enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unjoined_posts_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7514,6 +8028,8 @@
               "enum": [
                 "messages:read",
                 "messages:write",
+                "messages:read.addressed",
+                "messages:write.unjoined",
                 "reactions:write",
                 "channels:read",
                 "channels:manage",
@@ -7849,6 +8365,15 @@
           "user_connections": {
             "type": "boolean",
             "default": false
+          },
+          "command_availability": {
+            "type": "string",
+            "enum": [
+              "joined",
+              "workspace"
+            ],
+            "default": "joined",
+            "description": "Where commands, shortcuts and component actions are accepted. `joined`: channels the bot and the caller both belong to. `workspace`: any public channel the caller can see (guests only in public channels they belong to), even if the bot has not joined; requires `messages:read.addressed`. Private channels (until the bot is invited), encrypted channels, DMs between people, archived and deleted channels are always refused for non-member bots."
           }
         }
       },
@@ -7902,6 +8427,10 @@
         "properties": {
           "error": {
             "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "主なコード: APP_CONTEXT_INVALID, APP_CONTEXT_EXPIRED, APP_CONTEXT_LIMIT, APP_CONTEXT_USER_FORBIDDEN, APP_GRANT_REVOKED, APP_GRANT_LIMIT, UNJOINED_POSTS_DISABLED, UNJOINED_CHANNEL_UNSUPPORTED, SILENT_TARGET_UNSUPPORTED, POSTING_RESTRICTED, E2EE_APPS_FORBIDDEN"
           }
         }
       },
@@ -7948,6 +8477,14 @@
               "object",
               "null"
             ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          },
+          "silent": {
+            "type": "boolean",
+            "default": false,
+            "description": "通知を送らない。Bot と 1 人だけの DM に限る。それ以外は 403 SILENT_TARGET_UNSUPPORTED。"
           }
         }
       },
@@ -8012,6 +8549,9 @@
               "slack",
               "legacy"
             ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/SurfaceContext"
           }
         }
       },
@@ -8267,9 +8807,9 @@
           },
           "format": {
             "type": "string",
+            "description": "slack を明示した本文は blocks が必要なので、SlackBlocks の形で送る",
             "enum": [
               "discord",
-              "slack",
               "legacy"
             ]
           }
@@ -8315,6 +8855,42 @@
           }
         ]
       },
+      "MessageComponentsInput": {
+        "description": "メッセージの部品の差し替え（POST /api/apps/v1/messages/{id}/components と旧 /blocks）の本文。Bot が参加していないチャンネルの自分の投稿を変えるときは、オブジェクトの形の本文に context（PostContext）を付ける。配列だけの旧形式（LegacyBlocks）には付けられない。",
+        "anyOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComponentDocument"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SlackBlocks"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/LegacyBlocks"
+          }
+        ]
+      },
+      "UnjoinedWriteContext": {
+        "type": "object",
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          }
+        }
+      },
       "OptionsResponse": {
         "type": "object",
         "properties": {
@@ -8358,6 +8934,142 @@
           "card": {
             "type": "object",
             "deprecated": true
+          }
+        }
+      },
+      "PostContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Bot が参加していないチャンネルに書き込むときの根拠。messages:write.unjoined と Bot のトークンが必要。event_id か grant_id のどちらか一方だけを指定する。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "同じチャンネルで配信された command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベント。最初の配信から 15 分以内、1 イベント 3 回まで。"
+          },
+          "grant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "POST /api/apps/v1/post-grants で作った投稿許可。作った人を投稿制限の対象とし、回数の上限はない。"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "event_id"
+            ],
+            "not": {
+              "required": [
+                "grant_id"
+              ]
+            }
+          },
+          {
+            "required": [
+              "grant_id"
+            ],
+            "not": {
+              "required": [
+                "event_id"
+              ]
+            }
+          }
+        ]
+      },
+      "MessageUpdateInput": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "ciphertext": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          }
+        }
+      },
+      "PostGrantInput": {
+        "type": "object",
+        "required": [
+          "event_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
+          }
+        }
+      },
+      "PostGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "granted_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SurfaceContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "対象の利用者がそのチャンネルで起こしたイベントの ID。"
           }
         }
       }

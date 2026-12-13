@@ -679,6 +679,7 @@ dependencies = [
  "zip",
  "zoo-components",
  "zoo-crypto",
+ "zoo2-client-types",
 ]
 
 [[package]]
@@ -6680,6 +6681,20 @@ dependencies = [
  "thiserror 2.0.21",
  "vodozemac",
  "zeroize",
+]
+
+[[package]]
+name = "zoo2-client-types"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "emojis",
+ "jiff",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "url",
+ "zoo-components",
 ]
 
 [[package]]

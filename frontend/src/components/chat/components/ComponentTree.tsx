@@ -14,6 +14,7 @@ import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
+import { appClientContext } from "../../../lib/appClientContext";
 import { useCollections, useOptionalCollections } from "../../../lib/electric/collections-context";
 import { Button, buttonVariants } from "../../ui/button";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
@@ -117,7 +118,7 @@ export function ComponentTree({
   document: doc,
   ...target
 }: { document: ComponentDocument } & ComponentTarget) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const collections = useCollections();
   const config = collections?.config;
   const client = useMemo(() => (config ? createConfiguredApiClient(config) : null), [config]);
@@ -147,6 +148,7 @@ export function ComponentTree({
           channel_id: target.channelId,
           action_id: actionId,
           values: { ...values, ...(actionId && value !== undefined ? { [actionId]: value } : {}) },
+          ...appClientContext(i18n.language),
         },
       });
       refreshAppSurfaces();
@@ -1228,7 +1230,7 @@ function ExternalSelect({
   choose: (v: Value) => void;
   disabled: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const ctx = useCtx();
   const collections = useCollections();
   const client = useMemo(
@@ -1255,6 +1257,7 @@ function ExternalSelect({
               channel_id: ctx.channelId,
               action_id: c.custom_id,
               values: { query },
+              ...appClientContext(i18n.language),
             },
           },
         );

@@ -1831,9 +1831,10 @@ mod tests {
 
     /// 画面を文字列にする。全角文字の後ろのセルは空白で埋まっているので読み飛ばす。
     fn render(app: &mut App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
-        let buffer = terminal.backend().buffer();
+        render_sized(app, 100, 20)
+    }
+
+    fn screen_text(buffer: &ratatui::buffer::Buffer) -> String {
         let mut screen = String::new();
         for y in 0..buffer.area.height {
             let mut x = 0;
@@ -4433,6 +4434,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thread_scrolls_the_parent_out_of_view_with_the_replies() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        // チャンネル側にも同じ親があるため、スレッドだけを描く。
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        let mut thread_text = |app: &mut App| {
+            terminal
+                .draw(|frame| draw_thread(frame, app, frame.area()))
+                .unwrap();
+            screen_text(terminal.backend().buffer())
+        };
+        press(&mut app, KeyCode::Home);
+        assert!(thread_text(&mut app).contains("hello @alice"));
+        press(&mut app, KeyCode::End);
+        let bottom = thread_text(&mut app);
+        assert!(bottom.contains("返信です"));
+        assert!(!bottom.contains("hello @alice"));
+        press(&mut app, KeyCode::Home);
+        assert!(thread_text(&mut app).contains("hello @alice"));
+    }
+
+    #[tokio::test]
     async fn thread_with_deleted_root_still_shows_its_replies() {
         let mut app = app();
         app.on_shape(ShapeEvent::Batch(
@@ -5023,18 +5048,7 @@ mod tests {
     fn render_sized(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let mut screen = String::new();
-        for y in 0..buffer.area.height {
-            let mut x = 0;
-            while x < buffer.area.width {
-                let symbol = buffer[(x, y)].symbol();
-                screen.push_str(symbol);
-                x += symbol.width().max(1) as u16;
-            }
-            screen.push('\n');
-        }
-        screen
+        screen_text(terminal.backend().buffer())
     }
 
     fn encryption_event(app: &mut App, event: impl FnOnce(u64) -> EncryptionEvent) {

@@ -192,3 +192,8 @@ describe("isBlockedAttachment", () => {
     expect(replaceBidiControls("a\u202Eb\u200Fc\u2066d")).toBe("a_b_c_d");
   });
 });
+
+it("previews .html files even when they are labelled XHTML", () => {
+  expect(mediaPreviewKind("application/xhtml+xml", "report.html")).toBe("document");
+  expect(mediaPreviewKind("application/xhtml+xml", "report.xhtml")).toBeNull();
+});

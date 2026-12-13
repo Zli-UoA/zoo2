@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isBlockedAttachment, replaceBidiControls } from "../../lib/attachments";
+import { sandboxedHtmlDocument } from "../../lib/documents/html-frame";
 import type { DocumentPreviewData, DocumentResponse, PreviewFile } from "../../lib/documents/types";
 import { PreviewDownloadButton } from "../desktop/PreviewDownloadButton";
 import { Button } from "./button";
@@ -85,9 +86,18 @@ function DocumentBody({
       {data.sections.map((section, index) => (
         <section key={index} aria-label={section.name}>
           <h3 className="mb-2 break-all text-xs font-semibold">{section.name}</h3>
-          <pre className="whitespace-pre-wrap break-words font-mono text-sm">
-            {section.text || t("attachments.emptyPreview")}
-          </pre>
+          {section.html ? (
+            <HtmlSection
+              html={section.html}
+              text={section.text}
+              source={section.source}
+              showSourceFirst={section.showSourceFirst}
+            />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-mono text-sm">
+              {section.text || t("attachments.emptyPreview")}
+            </pre>
+          )}
         </section>
       ))}
       {data.files.length ? (
@@ -102,6 +112,70 @@ function DocumentBody({
           </ul>
         </section>
       ) : null}
+    </div>
+  );
+}
+/**
+ * Attachment HTML is untrusted: it is shown in a frame with an empty `sandbox` (opaque origin,
+ * no scripts/forms/popups/navigation) and a CSP that blocks every network fetch.
+ */
+function HtmlSection({
+  html,
+  text,
+  source,
+  showSourceFirst,
+}: {
+  html: string;
+  text: string;
+  source?: string;
+  showSourceFirst?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [mode, setMode] = useState<"rendered" | "text" | "source">(
+    showSourceFirst ? "source" : "rendered",
+  );
+  const views = [
+    { mode: "rendered", label: t("attachments.htmlRendered") },
+    {
+      mode: "text",
+      label:
+        source === undefined && text === html
+          ? t("attachments.htmlSource")
+          : t("attachments.htmlText"),
+    },
+    ...(source === undefined
+      ? []
+      : [{ mode: "source", label: t("attachments.htmlSource") } as const]),
+  ] as const;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {views.map((view) => (
+          <Button
+            key={view.mode}
+            size="sm"
+            variant={mode === view.mode ? "secondary" : "outline"}
+            aria-pressed={mode === view.mode}
+            onClick={() => setMode(view.mode)}
+          >
+            {view.label}
+          </Button>
+        ))}
+        <span className="text-xs text-muted-foreground">{t("attachments.htmlNotice")}</span>
+      </div>
+      {mode !== "rendered" ? (
+        <pre className="whitespace-pre-wrap break-words font-mono text-sm">
+          {mode === "source" ? source : text}
+        </pre>
+      ) : (
+        <iframe
+          title={t("attachments.htmlFrameTitle")}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          srcDoc={sandboxedHtmlDocument(html)}
+          className="h-[50dvh] w-full rounded border bg-document"
+        />
+      )}
     </div>
   );
 }
