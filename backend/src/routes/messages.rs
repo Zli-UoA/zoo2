@@ -1790,7 +1790,7 @@ pub(crate) async fn delete_message_audited(
         .next()
         .ok_or_else(hidden)?;
         let channel_id = found["channel"].as_str().unwrap_or_default().to_owned();
-        let c = crate::apps::one(&mut tx,"SELECT json_build_object('encrypted',encrypted,'private',is_private OR is_dm,'deleted',deleted_at IS NOT NULL)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel_id]).await?;
+        let c = crate::apps::one(&mut tx,"SELECT json_build_object('encrypted',encrypted,'private',is_private OR is_dm,'deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel_id]).await?;
         let live = crate::apps::query(
             &mut tx,
             "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND channel_id=$3 AND deleted_at IS NULL FOR UPDATE",
@@ -1813,6 +1813,14 @@ pub(crate) async fn delete_message_audited(
         }
         if c["private"] == true {
             return Err(crate::apps::grants::unsupported_channel());
+        }
+        // アーカイブ済みは、投稿・編集（未参加の経路）と同じ 400 にする。App API の通常の経路はアーカイブ済みの
+        // チャンネルを書き込めない（404）ので、参加したままの Bot もここに来る。下の削除制限はチャンネルの作成者を
+        // 例外にするため、ここで止めないと、作成者の Bot が消せてしまい、未参加の削除として記録される。
+        if c["archived"] == true {
+            return Err(AppError::BadRequest(
+                "Cannot delete message in an archived channel".into(),
+            ));
         }
     }
 

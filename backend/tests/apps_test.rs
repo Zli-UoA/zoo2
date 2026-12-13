@@ -5451,3 +5451,63 @@ async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_
     );
     Ok(())
 }
+
+/// A bot that created a public channel and is still in it cannot delete its post once the channel is
+/// archived: the App API's ordinary write check hides archived channels (404), and the unjoined delete that
+/// follows answers 400 like an unjoined post or edit, before the post or the audit changes. The channel
+/// creator's exception for archived channels must not let it through, nor record it as `unjoined.deleted`.
+#[tokio::test]
+async fn an_archived_channel_stops_the_unjoined_delete_of_its_creator_bot() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, _installation, access, public, _command) =
+        unjoined_app(&router, &state, &owner, "Archived creator bot").await?;
+    let bot = sql(
+        &state,
+        "SELECT json_build_object('id',bot_user_id)::text FROM apps WHERE id=$1",
+        &[&app_id],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The bot created the channel and joined it.
+    sql(
+        &state,
+        "WITH c AS (UPDATE channels SET created_user_id=$2 WHERE id=$1 RETURNING id) INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,id,now() FROM c RETURNING '{}'::text",
+        &[&public, &bot],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &access,
+        json!({"channel_id":public,"content":"joined"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let message = v["data"]["id"].as_str().unwrap().to_owned();
+    sql(
+        &state,
+        "UPDATE channels SET archive_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let (status, v) = req(
+        &router,
+        "DELETE",
+        &format!("/api/apps/v1/messages/{message}"),
+        &access,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let kept = sql(
+        &state,
+        "SELECT json_build_object('live',(SELECT deleted_at IS NULL FROM messages WHERE id=$1),'audit',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.deleted%'))::text",
+        &[&message, &app_id],
+    )
+    .await?;
+    assert_eq!(kept[0], json!({"live":true,"audit":0}));
+    Ok(())
+}
