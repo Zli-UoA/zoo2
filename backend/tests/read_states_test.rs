@@ -336,3 +336,100 @@ async fn archived_channels_are_left_out_of_the_read_state_list() -> anyhow::Resu
     assert_eq!(status, StatusCode::OK);
     Ok(())
 }
+
+#[tokio::test]
+async fn opt_in_unread_window_uses_bounded_id_pages_after_authorization() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let (client, connection) =
+        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
+    tokio::spawn(connection);
+    let app = create_router(AppState::new(db, config));
+    let owner = Uuid::new_v4().to_string();
+    let reader = Uuid::new_v4().to_string();
+    let channel = Uuid::new_v4().to_string();
+    for actor in [&owner, &reader] {
+        assert_eq!(request(&app,"POST","/api/users",actor,
+            json!({"id":actor,"user_name":format!("read_{}",Uuid::new_v4().simple()),"display_name":"Reader"})).await.0, StatusCode::OK);
+    }
+    assert_eq!(request(&app,"POST","/api/channels",&owner,
+        json!({"id":channel,"channel_name":format!("read_{}",Uuid::new_v4().simple()),"is_private":true})).await.0, StatusCode::OK);
+    let path = format!("/api/channels/{channel}/read-state");
+    let boundary_path = format!("{path}?boundary=1");
+    let window_path = format!("{boundary_path}&window=1");
+    let older_path =
+        format!("{path}?window=older&cursor_at=2026-01-02T00%3A00%3A00&cursor_id={channel}-070");
+    for probe in [&window_path, &older_path] {
+        assert_eq!(
+            request(&app, "GET", probe, &reader, Value::Null).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    client
+        .execute(
+            r#"INSERT INTO messages (id,channel_id,user_id,content,created_at)
+           SELECT $1::text || '-' || lpad(n::text,3,'0'),$1,$2,'fixture','2026-01-02'
+           FROM generate_series(1,130) AS n
+           ORDER BY n DESC"#,
+            &[&channel, &reader],
+        )
+        .await?;
+    client
+        .execute(
+            r#"INSERT INTO messages (id,channel_id,user_id,content,created_at,parent_id)
+           VALUES ($1::text || '-000',$1,$2,'reply','2026-01-02',$1::text || '-001')"#,
+            &[&channel, &reader],
+        )
+        .await?;
+    client
+        .execute(
+            "UPDATE messages SET deleted_at=now() WHERE id=$1",
+            &[&format!("{channel}-003")],
+        )
+        .await?;
+    client
+        .execute(
+            "DELETE FROM channel_read_states WHERE user_id=$1 AND channel_id=$2",
+            &[&owner, &channel],
+        )
+        .await?;
+    let (status, legacy) = request(&app, "GET", &boundary_path, &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(legacy["unread_boundary"]["id"], format!("{channel}-001"));
+    assert!(legacy.get("unread_window").is_none());
+
+    let (status, first) = request(&app, "GET", &window_path, &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["unread_boundary"], legacy["unread_boundary"]);
+    let window = &first["unread_window"];
+    assert_eq!(window["older"]["ids"], json!([]));
+    assert_eq!(window["newer"]["ids"].as_array().unwrap().len(), 25);
+    assert_eq!(window["newer"]["edge"]["id"], format!("{channel}-026"));
+    assert_eq!(window["newer"]["has_more"], true);
+
+    // Deleting the edge after the first reply does not invalidate its position.
+    client
+        .execute(
+            "UPDATE messages SET deleted_at=now() WHERE id=$1",
+            &[&format!("{channel}-026")],
+        )
+        .await?;
+    let newer_path =
+        format!("{path}?window=newer&cursor_at=2026-01-02T00%3A00%3A00&cursor_id={channel}-026");
+    let (status, next) = request(&app, "GET", &newer_path, &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next["ids"].as_array().unwrap().len(), 50);
+    assert_eq!(next["ids"][0], format!("{channel}-027"));
+    assert_eq!(next["edge"]["id"], format!("{channel}-076"));
+    let (status, older) = request(&app, "GET", &older_path, &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(older["ids"][0], format!("{channel}-069"));
+    assert_eq!(older["ids"].as_array().unwrap().len(), 50);
+    let invalid = format!("{path}?window=newer&cursor_at=invalid&cursor_id=cursor");
+    assert_eq!(
+        request(&app, "GET", &invalid, &owner, Value::Null).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    Ok(())
+}

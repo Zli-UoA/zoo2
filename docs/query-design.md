@@ -401,3 +401,13 @@ SQL
 - 考察: 設定テーブルは `idx_user_channel_notification_settings_channel_id` で返却行だけを参照し、無関係な `channel_user` / 設定行 `SCALE_USERS` 件は走査しない。`probed_settings` は生存 9,500 件（custom）／参加者全員 10,000 件（generic）で、上限 `P+1` の内側にある。`U` を3.3倍にしてもブロック数は custom 761→787、generic 49,845→59,697 と索引の段数に応じた差にとどまり、`U` に比例して増えない。`thread_participants` の走査・ソート入力、`users` 0行、loops の上限も同じ実行で検証済み。
 
 - **未検証の残り:** 本番相当の HTTPS / HTTP2 での API 全体の p50/p95/最大、参加・退出と設定変更の同時実行時のロック待ち・デッドロック、本番 PostgreSQL 16.15 の実データでの `P` 分布。API 全体と内訳（接続取得・ルート行ロック・各 SQL の往復を含む実行・COMMIT）は 8 同時・30 回で実測済み（上の「API 内訳」）で、SQL の計画時間だけは未分離。E2E 全体（`make test-e2e`）は未実行だが、対象のバックエンド統合テスト（`notification_settings_test` / `notifications_test` / `notification_storage_test` / `shape_proxy_test`）はローカルの Docker DB で通っている。ER 図は `infra/db/erd.sh` で再生成し、`erd.sh --check` も通っている。
+
+## 通常チャンネルの未読履歴
+
+未読履歴を要求する Web では、既存の未読境界を求める文に親投稿の ID 選択を加える。総履歴を N、境界の候補作者数を A、方向ごとの件数を K（初回25、続き50）とする。既存の作者上限は1,000。追加の ID 選択は `(channel_id, created_at, id)` の親投稿用部分索引を使う。方向ごとに複合カーソルから最大 K+1 行を読み、その中から K 個の ID と継続カーソルを返す。索引探索とページ選択は O(log N + K)。初回は両方向で最大52行、続きは指定した一方向で最大51行が探索上限となる。同時刻の返信と削除済み投稿は部分索引に含まれない。
+
+本文の取得は既存の `messages` Shape で、最大50個の ID を主キーで照合する。計算量は O(K log N)。Shape のチャンネル条件と親・削除条件も使う。DB トランザクションは境界と ID の選択で閉じ、Shape の通信を待たない。[複合索引](https://raw.githubusercontent.com/supabase/agent-skills/main/skills/supabase-postgres-best-practices/references/query-composite-indexes.md)・[短いトランザクション](https://raw.githubusercontent.com/supabase/agent-skills/main/skills/supabase-postgres-best-practices/references/lock-short-transactions.md)
+
+検証では PostgreSQL 16.15 の30万件と100万件で、同一時刻への集中、返信・削除・別チャンネルの混在、深いカーソル、空結果を試した。強制汎用計画では、初回の追加索引走査は片方向2〜26行（計28〜52行）、続きは0〜51行、Shape 相当の ID 照合は主キーで50行だった。初回ページのバッファアクセスは両規模で13〜14ブロック、続きは3〜4ブロックだった。これらはページ取得部分の上限であり、初回は既存の未読境界選択も実行する。
+
+100万件の合成データで各32回測った p50／p95／最大は、既読 API の HTTP 往復で初回が単独1.633／2.724／6.927 ms、8同時2.805／19.139／21.815 ms。続きは単独1.469／2.179／13.175 ms、8同時1.572／16.414／16.452 ms。ローカルの Axum Router と PostgreSQL に対する数値で、ブラウザーの Shape 取得や本番ネットワークは含まない。SQL の pgbench 往復は初回が単独0.394／0.553／1.930 ms、8同時0.516／2.025／2.025 ms。続きは単独0.184／0.247／1.262 ms、8同時0.259／1.494／1.497 ms。

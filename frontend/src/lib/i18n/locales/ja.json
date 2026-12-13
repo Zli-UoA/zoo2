@@ -337,6 +337,8 @@
     "joinToPost": "参加して投稿",
     "joinToPostDescription": "投稿するにはチャンネルに参加してください。",
     "new": "新着メッセージ",
+    "loadNewer": "新しい方を読み込む",
+    "returnToLatest": "最新のメッセージへ",
     "title": "メッセージ",
     "fetchError": "メッセージ取得に失敗しました",
     "deleteTitle": "メッセージを削除しますか？",

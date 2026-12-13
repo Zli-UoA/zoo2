@@ -179,6 +179,39 @@ export const UnreadSeparator: Story = {
   }),
 };
 
+export const UnreadHistory: Story = {
+  args: {
+    unreadBoundaryId: channelMessages[0]?.id,
+    unreadBoundaryAt: 0,
+    onLoadNewer: fn(async () => {}),
+    onReturnToLatest: fn(),
+  },
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ args, userEvent }) => {
+    await userEvent.click(await screen.findByRole("button", { name: "新しい方を読み込む" }));
+    await expect(args.onLoadNewer).toHaveBeenCalledTimes(1);
+    await userEvent.click(await screen.findByRole("button", { name: "最新のメッセージへ" }));
+    await expect(args.onReturnToLatest).toHaveBeenCalledTimes(1);
+  }),
+};
+
+export const UnreadHistoryFetchError: Story = {
+  args: {
+    onRetryUnreadHistory: fn(async () => {}),
+    onReturnToLatest: fn(),
+    pauseMarkRead: true,
+    unreadNavigationPending: true,
+  },
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ args, userEvent }) => {
+    await expect(await screen.findByRole("alert")).toHaveTextContent(
+      "メッセージ取得に失敗しました",
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
+    await expect(args.onRetryUnreadHistory).toHaveBeenCalledTimes(1);
+  }),
+};
+
 export const LongMessages: Story = {
   args: {
     messages: longMessages,

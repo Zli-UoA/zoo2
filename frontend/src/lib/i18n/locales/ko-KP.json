@@ -337,6 +337,8 @@
     "joinToPost": "참가하여 글 올리기",
     "joinToPostDescription": "글을 올리려면 통로에 참가하십시오.",
     "new": "새 통보문",
+    "loadNewer": "더 새 통보문 불러오기",
+    "returnToLatest": "최신 통보문으로 이동",
     "title": "통보문",
     "fetchError": "통보문을 얻지 못했습니다",
     "deleteTitle": "통보문을 삭제하겠습니까?",

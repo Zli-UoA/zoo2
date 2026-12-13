@@ -337,6 +337,8 @@
     "joinToPost": "Join to post",
     "joinToPostDescription": "Join this channel to send messages.",
     "new": "New messages",
+    "loadNewer": "Load newer messages",
+    "returnToLatest": "Jump to latest messages",
     "title": "Messages",
     "fetchError": "Failed to load messages",
     "deleteTitle": "Delete this message?",

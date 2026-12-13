@@ -8,7 +8,7 @@ use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use zoo_app_sdk::{
     Credentials, Document, Error, IS_COMPONENTS_V2, PostMessage, Shape, Surface, SurfaceKind,
-    ZooApp,
+    TokenExchange, ZooApp,
 };
 
 fn old() -> Credentials {
@@ -352,6 +352,134 @@ async fn reports_an_unreadable_refresh_response_as_a_refresh_error() {
     assert!(matches!(error, Error::Refresh(_)), "{error:?}");
     assert_eq!(app.credentials(), old());
     server.verify().await;
+}
+
+#[tokio::test]
+async fn a_custom_refresher_replaces_the_exchange_and_the_save() {
+    let server = MockServer::start().await;
+    mount_refresh(&server, Duration::from_millis(100), 1).await;
+    mount_messages(&server).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let saves = Arc::new(AtomicUsize::new(0));
+    let (seen, counter) = (calls.clone(), saves.clone());
+    let app = ZooApp::builder(server.uri(), old())
+        .save_credentials(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, std::io::Error>(()) }
+        })
+        .refresh_with(move |stale: Credentials, exchange: TokenExchange| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(stale.access_token.clone());
+                exchange.exchange(&stale.refresh_token).await
+            }
+        })
+        .build()
+        .unwrap();
+
+    // 同時に 10 件が 401 を受けても、置き換えた更新は 1 回だけ呼ぶ。
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.post_message(PostMessage::new("c", format!("{i}")))
+                    .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(*calls.lock().unwrap(), ["old"]);
+    assert_eq!(
+        saves.load(Ordering::SeqCst),
+        0,
+        "the refresher saves instead"
+    );
+    assert_eq!(app.credentials().refresh_token, "rotated");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_custom_refresher_can_adopt_credentials_refreshed_elsewhere() {
+    let server = MockServer::start().await;
+    // Zoo の更新は呼ばない（別のプロセスが更新済みの資格情報を、共有の保存先から読む）。
+    mount_refresh(&server, Duration::ZERO, 0).await;
+    mount_messages(&server).await;
+    let app = ZooApp::builder(server.uri(), old())
+        .refresh_with(|_, _| async { Ok(Credentials::new("new", "rotated")) })
+        .build()
+        .unwrap();
+    app.post_message(PostMessage::new("c", "hello"))
+        .await
+        .unwrap();
+    assert_eq!(app.credentials(), Credentials::new("new", "rotated"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_failing_custom_refresher_keeps_the_old_credentials() {
+    let server = MockServer::start().await;
+    mount_messages(&server).await;
+    let app = ZooApp::builder(server.uri(), old())
+        .refresh_with(|_, _| async {
+            Err(Error::RefreshWith(Box::new(std::io::Error::other(
+                "db down",
+            ))))
+        })
+        .build()
+        .unwrap();
+    let error = app
+        .post_message(PostMessage::new("c", "hello"))
+        .await
+        .unwrap_err();
+    // 待っていた呼び出しと共有するため、置き換えた更新の失敗は `Error::Refresh` に包んで返す。
+    let Error::Refresh(shared) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(
+            shared.0.downcast_ref::<Error>(),
+            Some(Error::RefreshWith(_))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(app.credentials(), old());
+}
+
+#[tokio::test]
+async fn shares_a_failed_custom_refresh_with_the_calls_waiting_for_it() {
+    let server = MockServer::start().await;
+    mount_messages(&server).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = ZooApp::builder(server.uri(), old())
+        .refresh_with(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Err(Error::RefreshWith(Box::new(std::io::Error::other(
+                    "db down",
+                ))))
+            }
+        })
+        .build()
+        .unwrap();
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.post_message(PostMessage::new("c", format!("{i}")))
+                    .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        let error = task.await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Refresh(_)), "{error:?}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(app.credentials(), old());
 }
 
 #[tokio::test]

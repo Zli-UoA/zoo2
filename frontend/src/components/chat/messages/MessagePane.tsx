@@ -91,6 +91,9 @@ import {
 import type { RecipientSummary } from "../../../lib/e2ee/store/megolm";
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { apiPath } from "../../../lib/api/path";
+import { parseUtcTimestamp } from "../../../lib/timestamps";
+import { useUnreadHistory } from "../../../hooks/useUnreadHistory";
+import { useMessageReadState } from "./useMessageReadState";
 import { useLabFeature } from "../../../lib/labs";
 
 /** 通知・リンクの対象を含むまで、古い方へ広げるページ数の上限 (1 ページは `MESSAGE_PAGE_SIZE` 件)。 */
@@ -170,7 +173,7 @@ export function MessagePane({
   onCiphertextStateChange?: (state: PaneCiphertextState) => void;
 }) {
   const { t } = useTranslation();
-  const { messages, channelUsers, config } = useCollections();
+  const { messages, channelUsers, config, namespace } = useCollections();
   const appClient = useMemo(() => createConfiguredApiClient(config), [config]);
   const usersQuery = useUsers();
   const mentionUsers = (usersQuery.data ?? []).filter(
@@ -189,7 +192,74 @@ export function MessagePane({
   const messagesCollection = messages(channelId);
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
-  const feed = messagesQuery.data ?? [];
+  const latest = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
+  const { currentUserId, isAdmin } = useCurrentUser();
+  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
+  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
+  const visit = useMemo(
+    () => ({ key: JSON.stringify([namespace, channelId, currentUserId]) }),
+    [namespace, channelId, currentUserId],
+  );
+  const [dismissedHistory, setDismissedHistory] = useState<typeof visit | null>(null);
+  const seekUnread = !readOnly && !targetMessageId && dismissedHistory !== visit;
+  const canHaveHistory = messagesQuery.hasNextPage ?? messagesQuery.hasOlder;
+  const lookaheadAt = useMemo(() => {
+    const window = messagesQuery.state;
+    if (!canHaveHistory || window?.size !== latest.length + 1) return undefined;
+    const visibleIds = new Set(latest.map((row) => row.id));
+    // The infinite query may already have one more row for its hasNextPage check.
+    return [...window.values()].find((row) => !visibleIds.has(row.id))?.created_at;
+  }, [canHaveHistory, latest, messagesQuery.state]);
+  const readState = useMessageReadState(
+    channelId,
+    readOnly ? null : currentUserId,
+    latest,
+    messagesQuery.isInitialSyncLoading ||
+      messagesQuery.isLoading ||
+      messagesQuery.isLoadingError ||
+      messagesQuery.isCrashed,
+    isWritePending,
+    isActive,
+    seekUnread ? { hasOlder: canHaveHistory, lookaheadAt } : undefined,
+  );
+  const boundaryTime = readState.boundary
+    ? parseUtcTimestamp(readState.boundary.created_at).getTime()
+    : null;
+  // An ID match alone does not cover other unread rows tied at the page edge.
+  const latestCoversBoundary =
+    boundaryTime !== null &&
+    latest.some((row) => row.id === readState.boundary?.id) &&
+    (!canHaveHistory ||
+      parseUtcTimestamp(lookaheadAt ?? latest[0]!.created_at).getTime() < boundaryTime);
+  const historyAnchor = useMemo(() => {
+    if (!seekUnread || !readState.needsHistory || !readState.boundary || latestCoversBoundary)
+      return null;
+    // PostgreSQL JSON uses T and the messages Shape uses a space. Preserve microseconds.
+    return {
+      ...readState.boundary,
+      created_at: readState.boundary.created_at.replace("T", " ").replace(/Z$/, ""),
+    };
+  }, [seekUnread, readState.needsHistory, readState.boundary, latestCoversBoundary]);
+  const history = useUnreadHistory(
+    channelId,
+    historyAnchor,
+    readState.window,
+    latest,
+    currentUserId,
+    usersQuery.data ?? [],
+    isActive,
+  );
+  const showingHistory = Boolean(historyAnchor && history.ready && history.rows.length);
+  // Keep the initial unread jump pending through failures so a retry can still land there.
+  const waitingForUnread =
+    readState.needsHistory &&
+    (readState.boundary === undefined ||
+      (historyAnchor !== null && readState.window !== null && !history.ready));
+  const unreadUnavailable =
+    readState.needsHistory &&
+    !latestCoversBoundary &&
+    (!waitingForUnread || readState.boundaryFailed || history.failed);
+  const feed = showingHistory ? history.rows : latest;
   // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
   // 下書きの翻訳を出すかの判定にも使うので、Labs の翻訳がオンなら DM でも確認する。
   const translationLab = useLabFeature("messageTranslation");
@@ -198,10 +268,15 @@ export function MessagePane({
     enabled: !encrypted && (reportsCiphertextState || translationLab),
     retryNonce: ciphertextCheckNonce,
   });
-  const feedHasCiphertext = feed.some((row) => row.ciphertext != null);
-  // 表示の判定（格下げなど）には、今までどおり確認を頼まれたときの結果だけを使う。
+  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
+  const feedHasCiphertext =
+    latest.some((row) => row.ciphertext != null) ||
+    (showingHistory && history.rows.some((row) => row.ciphertext != null));
+  // 表示範囲を切り替えても、共有 Shape にある暗号文を格下げの判定に使う。
   const hasCiphertext =
-    feedHasCiphertext || (reportsCiphertextState && feedCacheCheck.hasCiphertext);
+    syncedRowsHaveCiphertext ||
+    feedHasCiphertext ||
+    (reportsCiphertextState && feedCacheCheck.hasCiphertext);
   const isCiphertextChecking = !hasCiphertext && reportsCiphertextState && feedCacheCheck.checking;
   const isCiphertextCheckFailed = !hasCiphertext && reportsCiphertextState && feedCacheCheck.failed;
   useEffect(() => {
@@ -240,13 +315,10 @@ export function MessagePane({
   // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
   // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
   // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
-  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
   const translationChannelId =
     treatAsEncrypted ||
     downgraded ||
     checkingEncryption ||
-    syncedRowsHaveCiphertext ||
-    feedHasCiphertext ||
     feedCacheCheck.hasCiphertext ||
     feedCacheCheck.checking ||
     feedCacheCheck.failed
@@ -287,12 +359,10 @@ export function MessagePane({
       ? uploadEncryptedAttachment
       : undefined
     : channelUpload;
-  const { currentUserId, isAdmin } = useCurrentUser();
   const { locale } = useLocale();
   const channelsQuery = useActiveChannels();
   const myMemberships = useMyChannelMemberships();
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
-  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
   const canWrite = isOnline && !sessionSync;
   const syncStatus =
     sessionSync && isOnline
@@ -303,7 +373,6 @@ export function MessagePane({
     null,
     isActive && !readOnly && canWrite && isMember && !!currentUserId,
   );
-  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
   const threadQuery = useThreadFeed(channelId, threadRootId);
@@ -369,13 +438,9 @@ export function MessagePane({
   const decryptionRows = useMemo(
     () =>
       treatAsEncrypted
-        ? [
-            ...(messagesQuery.data ?? []),
-            ...(threadQuery.data ?? []),
-            ...(threadRoot ? [threadRoot] : []),
-          ]
+        ? [...feed, ...(threadQuery.data ?? []), ...(threadRoot ? [threadRoot] : [])]
         : [],
-    [treatAsEncrypted, messagesQuery.data, threadQuery.data, threadRoot],
+    [treatAsEncrypted, feed, threadQuery.data, threadRoot],
   );
   const workerDecryptions = useMessageDecryptions(channelId, decryptionRows);
   // 暗号化チャンネルの、暗号文がなく `epoch` だけがある（削除されていない）行は、暗号ストアがなくても本文を
@@ -1183,8 +1248,37 @@ export function MessagePane({
 
             <MessageList
               targetMessageId={targetMessageId}
-              key={`${channelId}:${currentUserId}`}
+              key={`${visit.key}:${dismissedHistory === visit}`}
               channelId={channelId}
+              readState={readState}
+              unreadNavigationPending={waitingForUnread}
+              unreadBoundaryId={
+                showingHistory
+                  ? history.boundaryId
+                  : dismissedHistory === visit
+                    ? null
+                    : latestCoversBoundary
+                      ? readState.boundary?.id
+                      : readState.needsHistory
+                        ? null
+                        : undefined
+              }
+              autoLoadToUnread={false}
+              pauseMarkRead={
+                showingHistory ||
+                waitingForUnread ||
+                (readState.needsHistory && !latestCoversBoundary)
+              }
+              onLoadNewer={
+                showingHistory && history.hasNewer && isOnline ? history.loadNewer : undefined
+              }
+              historyNewerEdgeId={showingHistory ? history.newerEdgeId : undefined}
+              onRetryUnreadHistory={history.failed && isOnline ? history.retry : undefined}
+              onReturnToLatest={
+                showingHistory || (unreadUnavailable && isOnline)
+                  ? () => setDismissedHistory(visit)
+                  : undefined
+              }
               messages={feed}
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
@@ -1218,9 +1312,18 @@ export function MessagePane({
               onOpenThread={openThread}
               canCompose={isMember}
               isOffline={!isOnline}
-              hasOlder={messagesQuery.hasOlder}
-              isLoadingOlder={messagesQuery.isLoadingOlder}
-              onLoadOlder={() => void messagesQuery.loadOlder()}
+              hasOlder={
+                !waitingForUnread &&
+                (showingHistory ? isOnline && history.hasOlder : messagesQuery.hasOlder)
+              }
+              isLoadingOlder={
+                showingHistory || history.failed ? history.loading : messagesQuery.isLoadingOlder
+              }
+              onLoadOlder={
+                showingHistory
+                  ? () => void history.loadOlder()
+                  : () => void messagesQuery.loadOlder()
+              }
               onRetry={() => window.location.reload()}
               isActive={isActive}
             />
