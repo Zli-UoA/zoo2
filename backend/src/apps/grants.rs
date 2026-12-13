@@ -185,6 +185,31 @@ pub async fn require_live_token(
     .await
 }
 
+/// 文脈・チャンネル・投稿の誤り（400・403・404・409）を返す前に、トークンが今も使えるかを確かめ、失効していれば
+/// そちら（401）を先に返す。再承認は古いトークンを失効させると同時に `authorized_at` を進めるので、イベントの期限切れや
+/// 投稿許可の取り消しと重なる。文脈の誤りを先に返すと、App は資格情報を更新すべきことを判別できない（受け付けの
+/// 優先順位「資格情報（401）→ 文脈（403・404）」と同じにする）。SQL の失敗などはそのまま返す。
+pub async fn token_first<T>(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    installation: &str,
+    result: Result<T, AppError>,
+) -> Result<T, AppError> {
+    match result {
+        Err(
+            err @ (AppError::Forbidden(_)
+            | AppError::NotFound(_)
+            | AppError::BadRequest(_)
+            | AppError::Conflict(_)
+            | AppError::Coded { .. }),
+        ) => {
+            require_live_token(tx, credential, installation).await?;
+            Err(err)
+        }
+        other => other,
+    }
+}
+
 /// 書き込みの最後の文の後・コミットの直前に、受け付けの認可（[`verify`]）と同じ判定をすべてやり直す（判定を 1 つの
 /// 関数にして、受け付けと再確認を食い違わせない）。トークン（失効・期限・App とインストールの状態・scope・トークンの
 /// 利用者の停止。401）、文脈（イベントの期限 403 `APP_CONTEXT_EXPIRED`、投稿許可の取り消し・期限 403
@@ -253,11 +278,12 @@ pub async fn authorize(
             "INSERT INTO app_context_uses(delivery_id,uses) VALUES($1,1) ON CONFLICT(delivery_id) DO UPDATE SET uses=app_context_uses.uses+1 WHERE app_context_uses.uses<{EVENT_CONTEXT_MAX_USES} RETURNING json_build_object('uses',uses)::text"
         );
         if query(tx, &sql, &[delivery]).await?.is_empty() {
-            return Err(coded(
+            let limit = coded(
                 StatusCode::FORBIDDEN,
                 "APP_CONTEXT_LIMIT",
                 "The event context was already used for the maximum number of writes",
-            ));
+            );
+            return token_first(tx, &u.credential_id, &u.installation_id, Err(limit)).await;
         }
         // 使用回数の行のロックを待った後にも、受け付けと同じ判定をやり直す。
         recheck(tx, u, channel, dev).await?;
@@ -286,8 +312,23 @@ pub async fn verify(
     channel: &str,
     dev: bool,
 ) -> Result<(String, Option<String>), AppError> {
+    // 判定の誤りより先に、トークンの失効（401）を返す。
+    let result = verify_in(tx, u, channel, dev).await;
+    token_first(tx, &u.credential_id, &u.installation_id, result).await
+}
+async fn verify_in(
+    tx: &mut toasty::Transaction<'_>,
+    u: &Unjoined,
+    channel: &str,
+    dev: bool,
+) -> Result<(String, Option<String>), AppError> {
     let c = query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[channel]).await?;
     let c = c.into_iter().next().ok_or_else(not_found)?;
+    // 削除済みのチャンネルは、文脈の誤り（期限切れなど）より先に 404 にする（id を指定した再送と、指定しない投稿で
+    // 同じ結果にする。判定の順は、資格情報 401（verify の token_first）→ チャンネルの削除 404 → 文脈 403）。
+    if c["deleted"] == true {
+        return Err(not_found());
+    }
     // 文脈の行。チャンネルが合わないものは、根拠がないので存在を隠す。
     let (user, delivery) = if let Some(event) = &u.context.event_id {
         let sql = format!(
@@ -478,81 +519,89 @@ async fn create_grant(
     // その後の authorized_at と scope で判定し、後なら、このグラントもその失効トリガーの対象になる。
     // 同じインストールの作成同士も、このロックで直列になる（件数の上限の確認と追加の間に割り込まない）。
     p.authorize_locked(&mut tx, UNJOINED_SCOPE).await?;
-    // unjoined() が小文字のハイフン区切りにそろえた ID（大文字の UUID でも保存済みの行と一致させる）。
-    let event_id = u.context.event_id.clone().unwrap_or_default();
-    let sql = format!(
-        "SELECT json_build_object('delivery',d.id,'channel',d.channel_id,'actor',d.actor_id,'kind',d.event_type IN({GRANT_EVENTS}))::text FROM app_deliveries d WHERE d.installation_id=$1 AND d.event_id=$2"
-    );
-    let event = query(&mut tx, &sql, &[&u.installation_id, &event_id])
-        .await?
-        .into_iter()
-        .next()
-        .filter(|row| row["channel"].is_string())
-        .ok_or_else(|| AppError::NotFound("Event not found".into()))?;
-    let channel = event["channel"].as_str().unwrap().to_owned();
-    // 投稿と同じ順で、チャンネルの行を先にロックする。
-    let c = one(&mut tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel]).await?;
-    if event["kind"] != true || !event["actor"].is_string() {
-        return Err(coded(
-            StatusCode::FORBIDDEN,
-            "APP_CONTEXT_INVALID",
-            "Only a person's command, shortcut, button or form submission can create a post grant",
-        ));
-    }
-    // 期限は、チャンネルのロックを待った後の時刻で判定する（now() はトランザクションの開始時刻）。
-    let fresh = one(&mut tx,&format!("SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.id=$1"),&[event["delivery"].as_str().unwrap_or_default()]).await?;
-    if fresh["fresh"] != true {
-        return Err(coded(
-            StatusCode::FORBIDDEN,
-            "APP_CONTEXT_EXPIRED",
-            "The event context has expired; ask the person to run it again",
-        ));
-    }
-    let actor = event["actor"].as_str().unwrap().to_owned();
-    check_channel(&mut tx, &c).await?;
-    check_user(&mut tx, &actor, &channel).await?;
-    // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
-    let existing = query(
-        &mut tx,
-        &format!(
-            "SELECT {GRANT_JSON} FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2"
-        ),
-        &[&u.installation_id, &event_id],
-    )
-    .await?;
-    if let Some(grant) = existing.into_iter().next() {
-        // インストール・チャンネル・ゲストの所属の行のロックを待った後、コミットの前に、トークンとイベントの期限を
-        // 今の時刻で確かめ直す（期限切れなら 403 で、既存の許可も返さない）。
-        grant_still_allowed(&mut tx, &u, &channel, &actor).await?;
-        tx.commit().await?;
-        return Ok(Json(grant));
-    }
-    // 上限の確認は、索引 app_post_grants_live の範囲を最大 MAX_LIVE_GRANTS 件だけ読む。
-    let live = one(&mut tx,&format!("SELECT json_build_object('n',count(*))::text FROM (SELECT 1 FROM app_post_grants WHERE installation_id=$1 AND revoked_at IS NULL LIMIT {MAX_LIVE_GRANTS}) g"),&[&u.installation_id]).await?;
-    if live["n"].as_i64().unwrap_or(0) >= MAX_LIVE_GRANTS {
-        let mut extra = serde_json::Map::new();
-        extra.insert("limit".into(), json!(MAX_LIVE_GRANTS));
-        return Err(AppError::Coded {
-            status: StatusCode::CONFLICT,
-            code: "APP_GRANT_LIMIT",
-            message: format!(
-                "The app already has {MAX_LIVE_GRANTS} post grants; revoke grants it no longer needs"
+    // 判定の誤り（イベントが無い・期限切れ・チャンネル・利用者・件数の上限）より先に、トークンの失効（401）を返す。
+    let result: Result<Value, AppError> = {
+        let tx = &mut tx;
+        async {
+        // unjoined() が小文字のハイフン区切りにそろえた ID（大文字の UUID でも保存済みの行と一致させる）。
+        let event_id = u.context.event_id.clone().unwrap_or_default();
+        let sql = format!(
+            "SELECT json_build_object('delivery',d.id,'channel',d.channel_id,'actor',d.actor_id,'kind',d.event_type IN({GRANT_EVENTS}))::text FROM app_deliveries d WHERE d.installation_id=$1 AND d.event_id=$2"
+        );
+        let event = query(tx, &sql, &[&u.installation_id, &event_id])
+            .await?
+            .into_iter()
+            .next()
+            .filter(|row| row["channel"].is_string())
+            .ok_or_else(|| AppError::NotFound("Event not found".into()))?;
+        let channel = event["channel"].as_str().unwrap().to_owned();
+        // 投稿と同じ順で、チャンネルの行を先にロックする。
+        let c = one(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel]).await?;
+        if event["kind"] != true || !event["actor"].is_string() {
+            return Err(coded(
+                StatusCode::FORBIDDEN,
+                "APP_CONTEXT_INVALID",
+                "Only a person's command, shortcut, button or form submission can create a post grant",
+            ));
+        }
+        // 期限は、チャンネルのロックを待った後の時刻で判定する（now() はトランザクションの開始時刻）。
+        let fresh = one(tx,&format!("SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.id=$1"),&[event["delivery"].as_str().unwrap_or_default()]).await?;
+        if fresh["fresh"] != true {
+            return Err(coded(
+                StatusCode::FORBIDDEN,
+                "APP_CONTEXT_EXPIRED",
+                "The event context has expired; ask the person to run it again",
+            ));
+        }
+        let actor = event["actor"].as_str().unwrap().to_owned();
+        check_channel(tx, &c).await?;
+        check_user(tx, &actor, &channel).await?;
+        // 同じイベントからは同じグラントを返す（上限に達していても）。一意キー (installation_id, source_event_id) の 1 行。
+        let existing = query(
+            tx,
+            &format!(
+                "SELECT {GRANT_JSON} FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2"
             ),
-            extra,
-        });
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    let grant = one(&mut tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&event_id]).await?;
-    audit(
-        &mut tx,
-        &u.app_id,
-        &actor,
-        &format!("unjoined.grant_created grant:{id} event:{event_id} channel:{channel}"),
-    )
-    .await?;
-    // 最後の文（許可の INSERT。同じイベントからの同時の作成と一意キーで待ちうる。監査の INSERT）の後、コミットの
-    // 前に、トークンとイベントの期限を確かめ直す。失効は 401、期限切れは 403 で、許可も監査も残さない。
-    grant_still_allowed(&mut tx, &u, &channel, &actor).await?;
+            &[&u.installation_id, &event_id],
+        )
+        .await?;
+        if let Some(grant) = existing.into_iter().next() {
+            // インストール・チャンネル・ゲストの所属の行のロックを待った後、コミットの前に、トークンとイベントの期限を
+            // 今の時刻で確かめ直す（期限切れなら 403 で、既存の許可も返さない）。
+            grant_still_allowed(tx, &u, &channel, &actor).await?;
+            return Ok(grant);
+        }
+        // 上限の確認は、索引 app_post_grants_live の範囲を最大 MAX_LIVE_GRANTS 件だけ読む。
+        let live = one(tx,&format!("SELECT json_build_object('n',count(*))::text FROM (SELECT 1 FROM app_post_grants WHERE installation_id=$1 AND revoked_at IS NULL LIMIT {MAX_LIVE_GRANTS}) g"),&[&u.installation_id]).await?;
+        if live["n"].as_i64().unwrap_or(0) >= MAX_LIVE_GRANTS {
+            let mut extra = serde_json::Map::new();
+            extra.insert("limit".into(), json!(MAX_LIVE_GRANTS));
+            return Err(AppError::Coded {
+                status: StatusCode::CONFLICT,
+                code: "APP_GRANT_LIMIT",
+                message: format!(
+                    "The app already has {MAX_LIVE_GRANTS} post grants; revoke grants it no longer needs"
+                ),
+                extra,
+            });
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let grant = one(tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&event_id]).await?;
+        audit(
+            tx,
+            &u.app_id,
+            &actor,
+            &format!("unjoined.grant_created grant:{id} event:{event_id} channel:{channel}"),
+        )
+        .await?;
+        // 最後の文（許可の INSERT。同じイベントからの同時の作成と一意キーで待ちうる。監査の INSERT）の後、コミットの
+        // 前に、トークンとイベントの期限を確かめ直す。失効は 401、期限切れは 403 で、許可も監査も残さない。
+        grant_still_allowed(tx, &u, &channel, &actor).await?;
+        Ok(grant)
+        }
+        .await
+    };
+    let grant = token_first(&mut tx, &p.credential_id, &p.installation_id, result).await?;
     tx.commit().await?;
     Ok(Json(grant))
 }

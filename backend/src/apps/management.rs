@@ -511,10 +511,13 @@ async fn records(
             (Some(at), Some(before)) => {
                 // 解析した時刻を UTC（`Z`）の表記で渡す。jiff は PostgreSQL が受け付けない ±16:00 以上の
                 // オフセットも読めるので、元の文字列のままだと 500 になる。
-                let at = at
-                    .parse::<jiff::Timestamp>()
-                    .map_err(|_| AppError::BadRequest("before_at must be a timestamp".into()))?
-                    .to_string();
+                // PostgreSQL の timestamptz は 0001 年より前（UTC）を受け付けないので、その前は 400 にする。
+                let invalid = || AppError::BadRequest("before_at must be a timestamp".into());
+                let at = at.parse::<jiff::Timestamp>().map_err(|_| invalid())?;
+                if at < jiff::Timestamp::from_second(-62135596800).map_err(|_| invalid())? {
+                    return Err(invalid());
+                }
+                let at = at.to_string();
                 query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' AND (created_at,id)<($2::timestamptz,$3) ORDER BY created_at DESC,id DESC LIMIT 100",&[&id,&at,before]).await?
             }
             (None, None) => {

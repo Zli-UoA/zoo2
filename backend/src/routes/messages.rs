@@ -1554,7 +1554,15 @@ pub(crate) async fn update_message(
         )
         .await?;
         if live.is_empty() {
-            return Err(AppError::NotFound(format!("Message not found: {id}")));
+            // 削除済みの 404 より先に、ロックを待つ間のトークンの失効（401）を返す。
+            let gone = AppError::NotFound(format!("Message not found: {id}"));
+            return crate::apps::grants::token_first(
+                &mut tx,
+                &unjoined.credential_id,
+                &unjoined.installation_id,
+                Err(gone),
+            )
+            .await;
         }
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
@@ -1770,7 +1778,7 @@ pub(crate) async fn delete_message_audited(
     // 投稿の行を FOR UPDATE でロックしてから、もう一度確かめる。非公開化・暗号化が先にコミットしていれば投稿と
     // 同じ 403、別の削除が先にコミットしていれば（同時の 2 回目）、順に呼んだときと同じ 404 にし、監査を
     // 二重に書かない。チャンネルと投稿の主キーの 1 行ずつ。
-    if app_audit.is_some() {
+    if let Some(unjoined) = &app_audit {
         let hidden = || AppError::NotFound("Message not found".into());
         let found = crate::apps::query(
             &mut tx,
@@ -1787,6 +1795,13 @@ pub(crate) async fn delete_message_audited(
             &mut tx,
             "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND channel_id=$3 AND deleted_at IS NULL FOR UPDATE",
             &[&id, &auth_user.id, &channel_id],
+        )
+        .await?;
+        // ロックを待つ間に再承認・失効がコミットしていれば、投稿・チャンネルの誤り（404・403）より先に 401 を返す。
+        crate::apps::grants::require_live_token(
+            &mut tx,
+            unjoined.credential_id,
+            unjoined.installation_id,
         )
         .await?;
         if live.is_empty() || c["deleted"] == true {

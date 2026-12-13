@@ -216,6 +216,8 @@ async fn publish(
     p.authorize_locked(&mut tx, "ui:write").await?;
     // Bot が参加していないチャンネルへの一時メッセージの根拠（イベント）。コミットの前にもう一度確かめる。
     let mut interaction: Option<String> = None;
+    // Bot が参加していないチャンネルへの画面か（コミットの前のアクセスの確認を、受け付けと同じ経路で行う）。
+    let mut addressed = false;
     if let Some(channel) = &b.channel_id {
         match p.channel(&mut tx, channel, true).await {
             Ok(()) => {
@@ -263,6 +265,7 @@ async fn publish(
                 if access["ok"] != true {
                     return Err(hidden());
                 }
+                addressed = true;
             }
             Err(err) => return Err(err),
         }
@@ -320,6 +323,28 @@ async fn publish(
     // 最後の文（trigger の消費・画面の保存。外部キーの検査で待ちうる）の後、コミットの前に、トークンと一時メッセージの
     // 根拠の期限を今の時刻で確かめ直す（失効は 401、期限切れは 403。保存も消費もロールバックする）。
     p.require_live(&mut tx, "ui:write").await?;
+    if let Some(channel) = &b.channel_id {
+        // チャンネルへのアクセスも、受け付けと同じ経路で確かめ直す。待つ間にチャンネルが削除された・相手が
+        // 見られなくなったときは、受け付けと同じ 404 にし、画面の保存も trigger の消費もロールバックする。
+        let hidden = || AppError::NotFound("Channel not found".into());
+        if addressed {
+            let access = one(&mut tx,"SELECT json_build_object('ok',app_addressed_access($1,$2,$3,'command.invoked'))::text",&[&p.installation_id,channel,&b.user_id]).await?;
+            if access["ok"] != true {
+                return Err(hidden());
+            }
+        } else {
+            p.channel(&mut tx, channel, true).await?;
+            let member = query(
+                &mut tx,
+                "SELECT '{}'::text FROM channel_user WHERE channel_id=$1 AND user_id=$2",
+                &[channel, &b.user_id],
+            )
+            .await?;
+            if member.is_empty() {
+                return Err(hidden());
+            }
+        }
+    }
     if let (Some(event), Some(channel)) = (&interaction, &b.channel_id) {
         super::grants::require_interaction(&mut tx, &p.installation_id, event, channel, &b.user_id)
             .await?;
@@ -917,8 +942,15 @@ async fn blocks(
     let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components,'live',deleted_at IS NULL)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
     // ロックする前に削除がコミットしていたら、部品を付けず、使用回数・監査も残さない（ロールバック）。
     if current["live"] != true {
-        if unjoined.is_some() {
-            return Err(super::message_not_found());
+        if let Some(unjoined) = &unjoined {
+            // 削除済みの 404 より先に、ロックを待つ間のトークンの失効（401）を返す。
+            return super::grants::token_first(
+                &mut tx,
+                &unjoined.credential_id,
+                &unjoined.installation_id,
+                Err(super::message_not_found()),
+            )
+            .await;
         }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
@@ -1291,6 +1323,10 @@ async fn dismiss(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+/// `response_path` で答えられる条件（[`respond`] の消費と、保存の後・コミットの前の確認で同じものを使う）。
+/// `r` は app_responses、`i`・`a` はそのインストールと App。期限・未使用は消費の側で見る。
+const RESPONSE_ALLOWED: &str = "i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked'))";
+
 async fn respond(
     State(s): State<AppState>,
     Path(token): Path<String>,
@@ -1303,9 +1339,15 @@ async fn respond(
     let mut tx = db.transaction().await?;
     let installation=one(&mut tx,"SELECT json_build_object('id',installation_id)::text FROM app_responses WHERE token_hash=$1",&[&hash(&token)]).await?;
     lock_installation(&mut tx, installation["id"].as_str().unwrap()).await?;
-    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked')) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
+    let row=one(&mut tx,&format!("UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>clock_timestamp() AND {RESPONSE_ALLOWED} RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text"),&[&hash(&token)]).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,document,expires_at) VALUES($1,$2,$3,$4,'ephemeral',$5,now()+interval '15 minutes')").bind(id.as_str()).bind(row["installation"].as_str().unwrap()).bind(row["user"].as_str().unwrap()).bind(row["channel"].as_str().unwrap()).bind(document).exec(&mut tx).await?;
+    // 保存（チャンネル・利用者の外部キーの検査で待ちうる）の後、コミットの前に、同じ条件でもう一度確かめる。
+    // 待つ間にチャンネルが削除された・見られなくなったときは 404 にし、保存も消費（used_at）もロールバックする。
+    let still=one(&mut tx,&format!("SELECT json_build_object('ok',{RESPONSE_ALLOWED})::text FROM app_responses r JOIN app_installations i ON i.id=r.installation_id JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1"),&[&hash(&token)]).await?;
+    if still["ok"] != true {
+        return Err(AppError::NotFound("App resource not found".into()));
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id}))))
 }

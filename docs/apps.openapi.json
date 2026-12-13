@@ -3470,7 +3470,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
@@ -7404,7 +7404,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
@@ -8854,6 +8854,42 @@
             "$ref": "#/components/schemas/LegacyBlocks"
           }
         ]
+      },
+      "MessageComponentsInput": {
+        "description": "メッセージの部品の差し替え（POST /api/apps/v1/messages/{id}/components と旧 /blocks）の本文。Bot が参加していないチャンネルの自分の投稿を変えるときは、オブジェクトの形の本文に context（PostContext）を付ける。配列だけの旧形式（LegacyBlocks）には付けられない。",
+        "anyOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComponentDocument"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SlackBlocks"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/LegacyBlocks"
+          }
+        ]
+      },
+      "UnjoinedWriteContext": {
+        "type": "object",
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          }
+        }
       },
       "OptionsResponse": {
         "type": "object",

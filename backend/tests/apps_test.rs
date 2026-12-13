@@ -2965,6 +2965,25 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     .await;
     assert_eq!(status, StatusCode::OK, "{shifted} {same}");
     assert_eq!(same, rest);
+    // An instant before year 1 in UTC is not a timestamp PostgreSQL stores: 400, not a database error. Year 1
+    // itself still reads.
+    for (at, expected) in [
+        ("0001-01-01T00:00:00+01:00", StatusCode::BAD_REQUEST),
+        ("0001-01-01T00:00:00Z", StatusCode::OK),
+    ] {
+        let (status, v) = req(
+            &router,
+            "GET",
+            &format!(
+                "/api/apps/{app_id}/records/audit?category=posts&before_at={}&before_id={before}",
+                urlencoding(at)
+            ),
+            &owner,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, expected, "{at} {v}");
+    }
     for query in [
         "category=posts&before_id=x",
         "category=other",
@@ -4991,6 +5010,70 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
     .await?;
     assert_eq!(row[0], json!({"n":0}));
 
+    // A re-approval completes while a reply waits on its thread parent: it revokes the token and moves
+    // authorized_at past the event's first delivery at once. The reply answers 401 (the app should refresh its
+    // credentials), not the 403 of an expired event. Last, since every earlier event is now stale.
+    let eighth =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let late = Uuid::new_v4().to_string();
+    let (status, v) = changed_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[0]],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        json!({"id":late,"channel_id":public,"parent_id":posted[0],"content":"late","context":{"event_id":eighth}}),
+        "WITH revoked AS (UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL RETURNING installation_id) UPDATE app_installations SET authorized_at=clock_timestamp() WHERE id=$1 AND EXISTS(SELECT 1 FROM revoked) RETURNING '{}'::text",
+        &[&installation]
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM messages WHERE id=$1",
+        &[&late],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+
+    // A deleted channel answers 404 before an expired event context (403), whether the post names its id (the
+    // stored retry checks first) or not.
+    let ninth =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let token = new_token().await;
+    let stored = Uuid::new_v4().to_string();
+    let body =
+        json!({"id":stored,"channel_id":public,"content":"before","context":{"event_id":ninth}});
+    let (status, v) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    sql(&state, age, &[&installation, &ninth]).await?;
+    sql(
+        &state,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let mut fresh_id = body.clone();
+    fresh_id["id"] = json!(Uuid::new_v4().to_string());
+    let mut no_id = body.clone();
+    no_id.as_object_mut().unwrap().remove("id");
+    for body in [body, fresh_id, no_id] {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/apps/v1/messages",
+            &token,
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body} {v}");
+    }
+
     let (status, v) = req(
         &router,
         "POST",
@@ -5199,5 +5282,58 @@ async fn deactivation_while_waiting_stops_admin_settings_and_delegated_writes() 
     .await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     assert_eq!(saved().await?, before);
+    Ok(())
+}
+
+/// A surface saved while its channel is being deleted (the save waits on the channel row for its foreign key)
+/// answers 404 like a request sent after the deletion, and nothing is saved.
+#[tokio::test]
+async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::Result<()> {
+    let (state, router, owner, _stranger, _id, access, channel) = fixture().await?;
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
+        &[&channel],
+    )
+    .await?;
+    let pending = tokio::spawn({
+        let (router, access, owner, channel) = (
+            router.clone(),
+            access.clone(),
+            owner.clone(),
+            channel.clone(),
+        );
+        async move {
+            req(&router,"POST","/api/apps/v1/surfaces",&access,json!({"kind":"ephemeral","user_id":owner,"channel_id":channel,"components":[{"type":10,"content":"while deleting"}]})).await
+        }
+    });
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%").await?;
+        if waiting >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 1, "the surface never waited on the channel");
+    backend::apps::query(
+        &mut hold,
+        "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&channel],
+    )
+    .await?;
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM app_ui WHERE channel_id=$1 AND user_id=$2",
+        &[&channel, &owner],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
     Ok(())
 }
