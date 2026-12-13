@@ -195,6 +195,23 @@ export const UnreadHistory: Story = {
   }),
 };
 
+export const UnreadHistoryFetchError: Story = {
+  args: {
+    onRetryUnreadHistory: fn(async () => {}),
+    onReturnToLatest: fn(),
+    pauseMarkRead: true,
+    unreadNavigationPending: true,
+  },
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ args, userEvent }) => {
+    await expect(await screen.findByRole("alert")).toHaveTextContent(
+      "メッセージ取得に失敗しました",
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
+    await expect(args.onRetryUnreadHistory).toHaveBeenCalledTimes(1);
+  }),
+};
+
 export const LongMessages: Story = {
   args: {
     messages: longMessages,

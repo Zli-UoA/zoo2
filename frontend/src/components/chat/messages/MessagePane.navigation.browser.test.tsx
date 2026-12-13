@@ -237,6 +237,7 @@ vi.mock("./MessageList", () => ({
     viewerId,
     onForward,
     pauseMarkRead,
+    onReturnToLatest,
   }: {
     messages: (typeof fixture.root)[];
     reactions: Map<string, { userNames?: Record<string, string> }[]>;
@@ -244,6 +245,7 @@ vi.mock("./MessageList", () => ({
     viewerId?: string | null;
     onForward?: (msg: typeof fixture.root, attachments: unknown[]) => void;
     pauseMarkRead?: boolean;
+    onReturnToLatest?: () => void;
   }) => (
     <div
       data-testid="message-list-mock"
@@ -253,6 +255,11 @@ vi.mock("./MessageList", () => ({
       data-message-ids={messages.map((row) => row.id).join(" ")}
     >
       {reactions.get("old-root")?.[0]?.userNames?.alice}
+      {onReturnToLatest ? (
+        <button type="button" onClick={onReturnToLatest}>
+          Return to latest
+        </button>
+      ) : null}
       {onForward && messages[0] ? (
         <button type="button" onClick={() => onForward(messages[0]!, [])}>
           Forward {messages[0]!.id}
@@ -462,6 +469,45 @@ describe("links and threads whose rows are older than the loaded range", () => {
         expect.arrayContaining([expect.objectContaining({ id: next.id })]),
       ),
     );
+  });
+  it("keeps plaintext sending blocked after leaving a history window with ciphertext", async () => {
+    const channelId = "downgraded-unread-history";
+    const old = {
+      ...fixture.root,
+      channel_id: channelId,
+      id: "history",
+      user_id: "bob",
+      ciphertext: "opaque",
+    };
+    fixture.feed = [
+      {
+        ...fixture.root,
+        channel_id: channelId,
+        id: "latest",
+        user_id: "bob",
+        created_at: "2020-01-03 00:00:00.000",
+      },
+    ];
+    fixture.hasOlder = true;
+    fixture.historyRows = [old];
+    fixture.syncedCiphertext = true;
+    fixture.api.get.mockResolvedValue({
+      last_read_at: "2019-12-31T00:00:00Z",
+      has_unread: true,
+      unread_boundary: old,
+    });
+    render(
+      <LocaleProvider>
+        <MessagePane channelId={channelId} isMember />
+      </LocaleProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Return to latest" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("message-list-mock").dataset.messageIds).toBe("latest"),
+    );
+    expect(screen.getByText(/平文では送信しません/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Reply to thread" }));
+    expect(fixture.insert).not.toHaveBeenCalled();
   });
   it.each([
     { isMember: true, readOnly: false, actionId: "alice", mentionId: "alice" },

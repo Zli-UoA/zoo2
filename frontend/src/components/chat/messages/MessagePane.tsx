@@ -268,10 +268,15 @@ export function MessagePane({
     enabled: !encrypted && (reportsCiphertextState || translationLab),
     retryNonce: ciphertextCheckNonce,
   });
-  const feedHasCiphertext = feed.some((row) => row.ciphertext != null);
-  // 表示の判定（格下げなど）には、今までどおり確認を頼まれたときの結果だけを使う。
+  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
+  const feedHasCiphertext =
+    latest.some((row) => row.ciphertext != null) ||
+    (showingHistory && history.rows.some((row) => row.ciphertext != null));
+  // 表示範囲を切り替えても、共有 Shape にある暗号文を格下げの判定に使う。
   const hasCiphertext =
-    feedHasCiphertext || (reportsCiphertextState && feedCacheCheck.hasCiphertext);
+    syncedRowsHaveCiphertext ||
+    feedHasCiphertext ||
+    (reportsCiphertextState && feedCacheCheck.hasCiphertext);
   const isCiphertextChecking = !hasCiphertext && reportsCiphertextState && feedCacheCheck.checking;
   const isCiphertextCheckFailed = !hasCiphertext && reportsCiphertextState && feedCacheCheck.failed;
   useEffect(() => {
@@ -310,13 +315,10 @@ export function MessagePane({
   // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
   // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
   // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
-  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
   const translationChannelId =
     treatAsEncrypted ||
     downgraded ||
     checkingEncryption ||
-    syncedRowsHaveCiphertext ||
-    feedHasCiphertext ||
     feedCacheCheck.hasCiphertext ||
     feedCacheCheck.checking ||
     feedCacheCheck.failed
@@ -1271,6 +1273,7 @@ export function MessagePane({
                 showingHistory && history.hasNewer && isOnline ? history.loadNewer : undefined
               }
               historyNewerEdgeId={showingHistory ? history.newerEdgeId : undefined}
+              onRetryUnreadHistory={history.failed && isOnline ? history.retry : undefined}
               onReturnToLatest={
                 showingHistory || (unreadUnavailable && isOnline)
                   ? () => setDismissedHistory(visit)
@@ -1313,7 +1316,9 @@ export function MessagePane({
                 !waitingForUnread &&
                 (showingHistory ? isOnline && history.hasOlder : messagesQuery.hasOlder)
               }
-              isLoadingOlder={showingHistory ? history.loading : messagesQuery.isLoadingOlder}
+              isLoadingOlder={
+                showingHistory || history.failed ? history.loading : messagesQuery.isLoadingOlder
+              }
               onLoadOlder={
                 showingHistory
                   ? () => void history.loadOlder()

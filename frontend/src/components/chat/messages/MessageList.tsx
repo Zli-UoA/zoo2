@@ -110,6 +110,7 @@ interface MessageListProps {
   pauseMarkRead?: boolean;
   onLoadNewer?: () => Promise<void>;
   historyNewerEdgeId?: string;
+  onRetryUnreadHistory?: () => Promise<void>;
   onReturnToLatest?: () => void;
   /** 境界時刻。読み足した後に未読の先頭へ戻る判定に使う。 */
   unreadBoundaryAt?: number | null;
@@ -267,6 +268,7 @@ export function MessageList({
   pauseMarkRead = false,
   onLoadNewer,
   historyNewerEdgeId,
+  onRetryUnreadHistory,
   onReturnToLatest,
   unreadBoundaryAt,
   autoLoadToUnread = true,
@@ -474,8 +476,23 @@ export function MessageList({
         />
       )}
 
-      {onReturnToLatest ? (
+      {onReturnToLatest || onRetryUnreadHistory ? (
         <div className="flex shrink-0 flex-wrap justify-center gap-2 py-2">
+          {onRetryUnreadHistory ? (
+            <>
+              <p role="alert" className="basis-full text-center text-xs text-destructive">
+                {t("messages.fetchError")}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isLoadingOlder}
+                onClick={() => void onRetryUnreadHistory()}
+              >
+                {t("offline.retry")}
+              </Button>
+            </>
+          ) : null}
           {onLoadNewer ? (
             <Button
               variant="outline"
@@ -486,9 +503,11 @@ export function MessageList({
               {t("messages.loadNewer")}
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={onReturnToLatest}>
-            {t("messages.returnToLatest")}
-          </Button>
+          {onReturnToLatest ? (
+            <Button variant="outline" size="sm" onClick={onReturnToLatest}>
+              {t("messages.returnToLatest")}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

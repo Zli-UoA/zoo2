@@ -88,7 +88,7 @@ export function useUnreadHistory(
   const history = activeSnapshot?.history ?? INITIAL_HISTORY;
   const controls = useRef<{
     visit: typeof visit;
-    load: (newer: boolean) => Promise<void>;
+    load: (newer?: boolean) => Promise<void>;
     setPaneActive: (active: boolean) => void;
   } | null>(null);
 
@@ -238,13 +238,14 @@ export function useUnreadHistory(
     return displayed.sort(compareCursor);
   }, [activeSnapshot, visit, newer, older, source, authors, joinedLatest, latest]);
   const data = useOptimisticDisplay(visit ? channelId : null, rows) ?? EMPTY;
-  const load = async (newer: boolean) => {
+  const load = async (newer?: boolean) => {
     if (controls.current?.visit === visit) await controls.current?.load(newer);
   };
   return {
     rows: data,
     ready: history.newer !== null,
     failed: history.failed,
+    retry: () => load(),
     loadOlder: () => load(false),
     loadNewer: () => load(true),
     hasOlder: older?.hasMore ?? false,

@@ -460,6 +460,7 @@
         "Error",
         "UnreadSeparator",
         "UnreadHistory",
+        "UnreadHistoryFetchError",
         "LongMessages",
         "DelayedLinkPreview",
         "Mobile"

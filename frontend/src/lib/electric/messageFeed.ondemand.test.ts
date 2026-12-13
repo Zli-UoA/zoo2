@@ -74,6 +74,7 @@ function installShapeMock(
   continuations: URL[] = [],
   continuationResponse = (_signal?: AbortSignal | null) =>
     Promise.resolve(Response.json(idPage(64, 114))),
+  rejectFirstHistorySnapshot = false,
 ) {
   vi.stubGlobal(
     "fetch",
@@ -111,6 +112,10 @@ function installShapeMock(
       if (!url.searchParams.has("subset__where") && !url.searchParams.has("subset__limit")) {
         // ストリーム (変更の購読)。応答せず、取得中のままにする。
         return hang();
+      }
+      if (rejectFirstHistorySnapshot && url.searchParams.get("subset__where")?.includes("ANY")) {
+        rejectFirstHistorySnapshot = false;
+        return Promise.resolve(Response.json({ error: "fixture unavailable" }, { status: 403 }));
       }
       const data = subsetPage(url.searchParams).map((row) => ({
         key: row.id,
@@ -312,6 +317,52 @@ it("pages through the latest page's oldest timestamp and retains history while h
     expect(requests.filter((params) => params.get("subset__where")?.includes("ANY"))).toHaveLength(
       subsetCount,
     );
+  } finally {
+    unmount();
+    await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
+  }
+});
+
+it("retries a failed initial history snapshot with the same IDs and no new boundary lookup", async () => {
+  const requests: URLSearchParams[] = [];
+  const continuations: URL[] = [];
+  installShapeMock(requests, continuations, undefined, true);
+  const bundle = bundleFor("ondemand-history-retry");
+  const anchor = rows[39]!;
+  const initial = { older: { ...idPage(14, 39), edge: rows[14]! }, newer: idPage(39, 64) };
+  const { result, unmount } = renderHook(
+    () => {
+      const latest = useMessageFeed(channelId);
+      return useUnreadHistory(
+        channelId,
+        latest.isInitialSyncLoading ? null : anchor,
+        initial,
+        latest.data ?? [],
+        "reader",
+        [],
+      );
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(CollectionsProvider, { value: bundle, children }),
+    },
+  );
+  try {
+    const historyRequests = () =>
+      requests.filter((params) => params.get("subset__where")?.includes("ANY"));
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(result.current.ready).toBe(false);
+    expect(historyRequests()).toHaveLength(1);
+    const ids = historyRequests()[0]?.get("subset__params");
+    await act(() => result.current.retry());
+    await waitFor(() => expect(result.current.rows).toHaveLength(50));
+    expect(result.current.failed).toBe(false);
+    // Electric can replay the snapshot when it re-establishes its stream handle.
+    expect(historyRequests().length).toBeGreaterThan(1);
+    expect(new Set(historyRequests().map((params) => params.get("subset__params")))).toEqual(
+      new Set([ids]),
+    );
+    expect(continuations).toHaveLength(0);
   } finally {
     unmount();
     await Promise.all([bundle.messages(channelId).cleanup(), bundle.users.cleanup()]);
