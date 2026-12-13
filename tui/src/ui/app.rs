@@ -1201,6 +1201,8 @@ impl App {
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
                     self.command_choice = command;
+                    // 戻した本文から補完を出し直す（409 の案内どおり、すぐに App を選べるように）。
+                    self.sync_command_menu();
                     if let Some(reason) = reason {
                         self.notify(format!("{reason}（下書きを入力欄に戻しました）"));
                     }
@@ -3573,6 +3575,7 @@ impl App {
         // 書きかけの編集 (送信に失敗して戻ったものを含む) は、編集のまま続ける。
         if matches!(self.target, Target::Edit(_)) && !self.composer.is_empty() {
             self.mode = Mode::Insert;
+            self.sync_command_menu();
             return;
         }
         // リンクで開いたスレッドは、行がそろうまで実際の親が分からないので、返信を書き始めない。
@@ -3591,6 +3594,8 @@ impl App {
             self.target = target;
         }
         self.mode = Mode::Insert;
+        // 書きかけのコマンドがあれば、次のキーを待たずに補完を出す。
+        self.sync_command_menu();
     }
 
     /// 保存した失敗の本文を新しい順に1件、送り先のチャンネルを開いて入力欄に戻す。
@@ -3619,6 +3624,7 @@ impl App {
         self.target = draft.target;
         self.command_choice = draft.command;
         self.mode = Mode::Insert;
+        self.sync_command_menu();
     }
 
     /// 戻した下書きの、編集を始めたときの版を入力欄に戻す（ほかの下書きの版で確かめないため）。

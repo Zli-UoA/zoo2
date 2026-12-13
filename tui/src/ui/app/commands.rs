@@ -724,6 +724,8 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | 'n') => {
                 self.mode = Mode::Insert;
+                // 送る前に閉じた補完を、残った本文から出し直す。
+                self.sync_command_menu();
                 return;
             }
             // 送ったら、次の描画で末尾を出しているか確かめ直すまで投稿しない。
@@ -1147,6 +1149,113 @@ mod tests {
         app.on_app_event(event);
         assert_eq!(app.composer.lines(), ["/remind 明日"]);
         assert!(app.notice.as_ref().unwrap().0.contains("複数の App"));
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_command_reopens_the_completion_with_the_draft() {
+        let server = commands_server().await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/commands/remind"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "x"})))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        app.mode = Mode::Insert;
+        // 補完を `Esc` で閉じて、名前で送る（App を選んでいない）。
+        type_text(&mut app, "/remind");
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert!(app.command_menu.as_ref().is_some_and(|menu| menu.dismissed));
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(app.command_menu.is_none());
+        let event = loop {
+            let event = next_event(&mut rx).await;
+            if matches!(event, AppEvent::RestoreDraft { .. }) {
+                break event;
+            }
+        };
+        app.on_app_event(event);
+        assert_eq!(app.composer.lines(), ["/remind"]);
+        assert!(app.notice.as_ref().unwrap().0.contains("複数の App"));
+        // 下書きを戻した時点で、キーを待たずに補完を開き、一覧を取り始める。
+        let menu = app.command_menu.as_ref().expect("補完を出し直す");
+        assert!(!menu.dismissed);
+        assert_eq!(menu.listing, Listing::Loading);
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        // 最初の `↓` で、選択が 2 つ目の remind（Zoo Bot）に動き、`Tab` で選べる。
+        app.on_terminal_event(key(KeyCode::Down));
+        assert_eq!(app.command_menu.as_ref().unwrap().index, 1);
+        app.on_terminal_event(key(KeyCode::Tab));
+        assert_eq!(
+            app.command_choice
+                .as_ref()
+                .map(|choice| choice.command.app_id.as_str()),
+            Some("a2")
+        );
+    }
+
+    #[tokio::test]
+    async fn returning_to_the_composer_shows_the_completion_at_once() {
+        let server = commands_server().await;
+        let (mut app, mut rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", false);
+        // 保存した送れなかった下書きを `R` で戻す。
+        app.mode = Mode::Normal;
+        app.failed_drafts.push(super::super::FailedDraft {
+            channel_id: "c1".into(),
+            target: super::super::Target::Channel,
+            content: "/remind".into(),
+            edit_base: None,
+            command: None,
+        });
+        app.restore_failed_draft();
+        assert_eq!(app.composer.lines(), ["/remind"]);
+        assert!(
+            app.command_menu
+                .as_ref()
+                .is_some_and(|menu| !menu.dismissed && menu.listing == Listing::Loading)
+        );
+        let AppEvent::AppCommands { generation, result } = next_event(&mut rx).await else {
+            panic!("一覧の結果が届く");
+        };
+        app.on_app_commands(generation, result);
+        app.on_terminal_event(key(KeyCode::Down));
+        assert_eq!(app.command_menu.as_ref().unwrap().index, 1);
+        // 入力欄を離れて（補完は出さない）、`i` で戻ったときも、キーを待たずに出す。
+        app.on_terminal_event(key(KeyCode::Esc));
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Normal);
+        app.command_menu = None;
+        app.on_terminal_event(key(KeyCode::Char('i')));
+        assert_eq!(app.mode, Mode::Insert);
+        assert!(app.command_menu.is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_post_confirmation_shows_the_encrypted_notice_again() {
+        let server = MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        channel(&mut app, "c1", true);
+        app.mode = Mode::Insert;
+        app.composer = super::super::composer_with("/remind");
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(matches!(app.mode, Mode::ConfirmCommandPost(_)));
+        assert!(app.command_menu.is_none());
+        // やめて入力欄に戻ると、キーを待たずに、本文として送る案内を出し直す。
+        app.on_terminal_event(key(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Insert);
+        assert_eq!(
+            app.command_menu.as_ref().map(|menu| &menu.listing),
+            Some(&Listing::Unavailable(ENCRYPTED_COMMANDS))
+        );
+        // 案内を描画で見せるまでは、次の Enter もまた確かめる。
+        app.on_terminal_event(key(KeyCode::Enter));
+        assert!(matches!(app.mode, Mode::ConfirmCommandPost(_)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(requests(&server).await.is_empty());
     }
 
     #[tokio::test]
