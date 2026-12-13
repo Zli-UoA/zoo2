@@ -449,6 +449,18 @@ it.each([
   expect(section.showSourceFirst).toBe(true);
 });
 
+it("inlines consecutive quoted CSS urls without treating their quotes as a string", async () => {
+  const body = `<html><head><style>
+    .header { background: url("cid:figure") }
+    .footer { background: url('cid:figure') }
+    .caption::before { content: 'url("cid:figure")' }
+  </style></head><body>お知らせ</body></html>`;
+  const { html } = await parseMailWithCidImage(body);
+  expect(html).toContain('url("data:image/png;base64,iVBORw0KGgo=")');
+  expect(html).toContain("url('data:image/png;base64,iVBORw0KGgo=')");
+  expect(html).toContain(`content: 'url("cid:figure")'`);
+});
+
 async function parseMailWithCidImage(body: string) {
   const eml = [
     "Subject: s",
