@@ -2980,3 +2980,99 @@ async fn disconnects_while_waiting_do_not_lease_fires() {
         task.await.unwrap();
     }
 }
+
+/// ボタンの結果を記録した後、元の投稿が消されていた（部品の更新が 403）: ログに残して ACK する（再送で
+/// 同じ拒否を繰り返さない）。一時的な失敗（503）は ACK せず、再送で記録済みの結果を出し直す。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn results_are_acked_when_the_pressed_message_is_gone() {
+    for status in [403u16, 503] {
+        let store = store().await;
+        let server = mock_zoo().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/apps/v1/messages/[^/]+/components$"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": "x" })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .respond_with(echo)
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        let r = new("alice", future(3600));
+        store.create(&r, &Limits::default()).await.unwrap();
+        let pressed = event(
+            "action.invoked",
+            "alice",
+            "dm-alice",
+            json!({ "action_id": format!("rm:s20:{}", r.id), "message_id": "m1" }),
+        );
+        let first = bot.handle(&app, &pressed).await;
+        let snoozed = store.get(r.id).await.unwrap().unwrap().snoozed_until;
+        assert!(snoozed.is_some());
+        let components = || {
+            let server = &server;
+            async move {
+                server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.url.path().ends_with("/components"))
+                    .count()
+            }
+        };
+        if status == 403 {
+            // 結果は記録済みなので ACK する（エラーにしない）。
+            first.unwrap();
+            assert_eq!(components().await, 1);
+        } else {
+            // ACK しない。再送で、記録済みの結果を出し直す（スヌーズし直さない）。
+            assert!(first.is_err());
+            bot.handle(&app, &pressed).await.unwrap();
+            assert_eq!(components().await, 2);
+            assert_eq!(
+                store.get(r.id).await.unwrap().unwrap().snoozed_until,
+                snoozed
+            );
+        }
+    }
+}
+
+/// 発火を投稿した後、ボタンを付ける前に投稿が消された（部品の更新が 403）: 投稿できたことにする（届いた
+/// 発火を「投稿できなかった」と知らせない）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn fires_whose_message_is_gone_before_the_buttons_count_as_posted() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/api/apps/v1/messages/[^/]+/components$"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "deleted" })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = new("alice", past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(fire_state(&store, r.id).await, "posted");
+    assert_eq!(posts(&server).await.len(), 1);
+    assert_eq!(unsent_notices(&store).await, 0);
+}

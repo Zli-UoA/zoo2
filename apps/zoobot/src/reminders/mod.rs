@@ -241,7 +241,7 @@ impl Reminders {
                 }
                 Ok(Some(dm))
             }
-            Err(HandleError::Zoo(error)) if is_refusal(&error) => {
+            Err(HandleError::Zoo(error)) if is_permanent(&error) => {
                 tracing::info!(
                     status = error.status().unwrap_or(0),
                     "zoobot could not open the bot DM"
@@ -283,7 +283,7 @@ impl Reminders {
         {
             // DM を開けない・送れない（App の権限・相手の状態）。再送しても直らないので、記録して終える
             // （ACK しないと Zoo が再送し、済んだ操作を繰り返す）。操作そのもの（作成など）は済んでいる。
-            Err(HandleError::Zoo(error)) if is_refusal(&error) => {
+            Err(HandleError::Zoo(error)) if is_permanent(&error) => {
                 tracing::warn!(
                     status = error.status().unwrap_or(0),
                     code = error.api().and_then(|e| e.code()).unwrap_or(""),
@@ -855,8 +855,7 @@ impl Reminders {
                 status
             }
         };
-        app.set_components(&message, &render::status(&status))
-            .await?;
+        show_components(app, &message, &render::status(&status)).await?;
         Ok(())
     }
 
@@ -1039,9 +1038,32 @@ const REPLAYED_TEXT: &str =
 /// 自分宛ての届け先（zoobot との DM）を開けないときの返事。
 const DM_REFUSED_TEXT: &str = "⚠️ zoobot との DM を開けないため、自分宛てのリマインダーは作れません（zoobot の権限か、DM の設定を管理者に確かめてください）。チャンネル宛て（`/remind here …`）は作れます。";
 
-/// 再送しても直らない Zoo の拒否（権限・相手の状態・入力）。
-fn is_refusal(error: &SdkError) -> bool {
-    matches!(error.status(), Some(400 | 403 | 404 | 410 | 422))
+/// 再送しても直らない Zoo の拒否（権限・相手の状態・入力・投稿の削除・チャンネルのアーカイブ・ID の衝突）。
+/// 一時的な失敗（通信・5xx・429）と分ける唯一の判定で、返事・ボタンの表示・発火・失敗の通知で使う。
+pub(crate) fn is_permanent(error: &SdkError) -> bool {
+    matches!(error.status(), Some(400 | 403 | 404 | 409 | 410 | 422))
+}
+
+/// 記録した結果を、投稿の部品（ボタン）に出す。投稿が消された・見えなくなったなど、永続的に拒まれたら
+/// ログに残して済んだことにする（結果は記録済み。エラーにすると ACK されず、再送のたびに同じ拒否を繰り返す）。
+/// 一時的な失敗はエラーにする（ACK せず、再送で記録済みの結果を出し直す）。
+pub(crate) async fn show_components(
+    app: &ZooApp,
+    message: &str,
+    document: &Document,
+) -> Result<(), SdkError> {
+    match app.set_components(message, document).await {
+        Ok(_) => Ok(()),
+        Err(error) if is_permanent(&error) => {
+            tracing::info!(
+                status = error.status().unwrap_or(0),
+                code = error.api().and_then(|e| e.code()).unwrap_or(""),
+                "zoobot could not update the message components; the result is already recorded"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// 日時だけの指定（スヌーズ・ショートカットの「20分後」など）を読む。繰り返しなら最初の回。

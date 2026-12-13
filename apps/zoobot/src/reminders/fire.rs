@@ -32,7 +32,7 @@ use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
 use super::model::TargetKind;
 use super::render;
 use super::store::{self, Confirmed, Fire, Notice, Reminder};
-use super::{HandleError, Reminders, revoke_grants};
+use super::{HandleError, Reminders, is_permanent, revoke_grants, show_components};
 
 /// 眠る長さの上限。
 pub const MAX_SLEEP: Duration = Duration::from_secs(30);
@@ -180,7 +180,7 @@ fn classify(error: &HandleError) -> Failure {
         HandleError::Zoo(error) => {
             let code = error.api().and_then(|e| e.code()).unwrap_or("").to_owned();
             match error.status() {
-                Some(status @ (400 | 403 | 404 | 409 | 410 | 422)) => {
+                Some(status) if is_permanent(error) => {
                     Failure::Permanent(format!("{status} {code}").trim().to_owned())
                 }
                 Some(status) => Failure::Retry(format!("{status} {code}").trim().to_owned()),
@@ -351,8 +351,10 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         }
         Err(error) => return Err(error.into()),
     };
-    app.set_components(&id, &render::fire_buttons(fire.kind, fire.reminder_id))
-        .await?;
+    // 投稿は済んでいる。ボタンを付ける前に投稿が消されたなど、永続的に拒まれたら投稿できたことにする
+    // （失敗にすると、届いた発火を「投稿できなかった」と知らせてしまう）。一時的な失敗は再試行する（同じ ID の
+    // 投稿は Zoo が既存のメッセージを返す）。
+    show_components(app, &id, &render::fire_buttons(fire.kind, fire.reminder_id)).await?;
     Ok(())
 }
 
