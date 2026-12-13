@@ -223,6 +223,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
                     channels={channels}
                     loading={channelsQuery.isLoading}
                     error={channelsQuery.isLoadingError || channelsQuery.isCrashed}
+                    initialSyncLoading={channelsQuery.isInitialSyncLoading}
                     className={
                       isChannelView ? (sidebarVisible ? "flex" : "hidden md:flex") : "hidden"
                     }

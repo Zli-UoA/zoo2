@@ -1,7 +1,7 @@
 import "../../styles.css";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
@@ -35,6 +35,8 @@ const fixture = vi.hoisted(() => ({
   pinError: null as string | null,
   pinsLoading: false,
   membershipsLoading: false,
+  membershipsSynced: false,
+  mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
   pinChannel: vi.fn(),
@@ -100,8 +102,26 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({
     channelUsers: {},
     config: fixture.config,
+    namespace: "user-me",
     userPinnedChannels: fixture.userPinnedChannels,
   }),
+}));
+vi.mock("../../hooks/useInitialNetworkSync", () => ({
+  collectionDemand: (namespace: string, name: string) => ({ key: `${name}:${namespace}` }),
+  useInitialNetworkSync: () => fixture.membershipsSynced,
+}));
+vi.mock("../../lib/offline/channelSnapshot", () => ({
+  buildChannelSnapshotRows: (channels: ChannelRow[], joinedChannelIds: ReadonlySet<string>) =>
+    channels
+      .filter(
+        (channel) =>
+          !channel.is_dm &&
+          !channel.deleted_at &&
+          !channel.archive_at &&
+          joinedChannelIds.has(channel.id),
+      )
+      .map((channel) => ({ channel_id: channel.id, channel_name: channel.channel_name })),
+  mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/api/client")>();
@@ -162,6 +182,8 @@ function mockedPinnedChannels() {
 
 beforeEach(() => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.membershipsSynced = false;
+  fixture.mirror.mockReset().mockResolvedValue(true);
   fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
@@ -1054,4 +1076,62 @@ it("shows a dismissible alert when pinning fails", async () => {
   fixture.pinError = null;
   rerender(view());
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+describe("channel snapshot mirror", () => {
+  beforeEach(() => {
+    fixture.memberships = [
+      { user_id: "me", channel_id: "general" },
+      { user_id: "me", channel_id: "old-announcements" },
+      { user_id: "me", channel_id: "dm-sidebar" },
+    ];
+  });
+
+  it("mirrors joined non-DM channels only after both initial syncs finish", async () => {
+    fixture.membershipsSynced = true;
+    const view = () => (
+      <LocaleProvider>
+        <ChannelSidebar
+          channels={[generalChannel, designChannel, archivedChannel, dmChannel]}
+          loading={false}
+          error={false}
+          initialSyncLoading={false}
+        />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view());
+
+    await waitFor(() =>
+      expect(fixture.mirror).toHaveBeenCalledWith("me", [
+        { channel_id: "general", channel_name: "general" },
+      ]),
+    );
+
+    // 内容が同じ再描画では、控えのミラーを繰り返さない。
+    rerender(view());
+    expect(fixture.mirror).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { channelsSyncing: true, membershipsSynced: true },
+    { channelsSyncing: false, membershipsSynced: false },
+  ])(
+    "does not mirror while an initial sync is pending (channels: $channelsSyncing, memberships: $membershipsSynced)",
+    ({ channelsSyncing, membershipsSynced }) => {
+      fixture.membershipsSynced = membershipsSynced;
+      render(
+        <LocaleProvider>
+          <ChannelSidebar
+            channels={[generalChannel]}
+            loading={false}
+            error={false}
+            initialSyncLoading={channelsSyncing}
+          />
+        </LocaleProvider>,
+      );
+
+      expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
+      expect(fixture.mirror).not.toHaveBeenCalled();
+    },
+  );
 });

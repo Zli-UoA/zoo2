@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
@@ -10,7 +10,9 @@ import { useChannelLeaveDates } from "../../hooks/useChannelLeaveDates";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { useUsers } from "../../hooks/useRealtime";
+import { collectionDemand, useInitialNetworkSync } from "../../hooks/useInitialNetworkSync";
 import { useCollections } from "../../lib/electric/collections-context";
+import { buildChannelSnapshotRows, mirrorChannelSnapshot } from "../../lib/offline/channelSnapshot";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
 import { nowIso } from "../../lib/time";
@@ -80,15 +82,18 @@ export function ChannelSidebar({
   loading,
   error,
   className,
+  initialSyncLoading = false,
 }: {
   channels: ChannelRow[];
   loading: boolean;
   error: boolean;
   className?: string;
+  /** `channels` の初回ネットワーク同期中か。控えのミラーは同期が両方終わってから行う。 */
+  initialSyncLoading?: boolean;
 }) {
   const { t } = useTranslation();
   const shell = useShell();
-  const { channelUsers } = useCollections();
+  const { channelUsers, namespace } = useCollections();
   const usersQuery = useUsers();
   const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   const pins = usePinnedChannels();
@@ -137,6 +142,47 @@ export function ChannelSidebar({
     () => filterJoinedChannels(regularChannels, joinedChannelIds),
     [regularChannels, joinedChannelIds],
   );
+  // 起動シェルの控えは、channels と channel_user の初回ネットワーク同期が
+  // 両方終わってからだけ差分を反映する。保存済みの不完全な行で控えを消さない。
+  const membershipsDemand = useMemo(
+    () => collectionDemand(namespace || "default", "channelUsers"),
+    [namespace],
+  );
+  const membershipsNetworkSynced = useInitialNetworkSync(channelUsers, membershipsDemand);
+  const snapshotRows = useMemo(
+    () => buildChannelSnapshotRows(channels, joinedChannelIds),
+    [channels, joinedChannelIds],
+  );
+  const snapshotSignature = useMemo(
+    () =>
+      `${currentUserId ?? ""}|${snapshotRows
+        .map((row) => `${row.channel_id}:${row.channel_name}`)
+        .join("|")}`,
+    [currentUserId, snapshotRows],
+  );
+  const mirroredSnapshotRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      initialSyncLoading ||
+      membershipsQuery.isLoading ||
+      !membershipsNetworkSynced ||
+      sidebarError ||
+      !currentUserId ||
+      mirroredSnapshotRef.current === snapshotSignature
+    ) {
+      return;
+    }
+    mirroredSnapshotRef.current = snapshotSignature;
+    void mirrorChannelSnapshot(currentUserId, snapshotRows);
+  }, [
+    currentUserId,
+    initialSyncLoading,
+    membershipsNetworkSynced,
+    membershipsQuery.isLoading,
+    sidebarError,
+    snapshotRows,
+    snapshotSignature,
+  ]);
   const joinChannel = useCallback(
     async (channelId: string) => {
       if (!currentUserId) {

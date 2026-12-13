@@ -556,6 +556,8 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "StartupSnapshot",
+        "MobileStartupSnapshot",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -1516,11 +1518,13 @@
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
+      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。StartupSnapshot と MobileStartupSnapshot で、前回の参加チャンネルの控えが現在のチャンネルを aria-current にして出ることと、狭幅のインデックスで表示されることを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
-      "story": "src/components/layout/ShellSkeleton.stories.tsx"
+      "story": "src/components/layout/ShellSkeleton.stories.tsx",
+      "composed": true,
+      "reason": "Default と Mobile でスケルトンの形を確認し、sidebar を差し込む（aria-hidden にしない）状態は AppShell.stories の StartupSnapshot と MobileStartupSnapshot で確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",

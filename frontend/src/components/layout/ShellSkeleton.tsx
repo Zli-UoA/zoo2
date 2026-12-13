@@ -9,11 +9,14 @@ const SIDEBAR_ROWS = [0, 1, 2, 3, 4, 5];
 /** シェルのデータ購読が始まるまでのプレースホルダ。3ペインの形だけをなぞる。 */
 export function ShellSkeleton({
   rail = <div className="w-14 shrink-0 border-r bg-sidebar md:w-16" />,
+  sidebar,
   sidebarClassName = "hidden md:flex",
   mainClassName = "flex",
   startup = false,
 }: {
   rail?: ReactNode;
+  /** 差し込む場合、その中身はスケルトンではなく実要素として出す。 */
+  sidebar?: ReactNode;
   sidebarClassName?: string;
   mainClassName?: string;
   startup?: boolean;
@@ -26,17 +29,21 @@ export function ShellSkeleton({
     >
       {rail}
       <div
-        aria-hidden="true"
+        aria-hidden={sidebar ? undefined : "true"}
         className={cn(
-          "w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
+          "min-h-0 w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
           sidebarClassName,
           startup && "max-md:min-w-0 max-md:flex-1",
         )}
       >
-        <Skeleton className="h-6 w-24" />
-        {SIDEBAR_ROWS.map((row) => (
-          <Skeleton key={row} className="h-9 w-full rounded-lg" />
-        ))}
+        {sidebar ?? (
+          <>
+            <Skeleton className="h-6 w-24" />
+            {SIDEBAR_ROWS.map((row) => (
+              <Skeleton key={row} className="h-9 w-full rounded-lg" />
+            ))}
+          </>
+        )}
       </div>
       <div aria-hidden="true" className={cn("min-w-0 flex-1 flex-col", mainClassName)}>
         <PaneHeader>

@@ -27,7 +27,7 @@ function ShellLayout() {
   const [config] = useState(resolveConfig);
 
   return (
-    <OfflineProvider config={config} loadingFallback={<StartupShell />}>
+    <OfflineProvider config={config} loadingFallback={<StartupShell config={config} />}>
       <E2eeProvider config={config}>
         <CallProvider config={config}>
           <SipProvider config={config}>

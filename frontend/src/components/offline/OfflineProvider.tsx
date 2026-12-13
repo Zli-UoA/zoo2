@@ -28,6 +28,7 @@ import { useOnlineStatus } from "../../lib/offline/online";
 // 最新ページの控えをログアウト時に書き直さないよう、名前空間の有効・無効を伝える。
 import { blockFeedCache, enableFeedCache } from "../../lib/offline/feedCache";
 import { clearPersistedPinCaches } from "../../hooks/usePinnedChannels";
+import { clearChannelSnapshotCaches } from "../../lib/offline/channelSnapshot";
 import { clearChannelMeasurementCache } from "../chat/messages/messageScroll";
 import {
   OfflineContext,
@@ -246,6 +247,8 @@ export function OfflineProvider({
     if (userId) clearReadPositions(readPositionsNamespace(config, userId));
     clearLegacyFrontendStorage(userId);
     clearPersistedPinCaches();
+    // 起動シェルの表示専用控えも、メモリ上のコレクションごと消す（全ユーザー分）。
+    clearChannelSnapshotCaches();
     forgetOfflineUserId(currentUserId);
     markOfflineDeletionPending(namespace);
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。

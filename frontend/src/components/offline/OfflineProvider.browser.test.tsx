@@ -397,6 +397,8 @@ it.each([false, true])(
     };
     localStorage.setItem("zoo-compose:user-a:draft:private:", "private draft");
     localStorage.setItem("zoo-compose:user-ab:draft:private:", "other user's draft");
+    localStorage.setItem("zoo.channel-snapshot.v1:user-a", "own snapshot");
+    localStorage.setItem("zoo.channel-snapshot.v1:user-b", "other user's snapshot");
     const config = { apiBaseUrl: location.origin, devUserId: null, oidc: {} } as AppConfig;
     const readPositionScope = readPositionsNamespace(config, "user-a");
     const otherScope = readPositionsNamespace(config, "user-ab");
@@ -423,6 +425,9 @@ it.each([false, true])(
     await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("user-user-a"));
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
+    // 起動シェルの控えは全ユーザー分が消える（OPFS の削除に失敗しても先に消す）。
+    expect(localStorage.getItem("zoo.channel-snapshot.v1:user-a")).toBeNull();
+    expect(localStorage.getItem("zoo.channel-snapshot.v1:user-b")).toBeNull();
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();
     expect(loadReadPosition(readPositionScope, "ch-logout")).toBeNull();
     expect(loadReadPosition(otherScope, "ch-logout")?.lastReadAt).toBe(2);
