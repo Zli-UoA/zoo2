@@ -2,9 +2,9 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 
-import { useThreadIndex } from "../../hooks/useThreadIndex";
+import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
 import { useChannelLeaveDates } from "../../hooks/useChannelLeaveDates";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -32,6 +32,48 @@ import { PinnedSection } from "./PinnedSection";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
 
+/**
+ * 通常チャンネルの 1 行と、そのスレッド一覧。`active` / `unread` だけを
+ * 行ごとの変化として受け取るため、チャンネル切替時も前後の 2 行以外は
+ * 再描画しない（全行のメニュー・スレッド判定を繰り返さない）。
+ */
+const SidebarChannelRow = memo(function SidebarChannelRow({
+  channel,
+  active,
+  unread,
+  threads,
+  onObserveThread,
+  onOpen,
+  threadRootId,
+}: {
+  channel: ChannelRow;
+  active: boolean;
+  unread: boolean;
+  threads: ThreadSummary[];
+  onObserveThread?: (thread: ThreadSummary) => void;
+  onOpen: () => void;
+  threadRootId: string | null;
+}) {
+  return (
+    <div>
+      <ChannelListItem
+        channel={channel}
+        active={active}
+        unread={unread}
+        onOpen={onOpen}
+        actions={<ChannelPinMenu channelId={channel.id} itemLabel={channel.channel_name} />}
+      />
+      <ChannelThreadItems
+        channel={channel}
+        threads={threads}
+        onObserveThread={onObserveThread}
+        selectedThreadId={active ? threadRootId : null}
+        onOpen={onOpen}
+      />
+    </div>
+  );
+});
+
 /** 左サイドバー。参加中のチャンネル一覧・作成・検索の入口を出す。 */
 export function ChannelSidebar({
   channels,
@@ -55,6 +97,10 @@ export function ChannelSidebar({
   const [browserOpen, setBrowserOpen] = useState(false);
   const [dmOpen, setDmOpen] = useState(false);
   const threadIndex = useThreadIndex(currentUserId);
+  // 行コンポーネントの memo が効くよう、最新の `showChat` を参照する安定した関数にする。
+  const showChatRef = useRef(shell.showChat);
+  showChatRef.current = shell.showChat;
+  const handleOpen = useCallback(() => showChatRef.current(), []);
 
   // 一覧の各チャンネルについて現在ユーザーの参加状態を出す。`channel_user` の
   // 購読は `getCollections()` が 1 本だけ持つため、ここで直接 live query を張っても
@@ -136,7 +182,8 @@ export function ChannelSidebar({
           unreadChannelIds={unreadChannelIds}
           threads={threadIndex.threads}
           onObserveThread={threadIndex.observeThread}
-          onOpen={() => shell.showChat()}
+          threadRootId={shell.threadRootId}
+          onOpen={handleOpen}
           loading={sidebarLoading}
         />
         <CollapsibleSection
@@ -189,30 +236,18 @@ export function ChannelSidebar({
                 </Button>
               </div>
             ) : (
-              sidebarChannels.map((channel) => {
-                const isUnread = unreadChannelIds.has(channel.id);
-                const isActive = shell.selectedChannelId === channel.id;
-                return (
-                  <div key={channel.id}>
-                    <ChannelListItem
-                      channel={channel}
-                      active={isActive}
-                      unread={isUnread}
-                      onOpen={() => shell.showChat()}
-                      actions={
-                        <ChannelPinMenu channelId={channel.id} itemLabel={channel.channel_name} />
-                      }
-                    />
-                    {!channel.is_dm ? (
-                      <ChannelThreadItems
-                        channel={channel}
-                        threads={threadIndex.threads}
-                        onObserveThread={threadIndex.observeThread}
-                      />
-                    ) : null}
-                  </div>
-                );
-              })
+              sidebarChannels.map((channel) => (
+                <SidebarChannelRow
+                  key={channel.id}
+                  channel={channel}
+                  active={shell.selectedChannelId === channel.id}
+                  unread={unreadChannelIds.has(channel.id)}
+                  threads={threadIndex.threads}
+                  onObserveThread={threadIndex.observeThread}
+                  onOpen={handleOpen}
+                  threadRootId={shell.threadRootId}
+                />
+              ))
             )}
             {threadIndex.isError ? (
               <p className="p-2 text-xs text-destructive">{t("threads.indexError")}</p>
@@ -240,7 +275,7 @@ export function ChannelSidebar({
           activeChannelId={shell.selectedChannelId}
           unreadChannelIds={unreadChannelIds}
           onCreate={() => setDmOpen(true)}
-          onOpen={() => shell.showChat()}
+          onOpen={handleOpen}
           onReload={() => window.location.reload()}
         />
       </ScrollArea>

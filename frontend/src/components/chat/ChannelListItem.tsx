@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { HashIcon, HeadphonesIcon, LockIcon, LockKeyholeIcon } from "lucide-react";
-import type { DragEvent, KeyboardEventHandler, ReactNode } from "react";
+import { memo, type DragEvent, type KeyboardEventHandler, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
@@ -13,7 +13,7 @@ import { DropIndicator } from "./DropIndicator";
  * サイドバーの通常チャンネル行。チャンネル一覧とピン留めの両方で使い、
  * NSFW の印・通話中のアイコン・未読の点・行メニューの余白をそろえる。
  */
-export function ChannelListItem({
+export const ChannelListItem = memo(function ChannelListItem({
   channel,
   active,
   unread = false,
@@ -133,4 +133,4 @@ export function ChannelListItem({
       ) : null}
     </div>
   );
-}
+});

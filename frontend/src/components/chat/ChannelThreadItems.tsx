@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -11,22 +11,30 @@ import {
 } from "../../hooks/useThreadIndex";
 import { useThreadRoot } from "../../hooks/useThread";
 import type { ChannelRow } from "../../lib/electric/types";
-import { useShell } from "../layout/shell-context";
 import { sidebarItemClassName } from "./sidebarStyles";
 
-export function ChannelThreadItems({
+/**
+ * チャンネル行の下のスレッド一覧。選択中のスレッド ID はサイドバー（親）が
+ * まとめて読んで渡すため、行ごとに shell context を購読しない（全行が
+ * ナビゲーションのたびに再描画されるのを避ける）。
+ */
+export const ChannelThreadItems = memo(function ChannelThreadItems({
   channel,
   threads,
   onObserveThread,
+  selectedThreadId = null,
+  onOpen,
 }: {
   channel: ChannelRow;
   threads: ThreadSummary[];
   onObserveThread?: (thread: ThreadSummary) => void;
+  /** このチャンネルを表示中なら開いているスレッドの ID（親が決める）。 */
+  selectedThreadId?: string | null;
+  onOpen?: () => void;
 }) {
   const { t } = useTranslation();
-  const shell = useShell();
   const channelThreads = threads.filter((thread) => thread.channel_id === channel.id);
-  const selectedId = shell.selectedChannelId === channel.id ? shell.threadRootId : null;
+  const selectedId = selectedThreadId;
   const selectedQuery = useThreadRoot(selectedId ? channel.id : null, selectedId);
   const selectedRoot = selectedQuery.data?.[0];
   // 一覧の更新前に選択中の親がアーカイブされた場合も、移動後にツリーへ残さない。
@@ -101,15 +109,13 @@ export function ChannelThreadItems({
       to="/channels/$channelId"
       params={{ channelId: channel.id }}
       search={{ thread: thread.id }}
-      aria-current={shell.threadRootId === thread.id ? "page" : undefined}
-      className={cn(sidebarItemClassName(shell.threadRootId === thread.id, false), "text-xs")}
+      aria-current={selectedId === thread.id ? "page" : undefined}
+      className={cn(sidebarItemClassName(selectedId === thread.id, false), "text-xs")}
       title={t("threads.sidebarOpen", {
         title: thread.content || t("threads.untitled"),
         count: thread.reply_count,
       })}
-      onClick={() => {
-        shell.showChat();
-      }}
+      onClick={onOpen}
     >
       <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate">{thread.content || t("threads.untitled")}</span>
@@ -117,7 +123,9 @@ export function ChannelThreadItems({
     </Link>
   );
 
+  // スレッドが無いチャンネルでは空の器を置かない（全行ぶんの DOM を増やさない）。
+  if (visible.length === 0) return null;
   return (
     <div className="ml-5 flex min-w-0 flex-col border-l pl-2">{visible.map(renderThread)}</div>
   );
-}
+});

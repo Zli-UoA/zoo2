@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -15,7 +16,7 @@ import type { CommandSuggestion } from "./composerSuggestions";
 import type { UploadedAttachment } from "../../../lib/api/attachments";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import type { AttachmentRow } from "../../../lib/electric/types";
-import { groupReactions, type ReactionGroup } from "../../../lib/emoji/reactions";
+import { displayReactionGroups, type ReactionGroup } from "../../../lib/emoji/reactions";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { Button } from "../../ui/button";
 import type { ThreadParticipant } from "../../../hooks/useThreadMembership";
@@ -250,6 +251,10 @@ export function ThreadPane({
   // 広幅の sm:static なサイドペインは従来どおりインラインのままにする。
   const isWidePane = useMediaQuery("(min-width: 640px)");
   const items = useMessageItems(replies);
+  const displayReactions = useMemo(
+    () => displayReactionGroups([root, ...replies], currentUserId),
+    [root, replies, currentUserId],
+  );
   const paneRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // チャンネルと同様、参加してから返信する。返信がまだないメッセージも同じで、最初の返信の前に参加する
@@ -545,7 +550,7 @@ export function ThreadPane({
             onRequestDelete={() => onRequestDelete(root.id)}
             reactions={
               root.display_data
-                ? (groupReactions(root.display_data.reactions, currentUserId).get(root.id) ?? [])
+                ? (displayReactions.get(root.id) ?? [])
                 : (reactions.get(root.id) ?? [])
             }
             attachments={root.display_data?.attachments ?? attachments?.get(root.id) ?? []}
@@ -640,9 +645,7 @@ export function ThreadPane({
                   }
                   reactions={
                     item.message.display_data
-                      ? (groupReactions(item.message.display_data.reactions, currentUserId).get(
-                          item.message.id,
-                        ) ?? [])
+                      ? (displayReactions.get(item.message.id) ?? [])
                       : (reactions.get(item.message.id) ?? [])
                   }
                   attachments={

@@ -26,7 +26,22 @@ type ReactionTab = "emoji" | "kitchen" | "custom";
 const tabClassName =
   "flex-1 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[active]:bg-background data-[active]:text-foreground data-[active]:shadow-sm";
 
-export function ReactionPicker({
+export function ReactionPicker(props: {
+  purpose?: "reaction" | "message";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (emoji: string) => void;
+}) {
+  // 閉じているあいだは絵文字検索の初期化（カスタム絵文字の一覧化と並び替え）をしない。
+  // チャンネル画面はコンポーザーとリアクション用に常時マウントするため、初回表示の
+  // 描画にこの費用を入れない。開いたあとはタブや検索語の状態を閉じても保つ。
+  const [everOpened, setEverOpened] = useState(props.open);
+  if (props.open && !everOpened) setEverOpened(true);
+  if (!everOpened) return null;
+  return <ReactionPickerInner {...props} />;
+}
+
+function ReactionPickerInner({
   open,
   onOpenChange,
   onSelect,

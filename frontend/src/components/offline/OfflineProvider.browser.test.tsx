@@ -348,7 +348,7 @@ it("switches channel subscriptions after storage is restored without losing the 
     const channels = useActiveChannels();
     return (
       <>
-        {channels.data.map((channel) => (
+        {(channels.data ?? []).map((channel) => (
           <p key={channel.id}>{channel.channel_name}</p>
         ))}
         <input aria-label="Draft" defaultValue="initial" />
