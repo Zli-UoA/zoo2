@@ -146,6 +146,8 @@ make observability-down       # 監視スタックを停止
 | `make sdk-check` | `@zoo/app-sdk` の TypeScript 型検査 | `make crypto-wasm` と `make frontend-install` 済み |
 | `make sdk-test` | `@zoo/app-sdk` のユニットテスト | DB 不要 |
 | `make zoo-app-sdk-check` | Rust の App SDK（`crates/zoo-app-sdk`）の `fmt`・`clippy`・`test` | DB 不要 |
+| `make zoobot-check` | ワークスペース標準 App（`apps/zoobot`）の `fmt`・`clippy`・単体テスト | DB 不要 |
+| `make zoobot-it` | `apps/zoobot` の統合テスト（実際の backend と Postgres を docker compose で起動） | Docker 必須 |
 
 Web 通話の AI ノイズ除去（DeepFilterNet3）を手元で試すときは `make deepfilter-wasm` で配信物を生成します。PR 作成前の規約やクライアント追従ルールは [AGENTS.md](../AGENTS.md) を確認してください。
 
