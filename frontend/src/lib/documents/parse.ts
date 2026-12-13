@@ -132,6 +132,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let hasLeadingBody = false;
   let hasLeadingHead = false;
   let headClosed = false;
+  let canOpenBodyAfterHead = false;
   const startsWithInlineSpace = (index: number) => /^[^\S\r\n]+[^\s<]/.test(body.slice(index));
   let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
   let hasBodyMarkup = false;
@@ -146,10 +147,13 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
     if (htmlClosed && (!isComment || !gapIsWhitespace)) return "plain";
     if (isComment) {
       hasDocumentEnd &&= gapIsWhitespace;
+      canOpenBodyAfterHead &&= gapIsWhitespace;
       continue;
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    const opensBodyAfterHead = canOpenBodyAfterHead && gapIsWhitespace && tag === "body";
+    canOpenBodyAfterHead = false;
     if (tag === "html") {
       if (!canOpenHtml || !precedingTagsOnly) return "plain";
       hasExplicitHtmlStart = true;
@@ -170,7 +174,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = start !== undefined;
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
-        if (headClosed && start !== undefined && tag !== "/head") {
+        if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
           // A lone inline pair around prose can be a mention of the tags.
           // Numeric emphasis is recognizable without inspecting the surrounding language.
@@ -178,10 +182,12 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
             token.index - start <= 128 &&
             /^[+−-]?\p{N}+(?:[.,]\p{N}+)*$/u.test(body.slice(start, token.index).trim());
           hasStrongBodyMarkup ||=
-            tag === "/body" ? hasLeadingBody : !bodyStartsWithInlineSpace && isFormattedNumber;
+            (hasLeadingBody && (headClosed || !bodyStartsWithInlineSpace)) ||
+            (tag !== "/body" && !bodyStartsWithInlineSpace && isFormattedNumber);
         }
         if (!headClosed && tag === "/head" && hasLeadingHead) {
           headClosed = true;
+          canOpenBodyAfterHead = true;
           bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
         }
       }
@@ -196,7 +202,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         hasStrongBodyMarkup ||= imageWithAttributes || !bodyStartsWithInlineSpace;
       }
       hasLeadingHead ||= precedingTagsOnly && tag === "head";
-      if (!hasLeadingBody && precedingTagsOnly && tag === "body") {
+      if (!hasLeadingBody && (opensBodyAfterHead || (precedingTagsOnly && tag === "body"))) {
         hasLeadingBody = true;
         bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
       }

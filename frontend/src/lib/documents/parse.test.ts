@@ -317,6 +317,12 @@ it.each([
   ["<html><head></head>受付番号は<strong>123</strong>です。", "受付番号は123です。"],
   ["<html><head></head>受付番号は<strong>1</strong>です。", "受付番号は1です。"],
   ["<html><head></head>受付番号は<strong>１</strong>です。", "受付番号は１です。"],
+  ["<html><head></head><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
+  ["<!doctype html><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
+  [
+    "<html><head><title>連絡</title></head><!-- mail --><body>受付番号は<strong>AB-123</strong>です。",
+    "連絡受付番号はAB-123です。",
+  ],
   [
     "<!doctype html><body>受付しました<br>結果は明日お知らせします</html>",
     "受付しました\n結果は明日お知らせします",
