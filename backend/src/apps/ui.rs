@@ -121,7 +121,7 @@ struct Publish {
     #[serde(default)]
     format: Option<String>,
     /// Bot が参加していないチャンネルへ一時メッセージを出すときの、利用者の操作のイベント
-    /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、15 分以内に配信したもの）。
+    /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、初めて配信してから 15 分以内のもの）。
     #[serde(default)]
     context: Option<super::grants::PostContext>,
 }

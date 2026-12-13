@@ -8982,7 +8982,7 @@
           "event_id": {
             "type": "string",
             "format": "uuid",
-            "description": "15 分以内に配信された command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
+            "description": "初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
           }
         }
       },
@@ -9028,7 +9028,7 @@
         "required": [
           "event_id"
         ],
-        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、15 分以内に配信した command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
         "properties": {
           "event_id": {
             "type": "string",

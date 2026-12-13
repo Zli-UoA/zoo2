@@ -117,7 +117,7 @@ scope `messages:read.addressed` を持つ App は、Bot が参加していない
 - `response_path`（`/api/app-responses/{token}`）での一時メッセージと、`/api/app-surfaces` への表示
 - チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。次の 2 つを満たすときだけです。
   - **今のアクセス条件**（`app_addressed_access`。要求のたびに確かめます）: App が `messages:read.addressed` を持ち、`command_availability` が今も `"workspace"` であること。チャンネルが今も公開で、暗号化・アーカイブ・削除されておらず、DM でないこと。対象の利用者（`user_id`）が停止中でない人間で、ゲストならそのチャンネルのメンバーであること。過去にイベントを配信したかどうかは、この条件に含みません。
-  - **根拠になる配信済みのイベント**: 一時メッセージは、`context` に `{"event_id":"…"}` を付けます。その利用者がそのチャンネルで起こし、このインストールに 15 分以内に配信した `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` のイベントです（投稿許可の `grant_id` は表示の根拠にならず 400）。モーダルは、これまでどおり `trigger_id`（その利用者とチャンネルに結び付き、3 秒・単回使用）で確かめます。ホームはチャンネルを持たないので、Bot が参加していないチャンネルの `channel_id` を付けると 404 です。
+  - **根拠になる配信済みのイベント**: 一時メッセージは、`context` に `{"event_id":"…"}` を付けます。その利用者がそのチャンネルで起こし、このインストールに初めて配信してから 15 分以内の `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` のイベントです（投稿許可の `grant_id` は表示の根拠にならず 400）。モーダルは、これまでどおり `trigger_id`（その利用者とチャンネルに結び付き、3 秒・単回使用）で確かめます。ホームはチャンネルを持たないので、Bot が参加していないチャンネルの `channel_id` を付けると 404 です。
   - 根拠をアクセス条件より先に確かめ、根拠が無い要求と条件を満たさない要求は、チャンネルが公開・非公開・暗号化のどれでも、存在しなくても、同じ 404 にします。
 
 参加していないチャンネルへの通常の投稿には、下の `messages:write.unjoined` が要ります。メッセージの読み取りは、引き続き Bot の参加が必要です。
@@ -133,7 +133,7 @@ scope `messages:write.unjoined`（`messages:write` も必要。無いと manifes
 | `{"event_id":"…"}` | 同じチャンネルで配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` | 最初の配信（claim）から 15 分、1 イベントにつき投稿・編集・部品の差し替えの合計 3 回 | イベントを起こした利用者 |
 | `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
 
-- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、15 分以内に配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、既定 100 件・最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。作成・一覧・取り消しは Bot のトークンだけで、ユーザー代理トークンは 403 です（許可はインストール単位なので、代理トークンに他の利用者の許可を見せない）。作成は App の承認・無効化と直列にし、作成の時点で App が有効で scope があることを確かめ直します。
+- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、初めて配信してから 15 分以内の `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、既定 100 件・最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。作成・一覧・取り消しは Bot のトークンだけで、ユーザー代理トークンは 403 です（許可はインストール単位なので、代理トークンに他の利用者の許可を見せない）。作成は App の承認・無効化と直列にし、作成の時点で App が有効で scope があることを確かめ直します。
 - **「15 分・3 回」が効く範囲**: 利用者の操作（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`）は、1 回で投稿許可を作れます。許可は 400 日、回数の上限なく使えるので、操作を根拠にした投稿では、15 分・3 回の制限は実質的に App の自主的な選択です。この制限が必ず効くのは、投稿許可を作れない `app.mentioned` だけです。投稿許可は利用者の 1 回の操作で成立する設計で、承認画面の警告にもこの点を書いています。
 - **件数の上限**: 取り消していない投稿許可は、1 インストールにつき 1,000 件までです（期限切れで、まだ失効の処理をしていないものを含む）。超えると 409 `APP_GRANT_LIMIT`（`limit` に上限）で、要らなくなった許可を `DELETE` で取り消すと作れます。同じイベントからの要求は、上限に達していても既存の許可を返します。上限は、App を無効にしたときや scope を外したときに一括で取り消す行数の上限にもなります。
 - **期限切れと削除**: 期限（400 日）を過ぎた許可は、毎分の保守処理が取り消し済みにします（1 回 1,000 件まで。上限の枠もここで空きます）。取り消しから 30 日を過ぎた許可は削除し、その `grant_id` は 403 `APP_GRANT_REVOKED` ではなく 404 になります。

@@ -1550,6 +1550,29 @@ async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Resu
     Ok(rows)
 }
 
+/// The backend PID of a test transaction (to find the requests that wait on its locks).
+async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<String> {
+    let rows = backend::apps::query(
+        tx,
+        "SELECT json_build_object('pid',pg_backend_pid()::text)::text",
+        &[],
+    )
+    .await?;
+    Ok(rows[0]["pid"].as_str().unwrap().to_owned())
+}
+
+/// How many sessions running `pattern` (LIKE) wait, directly or behind another waiter, on a lock held by
+/// `holder`. Waits of other tests running at the same time are not counted.
+async fn lock_waiters(state: &AppState, holder: &str, pattern: &str) -> anyhow::Result<i64> {
+    let rows = sql(
+        state,
+        "WITH RECURSIVE w(pid) AS (SELECT pid FROM pg_stat_activity WHERE $1::text::integer = ANY(pg_blocking_pids(pid)) UNION SELECT a.pid FROM pg_stat_activity a JOIN w ON w.pid = ANY(pg_blocking_pids(a.pid))) SELECT json_build_object('n',count(*))::text FROM pg_stat_activity a JOIN w USING(pid) WHERE a.wait_event_type='Lock' AND a.query LIKE $2",
+        &[holder, pattern],
+    )
+    .await?;
+    Ok(rows[0]["n"].as_i64().unwrap_or(0))
+}
+
 async fn delivery_allowed(state: &AppState, event: &str) -> anyhow::Result<Value> {
     let rows = sql(
         state,
@@ -4034,6 +4057,7 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
         &[&own],
     )
     .await?;
+    let holder = backend_pid(&mut hold).await?;
     let try_encrypt = || async {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
@@ -4065,8 +4089,7 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     });
     let mut waiting = false;
     for _ in 0..100 {
-        let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM messages WHERE id=$1 FOR SHARE%'",&[]).await?;
-        if rows[0]["n"].as_i64().unwrap_or(0) > 0 {
+        if lock_waiters(&state, &holder, "%FROM messages WHERE id=$1 FOR SHARE%").await? > 0 {
             waiting = true;
             break;
         }
@@ -4256,6 +4279,7 @@ async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyh
         &[&delivery],
     )
     .await?;
+    let holder = backend_pid(&mut hold).await?;
     let id = Uuid::new_v4().to_string();
     let body = json!({"id":id,"channel_id":public,"content":"once","context":{"event_id":event}});
     let send = || {
@@ -4269,8 +4293,8 @@ async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyh
     let (a, b) = (send(), send());
     let mut waiting = 0;
     for _ in 0..100 {
-        let rows = sql(&state,"SELECT json_build_object('n',count(*))::text FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO app_context_uses%'",&[]).await?;
-        waiting = rows[0]["n"].as_i64().unwrap_or(0);
+        // Only the two requests queued behind this test's lock (other tests may wait on other rows).
+        waiting = lock_waiters(&state, &holder, "INSERT INTO app_context_uses%").await?;
         if waiting >= 2 {
             break;
         }

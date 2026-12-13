@@ -281,8 +281,8 @@ pub async fn verify(
     Ok((user, delivery))
 }
 
-/// `event` が、`user` が `channel` で起こした利用者の操作かメンションで、このインストールに 15 分以内に
-/// 配信したものか（Bot が参加していないチャンネルへの一時メッセージ）。使用回数は数えない。
+/// `event` が、`user` が `channel` で起こした利用者の操作かメンションで、このインストールに初めて
+/// 配信してから 15 分以内か（Bot が参加していないチャンネルへの一時メッセージ）。使用回数は数えない。
 /// 配信の一意キー (installation_id, event_id) で 1 行を引く。
 pub async fn require_interaction(
     tx: &mut toasty::Transaction<'_>,
