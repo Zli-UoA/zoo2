@@ -178,6 +178,22 @@ it("keeps ODS cell text written as CDATA", async () => {
   expect(result.sections[0].text).toBe("a < b");
 });
 
+it("shows ODS values that have no paragraph, from the typed value attribute", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><text:p>Total</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="123"/><table:table-cell office:value-type="date" office:date-value="2026-12-14"/><table:table-cell office:value-type="boolean" office:boolean-value="true"/></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("Total\t123\t2026-12-14\ttrue");
+});
+
+it("keeps ODS cell comments out of the cell value", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="float" office:value="123"><text:p>123</text:p><office:annotation><text:p>要確認</text:p></office:annotation></table:table-cell><table:table-cell><office:annotation><text:p>comment only</text:p></office:annotation></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("123\t\tx");
+});
+
 it("refuses an ODS value beyond column 1024 instead of dropping it", async () => {
   const bytes = ods(
     '<table:table-row><table:table-cell table:number-columns-repeated="1024"/><table:table-cell><text:p>far</text:p></table:table-cell></table:table-row>',
