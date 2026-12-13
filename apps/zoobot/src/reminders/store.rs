@@ -11,6 +11,10 @@ use uuid::Uuid;
 use super::model::{StoredRule, TargetKind, fire_message_id};
 
 /// `$n`（マイクロ秒の整数）を timestamptz にする式。
+// 主キー（`reminder_id`・`fire_at`）で引く文の `state` の条件は `(state = 'pending') IS TRUE` と書く（NOT NULL の列なので
+// 意味は `state = 'pending'` と同じ）。`state = 'pending'` のままだと、統計によっては pending の部分索引
+// （`reminder_fires_pending`）を全部読んで主キーを絞る計画を選ぶ（準備済み文の汎用計画でも起きる）。この形は部分索引の
+// 条件に当たらないので、使える索引が主キーだけになり、pending の滞留の量によらず 1 行（またはその行の発火）を引く。
 macro_rules! ts {
     ($p:literal) => {
         concat!(
@@ -552,7 +556,7 @@ impl ReminderStore {
         .await?;
         sqlx::query(
             "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-             WHERE reminder_id = $1 AND state = 'pending'",
+             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
         )
         .bind(id)
         .execute(&mut *tx)
@@ -1148,7 +1152,7 @@ impl ReminderStore {
         message_id: Uuid,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(concat!(
-            "UPDATE reminder_fires SET channel_id = $3, message_id = $4 WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            "UPDATE reminder_fires SET channel_id = $3, message_id = $4 WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
             ts!("$2")
         ))
         .bind(fire.reminder_id)
@@ -1184,12 +1188,12 @@ impl ReminderStore {
         };
         sqlx::query_scalar(concat!(
             "WITH c AS (UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'blocked' ",
-            "WHERE $3::text IS NOT NULL AND reminder_id = $1 AND state = 'pending' AND fire_at = ",
+            "WHERE $3::text IS NOT NULL AND reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
             ts!("$2"),
             " AND EXISTS (SELECT 1 FROM reminder_blocks WHERE user_id = $3 AND blocked_user_id = $4) RETURNING 1) ",
             // 同じ文の中では、外側の SELECT は更新の前の行を見る（取り消したものは c で分かる）。
             "SELECT EXISTS (SELECT 1 FROM c) OR NOT EXISTS (SELECT 1 FROM reminder_fires WHERE reminder_id = $1 ",
-            "AND state = 'pending' AND fire_at = ",
+            "AND (state = 'pending') IS TRUE AND fire_at = ",
             ts!("$2"),
             ")"
         ))
@@ -1219,7 +1223,7 @@ impl ReminderStore {
     pub async fn fire_posted(&self, fire: &Fire) -> Result<(), sqlx::Error> {
         sqlx::query(concat!(
             "UPDATE reminder_fires SET state = 'posted', attempts = attempts + 1, finished_at = now(), last_error = NULL \
-             WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
             ts!("$2")
         ))
         .bind(fire.reminder_id)
@@ -1231,26 +1235,31 @@ impl ReminderStore {
 
     /// 投稿に失敗した。`retry_in` があれば、その後に試し直す（試行の上限を超えたら `failed`）。
     /// `failed` にしたなら true。そのとき、チャンネル宛てはリマインダーを止め、`notice`（作成者への通知の本文）
-    /// があれば未送信の通知として残す（同じトランザクション）。
+    /// があれば未送信の通知として残す（同じトランザクション）。`body_posted` なら（本文は届いたがボタンを付けられ
+    /// なかった）、再試行の予約と同じ更新で本文の投稿も記録する（先の `fire_body_posted` が失敗していても、
+    /// 次の試行を本文の投稿し直しから始めない）。
     pub async fn fire_failed(
         &self,
         fire: &Fire,
         error: &str,
         retry_in: Option<i64>,
         notice: Option<&str>,
+        body_posted: bool,
     ) -> Result<bool, sqlx::Error> {
         let error: String = error.chars().take(200).collect();
         let give_up = retry_in.is_none() || fire.attempts + 1 >= MAX_ATTEMPTS;
         if !give_up {
             sqlx::query(concat!(
-                "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3 \
-                 WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+                "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3, \
+                 body_posted_at = coalesce(body_posted_at, CASE WHEN $5 THEN now() END) \
+                 WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
                 ts!("$2")
             ))
             .bind(fire.reminder_id)
             .bind(fire.fire_at_us)
             .bind(&error)
             .bind(retry_in.unwrap_or(60) as i32)
+            .bind(body_posted)
             .execute(&self.pool)
             .await?;
             return Ok(false);
@@ -1260,7 +1269,7 @@ impl ReminderStore {
         let mut tx = self.pool.begin().await?;
         let failed = sqlx::query(concat!(
             "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 \
-             WHERE reminder_id = $1 AND state = 'pending' AND fire_at = ",
+             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
             ts!("$2")
         ))
         .bind(fire.reminder_id)
@@ -1279,7 +1288,7 @@ impl ReminderStore {
                 .await?;
                 sqlx::query(
                     "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-                     WHERE reminder_id = $1 AND state = 'pending'",
+                     WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
                 )
                 .bind(fire.reminder_id)
                 .execute(&mut *tx)

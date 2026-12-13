@@ -240,7 +240,8 @@ pub async fn post_while(
     match deliver(reminders, app, fire).await {
         // 本文は届いたが、ボタンを一時的な失敗で付けられなかった。本文の投稿の失敗とは分ける: 失敗の通知は
         // 出さない（届いているので、作成者が作り直すと二重に届く）。試行の上限までは、ボタンだけを付け直す
-        // （本文を投稿できたことは発火の行に記録済み）。上限ならボタン無しで投稿できたことにする。
+        // （本文を投稿できたことは、再試行の予約と同じ更新でも記録する。直後の記録が失敗していても残る）。
+        // 上限ならボタン無しで投稿できたことにする。
         Err(Delivery::Buttons(error)) => {
             let reason = match classify(&error) {
                 Failure::Retry(reason) | Failure::Permanent(reason) => reason,
@@ -251,6 +252,17 @@ pub async fn post_while(
                     reason = %reason,
                     "zoobot was interrupted while adding buttons; retrying after the lease"
                 );
+                // 試行の回数には数えないが、本文が届いたことは残す（先の記録が失敗していたら、もう一度だけ試す。
+                // ここでも失敗したら、リースの後に同じ ID で投稿し直す）。
+                if !fire.body_posted
+                    && let Err(error) = store.fire_body_posted(fire).await
+                {
+                    tracing::warn!(
+                        reminder_id = %fire.reminder_id,
+                        error = %error,
+                        "zoobot could not record a posted reminder body"
+                    );
+                }
                 return Ok(());
             }
             if fire.attempts + 1 >= store::MAX_ATTEMPTS {
@@ -273,6 +285,7 @@ pub async fn post_while(
                         &format!("buttons {reason}"),
                         Some(backoff_seconds(fire.attempts + 1)),
                         None,
+                        true,
                     )
                     .await?;
                 metrics.reminder_fires.with_label_values(&["retry"]).inc();
@@ -308,7 +321,7 @@ pub async fn post_while(
             };
             let notice = failure_notice(fire, explained);
             let failed = store
-                .fire_failed(fire, &reason, retry, notice.as_deref())
+                .fire_failed(fire, &reason, retry, notice.as_deref(), false)
                 .await?;
             tracing::warn!(
                 reminder_id = %fire.reminder_id,

@@ -272,7 +272,7 @@ async fn claimed_fires_are_leased_retried_and_finished() {
     // 再試行は時間をおく。
     assert!(
         !store
-            .fire_failed(&fires[0], "500", Some(0), None)
+            .fire_failed(&fires[0], "500", Some(0), None, false)
             .await
             .unwrap()
     );
@@ -296,7 +296,7 @@ async fn claimed_fires_are_leased_retried_and_finished() {
     let fires = store.claim_fires(10).await.unwrap();
     assert!(
         store
-            .fire_failed(&fires[0], "403", None, None)
+            .fire_failed(&fires[0], "403", None, None, false)
             .await
             .unwrap()
     );
@@ -1146,7 +1146,7 @@ async fn blocking_cancels_fires_waiting_for_a_retry() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     store
-        .fire_failed(&fires[0], "500", Some(0), None)
+        .fire_failed(&fires[0], "500", Some(0), None, false)
         .await
         .unwrap();
     assert!(store.block("bob", "alice", &limits).await.unwrap());
@@ -1647,7 +1647,7 @@ async fn completing_cancels_fires_waiting_for_a_retry() {
         .unwrap();
     let fires = store.claim_fires(10).await.unwrap();
     store
-        .fire_failed(&fires[0], "500", Some(0), None)
+        .fire_failed(&fires[0], "500", Some(0), None, false)
         .await
         .unwrap();
     assert!(store.complete(r.id).await.unwrap());
@@ -2725,7 +2725,8 @@ async fn failure_notices_are_sent_after_a_restart() {
                 &fire,
                 "403 POSTING_RESTRICTED",
                 None,
-                Some("⚠️ リマインダー #1: 止めました")
+                Some("⚠️ リマインダー #1: 止めました"),
+                false,
             )
             .await
             .unwrap()
@@ -2747,7 +2748,13 @@ async fn three_unsent_notices(store: &ReminderStore) {
         let (_, fire) = failing_channel_fire(store).await;
         assert!(
             store
-                .fire_failed(&fire, "403", None, Some("⚠️ リマインダー: 止めました"))
+                .fire_failed(
+                    &fire,
+                    "403",
+                    None,
+                    Some("⚠️ リマインダー: 止めました"),
+                    false
+                )
                 .await
                 .unwrap()
         );
@@ -3154,4 +3161,131 @@ async fn button_failures_after_the_post_are_not_post_failures() {
             .count();
         assert_eq!(components, if tried == 9 { 1 } else { 2 }, "tried={tried}");
     }
+}
+
+/// 本文の投稿の記録（`fire_body_posted`）を、最初の 1 回だけ失敗させる（シーケンスは失敗でも戻らない）。
+/// 試行の回数を変える更新（再試行の予約）は失敗させない。
+async fn fail_first_body_record(store: &ReminderStore) {
+    for statement in [
+        "CREATE SEQUENCE fail_body_record",
+        "CREATE FUNCTION fail_body_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF OLD.body_posted_at IS NULL AND NEW.body_posted_at IS NOT NULL AND NEW.attempts = OLD.attempts \
+            AND nextval('fail_body_record') = 1 THEN RAISE EXCEPTION 'body record failed'; END IF; \
+         RETURN NEW; END $$",
+        "CREATE TRIGGER fail_body_record BEFORE UPDATE ON reminder_fires \
+         FOR EACH ROW EXECUTE FUNCTION fail_body_record()",
+    ] {
+        sqlx::query(statement).execute(store.pool()).await.unwrap();
+    }
+}
+
+/// 本文を 1 回だけ受け付け、その後の本文の投稿は 503 にするモック（ボタンは成功する）。
+async fn zoo_accepting_one_body() -> MockServer {
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .up_to_n_times(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "x" })))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn body_posted_at_is_set(store: &ReminderStore) -> bool {
+    sqlx::query_scalar("SELECT body_posted_at IS NOT NULL FROM reminder_fires")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+/// 本文は届いたが、その直後の本文の投稿の記録だけが一時的な DB の失敗になった発火。再試行の予約と同じ更新で
+/// 本文の投稿を記録するので、次の試行（9 回目に届いたなら 10 回目）は本文を投稿し直さず（し直すと 503）、
+/// ボタンだけを付けて投稿できたことにする。作成者に「届けられませんでした」と知らせない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn body_records_lost_to_a_db_error_are_kept_by_the_retry() {
+    for tried in [0, 8] {
+        let store = store().await;
+        fail_first_body_record(&store).await;
+        let server = zoo_accepting_one_body().await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let bot = reminders(store.clone());
+        let r = to_bob(past(5));
+        store.create(&r, &Limits::default()).await.unwrap();
+        store
+            .confirm_due(Timestamp::now(), 10, plain_confirm)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE reminder_fires SET attempts = $1")
+            .bind(tried)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fires = store.claim_fires(10).await.unwrap();
+        fire::post(&bot, &app, &fires[0]).await.unwrap();
+        assert_eq!(fire_state(&store, r.id).await, "pending", "tried={tried}");
+        assert!(body_posted_at_is_set(&store).await, "tried={tried}");
+        sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let fires = store.claim_fires(10).await.unwrap();
+        assert_eq!(fires[0].attempts, tried + 1);
+        assert!(fires[0].body_posted, "tried={tried}");
+        fire::post(&bot, &app, &fires[0]).await.unwrap();
+        send_notices(&bot, &app).await;
+        assert_eq!(fire_state(&store, r.id).await, "posted", "tried={tried}");
+        assert_eq!(unsent_notices(&store).await, 0, "tried={tried}");
+        assert_eq!(posts(&server).await.len(), 1, "tried={tried}");
+    }
+}
+
+/// 本文の投稿の記録が失敗し、そこで停止を求められた。試行の回数には数えないが、本文が届いたことはもう一度
+/// 記録するので、リースの後の試行（10 回目）は本文を投稿し直さない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn body_records_lost_to_a_db_error_are_retried_when_stopping() {
+    let store = store().await;
+    fail_first_body_record(&store).await;
+    let server = zoo_accepting_one_body().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let r = to_bob(past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE reminder_fires SET attempts = 9")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    let stop = zoo_app_sdk::CancellationToken::new();
+    stop.cancel();
+    fire::post_while(&bot, &app, &fires[0], &stop, &connected())
+        .await
+        .unwrap();
+    assert_eq!(fire_state(&store, r.id).await, "pending");
+    assert!(body_posted_at_is_set(&store).await);
+    // リースが切れた後の試行。
+    sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires[0].attempts, 9);
+    assert!(fires[0].body_posted);
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(fire_state(&store, r.id).await, "posted");
+    assert_eq!(unsent_notices(&store).await, 0);
+    assert_eq!(posts(&server).await.len(), 1);
 }
