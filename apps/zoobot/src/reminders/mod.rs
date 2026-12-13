@@ -117,7 +117,65 @@ impl Reminders {
     }
 
     /// 配信を処理する。リマインダーに関係しないイベントは何もしない。
+    ///
+    /// App の再承認待ち（403 `APP_PENDING_APPROVAL`）で続けられなかったときは、[`Self::defer`] で操作した人への
+    /// 知らせを残して ACK する。再承認は未 ACK の配信を期限切れにする（Zoo は再送しない）ので、ACK せずに
+    /// 再送を待つと、承認の後も操作が失われたまま、利用者に何も残らない。
     pub async fn handle(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
+        match self.dispatch(app, event).await {
+            Err(HandleError::Zoo(error)) if awaiting_approval(&error) => self.defer(event).await,
+            other => other,
+        }
+    }
+
+    /// 再承認待ちで続けられなかった操作を、承認の後に操作した人の Bot DM へ知らせる（通知の表に残し、発火の
+    /// ループが承認の後に送る。その間に送れなくても、試行の回数に数えない）。この間は Bot DM への投稿も
+    /// 一時メッセージ（`response_path`。Zoo は承認済みの App にだけ答えさせる）も使えないので、今は送らない。
+    ///
+    /// - 操作の結果を記録していれば（状態を変える操作・作成。記録は状態の更新と同じトランザクション）、その
+    ///   返事を送る（操作はやり直さない）。記録の前に止まっていたら「処理済み」と送る。
+    /// - 記録が無ければ（作る前の確認で止まった・読み取りだけの操作）、何もしていないので、承認の後に
+    ///   もう一度操作するよう送る。
+    /// - 操作した人の無いイベント（退会の掃除など）は、ログだけ残して ACK する。
+    async fn defer(&self, event: &AppEvent) -> Result<(), HandleError> {
+        let Some(actor) = event.actor_id.as_deref() else {
+            tracing::info!(
+                event_id = %event.id,
+                event_type = %event.event_type,
+                "zoobot is awaiting approval in Zoo; acknowledging an event without an actor"
+            );
+            return Ok(());
+        };
+        let content = match self.store.operation_reply(&event.id).await? {
+            Some(Some(reply)) => format!(
+                "{}
+
+{reply}",
+                render::DEFERRED_RESULT
+            ),
+            Some(None) => format!(
+                "{}
+
+{REPLAYED_TEXT}",
+                render::DEFERRED_RESULT
+            ),
+            None => render::DEFERRED_RETRY.to_owned(),
+        };
+        let content = render::fit(&content, render::MAX_NOTICE_CHARS);
+        self.store
+            .add_deferred_notice(&event.id, actor, &content)
+            .await?;
+        self.metrics.reminder_deferred.inc();
+        tracing::warn!(
+            event_id = %event.id,
+            event_type = %event.event_type,
+            "zoobot is awaiting approval in Zoo; it will tell the user after the approval"
+        );
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    async fn dispatch(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
         match event.event_type.as_str() {
             "command.invoked" if event.data_str("name") == Some(COMMAND) => {
                 self.command(app, event).await
@@ -608,7 +666,7 @@ impl Reminders {
                             Some("APP_GRANT_LIMIT") => {
                                 return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
                             }
-                            // 再承認待ちは断らず、イベントを ACK しない（承認の後の再送で作る）。
+                            // 再承認待ちは断らずにエラーで返す（`handle` が ACK し、承認の後にもう一度操作するよう知らせる）。
                             code if matches!(error.status(), Some(400 | 403 | 404))
                                 && !awaiting_approval(&error) =>
                             {
@@ -630,7 +688,7 @@ impl Reminders {
                 new.target_user_id = None;
                 new.target_channel_id = Some(channel.clone());
                 new.post_grant_id = grant;
-                // 名前は任意（引けなくても作る）。再承認待ちだけは ACK せず、承認の後の再送で作る。
+                // 名前は任意（引けなくても作る）。再承認待ちだけはエラーで返す（作らずに、`handle` が承認の後に知らせる）。
                 new.creator_name = match directory::user_by_id(app, actor).await {
                     Ok(user) => user.map(|u| u.user_name),
                     Err(error) if awaiting_approval(&error) => return Err(error.into()),

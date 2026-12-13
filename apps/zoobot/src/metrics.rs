@@ -28,6 +28,7 @@ pub struct Metrics {
     pub reminder_confirmed: IntCounter,
     pub reminder_fires: IntCounterVec,
     pub reminder_fire_delay: Histogram,
+    pub reminder_deferred: IntCounter,
 }
 
 impl Default for Metrics {
@@ -186,6 +187,12 @@ impl Metrics {
         )
         .unwrap();
         register(Box::new(reminder_fire_delay.clone()));
+        let reminder_deferred = IntCounter::new(
+            "zoobot_reminder_deferred_total",
+            "App の再承認待ちで続けられなかった操作（ACK して、承認の後に操作した人へ Bot DM で知らせる）",
+        )
+        .unwrap();
+        register(Box::new(reminder_deferred.clone()));
 
         Self {
             registry,
@@ -207,6 +214,7 @@ impl Metrics {
             reminder_confirmed,
             reminder_fires,
             reminder_fire_delay,
+            reminder_deferred,
         }
     }
 

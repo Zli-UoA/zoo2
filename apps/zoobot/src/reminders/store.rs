@@ -230,6 +230,11 @@ pub struct Notice {
     pub attempts: i32,
 }
 
+/// 再承認待ちで続けられなかった操作の知らせの ID の元（イベント ID から決める。再送でも 1 つ）。
+pub fn deferred_notice_id(event_id: &str) -> Uuid {
+    super::model::deferred_notice_id(event_id)
+}
+
 /// 発火の失敗の通知の ID の元（発火のメッセージ ID から決める）。
 pub fn notice_id(fire_message_id: Uuid) -> Uuid {
     Uuid::new_v5(&fire_message_id, b"failure")
@@ -943,6 +948,11 @@ impl ReminderStore {
             .bind(user)
             .execute(&mut *tx)
             .await?;
+        // 再承認待ちで残した知らせ（リマインダーに結び付かない）。索引 reminder_notices_deferred。
+        sqlx::query("DELETE FROM reminder_notices WHERE creator_id = $1 AND reminder_id IS NULL")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(grants)
     }
@@ -1323,6 +1333,26 @@ impl ReminderStore {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// App の再承認待ちで続けられなかった操作の知らせを、操作した人（`user`）の Bot DM へ送る通知として残す
+    /// （[`deferred_notice_id`] で、同じイベントからは 1 つだけ）。承認の後に、失敗の通知と同じ流れで送る。
+    pub async fn add_deferred_notice(
+        &self,
+        event_id: &str,
+        user: &str,
+        content: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO reminder_notices (id, reminder_id, creator_id, content) VALUES ($1, NULL, $2, $3) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(deferred_notice_id(event_id))
+        .bind(user)
+        .bind(content)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// 送る時刻の来た、未送信の通知を取り出す（送る間のリースを付ける。止まったらリースの後に取り直す）。

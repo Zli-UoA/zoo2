@@ -3768,3 +3768,113 @@ async fn notices_awaiting_approval_are_kept_without_counting() {
         .count();
     assert!(opens <= 1 && total_opens == opens, "{opens} {total_opens}");
 }
+
+async fn notice_rows(store: &ReminderStore) -> Vec<(Option<Uuid>, String, String)> {
+    sqlx::query_as(
+        "SELECT reminder_id, creator_id, content FROM reminder_notices ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+}
+
+/// 再承認待ちで、作る前の確認（投稿許可の取得）が 403 `APP_PENDING_APPROVAL` になった `/remind here`:
+/// 再承認は未 ACK の配信を期限切れにする（Zoo は再送しない）ので、イベントは ACK し（`handle` が Ok）、
+/// 何も作らず、承認の後に「もう一度操作してください」を操作した人の Bot DM に送る。承認を待つ間の送信は
+/// 回数に数えない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn operations_stopped_by_pending_approval_are_acked_and_told_after_the_approval() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(awaiting_approval())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let event = command("here 水やり 明日 9時", "general", Some("Asia/Tokyo"));
+    bot.handle(&app, &event).await.unwrap();
+    // Zoo が（ACK の前に）再送しても、知らせは 1 つ。
+    bot.handle(&app, &event).await.unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    assert!(posts(&server).await.is_empty());
+    let notices = notice_rows(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, None);
+    assert_eq!(notices[0].1, "alice");
+    assert_eq!(notices[0].2, zoobot::reminders::render::DEFERRED_RETRY);
+    // まだ承認待ち: 送れず、回数に数えずに残す。
+    send_notices(&bot, &app).await;
+    assert_eq!(notice_attempts(&store).await, [0]);
+    // 承認された（リースの後に取り直す）。
+    sqlx::query("UPDATE reminder_notices SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let sent = posts(&server).await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["channel_id"], "dm-alice");
+    assert_eq!(
+        sent[1]["content"],
+        zoobot::reminders::render::DEFERRED_RETRY
+    );
+    assert_eq!(sent[0]["id"], sent[1]["id"]);
+}
+
+/// 作成は済んだが、返事が 403 `APP_PENDING_APPROVAL` で送れなかった: ACK し、承認の後に記録した返事を送る
+/// （もう一度操作するようには言わない。作り直すと二重になる）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn recorded_results_stopped_by_pending_approval_are_sent_after_the_approval() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command("me 資料を送る 明日 9時", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    let notices = notice_rows(&store).await;
+    assert_eq!(notices.len(), 1);
+    let content = &notices[0].2;
+    assert!(
+        content.starts_with(zoobot::reminders::render::DEFERRED_RESULT),
+        "{content}"
+    );
+    assert!(content.contains("#1"), "{content}");
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let sent = posts(&server).await;
+    assert_eq!(sent.last().unwrap()["content"], content.as_str());
+}

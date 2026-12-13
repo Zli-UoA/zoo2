@@ -7,8 +7,9 @@ pub const PENDING_APPROVAL: &str = "APP_PENDING_APPROVAL";
 
 /// App が再承認を待っているための拒否（403 `APP_PENDING_APPROVAL`）か。資格情報は有効で、承認の後に同じ要求が
 /// 通るので、恒久的な拒否（[`crate::reminders::is_permanent`]）にも、資格情報の失効にもしない。接続（セッション）は
-/// `awaiting_approval` で待ち、リマインダーの発火・失敗の通知は試行の回数に数えずに持ち越し、イベントの処理は
-/// ACK せずに Zoo の再送に任せる。
+/// `awaiting_approval` で待ち、リマインダーの発火・失敗の通知は試行の回数に数えずに持ち越す。イベントの処理は
+/// ここで止まると、ACK して操作した人への知らせを残し、承認の後に Bot DM へ送る（再承認は未 ACK の配信を
+/// 期限切れにし、Zoo は再送しないため。[`crate::reminders::Reminders::handle`]）。
 pub fn awaiting_approval(error: &SdkError) -> bool {
     error.status() == Some(403) && error.api().and_then(|api| api.code()) == Some(PENDING_APPROVAL)
 }

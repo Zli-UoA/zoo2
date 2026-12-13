@@ -18,6 +18,7 @@ manifest['functions']={'type':'array','maxItems':50,'uniqueItems':True,'items':{
 manifest['user_connections']={'type':'boolean','default':False}
 message=api['components']['schemas']['MessageInput']['properties'];message.update(kind={'type':'string','enum':['message','emote'],'default':'message'},broadcast={'type':'boolean','default':False},metadata={'type':['object','null']})
 # Route handlers remain the source of paths and methods; retain handwritten request schemas.
+PENDING='. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval'
 for module in ['events','resources','e2ee']:
  text=(root/f'backend/src/apps/{module}.rs').read_text()
  for match in re.finditer(r'\.route\(\s*"([^"]+)"\s*,',text):
@@ -32,6 +33,8 @@ for module in ['events','resources','e2ee']:
   for verb in verbs:
    operation={'operationId':verb+'_'+re.sub(r'[^a-zA-Z0-9]+','_',route).strip('_'),'summary':verb.upper()+' '+route,'responses':{'200':{'description':'Success; see apps.md for resource fields and authorization.'},'400':{'description':'Invalid input'},'401':{'description':'Authentication required'},'403':{'description':'Insufficient scope or role'},'404':{'description':'Resource not visible'}}}
    if route!='/api/public-files/{token}' and not route.endswith('/events'): operation['security']=[{'appBearer':[]}] if route.startswith('/api/apps/v1/') else [{'humanBearer':[]}]
+   # App のトークン（zoo_at_）は Principal で確かめるので、App の再承認待ちでも 403（docs/apps.md の「標準 App」）。
+   if operation.get('security')==[{'appBearer':[]}]: operation['responses']['403']['description']+=PENDING
    params=[{'name':param,'in':'path','required':True,'schema':{'type':'string'}} for param in re.findall(r'\{(.*?)\}',route)]
    if params:operation['parameters']=params
    api['paths'].setdefault(route,{})[verb]=operation

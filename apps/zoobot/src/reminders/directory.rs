@@ -176,7 +176,7 @@ pub async fn user_by_id(app: &ZooApp, id: &str) -> Result<Option<User>, SdkError
 }
 
 /// `users` が全員 `channel` のメンバーか。確かめられなければ `Unknown`。App の再承認待ち（403
-/// `APP_PENDING_APPROVAL`）だけはエラーで返す（承認の後に確かめられるので、断る返事を記録しない）。
+/// `APP_PENDING_APPROVAL`）だけはエラーで返す（断る返事を記録せず、`Reminders::handle` が承認の後にもう一度操作するよう知らせる）。
 pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Result<Membership, SdkError> {
     let where_clause = match users.len() {
         1 => "user_id = $1",
