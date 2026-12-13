@@ -279,6 +279,14 @@ it.each([
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
   ["<!doctype html><title>通知</title><p>更新しました", "通知更新しました"],
+  [
+    "<!doctype html><title>通知</title><p>受付しました<p>結果は明日お知らせします",
+    "通知受付しました\n結果は明日お知らせします",
+  ],
+  [
+    "<!doctype html><title>通知</title><p>受付しました<br>結果は明日",
+    "通知受付しました\n結果は明日",
+  ],
   ["<!doctype html><title>通知</title><body>更新しました", "通知更新しました"],
   [
     "<!-- generated -->\n \t<!-- mail -->\n<!DOCTYPE html><html><body>通知</body></html><!-- end -->",
