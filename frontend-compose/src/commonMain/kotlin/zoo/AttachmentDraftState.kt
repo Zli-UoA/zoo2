@@ -156,8 +156,15 @@ fun attachmentPayload(value: JsonElement): Row =
 data class AttachmentImageLinks(val original: String, val thumbnail: String?)
 
 class AttachmentLinks(private val app: Session) {
+    companion object {
+        /** タイムラインの画像の閲覧権限を確かめ直すまでの時間。 */
+        const val RECONFIRM_AFTER_MILLIS = 60_000L
+    }
+
     val errors = mutableStateMapOf<String, Boolean>()
     private val cache = mutableMapOf<String, Pair<AttachmentImageLinks, Long>>()
+    /** 添付ごとに、`/url` で閲覧権限を最後に確かめた時刻（ミリ秒）。 */
+    private val confirmedAt = mutableMapOf<String, Long>()
     private val requests = mutableMapOf<String, Deferred<Result<AttachmentImageLinks>>>()
     private val denied = mutableStateMapOf<String, Boolean>()
     private val accessVersions = mutableStateMapOf<String, Long>()
@@ -173,6 +180,17 @@ class AttachmentLinks(private val app: Session) {
 
     private fun cachedLinks(id: String, now: Long): AttachmentImageLinks? =
         cache[id]?.takeIf { it.second - now > 5_000 }?.first
+
+    /**
+     * [RECONFIRM_AFTER_MILLIS] 以内に `/url` で閲覧権限を確かめ、まだ使えるリンクを持っているか。
+     * タイムラインの画像は、スクロールで再マウントするたびに確かめ直さず、この間はリンクを使い回す（#945）。
+     * 拒否（[isDenied]）・アカウント切替（[Session] ごとに作り直す）では成り立たない。
+     */
+    fun recentlyConfirmed(id: String): Boolean {
+        val now = timestampMillis(app.platform.now()) ?: return false
+        val at = confirmedAt[id] ?: return false
+        return !isDenied(id) && now - at in 0 until RECONFIRM_AFTER_MILLIS && cachedLinks(id, now) != null
+    }
 
     suspend fun get(id: String, force: Boolean = false): String = getLinks(id, force).original
 
@@ -195,11 +213,16 @@ class AttachmentLinks(private val app: Session) {
                         app.platform.allowAttachmentImages(id)
                         if (cache.size >= 200) cache.remove(cache.keys.first())
                         cache[id] = links to attachmentExpiry(url, now)
+                        if (confirmedAt.size >= 200 && id !in confirmedAt) confirmedAt.remove(confirmedAt.keys.first())
+                        // 応答を受けた時刻から数える（遅い応答で、すぐ確認し直さないように）。
+                        confirmedAt[id] = timestampMillis(app.platform.now()) ?: now
                         denied.remove(id)
                         Result.success(links)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        // 確認に失敗したら、前の成功を次の表示で使い回さない（一時的な失敗でも確かめ直す）。
+                        confirmedAt.remove(id)
                         if (errors.size >= 200) errors.remove(errors.keys.first())
                         errors[id] = true
                         if (e is ApiException && e.status in setOf(401, 403, 404, 410)) {
@@ -207,6 +230,7 @@ class AttachmentLinks(private val app: Session) {
                             denied[id] = true
                             accessVersions[id] = accessVersion(id) + 1
                             cache.remove(id)
+                            confirmedAt.remove(id)
                             app.platform.removeAttachmentImages(id)
                         }
                         Result.failure(e)

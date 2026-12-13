@@ -67,7 +67,8 @@ class IosParityLayoutSamplesTest {
                 page = { index, width -> fakePage(index, width).asImageBitmap() }, save = { saved++ }, retry = {}, dismiss = {})
         }
         ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").assertExists()
-        ui.onNodeWithTag("document-page-number").assertTextEquals("1 / 3")
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithText("/ 3").assertExists()
         capture("document-pdf-light", dialog = true)
         ui.runOnIdle { dark = true }
         capture("document-pdf-dark", dialog = true)
@@ -204,6 +205,53 @@ class IosParityLayoutSamplesTest {
         ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertTextEquals("1.5 MB")
         ui.runOnIdle { size = null }
         ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun sensitiveAttachmentRowHidesItsSizeUntilRevealed() {
+        ui.setContent {
+            TimelineAttachmentRow("secret.zip", AndroidColors(false), true, preview = {}, download = {}, size = "1.5 MB", sensitive = true)
+        }
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("センシティブな添付を表示").performClick()
+        ui.onNodeWithTag("timeline-attachment-size", useUnmergedTree = true).assertTextEquals("1.5 MB")
+    }
+
+    @Test
+    fun pdfPagesMoveWithTheButtonsAndThePageNumber() {
+        ui.setContent {
+            DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(3), ratio = { 1.414f },
+                page = { index, width -> fakePage(index, width).asImageBitmap() }, save = {}, retry = {}, dismiss = {})
+        }
+        ui.onNodeWithTag("document-page-previous").assertIsNotEnabled()
+        ui.onNodeWithTag("document-page-next").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("2")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("3")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-next").assertIsNotEnabled()
+        // 範囲外や数字でない入力は、確定したときに欄を有効な番号へ戻す。
+        ui.onNodeWithTag("document-page-number").performTextReplacement("0")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("1.5")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("-1")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("2147483648")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").assertTextEquals("3")
+        ui.onNodeWithTag("document-page-number").performTextReplacement("0")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("document-page-number").performTextReplacement("12345678x")
+        ui.onNodeWithTag("document-page-number").performImeAction()
+        ui.onNodeWithTag("document-page-number").assertTextEquals("1")
     }
 
     @Test

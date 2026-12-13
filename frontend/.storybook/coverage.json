@@ -10,6 +10,10 @@
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
     {
+      "file": "src/components/layout/AppPostingSettings.stories.tsx",
+      "states": ["TurnOff", "Stopped", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/DefaultChannelsSettings.stories.tsx",
       "states": [
         "Default",
@@ -459,6 +463,8 @@
         "SyncingSavedMessages",
         "Error",
         "UnreadSeparator",
+        "UnreadHistory",
+        "UnreadHistoryFetchError",
         "LongMessages",
         "DelayedLinkPreview",
         "Mobile"
@@ -592,6 +598,7 @@
       "states": [
         "Empty",
         "WithReplies",
+        "ScrollWithParent",
         "EncryptedRepliesAfterEncryption",
         "EncryptedRootAfterEncryption",
         "Archived",
@@ -1152,11 +1159,13 @@
         "Thumbnail",
         "PDF",
         "MultiPagePDF",
+        "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
         "Narrow",
         "Email",
+        "AmbiguousEmail",
         "Outlook",
         "Word",
         "Spreadsheet",
@@ -1201,6 +1210,10 @@
     {
       "file": "src/components/layout/OnboardingTour.tsx",
       "story": "src/components/layout/OnboardingTour.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/AppPostingSettings.tsx",
+      "story": "src/components/layout/AppPostingSettings.stories.tsx"
     },
     {
       "file": "src/components/layout/DefaultChannelsSettings.tsx",
@@ -2093,14 +2106,14 @@
       "file": "src/components/ui/document-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。",
+      "reason": "Email、AmbiguousEmail、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと表示を確認する。HTML添付とメール本文は、sandbox付きの表示とテキスト・ソースの切り替えをブラウザーテストで確認する。",
       "checks": ["src/components/ui/document-preview.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプを確認する。",
+      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
       "checks": [
         "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",

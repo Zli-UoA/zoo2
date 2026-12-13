@@ -28,7 +28,7 @@ import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { buildDmLabels } from "./dm";
 import { CATCHUP_PAGE_SIZE, CatchUpMessagePage } from "./CatchUpMessagePage";
-import { CATCHUP_PREFETCH_COUNT, ChannelPrefetcher } from "../../hooks/ChannelPrefetch";
+import { ChannelPrefetcher } from "../../hooks/ChannelPrefetch";
 
 /**
  * SlackモバイルのCatch up相当。未読の会話を古い順に1件ずつ出し、既読にするか
@@ -140,6 +140,7 @@ export function CatchUpScreen() {
   }, [channelById, membershipsQuery.data, usersQuery.data, currentUserId, locale, t]);
 
   const current = queue && queue[index];
+  const nextChannelId = queue?.[index + 1]?.channel_id;
   const total = queue?.length ?? 0;
   const goNext = useCallback(() => {
     setWriteError(false);
@@ -311,13 +312,8 @@ export function CatchUpScreen() {
               loadOlderRef={loadOlderRef}
             />
           </div>
-          {syncedChannelId === current.channel_id ? (
-            <ChannelPrefetcher
-              channelIds={(queue ?? [])
-                .slice(index + 1, index + 1 + CATCHUP_PREFETCH_COUNT)
-                .map((state) => state.channel_id)}
-              pageSize={CATCHUP_PAGE_SIZE}
-            />
+          {syncedChannelId === current.channel_id && nextChannelId ? (
+            <ChannelPrefetcher channelIds={[nextChannelId]} pageSize={CATCHUP_PAGE_SIZE} />
           ) : null}
           {rangeState.boundaryTooOld ? (
             <p role="status" className="border-t px-4 py-2 text-xs text-muted-foreground">

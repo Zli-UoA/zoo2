@@ -23,16 +23,70 @@ function text(bytes: Uint8Array, type = "") {
     return new TextDecoder().decode(bytes);
   }
 }
+/** Decode an HTML file as browsers do: BOM, then the MIME charset, then `<meta>` in the first 1 KiB. */
+function htmlFileText(bytes: Uint8Array, type: string) {
+  const decode = (label: string) => {
+    try {
+      return new TextDecoder(label).decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return decode("utf-8")!;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode("utf-16le")!;
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode("utf-16be")!;
+  const declared = /charset\s*=\s*["']?([^\s;"']+)/i.exec(type)?.[1];
+  if (declared) {
+    const value = decode(declared);
+    if (value !== undefined) return value;
+  }
+  const head = new TextDecoder("latin1")
+    .decode(bytes.subarray(0, 1024))
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const meta = /<meta\b[^>]*?charset\s*=\s*["']?\s*([^\s"';>/]+)/i.exec(head)?.[1];
+  return (meta && decode(meta)) || decode("utf-8")!;
+}
 function section(name: string, value: string) {
   if (value.length > MAX_PREVIEW_TEXT) throw new PreviewLimitError();
   return { name, text: value };
 }
+// Match a whole tag before looking for another token, so delimiters inside its
+// quoted attributes are consumed with the tag.
+const HTML_TAG_END = String.raw`(?:[^<>"']|"[^"]*"|'[^']*')*>`;
+const HTML_MARKUP = new RegExp(
+  String.raw`<!--[\s\S]*?(?:-->|$)|<(script|style)(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    String.raw`[\s\S]*?(?:</\1[\t\n\f\r ]*>|$)|<(\/?[a-z][^\t\n\f\r /<>"']*|!doctype[\t\n\f\r ]+html)(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    "|<[!?]" +
+    HTML_TAG_END,
+  "gi",
+);
+const HTML_STYLE_ELEMENT = new RegExp(
+  String.raw`^(<style(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    String.raw`)([\s\S]*?)(</style[\t\n\f\r ]*>|$)$`,
+  "i",
+);
+
 /** Convert HTML mail to inert text. Never render mail HTML or load remote resources. */
 function htmlText(value: string) {
+  let paragraphOpen = false;
   return value
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<(?:br|\/p|\/div|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
+    .replace(HTML_MARKUP, (_, _rawTextTag: string | undefined, name: string | undefined) => {
+      const tag = name?.toLowerCase() ?? "";
+      if (tag === "p") {
+        const separator = paragraphOpen ? "\n" : "";
+        paragraphOpen = true;
+        return separator;
+      }
+      if (tag === "br") return "\n";
+      if (/^\/(?:p|div|tr|h[1-6])$/.test(tag)) {
+        paragraphOpen = false;
+        return "\n";
+      }
+      return "";
+    })
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => {
       const named: Record<string, string> = {
         amp: "&",
@@ -48,6 +102,319 @@ function htmlText(value: string) {
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
     })
     .trim();
+}
+/** HTML of a mail body, or undefined when absent or too large (the text form is shown then). */
+function mailHtml(html: string | undefined) {
+  return html && html.length <= MAX_PREVIEW_TEXT ? html : undefined;
+}
+/**
+ * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
+ * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
+ */
+function htmlDocumentKind(
+  text: string,
+): "plain" | "html" | "ambiguous" | "ambiguous-with-body" | "cid-only" {
+  const body = text.trim();
+  const tokens = body.matchAll(HTML_MARKUP);
+  let prefixEnd = 0;
+  let first = tokens.next().value;
+  while (first?.[0].startsWith("<!--") && body.slice(prefixEnd, first.index).trim() === "") {
+    prefixEnd = first.index + first[0].length;
+    first = tokens.next().value;
+  }
+  if (!first || body.slice(prefixEnd, first.index).trim() !== "") return "plain";
+
+  const root = first[2]?.toLowerCase();
+  const hasDoctype = /^!doctype\s+html$/i.test(root ?? "");
+  if (root !== "html" && !hasDoctype) return "plain";
+
+  const openedTags = new Map<string, number>();
+  const leadingBlockStarts = new Set<number>();
+  const inlineExampleBlockStarts = new Set<number>();
+  let canOpenHtml = hasDoctype;
+  let hasExplicitHtmlStart = root === "html";
+  let previousEnd = first.index + first[0].length;
+  let lastTextEnd = previousEnd;
+  let precedingTagsOnly = true;
+  let hasLeadingElement = false;
+  let hasDocumentEnd = false;
+  let hasPairedElement = false;
+  let hasOptionalEndTag = false;
+  let hasLeadingBody = false;
+  let hasLeadingHead = false;
+  let headClosed = false;
+  let canOpenBodyAfterHead = false;
+  const startsWithInlineSpace = (index: number) => /^[^\S\r\n]+[^\s<]/.test(body.slice(index));
+  let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
+  let hasBodyMarkup = false;
+  let hasStrongBodyMarkup = false;
+  let hasImageContent = false;
+  let hasCidMarkup = root === "html" && /\bcid:/i.test(first[0]);
+  let leadingTableHasCells = false;
+  let inLeadingTableCell = false;
+  let htmlClosed = false;
+  for (const token of tokens) {
+    const gap = body.slice(previousEnd, token.index);
+    const gapIsWhitespace = gap.trim() === "";
+    if (!gapIsWhitespace) lastTextEnd = token.index;
+    leadingTableHasCells ||= inLeadingTableCell && !gapIsWhitespace;
+    precedingTagsOnly &&= gapIsWhitespace;
+    previousEnd = token.index + token[0].length;
+    const isComment = token[0].startsWith("<!--");
+    if (htmlClosed && (!isComment || !gapIsWhitespace)) return "plain";
+    if (isComment) {
+      hasDocumentEnd &&= gapIsWhitespace;
+      canOpenBodyAfterHead &&= gapIsWhitespace;
+      continue;
+    }
+
+    const tag = token[2]?.toLowerCase() ?? "";
+    // Let CID expansion verify the attribute or style and match the image
+    // against attachments. The element itself need not be an image or body.
+    hasCidMarkup ||=
+      (/^[a-z]/.test(tag) || token[1]?.toLowerCase() === "style") && /\bcid:/i.test(token[0]);
+    hasBodyMarkup ||=
+      hasLeadingBody &&
+      tag !== "/body" &&
+      tag !== "/html" &&
+      (Boolean(token[1]) || /^\/?[a-z]/.test(tag));
+    if (/^\/?(?:table|tr|thead|tbody|tfoot|td|th)$/.test(tag)) inLeadingTableCell = false;
+    const opensBodyAfterHead = canOpenBodyAfterHead && gapIsWhitespace && tag === "body";
+    canOpenBodyAfterHead = false;
+    if (tag === "html") {
+      if (!canOpenHtml || !precedingTagsOnly) return "plain";
+      hasExplicitHtmlStart = true;
+      bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
+    }
+    canOpenHtml = false;
+    if (tag.startsWith("/")) {
+      // A doctype can introduce a document with an implicit opening <html> tag.
+      htmlClosed = tag === "/html";
+      if (htmlClosed) {
+        hasDocumentEnd =
+          (hasPairedElement && (hasExplicitHtmlStart || hasLeadingElement)) ||
+          hasDocumentEnd ||
+          hasStrongBodyMarkup ||
+          (hasExplicitHtmlStart && hasLeadingElement);
+      } else {
+        const start = openedTags.get(tag.slice(1));
+        const hasMatchingStart = start !== undefined;
+        hasDocumentEnd = hasLeadingElement && hasMatchingStart;
+        hasPairedElement ||= hasMatchingStart;
+        // A populated leading block remains evidence when it is followed by
+        // text and the body or html end tags are omitted.
+        if (start !== undefined && leadingBlockStarts.has(start)) {
+          hasBodyMarkup = true;
+          hasStrongBodyMarkup ||=
+            tag === "/table"
+              ? leadingTableHasCells
+              : !inlineExampleBlockStarts.has(start) && start < lastTextEnd;
+        }
+        if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
+          hasBodyMarkup = true;
+          // A lone inline pair around prose can be a mention of the tags.
+          // Numeric values and structured identifiers provide additional evidence.
+          const isFormattedValue =
+            token.index - start <= 128 &&
+            /^(?:[+−-]|[a-z]+-)?\p{N}+(?:[.,]\p{N}+)*$/iu.test(
+              body.slice(start, token.index).trim(),
+            );
+          hasStrongBodyMarkup ||=
+            (hasLeadingBody && headClosed) ||
+            (tag !== "/body" && !bodyStartsWithInlineSpace && isFormattedValue);
+        }
+        if (!headClosed && tag === "/head" && hasLeadingHead) {
+          headClosed = true;
+          canOpenBodyAfterHead = true;
+          bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
+        }
+      }
+    } else {
+      if (tag) openedTags.set(tag, previousEnd);
+      if (tag === "table") leadingTableHasCells = false;
+      if (tag === "td" || tag === "th") {
+        const table = openedTags.get("table");
+        const row = openedTags.get("tr");
+        inLeadingTableCell =
+          table !== undefined && leadingBlockStarts.has(table) && row !== undefined && table <= row;
+      }
+      if (
+        precedingTagsOnly &&
+        /^(?:article|blockquote|div|dl|h[1-6]|ol|p|pre|section|table|ul)$/.test(tag)
+      ) {
+        leadingBlockStarts.add(previousEnd);
+        if (!hasDoctype && !hasLeadingBody && /^[^\S\r\n]+$/.test(gap)) {
+          inlineExampleBlockStarts.add(previousEnd);
+        }
+      }
+      const imageWithAttributes =
+        tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
+      hasImageContent ||= imageWithAttributes;
+      if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
+        // Tags mentioned in prose can include attributes. An image-only
+        // document is recognized separately below.
+        hasBodyMarkup = true;
+        hasStrongBodyMarkup ||= !bodyStartsWithInlineSpace;
+      }
+      hasLeadingHead ||= precedingTagsOnly && tag === "head";
+      if (!hasLeadingBody && (opensBodyAfterHead || (precedingTagsOnly && tag === "body"))) {
+        hasLeadingBody = true;
+        bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
+      }
+      hasLeadingElement ||= precedingTagsOnly && !/^(?:html|head)$/.test(tag) && /^[a-z]/.test(tag);
+      // A doctype and an earlier matching end tag establish the document structure
+      // even when the last element's closing tag is omitted.
+      hasOptionalEndTag ||=
+        hasDoctype &&
+        hasLeadingElement &&
+        hasPairedElement &&
+        gapIsWhitespace &&
+        !(tag === "body" && bodyStartsWithInlineSpace) &&
+        /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
+      // An image-only document can end with a void element and omit its wrapper end tags.
+      hasDocumentEnd = precedingTagsOnly && imageWithAttributes;
+    }
+  }
+  const endsWithMarkup = body.slice(previousEnd).trim() === "";
+  const hasText = !precedingTagsOnly || !endsWithMarkup;
+  if (!hasText && !hasImageContent) return hasCidMarkup ? "cid-only" : "plain";
+  const ambiguousKind = headClosed && hasLeadingBody ? "ambiguous-with-body" : "ambiguous";
+  if (htmlClosed) {
+    if (!endsWithMarkup) return "plain";
+    if (hasDocumentEnd) return "html";
+    return hasExplicitHtmlStart || hasBodyMarkup ? ambiguousKind : "plain";
+  }
+  if (hasDoctype && headClosed && hasLeadingBody && !hasBodyMarkup) return "html";
+  if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
+  return hasBodyMarkup ? ambiguousKind : "plain";
+}
+function mailBody(text: string | undefined, html: string | undefined) {
+  if (!html && text) {
+    const kind = htmlDocumentKind(text);
+    const source = mailHtml(text);
+    if (kind !== "plain" && (kind !== "cid-only" || source)) {
+      return {
+        text: htmlText(text),
+        html: text,
+        source,
+        showSourceFirst: kind !== "html",
+        preferHtmlWithCidImage: kind === "ambiguous-with-body" || kind === "cid-only",
+        requireCidImage: kind === "cid-only",
+      };
+    }
+  }
+  return { text: text ?? htmlText(html ?? ""), html };
+}
+function mailSection(
+  name: string,
+  body: ReturnType<typeof mailBody>,
+  expanded: string | undefined,
+) {
+  const hasCidImage = Boolean(expanded && expanded !== body.html);
+  const html = body.requireCidImage && !hasCidImage ? undefined : expanded;
+  return {
+    ...section(name, html ? body.text : (body.source ?? body.text)),
+    html,
+    source: html ? body.source : undefined,
+    showSourceFirst: body.showSourceFirst && !(body.preferHtmlWithCidImage && hasCidImage),
+  };
+}
+const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+function base64(bytes: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+/**
+ * Point `cid:` references in `src`/`background` attributes and CSS `url()` at the mail's own raster
+ * images as `data:` URLs (the frame fetches nothing else). Text such as "cid:logo" is left alone.
+ * Returns undefined when the expanded HTML would exceed the expanded-size limit, so that the
+ * caller shows the text form instead of copying large images once per reference.
+ */
+function inlineCidImages(
+  html: string,
+  files: { cid?: string; type: string; bytes: Uint8Array }[],
+): string | undefined {
+  const images = new Map<string, string>();
+  for (const file of files)
+    if (file.cid && INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()))
+      images.set(
+        file.cid.replace(/^<|>$/g, "").toLowerCase(),
+        `data:${file.type.toLowerCase()};base64,${base64(file.bytes)}`,
+      );
+  if (!images.size) return html;
+  let length = html.length;
+  let exceeded = false;
+  const lookup = (id: string) => {
+    let key = id;
+    try {
+      key = decodeURIComponent(id);
+    } catch {
+      /* Keep the raw id. */
+    }
+    const url = images.get(key.toLowerCase());
+    if (url) {
+      length += url.length - id.length - 4;
+      if (length > MAX_EXPANDED_BYTES) exceeded = true;
+    }
+    return url;
+  };
+  const replaceRef = (match: string, prefix: string, id: string) => {
+    if (exceeded) return match;
+    const url = lookup(id);
+    return url ? `${prefix}${url}` : match;
+  };
+  // Skip comments and quoted CSS strings that are outside url().
+  const cssUrl =
+    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*)(?:(["'])(\s*)cid:([^"')\s]+)(\s*\2)|cid:([^"')\s]+))(\s*\))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
+  const inCss = (css: string) =>
+    css.replace(
+      cssUrl,
+      (
+        match,
+        prefix?: string,
+        quote?: string,
+        leadingSpace?: string,
+        quotedId?: string,
+        closeQuote?: string,
+        unquotedId?: string,
+        closeParen?: string,
+      ) => {
+        const id = quotedId ?? unquotedId;
+        if (!prefix || !id || !closeParen || exceeded) return match;
+        const url = lookup(id);
+        if (!url) return match;
+        return `${prefix}${quote ?? ""}${leadingSpace ?? ""}${url}${closeQuote ?? ""}${closeParen}`;
+      },
+    );
+  const attribute = (_: string, space: string, name: string, eq: string, raw: string) => {
+    const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
+    const value = quote ? raw.slice(1, -1) : raw;
+    const key = name.toLowerCase();
+    const next =
+      key === "src" || key === "background"
+        ? value.replace(/^(\s*)cid:(\S+)\s*$/i, replaceRef)
+        : key === "style"
+          ? inCss(value)
+          : value;
+    return `${space}${name}${eq}${quote}${next}${quote}`;
+  };
+  const inTag = (tag: string) =>
+    tag.replace(/(\s)([^\s"'<>/=]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/g, attribute);
+  const result = html.replace(
+    HTML_MARKUP,
+    (markup, rawTag: string | undefined, tag: string | undefined) => {
+      if (rawTag?.toLowerCase() === "style") {
+        return markup.replace(
+          HTML_STYLE_ELEMENT,
+          (_, open: string, css: string, close: string) => inTag(open) + inCss(css) + close,
+        );
+      }
+      return tag && /^[a-z]/i.test(tag) ? inTag(markup) : markup;
+    },
+  );
+  return exceeded ? undefined : result;
 }
 function address(value: Address): string {
   return value.group
@@ -153,6 +520,17 @@ export async function parseDocument(
   const empty = { sections: [], files: [] };
   if (mime === "message/rfc822" || ext === "eml") {
     const mail = await PostalMime.parse(bytes, { maxRfc822NestingDepth: 4 });
+    const files = mail.attachments.map((file, index) => ({
+      name: file.filename ?? `attachment-${index + 1}`,
+      type: file.mimeType,
+      cid: file.contentId,
+      bytes:
+        typeof file.content === "string"
+          ? new TextEncoder().encode(file.content)
+          : new Uint8Array(file.content),
+    }));
+    const body = mailBody(mail.text, mail.html);
+    const html = mailHtml(body.html);
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -161,17 +539,8 @@ export async function parseDocument(
         { label: "cc", value: mail.cc?.map(address).join(", ") ?? "" },
         { label: "date", value: mail.date ?? "" },
       ],
-      sections: [section(name, mail.text ?? htmlText(mail.html ?? ""))],
-      files: validateFiles(
-        mail.attachments.map((file, index) => ({
-          name: file.filename ?? `attachment-${index + 1}`,
-          type: file.mimeType,
-          bytes:
-            typeof file.content === "string"
-              ? new TextEncoder().encode(file.content)
-              : new Uint8Array(file.content),
-        })),
-      ),
+      sections: [mailSection(name, body, html && inlineCidImages(html, files))],
+      files: validateFiles(files),
     };
   }
   if (mime === "application/vnd.ms-outlook" || ext === "msg") {
@@ -183,6 +552,7 @@ export async function parseDocument(
     const reader = new Reader(bytes.buffer);
     const mail = reader.getFileData();
     if (mail.error) throw new Error(mail.error);
+    const body = mailBody(mail.body, mail.bodyHtml);
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -197,7 +567,7 @@ export async function parseDocument(
         },
         { label: "date", value: mail.creationTime ?? "" },
       ],
-      sections: [section(name, mail.body ?? htmlText(mail.bodyHtml ?? ""))],
+      sections: [mailSection(name, body, mailHtml(body.html))],
       files: validateFiles(
         (mail.attachments ?? []).map((file) => {
           const attachment = reader.getAttachment(file);
@@ -259,7 +629,8 @@ export async function parseDocument(
       throw new PreviewLimitError();
     return { sections, files: [] };
   }
-  let value = text(bytes, contentType);
+  const isHtml = mime === "text/html" || ext === "html" || ext === "htm";
+  let value = isHtml ? htmlFileText(bytes, contentType) : text(bytes, contentType);
   if (mime === "application/json" || ext === "json") {
     try {
       value = JSON.stringify(JSON.parse(value), null, 2);
@@ -267,5 +638,7 @@ export async function parseDocument(
       /* Invalid JSON remains readable as text. */
     }
   }
+  if (mime === "text/html" || ext === "html" || ext === "htm")
+    return { ...empty, sections: [{ ...section(name, value), html: value }] };
   return { ...empty, sections: [section(name, value)] };
 }

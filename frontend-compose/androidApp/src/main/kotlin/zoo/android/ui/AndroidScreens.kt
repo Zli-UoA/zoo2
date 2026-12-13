@@ -134,6 +134,8 @@ internal data class TimelineItem(
     /** `content_type` が PDF の添付の ID（名前に拡張子がなくてもアプリ内で開く）。 */
     val pdfAttachments: Set<String> = emptySet(),
     val entryKey: String = id,
+    /** センシティブ指定の一般添付の ID（開く前に、覆いを外す操作を挟む）。 */
+    val sensitiveAttachments: Set<String> = emptySet(),
     val attachmentTypes: Map<String, String> = emptyMap(),
     val attachmentSizes: Map<String, String> = emptyMap(),
     val media: List<TimelineMedia> = emptyList(),
@@ -1827,6 +1829,7 @@ private fun Timeline(
                                     TimelineAttachmentRow(
                                         name, colors, confirmed,
                                         size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
+                                        sensitive = id in entry.sensitiveAttachments,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
@@ -1955,7 +1958,12 @@ internal fun TimelineAttachmentRow(
     download: () -> Unit,
     /** 「1.5 MB」のような大きさ。分からないときは出さない。 */
     size: String? = null,
+    /** センシティブ指定の添付。名前を隠し、最初のタップで覆いを外すまで開かない。 */
+    sensitive: Boolean = false,
 ) {
+    var revealed by remember(name, sensitive) { mutableStateOf(false) }
+    val hidden = sensitive && !revealed
+    val showLabel = androidLabel("attachments.showSensitiveFile", "センシティブな添付を表示")
     Row(
         Modifier.fillMaxWidth().padding(vertical = 4.dp).entryCardSurface(colors),
         verticalAlignment = Alignment.CenterVertically,
@@ -1963,24 +1971,26 @@ internal fun TimelineAttachmentRow(
         Row(
             Modifier.weight(1f).heightIn(min = AndroidControlSize.target)
                 .clickable(enabled = enabled, role = Role.Button,
-                    onClickLabel = androidLabel("attachments.preview", "$name をプレビュー", "name" to name),
-                    onClick = preview)
+                    onClickLabel = if (hidden) showLabel else androidLabel("attachments.preview", "$name をプレビュー", "name" to name),
+                    onClick = { if (hidden) revealed = true else preview() })
                 .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             UiGlyph(UiIcon.Attach, colors.secondary, AndroidControlSize.inlineIcon)
             Column(Modifier.weight(1f)) {
-                Text(name, color = colors.foreground, fontSize = entryTextSize,
+                Text(if (hidden) showLabel else name, color = colors.foreground, fontSize = entryTextSize,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                size?.let {
+                size?.takeUnless { hidden }?.let {
                     Text(it, Modifier.testTag("timeline-attachment-size"), color = colors.secondary, fontSize = metadataTextSize,
                         maxLines = 1)
                 }
             }
         }
-        UiIconButton(UiIcon.Download, androidLabel("attachments.download", "$name をダウンロード", "name" to name),
-            colors.secondary, download, enabled = enabled)
+        UiIconButton(UiIcon.Download,
+            if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
+            else androidLabel("attachments.download", "$name をダウンロード", "name" to name),
+            colors.secondary, download, enabled = enabled && !hidden)
     }
 }
 

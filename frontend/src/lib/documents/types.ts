@@ -9,7 +9,15 @@ export interface PreviewFile {
 }
 export interface DocumentPreviewData {
   headers?: { label: "subject" | "from" | "to" | "cc" | "date"; value: string }[];
-  sections: { name: string; text: string }[];
+  /** `html` is untrusted markup the viewer may render in an isolated frame; `text` is its inert form. */
+  sections: {
+    name: string;
+    text: string;
+    html?: string;
+    /** Original decoded text/plain body for HTML inferred from that body. */
+    source?: string;
+    showSourceFirst?: boolean;
+  }[];
   files: PreviewFile[];
 }
 export type DocumentRequest = { src: string; name: string; contentType: string };

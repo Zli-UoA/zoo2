@@ -114,12 +114,13 @@ class ImageDecodingTest {
                 else -> error("Unexpected attachment request")
             }
         })
+        var clock = "2026-11-15T00:00:00Z"
         val platform = object : Platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun readCache(key: String): String? = null
             override suspend fun writeCache(key: String, value: String) {}
             override fun uuid() = "preview"
-            override fun now() = "2026-11-15T00:00:00Z"
+            override fun now() = clock
             override fun navigate(path: String) {}
             override fun action(name: String) {}
             override fun translate(key: String, args: Map<String, String>) = key
@@ -136,6 +137,8 @@ class ImageDecodingTest {
         )
         try {
             app.attachmentLinks.getLinks("photo")
+            // 確かめてから AttachmentLinks.RECONFIRM_AFTER_MILLIS を過ぎた表示は、閲覧権限を確かめ直す。
+            clock = "2026-11-15T00:01:01Z"
             val displayed = CompletableDeferred<Unit>()
             val media = TimelineMedia("photo", "Photo", TimelineMediaKind.Image, attachmentId = "photo")
             val viewer = launch {
@@ -186,12 +189,13 @@ class ImageDecodingTest {
                 else -> respond("""{"download_url":"$url"}""")
             }
         })
+        var clock = "2026-11-15T00:00:00Z"
         val platform = object : Platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun readCache(key: String): String? = null
             override suspend fun writeCache(key: String, value: String) {}
             override fun uuid() = "preview"
-            override fun now() = "2026-11-15T00:00:00Z"
+            override fun now() = clock
             override fun navigate(path: String) {}
             override fun action(name: String) {}
             override fun translate(key: String, args: Map<String, String>) = key
@@ -219,6 +223,8 @@ class ImageDecodingTest {
         val key = "photo:original"
         try {
             app.attachmentLinks.getLinks("photo")
+            // 確かめてから AttachmentLinks.RECONFIRM_AFTER_MILLIS を過ぎた表示は、閲覧権限を確かめ直す。
+            clock = "2026-11-15T00:01:01Z"
             val pending = async {
                 assertFailsWith<ApiException> { app.imageBitmap(url, signedAttachment = true, cacheKey = key) }
             }
@@ -241,6 +247,74 @@ class ImageDecodingTest {
             assertSame(newBitmap, app.cachedImageBitmap(url, signedAttachment = true, cacheKey = key))
             assertSame(newBitmap, app.imageBitmap(url, signedAttachment = true, cacheKey = key))
             assertEquals(2, downloads)
+        } finally { app.close(); http.close() }
+    }
+
+    @Test
+    fun recentlyConfirmedAttachmentIsNotRecheckedOnRemountUntilTheWindowPasses() = runTest {
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).asImageBitmap()
+        var requests = 0
+        var clock = "2026-11-15T00:00:00Z"
+        var failNext = false
+        val http = HttpClient(MockEngine {
+            requests++
+            if (failNext) {
+                failNext = false
+                respond("{}", HttpStatusCode.ServiceUnavailable)
+            } else respond("""{"download_url":"https://storage.test/photo"}""")
+        })
+        val platform = object : Platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeCache(key: String, value: String) {}
+            override fun uuid() = "preview"
+            override fun now() = clock
+            override fun navigate(path: String) {}
+            override fun action(name: String) {}
+            override fun translate(key: String, args: Map<String, String>) = key
+            override fun time(timestamp: String) = timestamp
+            override fun day(timestamp: String) = timestamp
+            override suspend fun cachedAttachmentPreview(cacheKey: String) = byteArrayOf(1)
+            override suspend fun attachmentImage(url: String, cacheKey: String?, retry: Boolean) = byteArrayOf(2)
+            override fun imageFrames(bytes: ByteArray) = flow { emit(bitmap) }
+        }
+        val app = Session(
+            Repository(zoo.Config("https://zoo.test", "/api/shapes", "alice", false), platform,
+                http, backgroundScope, synchronize = false), backgroundScope, Environment(),
+        )
+        val media = TimelineMedia("photo", "Photo", TimelineMediaKind.Image, attachmentId = "photo")
+        try {
+            assertSame(bitmap, timelineImage(app, media, onCached = {}))
+            assertEquals(1, requests)
+            // スクロールで再マウントしても、確かめたばかりの添付には /url を呼ばない。
+            clock = "2026-11-15T00:00:30Z"
+            assertSame(bitmap, timelineImage(app, media, onCached = {}))
+            assertSame(bitmap, timelineImage(app, media, onCached = {}))
+            assertEquals(1, requests)
+            // 利用者の再試行は、必ず確かめ直す。
+            assertSame(bitmap, timelineImage(app, media, retry = true))
+            assertEquals(2, requests)
+            // 確かめてから 60 秒を過ぎたら、確かめ直す。
+            clock = "2026-11-15T00:01:31Z"
+            assertSame(bitmap, timelineImage(app, media, onCached = {}))
+            assertEquals(3, requests)
+            // オフラインでの再表示は、確認から 60 秒以内でも、再接続を待って確かめ直す。
+            clock = "2026-11-15T00:01:40Z"
+            app.env = app.env.copy(online = false)
+            val offline = async { timelineImage(app, media, onCached = {}) }
+            testScheduler.advanceUntilIdle()
+            assertEquals(3, requests)
+            app.env = app.env.copy(online = true)
+            Snapshot.sendApplyNotifications()
+            assertSame(bitmap, offline.await())
+            assertEquals(4, requests)
+            // 確認に失敗したら、前の成功を使い回さない。
+            failNext = true
+            assertNull(timelineImage(app, media, retry = true))
+            assertEquals(5, requests)
+            assertFalse(app.attachmentLinks.recentlyConfirmed("photo"))
+            assertSame(bitmap, timelineImage(app, media, onCached = {}))
+            assertEquals(6, requests)
         } finally { app.close(); http.close() }
     }
 

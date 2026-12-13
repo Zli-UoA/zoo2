@@ -228,6 +228,9 @@ internal class ConnectedScreenState(
      * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
+    /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
+    private val decryptedAttachments = zoo.DecryptedAttachmentCache()
+
     private fun openEncryptedAttachment(raw: String, preview: Boolean) {
         val encryption = platform.messageEncryption ?: return
         val info = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
@@ -243,7 +246,7 @@ internal class ConnectedScreenState(
         val pending = if (pdf) DocumentSource.Decrypting(name).also { documentPreview = it } else null
         val job = app.scope.launch {
             val bytes = try {
-                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info)
+                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
@@ -2816,16 +2819,22 @@ internal fun accountProfileUrl(issuer: String): String? = runCatching {
 
 internal fun attachmentViewerType(name: String, declared: String): String {
     val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
-    val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
+    // SVG・TIFF はアプリ内では描かず、対応する外部のビューアーへ正しい型で渡す。
+    val inferred = when (extension) {
+        "log" -> "text/plain"
+        "svg" -> "image/svg+xml"
+        "tif", "tiff" -> "image/tiff"
+        else -> attachmentType(name, "")
+    }
     val unknown = "application/octet-stream"
     if (inferred != unknown) return inferred ?: unknown
     val validated = attachmentType(name, declared) ?: return unknown
-    return validated.takeIf { it in extensionlessViewerTypes } ?: unknown
+    return (if (validated == "image/x-tiff") "image/tiff" else validated).takeIf { it in extensionlessViewerTypes } ?: unknown
 }
 
 private val extensionlessViewerTypes = setOf(
     "text/plain", "text/csv", "application/pdf",
-    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif", "image/tiff",
     "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
     "video/mp4", "video/webm", "video/quicktime",
 )
