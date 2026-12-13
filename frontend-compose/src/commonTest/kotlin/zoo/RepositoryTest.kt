@@ -1965,12 +1965,12 @@ class RepositoryTest {
         // 409 のたびに、サーバーは新しい handle を返す。古い handle のままだと、取り直しが「期限切れの handle」として扱われる。
         var handle = "h0"
         var handleCounter = 0
-        val secondSubsetStarted = CompletableDeferred<Unit>()
         // live の要求が来たら、この数だけ 409（must-refetch）で返す。待っている間に取り消された要求は数えない。
         val invalidations = kotlinx.coroutines.flow.MutableStateFlow(0)
-        val http =
-            HttpClient(
-                MockEngine { request ->
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
                     val p = request.url.parameters
                     requestLog += listOf("offset", "handle", "live", "live_sse", "cursor", "subset__where", "log")
                         .mapNotNull { k -> p[k]?.let { "$k=${it.take(24)}" } }.joinToString(",")
@@ -1980,10 +1980,7 @@ class RepositoryTest {
                             when (subsetCalls) {
                                 1 -> respond(snapshot(listOf(message(1))), headers = protocolHeaders(handle))
                                 // 1 回目の取り直し: 失敗させて、ジョブを再試行の待機に入れる。
-                                2 -> {
-                                    secondSubsetStarted.complete(Unit)
-                                    respond("{}", HttpStatusCode.BadRequest)
-                                }
+                                2 -> respond("{}", HttpStatusCode.BadRequest)
                                 else -> {
                                     // The replacement page belongs to the second generation. A timer retry
                                     // from the first generation must not serve the second snapshot early.
@@ -2008,32 +2005,32 @@ class RepositoryTest {
                             )
                     }
                 }
-            )
+            }
+        }
         val table =
             SyncedTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
-        // どこで止まったか分かるよう、段階ごとに待ち時間を区切る。
-        suspend fun <T> step(name: String, block: suspend () -> T): T =
-            try {
-                // 実時間で区切る。仮想時間で区切ると、別スレッドの応答を待つ間に、時計だけが進んで打ち切ってしまう。
-                withContext(Dispatchers.Default) { withTimeout(20_000) { block() } }
-            } catch (e: TimeoutCancellationException) {
-                fail("did not finish: $name (subsetCalls=$subsetCalls, invalidations=${invalidations.value}) requests=${requestLog.takeLast(25)} error=${table.error.value} pages=${table.pageStates.value} loading=${table.loading.value} rows=${table.rows.value.map { it.text("id") }}")
-            }
         try {
-            step("first page") { table.rows.first { rows -> rows.any { it.text("id") == "m001" } } }
+            runCurrent()
+            assertEquals(listOf("m001"), table.rows.value.map { it.text("id") })
             val initialGeneration = table.pageGeneration.value
             // must-refetch その 1: 取り直しの最初の取得が失敗して、再試行を待つ。
             invalidations.value = 1
-            step("second subset request") { secondSubsetStarted.await() }
+            runCurrent()
+            assertEquals(2, subsetCalls, requestLog.toString())
+            val firstRefetchGeneration = table.pageGeneration.value
+            assertTrue(firstRefetchGeneration > initialGeneration)
             // must-refetch その 2: 再試行を待つ古いジョブは取り消され、新しい取り直しが範囲を取り直す。
             invalidations.value = 1
-            step("rows after the second refetch") { table.rows.first { rows -> rows.any { it.text("id") == "m010" } } }
-            assertEquals(listOf("m010"), table.rows.value.map { it.text("id") })
-            assertTrue(table.pageGeneration.value > initialGeneration)
+            runCurrent()
+            assertEquals(listOf("m010"), table.rows.value.map { it.text("id") }, requestLog.toString())
+            assertTrue(table.pageGeneration.value > firstRefetchGeneration)
             assertTrue(table.pageStates.value.getValue(PageScope.Main).loaded)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(3, subsetCalls, requestLog.toString())
             // 取り直しが済んでいれば、loadOlder は待たずに終わる（古いジョブが解除できなくても、新しいジョブが解除する）。
-            val result = step("loadOlder after the refetch") { table.loadOlder(PageScope.Main) }
+            val result = withTimeout(1_000) { table.loadOlder(PageScope.Main) }
             assertFalse(result) // 50 件に満たないので、これより古いページはない。
         } finally {
             table.close()
