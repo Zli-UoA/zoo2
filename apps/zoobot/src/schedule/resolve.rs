@@ -160,24 +160,23 @@ fn clock(tm: TimeTok, outer: Option<DayPart>) -> Result<Clock, ScheduleError> {
             }
         }
         (Some(mer), part) => {
-            let consistent = match (mer, part) {
-                (_, None) => true,
-                (EnMeridiem::Am, Some(p)) => matches!(p, DayPart::Morning | DayPart::Am),
-                (EnMeridiem::Pm, Some(p)) => matches!(
-                    p,
-                    DayPart::Pm | DayPart::Noon | DayPart::Evening | DayPart::Night
-                ),
-            };
-            if !consistent {
-                return Err(InvalidTime);
-            }
-            match (mer, h) {
+            let hour = match (mer, h) {
                 (EnMeridiem::Am, 12) => 0,
                 (EnMeridiem::Am, 1..=11) => h,
                 (EnMeridiem::Pm, 12) => 12,
                 (EnMeridiem::Pm, 1..=11) => h + 12,
                 _ => return Err(InvalidTime),
+            };
+            // 24 時間表記にした時刻が、時間帯の範囲に入るか（「tonight at 1pm」「tonight at noon」は夜でない）。
+            // 範囲は、午前・午後なしで時間帯に時刻を付けたとき（下の表）と同じ。
+            // 午前は朝・午前だけと組み合わせる（「昼 11am」は今までどおり矛盾とする）。
+            let am_ok = |p: DayPart| matches!(p, DayPart::Morning | DayPart::Am);
+            if part.is_some_and(|p| {
+                !part_hours(p).contains(&hour) || (mer == EnMeridiem::Am && !am_ok(p))
+            }) {
+                return Err(InvalidTime);
             }
+            hour
         }
         (None, None) => match h {
             0..=23 => h,
@@ -219,6 +218,19 @@ fn clock(tm: TimeTok, outer: Option<DayPart>) -> Result<Clock, ScheduleError> {
         next_day: false,
         late_night,
     })
+}
+
+/// 時間帯の時刻（24 時間表記）の範囲。午前・午後を付けた時刻は、この範囲に入らなければ矛盾する指定。
+/// 夜・深夜の 0〜4 時（「tonight at 1am」）は、午前の時刻として別に扱う。
+fn part_hours(p: DayPart) -> std::ops::RangeInclusive<u32> {
+    match p {
+        DayPart::Am | DayPart::Morning => 0..=11,
+        DayPart::Pm => 12..=23,
+        DayPart::Noon => 11..=18,
+        DayPart::Evening => 13..=23,
+        DayPart::Night => 17..=23,
+        DayPart::LateNight => 22..=23,
+    }
 }
 
 fn default_time(part: Option<DayPart>) -> Time {
@@ -278,8 +290,13 @@ pub(super) fn resolve(spec: Spec, now: &Zoned) -> Result<Schedule, ScheduleError
         return recurrence(spec, r, now).map(Schedule::Repeat);
     }
     let at = once(spec, now)?;
-    let limit = add_days(now.date(), i64::from(MAX_DAYS_AHEAD))?;
-    if at.date() > limit {
+    // 基準日からの日数で比べる（基準日 + 上限の日付を作ると、暦の終わりの近くで作れずに失敗する）。
+    let days = now
+        .date()
+        .until(at.date())
+        .map_err(|_| ScheduleError::OutOfRange)?
+        .get_days();
+    if i64::from(days) > i64::from(MAX_DAYS_AHEAD) {
         return Err(ScheduleError::OutOfRange);
     }
     Ok(Schedule::Once(at))

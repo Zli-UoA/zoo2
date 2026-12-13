@@ -3009,9 +3009,11 @@ fn weekly_forms_with_specific_week_conflict() {
                         }
                         // 水曜の「monday this week」は過ぎた日。
                         Err(ScheduleError::InPast { .. }) if once => {}
-                        Err(_) if !once => {}
-                        // 曜日の列挙（「on mon and thu next week」）は 1 回の日付としては読まない。
-                        Err(ScheduleError::NotFound) if d.contains(" and ") => {}
+                        // 毎週の書き方（every・weekly on・every N weeks on・複数形）は、厳密に Conflict。
+                        Err(ScheduleError::Conflict) if !once => {}
+                        // 単数形の曜日の列挙を every などなしで書いたもの（「on mon and thu next week」）は、
+                        // 毎週でも 1 回でもない（文法上読まない）ので NotFound。
+                        Err(ScheduleError::NotFound) if once && d.contains(" and ") => {}
                         other => failures.push(format!("{input:?}: {other:?}")),
                     }
                 }
@@ -3417,4 +3419,112 @@ fn mai_weekday_is_weekly() {
             "ゴミ出し",
         ),
     ]);
+}
+
+// ---------------------------------------------------------------- coderabbit の指摘（時間帯・正午・上限・日付変更線）
+
+/// 午前・午後を付けた時刻も、時間帯の範囲と照合する。正午（noon・正午）は明示的な 12:00 で、夜と組み合わせない。
+#[test]
+fn meridiem_and_noon_agree_with_day_part() {
+    assert_err(&[
+        ("call tonight at 1pm", ScheduleError::InvalidTime),
+        ("call tonight at noon", ScheduleError::InvalidTime),
+        ("call this evening at 9am", ScheduleError::InvalidTime),
+        ("電話 今夜 正午", ScheduleError::InvalidTime),
+        ("電話 夕方 正午", ScheduleError::InvalidTime),
+        ("call tonight at 3pm", ScheduleError::InvalidTime),
+    ]);
+    assert_once(&[
+        ("call tonight at 9pm", "2026-12-16 21:00", "call"),
+        ("call tonight at 1am", "2026-12-17 01:00", "call"),
+        ("call tonight at 12", "2026-12-17 00:00", "call"),
+        ("call tonight at midnight", "2026-12-17 00:00", "call"),
+        ("call at noon", "2026-12-16 12:00", "call"),
+        ("call tomorrow at noon", "2026-12-17 12:00", "call"),
+        ("電話 明日 正午", "2026-12-17 12:00", "電話"),
+        ("call this evening at 6pm", "2026-12-16 18:00", "call"),
+    ]);
+    // 時間帯 × 午前・午後の時刻の総当たり: 受理するなら、その時刻は時間帯の範囲（夜の午前は 0〜4 時）。
+    let mut failures = Vec::new();
+    for (part, range) in [
+        ("this morning", 0..=11),
+        ("this evening", 13..=23),
+        ("tonight", 17..=23),
+    ] {
+        for h in 1..=12 {
+            for mer in ["am", "pm"] {
+                let input = format!("call {part} at {h}{mer}");
+                if let Ok(x) = p(&input) {
+                    let hour = x.schedule.first().hour() as u32;
+                    let late = part == "tonight" && mer == "am" && (hour <= 4);
+                    if !range.contains(&hour) && !late {
+                        failures.push(format!("{input:?}: {x:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 上限（3660 日先）は基準日からの日数で比べる。暦の終わりの近くでも、近い日付は受け付ける。
+#[test]
+fn day_limit_near_the_end_of_the_calendar() {
+    assert_once_at(
+        "9998-01-01T10:00:00+00:00[UTC]",
+        &[("call tomorrow", "9998-01-02 09:00", "call")],
+    );
+    assert_err(&[("call 3661日後", ScheduleError::OutOfRange)]);
+    assert_once(&[("call 3660日後", "2036-12-23 09:00", "call")]);
+}
+
+/// Pacific/Apia では 2011-12-30 が丸ごと無い（日付変更線の移動）。その日の回は 12-31 9:00 にずれる。
+/// 隔日の周期は補正前の日付で数え、ずれた回も次回の候補にする。
+#[test]
+fn apia_missing_day() {
+    let tz = TimeZone::get("Pacific/Apia").unwrap();
+    let nine = jiff::civil::time(9, 0, 0, 0);
+    let at = |y: i16, m: i8, d: i8| rule::at(&tz, jiff::civil::date(y, m, d), nine).unwrap();
+    let fmt_all = |v: Vec<Zoned>| v.iter().map(fmt).collect::<Vec<_>>();
+    // 12-28 起点の隔日: 12-30 の回は 12-31 9:00。
+    let r = Recurrence::new(Rule::Days { every: 2 }, Some(nine), at(2011, 12, 28)).unwrap();
+    assert_eq!(
+        fmt_all(r.upcoming(4)),
+        [
+            "2011-12-28 09:00",
+            "2011-12-31 09:00",
+            "2012-01-01 09:00",
+            "2012-01-03 09:00"
+        ]
+    );
+    // 12-31 8:00 の次は、ずれた 12-30 の回（12-31 9:00）。
+    let before = jiff::civil::date(2011, 12, 31)
+        .at(8, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    assert_eq!(
+        r.next_after(before.timestamp()).map(|z| fmt(&z)).as_deref(),
+        Some("2011-12-31 09:00")
+    );
+    // 12-29 10:00 に「隔日 9時」: 最初の回は 12-30 の回（12-31 9:00）で、周期は 12-30 から数える。
+    let now = jiff::civil::date(2011, 12, 29)
+        .at(10, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    let parsed = parse_parts("水やり 隔日 9時", now.timestamp(), &tz).unwrap();
+    assert_eq!(
+        fmt_all(parsed.schedule.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-01 09:00", "2012-01-03 09:00"]
+    );
+    // 保存した値から作り直しても同じ。
+    let Schedule::Repeat(r) = parsed.schedule else {
+        panic!()
+    };
+    let again = Recurrence::new(r.rule, r.time, r.first.clone()).unwrap();
+    assert_eq!(fmt_all(again.upcoming(3)), fmt_all(r.upcoming(3)));
 }

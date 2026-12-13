@@ -311,11 +311,12 @@ fn ja_words(t: &Text, i: usize) -> Option<Match> {
         ),
         (
             "正午",
+            // 明示的な正午（午後 12 時）。時間帯と矛盾すればエラー（「今夜 正午」）。
             &[Tok::Time(TimeTok {
                 hour: 12,
                 minute: 0,
                 part: None,
-                en: None,
+                en: Some(EnMeridiem::Pm),
             })],
         ),
         (
@@ -1143,12 +1144,13 @@ fn en_clock(t: &Text, i: usize) -> Option<(TimeTok, usize)> {
         None => (false, i),
     };
     if let Some(e) = t.word_any(j, &["noon"]) {
+        // 明示的な正午（12pm）。夜の「12」のように翌日 0 時にしない（「tonight at noon」はエラー）。
         return Some((
             TimeTok {
                 hour: 12,
                 minute: 0,
                 part: None,
-                en: None,
+                en: Some(EnMeridiem::Pm),
             },
             e,
         ));

@@ -170,8 +170,11 @@ impl Recurrence {
             }
             _ => {
                 let time = self.time?;
-                let anchor = self.first.date();
-                let mut d = after.to_zoned(tz.clone()).date().max(anchor);
+                let anchor = self.anchor(time);
+                // 前の日の回が、存在しない時刻の補正で日付をまたいで後ろへずれることがある（Pacific/Apia の
+                // 2011-12-30 は丸ごと無く、その日の 9:00 は 12-31 9:00 になる）。1 日前から探す。
+                let from = after.to_zoned(tz.clone()).date();
+                let mut d = from.yesterday().unwrap_or(from).max(anchor);
                 for _ in 0..SEARCH_DAYS {
                     if matches(self.rule, d, Some(anchor)) {
                         let z = at(&tz, d, time)?;
@@ -184,6 +187,23 @@ impl Recurrence {
                 None
             }
         }
+    }
+
+    /// 周期（N 日・N 週ごと）の起点の日付（規則の上の日付）。
+    ///
+    /// 最初の回が、存在しない日付の補正で翌日にずれていれば（Pacific/Apia の 2011-12-30 9:00 は 12-31 9:00）、
+    /// 補正前の日付を起点にする。解析は規則に合う最も早い日を最初の回にするので、同じ時刻になる前の日が規則に
+    /// 合えば、それを起点とする。
+    fn anchor(&self, time: Time) -> Date {
+        let d = self.first.date();
+        d.yesterday()
+            .ok()
+            .filter(|&p| {
+                matches(self.rule, p, None)
+                    && at(self.time_zone(), p, time)
+                        .is_some_and(|z| z.timestamp() == self.first.timestamp())
+            })
+            .unwrap_or(d)
     }
 
     /// 最初の回を含め、先頭から `n` 回分（確認の表示に使う）。
