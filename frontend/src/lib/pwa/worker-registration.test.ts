@@ -179,3 +179,92 @@ it("uses a proven cached shell without fetching deployed HTML and rejects a diff
   expect(await canOpenCachedShell()).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+function stubWorkingShellKey(value: string | null) {
+  vi.stubGlobal("sessionStorage", {
+    getItem: () => value,
+    setItem: () => {},
+    removeItem: () => {},
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  });
+}
+
+it("can start without a worker when there is no registration or working shell", async () => {
+  stubWorkingShellKey(null);
+  vi.stubGlobal("navigator", {
+    serviceWorker: { controller: null, getRegistration: vi.fn(async () => undefined) },
+  });
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  expect(await canStartWithoutWorker()).toBe(true);
+});
+
+it("can start without a worker when the registration has no worker in any state", async () => {
+  stubWorkingShellKey(null);
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      controller: null,
+      getRegistration: vi.fn(async () => ({ active: null, installing: null, waiting: null })),
+    },
+  });
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  expect(await canStartWithoutWorker()).toBe(true);
+});
+
+it("cannot start without a worker when a registration exists without a controller", async () => {
+  stubWorkingShellKey(null);
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      // A hard reload can leave a registration without a controller.
+      controller: null,
+      getRegistration: vi.fn(async () => ({ active: {}, installing: null, waiting: null })),
+    },
+  });
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  expect(await canStartWithoutWorker()).toBe(false);
+});
+
+it("cannot start without a worker when a working shell key is saved", async () => {
+  stubWorkingShellKey("saved-shell");
+  vi.stubGlobal("navigator", {
+    serviceWorker: { controller: null, getRegistration: vi.fn(async () => undefined) },
+  });
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  expect(await canStartWithoutWorker()).toBe(false);
+});
+
+it("cannot start without a worker when getRegistration fails", async () => {
+  stubWorkingShellKey(null);
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      controller: null,
+      getRegistration: vi.fn(async () => {
+        throw new Error("denied");
+      }),
+    },
+  });
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  expect(await canStartWithoutWorker()).toBe(false);
+});
+
+it("can start without a worker when service workers are unavailable", async () => {
+  stubWorkingShellKey("saved-shell");
+  const { canStartWithoutWorker } = await import("./worker-registration");
+  vi.stubGlobal("window", { isSecureContext: false, location: { origin } });
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      controller: null,
+      getRegistration: vi.fn(async () => {
+        throw new Error("must not be called");
+      }),
+    },
+  });
+  expect(await canStartWithoutWorker()).toBe(true);
+
+  vi.stubGlobal("window", { isSecureContext: true, location: { origin } });
+  vi.stubGlobal("navigator", {});
+  expect(await canStartWithoutWorker()).toBe(true);
+});

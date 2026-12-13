@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   online: true,
   ensureLoaded: vi.fn(async () => {}),
   canOpenCachedShell: vi.fn(async () => false),
+  canStartWithoutWorker: vi.fn(async () => false),
   prepare: vi.fn(async () => {}),
   reload: vi.fn(async () => false),
   open: vi.fn(async () => ({ persistence: {} })),
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/pwa/worker-registration", () => ({
   canOpenCachedShell: mocks.canOpenCachedShell,
+  canStartWithoutWorker: mocks.canStartWithoutWorker,
   currentShellKey: () => null,
   rememberWorkingShell: () => {},
   prepareOfflineWorker: mocks.prepare,
@@ -81,6 +83,8 @@ beforeEach(() => {
   mocks.remove.mockResolvedValue(undefined);
   mocks.canOpenCachedShell.mockReset();
   mocks.canOpenCachedShell.mockResolvedValue(false);
+  mocks.canStartWithoutWorker.mockReset();
+  mocks.canStartWithoutWorker.mockResolvedValue(false);
   mocks.prepare.mockReset();
   mocks.prepare.mockResolvedValue(undefined);
   mocks.reload.mockReset();
@@ -102,6 +106,22 @@ it("waits for the updated document instead of opening SQLite from a stale shell"
   expect(mocks.reload).toHaveBeenCalled();
   expect(mocks.open).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "App" })).toBeNull();
+});
+
+it("opens OPFS without waiting for the Service Worker on a first visit", async () => {
+  mocks.canStartWithoutWorker.mockResolvedValue(true);
+  // SW の準備が完了しない間も、OPFS を開いて子要素を出す。
+  mocks.prepare.mockImplementation(() => new Promise(() => {}));
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "App" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("dev-dev");
+  // 準備はバックグラウンドで始まり、完了を待たずに reload 確認へは進まない。
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
 });
 
 it("does not reload after a background deployment when retrying or changing namespace", async () => {

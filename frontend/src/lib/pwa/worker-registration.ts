@@ -54,6 +54,25 @@ function readWorkingShellKey(): string | null {
 }
 
 /**
+ * 初回訪問かどうかを判定する。登録も作業シェルの控えも無い場合だけ、
+ * Service Worker のインストールを待たずに OPFS を開いてよい。
+ * 登録済み・更新あり・控えありの場合は、従来どおり準備の完了を待つ
+ * （controller が一時的に外れたハード再読み込みを初回訪問と誤認しないため）。
+ */
+export async function canStartWithoutWorker(): Promise<boolean> {
+  if (!window.isSecureContext || !("serviceWorker" in navigator)) return true;
+  if (readWorkingShellKey()) return false;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    return (
+      !registration || (!registration.active && !registration.installing && !registration.waiting)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The cached build and controlling worker previously opened SQLite.
  * The identity survives tab/process restarts in localStorage, but it is only a
  * hint: the entry and completeness checks below still decide, and a deploy

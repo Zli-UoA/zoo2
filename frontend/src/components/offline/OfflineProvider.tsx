@@ -44,6 +44,7 @@ import {
 import { markStartup } from "../../lib/pwa/startup-marks";
 import {
   canOpenCachedShell,
+  canStartWithoutWorker,
   currentShellKey,
   prepareOfflineWorker,
   reloadIfShellUpdated,
@@ -115,7 +116,9 @@ export function OfflineProvider({
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
   const pendingDeletion = useRef<Promise<void> | null>(null);
-  const startupShell = useRef<Promise<"cached" | "ready" | "reloading"> | null>(null);
+  const startupShell = useRef<Promise<"cached" | "first-visit" | "ready" | "reloading"> | null>(
+    null,
+  );
 
   // On a first visit, prepare the current worker in parallel with authentication.
   useEffect(() => {
@@ -124,6 +127,9 @@ export function OfflineProvider({
         markStartup("shellCheck");
         return "cached";
       }
+      // 初回訪問だけ SW インストールを待たず OPFS の準備を先に始める。
+      // 登録済み・更新あり・working-shell 控えありは従来どおり待つ。
+      if (await canStartWithoutWorker()) return "first-visit";
       return (await prepareUpdatedShell()) ? "reloading" : "ready";
     });
   }, []);
@@ -215,8 +221,12 @@ export function OfflineProvider({
         persistenceStatus =
           error instanceof OfflinePersistenceUnavailableError ? "unavailable" : "error";
       }
-      if (shell === "cached" && startupShell.current === initialShell) {
+      if (
+        (shell === "cached" || shell === "first-visit") &&
+        startupShell.current === initialShell
+      ) {
         // A compatible cached worker can open OPFS without waiting for the deployed HTML.
+        // 初回訪問も同様に、OPFS を開いた後に SW の準備をバックグラウンドで行う。
         startupShell.current = Promise.resolve("ready");
         void prepareOfflineWorker()
           .catch(() => {})
@@ -224,7 +234,11 @@ export function OfflineProvider({
             markStartup("swReady");
             // If the background update activated a newer shell, reload onto
             // it instead of running the old document on purged assets.
-            await reloadIfShellUpdated();
+            const reloading = await reloadIfShellUpdated();
+            // リロードしない場合だけ作業シェルを控える。初回訪問では制御が
+            // まだ無く OPFS を開いた時点では控えられなかったため、ここで
+            // 控えて2回目以降の起動を cached 経路に入れる。
+            if (!reloading) rememberWorkingShell(currentShellKey());
           });
       }
       markStartup("dbOpen");
