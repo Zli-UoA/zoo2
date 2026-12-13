@@ -367,13 +367,27 @@ function inlineCidImages(
   };
   // Skip comments and quoted CSS strings that are outside url().
   const cssUrl =
-    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*(["']?)\s*)cid:([^"')\s]+)(\s*\2\s*\))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
+    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*)(?:(["'])(\s*)cid:([^"')\s]+)(\s*\2)|cid:([^"')\s]+))(\s*\))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
   const inCss = (css: string) =>
-    css.replace(cssUrl, (match, prefix?: string, _quote?: string, id?: string, suffix?: string) => {
-      if (!prefix || !id || !suffix || exceeded) return match;
-      const url = lookup(id);
-      return url ? `${prefix}${url}${suffix}` : match;
-    });
+    css.replace(
+      cssUrl,
+      (
+        match,
+        prefix?: string,
+        quote?: string,
+        leadingSpace?: string,
+        quotedId?: string,
+        closeQuote?: string,
+        unquotedId?: string,
+        closeParen?: string,
+      ) => {
+        const id = quotedId ?? unquotedId;
+        if (!prefix || !id || !closeParen || exceeded) return match;
+        const url = lookup(id);
+        if (!url) return match;
+        return `${prefix}${quote ?? ""}${leadingSpace ?? ""}${url}${closeQuote ?? ""}${closeParen}`;
+      },
+    );
   const attribute = (_: string, space: string, name: string, eq: string, raw: string) => {
     const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
     const value = quote ? raw.slice(1, -1) : raw;

@@ -461,6 +461,14 @@ it("inlines consecutive quoted CSS urls without treating their quotes as a strin
   expect(html).toContain(`content: 'url("cid:figure")'`);
 });
 
+it("skips an unclosed unquoted CSS url and still inlines the next valid url", async () => {
+  const unfinished = `url(cid:figure${" ".repeat(8_000)};`;
+  const body = `<html><style>.a { background: ${unfinished} } .b { background: url(cid:figure ) }</style></html>`;
+  const { html } = await parseMailWithCidImage(body);
+  expect(html).toContain(unfinished);
+  expect(html).toContain("url(data:image/png;base64,iVBORw0KGgo= )");
+});
+
 async function parseMailWithCidImage(body: string) {
   const eml = [
     "Subject: s",
