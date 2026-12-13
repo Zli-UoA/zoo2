@@ -265,6 +265,8 @@ it.each([
   "<html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
+  "<!DOCTYPE html> <head> <body> の役割を説明してください。",
+  "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
   '<html> 属性値に <p title="</html>"> と記載',
   "<html> コメント内に <!-- </html>",
   "<!-- example --> ここに <!doctype html><html><body>説明</body></html> を追加してください",
@@ -276,6 +278,8 @@ it.each([
 
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
+  ["<!doctype html><title>通知</title><p>更新しました", "通知更新しました"],
+  ["<!doctype html><title>通知</title><body>更新しました", "通知更新しました"],
   [
     "<!-- generated -->\n \t<!-- mail -->\n<!DOCTYPE html><html><body>通知</body></html><!-- end -->",
     "通知",

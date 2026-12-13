@@ -105,13 +105,16 @@ function isHtmlDocument(text: string) {
   if (!first || body.slice(prefixEnd, first.index).trim() !== "") return false;
 
   const root = first[2]?.toLowerCase();
-  if (root !== "html" && !/^!doctype\s+html$/i.test(root ?? "")) return false;
+  const hasDoctype = /^!doctype\s+html$/i.test(root ?? "");
+  if (root !== "html" && !hasDoctype) return false;
 
   const openedTags = new Set(root === "html" ? [root] : []);
   let previousEnd = first.index + first[0].length;
   let precedingTagsOnly = true;
   let hasLeadingElement = false;
   let hasDocumentEnd = false;
+  let hasPairedElement = false;
+  let hasOptionalEndTag = false;
   for (const token of tokens) {
     const gapIsWhitespace = body.slice(previousEnd, token.index).trim() === "";
     precedingTagsOnly &&= gapIsWhitespace;
@@ -122,18 +125,27 @@ function isHtmlDocument(text: string) {
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    hasOptionalEndTag = false;
     if (tag.startsWith("/")) {
       const opened = openedTags.has(tag.slice(1));
       hasDocumentEnd = opened && (tag === "/html" || hasLeadingElement);
+      hasPairedElement ||= hasDocumentEnd;
     } else {
       if (tag) openedTags.add(tag);
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
+      // A doctype and an earlier matching end tag establish the document structure
+      // even when the last element's closing tag is omitted.
+      hasOptionalEndTag =
+        hasDoctype &&
+        hasPairedElement &&
+        gapIsWhitespace &&
+        /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
       // An image-only document can end with a void element and omit its wrapper end tags.
       hasDocumentEnd =
         precedingTagsOnly && tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
     }
   }
-  return hasDocumentEnd && body.slice(previousEnd).trim() === "";
+  return hasOptionalEndTag || (hasDocumentEnd && body.slice(previousEnd).trim() === "");
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };
