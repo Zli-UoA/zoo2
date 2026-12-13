@@ -124,6 +124,12 @@ pub struct Recurrence {
     /// 壁時計の時刻。`Interval` では `None`。
     pub time: Option<Time>,
     pub first: Zoned,
+    /// 周期（N 日・N 週ごと）の起点: 最初の回の、規則の上の日付（補正前の日付）。
+    ///
+    /// 普通は `first.date()` と同じ。存在しない日付の補正で最初の回が翌日にずれたとき（Pacific/Apia の
+    /// 2011-12-30 は丸ごと無く、その日の 9:00 は 12-31 9:00）だけ違う。補正後の `first` だけでは、
+    /// 12-30 の回がずれたのか、12-31 の回なのかを区別できないので、解析で選んだ日付を持つ。
+    pub(super) anchor: Date,
 }
 
 /// 次回を探す日数の上限。最も間が空く規則（52 週ごと・365 日ごと）でも、この範囲に次回がある。
@@ -132,12 +138,48 @@ const SEARCH_DAYS: i32 = 800;
 impl Recurrence {
     /// 保存した値から作り直す。規則の値が解析で受け付ける範囲の外（`Rule::validate`）か、
     /// 時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）ときはエラー。
+    ///
+    /// 周期の起点は `first.date()` とする。最初の回が補正で翌日にずれていた可能性があるときは、
+    /// 解析時の `anchor()` を保存して [`Recurrence::with_anchor`] で作り直す。
     pub fn new(rule: Rule, time: Option<Time>, first: Zoned) -> Result<Self, ScheduleError> {
+        let anchor = first.date();
+        Self::with_anchor(rule, time, first, anchor)
+    }
+
+    /// 保存した値と周期の起点（`anchor()`）から作り直す。`new` の検査に加え、起点が `first.date()` と違うのに、
+    /// 起点の日の回が補正で `first` にずれたものでない（起点が `first` より後か、規則に合わないか、起点の日の
+    /// 時刻を解決しても `first` にならない）ときは `InvalidDate`。
+    pub fn with_anchor(
+        rule: Rule,
+        time: Option<Time>,
+        first: Zoned,
+        anchor: Date,
+    ) -> Result<Self, ScheduleError> {
         rule.validate()?;
         if matches!(rule, Rule::Interval { .. }) != time.is_none() {
             return Err(ScheduleError::InvalidTime);
         }
-        Ok(Self { rule, time, first })
+        // 起点が `first.date()` と違うのは、起点の日の回が補正で `first` にずれたときだけ。
+        let shifted = |time: Time| {
+            anchor < first.date()
+                && matches(rule, anchor, None)
+                && at(first.time_zone(), anchor, time)
+                    .is_some_and(|z| z.timestamp() == first.timestamp())
+        };
+        if anchor != first.date() && !time.is_some_and(shifted) {
+            return Err(ScheduleError::InvalidDate);
+        }
+        Ok(Self {
+            rule,
+            time,
+            first,
+            anchor,
+        })
+    }
+
+    /// 周期の起点（最初の回の、規則の上の日付）。保存して [`Recurrence::with_anchor`] に渡す。
+    pub fn anchor(&self) -> Date {
+        self.anchor
     }
 
     pub fn time_zone(&self) -> &TimeZone {
@@ -170,8 +212,11 @@ impl Recurrence {
             }
             _ => {
                 let time = self.time?;
-                let anchor = self.first.date();
-                let mut d = after.to_zoned(tz.clone()).date().max(anchor);
+                let anchor = self.anchor;
+                // 前の日の回が、存在しない時刻の補正で日付をまたいで後ろへずれることがある（Pacific/Apia の
+                // 2011-12-30 は丸ごと無く、その日の 9:00 は 12-31 9:00 になる）。1 日前から探す。
+                let from = after.to_zoned(tz.clone()).date();
+                let mut d = from.yesterday().unwrap_or(from).max(anchor);
                 for _ in 0..SEARCH_DAYS {
                     if matches(self.rule, d, Some(anchor)) {
                         let z = at(&tz, d, time)?;

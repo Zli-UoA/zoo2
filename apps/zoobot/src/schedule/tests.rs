@@ -1545,6 +1545,7 @@ fn invalid_rules_do_not_panic() {
             rule,
             time,
             first: first.clone(),
+            anchor: first.date(),
         };
         assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
     }
@@ -1724,6 +1725,7 @@ fn recurrence_new_applies_parse_limits() {
             rule,
             time,
             first: first.clone(),
+            anchor: first.date(),
         };
         assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
     }
@@ -3009,9 +3011,11 @@ fn weekly_forms_with_specific_week_conflict() {
                         }
                         // 水曜の「monday this week」は過ぎた日。
                         Err(ScheduleError::InPast { .. }) if once => {}
-                        Err(_) if !once => {}
-                        // 曜日の列挙（「on mon and thu next week」）は 1 回の日付としては読まない。
-                        Err(ScheduleError::NotFound) if d.contains(" and ") => {}
+                        // 毎週の書き方（every・weekly on・every N weeks on・複数形）は、厳密に Conflict。
+                        Err(ScheduleError::Conflict) if !once => {}
+                        // 単数形の曜日の列挙を every などなしで書いたもの（「on mon and thu next week」）は、
+                        // 毎週でも 1 回でもない（文法上読まない）ので NotFound。
+                        Err(ScheduleError::NotFound) if once && d.contains(" and ") => {}
                         other => failures.push(format!("{input:?}: {other:?}")),
                     }
                 }
@@ -3159,6 +3163,513 @@ fn repeat_range_with_any_spacing() {
                     let after = format!("水やり {r}{s2}{d}{s1}まで");
                     if p(&after) != Err(u.clone()) {
                         failures.push(format!("{after:?}: {:?}", p(&after)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------- 月の指定（毎月か、今月・来月の 1 回か）
+
+/// 月の指定は、`every` `each` `monthly`・「毎月」を明示したときだけ毎月の繰り返し。`the month` `this month`
+/// `next month`・「今月」「来月」「月末」は 1 回の日付（同じ月末・同じ日を、書き方で繰り返しと 1 回に分けない）。
+#[test]
+fn month_phrases_once_or_monthly() {
+    enum Want {
+        Once(&'static str),
+        Repeat(Rule, &'static str),
+        Fails(ScheduleError),
+    }
+    use Want::*;
+    let last = Rule::MonthLast;
+    let day25 = Rule::MonthDay { day: 25 };
+    let cases: Vec<(&str, Want)> = vec![
+        // 月末・1 回
+        ("at the end of the month", Once("2026-12-31")),
+        ("end of the month", Once("2026-12-31")),
+        ("end of month", Once("2026-12-31")),
+        ("on the last day of the month", Once("2026-12-31")),
+        ("the last day of the month", Once("2026-12-31")),
+        ("last day of this month", Once("2026-12-31")),
+        ("at the end of this month", Once("2026-12-31")),
+        ("on the last day of next month", Once("2027-01-31")),
+        ("at the end of next month", Once("2027-01-31")),
+        ("end of next month", Once("2027-01-31")),
+        ("月末", Once("2026-12-31")),
+        ("今月末", Once("2026-12-31")),
+        ("来月末", Once("2027-01-31")),
+        // 月末・毎月
+        ("on the last day of every month", Repeat(last, "2026-12-31")),
+        ("the last day of each month", Repeat(last, "2026-12-31")),
+        ("at the end of every month", Repeat(last, "2026-12-31")),
+        ("end of each month", Repeat(last, "2026-12-31")),
+        ("every month on the last day", Repeat(last, "2026-12-31")),
+        ("each month on the last day", Repeat(last, "2026-12-31")),
+        ("monthly on the last day", Repeat(last, "2026-12-31")),
+        ("毎月末", Repeat(last, "2026-12-31")),
+        // 日・1 回
+        ("on the 25th of the month", Once("2026-12-25")),
+        ("the 25th of this month", Once("2026-12-25")),
+        ("on the 25th of next month", Once("2027-01-25")),
+        ("the 25th", Once("2026-12-25")),
+        ("今月25日", Once("2026-12-25")),
+        ("来月25日", Once("2027-01-25")),
+        // 日・毎月
+        ("on the 25th of every month", Repeat(day25, "2026-12-25")),
+        ("the 25th of each month", Repeat(day25, "2026-12-25")),
+        ("the 25th every month", Repeat(day25, "2026-12-25")),
+        ("every month on the 25th", Repeat(day25, "2026-12-25")),
+        ("each month on the 25th", Repeat(day25, "2026-12-25")),
+        ("monthly on the 25th", Repeat(day25, "2026-12-25")),
+        ("every 25th", Repeat(day25, "2026-12-25")),
+        ("毎月25日", Repeat(day25, "2026-12-25")),
+        // 過ぎた日（今月 15 日）は 1 回の日付として過ぎている
+        (
+            "the 15th of the month",
+            Fails(ScheduleError::InPast {
+                at: zoned("2026-12-15T09:00:00+09:00[Asia/Tokyo]"),
+            }),
+        ),
+        // 第 N 曜日は、どの月の指定でも対応しない
+        (
+            "the 2nd tuesday of the month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of next month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of every month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+        (
+            "the 2nd tuesday of each month",
+            Fails(ScheduleError::Unsupported(Unsupported::NthWeekday)),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (phrase, want) in &cases {
+        for (prefix, tail, time) in [
+            ("submit report ", "", "09:00"),
+            ("submit report ", " at 5pm", "17:00"),
+            ("submit  report  ", "  at  5pm", "17:00"),
+        ] {
+            // 日本語の語に英語の時刻は付けない。
+            let tail = if !phrase.is_ascii() && !tail.is_empty() {
+                " 17時"
+            } else {
+                tail
+            };
+            let input = format!("{prefix}{phrase}{tail}");
+            let got = p(&input);
+            let ok = match (want, &got) {
+                (Once(d), Ok(x)) => {
+                    matches!(x.schedule, Schedule::Once(_))
+                        && fmt(x.schedule.first()) == format!("{d} {time}")
+                }
+                (Repeat(rule, d), Ok(x)) => matches!(&x.schedule, Schedule::Repeat(r)
+                    if r.rule == *rule && fmt(&r.first) == format!("{d} {time}")),
+                (Fails(ScheduleError::InPast { .. }), Err(ScheduleError::InPast { .. })) => true,
+                (Fails(e), Err(g)) => e == g,
+                _ => false,
+            };
+            let body_ok = got.as_ref().map_or(true, |x| {
+                x.message.split_whitespace().collect::<Vec<_>>() == ["submit", "report"]
+            });
+            if !ok || !body_ok {
+                failures.push(format!("{input:?}: {got:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+// ---------------------------------------------------------------- 文書の表と実装の突き合わせ
+
+/// `docs/schedule.md` の「対応する書式」の表に載っている書き方（表の 1・2 列目のコード）は、すべて日時として
+/// 読める（`NotFound` にならず、予定になるなら本文は日時を除いた部分だけ）。文書にあって実装に無い書き方を残さない。
+#[test]
+fn documented_formats_are_implemented() {
+    let doc = include_str!("../../docs/schedule.md");
+    let start = doc.find("## 対応する書式").unwrap();
+    let end = doc[start..].find("## DST").unwrap() + start;
+    // 表のコードのうち、入力の例ではないもの（語の一部・エラー名）。
+    let not_inputs = ["ヶ月", "カ月", "Conflict"];
+    let mut examples = Vec::new();
+    for row in doc[start..end]
+        .lines()
+        .filter(|l| l.starts_with('|') && !l.starts_with("| ---"))
+    {
+        for cell in row.trim_matches('|').split('|').take(2) {
+            for (k, code) in cell.split('`').enumerate() {
+                if k % 2 == 1 && !not_inputs.contains(&code) {
+                    examples.push(code.to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        examples.len() > 150,
+        "表の例が少なすぎる: {}",
+        examples.len()
+    );
+    let mut failures = Vec::new();
+    for x in &examples {
+        let input = format!("本文 {x}");
+        match p(&input) {
+            Err(ScheduleError::NotFound) => failures.push(format!("{input:?}: NotFound")),
+            Ok(parsed) if parsed.message != "本文" => {
+                failures.push(format!("{input:?}: {parsed:?}"))
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 英語の `each` は `every` と同じ（同じ規則・同じ最初の回）。`each other` は 1 つおきにしない。
+#[test]
+fn each_reads_as_every() {
+    let forms = [
+        "every day",
+        "every morning",
+        "every evening",
+        "every night",
+        "every weekday",
+        "every week",
+        "every hour",
+        "every month",
+        "every year",
+        "every monday",
+        "every mon, wed and fri",
+        "every 3 days",
+        "every 2 hours",
+        "every 30 minutes",
+        "every 2 weeks on monday",
+        "every week on friday",
+        "every month on the 15th",
+        "every month on the last day",
+        "every 15th",
+        "on the 1st of every month",
+        "the last day of every month",
+        "at the end of every month",
+        "every day at 9am",
+        "every monday at 9am",
+        "every 2nd tuesday",
+        "every day until friday",
+        "every monday next week",
+    ];
+    let mut failures = Vec::new();
+    for f in forms {
+        let each = f.replace("every", "each");
+        let a = p(&format!("本文 {f}"));
+        let b = p(&format!("本文 {each}"));
+        if a != b || a == Err(ScheduleError::NotFound) {
+            failures.push(format!("{each:?}: {b:?} / {f:?}: {a:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_err(&[
+        ("本文 each other day", ScheduleError::NotFound),
+        ("本文 each other week on monday", ScheduleError::NotFound),
+    ]);
+}
+
+/// 「毎」+ 曜日（「毎月曜」「毎日曜日」）は毎週その曜日（「毎月」「毎日」と読まない）。
+#[test]
+fn mai_weekday_is_weekly() {
+    use Weekday::*;
+    assert_repeat(&[
+        (
+            "ゴミ出し 毎月曜",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00", "2026-12-28 09:00"],
+            "ゴミ出し",
+        ),
+        (
+            "ゴミ出し 毎日曜日 8時",
+            weekly(1, &[Sunday]),
+            &["2026-12-20 08:00", "2026-12-27 08:00"],
+            "ゴミ出し",
+        ),
+        (
+            "ゴミ出し 毎月曜と木曜",
+            weekly(1, &[Monday, Thursday]),
+            &["2026-12-17 09:00", "2026-12-21 09:00"],
+            "ゴミ出し",
+        ),
+    ]);
+}
+
+// ---------------------------------------------------------------- coderabbit の指摘（時間帯・正午・上限・日付変更線）
+
+/// 午前・午後を付けた時刻も、時間帯の範囲と照合する。正午（noon・正午）は明示的な 12:00 で、夜と組み合わせない。
+#[test]
+fn meridiem_and_noon_agree_with_day_part() {
+    assert_err(&[
+        ("call tonight at 1pm", ScheduleError::InvalidTime),
+        ("call tonight at noon", ScheduleError::InvalidTime),
+        ("call this evening at 9am", ScheduleError::InvalidTime),
+        ("電話 今夜 正午", ScheduleError::InvalidTime),
+        ("電話 夕方 正午", ScheduleError::InvalidTime),
+        ("call tonight at 3pm", ScheduleError::InvalidTime),
+    ]);
+    assert_once(&[
+        ("call tonight at 9pm", "2026-12-16 21:00", "call"),
+        ("call tonight at 1am", "2026-12-17 01:00", "call"),
+        ("call tonight at 12", "2026-12-17 00:00", "call"),
+        ("call tonight at midnight", "2026-12-17 00:00", "call"),
+        ("call at noon", "2026-12-16 12:00", "call"),
+        ("call tomorrow at noon", "2026-12-17 12:00", "call"),
+        ("電話 明日 正午", "2026-12-17 12:00", "電話"),
+        ("call this evening at 6pm", "2026-12-16 18:00", "call"),
+    ]);
+    // 時間帯 × 午前・午後の時刻の総当たり: 受理するなら、その時刻は時間帯の範囲（夜の午前は 0〜4 時）。
+    let mut failures = Vec::new();
+    for (part, range) in [
+        ("this morning", 0..=11),
+        ("this evening", 13..=23),
+        ("tonight", 17..=23),
+    ] {
+        for h in 1..=12 {
+            for mer in ["am", "pm"] {
+                let input = format!("call {part} at {h}{mer}");
+                if let Ok(x) = p(&input) {
+                    let hour = x.schedule.first().hour() as u32;
+                    let late = part == "tonight" && mer == "am" && (hour <= 4);
+                    if !range.contains(&hour) && !late {
+                        failures.push(format!("{input:?}: {x:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 上限（3660 日先）は基準日からの日数で比べる。暦の終わりの近くでも、近い日付は受け付ける。
+#[test]
+fn day_limit_near_the_end_of_the_calendar() {
+    assert_once_at(
+        "9998-01-01T10:00:00+00:00[UTC]",
+        &[("call tomorrow", "9998-01-02 09:00", "call")],
+    );
+    assert_err(&[("call 3661日後", ScheduleError::OutOfRange)]);
+    assert_once(&[("call 3660日後", "2036-12-23 09:00", "call")]);
+}
+
+/// Pacific/Apia では 2011-12-30 が丸ごと無い（日付変更線の移動）。その日の回は 12-31 9:00 にずれる。
+/// 隔日の周期は補正前の日付で数え、ずれた回も次回の候補にする。
+#[test]
+fn apia_missing_day() {
+    let tz = TimeZone::get("Pacific/Apia").unwrap();
+    let nine = jiff::civil::time(9, 0, 0, 0);
+    let at = |y: i16, m: i8, d: i8| rule::at(&tz, jiff::civil::date(y, m, d), nine).unwrap();
+    let fmt_all = |v: Vec<Zoned>| v.iter().map(fmt).collect::<Vec<_>>();
+    // 12-28 起点の隔日: 12-30 の回は 12-31 9:00。
+    let r = Recurrence::new(Rule::Days { every: 2 }, Some(nine), at(2011, 12, 28)).unwrap();
+    assert_eq!(
+        fmt_all(r.upcoming(4)),
+        [
+            "2011-12-28 09:00",
+            "2011-12-31 09:00",
+            "2012-01-01 09:00",
+            "2012-01-03 09:00"
+        ]
+    );
+    // 12-31 8:00 の次は、ずれた 12-30 の回（12-31 9:00）。
+    let before = jiff::civil::date(2011, 12, 31)
+        .at(8, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    assert_eq!(
+        r.next_after(before.timestamp()).map(|z| fmt(&z)).as_deref(),
+        Some("2011-12-31 09:00")
+    );
+    // 12-29 10:00 に「隔日 9時」: 最初の回は 12-30 の回（12-31 9:00）で、周期は 12-30 から数える。
+    let now = jiff::civil::date(2011, 12, 29)
+        .at(10, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    let parsed = parse_parts("水やり 隔日 9時", now.timestamp(), &tz).unwrap();
+    assert_eq!(
+        fmt_all(parsed.schedule.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-01 09:00", "2012-01-03 09:00"]
+    );
+    // 保存した値と起点から作り直しても同じ。起点を渡さない `new` は、12-31 を起点とみなす。
+    let Schedule::Repeat(r) = parsed.schedule else {
+        panic!()
+    };
+    assert_eq!(r.anchor(), jiff::civil::date(2011, 12, 30));
+    let again = Recurrence::with_anchor(r.rule, r.time, r.first.clone(), r.anchor()).unwrap();
+    assert_eq!(fmt_all(again.upcoming(3)), fmt_all(r.upcoming(3)));
+    let without = Recurrence::new(r.rule, r.time, r.first.clone()).unwrap();
+    assert_eq!(
+        fmt_all(without.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-02 09:00", "2012-01-04 09:00"]
+    );
+    // 12-31 8:00 に「隔日 9時」: 最初の回は当日 12-31 9:00 で、周期は 12-31 から数える（achapi の指摘）。
+    let now = jiff::civil::date(2011, 12, 31)
+        .at(8, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    let parsed = parse_parts("水やり 隔日 9時", now.timestamp(), &tz).unwrap();
+    assert_eq!(
+        fmt_all(parsed.schedule.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-02 09:00", "2012-01-04 09:00"]
+    );
+    // 合わない起点は受け付けない。
+    let first = r.first.clone();
+    for bad in [
+        jiff::civil::date(2011, 12, 29),
+        jiff::civil::date(2012, 1, 1),
+    ] {
+        assert_eq!(
+            Recurrence::with_anchor(r.rule, r.time, first.clone(), bad),
+            Err(ScheduleError::InvalidDate),
+            "{bad}"
+        );
+    }
+}
+
+/// 総当たり: 日付が丸ごと無い日（Pacific/Apia の 2011-12-30）と、補正の起きない日付（Asia/Tokyo）で、
+/// 全ての壁時計の規則を、無い日の前々日・前日・翌日の朝・翌日の 9 時より後・翌々日に登録する。
+/// `upcoming` と `next_after` が、規則だけから求めた回（独立に実装した参照）と一致し、保存した値と起点から
+/// 作り直しても同じになることを確かめる。
+#[test]
+fn missing_day_all_rules_match_reference() {
+    use jiff::civil::{Date, date, time};
+    let nine = time(9, 0, 0, 0);
+    let inputs = [
+        "毎日 9時",
+        "隔日 9時",
+        "3日ごと 9時",
+        "毎週金曜 9時",
+        "毎週土曜 9時",
+        "毎週金・土 9時",
+        "隔週金曜 9時",
+        "隔週土曜 9時",
+        "平日 9時",
+        "毎月30日 9時",
+        "毎月31日 9時",
+        "毎月末 9時",
+    ];
+    // 規則だけから、その日が回の日か（参照の実装。`rule::matches` を使わない）。
+    let is_day = |rule: Rule, d: Date, d0: Option<Date>| -> bool {
+        let monday =
+            |x: Date| x - jiff::Span::new().days(i64::from(x.weekday().to_monday_zero_offset()));
+        let days_between = |a: Date, b: Date| i64::from((b - a).get_days());
+        match rule {
+            Rule::Days { every } => {
+                d0.is_none_or(|a| days_between(a, d).rem_euclid(i64::from(every)) == 0)
+            }
+            Rule::Weeks { every, days } => {
+                days.contains(d.weekday())
+                    && d0.is_none_or(|a| {
+                        (days_between(monday(a), monday(d)) / 7).rem_euclid(i64::from(every)) == 0
+                    })
+            }
+            Rule::Weekdays => !matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday),
+            Rule::MonthDay { day } => {
+                i64::from(d.day()) == i64::from(day).min(i64::from(d.days_in_month()))
+            }
+            Rule::MonthLast => d.day() == d.days_in_month(),
+            Rule::Interval { .. } => unreachable!(),
+        }
+    };
+    let mut failures = Vec::new();
+    for tz_name in ["Pacific/Apia", "Asia/Tokyo"] {
+        let tz = TimeZone::get(tz_name).unwrap();
+        let resolve = |d: Date| {
+            tz.to_ambiguous_zoned(d.to_datetime(nine))
+                .compatible()
+                .unwrap()
+        };
+        for (y, m, d, h) in [
+            (2011, 12, 28, 10),
+            (2011, 12, 29, 8),
+            (2011, 12, 29, 10),
+            (2011, 12, 31, 8),
+            (2011, 12, 31, 10),
+            (2012, 1, 1, 8),
+        ] {
+            let now = date(y, m, d).at(h, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+            for input in inputs {
+                let label = format!("{tz_name} {now} {input:?}");
+                let Ok(Parsed {
+                    schedule: Schedule::Repeat(r),
+                    ..
+                }) = parse_parts(&format!("水やり {input}"), now.timestamp(), &tz)
+                else {
+                    failures.push(format!("{label}: 繰り返しにならない"));
+                    continue;
+                };
+                // 参照: 最初の回は、今日から規則に合う最初の日で、今より後のもの。周期はその日から数える。
+                let mut d0 = now.date();
+                while !(is_day(r.rule, d0, None) && resolve(d0).timestamp() > now.timestamp()) {
+                    d0 = d0.tomorrow().unwrap();
+                }
+                let mut want: Vec<jiff::Timestamp> = Vec::new();
+                let mut day = d0;
+                while want.len() < 8 {
+                    if is_day(r.rule, day, Some(d0)) {
+                        let ts = resolve(day).timestamp();
+                        if want.last().is_none_or(|&l| ts > l) {
+                            want.push(ts);
+                        }
+                    }
+                    day = day.tomorrow().unwrap();
+                }
+                let got: Vec<_> = r.upcoming(8).iter().map(|z| z.timestamp()).collect();
+                if got != want {
+                    failures.push(format!("{label}: upcoming {got:?} / 参照 {want:?}"));
+                    continue;
+                }
+                // next_after: 各回の直前・その回・1 時間後から求めても、参照の次の回。
+                let restored =
+                    Recurrence::with_anchor(r.rule, r.time, r.first.clone(), r.anchor()).unwrap();
+                for &w in &want[..7] {
+                    for t in [
+                        w - jiff::SignedDuration::from_secs(1),
+                        w,
+                        w + jiff::SignedDuration::from_hours(1),
+                    ] {
+                        let expect = want.iter().copied().find(|&x| x > t);
+                        for (name, rec) in [("解析", &r), ("復元", &restored)] {
+                            let got = rec.next_after(t).map(|z| z.timestamp());
+                            if got != expect {
+                                failures.push(format!(
+                                    "{label} {name} next_after({t}): {got:?} / 参照 {expect:?}"
+                                ));
+                            }
+                        }
                     }
                 }
             }

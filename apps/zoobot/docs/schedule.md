@@ -12,7 +12,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 ## 結果
 
 - `Schedule::Once(Zoned)`: 1 回の日時です。必ず基準時刻より後になります。
-- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first` を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回（秒未満まで比べる）、`upcoming(n)` は最初の回から `n` 回分を返します。
+- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first`、周期の起点 `anchor()`（最初の回の、規則の上の日付）を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回（秒未満まで比べる）、`upcoming(n)` は最初の回から `n` 回分を返します。
 - `message`: 末尾の日時より前の本文です。元の表記（全角など）のまま、前後の空白と区切り（`、` `,` `。`）を除きます。本文が空（日時だけ）なら `EmptyMessage` を返すので、空になることはありません。
 
 | `Rule` | 意味 | 次回の求め方 |
@@ -24,7 +24,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `MonthLast` | 毎月の末日 | |
 | `Interval { minutes }` | `minutes` 分ごと | 経過時間。最初の回からの倍数 |
 
-壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回（または次回の UTC）を残せば、`Recurrence::new(rule, time, first)` で作り直せます（保存の形は、リマインダーの PR で決めます）。`Recurrence::new` は、規則の値が解析で受け付ける範囲の外なら（`Rule::validate`）エラーを返します。0（`Days { every: 0 }`・`Weeks { every: 0 }`・曜日なしの `Weeks`）は `InvalidAmount`、15 分より短い `Interval` は `IntervalTooShort`、365 日（週は 52 週）を超える間隔は `OutOfRange`、`MonthDay` の 1〜31 以外は `InvalidDate` です。時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）なら `InvalidTime` を返します。フィールドを直接組み立てた範囲外の規則でも、`next_after` は panic せず `None` を返します。曜日の集合は `WeekdaySet::bits()` と `WeekdaySet::from_bits()` で保存・復元します。
+壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回・周期の起点 `anchor()`（日付）を残し、`Recurrence::with_anchor(rule, time, first, anchor)` で作り直します（保存の形は、リマインダーの PR で決めます）。起点は普通 `first.date()` と同じで、最初の回が存在しない日付の補正で翌日にずれたとき（Pacific/Apia の 2011-12-30）だけ違います。補正後の `first` だけでは、前の日の回がずれたのか当日の回なのかを区別できないため、解析で選んだ日付を持ちます。起点を渡さない `Recurrence::new(rule, time, first)` は、起点を `first.date()` とします。`with_anchor` は、起点が `first.date()` と違うのに、起点の日の回が補正で `first` になったものでなければ `InvalidDate` を返します。`Recurrence::new` は、規則の値が解析で受け付ける範囲の外なら（`Rule::validate`）エラーを返します。0（`Days { every: 0 }`・`Weeks { every: 0 }`・曜日なしの `Weeks`）は `InvalidAmount`、15 分より短い `Interval` は `IntervalTooShort`、365 日（週は 52 週）を超える間隔は `OutOfRange`、`MonthDay` の 1〜31 以外は `InvalidDate` です。時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）なら `InvalidTime` を返します。フィールドを直接組み立てた範囲外の規則でも、`next_after` は panic せず `None` を返します。曜日の集合は `WeekdaySet::bits()` と `WeekdaySet::from_bits()` で保存・復元します。
 
 ## 本文境界の規則
 
@@ -77,6 +77,10 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 全角の英数字・記号・空白は半角として読みます。英字の大文字・小文字は区別しません。複数の語からなる表記（`next week` `every other week on` `in half an hour` など）の語と語の間の空白は、いくつあっても 1 つと同じです（`Text::lit`）。
 
+英語の `each` は `every` と同じです（`each day` `each month` `each monday` `each month on the last day`）。ただし `each other` は 1 つおき（`every other`）の意味にしません。
+
+英語の月の指定は、`every month` `each month` `monthly` を明示したときだけ毎月の繰り返しです。`the month` `this month` `next month` は今月・来月の 1 回の日付です（`on the last day of the month` は今月末 1 回、`on the last day of every month` は毎月末）。日本語も「毎月」を付けたときだけ繰り返しで、「月末」「今月末」「今月25日」は 1 回です。
+
 ### 日付として読む語・読まない修飾語
 
 日付として読む語は `token` が読みます。次の表の語は、それだけでは日付として読まない修飾語で（`grammar.rs` の `MODIFIERS`）、末尾の日時の探索ではその直後から読み始めません（修飾語を本文に残して、後ろの日時だけの別の日の予定にしない）。修飾語を含めて読めるものは、修飾語の位置から読んだ並びを使います。
@@ -109,7 +113,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `12/25` `12月25日` `十二月二十五日` | `dec 25` `december 25th` `25 dec` `25th of december` | 今年のその日がまだ来ていなければ今年、過ぎていれば来年。`2/29` は次のうるう年 |
 | `25日` | `the 25th` `on the 25th` | 今月のその日がまだ来ていなければ今月、過ぎていれば、その日がある次の月。「3日間」「1日中」「2日目」「3日前」「1日1回」のように語が続くときは日付として読みません |
 | `今月20日` `来月1日` `来月の15日` | | 今月・来月のその日（無い日はエラー） |
-| `月末` `今月末` `来月末` | `end of month` `end of the month` `end of next month` | 月の末日 |
+| `月末` `今月末` `来月末` | `end of month` `end of the month` `at the end of this month` `on the last day of the month` `the last day of next month` | 月の末日（1 回） |
+| `今月25日` `来月25日` | `the 25th of the month` `the 25th of this month` `on the 25th of next month` | 今月・来月のその日（1 回。今月の過ぎた日は `InPast`） |
 | `月曜` `月曜日` `(金)` | `monday` `on monday` `on mon` | 今日を含めて、次に来るその曜日（今日でも時刻が過ぎていれば来週） |
 | `今週金曜` `今週の日曜` | `this friday` `friday this week` | 今週（月曜始まり）のその曜日。週は月曜に始まるので、日曜の「今週の月曜」は 6 日前（過ぎている） |
 | `来週の月曜` `来週水曜` | `friday next week` | 来週（月曜始まり）のその曜日 |
@@ -126,9 +131,9 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `朝7時` | `tomorrow morning at 7` | 朝は午前（0〜11 時） |
 | `昼1時` | | 昼は 11〜18 時（1〜6 は午後） |
 | `夕方5時` | | 夕方は午後 |
-| `夜9時` `晩9時` | `tonight at 9` | 夜は 5〜11 を午後として読む。0〜4 時と 12 時は「深夜」として、日付を書いたときは曖昧 |
+| `夜9時` `晩9時` | `tonight at 9` | 夜は 5〜11 を午後として読む。0〜4 時と 12 時は「深夜」として、日付を書いたときは曖昧。am・pm を付けた時刻も 24 時間表記にして時間帯の範囲（朝 0〜11、昼 11〜18、夕方 13〜23、夜 17〜23。夜の am は 0〜4 時）と照合し、外れれば `InvalidTime`（`tonight at 1pm`） |
 | `深夜2時` | | 0〜4 時・22〜23 時 |
-| `正午` | `noon` | 12:00 |
+| `正午` | `noon` | 12:00（明示的な正午。夜・夕方などの時間帯とは組み合わせない: `tonight at noon` `今夜 正午` は `InvalidTime`。`tonight at 12` は深夜 0 時） |
 | `24時` | `midnight`（日付が無ければ次の 0:00） | 翌日の 0:00 |
 | `朝` `昼` `夕方` `夜`（単独） | `morning` `evening` `at night` | 9:00、12:00、17:00、20:00 |
 | `今夜` `今晩` | `tonight` | 今日の 20:00。時刻を付けると夜として読み、0〜4 時（`tonight at 1am` `tonight at 12am` も）は日付が変わった後。0 時台に「今夜1時」と書くと、その日の 1 時ではなく翌日の 1 時（約 1 日後）になります |
@@ -140,16 +145,16 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 | 日本語 | 英語 | `Rule` |
 | --- | --- | --- |
-| `毎日` `毎日18時` | `every day` `everyday` `daily` | `Days { every: 1 }` |
-| `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` | `Days { every: 1 }` |
+| `毎日` `毎日18時` | `every day` `each day` `everyday` `daily` | `Days { every: 1 }` |
+| `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` `each morning` | `Days { every: 1 }` |
 | `隔日` `1日おき` `1日置き` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
-| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` `on mondays` `mondays and thursdays`（複数形の曜日。単数形の `on monday` は次の月曜 1 回。複数形に特定の週を付けた `next mondays` `this mondays` `mondays next week`、毎週に特定の週を付けた `every monday next week` は `Conflict`） | `Weeks { every: 1, days }` |
-| `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
+| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` `毎月曜` `毎日曜日`（「毎」+ 曜日） | `every monday` `each monday` `every mon, wed and fri` `weekly on friday` `on mondays` `mondays and thursdays`（複数形の曜日。単数形の `on monday` は次の月曜 1 回。複数形に特定の週を付けた `next mondays` `this mondays` `mondays next week`、毎週に特定の週を付けた `every monday next week` は `Conflict`） | `Weeks { every: 1, days }` |
+| `毎週`（曜日なし: 基準日の曜日） | `every week` `each week` `weekly` | `Weeks { every: 1, days }` |
 | `隔週金曜` `2週間ごと` `2週間ごとの月曜` `2週間おきに月・木` | `every other friday` `every 2 weeks on monday` `every other week` `every other week on monday` | `Weeks { every: n, days }` |
-| `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
-| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `on the 1st of every month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
-| `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` | `MonthLast` |
-| `毎時` `2時間ごと` `30分おき` | `every hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
+| `平日` `毎平日` `平日の18時` | `every weekday` `each weekday` `weekdays` `on weekdays` | `Weekdays` |
+| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `each month on the 15th` `each month` `on the 1st of every month` `the 1st of each month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
+| `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` `the last day of each month` `monthly on the last day` | `MonthLast` |
+| `毎時` `2時間ごと` `30分おき` | `every hour` `each hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
 
 最初の回は、今日から規則に合う最初の日で、基準時刻より後のものです（隔日・隔週の周期は、その最初の回から数えます）。
 
@@ -158,8 +163,10 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 ## DST・月末・うるう年・タイムゾーン
 
 - **存在しない時刻**（夏時間の開始。America/New_York の 2027-03-14 02:30 など）は、後ろへずらします（03:30 EDT）。**2 回ある時刻**（夏時間の終了の 01:30）は、前の方（EDT）を選びます。jiff の `compatible`（RFC 5545・Temporal と同じ）です。繰り返しでは、ずれるのはその日だけで、翌日からは指定の時刻に戻ります。2 回ある時刻でも、1 日に 1 回だけです。
+- **日付が丸ごと無い日**（Pacific/Apia の 2011-12-30。日付変更線の移動）: その日の回は翌日の同じ時刻にずれます（12-31 9:00）。隔日・N 週ごとの周期は、ずれる前の日付で数えます（最初の回がずれていても、解析で選んだ規則の上の日付 `anchor()` を起点にする。12-29 に登録した「隔日 9時」は 12-30 起点、12-31 の朝に登録したものは 12-31 起点）。次回を求めるときは、前の日からずれてきた回も候補にします。
 - **壁時計と経過時間**: 「明日」「毎日9時」「1か月後」は壁時計（DST をまたいでも 9:00）。「3時間後」「2時間ごと」は経過時間（DST をまたぐと壁時計の時刻はずれる）。
 - **月末**: 「毎月31日」「毎月30日」は、その日が無い月は末日（2 月は 28 日、うるう年は 29 日）。「1か月後」も無い日は末日。
+- **上限**: 1 回の日時は、基準日から 3660 日先まで（基準日からの日数で比べるので、暦の終わりの近くでも近い日付は受け付ける）。
 - **うるう日**: 年の無い「2/29」は次のうるう年。「2027/2/29」はエラー（`InvalidDate`）。
 - **タイムゾーン**: `resolve_time_zone(client_timezone, DEFAULT_TIME_ZONE)` で決めます。クライアントの `client_timezone`（IANA 名）が読めればそれ、無い・読めなければ既定（`Asia/Tokyo`）。既定も読めなければ `UnknownTimeZone`（設定の誤り）。「今日」「明日」はそのタイムゾーンの日付です（同じ瞬間でも、東京とロサンゼルスでは「明日」が違う）。
 - **タイムゾーンのデータ**: jiff は OS の `/usr/share/zoneinfo`（または `TZDIR`）を読みます。配布するイメージ（`gcr.io/distroless/cc-debian12`）は tzdata を含みます。バイナリに埋め込む `tzdb-bundle-always` は使いません（OS の更新でデータが新しくなるため）。
