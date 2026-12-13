@@ -227,7 +227,7 @@ ANALYZE;
         q(
             "options-provide",
             UI,
-            "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING '{}'::text",
+            "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING json_build_object('live',expires_at>clock_timestamp())::text",
             &["cb-options", "cb-inst", r#"{"options":[]}"#],
             &[],
         ),

@@ -122,8 +122,9 @@ struct Publish {
     format: Option<String>,
     /// Bot が参加していないチャンネルへ一時メッセージを出すときの、利用者の操作のイベント
     /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、初めて配信してから 15 分以内のもの）。
+    /// 形の誤りは 400（型で受けるとハンドラーに届く前に 422 になるので、`Value` で受けて読む）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
 }
 
 impl Publish {
@@ -205,8 +206,14 @@ async fn publish(
             "Cannot publish private UI for another user".into(),
         ));
     }
+    let context = b
+        .context
+        .clone()
+        .map(serde_json::from_value::<super::grants::PostContext>)
+        .transpose()
+        .map_err(|_| bad("Invalid context"))?;
     // 表示の根拠は利用者の操作のイベントだけ（投稿グラントは投稿用で、表示には使えない）。
-    if b.context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
+    if context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
         return Err(AppError::BadRequest(
             "context for surfaces takes only event_id".into(),
         ));
@@ -235,8 +242,7 @@ async fn publish(
                 match b.kind.as_str() {
                     "ephemeral" => {
                         // 保存した ID の表記（小文字のハイフン区切り）にそろえて照合する。
-                        let event = b
-                            .context
+                        let event = context
                             .as_ref()
                             .and_then(|c| c.event_id.as_deref())
                             .and_then(|id| uuid::Uuid::parse_str(id).ok())
@@ -508,6 +514,13 @@ async fn invoke(
             let labels_only;
             let stored = if let Some(surface) = &b.surface_id {
                 let row = one(&mut tx,"SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",&[surface,app["installation"].as_str().unwrap(),&actor.id,b.channel_id.as_deref().unwrap_or("")]).await?;
+                // 条件の期限は行を探した時点の時刻。行のロック（同じ画面の別の操作）を待つ間に期限を過ぎ、ロックして
+                // いた側が行を変えずに終えると、そのまま返る。ロックを取った後の時刻で比べ直し、期限切れなら最初から
+                // 期限切れの操作と同じ 404 にする。
+                let live = one(&mut tx,"SELECT json_build_object('live',expires_at IS NULL OR expires_at>clock_timestamp())::text FROM app_ui WHERE id=$1",&[surface]).await?;
+                if live["live"] != true {
+                    return Err(AppError::NotFound("App resource not found".into()));
+                }
                 modal_surface = row["kind"] == "modal";
                 labels_only = row["kind"] == "ephemeral";
                 row["document"].clone()
@@ -1049,9 +1062,16 @@ async fn provide_options(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
-    one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING '{}'::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
-    // 選択肢の行のロックを待った後、コミットの前に、トークンを確かめ直す。
+    // 条件の期限は行を探した時点の時刻で、行のロックを待つ間に期限を過ぎても、ロックしていた側が行を変えずに
+    // 終えれば、そのまま更新される。RETURNING の clock_timestamp() はロックを取った後の時刻なので、そこで
+    // もう一度比べる。
+    let updated = one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING json_build_object('live',expires_at>clock_timestamp())::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
+    // 選択肢の行のロックを待った後、コミットの前に、トークンを確かめ直す（失効は 401）。期限を過ぎていれば、
+    // 最初から期限切れの要求と同じ 404 にし、更新をロールバックする（利用者の取得は期限切れの行を返さない）。
     p.require_live(&mut tx, "ui:write").await?;
+    if updated["live"] != true {
+        return Err(AppError::NotFound("App resource not found".into()));
+    }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }

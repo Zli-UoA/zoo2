@@ -519,7 +519,8 @@ pub async fn require_silent_target(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrantInput {
-    event_id: String,
+    /// 文字列でない値（数値など）も、UUID でない ID と同じ 400 にするため `Value` で受ける（型で受けると 422）。
+    event_id: Value,
 }
 
 const GRANT_JSON: &str = "json_build_object('id',id,'channel_id',channel_id,'granted_by',granted_by,'source_event_id',source_event_id,'created_at',created_at,'expires_at',expires_at,'revoked_at',revoked_at)::text";
@@ -534,7 +535,7 @@ async fn create_grant(
     let u = unjoined(
         &p,
         PostContext {
-            event_id: Some(b.event_id.clone()),
+            event_id: b.event_id.as_str().map(str::to_owned),
             grant_id: None,
         },
     )?;

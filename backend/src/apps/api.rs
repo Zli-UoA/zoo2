@@ -231,7 +231,9 @@ struct AppMessageRequest {
     /// Bot が参加していないチャンネルへ投稿するときの文脈（`messages:write.unjoined`。[`super::grants`]）。
     /// Bot が参加しているチャンネルでは使わない（使用回数も数えない）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    /// 形の誤り（`{"event_id":123}` など）は、編集・部品の差し替えと同じ 400 にするため、`Value` で受けて
+    /// [`parse_context`] で読む（型で受けると、ハンドラーに届く前に 422 になる）。
+    context: Option<Value>,
     /// 通知とプッシュを作らずに投稿する（未読は増える）。Bot と利用者 1 人の DM だけ。
     #[serde(default)]
     silent: bool,
@@ -255,12 +257,18 @@ async fn member_or_unjoined(
     state: &AppState,
     p: &Principal,
     channel: &str,
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
 ) -> Result<Option<super::grants::Unjoined>, AppError> {
     match check_e2ee(state, p, channel, "messages:write", true).await {
-        Ok(()) => Ok(None),
+        Ok(()) => {
+            // 参加しているチャンネルでは使わないが、形の誤りは編集と同じく 400 にする。
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+            Ok(None)
+        }
         Err(AppError::NotFound(_)) if context.is_some() => {
-            super::grants::unjoined(p, context.unwrap()).map(Some)
+            super::grants::unjoined(p, parse_context(context.unwrap())?).map(Some)
         }
         Err(err) => Err(err),
     }

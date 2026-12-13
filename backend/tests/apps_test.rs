@@ -5874,3 +5874,150 @@ async fn the_first_delivery_time_is_taken_after_the_dispatch_lock() -> anyhow::R
     );
     Ok(())
 }
+
+/// Holds `row` of app_ui with FOR UPDATE, sends the request, lets the row pass `expires_at` while the request
+/// waits on it, and releases the lock without changing the row. Returns the response.
+async fn expire_ui_row_while_waiting(
+    state: &AppState,
+    row: &str,
+    send: impl std::future::Future<Output = (StatusCode, Value)> + Send + 'static,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let at = sql(state,"UPDATE app_ui SET expires_at=clock_timestamp()+interval '3 seconds' WHERE id=$1 RETURNING json_build_object('at',expires_at)::text",&[row]).await?[0]["at"].as_str().unwrap().to_owned();
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM app_ui WHERE id=$1 FOR UPDATE",
+        &[row],
+    )
+    .await?;
+    let pending = tokio::spawn(send);
+    if let Err(err) = wait_for_waiter(state, &holder, "the request").await {
+        pending.abort();
+        return Err(err);
+    }
+    loop {
+        let past = sql(
+            state,
+            "SELECT json_build_object('past',clock_timestamp()>$1::timestamptz)::text",
+            &[&at],
+        )
+        .await?;
+        if past[0]["past"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    hold.rollback().await?;
+    Ok(pending.await?)
+}
+
+/// An options answer or a surface interaction that waits on its row while the row expires is refused like an
+/// expired one (404), even when the lock holder leaves the row unchanged: the options are not stored.
+#[tokio::test]
+async fn options_and_surface_actions_that_expire_while_they_wait_are_not_found()
+-> anyhow::Result<()> {
+    let (state, router, owner, _stranger, id, access, channel) = fixture().await?;
+    let installation = sql(
+        &state,
+        "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
+        &[&id],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // An options request answered by the app.
+    let request = Uuid::new_v4().to_string();
+    sql(&state,"INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,expires_at) VALUES($1,$2,$3,$4,'options',now()+interval '1 minute') RETURNING '{}'::text",&[&request,&installation,&owner,&channel]).await?;
+    let (status, v) = expire_ui_row_while_waiting(&state, &request, {
+        let (router, access, request) = (router.clone(), access.clone(), request.clone());
+        async move {
+            req(
+                &router,
+                "POST",
+                &format!("/api/apps/v1/options/{request}"),
+                &access,
+                json!({"options":[{"label":"Late","value":"late"}]}),
+            )
+            .await
+        }
+    })
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let stored = sql(
+        &state,
+        "SELECT json_build_object('document',document)::text FROM app_ui WHERE id=$1",
+        &[&request],
+    )
+    .await?;
+    assert!(
+        !stored[0]["document"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("late"),
+        "{stored:?}"
+    );
+
+    // A modal submitted by the person.
+    let (status, invocation) = req(
+        &router,
+        "POST",
+        "/api/apps/commands/echo",
+        &owner,
+        json!({"channel_id":channel,"text":"hello"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{invocation}");
+    let payload = sql(
+        &state,
+        "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
+        &[invocation["event_id"].as_str().unwrap()],
+    )
+    .await?;
+    let (status, surface) = req(&router,"POST","/api/apps/v1/surfaces",&access,json!({"kind":"modal","user_id":owner,"channel_id":channel,"trigger_id":payload[0]["data"]["trigger_id"],"blocks":[{"type":"input","action_id":"answer","label":"Answer","required":true}]})).await;
+    assert_eq!(status, StatusCode::OK, "{surface}");
+    let surface = surface["id"].as_str().unwrap().to_owned();
+    let (status, v) = expire_ui_row_while_waiting(&state, &surface, {
+        let (router, owner, channel, surface) = (router.clone(), owner.clone(), channel.clone(), surface.clone());
+        async move {
+            req(&router,"POST",&format!("/api/apps/{id}/invoke"),&owner,json!({"kind":"submit","surface_id":surface,"channel_id":channel,"values":{"answer":"late"}})).await
+        }
+    })
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    Ok(())
+}
+
+/// A `context` (or a grant's `event_id`) of the wrong shape answers 400 on every write that takes it, like
+/// an ID that is not a UUID, not 422 before the handler.
+#[tokio::test]
+async fn contexts_of_the_wrong_shape_are_bad_requests() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, _stranger, _id, fixture_access, channel) = fixture().await?;
+    let (_app_id, _installation, access, public, _command) =
+        unjoined_app(&router, &state, &owner, "Shape bot").await?;
+    for (token, path, body) in [
+        (
+            &access,
+            "/api/apps/v1/messages",
+            json!({"channel_id":public,"content":"x","context":{"event_id":123}}),
+        ),
+        (
+            &access,
+            "/api/apps/v1/messages",
+            json!({"channel_id":public,"content":"x","context":"not an object"}),
+        ),
+        (&access, "/api/apps/v1/post-grants", json!({"event_id":123})),
+        (
+            &fixture_access,
+            "/api/apps/v1/surfaces",
+            json!({"kind":"ephemeral","user_id":owner,"channel_id":channel,"components":[{"type":10,"content":"x"}],"context":{"event_id":123}}),
+        ),
+    ] {
+        let (status, v) = req(&router, "POST", path, token, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}: {v}");
+    }
+    Ok(())
+}
