@@ -626,7 +626,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// この PR の途中の版（初めの 20261212020000）を適用済みの DB を再現し、20261212040000 が今の定義にそろえるか。
+/// この PR の途中の版（初めの 20261213020000）を適用済みの DB を再現し、20261213040000 が今の定義にそろえるか。
 /// 初めの版には、レート上限のトリガーと Bot のユーザー名を守るトリガーが無く、設定を守るトリガーは削除だけを見て、
 /// 索引は installation_id だけだった（その版で承認すると上限は既定の 120）。2 回当てても同じ結果になる。
 #[tokio::test]
@@ -658,7 +658,7 @@ async fn converge_migration_repairs_databases_from_the_first_standard_app_migrat
         };
         assert_eq!(rate().await?, 120);
         let converge = std::fs::read_to_string(
-            "../infra/db/migrations/20261212040000_standard_app_converge.sql",
+            "../infra/db/migrations/20261213040000_standard_app_converge.sql",
         )?;
         for _ in 0..2 {
             for statement in split_statements(&converge) {

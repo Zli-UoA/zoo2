@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ShieldAlertIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -536,14 +536,19 @@ const AUDIT_PAGE = 100;
 
 function AuditList({ entries }: { entries: AuditEntry[] }) {
   const { i18n } = useTranslation();
-  const people = useAllUsers().data ?? [];
+  const people = useAllUsers().data;
+  // Each row looks its author up by ID (the post records grow page by page).
+  const names = useMemo(
+    () => new Map((people ?? []).map((user) => [user.id, user.display_name])),
+    [people],
+  );
   return (
     <ul className="divide-y rounded-lg border empty:hidden">
       {entries.map((entry) => (
         <li key={entry.id} className="flex flex-wrap gap-x-2 p-3 text-xs">
           <span className="font-mono">{entry.action}</span>
           <span className="text-muted-foreground">
-            {people.find((user) => user.id === entry.actor_id)?.display_name ?? entry.actor_id}
+            {names.get(entry.actor_id) ?? entry.actor_id}
           </span>
           <span className="text-muted-foreground">
             {formatTime(entry.created_at, i18n.language)}

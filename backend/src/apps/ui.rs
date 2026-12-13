@@ -121,9 +121,10 @@ struct Publish {
     #[serde(default)]
     format: Option<String>,
     /// Bot が参加していないチャンネルへ一時メッセージを出すときの、利用者の操作のイベント
-    /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、15 分以内に配信したもの）。
+    /// （`{"event_id": ...}`。その利用者がそのチャンネルで起こした、初めて配信してから 15 分以内のもの）。
+    /// 形の誤りは 400（型で受けるとハンドラーに届く前に 422 になるので、`Value` で受けて読む）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
 }
 
 impl Publish {
@@ -205,8 +206,14 @@ async fn publish(
             "Cannot publish private UI for another user".into(),
         ));
     }
+    let context = b
+        .context
+        .clone()
+        .map(serde_json::from_value::<super::grants::PostContext>)
+        .transpose()
+        .map_err(|_| bad("Invalid context"))?;
     // 表示の根拠は利用者の操作のイベントだけ（投稿グラントは投稿用で、表示には使えない）。
-    if b.context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
+    if context.as_ref().is_some_and(|c| c.grant_id.is_some()) {
         return Err(AppError::BadRequest(
             "context for surfaces takes only event_id".into(),
         ));
@@ -214,6 +221,10 @@ async fn publish(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
+    // Bot が参加していないチャンネルへの一時メッセージの根拠（イベント）。コミットの前にもう一度確かめる。
+    let mut interaction: Option<String> = None;
+    // Bot が参加していないチャンネルへの画面か（コミットの前のアクセスの確認を、受け付けと同じ経路で行う）。
+    let mut addressed = false;
     if let Some(channel) = &b.channel_id {
         match p.channel(&mut tx, channel, true).await {
             Ok(()) => {
@@ -230,23 +241,26 @@ async fn publish(
                 let hidden = || AppError::NotFound("Channel not found".into());
                 match b.kind.as_str() {
                     "ephemeral" => {
-                        let event = b
-                            .context
+                        // 保存した ID の表記（小文字のハイフン区切り）にそろえて照合する。
+                        let event = context
                             .as_ref()
                             .and_then(|c| c.event_id.as_deref())
+                            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                            .map(|id| id.hyphenated().to_string())
                             .ok_or_else(hidden)?;
                         super::grants::require_interaction(
                             &mut tx,
                             &p.installation_id,
-                            event,
+                            &event,
                             channel,
                             &b.user_id,
                         )
                         .await?;
+                        interaction = Some(event);
                     }
                     "modal" => {
                         let trigger = b.trigger_id.as_deref().unwrap_or_default();
-                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
+                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
                         if found.is_empty() {
                             return Err(hidden());
                         }
@@ -257,6 +271,7 @@ async fn publish(
                 if access["ok"] != true {
                     return Err(hidden());
                 }
+                addressed = true;
             }
             Err(err) => return Err(err),
         }
@@ -278,12 +293,15 @@ async fn publish(
             "File uploads need a surface with a channel".into(),
         ));
     }
+    // 消費した trigger の期限。保存の後・コミットの前に、今の時刻でもう一度比べる
+    let mut trigger_expires = None;
     if b.kind == "modal" {
         let trigger = b
             .trigger_id
             .as_deref()
             .ok_or_else(|| AppError::BadRequest("A trigger is required".into()))?;
-        one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING '{}'::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
+        let consumed = one(&mut tx,"DELETE FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') RETURNING json_build_object('expires_at',expires_at)::text",&[trigger,&p.installation_id,&b.user_id,b.channel_id.as_deref().unwrap_or("")]).await?;
+        trigger_expires = consumed["expires_at"].as_str().map(str::to_owned);
     }
     let id = uuid::Uuid::new_v4().to_string();
     let sql = if b.kind == "home" {
@@ -311,6 +329,48 @@ async fn publish(
         ]
     };
     let v = one(&mut tx, sql, &params).await?;
+    // 最後の文（trigger の消費・画面の保存。外部キーの検査で待ちうる）の後、コミットの前に、トークンと一時メッセージの
+    // 根拠の期限を今の時刻で確かめ直す（失効は 401、期限切れは 403。保存も消費もロールバックする）。
+    p.require_live(&mut tx, "ui:write").await?;
+    if let Some(channel) = &b.channel_id {
+        // チャンネルへのアクセスも、受け付けと同じ経路で確かめ直す。待つ間にチャンネルが削除された・相手が
+        // 見られなくなったときは、受け付けと同じ 404 にし、画面の保存も trigger の消費もロールバックする。
+        let hidden = || AppError::NotFound("Channel not found".into());
+        if addressed {
+            let access = one(&mut tx,"SELECT json_build_object('ok',app_addressed_access($1,$2,$3,'command.invoked'))::text",&[&p.installation_id,channel,&b.user_id]).await?;
+            if access["ok"] != true {
+                return Err(hidden());
+            }
+        } else {
+            p.channel(&mut tx, channel, true).await?;
+            let member = query(
+                &mut tx,
+                "SELECT '{}'::text FROM channel_user WHERE channel_id=$1 AND user_id=$2",
+                &[channel, &b.user_id],
+            )
+            .await?;
+            if member.is_empty() {
+                return Err(hidden());
+            }
+        }
+    }
+    // trigger は消費の DELETE で期限を見たが、その後の保存がチャンネルの行などを待つ間に期限を過ぎうる。
+    // 期限を過ぎていれば、消費の時点で期限切れだったときと同じ 404 にし、保存も消費もロールバックする。
+    if let Some(expires) = &trigger_expires {
+        let live = one(
+            &mut tx,
+            "SELECT json_build_object('ok',$1::timestamptz>clock_timestamp())::text",
+            &[expires],
+        )
+        .await?;
+        if live["ok"] != true {
+            return Err(AppError::NotFound("App resource not found".into()));
+        }
+    }
+    if let (Some(event), Some(channel)) = (&interaction, &b.channel_id) {
+        super::grants::require_interaction(&mut tx, &p.installation_id, event, channel, &b.user_id)
+            .await?;
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(v)))
 }
@@ -453,7 +513,14 @@ async fn invoke(
             // 選んだときに送るので、送信では必須かどうかを確かめない
             let labels_only;
             let stored = if let Some(surface) = &b.surface_id {
-                let row = one(&mut tx,"SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>now()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",&[surface,app["installation"].as_str().unwrap(),&actor.id,b.channel_id.as_deref().unwrap_or("")]).await?;
+                let row = one(&mut tx,"SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",&[surface,app["installation"].as_str().unwrap(),&actor.id,b.channel_id.as_deref().unwrap_or("")]).await?;
+                // 条件の期限は行を探した時点の時刻。行のロック（同じ画面の別の操作）を待つ間に期限を過ぎ、ロックして
+                // いた側が行を変えずに終えると、そのまま返る。ロックを取った後の時刻で比べ直し、期限切れなら最初から
+                // 期限切れの操作と同じ 404 にする。
+                let live = one(&mut tx,"SELECT json_build_object('live',expires_at IS NULL OR expires_at>clock_timestamp())::text FROM app_ui WHERE id=$1",&[surface]).await?;
+                if live["live"] != true {
+                    return Err(AppError::NotFound("App resource not found".into()));
+                }
                 modal_surface = row["kind"] == "modal";
                 labels_only = row["kind"] == "ephemeral";
                 row["document"].clone()
@@ -825,13 +892,11 @@ async fn blocks(
     Json(mut b): Json<Value>,
 ) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
     p.require("messages:write")?;
-    // 参加していないチャンネルの自分の投稿に部品を付けるときの文脈（投稿と同じ。部品の文書からは外す）
-    let context = match b.as_object_mut().and_then(|o| o.remove("context")) {
-        Some(v) => Some(
-            serde_json::from_value::<super::grants::PostContext>(v)
-                .map_err(|_| bad("Invalid context"))?,
-        ),
-        None => None,
+    // 参加していないチャンネルの自分の投稿に部品を付けるときの文脈（投稿と同じ。部品の文書からは外す）。
+    // 形の誤り（400）は、投稿者と削除の状態を確かめた後に返す（他人の投稿・無い投稿は、形に関わらず同じ 404）。
+    let context = b.as_object_mut().and_then(|o| o.remove("context"));
+    let parse_context = |v: Value| {
+        serde_json::from_value::<super::grants::PostContext>(v).map_err(|_| bad("Invalid context"))
     };
     let (doc, format) =
         crate::components::app(&b, crate::components::Context::AppMessage, "app_message")?;
@@ -840,15 +905,21 @@ async fn blocks(
     // 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
     let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
     let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
-        Ok(()) => None,
+        Ok(()) => {
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+            None
+        }
         // 他人の投稿・削除済みは、文脈や scope を確かめる前に、無い投稿と同じ 404 にする（400・403 との違いから、
         // Bot が見られないチャンネルの投稿の有無を探らせない）。
         Err(AppError::NotFound(_)) if m.user_id != p.user_id || m.deleted_at.is_some() => {
             return Err(super::message_not_found());
         }
-        Err(AppError::NotFound(_)) if context.is_some() => {
-            Some(super::grants::unjoined(&p, context.unwrap())?)
-        }
+        Err(AppError::NotFound(_)) if context.is_some() => Some(super::grants::unjoined(
+            &p,
+            parse_context(context.unwrap())?,
+        )?),
         Err(AppError::NotFound(_)) => return Err(super::message_not_found()),
         Err(err) => return Err(err),
     };
@@ -897,7 +968,22 @@ async fn blocks(
     let fallback = doc.fallback_text(crate::validation::MAX_MESSAGE_CONTENT_LENGTH);
     // 本文が空か、前の部品から作った代わりの文字のままなら、新しい部品の代わりの文字にする。
     // アプリが自分で書いた本文は変えない
-    let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
+    let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components,'live',deleted_at IS NULL)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
+    // ロックする前に削除がコミットしていたら、部品を付けず、使用回数・監査も残さない（ロールバック）。
+    if let Some(unjoined) = &unjoined {
+        // 編集・削除と同じ順（失効 401 → 削除済み 404 → 文脈 403）で、ロックを待った後の状態を判定する。
+        super::grants::after_row_lock(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+            current["live"] == true,
+            super::message_not_found(),
+            Some((unjoined, &m.channel_id, s.config.dev_auth_enabled)),
+        )
+        .await?;
+    } else if current["live"] != true {
+        return Err(AppError::Forbidden("Only the author may set blocks".into()));
+    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)
@@ -916,6 +1002,12 @@ async fn blocks(
     .bind(legacy_input(&b, format).map(|v| v.to_string()).unwrap_or_default())
     .exec(&mut tx)
     .await?;
+    // 最後の文（投稿の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる）の後、
+    // コミットの前に、トークンと文脈の期限を確かめ直す。失効は 401、期限切れは 403 で、部品・使用回数・監査を
+    // まとめてロールバックする。
+    if let Some(unjoined) = &unjoined {
+        super::grants::recheck(&mut tx, unjoined, &m.channel_id, s.config.dev_auth_enabled).await?;
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id,"components":doc}))))
 }
@@ -970,7 +1062,16 @@ async fn provide_options(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     p.authorize_locked(&mut tx, "ui:write").await?;
-    one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>now() RETURNING '{}'::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
+    // 条件の期限は行を探した時点の時刻で、行のロックを待つ間に期限を過ぎても、ロックしていた側が行を変えずに
+    // 終えれば、そのまま更新される。RETURNING の clock_timestamp() はロックを取った後の時刻なので、そこで
+    // もう一度比べる。
+    let updated = one(&mut tx, "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING json_build_object('live',expires_at>clock_timestamp())::text", &[request.as_str(), p.installation_id.as_str(), &json!({"options":options}).to_string()]).await?;
+    // 選択肢の行のロックを待った後、コミットの前に、トークンを確かめ直す（失効は 401）。期限を過ぎていれば、
+    // 最初から期限切れの要求と同じ 404 にし、更新をロールバックする（利用者の取得は期限切れの行を返さない）。
+    p.require_live(&mut tx, "ui:write").await?;
+    if updated["live"] != true {
+        return Err(AppError::NotFound("App resource not found".into()));
+    }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1259,6 +1360,10 @@ async fn dismiss(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+/// `response_path` で答えられる条件（[`respond`] の消費と、保存の後・コミットの前の確認で同じものを使う）。
+/// `r` は app_responses、`i`・`a` はそのインストールと App。未使用は消費の側で、期限は消費と保存の後の確認の両方で見る。
+const RESPONSE_ALLOWED: &str = "i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked'))";
+
 async fn respond(
     State(s): State<AppState>,
     Path(token): Path<String>,
@@ -1271,9 +1376,16 @@ async fn respond(
     let mut tx = db.transaction().await?;
     let installation=one(&mut tx,"SELECT json_build_object('id',installation_id)::text FROM app_responses WHERE token_hash=$1",&[&hash(&token)]).await?;
     lock_installation(&mut tx, installation["id"].as_str().unwrap()).await?;
-    let row=one(&mut tx,"UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>now() AND i.active AND a.status='installed' AND i.scopes::jsonb ? 'ui:write' AND r.channel_id IS NOT NULL AND (EXISTS(SELECT 1 FROM channel_user me JOIN channel_user bot ON bot.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.channel_id=r.channel_id AND me.user_id=r.user_id AND bot.user_id=a.bot_user_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT c.encrypted) OR app_addressed_access(i.id,r.channel_id,r.user_id,'command.invoked')) RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text",&[&hash(&token)]).await?;
+    let row=one(&mut tx,&format!("UPDATE app_responses r SET used_at=now() FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1 AND r.installation_id=i.id AND r.used_at IS NULL AND r.expires_at>clock_timestamp() AND {RESPONSE_ALLOWED} RETURNING json_build_object('installation',r.installation_id,'user',r.user_id,'channel',r.channel_id)::text"),&[&hash(&token)]).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO app_ui(id,installation_id,user_id,channel_id,kind,document,expires_at) VALUES($1,$2,$3,$4,'ephemeral',$5,now()+interval '15 minutes')").bind(id.as_str()).bind(row["installation"].as_str().unwrap()).bind(row["user"].as_str().unwrap()).bind(row["channel"].as_str().unwrap()).bind(document).exec(&mut tx).await?;
+    // 保存（チャンネル・利用者の外部キーの検査で待ちうる）の後、コミットの前に、同じ条件と応答トークンの期限で
+    // もう一度確かめる。待つ間にチャンネルが削除された・見られなくなった・期限を過ぎたときは 404 にし、
+    // 保存も消費（used_at）もロールバックする。
+    let still=one(&mut tx,&format!("SELECT json_build_object('ok',r.expires_at>clock_timestamp() AND {RESPONSE_ALLOWED})::text FROM app_responses r JOIN app_installations i ON i.id=r.installation_id JOIN apps a ON a.id=i.app_id WHERE r.token_hash=$1"),&[&hash(&token)]).await?;
+    if still["ok"] != true {
+        return Err(AppError::NotFound("App resource not found".into()));
+    }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id}))))
 }

@@ -320,6 +320,10 @@ CREATE TABLE channel_read_states (
 CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
 
+-- 通常チャンネルの履歴は、返信と削除済み投稿を除いて複合カーソルで読む。
+CREATE INDEX idx_messages_root_history ON messages (channel_id, created_at DESC, id DESC)
+  WHERE parent_id IS NULL AND deleted_at IS NULL;
+
 -- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
 CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
   WHERE deleted_at IS NULL;
@@ -5585,7 +5589,7 @@ CREATE INDEX workspace_audit_log_actor ON workspace_audit_log(actor_id);
 -- 呼び、その中でインストールの有効な委任資格情報（revoked_at IS NULL AND expires_at>now()）を探す。索引が無いと、
 -- 失効済みを含む全資格情報を毎回走査する（標準 App の Bot は 1 時間ごとの更新で失効済みの行が増え続ける）。
 -- 未失効の行だけを持つ部分索引にし、expires_at を範囲条件で引けるよう 2 列目に置く。
--- マイグレーションでは、標準 App の追加（apps のロックを取る）とは別に CONCURRENTLY で作る（20261212025000）。
+-- マイグレーションでは、標準 App の追加（apps のロックを取る）とは別に CONCURRENTLY で作る（20261213025000）。
 CREATE INDEX app_credentials_live ON app_credentials(installation_id,expires_at) WHERE revoked_at IS NULL;
 -- system_key: 標準 App の識別子（コードが参照する固定の名前）。一般の App は NULL。
 ALTER TABLE apps ADD COLUMN system_key text UNIQUE CHECK (system_key ~ '^[a-z][a-z0-9_]{0,31}$');

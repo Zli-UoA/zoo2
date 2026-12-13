@@ -1,11 +1,11 @@
 -- atlas:txmode none
 
--- 標準 App（20261212020000）と有効な資格情報の索引（20261212025000）を、この PR の途中の版を適用済みの DB でも今の定義に
+-- 標準 App（20261213020000）と有効な資格情報の索引（20261213025000）を、この PR の途中の版を適用済みの DB でも今の定義に
 -- そろえる。Atlas は適用済みの版を再実行しないので、途中の版（Preview・開発用の DB）には次が欠けている・古いことがある:
 -- レート上限の関数とトリガー（app_system_rate_limit・app_installations_rate_limit）、Bot のユーザー名を守るトリガー
 -- （users_keep_system_bot）、設定を守るトリガー（apps_keep_system。初めの版は削除だけを見ていた）、既存のインストールの
 -- 上限（初めの版で承認すると既定の 120 のまま）、索引の列（初めの版は installation_id だけ）。
--- 新しい DB と本番では、どれも 20261212020000・20261212025000 と同じ定義なので何も変わらない（関数とトリガーは同じ定義で
+-- 新しい DB と本番では、どれも 20261213020000・20261213025000 と同じ定義なので何も変わらない（関数とトリガーは同じ定義で
 -- 置き換え、上限と索引は違うときだけ直す）。
 -- 文ごとにコミットする（txmode none）。どこで止まっても、再実行は止まった文から同じ結果になる（どの文も何度実行しても同じ）。
 -- トリガーは CREATE OR REPLACE TRIGGER で、消してから作る間にトリガーの無い時間を作らない。表のロックを取る文には、
@@ -70,7 +70,7 @@ BEGIN
   WHERE a.id=i.app_id AND a.system_key IS NOT NULL AND app_system_rate_limit(a.system_key) IS NOT NULL
    AND i.rate_limit_per_minute<>app_system_rate_limit(a.system_key);
 END $$;
--- 索引が今の定義（20261212025000）と違えば作り直す。有効で同じ定義ならそのまま。
+-- 索引が今の定義（20261213025000）と違えば作り直す。有効で同じ定義ならそのまま。
 DO $$
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('app_credentials_live') AND indisvalid AND indisready

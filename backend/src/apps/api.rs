@@ -44,6 +44,7 @@ pub fn mcp_router(state: AppState) -> Router {
         .route("/api/apps/v1/auth", get(mcp_auth))
         .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
         .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::from_fn(super::app_api_rejections))
         .layer(axum::middleware::map_response(super::no_store))
         .with_state(state)
 }
@@ -231,7 +232,9 @@ struct AppMessageRequest {
     /// Bot が参加していないチャンネルへ投稿するときの文脈（`messages:write.unjoined`。[`super::grants`]）。
     /// Bot が参加しているチャンネルでは使わない（使用回数も数えない）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    /// 形の誤り（`{"event_id":123}` など）は、編集・部品の差し替えと同じ 400 にするため、`Value` で受けて
+    /// [`parse_context`] で読む（型で受けると、ハンドラーに届く前に 422 になる）。
+    context: Option<Value>,
     /// 通知とプッシュを作らずに投稿する（未読は増える）。Bot と利用者 1 人の DM だけ。
     #[serde(default)]
     silent: bool,
@@ -240,8 +243,13 @@ struct AppMessageRequest {
 struct AppUpdateRequest {
     #[serde(flatten)]
     message: m::UpdateMessageRequest,
+    /// 形は投稿者と削除の状態を確かめた後に読む（他人の投稿・無い投稿は、形に関わらず同じ 404）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
+}
+/// `context` の形を読む（誤りは 400。部品の差し替えと同じ文言）。
+fn parse_context(v: Value) -> Result<super::grants::PostContext, AppError> {
+    serde_json::from_value(v).map_err(|_| AppError::BadRequest("Invalid context".into()))
 }
 
 /// Bot がチャンネルに参加していれば `None`。参加しておらず文脈があれば、参加していないチャンネルへの
@@ -250,12 +258,18 @@ async fn member_or_unjoined(
     state: &AppState,
     p: &Principal,
     channel: &str,
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
 ) -> Result<Option<super::grants::Unjoined>, AppError> {
     match check_e2ee(state, p, channel, "messages:write", true).await {
-        Ok(()) => Ok(None),
+        Ok(()) => {
+            // 参加しているチャンネルでは使わないが、形の誤りは編集と同じく 400 にする。
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+            Ok(None)
+        }
         Err(AppError::NotFound(_)) if context.is_some() => {
-            super::grants::unjoined(p, context.unwrap()).map(Some)
+            super::grants::unjoined(p, parse_context(context.unwrap())?).map(Some)
         }
         Err(err) => Err(err),
     }
@@ -327,12 +341,19 @@ async fn update_message(
     } = b;
     // 参加していないチャンネルの自分の投稿の編集は、投稿と同じ文脈を要求する（認可は update_message の中）。
     match message_check(&s, &p, &id, "messages:write").await {
-        Ok(()) => {}
+        Ok(()) => {
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+        }
         Err(AppError::NotFound(_)) if context.is_some() => {
             // 他人の投稿・削除済み・無い投稿は、文脈や scope を確かめる前に同じ 404 にする（400・403 との
             // 違いから、Bot が見られないチャンネルの投稿の有無を探らせない）。
             own_live_message(&s, &p, &id).await?;
-            b.app_unjoined = Some(super::grants::unjoined(&p, context.unwrap())?);
+            b.app_unjoined = Some(super::grants::unjoined(
+                &p,
+                parse_context(context.unwrap())?,
+            )?);
         }
         Err(err) => return Err(err),
     }
@@ -352,11 +373,11 @@ async fn delete_message(
         Err(err) => return Err(err),
     };
     // 監査は削除と同じトランザクションで書く（削除だけが残る、監査だけが残る、を起こさない）。
-    let app_audit = unjoined_channel.map(|channel| {
-        (
-            p.app_id.as_str(),
-            format!("unjoined.deleted message:{id} channel:{channel}"),
-        )
+    let app_audit = unjoined_channel.map(|channel| m::UnjoinedDelete {
+        app_id: p.app_id.as_str(),
+        action: format!("unjoined.deleted message:{id} channel:{channel}"),
+        credential_id: p.credential_id.as_str(),
+        installation_id: p.installation_id.as_str(),
     });
     m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
 }
@@ -378,8 +399,11 @@ async fn own_live_message(state: &AppState, p: &Principal, id: &str) -> Result<(
     Ok(())
 }
 /// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン）。他人の投稿・無い投稿は
-/// 同じ 404。自分の投稿だけ、投稿・編集と同じ理由で拒否する（暗号化は 403 `E2EE_APPS_FORBIDDEN`、非公開・DM は
-/// 403 `UNJOINED_CHANNEL_UNSUPPORTED`）。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+/// 同じ 404。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+///
+/// チャンネルの状態（削除済み 404、暗号化・非公開 403、アーカイブ 400）は、ここでは見ない。削除の処理
+/// （[`m::delete_message_audited`]）がチャンネルの行をロックした後に、投稿・編集と同じ順でまとめて判定する
+/// （ここで非公開を先に返すと、削除済みのチャンネルの 404 に届かない）。
 async fn unjoined_own_message(
     state: &AppState,
     p: &Principal,
@@ -390,19 +414,12 @@ async fn unjoined_own_message(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = query(&mut tx,"SELECT json_build_object('channel',m.channel_id,'encrypted',c.encrypted,'private',c.is_private OR c.is_dm)::text FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
+    let row = query(&mut tx,"SELECT json_build_object('channel',channel_id)::text FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
     let row = row
         .into_iter()
         .next()
         .ok_or_else(super::message_not_found)?;
     tx.commit().await?;
-    // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
-    if row["encrypted"] == true {
-        return Err(crate::routes::e2ee_channels::apps_forbidden());
-    }
-    if row["private"] == true {
-        return Err(super::grants::unsupported_channel());
-    }
     Ok(row["channel"].as_str().unwrap_or_default().to_owned())
 }
 async fn add_reaction(

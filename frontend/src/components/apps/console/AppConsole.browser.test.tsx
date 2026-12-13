@@ -851,11 +851,17 @@ describe("App console", () => {
       return Promise.resolve([]);
     });
     open("history");
-    await screen.findByText("app.installed");
-    await screen.findByText("参加していないチャンネルへの投稿の記録");
-    expect(screen.getAllByText(/^unjoined\.posted/)).toHaveLength(100);
-    fireEvent.click(screen.getByRole("button", { name: "さらに読み込む" }));
-    await screen.findByText("unjoined.deleted message:m channel:c");
+    const section = async (title: string) =>
+      (await screen.findByRole("heading", { name: title })).closest("section") as HTMLElement;
+    const admin = await section("監査履歴");
+    const postLog = await section("参加していないチャンネルへの投稿の記録");
+    await within(admin).findByText("app.installed");
+    expect(within(admin).queryByText(/^unjoined\./)).toBeNull();
+    expect(within(postLog).queryByText("app.installed")).toBeNull();
+    expect(within(postLog).getAllByText(/^unjoined\.posted/)).toHaveLength(100);
+    fireEvent.click(within(postLog).getByRole("button", { name: "さらに読み込む" }));
+    await within(postLog).findByText("unjoined.deleted message:m channel:c");
+    expect(within(admin).queryByText("unjoined.deleted message:m channel:c")).toBeNull();
     const last = posts[99]!;
     const query = new URLSearchParams({
       category: "posts",

@@ -3470,7 +3470,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
@@ -7404,7 +7404,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ComponentsInput"
+                "$ref": "#/components/schemas/MessageComponentsInput"
               }
             }
           }
@@ -8807,9 +8807,9 @@
           },
           "format": {
             "type": "string",
+            "description": "slack を明示した本文は blocks が必要なので、SlackBlocks の形で送る",
             "enum": [
               "discord",
-              "slack",
               "legacy"
             ]
           }
@@ -8854,6 +8854,42 @@
             "$ref": "#/components/schemas/LegacyBlocks"
           }
         ]
+      },
+      "MessageComponentsInput": {
+        "description": "メッセージの部品の差し替え（POST /api/apps/v1/messages/{id}/components と旧 /blocks）の本文。Bot が参加していないチャンネルの自分の投稿を変えるときは、オブジェクトの形の本文に context（PostContext）を付ける。配列だけの旧形式（LegacyBlocks）には付けられない。",
+        "anyOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComponentDocument"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SlackBlocks"
+              },
+              {
+                "$ref": "#/components/schemas/UnjoinedWriteContext"
+              }
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/LegacyBlocks"
+          }
+        ]
+      },
+      "UnjoinedWriteContext": {
+        "type": "object",
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/PostContext"
+          }
+        }
       },
       "OptionsResponse": {
         "type": "object",
@@ -8982,7 +9018,7 @@
           "event_id": {
             "type": "string",
             "format": "uuid",
-            "description": "15 分以内に配信された command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
+            "description": "初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted。イベントのチャンネルだけが対象になる。"
           }
         }
       },
@@ -9028,7 +9064,7 @@
         "required": [
           "event_id"
         ],
-        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、15 分以内に配信した command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
+        "description": "Bot が参加していないチャンネルに一時メッセージを出すときの根拠。対象の利用者（user_id）がそのチャンネルで起こし、初めて配信してから 15 分以内の command.invoked・shortcut.invoked・action.invoked・view.submitted・app.mentioned のイベントだけを受け付ける。投稿許可（grant_id）は表示の根拠にならない（400）。Bot が参加しているチャンネルでは使わない。",
         "properties": {
           "event_id": {
             "type": "string",
