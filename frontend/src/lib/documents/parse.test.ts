@@ -311,6 +311,8 @@ it.each([
   "<html><body><table><tr><td></td></tr></table>\n上の表に値を書いてください。",
   "<html><body><table><tr><td></tr></table>\n上の表に値を書いてください。",
   "<html><body><p></p>\n上のタグで文章を囲んでください。",
+  "<html> <p>Example</p> is a paragraph element",
+  '<html><body> の中では <br> と <img src="photo.png"> を使います。',
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
@@ -372,6 +374,8 @@ it.each([
     "通知",
   ],
   ['<!doctype html><img src="cid:figure" alt="図">', ""],
+  ['<html><body> <img src="photo.png" alt="図">', ""],
+  ["<html>\n<p>受付済み</p>詳細は追ってお知らせします。", "受付済み\n詳細は追ってお知らせします。"],
   ['<html title="A > B"><body><p title="A > B">結果</p></body></html>', "結果"],
   [
     "<html>更新しました。<br>詳細は明日お知らせします。</html>",

@@ -122,6 +122,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
 
   const openedTags = new Map<string, number>();
   const leadingBlockStarts = new Set<number>();
+  const inlineExampleBlockStarts = new Set<number>();
   let canOpenHtml = hasDoctype;
   let hasExplicitHtmlStart = root === "html";
   let previousEnd = first.index + first[0].length;
@@ -184,7 +185,10 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         // A populated leading block remains evidence when it is followed by
         // text and the body or html end tags are omitted.
         if (start !== undefined && leadingBlockStarts.has(start)) {
-          hasStrongBodyMarkup ||= tag === "/table" ? leadingTableHasCells : start < lastTextEnd;
+          hasBodyMarkup = true;
+          if (!inlineExampleBlockStarts.has(start)) {
+            hasStrongBodyMarkup ||= tag === "/table" ? leadingTableHasCells : start < lastTextEnd;
+          }
         }
         if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
@@ -219,14 +223,17 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         /^(?:article|blockquote|div|dl|h[1-6]|ol|p|pre|section|table|ul)$/.test(tag)
       ) {
         leadingBlockStarts.add(previousEnd);
+        if (!hasDoctype && !hasLeadingBody && /^[^\S\r\n]+$/.test(gap)) {
+          inlineExampleBlockStarts.add(previousEnd);
+        }
       }
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
-        // A tag mentioned after prose that starts with a horizontal space can
-        // be an example. Attributes on an image are additional evidence.
+        // Tags mentioned in prose can include attributes. An image-only
+        // document is recognized separately below.
         hasBodyMarkup = true;
-        hasStrongBodyMarkup ||= imageWithAttributes || !bodyStartsWithInlineSpace;
+        hasStrongBodyMarkup ||= !bodyStartsWithInlineSpace;
       }
       hasLeadingHead ||= precedingTagsOnly && tag === "head";
       if (!hasLeadingBody && (opensBodyAfterHead || (precedingTagsOnly && tag === "body"))) {

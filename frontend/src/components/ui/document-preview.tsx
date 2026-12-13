@@ -134,13 +134,17 @@ function HtmlSection({
     showSourceFirst ? "source" : "rendered",
   );
   const views = [
-    { mode: "rendered", label: "attachments.htmlRendered" },
+    { mode: "rendered", label: t("attachments.htmlRendered") },
     {
       mode: "text",
       label:
-        source === undefined && text === html ? "attachments.htmlSource" : "attachments.htmlText",
+        source === undefined && text === html
+          ? t("attachments.htmlSource")
+          : t("attachments.htmlText"),
     },
-    ...(source === undefined ? [] : [{ mode: "source", label: "attachments.htmlSource" } as const]),
+    ...(source === undefined
+      ? []
+      : [{ mode: "source", label: t("attachments.htmlSource") } as const]),
   ] as const;
   return (
     <div className="space-y-2">
@@ -153,7 +157,7 @@ function HtmlSection({
             aria-pressed={mode === view.mode}
             onClick={() => setMode(view.mode)}
           >
-            {t(view.label)}
+            {view.label}
           </Button>
         ))}
         <span className="text-xs text-muted-foreground">{t("attachments.htmlNotice")}</span>
