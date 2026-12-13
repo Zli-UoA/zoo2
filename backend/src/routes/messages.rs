@@ -422,6 +422,13 @@ pub(crate) async fn stored_retry(
         tx.commit().await?;
         return Ok(None);
     }
+    // 投稿の行のロックを待つ間に、このトークンが失効していれば返さない（401）。
+    crate::apps::grants::require_live_token(
+        &mut tx,
+        &unjoined.credential_id,
+        &unjoined.installation_id,
+    )
+    .await?;
     let existing = idempotent_existing_message_in_snapshot(
         &mut tx,
         id,
@@ -1531,6 +1538,23 @@ pub(crate) async fn update_message(
             state.config.dev_auth_enabled,
         )
         .await?;
+        // チャンネルの後に投稿の行をロックし（削除・部品の差し替えと同じ順）、待つ間に削除やトークンの失効が
+        // コミットしていれば、編集しない。
+        let live = crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM messages WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+            &[&id],
+        )
+        .await?;
+        if live.is_empty() {
+            return Err(AppError::NotFound(format!("Message not found: {id}")));
+        }
+        crate::apps::grants::require_live_token(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+        )
+        .await?;
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -1708,13 +1732,22 @@ pub(crate) async fn delete_message(
     delete_message_audited(state, auth_user, id, None).await
 }
 
-/// App の監査（`app_id`, `action`）を、削除と同じトランザクションで書く削除（App API の参加していない
-/// チャンネルの投稿の削除。`crate::apps::grants`）。
+/// App API の、Bot が参加していないチャンネルの自分の投稿の削除（`crate::apps::grants`）。
+pub(crate) struct UnjoinedDelete<'a> {
+    pub app_id: &'a str,
+    /// 削除と同じトランザクションで書く監査の action。
+    pub action: String,
+    /// 要求のトークン。ロックの後に、今も失効していないかを確かめ直す。
+    pub credential_id: &'a str,
+    pub installation_id: &'a str,
+}
+
+/// App の監査を、削除と同じトランザクションで書く削除（[`UnjoinedDelete`]）。
 pub(crate) async fn delete_message_audited(
     state: AppState,
     auth_user: AuthUser,
     id: String,
-    app_audit: Option<(&str, String)>,
+    app_audit: Option<UnjoinedDelete<'_>>,
 ) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
@@ -1755,6 +1788,15 @@ pub(crate) async fn delete_message_audited(
         if c["private"] == true {
             return Err(crate::apps::grants::unsupported_channel());
         }
+    }
+    // ロックを待つ間に、このトークンが失効・無効化されていれば、消さずに 401（投稿・監査は変えない）。
+    if let Some(unjoined) = &app_audit {
+        crate::apps::grants::require_live_token(
+            &mut tx,
+            unjoined.credential_id,
+            unjoined.installation_id,
+        )
+        .await?;
     }
 
     let message = Message::get_by_id(&mut tx, id.as_str())
@@ -1841,7 +1883,7 @@ pub(crate) async fn delete_message_audited(
         .exec(&mut tx)
         .await?;
 
-    if let Some((app_id, action)) = &app_audit {
+    if let Some(UnjoinedDelete { app_id, action, .. }) = &app_audit {
         crate::apps::audit(&mut tx, app_id, &auth_user.id, action).await?;
     }
     let deleted_message = Message::get_by_id(&mut tx, id.as_str()).await?;

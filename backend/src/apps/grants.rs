@@ -167,6 +167,24 @@ pub fn unjoined(p: &Principal, context: PostContext) -> Result<Unjoined, AppErro
     })
 }
 
+/// 要求のトークンが、今も失効・無効化されておらず、`messages:write` と [`UNJOINED_SCOPE`] を持つか（違えば 401）。
+/// トークンは要求の受け付け（Principal）で確かめたが、その後に再承認・無効化・失効がコミットしていれば、書き込みの
+/// トランザクションの中（必要な行のロックの後）で拒否する（投稿グラントは scope を残した再承認では残るので、古い
+/// トークンで使わせない）。再承認の UPDATE とはロックで直列にしない。資格情報とインストール・App の主キーの 1 行ずつ。
+pub async fn require_live_token(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    installation: &str,
+) -> Result<(), AppError> {
+    let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.installation_id=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb ?& ARRAY['messages:write',$3] AND i.scopes::jsonb ?& ARRAY['messages:write',$3]",&[credential,installation,UNJOINED_SCOPE]).await?;
+    if live.is_empty() {
+        return Err(AppError::Unauthorized(
+            "Invalid or expired app token".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 参加していないチャンネルへの書き込みを、書き込みと同じトランザクションで認可する。
 /// 文脈の利用者（イベントの操作者・グラントの作成者）の ID を返す。投稿制限もこの利用者で判定済み。
 ///
@@ -197,6 +215,8 @@ pub async fn authorize(
                 "The event context was already used for the maximum number of writes",
             ));
         }
+        // 使用回数の行のロックを待った後にも、トークンを確かめ直す。
+        require_live_token(tx, &u.credential_id, &u.installation_id).await?;
     }
     let source = match (&u.context.event_id, &u.context.grant_id) {
         (Some(event), _) => format!("event:{event}"),
@@ -224,15 +244,6 @@ pub async fn verify(
 ) -> Result<(String, Option<String>), AppError> {
     let c = query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[channel]).await?;
     let c = c.into_iter().next().ok_or_else(not_found)?;
-    // トークンは要求の受け付け（Principal）で確かめたが、その後に再承認・無効化・失効がコミットしていれば、
-    // ここで拒否する（投稿グラントは scope を残した再承認では残るので、古いトークンで使わせない）。
-    // 資格情報の主キーとインストール・App の主キーの 1 行ずつ。
-    let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.installation_id=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb ? $3 AND i.scopes::jsonb ? $3",&[&u.credential_id,&u.installation_id,UNJOINED_SCOPE]).await?;
-    if live.is_empty() {
-        return Err(AppError::Unauthorized(
-            "Invalid or expired app token".into(),
-        ));
-    }
     // 文脈の行。チャンネルが合わないものは、根拠がないので存在を隠す。
     let (user, delivery) = if let Some(event) = &u.context.event_id {
         let sql = format!(
@@ -280,6 +291,8 @@ pub async fn verify(
     check_channel(tx, &c).await?;
     check_user(tx, &user, channel).await?;
     super::events::posting(tx, &user, channel, dev).await?;
+    // 行のロック（チャンネル・グラント・ゲストの所属）を待った後に、トークンを確かめ直す。
+    require_live_token(tx, &u.credential_id, &u.installation_id).await?;
     Ok((user, delivery))
 }
 
@@ -536,6 +549,8 @@ async fn revoke_grant(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let changed = query(&mut tx,&format!("UPDATE app_post_grants SET revoked_at=now() WHERE id=$1 AND installation_id=$2 AND revoked_at IS NULL RETURNING {GRANT_JSON}"),&[&id,&p.installation_id]).await?;
+    // 行のロックを待つ間に、このトークンが失効していれば取り消さない（ロールバックして 401）。
+    require_live_token(&mut tx, &p.credential_id, &p.installation_id).await?;
     let row =
         match changed.into_iter().next() {
             Some(row) => {

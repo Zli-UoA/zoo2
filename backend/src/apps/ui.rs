@@ -912,6 +912,15 @@ async fn blocks(
         }
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
+    // 投稿の行のロックを待つ間に、このトークンが失効していれば書かない（ロールバックして 401）。
+    if let Some(unjoined) = &unjoined {
+        super::grants::require_live_token(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+        )
+        .await?;
+    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)

@@ -4590,3 +4590,151 @@ fn delete_one(
         .await
     })
 }
+
+/// A token revoked while a write to a channel the bot has not joined waits for a lock does not write: the
+/// delete, a post with a grant, the components and an edit answer 401 and leave the post, the message and
+/// the audit as they were.
+#[tokio::test]
+async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, installation, access, public, command) =
+        unjoined_app(&router, &state, &owner, "Revoked bot").await?;
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let grant_id = grant["id"].as_str().unwrap().to_owned();
+    let context = json!({"grant_id":grant_id});
+    let mut posted = Vec::new();
+    for n in 0..2 {
+        let (status, v) = req(
+            &router,
+            "POST",
+            "/api/apps/v1/messages",
+            &access,
+            json!({"channel_id":public,"content":format!("kept {n}"),"context":context}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        posted.push(v["data"]["id"].as_str().unwrap().to_owned());
+    }
+    let new_token = || async {
+        let (status, token) = req(
+            &router,
+            "POST",
+            &format!("/api/apps/{app_id}/actions/token"),
+            &owner,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{token}");
+        token["access_token"].as_str().unwrap().to_owned()
+    };
+    let mut db = state.db.clone();
+    // Holds `lock` (a statement that takes a row lock), sends `send` with a fresh token, revokes every token
+    // of the installation while the request waits, then lets it go.
+    macro_rules! revoked_while_waiting {
+        ($lock:expr, $params:expr, $method:expr, $path:expr, $body:expr) => {{
+            let token = new_token().await;
+            let mut hold = db.transaction().await?;
+            let holder = backend_pid(&mut hold).await?;
+            backend::apps::query(&mut hold, $lock, $params).await?;
+            let pending = tokio::spawn({
+                let router = router.clone();
+                let path: String = $path;
+                let body: Value = $body;
+                async move { req(&router, $method, &path, &token, body).await }
+            });
+            let mut waiting = 0;
+            for _ in 0..100 {
+                waiting = lock_waiters(&state, &holder, "%").await?;
+                if waiting >= 1 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert_eq!(waiting, 1, "the request never waited: {}", $path);
+            sql(
+                &state,
+                "UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",
+                &[&installation],
+            )
+            .await?;
+            hold.commit().await?;
+            pending.await?
+        }};
+    }
+
+    // The delete waits on the channel.
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
+        &[&public],
+        "DELETE",
+        format!("/api/apps/v1/messages/{}", posted[0]),
+        Value::Null
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(&state,"SELECT json_build_object('deleted',(SELECT deleted_at IS NOT NULL FROM messages WHERE id=$1),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.deleted%'))::text",&[&posted[0],&app_id]).await?;
+    assert_eq!(row[0], json!({"deleted":false,"audits":0}));
+
+    // A post with a grant waits on the grant.
+    let id = Uuid::new_v4().to_string();
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM app_post_grants WHERE id=$1 FOR UPDATE",
+        &[&grant_id],
+        "POST",
+        "/api/apps/v1/messages".to_owned(),
+        json!({"id":id,"channel_id":public,"content":"late","context":context})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM messages WHERE id=$1",
+        &[&id],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"n":0}));
+
+    // Components wait on the post.
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[1]],
+        "POST",
+        format!("/api/apps/v1/messages/{}/components", posted[1]),
+        json!({"components":[{"type":10,"content":"late"}],"context":context})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(&state,"SELECT json_build_object('components',(SELECT components IS NOT NULL FROM messages WHERE id=$1),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.components%'))::text",&[&posted[1],&app_id]).await?;
+    assert_eq!(row[0], json!({"components":false,"audits":0}));
+
+    // An edit waits on the post.
+    let (status, v) = revoked_while_waiting!(
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&posted[1]],
+        "PATCH",
+        format!("/api/apps/v1/messages/{}", posted[1]),
+        json!({"content":"late","context":context})
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    let row = sql(&state,"SELECT json_build_object('content',(SELECT content FROM messages WHERE id=$1),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.edited%'))::text",&[&posted[1],&app_id]).await?;
+    assert_eq!(row[0], json!({"content":"kept 1","audits":0}));
+
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}

@@ -364,11 +364,11 @@ async fn delete_message(
         Err(err) => return Err(err),
     };
     // 監査は削除と同じトランザクションで書く（削除だけが残る、監査だけが残る、を起こさない）。
-    let app_audit = unjoined_channel.map(|channel| {
-        (
-            p.app_id.as_str(),
-            format!("unjoined.deleted message:{id} channel:{channel}"),
-        )
+    let app_audit = unjoined_channel.map(|channel| m::UnjoinedDelete {
+        app_id: p.app_id.as_str(),
+        action: format!("unjoined.deleted message:{id} channel:{channel}"),
+        credential_id: p.credential_id.as_str(),
+        installation_id: p.installation_id.as_str(),
     });
     m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
 }
