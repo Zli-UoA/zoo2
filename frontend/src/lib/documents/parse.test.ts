@@ -295,14 +295,17 @@ it.each(["", " "])(
   },
 );
 
-it.each(["<html> に対応する終了タグは </html>", "<html> の中に<br>を書いてください"])(
-  "shows the source first when markup is used in prose (%s)",
-  async (body) => {
-    const section = await parseMailSection(body);
-    expect(section.source?.trim()).toBe(body);
-    expect(section.showSourceFirst).toBe(true);
-  },
-);
+it.each([
+  "<html> に対応する終了タグは </html>",
+  "<html> の中に<br>を書いてください",
+  "<html><head></head> の後に <body> と </body> を書いてください。",
+  "<html><head></head> の後で <strong> と </strong> を使ってください。",
+  "<html><head></head> の後で<br>を使ってください。",
+])("shows the source first when markup is used in prose (%s)", async (body) => {
+  const section = await parseMailSection(body);
+  expect(section.source?.trim()).toBe(body);
+  expect(section.showSourceFirst).toBe(true);
+});
 
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],

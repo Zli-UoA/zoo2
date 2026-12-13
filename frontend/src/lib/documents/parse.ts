@@ -134,7 +134,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   let headClosed = false;
   const startsWithInlineSpace = (index: number) => /^[^\S\r\n]+[^\s<]/.test(body.slice(index));
   let bodyStartsWithInlineSpace = hasExplicitHtmlStart && startsWithInlineSpace(previousEnd);
-  let hasBodyVoidElement = false;
+  let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
   let htmlClosed = false;
   for (const token of tokens) {
@@ -169,8 +169,14 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = openedTags.has(tag.slice(1));
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
-        hasStrongBodyMarkup ||= headClosed && hasMatchingStart && tag !== "/head";
-        headClosed ||= tag === "/head" && hasLeadingHead;
+        if (headClosed && hasMatchingStart && tag !== "/head") {
+          hasBodyMarkup = true;
+          hasStrongBodyMarkup ||= tag === "/body" ? hasLeadingBody : !bodyStartsWithInlineSpace;
+        }
+        if (!headClosed && tag === "/head" && hasLeadingHead) {
+          headClosed = true;
+          bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
+        }
       }
     } else {
       if (tag) openedTags.add(tag);
@@ -179,11 +185,11 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {
         // A tag mentioned after prose that starts with a horizontal space can
         // be an example. Attributes on an image are additional evidence.
-        hasBodyVoidElement = true;
+        hasBodyMarkup = true;
         hasStrongBodyMarkup ||= imageWithAttributes || !bodyStartsWithInlineSpace;
       }
       hasLeadingHead ||= precedingTagsOnly && tag === "head";
-      if (!hasLeadingBody && hasDoctype && precedingTagsOnly && tag === "body") {
+      if (!hasLeadingBody && precedingTagsOnly && tag === "body") {
         hasLeadingBody = true;
         bodyStartsWithInlineSpace = startsWithInlineSpace(previousEnd);
       }
@@ -204,10 +210,10 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   if (htmlClosed) {
     if (!endsWithMarkup) return "plain";
     if (hasDocumentEnd) return "html";
-    return hasExplicitHtmlStart || hasBodyVoidElement ? "ambiguous" : "plain";
+    return hasExplicitHtmlStart || hasBodyMarkup ? "ambiguous" : "plain";
   }
   if (hasOptionalEndTag || hasStrongBodyMarkup || (hasDocumentEnd && endsWithMarkup)) return "html";
-  return hasBodyVoidElement ? "ambiguous" : "plain";
+  return hasBodyMarkup ? "ambiguous" : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
   if (!html && text) {
