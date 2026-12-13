@@ -129,6 +129,8 @@ function isHtmlDocument(text: string) {
   let hasDocumentEnd = false;
   let hasPairedElement = false;
   let hasOptionalEndTag = false;
+  let hasLeadingBody = false;
+  let hasBodyVoidElement = false;
   let htmlClosed = false;
   for (const token of tokens) {
     const gapIsWhitespace = body.slice(previousEnd, token.index).trim() === "";
@@ -151,13 +153,16 @@ function isHtmlDocument(text: string) {
       // A doctype can introduce a document with an implicit opening <html> tag.
       htmlClosed = tag === "/html";
       if (htmlClosed) {
-        hasDocumentEnd = hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd;
+        hasDocumentEnd =
+          hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd || hasBodyVoidElement;
       } else {
         hasDocumentEnd = hasLeadingElement && openedTags.has(tag.slice(1));
         hasPairedElement ||= hasDocumentEnd;
       }
     } else {
       if (tag) openedTags.add(tag);
+      hasBodyVoidElement ||= hasLeadingBody && /^(?:br|hr|img|input)$/.test(tag);
+      hasLeadingBody ||= hasDoctype && precedingTagsOnly && tag === "body";
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
       // even when the last element's closing tag is omitted.
