@@ -367,7 +367,7 @@ function inlineCidImages(
   };
   // Skip comments and quoted CSS strings that are outside url().
   const cssUrl =
-    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*(["']?)\s*)cid:([^"')\s]+)(\2\s*\))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
+    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*(["']?)\s*)cid:([^"')\s]+)(\s*\2\s*\))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
   const inCss = (css: string) =>
     css.replace(cssUrl, (match, prefix?: string, _quote?: string, id?: string, suffix?: string) => {
       if (!prefix || !id || !suffix || exceeded) return match;
