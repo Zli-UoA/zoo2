@@ -121,6 +121,7 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   if (root !== "html" && !hasDoctype) return "plain";
 
   const openedTags = new Map<string, number>();
+  const leadingBlockStarts = new Set<number>();
   let canOpenHtml = hasDoctype;
   let hasExplicitHtmlStart = root === "html";
   let previousEnd = first.index + first[0].length;
@@ -174,6 +175,9 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
         const hasMatchingStart = start !== undefined;
         hasDocumentEnd = hasLeadingElement && hasMatchingStart;
         hasPairedElement ||= hasMatchingStart;
+        // A complete leading block is structural evidence even when it is
+        // followed by text and the body or html end tags are omitted.
+        hasStrongBodyMarkup ||= hasMatchingStart && leadingBlockStarts.has(start);
         if ((headClosed || hasLeadingBody) && start !== undefined && tag !== "/head") {
           hasBodyMarkup = true;
           // A lone inline pair around prose can be a mention of the tags.
@@ -195,6 +199,12 @@ function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
       }
     } else {
       if (tag) openedTags.set(tag, previousEnd);
+      if (
+        precedingTagsOnly &&
+        /^(?:article|blockquote|div|dl|h[1-6]|ol|p|pre|section|table|ul)$/.test(tag)
+      ) {
+        leadingBlockStarts.add(previousEnd);
+      }
       const imageWithAttributes =
         tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       if ((hasLeadingBody || hasExplicitHtmlStart) && /^(?:br|hr|img|input)$/.test(tag)) {

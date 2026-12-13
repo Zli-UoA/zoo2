@@ -306,6 +306,7 @@ it.each([
   "<html><head></head>の後に<strong>および</strong>を書いてください。",
   "<html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
   "<!doctype html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
+  "<html><body>の中では<table>と</table>で表を作ってください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
@@ -321,6 +322,14 @@ it.each([
   ["<html><head></head>受付番号は<strong>１</strong>です。", "受付番号は１です。"],
   ["<html><head></head><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
   ["<!doctype html><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
+  [
+    "<html><body><table><tr><th>状態</th><td>受付済み</td></tr></table>詳細は追ってお知らせします。",
+    "状態受付済み\n詳細は追ってお知らせします。",
+  ],
+  [
+    "<html><body><p>受付済み</p>詳細は追ってお知らせします。",
+    "受付済み\n詳細は追ってお知らせします。",
+  ],
   [
     "<html><head><title>連絡</title></head><!-- mail --><body>受付番号は<strong>AB-123</strong>です。",
     "連絡受付番号はAB-123です。",
