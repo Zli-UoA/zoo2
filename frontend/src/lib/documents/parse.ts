@@ -62,6 +62,12 @@ const HTML_MARKUP = new RegExp(
     HTML_TAG_END,
   "gi",
 );
+const HTML_STYLE_ELEMENT = new RegExp(
+  String.raw`^(<style(?=[\t\n\f\r />])` +
+    HTML_TAG_END +
+    String.raw`)([\s\S]*?)(</style[\t\n\f\r ]*>|$)$`,
+  "i",
+);
 
 /** Convert HTML mail to inert text. Never render mail HTML or load remote resources. */
 function htmlText(value: string) {
@@ -143,7 +149,7 @@ function htmlDocumentKind(
   let hasBodyMarkup = false;
   let hasStrongBodyMarkup = false;
   let hasImageContent = false;
-  let hasCidMarkup = false;
+  let hasCidMarkup = root === "html" && /\bcid:/i.test(first[0]);
   let leadingTableHasCells = false;
   let inLeadingTableCell = false;
   let htmlClosed = false;
@@ -359,8 +365,13 @@ function inlineCidImages(
     const url = lookup(id);
     return url ? `${prefix}${url}` : match;
   };
-  // Only inside start tags (attributes) and <style> blocks, never in text the reader sees.
-  const cssUrl = /(url\(\s*["']?\s*)cid:([^"')\s]+)/gi;
+  // Skip comments and quoted CSS strings that are outside url().
+  const cssUrl =
+    /\/\*[\s\S]*?(?:\*\/|$)|(\burl\(\s*["']?\s*)cid:([^"')\s]+)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
+  const inCss = (css: string) =>
+    css.replace(cssUrl, (match, prefix?: string, id?: string) =>
+      prefix && id ? replaceRef(match, prefix, id) : match,
+    );
   const attribute = (_: string, space: string, name: string, eq: string, raw: string) => {
     const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : "";
     const value = quote ? raw.slice(1, -1) : raw;
@@ -369,19 +380,24 @@ function inlineCidImages(
       key === "src" || key === "background"
         ? value.replace(/^(\s*)cid:(\S+)\s*$/i, replaceRef)
         : key === "style"
-          ? value.replace(cssUrl, replaceRef)
+          ? inCss(value)
           : value;
     return `${space}${name}${eq}${quote}${next}${quote}`;
   };
   const inTag = (tag: string) =>
     tag.replace(/(\s)([^\s"'<>/=]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/g, attribute);
-  const result = html
-    .replace(/<[a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, inTag)
-    .replace(
-      /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
-      (_, open: string, css: string, close: string) =>
-        open + css.replace(cssUrl, replaceRef) + close,
-    );
+  const result = html.replace(
+    HTML_MARKUP,
+    (markup, rawTag: string | undefined, tag: string | undefined) => {
+      if (rawTag?.toLowerCase() === "style") {
+        return markup.replace(
+          HTML_STYLE_ELEMENT,
+          (_, open: string, css: string, close: string) => inTag(open) + inCss(css) + close,
+        );
+      }
+      return tag && /^[a-z]/i.test(tag) ? inTag(markup) : markup;
+    },
+  );
   return exceeded ? undefined : result;
 }
 function address(value: Address): string {

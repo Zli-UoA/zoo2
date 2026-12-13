@@ -422,39 +422,50 @@ it("adds one line break when each container ends with an implicitly closed parag
 });
 
 it.each([
-  ['<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>', "src"],
+  ['<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>', 'src="'],
   [
     '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:figure">',
-    "src",
+    'src="',
   ],
-  ['<html><body background="cid:figure"></body></html>', "background"],
+  ['<html><body background="cid:figure"></body></html>', 'background="'],
   [
     '<html><body><table><tr><td width="600" height="300" background="cid:figure"></td></tr></table></body></html>',
-    "background",
+    'background="',
   ],
-])(
-  "renders actual CID images by default in an inferred HTML body (%s)",
-  async (body, attribute) => {
-    const eml = [
-      "Subject: s",
-      'Content-Type: multipart/related; boundary="mail"',
-      "",
-      "--mail",
-      "Content-Type: text/plain; charset=utf-8",
-      "",
-      body,
-      "--mail",
-      "Content-Type: image/png",
-      "Content-ID: <figure>",
-      "Content-Transfer-Encoding: base64",
-      "",
-      "iVBORw0KGgo=",
-      "--mail--",
-    ].join("\r\n");
-    const section = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
-      .sections[0];
-    expect(section.html).toContain(`${attribute}="data:image/png;base64,iVBORw0KGgo="`);
-    expect(section.showSourceFirst).toBe(false);
-    expect(section.source?.trim()).toBe(body);
-  },
-);
+  ['<html style="background-image:url(cid:figure);min-height:300px"></html>', "url("],
+])("renders actual CID images by default in an inferred HTML body (%s)", async (body, prefix) => {
+  const section = await parseMailWithCidImage(body);
+  expect(section.html).toContain(`${prefix}data:image/png;base64,iVBORw0KGgo=`);
+  expect(section.showSourceFirst).toBe(false);
+  expect(section.source?.trim()).toBe(body);
+});
+
+it.each([
+  '<html><head></head><body> タグ例は <p> です。<!-- <img src="cid:figure"> -->',
+  "<html><head></head><body> タグ例は <p> です。<style>/* url(cid:figure) */</style>",
+])("does not let a commented CID reference select rendered HTML (%s)", async (body) => {
+  const section = await parseMailWithCidImage(body);
+  expect(section.html?.trim()).toBe(body);
+  expect(section.showSourceFirst).toBe(true);
+});
+
+async function parseMailWithCidImage(body: string) {
+  const eml = [
+    "Subject: s",
+    'Content-Type: multipart/related; boundary="mail"',
+    "",
+    "--mail",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    body,
+    "--mail",
+    "Content-Type: image/png",
+    "Content-ID: <figure>",
+    "Content-Transfer-Encoding: base64",
+    "",
+    "iVBORw0KGgo=",
+    "--mail--",
+  ].join("\r\n");
+  return (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
+    .sections[0];
+}
