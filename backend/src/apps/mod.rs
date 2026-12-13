@@ -704,6 +704,39 @@ pub async fn bot_can_chat(db: &mut toasty::Db, user: &str) -> Result<bool, AppEr
 /// ETagで再検証させるハンドラー（絵文字一覧）が付ける値。`no_store` はこの値だけを上書きしない。
 pub const REVALIDATE: &str = "private, no-cache";
 
+/// App API（`/api/apps/v1/*`）で、axum の抽出（`Json`・`Query`・`Path`）がハンドラーの前に返す既定の拒否
+/// （必須項目の欠落・未知の項目・型の不一致の 422、Content-Type の誤りの 415、壊れた JSON などの text/plain の
+/// 400）を、OpenAPI どおりの 400 と JSON の `Error`（`{"error": …}`）にそろえる。入力の検査（必須・未知の項目、
+/// 型）は各ハンドラーの型のまま保ち、応答の形だけを変える。ハンドラーが返す誤り（JSON）は変えない。
+pub async fn app_api_rejections(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let app_api = request.uri().path().starts_with("/api/apps/v1/");
+    let response = next.run(request).await;
+    if !app_api
+        || !matches!(
+            response.status(),
+            StatusCode::BAD_REQUEST
+                | StatusCode::UNPROCESSABLE_ENTITY
+                | StatusCode::UNSUPPORTED_MEDIA_TYPE
+        )
+        || !response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/plain"))
+    {
+        return response;
+    }
+    // 拒否の本文は短い説明文（どの項目が誤りか）。上限を超える本文は拒否ではないので、そのまま返さず文言を固定する。
+    let message = match axum::body::to_bytes(response.into_body(), 16 * 1024).await {
+        Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => "Invalid request".to_owned(),
+    };
+    axum::response::IntoResponse::into_response(AppError::BadRequest(message))
+}
 pub async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
     if response
         .headers()

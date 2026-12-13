@@ -573,7 +573,8 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     spoofed["mcp_app_name"] = json!("Forged");
     assert_eq!(
         req(&private, "POST", path, token, spoofed).await.0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        // An unreadable body is the JSON 400 of the App API (app_api_rejections), not axum's 422.
+        StatusCode::BAD_REQUEST
     );
     let (status, result) = req(&private, "POST", path, token, message(&root)).await;
     assert_eq!(status, StatusCode::OK, "{result}");
@@ -6018,6 +6019,124 @@ async fn contexts_of_the_wrong_shape_are_bad_requests() -> anyhow::Result<()> {
     ] {
         let (status, v) = req(&router, "POST", path, token, body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}: {v}");
+    }
+    Ok(())
+}
+
+/// Sends a raw body with the given content type (or none) and an app token.
+async fn raw(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, Option<String>, Value) {
+    let mut r = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(content_type) = content_type {
+        r = r.header("content-type", content_type);
+    }
+    let response = app
+        .clone()
+        .oneshot(r.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let kind = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        kind,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Requests the App API cannot read (a missing or unknown field, a wrong type, broken JSON, a missing or wrong
+/// content type, a bad query) answer 400 with the JSON `Error` body of the OpenAPI document, never axum's
+/// 422, 415 or plain-text 400.
+#[tokio::test]
+async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, _stranger, _id, fixture_access, channel) = fixture().await?;
+    let (_app_id, _installation, access, _public, _command) =
+        unjoined_app(&router, &state, &owner, "Unreadable bot").await?;
+    let json = Some("application/json");
+    let event = Uuid::new_v4().to_string();
+    let grant_unknown = format!(r#"{{"event_id":"{event}","extra":1}}"#);
+    let surface_unknown = format!(
+        r#"{{"kind":"ephemeral","user_id":"{owner}","channel_id":"{channel}","components":[],"bogus":1}}"#
+    );
+    let message = Uuid::new_v4();
+    let options_path = format!("/api/apps/v1/options/{}", Uuid::new_v4());
+    let edit_path = format!("/api/apps/v1/messages/{message}");
+    let reaction_path = format!("/api/apps/v1/messages/{message}/reactions");
+    for (token, method, path, content_type, body) in [
+        (&access, "POST", "/api/apps/v1/post-grants", json, "{}"),
+        (
+            &access,
+            "POST",
+            "/api/apps/v1/post-grants",
+            json,
+            grant_unknown.as_str(),
+        ),
+        (
+            &access,
+            "POST",
+            "/api/apps/v1/post-grants",
+            json,
+            r#"{"event_id":123}"#,
+        ),
+        (&access, "POST", "/api/apps/v1/post-grants", None, "{}"),
+        (
+            &access,
+            "POST",
+            "/api/apps/v1/post-grants",
+            Some("text/plain"),
+            "{}",
+        ),
+        (&access, "POST", "/api/apps/v1/messages", json, "{"),
+        (
+            &access,
+            "PATCH",
+            edit_path.as_str(),
+            json,
+            r#"{"content":5}"#,
+        ),
+        (
+            &fixture_access,
+            "POST",
+            "/api/apps/v1/surfaces",
+            json,
+            surface_unknown.as_str(),
+        ),
+        (
+            &fixture_access,
+            "POST",
+            options_path.as_str(),
+            json,
+            r#"{"options":"x"}"#,
+        ),
+        (&access, "DELETE", reaction_path.as_str(), None, ""),
+    ] {
+        let (status, kind, v) = raw(&router, method, path, token, content_type, body).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{method} {path} {body}: {v}"
+        );
+        assert!(
+            kind.as_deref()
+                .is_some_and(|k| k.starts_with("application/json"))
+                && v["error"].is_string(),
+            "{method} {path} {body}: {kind:?} {v}"
+        );
     }
     Ok(())
 }

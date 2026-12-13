@@ -44,6 +44,7 @@ pub fn mcp_router(state: AppState) -> Router {
         .route("/api/apps/v1/auth", get(mcp_auth))
         .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
         .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::from_fn(super::app_api_rejections))
         .layer(axum::middleware::map_response(super::no_store))
         .with_state(state)
 }
