@@ -6031,7 +6031,7 @@ async fn raw(
     token: &str,
     content_type: Option<&str>,
     body: &str,
-) -> (StatusCode, Option<String>, Value) {
+) -> (StatusCode, axum::http::HeaderMap, Value) {
     let mut r = Request::builder()
         .method(method)
         .uri(path)
@@ -6045,15 +6045,11 @@ async fn raw(
         .await
         .unwrap();
     let status = response.status();
-    let kind = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
         status,
-        kind,
+        headers,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
@@ -6125,18 +6121,66 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
         ),
         (&access, "DELETE", reaction_path.as_str(), None, ""),
     ] {
-        let (status, kind, v) = raw(&router, method, path, token, content_type, body).await;
+        let (status, headers, v) = raw(&router, method, path, token, content_type, body).await;
         assert_eq!(
             status,
             StatusCode::BAD_REQUEST,
             "{method} {path} {body}: {v}"
         );
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        };
         assert!(
-            kind.as_deref()
-                .is_some_and(|k| k.starts_with("application/json"))
-                && v["error"].is_string(),
-            "{method} {path} {body}: {kind:?} {v}"
+            header("content-type").starts_with("application/json") && v["error"].is_string(),
+            "{method} {path} {body}: {headers:?} {v}"
+        );
+        // Like every App API answer, the converted error is not stored by caches or proxies.
+        assert_eq!(
+            header("cache-control"),
+            "private, no-store",
+            "{method} {path} {body}"
         );
     }
+    // Answers the middleware does not convert keep their headers; a path no route matches is not stored either.
+    let (status, headers, v) = raw(&router, "GET", "/api/apps/v1/auth", &access, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // The value the route's own layers set is kept (the middleware adds one only when there is none).
+    assert!(
+        headers
+            .get("cache-control")
+            .unwrap()
+            .to_str()?
+            .contains("no-store"),
+        "{headers:?}"
+    );
+    assert!(
+        headers
+            .get("content-type")
+            .unwrap()
+            .to_str()?
+            .starts_with("application/json")
+    );
+    let (status, headers, _) = raw(
+        &router,
+        "GET",
+        "/api/apps/v1/no-such-route",
+        &access,
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        headers
+            .get("cache-control")
+            .unwrap()
+            .to_str()?
+            .contains("no-store"),
+        "{headers:?}"
+    );
     Ok(())
 }
