@@ -59,7 +59,7 @@ fn future(seconds: i64) -> Timestamp {
         .unwrap()
 }
 
-/// 未送信の失敗の通知を送る（停止・切断されていない状態で、発火のループの 1 回分）。
+/// 未送信の失敗の通知を送る（停止・切断されていない状態で、通知のループの 1 回分）。
 async fn send_notices(bot: &Reminders, app: &ZooApp) {
     fire::send_notices(
         bot,
@@ -2650,7 +2650,7 @@ async fn unsent_notices(store: &ReminderStore) -> i64 {
         .unwrap()
 }
 
-/// 発火のループを、未送信の通知が無くなるまで動かす（`hurry` なら、再試行の待ちを縮めて起こす）。
+/// リマインダーのループを、未送信の通知が無くなるまで動かす（`hurry` なら、再試行の待ちを縮めて起こす）。
 async fn run_until_notices_are_sent(bot: &Arc<Reminders>, app: &ZooApp, store: &ReminderStore) {
     let stop = zoo_app_sdk::CancellationToken::new();
     let task = tokio::spawn(fire::run(
@@ -2675,7 +2675,7 @@ async fn run_until_notices_are_sent(bot: &Arc<Reminders>, app: &ZooApp, store: &
     task.await.unwrap();
 }
 
-/// 失敗の通知が一時的な障害で送れなくても、発火のループが同じ ID で送り直す（元の発火は投稿し直さない）。
+/// 失敗の通知が一時的な障害で送れなくても、通知のループが同じ ID で送り直す（元の発火は投稿し直さない）。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn failure_notices_are_retried_after_a_transient_error() {
@@ -2713,7 +2713,7 @@ async fn failure_notices_are_retried_after_a_transient_error() {
     );
 }
 
-/// 発火を failed にした後、通知を送る前に止まった（再起動）。起動した発火のループが通知だけを送る。
+/// 発火を failed にした後、通知を送る前に止まった（再起動）。起動した通知のループが通知だけを送る。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn failure_notices_are_sent_after_a_restart() {
@@ -2807,7 +2807,15 @@ async fn notices_stop_when_disconnected_or_stopped_mid_batch() {
             let (bot, app, stop, rx) = (bot.clone(), app.clone(), stop.clone(), rx.clone());
             tokio::spawn(async move { fire::send_notices(&bot, &app, &stop, &rx).await })
         };
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // 1 件目が Zoo に届いてから（応答を待つ間に）止める（時間で待つと、遅い環境では送る前に止まる）。
+        let started = std::time::Instant::now();
+        while posts(&server).await.is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no notice was sent"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         if stopping {
             stop.cancel();
         } else {
@@ -2885,7 +2893,20 @@ async fn fires_interrupted_by_a_stop_do_not_count_or_send_notices() {
             stop.clone(),
             connected(),
         ));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // 投稿が Zoo に届いてから（応答を待つ間に）止める。時間で待つと、ループの起動が遅い環境では投稿の前に
+        // 止めてしまう（発火は取られずに `pending` のまま）。
+        let started = std::time::Instant::now();
+        while !posts(&server)
+            .await
+            .iter()
+            .any(|p| p["channel_id"] == "general")
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the fire was not posted"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         stop.cancel();
         task.await.unwrap();
         let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM reminder_fires")
@@ -4029,4 +4050,88 @@ async fn slow_grant_revocations_do_not_delay_fires() {
         .await
         .expect("the loops stop without waiting for every revocation")
         .unwrap();
+}
+
+/// App の無効化と再承認の後、Bot は DM から外れ、保存した DM への最初の投稿は 404 になる。`open_dm` は Bot を
+/// 同じ DM に戻して同じチャンネル ID を返す（backend の `standard_apps_test`）。このときも 1 回だけ送り直し、
+/// 自分宛ての発火は元のメッセージ ID で、承認待ちの間に残した知らせ・返事も同じ ID で届ける。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn posts_to_a_restored_bot_dm_are_sent_again_with_the_same_id() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // 保存した DM（`dm-alice`）への次の 1 回だけ 404（Bot が外れている）。開き直すと同じ `dm-alice` が返る。
+    let lose_bot = || async {
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .and(body_partial_json(json!({ "channel_id": "dm-alice" })))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    };
+    let sent = || async {
+        posts(&server)
+            .await
+            .into_iter()
+            .filter(|p| p["channel_id"] == "dm-alice")
+            .map(|p| p["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    store.set_dm_channel("alice", "dm-alice").await.unwrap();
+
+    // 自分宛ての発火。
+    let r = new("alice", past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let message_id: Uuid =
+        sqlx::query_scalar("SELECT message_id FROM reminder_fires WHERE reminder_id = $1")
+            .bind(r.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    lose_bot().await;
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, r.id).await, "posted");
+    let ids = sent().await;
+    assert_eq!(ids, vec![message_id.to_string(); 2], "{ids:?}");
+
+    // 承認待ちの間に残した知らせ。
+    store
+        .add_deferred_notice("e-deferred", "alice", "承認されました")
+        .await
+        .unwrap();
+    lose_bot().await;
+    let before = sent().await.len();
+    send_notices(&bot, &app).await;
+    let ids = sent().await;
+    assert_eq!(ids.len(), before + 2, "{ids:?}");
+    assert_eq!(ids[before], ids[before + 1]);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_notices")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the notice was sent, not given up");
+
+    // コマンドの返事。
+    lose_bot().await;
+    let before = sent().await.len();
+    bot.handle(&app, &command("list", "general", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    let ids = sent().await;
+    assert_eq!(ids.len(), before + 2, "{ids:?}");
+    assert_eq!(ids[before], ids[before + 1]);
 }

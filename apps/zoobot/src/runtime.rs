@@ -5,8 +5,8 @@
 //! 3. 資格情報を用意する（DB の値。DB が空か、DB の値が拒まれていて Secret が別の値なら bootstrap）。
 //! 4. `GET /auth` で確かめてから WebSocket で接続し、イベントを処理して（リマインダー。[`crate::reminders`]）、
 //!    ログとメトリクスに記録して ACK する。資格情報の更新は DB の行ロックで直列化する（[`Store::refresh`]）。
-//!    定期的に `GET /auth` で確かめる。接続している間は、リマインダーの発火のループも動かす。
-//! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、発火のループに新しい投稿を取らせず、
+//!    定期的に `GET /auth` で確かめる。接続している間は、リマインダーのループ（発火・通知・保守）も動かす。
+//! 5. SIGTERM では、新しい配信を断り（ACK せず、Zoo が再送する）、リマインダーのループに新しい投稿を取らせず、
 //!    処理中の配信の ACK と投稿中の発火を待ってから切断する。待つ間も受信を続ける（ACK の送信・pong の
 //!    受信を止めない）。
 
@@ -444,7 +444,7 @@ impl Supervisor {
         credentials: zoo_app_sdk::Credentials,
     ) -> (End, bool) {
         let in_flight = InFlight::default();
-        // WebSocket の接続状態（発火のループは接続している間だけ動く）。
+        // WebSocket の接続状態（リマインダーのループは接続している間だけ投稿する）。
         let (connected_tx, connected) = tokio::sync::watch::channel(false);
         let app = match self.build_app(store, credentials, &in_flight, connected_tx) {
             Ok(app) => app,
@@ -471,7 +471,7 @@ impl Supervisor {
         }
         self.status.set(State::Reconnecting);
 
-        // 発火のループは、認証できたセッションの間に、WebSocket が接続している間だけ動かす（投稿に資格情報が
+        // リマインダーのループは、認証できたセッションの間に、WebSocket が接続している間だけ動かす（投稿に資格情報が
         // 要る。切断中は Zoo の障害の間に再試行の上限を使い切らないよう待つ）。
         let fire_stop = CancellationToken::new();
         let fire_task = tokio::spawn(fire::run(
@@ -544,7 +544,7 @@ impl Supervisor {
             _ = self.shutdown.cancelled() => {
                 self.status.set(State::Stopping);
                 in_flight.close();
-                // 発火のループにも、新しい投稿を取らせない（投稿中のものは下で待つ）。
+                // リマインダーのループにも、新しい投稿を取らせない（投稿中のものは下で待つ）。
                 fire_stop.cancel();
                 shutdown_started = Some(tokio::time::Instant::now());
                 // 待つ間も接続を動かし続ける（受信の期限・pong・送信のタスクの結果を見る）。接続が先に
@@ -571,7 +571,7 @@ impl Supervisor {
             }
         };
         self.metrics().socket_connected.set(0);
-        // 発火のループに新しい投稿を取らせず、投稿中のものを待つ（打ち切った投稿はリースの後に再試行される）。
+        // リマインダーのループに新しい投稿を取らせず、投稿中のものを待つ（打ち切った投稿はリースの後に再試行される）。
         // 停止では、処理中の配信を待つ間（上）も投稿は進んでいるので、停止の開始から数えて上限までにする。
         fire_stop.cancel();
         let deadline =

@@ -1,7 +1,7 @@
 //! リマインダー（`/remind`、メッセージショートカット `remind_me`、ボタン、退会の掃除）。
 //!
-//! 仕様は `apps/zoobot/docs/reminders.md`。データは zoobot の DB（[`store`]）に置き、発火は [`fire`] の
-//! ループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
+//! 仕様は `apps/zoobot/docs/reminders.md`。データは zoobot の DB（[`store`]）に置き、発火・通知・保守は
+//! [`fire`] のループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
 //!
 //! - 作成は `source_event_id`（イベント ID）で一意にし、再送では作り直さない。
 //! - 返事の投稿は、イベント ID・返事の種類・送るチャンネルから決めた ID（[`model::reply_message_id`]）で送る。
@@ -54,6 +54,17 @@ pub struct Settings {
     /// Zoo の公開 URL（メッセージへのリンクを絶対 URL にする。無ければ相対パス）。
     pub public_url: Option<String>,
     pub limits: Limits,
+}
+
+/// [`Reminders::reopen_dm`] の結果。どちらでも、呼び出し側は 1 回だけ送り直す（送り直しの失敗は、
+/// 最初の投稿の失敗と同じ規則で、恒久的な拒否か一時的な失敗かを分ける）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReopenedDm {
+    /// 同じ DM に Bot が戻った（App の無効化と再承認の後、Zoo は前の DM を返す）。同じチャンネルに、
+    /// 同じメッセージ ID で送り直す。
+    Restored,
+    /// 別の DM になった。そのチャンネルに、チャンネルから決め直したメッセージ ID で送り直す。
+    Moved(String),
 }
 
 /// イベントの処理の失敗。`Retry` は ACK せず、Zoo の再送で処理し直す。
@@ -199,7 +210,7 @@ impl Reminders {
         }
     }
 
-    /// 再承認待ちで続けられなかった操作を、承認の後に操作した人の Bot DM へ知らせる（通知の表に残し、発火の
+    /// 再承認待ちで続けられなかった操作を、承認の後に操作した人の Bot DM へ知らせる（通知の表に残し、通知の
     /// ループが承認の後に送る。その間に送れなくても、試行の回数に数えない）。この間は Bot DM への投稿も
     /// 一時メッセージ（`response_path`。Zoo は承認済みの App にだけ答えさせる）も使えないので、今は送らない。
     ///
@@ -382,18 +393,22 @@ impl Reminders {
         }
     }
 
-    /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で DM が変わったなど）
-    /// ときに、保存値を捨てて開き直す。開き直したチャンネルが `stale` と同じなら `None`（試し直さない）。
+    /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で Bot が DM から外れた、
+    /// DM が変わったなど）ときに、保存値を捨てて開き直す。どちらの結果でも、呼び出し側は 1 回だけ送り直す。
     pub async fn reopen_dm(
         &self,
         app: &ZooApp,
         user: &str,
         stale: &str,
-    ) -> Result<Option<String>, HandleError> {
+    ) -> Result<ReopenedDm, HandleError> {
         self.store.forget_dm_channel(user, stale).await?;
         let created = app.open_dm(user).await?;
         self.store.set_dm_channel(user, &created.id).await?;
-        Ok((created.id != stale).then_some(created.id))
+        Ok(if created.id == stale {
+            ReopenedDm::Restored
+        } else {
+            ReopenedDm::Moved(created.id)
+        })
     }
 
     /// 本人の Bot DM に、通知を出さずに返事をする（ID はイベントから決めるので、再送でも 1 回だけ）。
@@ -458,10 +473,12 @@ impl Reminders {
         let mut posted = post(&dm, id).await;
         if let Err(error) = &posted
             && dm_unusable(error)
-            && let Some(reopened) = self.reopen_dm(app, user, &dm).await?
         {
-            id = reply_message_id(&event.id, part, &reopened);
-            dm = reopened;
+            if let ReopenedDm::Moved(reopened) = self.reopen_dm(app, user, &dm).await? {
+                id = reply_message_id(&event.id, part, &reopened);
+                dm = reopened;
+            }
+            // 同じ DM に Bot が戻ったときも、同じチャンネル・同じ ID で 1 回だけ送り直す。
             posted = post(&dm, id).await;
         }
         match posted {

@@ -1,4 +1,4 @@
-//! 発火のループ。
+//! リマインダーのループ（発火・通知・保守）。
 //!
 //! - **構成**: [`run`] は、発火のループ（期限の確定と投稿）・通知のループ（未送信の通知の送信）・保守の
 //!   ループ（保持期間の削除・許可の取り消しと取り消し直し・作れなかった作成の許可の片付け。起動の直後と
@@ -20,15 +20,15 @@
 //!   停止したものは数えない）。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
 //!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。発火を `failed` に
 //!   するのと同じトランザクションで、リマインダーを止め、作成者への通知を未送信として残す
-//!   （`reminder_notices`）。通知は送れたら消し、一時的な失敗・送る前の停止からは、このループが同じ ID で
+//!   （`reminder_notices`）。通知は送れたら消し、一時的な失敗・送る前の停止からは、通知のループが同じ ID で
 //!   再試行する（元の発火は投稿し直さない。上限は発火と同じ）。
 //! - **App の再承認待ち**: Zoo が 403 `APP_PENDING_APPROVAL` を返したら、停止・切断と同じく試行の回数に数えず、
 //!   失敗にも通知にもしない。発火・通知はリースが切れた後に取り直し、承認の後に同じ ID で送る（接続は
 //!   `awaiting_approval` で待ち、その間は取り出さない）。同じ回の残りも送らない。
 //! - **DM が変わったとき**: 保存した Bot DM への投稿が 403・404 なら、DM を開き直して 1 回だけ試し直す
-//!   （再承認待ちの 403 は除く）。
-//!   開き直したチャンネルとメッセージ ID（前の ID とチャンネルから決める）を発火の行に保存するので、
-//!   その後の再試行も新しいチャンネルに同じ ID で送る。
+//!   （再承認待ちの 403 は除く）。同じ DM に Bot が戻った（App の無効化と再承認の後）なら、同じチャンネルに
+//!   元のメッセージ ID で送る。別の DM になったなら、開き直したチャンネルとメッセージ ID（前の ID と
+//!   チャンネルから決める）を発火の行に保存するので、その後の再試行も新しいチャンネルに同じ ID で送る。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,8 +44,8 @@ use super::model::TargetKind;
 use super::render;
 use super::store::{self, Confirmed, Fire, Notice, Reminder};
 use super::{
-    HandleError, Reminders, dm_unusable, is_permanent, retry_grant_revocations, revoke_grants,
-    show_components,
+    HandleError, Reminders, ReopenedDm, dm_unusable, is_permanent, retry_grant_revocations,
+    revoke_grants, show_components,
 };
 use crate::zoo_error::awaiting_approval;
 
@@ -553,6 +553,14 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
     if fire.body_posted {
         return buttons(fire.message_id.to_string()).await;
     }
+    // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
+    let finish = |id: String| async move {
+        store
+            .fire_body_posted(fire)
+            .await
+            .map_err(|error| Delivery::Buttons(error.into()))?;
+        buttons(id).await
+    };
     let user = fire.target_user_id.as_deref().unwrap_or_default();
     let channel = match &fire.channel_id {
         Some(channel) => channel.clone(),
@@ -569,9 +577,16 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
     {
         Ok(_) => id,
         Err(error) if dm_unusable(&error) => {
-            // 保存した DM が使えない（App の無効化と再承認で変わったなど）。開き直して 1 回だけ試す。
-            let Some(reopened) = reminders.reopen_dm(app, user, &channel).await? else {
-                return Err(Delivery::Body(error));
+            // 保存した DM が使えない（App の無効化と再承認で Bot が外れた・DM が変わったなど）。開き直して
+            // 1 回だけ試す。同じ DM に Bot が戻ったなら、同じチャンネルに元の ID で送り直す。
+            let reopened = match reminders.reopen_dm(app, user, &channel).await? {
+                ReopenedDm::Restored => {
+                    app.post_message(PostMessage::new(&channel, &fire.content).with_id(&id))
+                        .await
+                        .map_err(Delivery::Body)?;
+                    return finish(id).await;
+                }
+                ReopenedDm::Moved(reopened) => reopened,
             };
             let moved = Uuid::new_v5(&fire.message_id, reopened.as_bytes());
             store.move_fire_channel(fire, &reopened, moved).await?;
@@ -583,12 +598,7 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         }
         Err(error) => return Err(Delivery::Body(error)),
     };
-    // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
-    store
-        .fire_body_posted(fire)
-        .await
-        .map_err(|error| Delivery::Buttons(error.into()))?;
-    buttons(id).await
+    finish(id).await
 }
 
 /// 未送信の失敗の通知を、送る時刻の来たものから送る。取り出した数が上限なら true（まだ残っている）。
@@ -666,15 +676,17 @@ async fn deliver_notice(
     let dm = reminders.dm(app, &notice.creator_id).await?;
     match post(&dm).await {
         Ok(_) => Ok(()),
-        // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
+        // 覚えた DM が使えない（App の無効化と再承認で Bot が外れた・DM が変わったなど）: 開き直して 1 回だけ
+        // 送り直す。同じ DM に Bot が戻ったなら、同じチャンネルに同じ ID で送る。
         Err(error) if dm_unusable(&error) => {
-            match reminders.reopen_dm(app, &notice.creator_id, &dm).await? {
-                Some(reopened) => match post(&reopened).await {
-                    Ok(_) => Ok(()),
-                    Err(error) if error.status() == Some(409) => Ok(()),
-                    Err(error) => Err(error.into()),
-                },
-                None => Err(error.into()),
+            let dm = match reminders.reopen_dm(app, &notice.creator_id, &dm).await? {
+                ReopenedDm::Restored => dm,
+                ReopenedDm::Moved(reopened) => reopened,
+            };
+            match post(&dm).await {
+                Ok(_) => Ok(()),
+                Err(error) if error.status() == Some(409) => Ok(()),
+                Err(error) => Err(error.into()),
             }
         }
         // 同じ ID の通知が既にある（送った後、行を消す前に止まった）。
