@@ -120,7 +120,9 @@ function isHtmlDocument(text: string) {
   const hasDoctype = /^!doctype\s+html$/i.test(root ?? "");
   if (root !== "html" && !hasDoctype) return false;
 
-  const openedTags = new Set(root === "html" ? [root] : []);
+  const openedTags = new Set<string>();
+  let canOpenHtml = hasDoctype;
+  let hasExplicitHtmlStart = root === "html";
   let previousEnd = first.index + first[0].length;
   let precedingTagsOnly = true;
   let hasLeadingElement = false;
@@ -140,12 +142,20 @@ function isHtmlDocument(text: string) {
     }
 
     const tag = token[2]?.toLowerCase() ?? "";
+    if (tag === "html") {
+      if (!canOpenHtml || !precedingTagsOnly) return false;
+      hasExplicitHtmlStart = true;
+    }
+    canOpenHtml = false;
     if (tag.startsWith("/")) {
-      const opened = openedTags.has(tag.slice(1));
       // A doctype can introduce a document with an implicit opening <html> tag.
       htmlClosed = tag === "/html";
-      hasDocumentEnd = htmlClosed ? opened || hasLeadingElement : opened && hasLeadingElement;
-      hasPairedElement ||= hasDocumentEnd;
+      if (htmlClosed) {
+        hasDocumentEnd = hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd;
+      } else {
+        hasDocumentEnd = hasLeadingElement && openedTags.has(tag.slice(1));
+        hasPairedElement ||= hasDocumentEnd;
+      }
     } else {
       if (tag) openedTags.add(tag);
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);

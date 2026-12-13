@@ -266,6 +266,8 @@ it.each([
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
   "<!DOCTYPE html></html>",
+  "<!DOCTYPE html> <head> の前に書くのが <html>、文末に書くのが </html>",
+  "<!DOCTYPE html> <head> の役割を説明してください </html>",
   "<!DOCTYPE html> <head> <body> の役割を説明してください。",
   "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
   "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の <title> を変更してください。",
