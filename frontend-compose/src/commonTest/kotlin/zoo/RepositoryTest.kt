@@ -286,6 +286,65 @@ class RepositoryTest {
     }
 
     @Test
+    fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
+        var readPolls = 0
+        var firstPages = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            readPolls++
+                            respond("""[{"channel_id":"unread","has_unread":true}]""")
+                        }
+                        "/api/shapes/messages" -> {
+                            if (request.url.parameters["subset__where"] == null) awaitCancellation()
+                            firstPages++
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val clock = TestTimeSource()
+        val repo = Repository(config, FakePlatform(), http, backgroundScope)
+        repo.clock = clock
+        val app = Session(repo, backgroundScope, Environment(path = "/channels/active"))
+        val prefetch = launch { app.prefetchConversations({ setOf("unread") }) { app.channelReadPositionsChecked } }
+        try {
+            app.start()
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(1, readPolls)
+            assertEquals(1, firstPages)
+
+            repeat(5) {
+                clock += 10.seconds
+                advanceTimeBy(10_000)
+                runCurrent()
+                Snapshot.sendApplyNotifications()
+                runCurrent()
+                assertEquals(1, firstPages)
+            }
+            assertEquals(6, readPolls)
+
+            clock += 10.seconds
+            advanceTimeBy(10_000)
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(7, readPolls)
+            assertEquals(2, firstPages)
+        } finally {
+            prefetch.cancelAndJoin()
+            app.close()
+        }
+    }
+
+    @Test
     fun returningToForegroundRefreshesAnExistingShapeEvenWhenStillOnline() =
         assertShapeReconnect("https://foreground.zoo.test") { app, foreground ->
             app.update(foreground.copy(visible = false))

@@ -393,8 +393,9 @@ class Session(
                     id != active && id in members && repo.canPrefetchChannel(id, unreadSince)
                 }
             } else emptyList()
-            PrefetchPlan(targets, members, active, inMemory)
-        }
+            // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
+            channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
+        }.map { (_, plan) -> plan }
         runPrefetches(plans) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
         }
@@ -419,6 +420,7 @@ class Session(
         private set
     var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
         private set
+    private var channelReadPollRevision by mutableIntStateOf(0)
     private val channelReadMutex = Mutex()
     var hasVerifiedReadPositions by mutableStateOf(false)
         private set
@@ -778,6 +780,7 @@ class Session(
                         val changed = positions != channelReadPositions
                         channelReadPositions = positions
                         hasVerifiedReadPositions = true
+                        channelReadPollRevision++
                         if (changed) persistChannelReadPositions()
                     }
                 } catch (e: CancellationException) {
