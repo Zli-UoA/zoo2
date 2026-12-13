@@ -102,6 +102,16 @@ interface MessageListProps {
   isOffline?: boolean;
   /** 未読区切りを明示する（読み取り専用画面では既読 API を使わずに渡す）。 */
   unreadBoundaryId?: string | null;
+  readState?: Pick<
+    ReturnType<typeof useMessageReadState>,
+    "firstUnreadId" | "lastRead" | "markRead" | "isLoading" | "isError"
+  >;
+  unreadNavigationPending?: boolean;
+  pauseMarkRead?: boolean;
+  onLoadNewer?: () => Promise<void>;
+  historyNewerEdgeId?: string;
+  onRetryUnreadHistory?: () => Promise<void>;
+  onReturnToLatest?: () => void;
   /** 境界時刻。読み足した後に未読の先頭へ戻る判定に使う。 */
   unreadBoundaryAt?: number | null;
   /**
@@ -208,6 +218,8 @@ interface MessageScrollViewportProps {
   onOpenThread?: (messageId: string) => void;
   onForward?: (message: FeedMessage, attachments: AttachmentRow[]) => void;
   loadOlder: () => void;
+  historyNewerEdgeId?: string;
+  waitForScrollInput: boolean;
   hasOlder: boolean;
   isLoadingOlder: boolean;
   unreadPagesRef: RefObject<number>;
@@ -251,6 +263,13 @@ export function MessageList({
   canCompose = true,
   isOffline = false,
   unreadBoundaryId,
+  readState,
+  unreadNavigationPending = false,
+  pauseMarkRead = false,
+  onLoadNewer,
+  historyNewerEdgeId,
+  onRetryUnreadHistory,
+  onReturnToLatest,
   unreadBoundaryAt,
   autoLoadToUnread = true,
   unreadLoadCapReached = false,
@@ -263,20 +282,24 @@ export function MessageList({
   const { t } = useTranslation();
   const router = useRouter({ warn: false });
   const encryptedChannel = useEncryptedChannel();
-  const {
-    firstUnreadId,
-    lastRead,
-    markRead,
-    isLoading: readStateLoading,
-    isError: readStateError,
-  } = useMessageReadState(
-    channelId,
-    currentUserId,
+  const ownReadState = useMessageReadState(
+    readState ? undefined : channelId,
+    readState ? null : currentUserId,
     messages,
     isInitialSyncLoading || isLoading || isError,
     isWritePending,
     isActive,
   );
+  const {
+    firstUnreadId,
+    lastRead,
+    markRead: writeReadState,
+    isLoading: readStateLoading,
+    isError: readStateError,
+  } = readState ?? ownReadState;
+  const markRead = useCallback(() => {
+    if (!pauseMarkRead) writeReadState();
+  }, [pauseMarkRead, writeReadState]);
   // 古いページを取っている最中や、古いメッセージがないときは、要求しない (同じ要求を重ねない)。
   const loadOlder = useCallback(() => {
     if (hasOlder && !isLoadingOlder) onLoadOlder?.();
@@ -290,17 +313,19 @@ export function MessageList({
     readStateError,
   );
   const items = useMessageItems(messages, boundaryId);
-  const readBoundary = unreadBoundaryAt ?? lastRead;
+  // A caller that owns the read state also decides when the unread position is covered.
+  const readBoundary = unreadBoundaryAt ?? (readState ? 0 : lastRead);
   // 控えを先に出している間は、未読位置への移動と既読更新を両方保留する。
   const readStatePending =
-    unreadBoundaryId === undefined &&
-    Boolean(channelId && currentUserId) &&
-    (isInitialSyncLoading ||
-      isLoading ||
-      isError ||
-      readStateLoading ||
-      readStateError ||
-      lastRead === null);
+    unreadNavigationPending ||
+    ((readState !== undefined || unreadBoundaryId === undefined) &&
+      Boolean(channelId && currentUserId) &&
+      (isInitialSyncLoading ||
+        isLoading ||
+        isError ||
+        readStateLoading ||
+        readStateError ||
+        lastRead === null));
   // 暗号化チャンネルで、読み込んだうちで最初の暗号化したメッセージ（#367）。ここに「ここから暗号化されています」の
   // 区切りを出す。これより後ろの暗号文のない行は、正しいサーバーが作れないので警告の印を付ける。
   const firstEncryptedIndex = useMemo(
@@ -356,7 +381,7 @@ export function MessageList({
     !showSkeleton && !showOffline && !isError && !readStateError && !stalled && items.length === 0;
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {!showSkeleton && !showOffline && !showError && !showEmpty ? (
         <div
           role="status"
@@ -441,6 +466,8 @@ export function MessageList({
           onOpenThread={onOpenThread}
           onForward={onForward}
           loadOlder={loadOlder}
+          historyNewerEdgeId={historyNewerEdgeId}
+          waitForScrollInput={readState !== undefined && !targetMessageId}
           hasOlder={hasOlder}
           isLoadingOlder={isLoadingOlder}
           unreadPagesRef={unreadPagesRef}
@@ -448,6 +475,41 @@ export function MessageList({
           isActive={isActive}
         />
       )}
+
+      {onReturnToLatest || onRetryUnreadHistory ? (
+        <div className="flex shrink-0 flex-wrap justify-center gap-2 py-2">
+          {onRetryUnreadHistory ? (
+            <>
+              <p role="alert" className="basis-full text-center text-xs text-destructive">
+                {t("messages.fetchError")}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isLoadingOlder}
+                onClick={() => void onRetryUnreadHistory()}
+              >
+                {t("offline.retry")}
+              </Button>
+            </>
+          ) : null}
+          {onLoadNewer ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isLoadingOlder}
+              onClick={() => void onLoadNewer()}
+            >
+              {t("messages.loadNewer")}
+            </Button>
+          ) : null}
+          {onReturnToLatest ? (
+            <Button variant="outline" size="sm" onClick={onReturnToLatest}>
+              {t("messages.returnToLatest")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {liveAnnouncement}
@@ -491,6 +553,8 @@ function MessageScrollViewport({
   onOpenThread,
   onForward,
   loadOlder,
+  historyNewerEdgeId,
+  waitForScrollInput,
   hasOlder,
   isLoadingOlder,
   unreadPagesRef,
@@ -632,6 +696,7 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
+  const previousHistoryEdge = useRef(historyNewerEdgeId);
   const pendingHiddenNewMessageIdsRef = useRef<Set<string>>(new Set());
   const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
   const restoringAnchorRef = useRef(false);
@@ -735,7 +800,11 @@ function MessageScrollViewport({
         markRead();
       }
     }
-    if (element.scrollTop <= LOAD_OLDER_THRESHOLD && messages.length > 0) {
+    if (
+      (!waitForScrollInput || userInteractedRef.current) &&
+      element.scrollTop <= LOAD_OLDER_THRESHOLD &&
+      messages.length > 0
+    ) {
       loadOlder();
     }
   }, [
@@ -746,6 +815,7 @@ function MessageScrollViewport({
     readStatePending,
     messages.length,
     loadOlder,
+    waitForScrollInput,
   ]);
 
   const oldestCreatedAt = messages[0] ? parseUtcTimestamp(messages[0].created_at).getTime() : NaN;
@@ -824,18 +894,50 @@ function MessageScrollViewport({
   );
 
   useEffect(() => {
-    if (!readStatePending) return;
+    if (!readStatePending && !waitForScrollInput) return;
     const element = scrollRef.current;
     if (!element) return;
     const markInteracted = () => {
       userInteractedRef.current = true;
     };
-    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    for (const ev of events) element.addEventListener(ev, markInteracted, { passive: true });
-    return () => {
-      for (const ev of events) element.removeEventListener(ev, markInteracted);
+    const loadAtTop = () => {
+      if (waitForScrollInput && isActive && !settlingRef.current && element.scrollTop <= 1) {
+        loadOlder();
+      }
     };
-  }, [readStatePending]);
+    const wheel = (event: WheelEvent) => {
+      markInteracted();
+      if (event.deltaY < 0) loadAtTop();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      markInteracted();
+      if (event.target === element && ["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+        loadAtTop();
+      }
+    };
+    let touchY: number | undefined;
+    const touchStart = (event: TouchEvent) => {
+      markInteracted();
+      touchY = event.touches[0]?.clientY;
+    };
+    const touchMove = (event: TouchEvent) => {
+      const nextY = event.touches[0]?.clientY;
+      if (nextY !== undefined && touchY !== undefined && nextY > touchY) loadAtTop();
+      touchY = nextY;
+    };
+    element.addEventListener("wheel", wheel, { passive: true });
+    element.addEventListener("touchstart", touchStart, { passive: true });
+    element.addEventListener("touchmove", touchMove, { passive: true });
+    element.addEventListener("pointerdown", markInteracted, { passive: true });
+    element.addEventListener("keydown", keydown);
+    return () => {
+      element.removeEventListener("wheel", wheel);
+      element.removeEventListener("touchstart", touchStart);
+      element.removeEventListener("touchmove", touchMove);
+      element.removeEventListener("pointerdown", markInteracted);
+      element.removeEventListener("keydown", keydown);
+    };
+  }, [isActive, loadOlder, readStatePending, waitForScrollInput]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -1118,6 +1220,12 @@ function MessageScrollViewport({
     }
     const ids = items.map((item) => item.message.id);
     const next = snapshot(ids);
+    const pagedNewer = Boolean(
+      previousHistoryEdge.current &&
+      historyNewerEdgeId &&
+      previousHistoryEdge.current !== historyNewerEdgeId,
+    );
+    previousHistoryEdge.current = historyNewerEdgeId;
     if (!isActive) {
       const hiddenChange = classifyScrollChange(snapshotRef.current, next, new Set(ids));
       if (hiddenChange === "append") {
@@ -1147,6 +1255,7 @@ function MessageScrollViewport({
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
     const change = classifyScrollChange(snapshotRef.current, next, new Set(ids));
+    if (pagedNewer) atBottomRef.current = false;
 
     // 件数の上限で、新着の分だけ最古の行が外れたとき (先頭が変わる append)。最下部にいなければ、
     // 読んでいる行の位置を保つ。
@@ -1173,7 +1282,10 @@ function MessageScrollViewport({
       // 初回表示の位置合わせはマウント直後の useLayoutEffect が担当する。
     } else if (
       !awaitingUnread &&
-      (change === "prepend" || (slid && !atBottomRef.current) || preserveReadingOnReplace)
+      (pagedNewer ||
+        change === "prepend" ||
+        (slid && !atBottomRef.current) ||
+        preserveReadingOnReplace)
     ) {
       // Estimates for unmounted rows must not decide which message the reader sees.
       const anchor = scrollAnchorRef.current;
@@ -1240,7 +1352,7 @@ function MessageScrollViewport({
         };
         restore();
       }
-      if (slid) {
+      if (slid && !pagedNewer) {
         notifiedNewBelow = true;
         setHasNewBelow(true);
         if (lastItem) onLiveAnnouncementChange(newMessageAnnouncement(lastItem.message, t));
@@ -1320,6 +1432,7 @@ function MessageScrollViewport({
     unreadCovered,
     hasOlder,
     isLoadingOlder,
+    historyNewerEdgeId,
     currentUserId,
     scrollToBottom,
     alignIndexSync,
@@ -1392,10 +1505,11 @@ function MessageScrollViewport({
     if (!isActive || !element || element.clientHeight <= 0 || messages.length === 0) {
       return;
     }
+    if (waitForScrollInput && !userInteractedRef.current) return;
     if (element.scrollHeight <= element.clientHeight + LOAD_OLDER_THRESHOLD) {
       loadOlder();
     }
-  }, [isActive, messages, loadOlder]);
+  }, [isActive, messages, loadOlder, waitForScrollInput]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -1471,10 +1585,11 @@ function MessageScrollViewport({
   }, [hasNewBelow, onLiveAnnouncementChange]);
 
   return (
-    <>
+    <div className="relative min-h-0 flex-1">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        tabIndex={waitForScrollInput ? 0 : undefined}
         data-testid="message-scroll"
         data-scroll-restoration-id={channelId ? `message-scroll:${channelId}` : "message-scroll"}
         className="h-full overflow-y-auto overscroll-contain px-2 py-3 [overflow-anchor:none]"
@@ -1586,6 +1701,6 @@ function MessageScrollViewport({
           </Button>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

@@ -409,12 +409,21 @@ pub(crate) async fn stored_retry(
     };
     let mut tx = db.transaction().await?;
     crate::apps::grants::verify(&mut tx, unjoined, channel_id, dev).await?;
-    crate::apps::query(
+    // 行が無ければ（まだ保存されていない）、照合しない。READ COMMITTED では後の SELECT がこの後に作られた
+    // ロックしていない行を読みうるので、別々の版を混ぜて返さない。後から作られた投稿との競合は、一意制約の
+    // 違反の後の読み直しがここを通り直す。
+    let locked = crate::apps::query(
         &mut tx,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
         &[id],
     )
     .await?;
+    if locked.is_empty() {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    // 投稿の行のロックを待つ間に、このトークンが失効したり文脈が期限を過ぎたりしていれば返さない（401・403）。
+    crate::apps::grants::recheck(&mut tx, unjoined, channel_id, dev).await?;
     let existing = idempotent_existing_message_in_snapshot(
         &mut tx,
         id,
@@ -708,6 +717,9 @@ pub(crate) async fn create_message_impl(
 
     // プライベートチャンネル、Bot、またはゲストの場合、チャンネルに所属していなければ 404 で存在を隠蔽
     // （他人の UUID の存在漏洩防止のため冪等性チェックおよびアーカイブ確認より前に検証）
+    // 参加していないチャンネルへの App の投稿は、アーカイブを verify がロックした行で判定する（上の読み取りの後に
+    // アーカイブが解除されていれば、解除後の状態で判定する）。
+    let mut unjoined_verified = false;
     if channel.is_private || bot_actor || guest_actor || payload.mcp_app_name.is_some() {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -724,12 +736,19 @@ pub(crate) async fn create_message_impl(
             // 残りの判定はトランザクションの中で行う（根拠のない要求には存在を隠す）。
             match (&payload.app_unjoined, bot_actor) {
                 (Some(unjoined), true) => {
-                    crate::apps::grants::context_matches(&mut db, unjoined, &payload.channel_id)
-                        .await?;
-                    // 新しい scope でも暗号化チャンネルは迂回できない（Principal::channel_with と同じ 403）
-                    if channel.encrypted {
-                        return Err(crate::routes::e2ee_channels::apps_forbidden());
-                    }
+                    // 投稿 ID を指定した再送（stored_retry）と同じ verify で、同じ順（文脈が合わなければ 404、
+                    // 停止設定・暗号化・非公開・アーカイブ…）に判定する。投稿 ID の有無で拒否の理由を変えない。
+                    // 使用回数は数えない（書き込みのトランザクションの authorize が数える）。
+                    let mut check = db.transaction().await?;
+                    crate::apps::grants::verify(
+                        &mut check,
+                        unjoined,
+                        &payload.channel_id,
+                        state.config.dev_auth_enabled,
+                    )
+                    .await?;
+                    check.commit().await?;
+                    unjoined_verified = true;
                 }
                 _ => {
                     return Err(AppError::NotFound(format!(
@@ -741,7 +760,7 @@ pub(crate) async fn create_message_impl(
         }
     }
 
-    if channel.archive_at.is_some() {
+    if !unjoined_verified && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot post message to an archived channel".into(),
         ));
@@ -1036,7 +1055,8 @@ pub(crate) async fn create_message_impl(
         }
     }
 
-    if channel.archive_at.is_some() {
+    // 参加していないチャンネルへの App の投稿は、authorize がロックしたチャンネルの行でアーカイブを判定した。
+    if !unjoined_checked && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot post message to an archived channel".into(),
         ));
@@ -1400,6 +1420,18 @@ pub(crate) async fn create_message_impl(
         Vec::new()
     };
 
+    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行）の後、
+    // コミットの前に、トークンと文脈の期限を確かめ直す。失効・期限切れなら、投稿・監査・使用回数をまとめて
+    // ロールバックする（401・403）。
+    if unjoined_checked && let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::recheck(
+            &mut tx,
+            unjoined,
+            &payload.channel_id,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    }
     let txid = get_current_txid(&mut tx).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
@@ -1518,6 +1550,25 @@ pub(crate) async fn update_message(
             state.config.dev_auth_enabled,
         )
         .await?;
+        // チャンネルの後に投稿の行をロックし（削除・部品の差し替えと同じ順）、待つ間に削除やトークンの失効が
+        // コミットしていれば、編集しない。
+        let live = crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM messages WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+            &[&id],
+        )
+        .await?;
+        // ロックを待つ間のトークンの失効（401）・投稿の削除（404）・文脈の期限切れなど（403）を、待つ間に別の編集が
+        // 進めた revision との競合（409）より先に返す。コミットの前の確かめ直しも残す。
+        crate::apps::grants::after_row_lock(
+            &mut tx,
+            &unjoined.credential_id,
+            &unjoined.installation_id,
+            !live.is_empty(),
+            AppError::NotFound(format!("Message not found: {id}")),
+            Some((unjoined, &message.channel_id, state.config.dev_auth_enabled)),
+        )
+        .await?;
     } else if channel.is_private || crate::apps::events::guest(&mut tx, &auth_user.id).await? {
         let membership = ChannelUser::filter(
             ChannelUser::fields()
@@ -1556,7 +1607,9 @@ pub(crate) async fn update_message(
         ));
     }
 
-    if channel.archive_at.is_some() {
+    // 参加していないチャンネルの編集は、authorize がロックしたチャンネルの行でアーカイブを判定した（最初の読み取りの
+    // 後にアーカイブが解除されていれば、解除後の状態で認可している）。
+    if payload.app_unjoined.is_none() && channel.archive_at.is_some() {
         return Err(AppError::BadRequest(
             "Cannot edit message in an archived channel".into(),
         ));
@@ -1675,6 +1728,16 @@ pub(crate) async fn update_message(
         .await?;
     }
 
+    // 最後のロック（投稿・添付の行）を待った後、コミットの前に、トークンと文脈の期限を確かめ直す。
+    if let Some(unjoined) = &payload.app_unjoined {
+        crate::apps::grants::recheck(
+            &mut tx,
+            unjoined,
+            &message.channel_id,
+            state.config.dev_auth_enabled,
+        )
+        .await?;
+    }
     let updated_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     let response = with_e2ee_fields(&mut tx, MessageResponse::from(updated_message)).await?;
     let txid = get_current_txid(&mut tx).await?;
@@ -1695,19 +1758,79 @@ pub(crate) async fn delete_message(
     delete_message_audited(state, auth_user, id, None).await
 }
 
-/// App の監査（`app_id`, `action`）を、削除と同じトランザクションで書く削除（App API の参加していない
-/// チャンネルの投稿の削除。`crate::apps::grants`）。
+/// App API の、Bot が参加していないチャンネルの自分の投稿の削除（`crate::apps::grants`）。
+pub(crate) struct UnjoinedDelete<'a> {
+    pub app_id: &'a str,
+    /// 削除と同じトランザクションで書く監査の action。
+    pub action: String,
+    /// 要求のトークン。ロックの後に、今も失効していないかを確かめ直す。
+    pub credential_id: &'a str,
+    pub installation_id: &'a str,
+}
+
+/// App の監査を、削除と同じトランザクションで書く削除（[`UnjoinedDelete`]）。
 pub(crate) async fn delete_message_audited(
     state: AppState,
     auth_user: AuthUser,
     id: String,
-    app_audit: Option<(&str, String)>,
+    app_audit: Option<UnjoinedDelete<'_>>,
 ) -> Result<Json<ApiResponse<MessageResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
 
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
+
+    // Bot が参加していないチャンネルの自分の投稿の削除（App API）: 投稿と同じ順で、チャンネルの行を FOR SHARE、
+    // 投稿の行を FOR UPDATE でロックしてから、もう一度確かめる。非公開化・暗号化が先にコミットしていれば投稿と
+    // 同じ 403、別の削除が先にコミットしていれば（同時の 2 回目）、順に呼んだときと同じ 404 にし、監査を
+    // 二重に書かない。チャンネルと投稿の主キーの 1 行ずつ。
+    if let Some(unjoined) = &app_audit {
+        let hidden = || AppError::NotFound("Message not found".into());
+        let found = crate::apps::query(
+            &mut tx,
+            "SELECT json_build_object('channel',channel_id)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(hidden)?;
+        let channel_id = found["channel"].as_str().unwrap_or_default().to_owned();
+        let c = crate::apps::one(&mut tx,"SELECT json_build_object('encrypted',encrypted,'private',is_private OR is_dm,'deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel_id]).await?;
+        let live = crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND channel_id=$3 AND deleted_at IS NULL FOR UPDATE",
+            &[&id, &auth_user.id, &channel_id],
+        )
+        .await?;
+        // ロックを待つ間に再承認・失効がコミットしていれば、投稿・チャンネルの誤り（404・403）より先に 401 を返す
+        // （編集・部品の差し替えと同じ順。削除は文脈を使わない）。
+        crate::apps::grants::after_row_lock(
+            &mut tx,
+            unjoined.credential_id,
+            unjoined.installation_id,
+            !live.is_empty() && c["deleted"] != true,
+            hidden(),
+            None,
+        )
+        .await?;
+        // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
+        if c["encrypted"] == true {
+            return Err(e2ee_channels::apps_forbidden());
+        }
+        if c["private"] == true {
+            return Err(crate::apps::grants::unsupported_channel());
+        }
+        // アーカイブ済みは、投稿・編集（未参加の経路）と同じ 400 にする。App API の通常の経路はアーカイブ済みの
+        // チャンネルを書き込めない（404）ので、参加したままの Bot もここに来る。下の削除制限はチャンネルの作成者を
+        // 例外にするため、ここで止めないと、作成者の Bot が消せてしまい、未参加の削除として記録される。
+        if c["archived"] == true {
+            return Err(AppError::BadRequest(
+                "Cannot delete message in an archived channel".into(),
+            ));
+        }
+    }
 
     let message = Message::get_by_id(&mut tx, id.as_str())
         .await
@@ -1793,8 +1916,18 @@ pub(crate) async fn delete_message_audited(
         .exec(&mut tx)
         .await?;
 
-    if let Some((app_id, action)) = &app_audit {
+    if let Some(UnjoinedDelete {
+        app_id,
+        action,
+        credential_id,
+        installation_id,
+    }) = &app_audit
+    {
         crate::apps::audit(&mut tx, app_id, &auth_user.id, action).await?;
+        // 最後の文（削除の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる。
+        // 監査の INSERT）の後、コミットの前に、トークンを確かめ直す。失効していれば消さずに 401（投稿・監査は
+        // ロールバックする）。
+        crate::apps::grants::require_live_token(&mut tx, credential_id, installation_id).await?;
     }
     let deleted_message = Message::get_by_id(&mut tx, id.as_str()).await?;
     // 暗号文は DB のトリガーが消している。

@@ -148,6 +148,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(shapes::router())
         .merge(telemetry::router())
         .merge(translate::router())
+        .layer(middleware::from_fn(crate::apps::app_api_rejections))
         .layer(middleware::from_fn(
             crate::telemetry::http_telemetry_middleware,
         ))

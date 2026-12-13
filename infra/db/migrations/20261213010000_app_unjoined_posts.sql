@@ -61,7 +61,7 @@ CREATE TABLE app_context_uses (
  delivery_id text PRIMARY KEY REFERENCES app_deliveries(id) ON DELETE CASCADE,
  uses smallint NOT NULL CHECK (uses BETWEEN 1 AND 3)
 );
--- 既存の app_audit_log の索引は、次の 20261212010001 で CREATE INDEX CONCURRENTLY で作る（このファイルの
+-- 既存の app_audit_log の索引は、次の 20261213010001 で CREATE INDEX CONCURRENTLY で作る（このファイルの
 -- トランザクションで監査履歴を走査すると、その間 app_installations の列追加のロックを持ち続け、旧 backend の
 -- トークン認証やイベント配信を待たせるため）。
 -- ワークスペースの設定の変更履歴（App に属さない管理操作。今は参加していないチャンネルへの投稿の停止・再開）。

@@ -5,6 +5,7 @@ import jpxUrl from "../../../.storybook/fixtures/jpx.pdf?url";
 import pdfUrl from "../../../.storybook/fixtures/media.pdf?url";
 import audioUrl from "../../../.storybook/fixtures/media.wav?url";
 import videoUrl from "../../../.storybook/fixtures/media.webm?url";
+import plainMailUrl from "../../../.storybook/fixtures/html-tags-in-plain-mail.eml?url";
 import emailUrl from "../../../.storybook/fixtures/sample.eml?url";
 import msgUrl from "../../../.storybook/fixtures/sample.msg?url";
 import docxUrl from "../../../.storybook/fixtures/sample.docx?url";
@@ -164,6 +165,28 @@ export const Email: Story = {
   play: async ({ canvasElement }) => {
     await showMailText(within(canvasElement.ownerDocument.body));
     await assertPreviewText(canvasElement, "Hello from email.");
+  },
+};
+export const AmbiguousEmail: Story = {
+  args: {
+    src: plainMailUrl,
+    name: "html-tags.eml",
+    contentType: "message/rfc822",
+    initialOpen: true,
+  },
+  play: async ({ canvasElement }) => {
+    await assertPreviewText(
+      canvasElement,
+      "Use <br> to break a line. End the document with </html>",
+    );
+    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
+    const toggles = within(dialog)
+      .getAllByRole("button")
+      .filter((button) => button.hasAttribute("aria-pressed"));
+    await expect(toggles[2]).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(toggles[0]);
+    const frame = await within(dialog).findByTitle(/HTML/);
+    await expect(frame).toHaveAttribute("sandbox", "");
   },
 };
 export const Outlook: Story = {

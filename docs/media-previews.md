@@ -32,6 +32,7 @@ PDF.jsのworkerはmodule workerとして読み込むため、`.mjs` をJavaScrip
 配信先のnginxはバージョンによって `.mjs` を知らないので、`infra/Dockerfile-frontend-deploy` で `mime.types` に追加し、CIで実際の応答を検証する。
 デコーダー・フォント・workerは `/assets/pdfjs/<version>/` に置き、PDF.jsの版が変わったときだけURLを変える。
 メール本文のHTMLもHTML添付と同じ空の `sandbox` の `iframe` とCSPで表示し、スクリプト・フォーム・リンク・外部の画像やスタイルを読み込まない。HTML本文が50万文字を超えるときはテキスト版だけを表示する。
+HTMLパートのないメールでは、`text/plain` の本文にHTML文書の構造があれば同じ枠で表示する。タグを含む説明文とも読める場合は「ソース」を最初に開き、「表示」でHTMLに切り替えられる。推定でHTMLとして扱った本文は「ソース」で元の文字列を確認できる。
 Office XMLのDTDは禁止する。大きなファイルや壊れたファイルはエラー表示とダウンロードにフォールバックする。
 
 APubの受信画像は従来の登録済み画像プロキシを維持する。
