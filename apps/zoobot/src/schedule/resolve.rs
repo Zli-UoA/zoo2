@@ -524,6 +524,7 @@ fn recurrence(spec: Spec, r: RecurTok, now: &Zoned) -> Result<Recurrence, Schedu
             return Ok(Recurrence {
                 rule: Rule::Interval { minutes },
                 time: None,
+                anchor: first.date(),
                 first,
             });
         }
@@ -575,10 +576,12 @@ fn recurrence(spec: Spec, r: RecurTok, now: &Zoned) -> Result<Recurrence, Schedu
         if matches(rule, d, None) {
             let z = zoned(tz, d, time)?;
             if z.timestamp() > now.timestamp() {
+                // 周期の起点は、規則に合った日付 `d`（補正で `z` が翌日にずれても `d`）。
                 return Ok(Recurrence {
                     rule,
                     time: Some(time),
                     first: z,
+                    anchor: d,
                 });
             }
         }

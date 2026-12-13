@@ -1545,6 +1545,7 @@ fn invalid_rules_do_not_panic() {
             rule,
             time,
             first: first.clone(),
+            anchor: first.date(),
         };
         assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
     }
@@ -1724,6 +1725,7 @@ fn recurrence_new_applies_parse_limits() {
             rule,
             time,
             first: first.clone(),
+            anchor: first.date(),
         };
         assert_eq!(r.next_after(first.timestamp()), None, "{rule:?}");
     }
@@ -3521,10 +3523,162 @@ fn apia_missing_day() {
         fmt_all(parsed.schedule.upcoming(3)),
         ["2011-12-31 09:00", "2012-01-01 09:00", "2012-01-03 09:00"]
     );
-    // 保存した値から作り直しても同じ。
+    // 保存した値と起点から作り直しても同じ。起点を渡さない `new` は、12-31 を起点とみなす。
     let Schedule::Repeat(r) = parsed.schedule else {
         panic!()
     };
-    let again = Recurrence::new(r.rule, r.time, r.first.clone()).unwrap();
+    assert_eq!(r.anchor(), jiff::civil::date(2011, 12, 30));
+    let again = Recurrence::with_anchor(r.rule, r.time, r.first.clone(), r.anchor()).unwrap();
     assert_eq!(fmt_all(again.upcoming(3)), fmt_all(r.upcoming(3)));
+    let without = Recurrence::new(r.rule, r.time, r.first.clone()).unwrap();
+    assert_eq!(
+        fmt_all(without.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-02 09:00", "2012-01-04 09:00"]
+    );
+    // 12-31 8:00 に「隔日 9時」: 最初の回は当日 12-31 9:00 で、周期は 12-31 から数える（achapi の指摘）。
+    let now = jiff::civil::date(2011, 12, 31)
+        .at(8, 0, 0, 0)
+        .to_zoned(tz.clone())
+        .unwrap();
+    let parsed = parse_parts("水やり 隔日 9時", now.timestamp(), &tz).unwrap();
+    assert_eq!(
+        fmt_all(parsed.schedule.upcoming(3)),
+        ["2011-12-31 09:00", "2012-01-02 09:00", "2012-01-04 09:00"]
+    );
+    // 合わない起点は受け付けない。
+    let first = r.first.clone();
+    for bad in [
+        jiff::civil::date(2011, 12, 29),
+        jiff::civil::date(2012, 1, 1),
+    ] {
+        assert_eq!(
+            Recurrence::with_anchor(r.rule, r.time, first.clone(), bad),
+            Err(ScheduleError::InvalidDate),
+            "{bad}"
+        );
+    }
+}
+
+/// 総当たり: 日付が丸ごと無い日（Pacific/Apia の 2011-12-30）と、補正の起きない日付（Asia/Tokyo）で、
+/// 全ての壁時計の規則を、無い日の前々日・前日・翌日の朝・翌日の 9 時より後・翌々日に登録する。
+/// `upcoming` と `next_after` が、規則だけから求めた回（独立に実装した参照）と一致し、保存した値と起点から
+/// 作り直しても同じになることを確かめる。
+#[test]
+fn missing_day_all_rules_match_reference() {
+    use jiff::civil::{Date, date, time};
+    let nine = time(9, 0, 0, 0);
+    let inputs = [
+        "毎日 9時",
+        "隔日 9時",
+        "3日ごと 9時",
+        "毎週金曜 9時",
+        "毎週土曜 9時",
+        "毎週金・土 9時",
+        "隔週金曜 9時",
+        "隔週土曜 9時",
+        "平日 9時",
+        "毎月30日 9時",
+        "毎月31日 9時",
+        "毎月末 9時",
+    ];
+    // 規則だけから、その日が回の日か（参照の実装。`rule::matches` を使わない）。
+    let is_day = |rule: Rule, d: Date, d0: Option<Date>| -> bool {
+        let monday =
+            |x: Date| x - jiff::Span::new().days(i64::from(x.weekday().to_monday_zero_offset()));
+        let days_between = |a: Date, b: Date| i64::from((b - a).get_days());
+        match rule {
+            Rule::Days { every } => {
+                d0.is_none_or(|a| days_between(a, d).rem_euclid(i64::from(every)) == 0)
+            }
+            Rule::Weeks { every, days } => {
+                days.contains(d.weekday())
+                    && d0.is_none_or(|a| {
+                        (days_between(monday(a), monday(d)) / 7).rem_euclid(i64::from(every)) == 0
+                    })
+            }
+            Rule::Weekdays => !matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday),
+            Rule::MonthDay { day } => {
+                i64::from(d.day()) == i64::from(day).min(i64::from(d.days_in_month()))
+            }
+            Rule::MonthLast => d.day() == d.days_in_month(),
+            Rule::Interval { .. } => unreachable!(),
+        }
+    };
+    let mut failures = Vec::new();
+    for tz_name in ["Pacific/Apia", "Asia/Tokyo"] {
+        let tz = TimeZone::get(tz_name).unwrap();
+        let resolve = |d: Date| {
+            tz.to_ambiguous_zoned(d.to_datetime(nine))
+                .compatible()
+                .unwrap()
+        };
+        for (y, m, d, h) in [
+            (2011, 12, 28, 10),
+            (2011, 12, 29, 8),
+            (2011, 12, 29, 10),
+            (2011, 12, 31, 8),
+            (2011, 12, 31, 10),
+            (2012, 1, 1, 8),
+        ] {
+            let now = date(y, m, d).at(h, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+            for input in inputs {
+                let label = format!("{tz_name} {now} {input:?}");
+                let Ok(Parsed {
+                    schedule: Schedule::Repeat(r),
+                    ..
+                }) = parse_parts(&format!("水やり {input}"), now.timestamp(), &tz)
+                else {
+                    failures.push(format!("{label}: 繰り返しにならない"));
+                    continue;
+                };
+                // 参照: 最初の回は、今日から規則に合う最初の日で、今より後のもの。周期はその日から数える。
+                let mut d0 = now.date();
+                while !(is_day(r.rule, d0, None) && resolve(d0).timestamp() > now.timestamp()) {
+                    d0 = d0.tomorrow().unwrap();
+                }
+                let mut want: Vec<jiff::Timestamp> = Vec::new();
+                let mut day = d0;
+                while want.len() < 8 {
+                    if is_day(r.rule, day, Some(d0)) {
+                        let ts = resolve(day).timestamp();
+                        if want.last().is_none_or(|&l| ts > l) {
+                            want.push(ts);
+                        }
+                    }
+                    day = day.tomorrow().unwrap();
+                }
+                let got: Vec<_> = r.upcoming(8).iter().map(|z| z.timestamp()).collect();
+                if got != want {
+                    failures.push(format!("{label}: upcoming {got:?} / 参照 {want:?}"));
+                    continue;
+                }
+                // next_after: 各回の直前・その回・1 時間後から求めても、参照の次の回。
+                let restored =
+                    Recurrence::with_anchor(r.rule, r.time, r.first.clone(), r.anchor()).unwrap();
+                for &w in &want[..7] {
+                    for t in [
+                        w - jiff::SignedDuration::from_secs(1),
+                        w,
+                        w + jiff::SignedDuration::from_hours(1),
+                    ] {
+                        let expect = want.iter().copied().find(|&x| x > t);
+                        for (name, rec) in [("解析", &r), ("復元", &restored)] {
+                            let got = rec.next_after(t).map(|z| z.timestamp());
+                            if got != expect {
+                                failures.push(format!(
+                                    "{label} {name} next_after({t}): {got:?} / 参照 {expect:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

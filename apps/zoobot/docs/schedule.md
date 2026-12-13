@@ -12,7 +12,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 ## 結果
 
 - `Schedule::Once(Zoned)`: 1 回の日時です。必ず基準時刻より後になります。
-- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first` を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回（秒未満まで比べる）、`upcoming(n)` は最初の回から `n` 回分を返します。
+- `Schedule::Repeat(Recurrence)`: 繰り返しです。`rule`（下の表）、壁時計の時刻 `time`、最初の回 `first`、周期の起点 `anchor()`（最初の回の、規則の上の日付）を持ちます。タイムゾーンは `first` が持ちます。`next_after(t)` は `t` より後の最初の回（秒未満まで比べる）、`upcoming(n)` は最初の回から `n` 回分を返します。
 - `message`: 末尾の日時より前の本文です。元の表記（全角など）のまま、前後の空白と区切り（`、` `,` `。`）を除きます。本文が空（日時だけ）なら `EmptyMessage` を返すので、空になることはありません。
 
 | `Rule` | 意味 | 次回の求め方 |
@@ -24,7 +24,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 | `MonthLast` | 毎月の末日 | |
 | `Interval { minutes }` | `minutes` 分ごと | 経過時間。最初の回からの倍数 |
 
-壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回（または次回の UTC）を残せば、`Recurrence::new(rule, time, first)` で作り直せます（保存の形は、リマインダーの PR で決めます）。`Recurrence::new` は、規則の値が解析で受け付ける範囲の外なら（`Rule::validate`）エラーを返します。0（`Days { every: 0 }`・`Weeks { every: 0 }`・曜日なしの `Weeks`）は `InvalidAmount`、15 分より短い `Interval` は `IntervalTooShort`、365 日（週は 52 週）を超える間隔は `OutOfRange`、`MonthDay` の 1〜31 以外は `InvalidDate` です。時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）なら `InvalidTime` を返します。フィールドを直接組み立てた範囲外の規則でも、`next_after` は panic せず `None` を返します。曜日の集合は `WeekdaySet::bits()` と `WeekdaySet::from_bits()` で保存・復元します。
+壁時計の規則（`Interval` 以外）は、日付ごとに「その日の指定時刻」をタイムゾーンで解決します。前回の結果に足し続けないので、月末の丸めや DST のずれが次回以降に残りません。保存するときは、規則・壁時計の時刻・IANA のタイムゾーン名・最初の回・周期の起点 `anchor()`（日付）を残し、`Recurrence::with_anchor(rule, time, first, anchor)` で作り直します（保存の形は、リマインダーの PR で決めます）。起点は普通 `first.date()` と同じで、最初の回が存在しない日付の補正で翌日にずれたとき（Pacific/Apia の 2011-12-30）だけ違います。補正後の `first` だけでは、前の日の回がずれたのか当日の回なのかを区別できないため、解析で選んだ日付を持ちます。起点を渡さない `Recurrence::new(rule, time, first)` は、起点を `first.date()` とします。`with_anchor` は、起点が `first.date()` と違うのに、起点の日の回が補正で `first` になったものでなければ `InvalidDate` を返します。`Recurrence::new` は、規則の値が解析で受け付ける範囲の外なら（`Rule::validate`）エラーを返します。0（`Days { every: 0 }`・`Weeks { every: 0 }`・曜日なしの `Weeks`）は `InvalidAmount`、15 分より短い `Interval` は `IntervalTooShort`、365 日（週は 52 週）を超える間隔は `OutOfRange`、`MonthDay` の 1〜31 以外は `InvalidDate` です。時刻の有無が規則と合わない（`Interval` は `None`、それ以外は `Some`）なら `InvalidTime` を返します。フィールドを直接組み立てた範囲外の規則でも、`next_after` は panic せず `None` を返します。曜日の集合は `WeekdaySet::bits()` と `WeekdaySet::from_bits()` で保存・復元します。
 
 ## 本文境界の規則
 
@@ -163,7 +163,7 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 ## DST・月末・うるう年・タイムゾーン
 
 - **存在しない時刻**（夏時間の開始。America/New_York の 2027-03-14 02:30 など）は、後ろへずらします（03:30 EDT）。**2 回ある時刻**（夏時間の終了の 01:30）は、前の方（EDT）を選びます。jiff の `compatible`（RFC 5545・Temporal と同じ）です。繰り返しでは、ずれるのはその日だけで、翌日からは指定の時刻に戻ります。2 回ある時刻でも、1 日に 1 回だけです。
-- **日付が丸ごと無い日**（Pacific/Apia の 2011-12-30。日付変更線の移動）: その日の回は翌日の同じ時刻にずれます（12-31 9:00）。隔日・N 週ごとの周期は、ずれる前の日付で数えます（最初の回がずれていても、規則の上の日付を起点にする）。次回を求めるときは、前の日からずれてきた回も候補にします。
+- **日付が丸ごと無い日**（Pacific/Apia の 2011-12-30。日付変更線の移動）: その日の回は翌日の同じ時刻にずれます（12-31 9:00）。隔日・N 週ごとの周期は、ずれる前の日付で数えます（最初の回がずれていても、解析で選んだ規則の上の日付 `anchor()` を起点にする。12-29 に登録した「隔日 9時」は 12-30 起点、12-31 の朝に登録したものは 12-31 起点）。次回を求めるときは、前の日からずれてきた回も候補にします。
 - **壁時計と経過時間**: 「明日」「毎日9時」「1か月後」は壁時計（DST をまたいでも 9:00）。「3時間後」「2時間ごと」は経過時間（DST をまたぐと壁時計の時刻はずれる）。
 - **月末**: 「毎月31日」「毎月30日」は、その日が無い月は末日（2 月は 28 日、うるう年は 29 日）。「1か月後」も無い日は末日。
 - **上限**: 1 回の日時は、基準日から 3660 日先まで（基準日からの日数で比べるので、暦の終わりの近くでも近い日付は受け付ける）。
