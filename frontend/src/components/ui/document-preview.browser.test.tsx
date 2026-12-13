@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
+import plainMailUrl from "../../../.storybook/fixtures/html-tags-in-plain-mail.eml?url";
 import emailUrl from "../../../.storybook/fixtures/sample.eml?url";
 import msgUrl from "../../../.storybook/fixtures/sample.msg?url";
 import docxUrl from "../../../.storybook/fixtures/sample.docx?url";
@@ -78,9 +79,32 @@ it("renders an HTML document sent as a plain-text email body", async () => {
     expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe(
       "更新しました。\n詳細は明日お知らせします。",
     );
+    fireEvent.click(screen.getByRole("button", { name: "ソース" }));
+    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toContain(
+      '<html title="A > B">更新しました。<br>詳細は明日お知らせします。</html>',
+    );
   } finally {
     URL.revokeObjectURL(src);
   }
+});
+it("opens an ambiguous plain-text email as its original source and lets readers render it", async () => {
+  render(
+    <LocaleProvider>
+      <MediaPreview src={plainMailUrl} name="html-tags.eml" contentType="message/rfc822" />
+    </LocaleProvider>,
+  );
+  fireEvent.click(screen.getByRole("button"));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(dialog.querySelector("pre")?.textContent).toContain(
+      "<!DOCTYPE html><body> Use <br> to break a line. End the document with </html>",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "ソース" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "表示" }));
+  const frame = await screen.findByTitle("HTMLの表示");
+  expect(frame.getAttribute("sandbox")).toBe("");
+  expect(frame.getAttribute("srcdoc")).toContain("Use <br> to break a line.");
 });
 it("opens files inside a ZIP with the same viewer", async () => {
   render(

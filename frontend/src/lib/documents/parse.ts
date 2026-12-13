@@ -105,7 +105,7 @@ function mailHtml(html: string | undefined) {
  * Some senders put an HTML document in the text/plain part. When a mail has no HTML part and its
  * text is a whole HTML document, treat that text as the HTML body and derive the text form from it.
  */
-function isHtmlDocument(text: string) {
+function htmlDocumentKind(text: string): "plain" | "html" | "ambiguous" {
   const body = text.trim();
   const tokens = body.matchAll(HTML_MARKUP);
   let prefixEnd = 0;
@@ -114,11 +114,11 @@ function isHtmlDocument(text: string) {
     prefixEnd = first.index + first[0].length;
     first = tokens.next().value;
   }
-  if (!first || body.slice(prefixEnd, first.index).trim() !== "") return false;
+  if (!first || body.slice(prefixEnd, first.index).trim() !== "") return "plain";
 
   const root = first[2]?.toLowerCase();
   const hasDoctype = /^!doctype\s+html$/i.test(root ?? "");
-  if (root !== "html" && !hasDoctype) return false;
+  if (root !== "html" && !hasDoctype) return "plain";
 
   const openedTags = new Set<string>();
   let canOpenHtml = hasDoctype;
@@ -130,8 +130,9 @@ function isHtmlDocument(text: string) {
   let hasPairedElement = false;
   let hasOptionalEndTag = false;
   let hasLeadingBody = false;
-  let hasStructuredBodyPrefix = false;
+  let bodyStartsWithInlineSpace = false;
   let hasBodyVoidElement = false;
+  let hasStrongBodyMarkup = false;
   let htmlClosed = false;
   for (const token of tokens) {
     const gap = body.slice(previousEnd, token.index);
@@ -139,7 +140,7 @@ function isHtmlDocument(text: string) {
     precedingTagsOnly &&= gapIsWhitespace;
     previousEnd = token.index + token[0].length;
     const isComment = token[0].startsWith("<!--");
-    if (htmlClosed && (!isComment || !gapIsWhitespace)) return false;
+    if (htmlClosed && (!isComment || !gapIsWhitespace)) return "plain";
     if (isComment) {
       hasDocumentEnd &&= gapIsWhitespace;
       continue;
@@ -147,7 +148,7 @@ function isHtmlDocument(text: string) {
 
     const tag = token[2]?.toLowerCase() ?? "";
     if (tag === "html") {
-      if (!canOpenHtml || !precedingTagsOnly) return false;
+      if (!canOpenHtml || !precedingTagsOnly) return "plain";
       hasExplicitHtmlStart = true;
     }
     canOpenHtml = false;
@@ -156,7 +157,7 @@ function isHtmlDocument(text: string) {
       htmlClosed = tag === "/html";
       if (htmlClosed) {
         hasDocumentEnd =
-          hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd || hasBodyVoidElement;
+          hasExplicitHtmlStart || hasPairedElement || hasDocumentEnd || hasStrongBodyMarkup;
       } else {
         hasDocumentEnd = hasLeadingElement && openedTags.has(tag.slice(1));
         hasPairedElement ||= hasDocumentEnd;
@@ -171,11 +172,13 @@ function isHtmlDocument(text: string) {
         const isolatedInProse =
           /[^\S\r\n]/.test(body[token.index - 1] ?? "") &&
           /[^\S\r\n]/.test(body[previousEnd] ?? "");
-        hasBodyVoidElement ||= hasStructuredBodyPrefix || imageWithAttributes || !isolatedInProse;
+        hasBodyVoidElement = true;
+        hasStrongBodyMarkup ||=
+          imageWithAttributes || !bodyStartsWithInlineSpace || !isolatedInProse;
       }
-      if (hasDoctype && precedingTagsOnly && tag === "body") {
+      if (!hasLeadingBody && hasDoctype && precedingTagsOnly && tag === "body") {
         hasLeadingBody = true;
-        hasStructuredBodyPrefix = gap === "" || /[\r\n]/.test(gap);
+        bodyStartsWithInlineSpace = /^[^\S\r\n]+[^\s<]/.test(body.slice(previousEnd));
       }
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
@@ -190,12 +193,34 @@ function isHtmlDocument(text: string) {
     }
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
-  if (htmlClosed) return hasDocumentEnd && endsWithMarkup;
-  return hasOptionalEndTag || (hasDocumentEnd && endsWithMarkup);
+  if (htmlClosed) {
+    if (!endsWithMarkup) return "plain";
+    if (hasDocumentEnd) return "html";
+    return hasBodyVoidElement ? "ambiguous" : "plain";
+  }
+  return hasOptionalEndTag || (hasDocumentEnd && endsWithMarkup) ? "html" : "plain";
 }
 function mailBody(text: string | undefined, html: string | undefined) {
-  if (!html && text && isHtmlDocument(text)) return { text: htmlText(text), html: text };
+  if (!html && text) {
+    const kind = htmlDocumentKind(text);
+    if (kind !== "plain") {
+      return {
+        text: htmlText(text),
+        html: text,
+        source: mailHtml(text),
+        showSourceFirst: kind === "ambiguous",
+      };
+    }
+  }
   return { text: text ?? htmlText(html ?? ""), html };
+}
+function mailSection(name: string, body: ReturnType<typeof mailBody>, html: string | undefined) {
+  return {
+    ...section(name, html ? body.text : (body.source ?? body.text)),
+    html,
+    source: html ? body.source : undefined,
+    showSourceFirst: body.showSourceFirst,
+  };
 }
 const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 function base64(bytes: Uint8Array) {
@@ -382,6 +407,7 @@ export async function parseDocument(
           : new Uint8Array(file.content),
     }));
     const body = mailBody(mail.text, mail.html);
+    const html = mailHtml(body.html);
     return {
       headers: [
         { label: "subject", value: mail.subject ?? "" },
@@ -390,12 +416,7 @@ export async function parseDocument(
         { label: "cc", value: mail.cc?.map(address).join(", ") ?? "" },
         { label: "date", value: mail.date ?? "" },
       ],
-      sections: [
-        {
-          ...section(name, body.text),
-          html: mailHtml(body.html) && inlineCidImages(mailHtml(body.html)!, files),
-        },
-      ],
+      sections: [mailSection(name, body, html && inlineCidImages(html, files))],
       files: validateFiles(files),
     };
   }
@@ -423,12 +444,7 @@ export async function parseDocument(
         },
         { label: "date", value: mail.creationTime ?? "" },
       ],
-      sections: [
-        {
-          ...section(name, body.text),
-          html: mailHtml(body.html),
-        },
-      ],
+      sections: [mailSection(name, body, mailHtml(body.html))],
       files: validateFiles(
         (mail.attachments ?? []).map((file) => {
           const attachment = reader.getAttachment(file);

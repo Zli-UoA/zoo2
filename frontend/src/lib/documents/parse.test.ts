@@ -269,7 +269,6 @@ it.each([
   "<!DOCTYPE html> <head> の前に書くのが <html>、文末に書くのが </html>",
   "<!DOCTYPE html> <head> の役割を説明してください </html>",
   "<!DOCTYPE html> <head> の後に <body> と <br> を書いてください </html>",
-  "<!DOCTYPE html> <body> の中では <br> で改行します。文書の終了タグは </html>",
   "<!DOCTYPE html> <head> <body> の役割を説明してください。",
   "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
   "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の <title> を変更してください。",
@@ -284,6 +283,17 @@ it.each([
   expect(section.html).toBeUndefined();
   expect(section.text.trim()).toBe(body);
 });
+
+it.each(["", " "])(
+  "preserves the source when isolated void tags make the body ambiguous",
+  async (gap) => {
+    const body = `<!DOCTYPE html>${gap}<body> の中では <br> で改行します。文書の終了タグは </html>`;
+    const section = await parseMailSection(body);
+    expect(section.source?.trim()).toBe(body);
+    expect(section.showSourceFirst).toBe(true);
+    expect(section.html?.trim()).toBe(body);
+  },
+);
 
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
@@ -326,6 +336,8 @@ it.each([
 ])("detects HTML documents in plain-text mail (%s)", async (body, expected) => {
   const section = await parseMailSection(body);
   expect(section.html?.trim()).toBe(body);
+  expect(section.source?.trim()).toBe(body);
+  expect(section.showSourceFirst).toBe(false);
   expect(section.text).toBe(expected);
 });
 
