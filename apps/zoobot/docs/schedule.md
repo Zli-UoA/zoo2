@@ -77,6 +77,8 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 全角の英数字・記号・空白は半角として読みます。英字の大文字・小文字は区別しません。複数の語からなる表記（`next week` `every other week on` `in half an hour` など）の語と語の間の空白は、いくつあっても 1 つと同じです（`Text::lit`）。
 
+英語の `each` は `every` と同じです（`each day` `each month` `each monday` `each month on the last day`）。ただし `each other` は 1 つおき（`every other`）の意味にしません。
+
 英語の月の指定は、`every month` `each month` `monthly` を明示したときだけ毎月の繰り返しです。`the month` `this month` `next month` は今月・来月の 1 回の日付です（`on the last day of the month` は今月末 1 回、`on the last day of every month` は毎月末）。日本語も「毎月」を付けたときだけ繰り返しで、「月末」「今月末」「今月25日」は 1 回です。
 
 ### 日付として読む語・読まない修飾語
@@ -143,16 +145,16 @@ let preview = parsed.schedule.upcoming(3); // 確認の表示に使う（1 回�
 
 | 日本語 | 英語 | `Rule` |
 | --- | --- | --- |
-| `毎日` `毎日18時` | `every day` `everyday` `daily` | `Days { every: 1 }` |
-| `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` | `Days { every: 1 }` |
+| `毎日` `毎日18時` | `every day` `each day` `everyday` `daily` | `Days { every: 1 }` |
+| `毎朝`（9:00）`毎朝7時半` `毎晩`（20:00）`毎夕`（17:00） | `every morning` `every evening` `every night` `each morning` | `Days { every: 1 }` |
 | `隔日` `1日おき` `1日置き` `3日ごと` | `every other day` `every 3 days` | `Days { every: n }` |
-| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` | `every monday` `every mon, wed and fri` `weekly on friday` `on mondays` `mondays and thursdays`（複数形の曜日。単数形の `on monday` は次の月曜 1 回。複数形に特定の週を付けた `next mondays` `this mondays` `mondays next week`、毎週に特定の週を付けた `every monday next week` は `Conflict`） | `Weeks { every: 1, days }` |
-| `毎週`（曜日なし: 基準日の曜日） | `every week` `weekly` | `Weeks { every: 1, days }` |
+| `毎週月曜` `毎週月曜日の10時` `毎週月・水・金` `毎週月曜と木曜` `毎週土日` `毎週月水金` `毎月曜` `毎日曜日`（「毎」+ 曜日） | `every monday` `each monday` `every mon, wed and fri` `weekly on friday` `on mondays` `mondays and thursdays`（複数形の曜日。単数形の `on monday` は次の月曜 1 回。複数形に特定の週を付けた `next mondays` `this mondays` `mondays next week`、毎週に特定の週を付けた `every monday next week` は `Conflict`） | `Weeks { every: 1, days }` |
+| `毎週`（曜日なし: 基準日の曜日） | `every week` `each week` `weekly` | `Weeks { every: 1, days }` |
 | `隔週金曜` `2週間ごと` `2週間ごとの月曜` `2週間おきに月・木` | `every other friday` `every 2 weeks on monday` `every other week` `every other week on monday` | `Weeks { every: n, days }` |
-| `平日` `毎平日` `平日の18時` | `every weekday` `weekdays` `on weekdays` | `Weekdays` |
-| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `each month on the 15th` `on the 1st of every month` `the 1st of each month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
+| `平日` `毎平日` `平日の18時` | `every weekday` `each weekday` `weekdays` `on weekdays` | `Weekdays` |
+| `毎月1日` `毎月の25日` `毎月`（日なし: 基準日の日） | `every month on the 15th` `each month on the 15th` `each month` `on the 1st of every month` `the 1st of each month` `monthly` | `MonthDay { day }`（`0日` `the 0th` は `InvalidDate`） |
 | `毎月末` `毎月末日` | `every month on the last day` `at the end of every month` `the last day of each month` `monthly on the last day` | `MonthLast` |
-| `毎時` `2時間ごと` `30分おき` | `every hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
+| `毎時` `2時間ごと` `30分おき` | `every hour` `each hour` `hourly` `every 2 hours` `every 30 minutes` | `Interval { minutes }`（最初の回は今 + 間隔） |
 
 最初の回は、今日から規則に合う最初の日で、基準時刻より後のものです（隔日・隔週の周期は、その最初の回から数えます）。
 

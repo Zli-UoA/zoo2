@@ -3292,3 +3292,129 @@ fn month_phrases_once_or_monthly() {
         failures.join("\n")
     );
 }
+// ---------------------------------------------------------------- 文書の表と実装の突き合わせ
+
+/// `docs/schedule.md` の「対応する書式」の表に載っている書き方（表の 1・2 列目のコード）は、すべて日時として
+/// 読める（`NotFound` にならず、予定になるなら本文は日時を除いた部分だけ）。文書にあって実装に無い書き方を残さない。
+#[test]
+fn documented_formats_are_implemented() {
+    let doc = include_str!("../../docs/schedule.md");
+    let start = doc.find("## 対応する書式").unwrap();
+    let end = doc[start..].find("## DST").unwrap() + start;
+    // 表のコードのうち、入力の例ではないもの（語の一部・エラー名）。
+    let not_inputs = ["ヶ月", "カ月", "Conflict"];
+    let mut examples = Vec::new();
+    for row in doc[start..end]
+        .lines()
+        .filter(|l| l.starts_with('|') && !l.starts_with("| ---"))
+    {
+        for cell in row.trim_matches('|').split('|').take(2) {
+            for (k, code) in cell.split('`').enumerate() {
+                if k % 2 == 1 && !not_inputs.contains(&code) {
+                    examples.push(code.to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        examples.len() > 150,
+        "表の例が少なすぎる: {}",
+        examples.len()
+    );
+    let mut failures = Vec::new();
+    for x in &examples {
+        let input = format!("本文 {x}");
+        match p(&input) {
+            Err(ScheduleError::NotFound) => failures.push(format!("{input:?}: NotFound")),
+            Ok(parsed) if parsed.message != "本文" => {
+                failures.push(format!("{input:?}: {parsed:?}"))
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 英語の `each` は `every` と同じ（同じ規則・同じ最初の回）。`each other` は 1 つおきにしない。
+#[test]
+fn each_reads_as_every() {
+    let forms = [
+        "every day",
+        "every morning",
+        "every evening",
+        "every night",
+        "every weekday",
+        "every week",
+        "every hour",
+        "every month",
+        "every year",
+        "every monday",
+        "every mon, wed and fri",
+        "every 3 days",
+        "every 2 hours",
+        "every 30 minutes",
+        "every 2 weeks on monday",
+        "every week on friday",
+        "every month on the 15th",
+        "every month on the last day",
+        "every 15th",
+        "on the 1st of every month",
+        "the last day of every month",
+        "at the end of every month",
+        "every day at 9am",
+        "every monday at 9am",
+        "every 2nd tuesday",
+        "every day until friday",
+        "every monday next week",
+    ];
+    let mut failures = Vec::new();
+    for f in forms {
+        let each = f.replace("every", "each");
+        let a = p(&format!("本文 {f}"));
+        let b = p(&format!("本文 {each}"));
+        if a != b || a == Err(ScheduleError::NotFound) {
+            failures.push(format!("{each:?}: {b:?} / {f:?}: {a:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} 件:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_err(&[
+        ("本文 each other day", ScheduleError::NotFound),
+        ("本文 each other week on monday", ScheduleError::NotFound),
+    ]);
+}
+
+/// 「毎」+ 曜日（「毎月曜」「毎日曜日」）は毎週その曜日（「毎月」「毎日」と読まない）。
+#[test]
+fn mai_weekday_is_weekly() {
+    use Weekday::*;
+    assert_repeat(&[
+        (
+            "ゴミ出し 毎月曜",
+            weekly(1, &[Monday]),
+            &["2026-12-21 09:00", "2026-12-28 09:00"],
+            "ゴミ出し",
+        ),
+        (
+            "ゴミ出し 毎日曜日 8時",
+            weekly(1, &[Sunday]),
+            &["2026-12-20 08:00", "2026-12-27 08:00"],
+            "ゴミ出し",
+        ),
+        (
+            "ゴミ出し 毎月曜と木曜",
+            weekly(1, &[Monday, Thursday]),
+            &["2026-12-17 09:00", "2026-12-21 09:00"],
+            "ゴミ出し",
+        ),
+    ]);
+}

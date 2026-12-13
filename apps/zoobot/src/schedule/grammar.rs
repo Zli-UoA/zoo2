@@ -246,6 +246,7 @@ pub(super) const MODIFIERS: &[(&str, Modifies)] = &[
     // 「on」「every」「other」の後は、そこから読み始めた並びが全体を読めなかったもの（「every 月曜」「on 月曜」）。
     ("on", Modifies::Weekday),
     ("every", Modifies::Weekday),
+    ("each", Modifies::Weekday),
     ("other", Modifies::Weekday),
 ];
 
@@ -877,6 +878,13 @@ fn ja_recur(t: &Text, i: usize) -> Option<Match> {
     if let Some(end) = ja_nth_weekday(t, i) {
         consider((vec![Tok::Unsupported(Unsupported::NthWeekday)], end));
     }
+    // 毎月曜・毎日曜日（「毎」+「X曜」「X曜日」。毎週と同じ）。最長一致で「毎月」「毎日」より優先する。
+    if let Some(j) = t.lit(i, "毎")
+        && ja_weekday_full(t, j).is_some()
+        && let Some((days, end)) = ja_weekday_list(t, j)
+    {
+        consider(one(Tok::Recur(RecurTok::Weeks { every: 1, days }), end)?);
+    }
     // 毎週・隔週（曜日は省略可）
     for (pat, every) in [("毎週", 1u32), ("隔週", 2)] {
         if let Some(e) = t.lit(i, pat) {
@@ -1416,6 +1424,16 @@ fn en_year(t: &Text, i: usize) -> (Option<u32>, usize) {
     }
 }
 
+/// 英単語の表記 `pat` が `i` から続くなら、その終わり。`every` で始まる表記は、`each` で始めても同じに読む
+/// （`each day` `each month on the 15th` `each monday`）。`every other`（1 つおき）は `each other` にしない。
+fn en_every(t: &Text, i: usize, pat: &str) -> Option<usize> {
+    let each = pat
+        .strip_prefix("every")
+        .filter(|rest| rest.is_empty() || (rest.starts_with(' ') && !rest.starts_with(" other")))
+        .and_then(|rest| t.word_any(i, &[&format!("each{rest}")]));
+    t.word_any(i, &[pat]).max(each)
+}
+
 /// 英語の月の指定（`every month` `each month` は毎月で `None`、`the month` `this month` は今月で `Some(0)`、
 /// `next month` は来月で `Some(1)`）。繰り返しは `every` `each` を明示したときだけ（`the month` は 1 回）。
 fn en_month_ref(t: &Text, i: usize) -> Option<(Option<u32>, usize)> {
@@ -1522,15 +1540,11 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             "monthly on the last day",
             &[Tok::Recur(RecurTok::MonthLast)],
         ),
-        (
-            "each month on the last day",
-            &[Tok::Recur(RecurTok::MonthLast)],
-        ),
     ];
     // 月末: 「on the last day of every month」（繰り返し）「at the end of the month」（1 回）
     consider(en_month_last(t, i));
     for (w, toks) in simple {
-        consider(t.word_any(i, &[w]).map(|e| (toks.to_vec(), e)));
+        consider(en_every(t, i, w).map(|e| (toks.to_vec(), e)));
     }
     // [on] <複数形の曜日の並び>（「on mondays」「mondays and thursdays」）: every <曜日の並び> と同じ毎週の繰り返し。
     let j = t.word_any(i, &["on"]).map_or(i, |e| t.skip_ws(e));
@@ -1539,10 +1553,13 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
     {
         consider(en_weekly(t, j, 1, days, end));
     }
-    // every [other] <曜日の並び>
-    if let Some(e) = t.word_any(i, &["every"]) {
+    // every [other] <曜日の並び>（each も every と同じ。「each other」は 1 つおきの意味にしない）
+    if let Some(e) = en_every(t, i, "every") {
         let j = t.skip_ws(e);
-        let (every, j) = match t.word_any(j, &["other"]) {
+        let other = t
+            .word_any(j, &["other"])
+            .filter(|_| t.word_any(i, &["every"]).is_some());
+        let (every, j) = match other {
             Some(e) => (2, t.skip_ws(e)),
             None => (1, j),
         };
@@ -1584,16 +1601,14 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
     // every month on the 15th・monthly on the 15th・on the 15th of every month・every 15th
     for pre in [
         "every month on the",
-        "each month on the",
         "monthly on the",
         "every month on",
-        "each month on",
         "monthly on",
         "on the",
         "the",
         "every",
     ] {
-        let Some(e) = t.word_any(i, &[pre]) else {
+        let Some(e) = en_every(t, i, pre) else {
             continue;
         };
         let j = t.skip_ws(e);
@@ -1612,9 +1627,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
             consider(one(Tok::Unsupported(Unsupported::NthWeekday), e));
             continue;
         }
-        let starts_monthly = pre.starts_with("every month")
-            || pre.starts_with("each month")
-            || pre.starts_with("monthly");
+        let starts_monthly = pre.starts_with("every month") || pre.starts_with("monthly");
         if starts_monthly || (pre == "every" && end > d.end) {
             consider(one(Tok::Recur(RecurTok::MonthDay(Some(d.value))), end));
             continue;
@@ -1637,7 +1650,7 @@ fn en_recur(t: &Text, i: usize) -> Option<Match> {
         (&["weekly on", "every week on"][..], 1),
         (&["every other week on"][..], 2),
     ] {
-        if let Some(e) = t.word_any(i, pats)
+        if let Some(e) = pats.iter().filter_map(|p| en_every(t, i, p)).max()
             && let Some((days, end)) = en_weekday_list(t, t.skip_ws(e))
         {
             consider(en_weekly(t, t.skip_ws(e), every, days, end));
