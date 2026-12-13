@@ -67,6 +67,8 @@ pub struct PostContext {
 /// 検証前の、参加していないチャンネルへの書き込みの要求（[`Principal`] から作る）。
 #[derive(Clone, Debug)]
 pub struct Unjoined {
+    /// 要求のトークン（資格情報）。書き込みのトランザクションで、今も失効していないかを確かめ直す。
+    pub credential_id: String,
     pub installation_id: String,
     pub app_id: String,
     pub bot_user_id: String,
@@ -135,46 +137,34 @@ pub fn unjoined(p: &Principal, context: PostContext) -> Result<Unjoined, AppErro
     p.require(UNJOINED_SCOPE)?;
     // ユーザー代理トークンでは使えない（403。docs/apps.md）。
     require_bot_token(p)?;
-    let valid_id = |v: &Option<String>| {
+    // 保存した ID は小文字のハイフン区切りなので、大文字や別の表記の UUID もその形にそろえてから照合する。
+    let canonical = |v: &Option<String>| {
         v.as_deref()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.hyphenated().to_string())
     };
-    match (&context.event_id, &context.grant_id) {
-        (Some(_), None) if valid_id(&context.event_id) => {}
-        (None, Some(_)) if valid_id(&context.grant_id) => {}
+    let context = match (&context.event_id, &context.grant_id) {
+        (Some(_), None) if canonical(&context.event_id).is_some() => PostContext {
+            event_id: canonical(&context.event_id),
+            grant_id: None,
+        },
+        (None, Some(_)) if canonical(&context.grant_id).is_some() => PostContext {
+            event_id: None,
+            grant_id: canonical(&context.grant_id),
+        },
         _ => {
             return Err(AppError::BadRequest(
                 "context needs exactly one of event_id or grant_id (UUID)".into(),
             ));
         }
-    }
+    };
     Ok(Unjoined {
+        credential_id: p.credential_id.clone(),
         installation_id: p.installation_id.clone(),
         app_id: p.app_id.clone(),
         bot_user_id: p.bot_user_id.clone(),
         context,
     })
-}
-
-/// 文脈が、このインストールの、このチャンネルの行を指しているか（ロックしない）。チャンネルの状態
-/// （アーカイブ・暗号化など）を答える前に呼び、根拠のない要求には存在を隠して 404 にする。
-/// 主キー（グラント）か一意キー（配信の installation_id, event_id）で 1 行を引く。
-pub async fn context_matches(
-    db: &mut toasty::Db,
-    u: &Unjoined,
-    channel: &str,
-) -> Result<(), AppError> {
-    let mut tx = db.transaction().await?;
-    let row = if let Some(event) = &u.context.event_id {
-        query(&mut tx,"SELECT '{}'::text FROM app_deliveries WHERE installation_id=$1 AND event_id=$2 AND channel_id=$3",&[&u.installation_id,event,channel]).await?
-    } else {
-        query(&mut tx,"SELECT '{}'::text FROM app_post_grants WHERE id=$1 AND installation_id=$2 AND channel_id=$3",&[u.context.grant_id.as_deref().unwrap_or_default(),&u.installation_id,channel]).await?
-    };
-    tx.commit().await?;
-    if row.is_empty() {
-        return Err(not_found());
-    }
-    Ok(())
 }
 
 /// 参加していないチャンネルへの書き込みを、書き込みと同じトランザクションで認可する。
@@ -234,10 +224,19 @@ pub async fn verify(
 ) -> Result<(String, Option<String>), AppError> {
     let c = query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL,'archived',archive_at IS NOT NULL,'private',is_private,'dm',is_dm,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",&[channel]).await?;
     let c = c.into_iter().next().ok_or_else(not_found)?;
+    // トークンは要求の受け付け（Principal）で確かめたが、その後に再承認・無効化・失効がコミットしていれば、
+    // ここで拒否する（投稿グラントは scope を残した再承認では残るので、古いトークンで使わせない）。
+    // 資格情報の主キーとインストール・App の主キーの 1 行ずつ。
+    let live = query(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.installation_id=$2 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb ? $3 AND i.scopes::jsonb ? $3",&[&u.credential_id,&u.installation_id,UNJOINED_SCOPE]).await?;
+    if live.is_empty() {
+        return Err(AppError::Unauthorized(
+            "Invalid or expired app token".into(),
+        ));
+    }
     // 文脈の行。チャンネルが合わないものは、根拠がないので存在を隠す。
     let (user, delivery) = if let Some(event) = &u.context.event_id {
         let sql = format!(
-            "SELECT json_build_object('delivery',d.id,'actor',d.actor_id,'kind',d.event_type IN({CONTEXT_EVENTS}),'fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>now()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2 AND d.channel_id=$3"
+            "SELECT json_build_object('delivery',d.id,'actor',d.actor_id,'kind',d.event_type IN({CONTEXT_EVENTS}),'fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2 AND d.channel_id=$3"
         );
         let row = query(tx, &sql, &[&u.installation_id, event, channel])
             .await?
@@ -264,9 +263,12 @@ pub async fn verify(
         )
     } else {
         let grant = u.context.grant_id.as_deref().unwrap_or_default();
-        let row = query(tx,"SELECT json_build_object('user',granted_by,'live',revoked_at IS NULL AND expires_at>now())::text FROM app_post_grants WHERE id=$1 AND installation_id=$2 AND channel_id=$3 FOR SHARE",&[grant,&u.installation_id,channel]).await?
+        let row = query(tx,"SELECT json_build_object('user',granted_by)::text FROM app_post_grants WHERE id=$1 AND installation_id=$2 AND channel_id=$3 FOR SHARE",&[grant,&u.installation_id,channel]).await?
             .into_iter().next().ok_or_else(not_found)?;
-        if row["live"] != true {
+        // 期限は、行のロックを待った後の時刻で判定する（now() はトランザクションの開始時刻）。行はロック済みなので
+        // 取り消しは割り込まない。
+        let live = one(tx,"SELECT json_build_object('live',revoked_at IS NULL AND expires_at>clock_timestamp())::text FROM app_post_grants WHERE id=$1",&[grant]).await?;
+        if live["live"] != true {
             return Err(coded(
                 StatusCode::FORBIDDEN,
                 "APP_GRANT_REVOKED",
@@ -292,7 +294,7 @@ pub async fn require_interaction(
     user: &str,
 ) -> Result<(), AppError> {
     let sql = format!(
-        "SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>now()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2 AND d.channel_id=$3 AND d.actor_id=$4 AND d.event_type IN({CONTEXT_EVENTS})"
+        "SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2 AND d.channel_id=$3 AND d.actor_id=$4 AND d.event_type IN({CONTEXT_EVENTS})"
     );
     let row = query(tx, &sql, &[installation, event, channel, user])
         .await?
@@ -419,10 +421,12 @@ async fn create_grant(
     // その後の authorized_at と scope で判定し、後なら、このグラントもその失効トリガーの対象になる。
     // 同じインストールの作成同士も、このロックで直列になる（件数の上限の確認と追加の間に割り込まない）。
     p.authorize_locked(&mut tx, UNJOINED_SCOPE).await?;
+    // unjoined() が小文字のハイフン区切りにそろえた ID（大文字の UUID でも保存済みの行と一致させる）。
+    let event_id = u.context.event_id.clone().unwrap_or_default();
     let sql = format!(
-        "SELECT json_build_object('channel',d.channel_id,'actor',d.actor_id,'kind',d.event_type IN({GRANT_EVENTS}),'fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>now()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.installation_id=$1 AND d.event_id=$2"
+        "SELECT json_build_object('delivery',d.id,'channel',d.channel_id,'actor',d.actor_id,'kind',d.event_type IN({GRANT_EVENTS}))::text FROM app_deliveries d WHERE d.installation_id=$1 AND d.event_id=$2"
     );
-    let event = query(&mut tx, &sql, &[&u.installation_id, &b.event_id])
+    let event = query(&mut tx, &sql, &[&u.installation_id, &event_id])
         .await?
         .into_iter()
         .next()
@@ -438,7 +442,9 @@ async fn create_grant(
             "Only a person's command, shortcut, button or form submission can create a post grant",
         ));
     }
-    if event["fresh"] != true {
+    // 期限は、チャンネルのロックを待った後の時刻で判定する（now() はトランザクションの開始時刻）。
+    let fresh = one(&mut tx,&format!("SELECT json_build_object('fresh',d.first_delivered_at IS NOT NULL AND d.first_delivered_at>clock_timestamp()-interval '{EVENT_CONTEXT_TTL}' AND d.first_delivered_at>=i.authorized_at)::text FROM app_deliveries d JOIN app_installations i ON i.id=d.installation_id WHERE d.id=$1"),&[event["delivery"].as_str().unwrap_or_default()]).await?;
+    if fresh["fresh"] != true {
         return Err(coded(
             StatusCode::FORBIDDEN,
             "APP_CONTEXT_EXPIRED",
@@ -454,7 +460,7 @@ async fn create_grant(
         &format!(
             "SELECT {GRANT_JSON} FROM app_post_grants WHERE installation_id=$1 AND source_event_id=$2"
         ),
-        &[&u.installation_id, &b.event_id],
+        &[&u.installation_id, &event_id],
     )
     .await?;
     if let Some(grant) = existing.into_iter().next() {
@@ -476,15 +482,12 @@ async fn create_grant(
         });
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let grant = one(&mut tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&b.event_id]).await?;
+    let grant = one(&mut tx,&format!("INSERT INTO app_post_grants(id,installation_id,channel_id,granted_by,source_event_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '{GRANT_TTL}') RETURNING {GRANT_JSON}"),&[&id,&u.installation_id,&channel,&actor,&event_id]).await?;
     audit(
         &mut tx,
         &u.app_id,
         &actor,
-        &format!(
-            "unjoined.grant_created grant:{id} event:{} channel:{channel}",
-            b.event_id
-        ),
+        &format!("unjoined.grant_created grant:{id} event:{event_id} channel:{channel}"),
     )
     .await?;
     tx.commit().await?;
@@ -628,6 +631,8 @@ async fn update_workspace_settings(
     } else {
         "false"
     };
+    // 設定の行を先にロックし、同じ値の指定でも、返す値が要求の確定まで他の変更に変わらないようにする。
+    one(&mut tx,"SELECT json_build_object('on',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace' FOR UPDATE",&[]).await?;
     // 値が変わったときだけ、誰がいつ変えたかを workspace_audit_log に同じトランザクションで残す。
     let changed = query(&mut tx,"UPDATE workspace_settings SET apps_unjoined_posts=$1::boolean WHERE id='workspace' AND apps_unjoined_posts IS DISTINCT FROM $1::boolean RETURNING '{}'::text",&[enabled]).await?;
     if !changed.is_empty() {

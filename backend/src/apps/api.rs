@@ -240,8 +240,13 @@ struct AppMessageRequest {
 struct AppUpdateRequest {
     #[serde(flatten)]
     message: m::UpdateMessageRequest,
+    /// 形は投稿者と削除の状態を確かめた後に読む（他人の投稿・無い投稿は、形に関わらず同じ 404）。
     #[serde(default)]
-    context: Option<super::grants::PostContext>,
+    context: Option<Value>,
+}
+/// `context` の形を読む（誤りは 400。部品の差し替えと同じ文言）。
+fn parse_context(v: Value) -> Result<super::grants::PostContext, AppError> {
+    serde_json::from_value(v).map_err(|_| AppError::BadRequest("Invalid context".into()))
 }
 
 /// Bot がチャンネルに参加していれば `None`。参加しておらず文脈があれば、参加していないチャンネルへの
@@ -327,12 +332,19 @@ async fn update_message(
     } = b;
     // 参加していないチャンネルの自分の投稿の編集は、投稿と同じ文脈を要求する（認可は update_message の中）。
     match message_check(&s, &p, &id, "messages:write").await {
-        Ok(()) => {}
+        Ok(()) => {
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+        }
         Err(AppError::NotFound(_)) if context.is_some() => {
             // 他人の投稿・削除済み・無い投稿は、文脈や scope を確かめる前に同じ 404 にする（400・403 との
             // 違いから、Bot が見られないチャンネルの投稿の有無を探らせない）。
             own_live_message(&s, &p, &id).await?;
-            b.app_unjoined = Some(super::grants::unjoined(&p, context.unwrap())?);
+            b.app_unjoined = Some(super::grants::unjoined(
+                &p,
+                parse_context(context.unwrap())?,
+            )?);
         }
         Err(err) => return Err(err),
     }

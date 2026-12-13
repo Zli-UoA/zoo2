@@ -230,15 +230,18 @@ async fn publish(
                 let hidden = || AppError::NotFound("Channel not found".into());
                 match b.kind.as_str() {
                     "ephemeral" => {
+                        // 保存した ID の表記（小文字のハイフン区切り）にそろえて照合する。
                         let event = b
                             .context
                             .as_ref()
                             .and_then(|c| c.event_id.as_deref())
+                            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                            .map(|id| id.hyphenated().to_string())
                             .ok_or_else(hidden)?;
                         super::grants::require_interaction(
                             &mut tx,
                             &p.installation_id,
-                            event,
+                            &event,
                             channel,
                             &b.user_id,
                         )
@@ -246,7 +249,7 @@ async fn publish(
                     }
                     "modal" => {
                         let trigger = b.trigger_id.as_deref().unwrap_or_default();
-                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>now() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
+                        let found = query(&mut tx,"SELECT '{}'::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND kind='trigger' AND expires_at>clock_timestamp() AND channel_id=$4",&[trigger,&p.installation_id,&b.user_id,channel]).await?;
                         if found.is_empty() {
                             return Err(hidden());
                         }
@@ -825,13 +828,11 @@ async fn blocks(
     Json(mut b): Json<Value>,
 ) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
     p.require("messages:write")?;
-    // 参加していないチャンネルの自分の投稿に部品を付けるときの文脈（投稿と同じ。部品の文書からは外す）
-    let context = match b.as_object_mut().and_then(|o| o.remove("context")) {
-        Some(v) => Some(
-            serde_json::from_value::<super::grants::PostContext>(v)
-                .map_err(|_| bad("Invalid context"))?,
-        ),
-        None => None,
+    // 参加していないチャンネルの自分の投稿に部品を付けるときの文脈（投稿と同じ。部品の文書からは外す）。
+    // 形の誤り（400）は、投稿者と削除の状態を確かめた後に返す（他人の投稿・無い投稿は、形に関わらず同じ 404）。
+    let context = b.as_object_mut().and_then(|o| o.remove("context"));
+    let parse_context = |v: Value| {
+        serde_json::from_value::<super::grants::PostContext>(v).map_err(|_| bad("Invalid context"))
     };
     let (doc, format) =
         crate::components::app(&b, crate::components::Context::AppMessage, "app_message")?;
@@ -840,15 +841,21 @@ async fn blocks(
     // 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
     let m = super::message_or_not_found(&mut tx, id.as_str()).await?;
     let unjoined = match p.channel(&mut tx, &m.channel_id, true).await {
-        Ok(()) => None,
+        Ok(()) => {
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+            None
+        }
         // 他人の投稿・削除済みは、文脈や scope を確かめる前に、無い投稿と同じ 404 にする（400・403 との違いから、
         // Bot が見られないチャンネルの投稿の有無を探らせない）。
         Err(AppError::NotFound(_)) if m.user_id != p.user_id || m.deleted_at.is_some() => {
             return Err(super::message_not_found());
         }
-        Err(AppError::NotFound(_)) if context.is_some() => {
-            Some(super::grants::unjoined(&p, context.unwrap())?)
-        }
+        Err(AppError::NotFound(_)) if context.is_some() => Some(super::grants::unjoined(
+            &p,
+            parse_context(context.unwrap())?,
+        )?),
         Err(AppError::NotFound(_)) => return Err(super::message_not_found()),
         Err(err) => return Err(err),
     };
@@ -897,7 +904,14 @@ async fn blocks(
     let fallback = doc.fallback_text(crate::validation::MAX_MESSAGE_CONTENT_LENGTH);
     // 本文が空か、前の部品から作った代わりの文字のままなら、新しい部品の代わりの文字にする。
     // アプリが自分で書いた本文は変えない
-    let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
+    let current = one(&mut tx, "SELECT json_build_object('content',content,'components',components,'live',deleted_at IS NULL)::text FROM messages WHERE id=$1 FOR UPDATE", &[id.as_str()]).await?;
+    // ロックする前に削除がコミットしていたら、部品を付けず、使用回数・監査も残さない（ロールバック）。
+    if current["live"] != true {
+        if unjoined.is_some() {
+            return Err(super::message_not_found());
+        }
+        return Err(AppError::Forbidden("Only the author may set blocks".into()));
+    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)

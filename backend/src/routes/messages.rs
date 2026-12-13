@@ -409,12 +409,19 @@ pub(crate) async fn stored_retry(
     };
     let mut tx = db.transaction().await?;
     crate::apps::grants::verify(&mut tx, unjoined, channel_id, dev).await?;
-    crate::apps::query(
+    // 行が無ければ（まだ保存されていない）、照合しない。READ COMMITTED では後の SELECT がこの後に作られた
+    // ロックしていない行を読みうるので、別々の版を混ぜて返さない。後から作られた投稿との競合は、一意制約の
+    // 違反の後の読み直しがここを通り直す。
+    let locked = crate::apps::query(
         &mut tx,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR SHARE",
         &[id],
     )
     .await?;
+    if locked.is_empty() {
+        tx.commit().await?;
+        return Ok(None);
+    }
     let existing = idempotent_existing_message_in_snapshot(
         &mut tx,
         id,
@@ -724,12 +731,18 @@ pub(crate) async fn create_message_impl(
             // 残りの判定はトランザクションの中で行う（根拠のない要求には存在を隠す）。
             match (&payload.app_unjoined, bot_actor) {
                 (Some(unjoined), true) => {
-                    crate::apps::grants::context_matches(&mut db, unjoined, &payload.channel_id)
-                        .await?;
-                    // 新しい scope でも暗号化チャンネルは迂回できない（Principal::channel_with と同じ 403）
-                    if channel.encrypted {
-                        return Err(crate::routes::e2ee_channels::apps_forbidden());
-                    }
+                    // 投稿 ID を指定した再送（stored_retry）と同じ verify で、同じ順（文脈が合わなければ 404、
+                    // 停止設定・暗号化・非公開・アーカイブ…）に判定する。投稿 ID の有無で拒否の理由を変えない。
+                    // 使用回数は数えない（書き込みのトランザクションの authorize が数える）。
+                    let mut check = db.transaction().await?;
+                    crate::apps::grants::verify(
+                        &mut check,
+                        unjoined,
+                        &payload.channel_id,
+                        state.config.dev_auth_enabled,
+                    )
+                    .await?;
+                    check.commit().await?;
                 }
                 _ => {
                     return Err(AppError::NotFound(format!(
@@ -1708,6 +1721,41 @@ pub(crate) async fn delete_message_audited(
 
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
+
+    // Bot が参加していないチャンネルの自分の投稿の削除（App API）: 投稿と同じ順で、チャンネルの行を FOR SHARE、
+    // 投稿の行を FOR UPDATE でロックしてから、もう一度確かめる。非公開化・暗号化が先にコミットしていれば投稿と
+    // 同じ 403、別の削除が先にコミットしていれば（同時の 2 回目）、順に呼んだときと同じ 404 にし、監査を
+    // 二重に書かない。チャンネルと投稿の主キーの 1 行ずつ。
+    if app_audit.is_some() {
+        let hidden = || AppError::NotFound("Message not found".into());
+        let found = crate::apps::query(
+            &mut tx,
+            "SELECT json_build_object('channel',channel_id)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(hidden)?;
+        let channel_id = found["channel"].as_str().unwrap_or_default().to_owned();
+        let c = crate::apps::one(&mut tx,"SELECT json_build_object('encrypted',encrypted,'private',is_private OR is_dm,'deleted',deleted_at IS NOT NULL)::text FROM channels WHERE id=$1 FOR SHARE",&[&channel_id]).await?;
+        let live = crate::apps::query(
+            &mut tx,
+            "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND channel_id=$3 AND deleted_at IS NULL FOR UPDATE",
+            &[&id, &auth_user.id, &channel_id],
+        )
+        .await?;
+        if live.is_empty() || c["deleted"] == true {
+            return Err(hidden());
+        }
+        // 暗号化チャンネルは常に非公開なので、非公開より先に見る。
+        if c["encrypted"] == true {
+            return Err(e2ee_channels::apps_forbidden());
+        }
+        if c["private"] == true {
+            return Err(crate::apps::grants::unsupported_channel());
+        }
+    }
 
     let message = Message::get_by_id(&mut tx, id.as_str())
         .await

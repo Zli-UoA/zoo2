@@ -237,7 +237,13 @@ async fn app_approval_auth_channel_events_and_revocation() -> anyhow::Result<()>
 async fn fixture() -> anyhow::Result<(AppState, Router, String, String, String, String, String)> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    // The lock tests hold one connection while concurrent requests and the observer need their own, so the
+    // environment's DB_MAX_POOL_SIZE must not decide whether they can run.
+    let pool = backend::db::configured_max_pool_size().max(8);
+    let state = AppState::new(
+        backend::db::init_db_with_pool(&config.database_url, pool).await?,
+        config,
+    );
     let router = create_router(state.clone());
     let owner = Uuid::new_v4().to_string();
     let stranger = Uuid::new_v4().to_string();
@@ -3923,13 +3929,20 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     // Every (token, context) pair: edit, components and delete answer the same for a hidden post, someone
-    // else's post in a public channel, a deleted post and a missing post.
+    // else's post in a public channel, a deleted post and a missing post (a context of the wrong type too).
+    sql(
+        &state,
+        "DELETE FROM app_rate_limits WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id IN($1,$2)) RETURNING '{}'::text",
+        &[&app_id, &narrow_app],
+    )
+    .await?;
     for token in [&access, &narrow] {
         for context in [
             None,
             Some(context.clone()),
             Some(json!({})),
             Some(json!({"event_id":"not-a-uuid"})),
+            Some(json!({"event_id":42})),
             Some(json!({"event_id":Uuid::new_v4(),"grant_id":Uuid::new_v4()})),
         ] {
             let mut answers = Vec::new();
@@ -4323,4 +4336,257 @@ async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyh
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     Ok(())
+}
+
+/// Writes to a channel the bot has not joined check again under the locks they take: an upper-case UUID
+/// context matches the stored lower-case ID, components wait for the post's lock and do not touch (or spend a
+/// use on) a post deleted meanwhile, a delete waits for the channel and the post (a privatized channel is
+/// 403, the second of two deletes is 404 and only one is audited), and with posts turned off an archived
+/// channel answers the same with and without a post ID.
+#[tokio::test]
+async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
+    let _switch = UNJOINED_SWITCH.write().await;
+    let (state, router, owner, _stranger, _id, _access, _private) = fixture().await?;
+    let (app_id, installation, access, public, command) =
+        unjoined_app(&router, &state, &owner, "Relock bot").await?;
+    let post = |body: Value| {
+        let router = router.clone();
+        let access = access.clone();
+        async move { req(&router, "POST", "/api/apps/v1/messages", &access, body).await }
+    };
+
+    // Upper-case UUIDs name the same event and grant.
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let upper = event.to_uppercase();
+    let (status, v) =
+        post(json!({"channel_id":public,"content":"upper","context":{"event_id":upper}})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, grant) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":upper}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert_eq!(grant["source_event_id"], event.as_str(), "{grant}");
+    let (status, again) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/post-grants",
+        &access,
+        json!({"event_id":event}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], grant["id"], "{again}");
+    let grant_id = grant["id"].as_str().unwrap().to_owned();
+    let by_grant = json!({"grant_id":grant_id.to_uppercase()});
+    let mut posted = Vec::new();
+    for n in 0..3 {
+        let (status, v) =
+            post(json!({"channel_id":public,"content":format!("by grant {n}"),"context":by_grant}))
+                .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        posted.push(v["data"]["id"].as_str().unwrap().to_owned());
+    }
+
+    let mut db = state.db.clone();
+    // Components on a post deleted while they wait for its lock: 404, no use of the event spent, no audit.
+    let fresh =
+        delivered_command(&router, &state, &installation, &owner, &command, &public).await?;
+    let target = posted[0].clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&target],
+    )
+    .await?;
+    backend::apps::query(
+        &mut hold,
+        "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&target],
+    )
+    .await?;
+    let pending = tokio::spawn({
+        let router = router.clone();
+        let access = access.clone();
+        let target = target.clone();
+        let fresh = fresh.clone();
+        async move {
+            req(
+                &router,
+                "POST",
+                &format!("/api/apps/v1/messages/{target}/components"),
+                &access,
+                json!({"components":[{"type":10,"content":"late"}],"context":{"event_id":fresh}}),
+            )
+            .await
+        }
+    });
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%").await?;
+        if waiting >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 1, "the components never waited on the post");
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    let row = sql(&state,"SELECT json_build_object('uses',(SELECT count(*) FROM app_context_uses u JOIN app_deliveries d ON d.id=u.delivery_id WHERE d.installation_id=$1 AND d.event_id=$2),'audits',(SELECT count(*) FROM app_audit_log WHERE app_id=$3 AND action LIKE 'unjoined.components%'),'components',(SELECT components IS NOT NULL FROM messages WHERE id=$4))::text",&[&installation,&fresh,&app_id,&target]).await?;
+    assert_eq!(row[0], json!({"uses":0,"audits":0,"components":false}));
+
+    // Two deletes of the same post at once: one deletes it, the other answers 404, one audit.
+    let target = posted[1].clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
+        &[&target],
+    )
+    .await?;
+    let delete = || {
+        let router = router.clone();
+        let access = access.clone();
+        let target = target.clone();
+        tokio::spawn(async move {
+            req(
+                &router,
+                "DELETE",
+                &format!("/api/apps/v1/messages/{target}"),
+                &access,
+                Value::Null,
+            )
+            .await
+        })
+    };
+    let (a, b) = (delete(), delete());
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%").await?;
+        if waiting >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 2, "both deletes should wait on the post");
+    hold.commit().await?;
+    let mut statuses = vec![a.await?.0, b.await?.0];
+    statuses.sort();
+    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::NOT_FOUND]);
+    let audits = sql(&state,"SELECT json_build_object('n',count(*))::text FROM app_audit_log WHERE app_id=$1 AND action LIKE $2",&[&app_id,&format!("unjoined.deleted message:{target}%")]).await?;
+    assert_eq!(audits[0]["n"], 1, "{audits:?}");
+
+    // A delete that waits while the channel turns private answers like a post to a private channel.
+    let target = posted[2].clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    backend::apps::query(
+        &mut hold,
+        "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    let pending = delete_one(&router, &access, &target);
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%").await?;
+        if waiting >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 1, "the delete never waited on the channel");
+    hold.commit().await?;
+    let (status, v) = pending.await?;
+    assert_eq!(code(&v), "UNJOINED_CHANNEL_UNSUPPORTED", "{status} {v}");
+    let row = sql(
+        &state,
+        "SELECT json_build_object('deleted',deleted_at IS NOT NULL)::text FROM messages WHERE id=$1",
+        &[&target],
+    )
+    .await?;
+    assert_eq!(row[0], json!({"deleted":false}));
+    sql(
+        &state,
+        "UPDATE channels SET is_private=false WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+
+    // Posts turned off and the channel archived: the same 403 with and without a post ID.
+    sql(
+        &state,
+        "UPDATE channels SET archive_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&public],
+    )
+    .await?;
+    // Turned off directly (not through the API) so other tests that count the settings' audit rows do not
+    // see this test's switch.
+    let switch = |enabled: bool| {
+        let state = state.clone();
+        async move {
+            sql(
+                &state,
+                "UPDATE workspace_settings SET apps_unjoined_posts=$1::boolean WHERE id='workspace' RETURNING '{}'::text",
+                &[if enabled { "true" } else { "false" }],
+            )
+            .await
+        }
+    };
+    switch(false).await?;
+    let mut answers = Vec::new();
+    for body in [
+        json!({"channel_id":public,"content":"off","context":by_grant}),
+        json!({"id":Uuid::new_v4(),"channel_id":public,"content":"off","context":by_grant}),
+    ] {
+        let (status, v) = post(body).await;
+        answers.push((status, code(&v).to_owned()));
+    }
+    switch(true).await?;
+    assert_eq!(
+        answers,
+        vec![
+            (StatusCode::FORBIDDEN, "UNJOINED_POSTS_DISABLED".to_owned()),
+            (StatusCode::FORBIDDEN, "UNJOINED_POSTS_DISABLED".to_owned()),
+        ]
+    );
+    let (status, v) = req(
+        &router,
+        "POST",
+        &format!("/api/apps/{app_id}/actions/disable"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    Ok(())
+}
+
+fn delete_one(
+    router: &Router,
+    access: &str,
+    id: &str,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    let router = router.clone();
+    let access = access.to_owned();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        req(
+            &router,
+            "DELETE",
+            &format!("/api/apps/v1/messages/{id}"),
+            &access,
+            Value::Null,
+        )
+        .await
+    })
 }
