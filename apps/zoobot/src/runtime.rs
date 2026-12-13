@@ -146,17 +146,14 @@ fn classify(error: &SdkError) -> End {
     }
 }
 
-/// 403 を、承認待ち（資格情報は有効）とそれ以外に分ける。
+/// 403 を、承認待ち（資格情報は有効）とそれ以外に分ける（判定はリマインダーの送信と共通）。
 fn forbidden(error: &SdkError) -> End {
-    if error.api().and_then(|api| api.code()) == Some(PENDING_APPROVAL) {
+    if crate::zoo_error::awaiting_approval(error) {
         End::AwaitingApproval
     } else {
         End::Forbidden
     }
 }
-
-/// Zoo が、有効な資格情報に再承認待ちを知らせるエラーコード（docs/apps.md の「標準 App」）。
-const PENDING_APPROVAL: &str = "APP_PENDING_APPROVAL";
 
 enum Prepared {
     Ready(zoo_app_sdk::Credentials, i64),

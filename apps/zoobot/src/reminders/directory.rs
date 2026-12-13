@@ -175,12 +175,13 @@ pub async fn user_by_id(app: &ZooApp, id: &str) -> Result<Option<User>, SdkError
     Ok(rows.iter().find_map(user))
 }
 
-/// `users` が全員 `channel` のメンバーか。
-pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Membership {
+/// `users` が全員 `channel` のメンバーか。確かめられなければ `Unknown`。App の再承認待ち（403
+/// `APP_PENDING_APPROVAL`）だけはエラーで返す（承認の後に確かめられるので、断る返事を記録しない）。
+pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Result<Membership, SdkError> {
     let where_clause = match users.len() {
         1 => "user_id = $1",
         2 => "user_id = $1 OR user_id = $2",
-        _ => return Membership::Unknown,
+        _ => return Ok(Membership::Unknown),
     };
     match subset(
         app,
@@ -195,18 +196,19 @@ pub async fn members(app: &ZooApp, channel: &str, users: &[&str]) -> Membership 
     {
         Ok(rows) => {
             let found: Vec<String> = rows.iter().filter_map(|r| text(r, "user_id")).collect();
-            if users.iter().all(|u| found.iter().any(|f| f == u)) {
+            Ok(if users.iter().all(|u| found.iter().any(|f| f == u)) {
                 Membership::AllMembers
             } else {
                 Membership::NotAllMembers
-            }
+            })
         }
+        Err(error) if crate::zoo_error::awaiting_approval(&error) => Err(error),
         Err(error) => {
             tracing::info!(
                 status = error.status().unwrap_or(0),
                 "zoobot could not check the channel members"
             );
-            Membership::Unknown
+            Ok(Membership::Unknown)
         }
     }
 }
@@ -326,7 +328,26 @@ mod tests {
             .mount(&server)
             .await;
         let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
-        assert_eq!(members(&app, "c", &["u1", "u2"]).await, Membership::Unknown);
+        assert_eq!(
+            members(&app, "c", &["u1", "u2"]).await.unwrap(),
+            Membership::Unknown
+        );
+    }
+
+    /// 再承認待ち（403 `APP_PENDING_APPROVAL`）は「確かめられない」にせず、エラーで返す。
+    #[tokio::test]
+    async fn membership_awaiting_approval_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channel_users"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                json!({"error": "awaiting approval", "code": "APP_PENDING_APPROVAL"}),
+            ))
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        let error = members(&app, "c", &["u1", "u2"]).await.unwrap_err();
+        assert!(crate::zoo_error::awaiting_approval(&error));
     }
 
     #[tokio::test]
@@ -345,9 +366,12 @@ mod tests {
             .await;
         let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
         assert_eq!(
-            members(&app, "c", &["u1", "u2"]).await,
+            members(&app, "c", &["u1", "u2"]).await.unwrap(),
             Membership::NotAllMembers
         );
-        assert_eq!(members(&app, "c", &["u1"]).await, Membership::AllMembers);
+        assert_eq!(
+            members(&app, "c", &["u1"]).await.unwrap(),
+            Membership::AllMembers
+        );
     }
 }

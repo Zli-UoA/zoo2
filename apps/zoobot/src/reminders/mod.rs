@@ -26,6 +26,7 @@ use zoo_app_sdk::{AppEvent, Document, Error as SdkError, PostMessage, ZooApp};
 
 use crate::metrics::Metrics;
 use crate::schedule::{self, Schedule, ScheduleError};
+use crate::zoo_error::awaiting_approval;
 use command::Command;
 use directory::Membership;
 use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
@@ -327,7 +328,7 @@ impl Reminders {
         };
         let mut posted = post(&dm, id).await;
         if let Err(error) = &posted
-            && matches!(error.status(), Some(403 | 404))
+            && dm_unusable(error)
             && let Some(reopened) = self.reopen_dm(app, user, &dm).await?
         {
             id = reply_message_id(&event.id, part, &reopened);
@@ -580,7 +581,7 @@ impl Reminders {
                 // 未参加チャンネルへの投稿を止めていても使える）。確かめられなければ許可を取る。
                 let joined = match self.bot_user() {
                     Some(bot) => {
-                        directory::members(app, &channel, &[bot.as_str()]).await
+                        directory::members(app, &channel, &[bot.as_str()]).await?
                             == Membership::AllMembers
                     }
                     None => false,
@@ -607,7 +608,10 @@ impl Reminders {
                             Some("APP_GRANT_LIMIT") => {
                                 return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
                             }
-                            code if matches!(error.status(), Some(400 | 403 | 404)) => {
+                            // 再承認待ちは断らず、イベントを ACK しない（承認の後の再送で作る）。
+                            code if matches!(error.status(), Some(400 | 403 | 404))
+                                && !awaiting_approval(&error) =>
+                            {
                                 tracing::info!(
                                     status = error.status().unwrap_or(0),
                                     code = code.unwrap_or(""),
@@ -626,11 +630,12 @@ impl Reminders {
                 new.target_user_id = None;
                 new.target_channel_id = Some(channel.clone());
                 new.post_grant_id = grant;
-                new.creator_name = directory::user_by_id(app, actor)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|u| u.user_name);
+                // 名前は任意（引けなくても作る）。再承認待ちだけは ACK せず、承認の後の再送で作る。
+                new.creator_name = match directory::user_by_id(app, actor).await {
+                    Ok(user) => user.map(|u| u.user_name),
+                    Err(error) if awaiting_approval(&error) => return Err(error.into()),
+                    Err(_) => None,
+                };
                 label = render::target_label(TargetKind::Channel, None);
             }
             Target::User(name) => {
@@ -644,7 +649,7 @@ impl Reminders {
                     if channel.is_empty() || in_dm {
                         return Ok("⚠️ 他の人宛てのリマインダーは、その人と一緒にいるチャンネルで実行してください。".into());
                     }
-                    match directory::members(app, &channel, &[actor, &user.id]).await {
+                    match directory::members(app, &channel, &[actor, &user.id]).await? {
                         Membership::AllMembers => {}
                         Membership::NotAllMembers => {
                             return Ok(format!(
@@ -1043,8 +1048,15 @@ const DM_REFUSED_TEXT: &str = "⚠️ zoobot との DM を開けないため、�
 
 /// 再送しても直らない Zoo の拒否（権限・相手の状態・入力・投稿の削除・チャンネルのアーカイブ・ID の衝突）。
 /// 一時的な失敗（通信・5xx・429）と分ける唯一の判定で、返事・ボタンの表示・発火・失敗の通知で使う。
+/// App の再承認待ち（403 `APP_PENDING_APPROVAL`。[`awaiting_approval`]）は、承認の後に通るので含めない。
 pub(crate) fn is_permanent(error: &SdkError) -> bool {
-    matches!(error.status(), Some(400 | 403 | 404 | 409 | 410 | 422))
+    matches!(error.status(), Some(400 | 403 | 404 | 409 | 410 | 422)) && !awaiting_approval(error)
+}
+
+/// 保存した Bot DM が使えない（403・404。App の無効化と再承認で DM が変わったなど）ので、開き直すべきか。
+/// 再承認待ちの 403 は DM の問題ではないので開き直さない（承認の後に同じ DM へ送る）。
+pub(crate) fn dm_unusable(error: &SdkError) -> bool {
+    matches!(error.status(), Some(403 | 404)) && !awaiting_approval(error)
 }
 
 /// 記録した結果を、投稿の部品（ボタン）に出す。投稿が消された・見えなくなったなど、永続的に拒まれたら

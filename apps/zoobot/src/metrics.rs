@@ -169,7 +169,7 @@ impl Metrics {
         let reminder_fires = IntCounterVec::new(
             Opts::new(
                 "zoobot_reminder_fires_total",
-                "発火の投稿（result=posted は投稿した、retry は時間をおいて試し直す、failed はあきらめた）",
+                "発火の投稿（result=posted は投稿した、retry は時間をおいて試し直す、failed はあきらめた、paused は App の再承認待ちで数えずに持ち越した、cancelled は投稿の前に止めた）",
             ),
             &["result"],
         )

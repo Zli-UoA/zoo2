@@ -124,7 +124,7 @@ App の準備（Zoo の管理画面で行う）:
 | `zoobot_credential_checks_total{result}` | 定期確認（`ok`・`unauthorized`・`forbidden`・`error`） |
 | `zoobot_reminder_commands_total{command}` | `/remind` の実行（`help`・`list`・`done`・`snooze`・`delete`・`tz`・`block`・`unblock`・`create_self`・`create_channel`・`create_user`） |
 | `zoobot_reminder_confirmed_total` | 期限を確定して発火の記録を作った回数 |
-| `zoobot_reminder_fires_total{result}` | 発火の投稿（`posted`・`retry`・`failed`） |
+| `zoobot_reminder_fires_total{result}` | 発火の投稿（`posted`・`retry`・`failed`・`paused`（App の再承認待ち。試行の回数に数えず、承認の後に送る）・`cancelled`） |
 | `zoobot_reminder_fire_delay_seconds` | 発火の予定の時刻から投稿できるまでの時間（ヒストグラム） |
 | `zoobot_build_info{version}` | 版 |
 

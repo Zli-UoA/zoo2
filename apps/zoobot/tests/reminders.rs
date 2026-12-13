@@ -3619,3 +3619,152 @@ async fn snooze_replies_mention_the_original_schedule_only_when_it_stays() {
         "完了済みを戻したら、規則どおりの次回は無い"
     );
 }
+
+/// 403 `APP_PENDING_APPROVAL`（App の再承認待ち）の答え。
+fn awaiting_approval() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_json(json!({
+        "error": "The app is awaiting approval", "code": "APP_PENDING_APPROVAL"
+    }))
+}
+
+/// App の再承認待ちで投稿が 403 `APP_PENDING_APPROVAL` になっても、発火を `failed` にせず、試行の回数に
+/// 数えず、作成者に通知しない。承認の後（リースの後に取り直す）に、同じ ID で投稿できる。
+/// ふつうの 403（`POSTING_RESTRICTED`）は、これまでどおり `failed` にして通知する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn fires_awaiting_approval_are_kept_without_counting_or_notices() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "general" })))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let (id, first) = failing_channel_fire(&store).await;
+    for _ in 0..2 {
+        let fire = match sqlx::query_scalar::<_, i32>("SELECT attempts FROM reminder_fires")
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        {
+            0 => first.clone(),
+            attempts => panic!("the fire was counted: {attempts}"),
+        };
+        assert_eq!(
+            fire::post(&bot, &app, &fire).await.unwrap(),
+            fire::Posted::Paused
+        );
+        assert_eq!(fire_state(&store, id).await, "pending");
+        assert_eq!(unsent_notices(&store).await, 0);
+    }
+    send_notices(&bot, &app).await;
+    let dms = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] != "general")
+        .count();
+    assert_eq!(dms, 0, "no failure notice and no reopened DM");
+    // 承認された。リースが切れた後に取り直し、同じ ID で投稿する。
+    sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires.len(), 1);
+    assert_eq!(
+        fire::post(&bot, &app, &fires[0]).await.unwrap(),
+        fire::Posted::Done
+    );
+    assert_eq!(fire_state(&store, id).await, "posted");
+    let general: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "general")
+        .collect();
+    assert_eq!(general.len(), 3);
+    assert!(general.iter().all(|p| p["id"] == general[0]["id"]));
+    assert!(store.get(id).await.unwrap().unwrap().active);
+}
+
+/// 失敗の通知も、送る先の DM が 403 `APP_PENDING_APPROVAL` なら、試行の回数に数えず、DM を開き直さず、
+/// 行を残す。承認の後に同じ ID で送る。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn notices_awaiting_approval_are_kept_without_counting() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "general" })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "restricted", "code": "POSTING_RESTRICTED"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "dm-alice" })))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let (id, fire) = failing_channel_fire(&store).await;
+    // ふつうの 403 は恒久的な拒否: failed にして通知を残す。
+    assert_eq!(
+        fire::post(&bot, &app, &fire).await.unwrap(),
+        fire::Posted::Done
+    );
+    assert_eq!(fire_state(&store, id).await, "failed");
+    assert_eq!(notice_attempts(&store).await, [0]);
+    send_notices(&bot, &app).await;
+    assert_eq!(notice_attempts(&store).await, [0]);
+    assert_eq!(unsent_notices(&store).await, 1);
+    let opens = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/dms")
+        .count();
+    // 承認された。リースが切れた後に送る。
+    sqlx::query("UPDATE reminder_notices SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let dm_posts: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "dm-alice")
+        .collect();
+    assert_eq!(dm_posts.len(), 2);
+    assert_eq!(dm_posts[0]["id"], dm_posts[1]["id"]);
+    // 再承認待ちでは DM を開き直さない（開いたのは、覚えた DM が無かった最初の 1 回だけ）。
+    let total_opens = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/dms")
+        .count();
+    assert!(opens <= 1 && total_opens == opens, "{opens} {total_opens}");
+}
