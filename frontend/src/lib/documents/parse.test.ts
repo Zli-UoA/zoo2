@@ -293,6 +293,10 @@ it.each([
     "受付しました\n結果は明日お知らせします",
   ],
   [
+    "<!doctype html><body>受付しました <br> 結果は明日です</html>",
+    "受付しました \n 結果は明日です",
+  ],
+  [
     "<!doctype html><body>受付しました\n<br>\n結果は明日お知らせします</html>",
     "受付しました\n\n\n結果は明日お知らせします",
   ],
@@ -333,4 +337,26 @@ it("ignores comment delimiters in attributes and preserves the visible HTML mail
 it("adds one line break when each container ends with an implicitly closed paragraph", async () => {
   const body = "<div><p>受付</div><div><p>完了</div>";
   expect((await parseMailSection(body, "text/html")).text).toBe("受付\n完了");
+});
+
+it("renders CID images in a plain-text HTML document with omitted wrapper tags", async () => {
+  const eml = [
+    "Subject: s",
+    'Content-Type: multipart/related; boundary="mail"',
+    "",
+    "--mail",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    '<!doctype html> <body>受付しました <img src="cid:figure"> 結果は明日です</html>',
+    "--mail",
+    "Content-Type: image/png",
+    "Content-ID: <figure>",
+    "Content-Transfer-Encoding: base64",
+    "",
+    "iVBORw0KGgo=",
+    "--mail--",
+  ].join("\r\n");
+  const section = (await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822"))
+    .sections[0];
+  expect(section.html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
 });

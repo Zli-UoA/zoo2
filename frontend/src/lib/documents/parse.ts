@@ -130,10 +130,12 @@ function isHtmlDocument(text: string) {
   let hasPairedElement = false;
   let hasOptionalEndTag = false;
   let hasLeadingBody = false;
+  let hasStructuredBodyPrefix = false;
   let hasBodyVoidElement = false;
   let htmlClosed = false;
   for (const token of tokens) {
-    const gapIsWhitespace = body.slice(previousEnd, token.index).trim() === "";
+    const gap = body.slice(previousEnd, token.index);
+    const gapIsWhitespace = gap.trim() === "";
     precedingTagsOnly &&= gapIsWhitespace;
     previousEnd = token.index + token[0].length;
     const isComment = token[0].startsWith("<!--");
@@ -161,15 +163,20 @@ function isHtmlDocument(text: string) {
       }
     } else {
       if (tag) openedTags.add(tag);
+      const imageWithAttributes =
+        tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
       if (hasLeadingBody && /^(?:br|hr|img|input)$/.test(tag)) {
         // In the absence of paired tags, a tag mentioned inline as a separate
         // word is weak evidence. A line break can be document indentation.
         const isolatedInProse =
           /[^\S\r\n]/.test(body[token.index - 1] ?? "") &&
           /[^\S\r\n]/.test(body[previousEnd] ?? "");
-        hasBodyVoidElement ||= !isolatedInProse;
+        hasBodyVoidElement ||= hasStructuredBodyPrefix || imageWithAttributes || !isolatedInProse;
       }
-      hasLeadingBody ||= hasDoctype && precedingTagsOnly && tag === "body";
+      if (hasDoctype && precedingTagsOnly && tag === "body") {
+        hasLeadingBody = true;
+        hasStructuredBodyPrefix = gap === "" || /[\r\n]/.test(gap);
+      }
       hasLeadingElement ||= precedingTagsOnly && tag !== "html" && /^[a-z]/.test(tag);
       // A doctype and an earlier matching end tag establish the document structure
       // even when the last element's closing tag is omitted.
@@ -179,8 +186,7 @@ function isHtmlDocument(text: string) {
         gapIsWhitespace &&
         /^(?:body|p|li|dt|dd|td|th)$/.test(tag);
       // An image-only document can end with a void element and omit its wrapper end tags.
-      hasDocumentEnd =
-        precedingTagsOnly && tag === "img" && /^<img[\t\n\f\r ]+[^\t\n\f\r />]/i.test(token[0]);
+      hasDocumentEnd = precedingTagsOnly && imageWithAttributes;
     }
   }
   const endsWithMarkup = body.slice(previousEnd).trim() === "";
