@@ -220,6 +220,11 @@ pub enum SidebarItem {
     },
 }
 
+fn newline_modifier(key: KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT)
+}
+
 /// キャレットを `cursor` に、選択があれば起点からキャレットまでを選択した状態にする。
 fn restore_cursor(
     composer: &mut TextArea<'static>,
@@ -2160,16 +2165,10 @@ impl App {
                 self.format_bar = true;
             }
             KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Enter
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.submit()
-            }
-            KeyCode::Enter => {
+            KeyCode::Enter if newline_modifier(key) => {
                 self.composer.insert_newline();
             }
+            KeyCode::Enter => self.submit(),
             _ => {
                 if self.composer.input(key) {
                     self.touch_typing();
@@ -2742,6 +2741,9 @@ impl App {
             }
             KeyCode::Char(c) => form.edit(Some(&c.to_string())),
             KeyCode::Backspace => form.edit(None),
+            KeyCode::Enter if form.destination.is_some() && newline_modifier(key) => {
+                form.edit(Some("\n"));
+            }
             KeyCode::Enter => {
                 let destinations = self.forward_destinations(&form.query);
                 if let Some(destination) = &form.destination {

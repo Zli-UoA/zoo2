@@ -2229,7 +2229,12 @@ mod tests {
         app.on_terminal_event(Event::Paste("gene".into()));
         press(&mut app, KeyCode::Enter);
         assert!(render(&mut app).contains("コメント（任意）"));
-        app.on_terminal_event(Event::Paste("  確認\nお願いします ".into()));
+        app.on_terminal_event(Event::Paste("  確認".into()));
+        for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, modifier)));
+            assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
+        }
+        app.on_terminal_event(Event::Paste("お願いします ".into()));
         let Mode::Forward(form) = &app.mode else {
             panic!("転送画面")
         };
@@ -2247,7 +2252,7 @@ mod tests {
         assert_eq!(
             requests[0].body_json::<Value>().unwrap(),
             json!({
-                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\nお願いします"
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\n\nお願いします"
             })
         );
         app.on_app_event(AppEvent::ForwardSent(id, true));
