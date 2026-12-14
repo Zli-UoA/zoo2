@@ -702,19 +702,27 @@ async fn maintain(
     stop: &CancellationToken,
     connected: &watch::Receiver<bool>,
 ) {
-    match reminders.store().purge_expired(store::PURGE_BATCH).await {
-        Ok(purged) => {
-            if purged.reminders > 0 || purged.fires > 0 {
-                tracing::info!(
-                    reminders = purged.reminders,
-                    fires = purged.fires,
-                    "zoobot removed expired reminder data"
-                );
+    // 保持期間を過ぎた行は、残りが無くなるまで `PURGE_BATCH` 行ずつ消す（1 回の SQL は各表 `PURGE_BATCH` 行まで。
+    // 1 回だけでは、10 分に `PURGE_BATCH` 行を超えて期限が来ると残り続ける）。止まったら、残りは次の保守に回す。
+    loop {
+        match reminders.store().purge_expired(store::PURGE_BATCH).await {
+            Ok(purged) => {
+                if purged.reminders > 0 || purged.fires > 0 {
+                    tracing::info!(
+                        reminders = purged.reminders,
+                        fires = purged.fires,
+                        "zoobot removed expired reminder data"
+                    );
+                }
+                revoke_grants(app, reminders.store(), &purged.orphan_grants).await;
+                if !purged.more || halted(stop, connected) {
+                    break;
+                }
             }
-            revoke_grants(app, reminders.store(), &purged.orphan_grants).await;
-        }
-        Err(error) => {
-            tracing::warn!(error = %error, "zoobot could not remove expired reminder data")
+            Err(error) => {
+                tracing::warn!(error = %error, "zoobot could not remove expired reminder data");
+                break;
+            }
         }
     }
     // 作成に使えなかった許可（DB の失敗）のうち、再送でも取り直せなくなったものを取り消しに回す。

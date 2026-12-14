@@ -135,7 +135,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 
 ## 保持と削除
 
-- 完了したリマインダーは 30 日後、終わった発火の記録（`posted`・`failed`）は終わってから 30 日後、作成の記録は 31 日後に、10 分ごとに最大 1000 行ずつ消します。
+- 完了したリマインダーは 30 日後、終わった発火の記録（`posted`・`failed`）は終わってから 30 日後、作成の記録と操作の記録は 31 日後に消します。保守（起動の直後と 10 分ごと）が、1 回の SQL で各表 1000 行ずつ、期限を過ぎた行が無くなるまで繰り返します（停止・切断されたら、残りは次の保守に回す）。1 回の SQL を 1000 行に抑えるのは、トランザクションとロックを短くするためで、1 回の保守で消す量は期限を過ぎた行の数です（溜まった分を前日以前に残さない）。
 - 利用者が無効化された（`user.changed` で `guest_kind = "deactivated"`）ら、その人が作ったもの・その人宛てのもの・作成の記録・投稿許可の行・ブロック（両方向）・設定を消し、使われなくなった投稿許可を取り消します。zoobot が Zoo の配信の保持期間（24 時間）を超えて止まっていると、このイベントを受け取れないことがあります（そのときは残ります。発火は無効化された人の DM には届かず `failed` になる）。
 - ログには本文・`data` の値・トークンを出しません。`reminder_fires.last_error` は HTTP の状態と Zoo のエラーコードだけです。
 
@@ -146,9 +146,9 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - `N`: `reminders` の総行数。`F`: `reminder_fires` の総行数。`B`: `reminder_blocks` の総行数。
 - `A_u ≤ 100`: 1 人の有効なリマインダー。`D_u`: 1 人の完了済み（保持期間 30 日 × 1 日 200 件で `D_u ≤ 6000`）。`R_u = A_u + D_u ≤ 6100`。
 - `T_u`: 1 人が受け取るメンバー宛て（有効は `≤ 50`、完了済みを含めて保持期間で上限がある）。`F_r`: 1 つのリマインダーの発火の記録（15 分間隔の繰り返しで 30 日分 `≤ 2880`）。
-- `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_n = 20`（未送信の通知のバッチ）、`K_g = 1000`（保持期間の削除のバッチ）。
-- `U`: 未送信の失敗の通知（`reminder_notices`）。送れるかあきらめると消えるので、Zoo の障害の間に溜まる分だけ。
-- `G`: 取り消し直す投稿許可（`reminder_grant_revocations` の `revoked_at IS NULL`）。取り消せると印になるので、Zoo の障害・再承認待ちの間に溜まる分だけ（最大は Zoo の上限 1,000）。`G_d`: 取り消し済みの印（直近 1 日に取り消した数。作成の回数の上限で、利用者 1 人あたり 1 日 `≤` 作成の上限）。`K_r = 100`（取り消し直しのバッチ）。
+- `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_n = 20`（未送信の通知のバッチ）、`K_g = 1000`（保持期間の削除の 1 回の SQL の行数。1 回の保守では、期限を過ぎた行が無くなるまで繰り返すので、合計は期限を過ぎた行の数 `E` で、各行を 1 回だけ消す）。
+- `U`: 未送信の通知（`reminder_notices`）。失敗の通知は、送れるかあきらめると消えるので、Zoo の障害の間に溜まる分だけ。再承認待ちの間の知らせは、承認を待つ間の操作ごとに 1 行（同じイベントは 1 行。1 人 1 分に 10 回の操作の上限まで）で、承認の後に送ると消える。
+- `G`: 取り消し直す投稿許可（`reminder_grant_revocations` の `revoked_at IS NULL`）。取り消せると印になるので、Zoo の障害・再承認待ちの間に溜まる分だけ（最大は Zoo の上限 1,000）。`G_d`: 取り消し済みの印（`revoked_at` がある行）。直近 1 日に取り消した許可と、保守が止まっていた間に 1 日を過ぎた削除待ちの行。取り消す許可は、未参加のチャンネルでの `/remind here` の操作ごとに 1 つ取るので、作成を断った操作（上限・頻度）でも増え、作成の回数の上限では抑えられません。増え方の上限は、1 人 1 分に 10 回の操作の上限（プロセスのメモリ）による 1 人 1 日 14,400 件で、全体の上限は利用者の数に比例します（Zoo のインストールごとの 1,000 件は、有効な許可だけの上限で、取り消した許可は数えない）。印は 1 日を過ぎたら、1 回の保守で残らず消します（1 回の SQL は `K_r` 行で、残っていれば繰り返す）。`K_r = 100`（取り消し直しのバッチ・印の削除の 1 回の SQL の行数）。
 
 | 処理 | SQL | 索引 | 探索上限 |
 | --- | --- | --- | --- |
@@ -162,7 +162,8 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 通知を送れた・あきらめた・再試行 | `reminder_notices WHERE id` | 主キー | 1 行 |
 | 再承認待ちの知らせを残す・退会で消す | `INSERT … ON CONFLICT (id)`・`creator_id = $1 AND reminder_id IS NULL` | 主キー・`reminder_notices_deferred (creator_id) WHERE reminder_id IS NULL` | 1 行・その人の知らせだけ（`U` によらない） |
 | 取り消し直す許可を残す | `INSERT … SELECT unnest($1) ON CONFLICT (grant_id)` | 主キー | 渡した数（1 回の取り消しの数） |
-| 取り消し直す許可の取り出し（400 日を過ぎた行・1 日を過ぎた印の削除を含む） | `created_at < now()-400 days ORDER BY created_at LIMIT K_r` と `revoked_at < now()-1 day ORDER BY revoked_at LIMIT K_r` の削除、`revoked_at IS NULL ORDER BY created_at LIMIT K_r` | `reminder_grant_revocations_created`・`_revoked`（部分）・`_pending`（部分） | 各 `K_r` 行（`G`・`G_d` によらない） |
+| 1 日を過ぎた印の削除 | `revoked_at < now()-1 day ORDER BY revoked_at LIMIT K_r` の削除を、消した行が `K_r` 未満になるまで繰り返す | `reminder_grant_revocations_revoked`（部分） | 1 回の SQL は `K_r` 行。1 回の保守の合計は 1 日を過ぎた印の数（1 日以内の印 `G_d` は読まない） |
+| 取り消し直す許可の取り出し（400 日を過ぎた行の削除を含む） | `created_at < now()-400 days ORDER BY created_at LIMIT K_r` の削除と、`revoked_at IS NULL ORDER BY created_at LIMIT K_r` | `reminder_grant_revocations_created`・`_pending`（部分） | 各 `K_r` 行（`G`・`G_d` によらない） |
 | 取り消しの開始（許可 1 件ごと） | advisory lock、`reminder_grants.grant_id = $1` の有無、主キーへの upsert（採用済みなら主キーで削除） | `reminder_grants_grant`・主キー | 各 1 行 |
 | 取り消せた許可に印を付ける | `grant_id = ANY($1)` | 主キー | `K_r` 行 |
 | 作成での採用の確認（チャンネル宛て） | advisory lock、`grant_id = $1`（まだ始めていない行は削除） | 主キー | 1 行 |
@@ -185,12 +186,12 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 投稿許可の差し替え | `reminder_grants WHERE (creator_id, channel_id) FOR UPDATE`・`INSERT … ON CONFLICT DO UPDATE` | 主キー | 1 行（リマインダーの数によらない） |
 | 投稿許可の解放 | `DELETE reminder_grants … AND NOT EXISTS(reminders WHERE creator_id AND target_channel_id AND kind='channel')` | 主キー・`reminders_channel_grant` | 1 行＋`EXISTS` の 1 行 |
 | ブロックで完了 | `target_user_id AND active AND kind='user' AND creator_id` | `reminders_received` | 該当行（`≤ 20`） |
-| 保持期間（リマインダー） | `done AND completed_at < … ORDER BY completed_at LIMIT K_g` ＋主キーで削除（発火は外部キーの CASCADE で主キーの範囲） | `reminders_completed`・主キー | `K_g` 行＋その発火 `K_g × F_r`＋許可の解放（作成者×チャンネルごとに 1 回） |
-| 保持期間（発火） | `state<>'pending' AND finished_at < … ORDER BY finished_at LIMIT K_g` | `reminder_fires_finished` | `K_g` 行 |
-| 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行 |
+| 保持期間（リマインダー） | `done AND completed_at < … ORDER BY completed_at LIMIT K_g` ＋主キーで削除（発火は外部キーの CASCADE で主キーの範囲） | `reminders_completed`・主キー | `K_g` 行＋その発火 `K_g × F_r`＋許可の解放（作成者×チャンネルごとに 1 回）。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
+| 保持期間（発火） | `state<>'pending' AND finished_at < … ORDER BY finished_at LIMIT K_g` | `reminder_fires_finished` | `K_g` 行。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
+| 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
 | 作成の再送の判定（許可の取り直し・回数の上限の前） | `source_event_id = $1`（`reminders`、無ければ `reminder_creations`） | 一意索引・`reminder_creations_event` | 1 行ずつ |
 | 操作の冪等（返事の確認・処理済みの記録・返事の記録） | `reminder_operations WHERE event_id = $1`・`INSERT … ON CONFLICT (event_id)` | 主キー | 1 行 |
-| 保持期間（操作の記録） | `event_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_operations_created`・主キー | `K_g` 行 |
+| 保持期間（操作の記録） | `event_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_operations_created`・主キー | `K_g` 行。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
 | 退会 | `DELETE WHERE creator_id` / `target_user_id`・作成の記録・許可・ブロック 2 つ・設定 | `reminders_number_key`・`reminders_target_user`・`reminder_creations_by_creator`・主キー・`reminder_blocks_blocked` | `R_u + T_u` 行とその発火（その人のデータの量。全体の `N` には比例しない） |
 
 `ORDER BY … LIMIT` は、どれも索引の順序で読み、ソートの入力は `LIMIT` の行数を超えません。`OFFSET` と上限の無い集計はありません。

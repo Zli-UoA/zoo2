@@ -258,6 +258,8 @@ pub struct Purged {
     pub fires: u64,
     /// 使われなくなった投稿許可（取り消す）。
     pub orphan_grants: Vec<String>,
+    /// どれかの表で `batch` 行を消した（まだ残っているかもしれない）。
+    pub more: bool,
 }
 
 #[derive(Clone)]
@@ -984,7 +986,8 @@ impl ReminderStore {
         Ok(grants)
     }
 
-    /// 保持期間（30 日）を過ぎた完了済みのリマインダーと、終わった発火の記録を、それぞれ最大 `batch` 行消す。
+    /// 保持期間を過ぎた完了済みのリマインダー・終わった発火の記録・作成の記録・操作の記録を、それぞれ最大
+    /// `batch` 行消す（1 回の SQL の上限。残っていれば `more`。呼び出し側が繰り返す）。
     pub async fn purge_expired(&self, batch: i64) -> Result<Purged, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(
@@ -1027,28 +1030,32 @@ impl ReminderStore {
         .rows_affected();
         // 作成の記録は、作成の頻度（直近 1 日）と、作成イベントの再送の判定に使う。Zoo は未 ACK の配信を
         // 作成から 30 日残し、管理者の手動の再送はその時点から 24 時間有効にするので、その間（31 日）は残す。
-        sqlx::query(
+        let creations = sqlx::query(
             "DELETE FROM reminder_creations WHERE reminder_id = ANY(ARRAY(SELECT reminder_id FROM reminder_creations \
              WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)
         .bind(CREATION_RECORD_DAYS)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         // 処理済みの操作も、作成の記録と同じ期間（手動の再送が届きうる 31 日）残す。
-        sqlx::query(
+        let operations = sqlx::query(
             "DELETE FROM reminder_operations WHERE event_id = ANY(ARRAY(SELECT event_id FROM reminder_operations \
              WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)
         .bind(CREATION_RECORD_DAYS)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         tx.commit().await?;
+        let full = batch as u64;
         Ok(Purged {
             reminders: rows.len() as u64,
             fires,
             orphan_grants,
+            more: [rows.len() as u64, fires, creations, operations].contains(&full),
         })
     }
 
@@ -1422,22 +1429,27 @@ impl ReminderStore {
         Ok(())
     }
 
+    /// 1 日（採用を断る印の期間）を過ぎた取り消し済みの行を、古い順に `batch` 行まで消す（索引
+    /// reminder_grant_revocations_revoked の範囲）。消した行数を返す（`batch` なら、まだ残っている）。
+    pub async fn purge_revoked_grant_marks(&self, batch: i64) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query(
+            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
+             FROM reminder_grant_revocations WHERE revoked_at < now() - interval '1 day' \
+             ORDER BY revoked_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
+
     /// 取り消し直す許可（取り消し済みを除く）を古い順に `batch` 件。許可の期限（400 日）を過ぎた行は Zoo が
-    /// 失効させ、取り消し済みの行は 1 日（採用を断る印の期間）を過ぎたら要らないので、先に消す（それぞれ索引
-    /// reminder_grant_revocations_created・_revoked の範囲。取り出しは _pending）。
+    /// 失効させるので、先に消す（索引 reminder_grant_revocations_created の範囲。取り出しは _pending）。
     pub async fn claim_grant_revocations(&self, batch: i64) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query(
             "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
              FROM reminder_grant_revocations WHERE created_at < now() - interval '400 days' \
              ORDER BY created_at LIMIT $1))",
-        )
-        .bind(batch)
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(
-            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
-             FROM reminder_grant_revocations WHERE revoked_at < now() - interval '1 day' \
-             ORDER BY revoked_at LIMIT $1))",
         )
         .bind(batch)
         .execute(&self.pool)

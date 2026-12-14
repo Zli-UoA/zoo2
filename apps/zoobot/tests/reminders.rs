@@ -4273,3 +4273,78 @@ async fn deferred_notices_report_creations_without_a_recorded_reply() {
         "{content}"
     );
 }
+
+/// 1 日を過ぎた取り消し済みの印は、1 回の保守で残らず消す（1 回の SQL の `REVOCATION_BATCH` 行を超えて
+/// 溜まっていても、前日の分を残さない）。1 日のうちの印は残す（採用を断るため）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn expired_revocation_marks_are_purged_beyond_one_batch() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO reminder_grant_revocations (grant_id, started_at, revoked_at) \
+         SELECT 'old-' || n, now() - interval '2 days', now() - interval '2 days' \
+         FROM generate_series(1, 250) n; \
+         INSERT INTO reminder_grant_revocations (grant_id, started_at, revoked_at) \
+         SELECT 'new-' || n, now(), now() FROM generate_series(1, 3) n",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
+        .await
+        .unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT grant_id FROM reminder_grant_revocations ORDER BY grant_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, ["new-1", "new-2", "new-3"]);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
+/// 保守は、保持期間を過ぎた行を 1 回の SQL の上限（`PURGE_BATCH` = 1000 行）を超えて溜まっていても、残りが
+/// 無くなるまで消す（1 回だけでは、10 分に 1000 行を超えて期限が来ると残り続ける）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn maintenance_purges_expired_rows_beyond_one_batch() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO reminder_operations (event_id, created_at) \
+         SELECT 'old-' || n, now() - interval '40 days' FROM generate_series(1, 2500) n; \
+         INSERT INTO reminder_operations (event_id) VALUES ('recent')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let bot = reminders(store.clone());
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let task = tokio::spawn(fire::run(bot, app, stop.clone(), connected()));
+    let left = || async {
+        sqlx::query_scalar::<_, String>("SELECT event_id FROM reminder_operations")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+    };
+    let started = std::time::Instant::now();
+    while left().await.len() > 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "expired rows were left after the first maintenance: {}",
+            left().await.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(left().await, ["recent"]);
+    stop.cancel();
+    task.await.unwrap();
+}

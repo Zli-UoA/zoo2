@@ -1332,6 +1332,15 @@ pub async fn retry_grant_revocations(
     store: &ReminderStore,
     halted: impl Fn() -> bool,
 ) -> Result<(), sqlx::Error> {
+    // 1 日を過ぎた取り消し済みの印は、残りが無くなるまで `REVOCATION_BATCH` 行ずつ消す（1 回の SQL は
+    // `REVOCATION_BATCH` 行まで。印は作成を断った操作などで 1 日に `REVOCATION_BATCH` 件を超えて増えうるので、
+    // 1 回だけでは前日の分が残り続ける）。止まったら、残りは次の保守に回す。
+    while !halted()
+        && store
+            .purge_revoked_grant_marks(store::REVOCATION_BATCH)
+            .await?
+            == store::REVOCATION_BATCH as u64
+    {}
     let grants = store
         .claim_grant_revocations(store::REVOCATION_BATCH)
         .await?;
