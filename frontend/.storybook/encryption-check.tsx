@@ -4,12 +4,16 @@ import type { CryptoWorker } from "../src/lib/e2ee/cryptoWorker";
 import { E2eeContext, useE2ee } from "../src/lib/e2ee/e2ee-context";
 import type { CryptoOperation } from "../src/lib/e2ee/protocol";
 
+async function unavailableCryptoStore(): Promise<boolean> {
+  throw new Error("store unavailable");
+}
+
 /** 暗号ストアへの問い合わせだけをチャンネルごとに再現する。 */
 export function EncryptionCheckProvider({
-  check,
+  check = unavailableCryptoStore,
   children,
 }: {
-  check: (channelId: string) => Promise<boolean>;
+  check?: (channelId: string) => Promise<boolean>;
   children: ReactNode;
 }) {
   const context = useE2ee();

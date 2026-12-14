@@ -26,6 +26,7 @@ import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { buildDmLabels } from "../dm";
 import { detectComposerPlatform, shouldSendFromKey } from "./Composer";
+import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
 import { ForwardPreview } from "./ForwardedMessageCard";
 import { messageLinkUrl } from "./messageLink";
 
@@ -439,20 +440,7 @@ export function ForwardMessageDialog({
           ) : null}
 
           {destination.encryptionCheckFailed ? (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive"
-            >
-              <span>{t("e2ee.errors.loadFailed")}</span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={destination.retryEncryptionCheck}
-              >
-                {t("offline.retry")}
-              </Button>
-            </div>
+            <EncryptionCheckAlert compact onRetry={destination.retryEncryptionCheck} />
           ) : issue ? (
             <p role="alert" className="text-xs text-destructive">
               {issue}

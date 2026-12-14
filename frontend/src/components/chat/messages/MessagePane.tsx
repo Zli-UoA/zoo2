@@ -70,6 +70,7 @@ import { hasLegacyDisplayRows } from "../../../lib/electric/legacyDisplay";
 import { UnreadChannelPrefetch } from "../../../hooks/ChannelPrefetch";
 import { useChannelReactions } from "./useChannelReactions";
 import { EncryptionRecipientsNotice } from "./EncryptionRecipientsNotice";
+import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
 import { encryptedMentions } from "./mentions";
 import { useMessageDecryptions } from "../../../hooks/useMessageDecryptions";
 import {
@@ -151,6 +152,7 @@ export function MessagePane({
   isActive = true,
   ciphertextCheckNonce = 0,
   onCiphertextStateChange,
+  onRetryNotesEncryptionCheck,
 }: {
   channelId: string;
   isMember: boolean;
@@ -171,6 +173,8 @@ export function MessagePane({
   ciphertextCheckNonce?: number;
   /** フィードと保存済みページ（IndexedDB）の暗号文有無・確認中・失敗状態を親へ通知する。 */
   onCiphertextStateChange?: (state: PaneCiphertextState) => void;
+  /** ノート側でも暗号化の確認に失敗していたら、チャットの再試行で一緒に確かめる。 */
+  onRetryNotesEncryptionCheck?: () => void;
 }) {
   const { t } = useTranslation();
   const { messages, channelUsers, config, namespace, hasLoadedCiphertext } = useCollections();
@@ -288,7 +292,13 @@ export function MessagePane({
   }, [hasCiphertext, isCiphertextChecking, isCiphertextCheckFailed, onCiphertextStateChange]);
   const channelUpload = useAttachmentUpload(channelId);
   const e2ee = useE2ee();
-  const { downgraded, checkingEncryption, treatAsEncrypted } = useEncryptedDisplay({
+  const {
+    downgraded,
+    checkingEncryption,
+    encryptionCheckFailed,
+    retryEncryptionCheck,
+    treatAsEncrypted,
+  } = useEncryptedDisplay({
     channelId,
     channelName,
     encrypted,
@@ -312,6 +322,24 @@ export function MessagePane({
     [appClient, e2ee, encrypted],
   );
   const sendBlocked = (encrypted && cryptoDeps === null) || downgraded || checkingEncryption;
+  const composeDisabledReason = postingForbidden
+    ? t("channels.postingManagersOnly")
+    : downgraded
+      ? t("e2ee.downgraded")
+      : encryptionCheckFailed
+        ? t("e2ee.errors.loadFailed")
+        : checkingEncryption
+          ? t("e2ee.checking")
+          : sendBlocked
+            ? t("e2ee.deviceNotReady")
+            : undefined;
+  const retryFailedChecks =
+    encryptionCheckFailed || onRetryNotesEncryptionCheck
+      ? () => {
+          if (encryptionCheckFailed) retryEncryptionCheck();
+          onRetryNotesEncryptionCheck?.();
+        }
+      : undefined;
   // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
   // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
   // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
@@ -1167,6 +1195,8 @@ export function MessagePane({
     [treatAsEncrypted, checkingEncryption, currentUserId, channelId],
   );
 
+  const onForward =
+    !treatAsEncrypted && !checkingEncryption && currentUserId ? handleOpenForward : undefined;
   const handleSubmitForward = useCallback(
     async (destinationChannelId: string, content: string) => {
       if (!forwardingSource || isForwarding || treatAsEncrypted || checkingEncryption) return;
@@ -1252,6 +1282,9 @@ export function MessagePane({
         ) : null}
         <section className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
+            {!threadPaneRoot && retryFailedChecks ? (
+              <EncryptionCheckAlert onRetry={retryFailedChecks} />
+            ) : null}
             {channelReactions.isError ||
             messagesQuery.isLoadingError ||
             messagesQuery.isCrashed ||
@@ -1337,11 +1370,7 @@ export function MessagePane({
               onCancelEdit={handleCancelEdit}
               onSaveEdit={handleSaveEdit}
               onRequestDelete={setPendingDeleteId}
-              onForward={
-                !treatAsEncrypted && !checkingEncryption && currentUserId
-                  ? handleOpenForward
-                  : undefined
-              }
+              onForward={onForward}
               reactions={channelReactions.reactionGroups}
               attachments={attachmentsByMessage}
               kitchenCatalog={channelReactions.kitchenCatalog}
@@ -1405,15 +1434,9 @@ export function MessagePane({
                     messagesQuery.isLoading
                   }
                   placeholder={
-                    postingForbidden
-                      ? t("channels.postingManagersOnly")
-                      : downgraded
-                        ? t("e2ee.downgraded")
-                        : checkingEncryption
-                          ? t("e2ee.checking")
-                          : sendBlocked
-                            ? t("e2ee.deviceNotReady")
-                            : (syncStatus ?? (isOnline ? undefined : t("offline.composeDisabled")))
+                    composeDisabledReason ??
+                    syncStatus ??
+                    (isOnline ? undefined : t("offline.composeDisabled"))
                   }
                 />
               </>
@@ -1486,24 +1509,10 @@ export function MessagePane({
               onRequestDelete={setPendingDeleteId}
               onSendReply={handleSendReply}
               onOpenThread={openThread}
-              onForward={
-                !treatAsEncrypted && !checkingEncryption && currentUserId
-                  ? handleOpenForward
-                  : undefined
-              }
+              onForward={onForward}
+              onRetryEncryptionCheck={retryFailedChecks}
               translationChannelId={translationChannelId}
-              composeDisabledReason={
-                syncStatus ??
-                (postingForbidden
-                  ? t("channels.postingManagersOnly")
-                  : downgraded
-                    ? t("e2ee.downgraded")
-                    : checkingEncryption
-                      ? t("e2ee.checking")
-                      : sendBlocked
-                        ? t("e2ee.deviceNotReady")
-                        : undefined)
-              }
+              composeDisabledReason={syncStatus ?? composeDisabledReason}
               postingForbidden={postingForbidden}
               hasOlder={threadQuery.hasOlder}
               isLoadingOlder={threadQuery.isLoadingOlder}

@@ -487,26 +487,6 @@ export function ChannelScreen({
                 </Button>
               </div>
             ) : null}
-            {showMainBody &&
-            isChannelEligibleIgnoringCheck &&
-            !isNotesActive &&
-            !isWaitingNotesEncryptionCheck &&
-            notesEncryptionCheckFailed ? (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
-              >
-                <span>{t("e2ee.errors.loadFailed")}</span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleRetryNotesEncryptionCheck}
-                >
-                  {t("notes.retry")}
-                </Button>
-              </div>
-            ) : null}
             {/* タブを切り替えてもスクロール位置と入力中の文面を保つため、外さずに隠す。 */}
             <div
               id={chatPanelId}
@@ -543,6 +523,11 @@ export function ChannelScreen({
                     isActive={!isChatHidden && callScreen.chatOpen}
                     ciphertextCheckNonce={paneCiphertextRetryNonce}
                     onCiphertextStateChange={channel.is_dm ? undefined : handlePaneCiphertextChange}
+                    onRetryNotesEncryptionCheck={
+                      !isChatHidden && isChannelEligibleIgnoringCheck && notesEncryptionCheckFailed
+                        ? handleRetryNotesEncryptionCheck
+                        : undefined
+                    }
                   />
                 </div>
               ) : (

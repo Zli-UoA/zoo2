@@ -479,6 +479,7 @@
         "Mobile",
         "FederatedReactions",
         "Encrypted",
+        "EncryptionCheckFailed",
         "EncryptionDowngraded",
         "PostingForbidden"
       ]
@@ -613,6 +614,7 @@
         "Error",
         "Mobile",
         "MobileDialog",
+        "MobileEncryptionCheckFailed",
         "Completions",
         "AppCard",
         "RootLoadError",
@@ -2093,6 +2095,12 @@
       "file": "src/components/e2ee/SasVerificationHost.tsx",
       "reason": "絵文字 SAS と QR コードによる検証のダイアログを、E2eeProvider の SasController（暗号ストアの Worker、to-device、再認証の別ウィンドウ）につなぐ制御層。画面の各状態はSasVerificationViewのストーリーで、検証の手順は単体テストで確認する。",
       "checks": ["src/lib/e2ee/sasController.test.ts"]
+    },
+    {
+      "file": "src/components/chat/messages/EncryptionCheckAlert.tsx",
+      "story": "src/components/chat/messages/MessagePane.stories.tsx",
+      "composed": true,
+      "reason": "暗号化確認の失敗と再試行は MessagePane と ForwardMessageDialog の EncryptionCheckFailed で確認する。"
     },
     {
       "file": "src/components/chat/messages/EncryptionRecipientsNotice.tsx",

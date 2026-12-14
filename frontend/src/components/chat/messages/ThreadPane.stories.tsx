@@ -240,6 +240,22 @@ export const MobileDialog: Story = {
   }),
 };
 
+export const MobileEncryptionCheckFailed: Story = {
+  globals: { viewport: { value: "mobile" } },
+  parameters: { a11y: { test: "error" } },
+  args: {
+    replies,
+    composeDisabledReason: "暗号化の状態を読み込めませんでした。",
+    onRetryEncryptionCheck: fn(),
+  },
+  play: playForImplementation(async ({ args }) => {
+    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
+    await expect(dialog.getByRole("textbox")).toBeDisabled();
+    await userEvent.click(dialog.getByRole("button", { name: "再試行" }));
+    await expect(args.onRetryEncryptionCheck).toHaveBeenCalledOnce();
+  }),
+};
+
 export const Completions: Story = {
   parameters: { a11y: { test: "error" } },
   play: playForImplementation(async ({ canvasElement, args }) => {

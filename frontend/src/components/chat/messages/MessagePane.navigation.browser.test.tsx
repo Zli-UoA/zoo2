@@ -10,6 +10,7 @@ import {
 } from "../../../lib/e2ee/encryptionGuard";
 import { ApiError } from "../../../lib/api/client";
 import { MessagePane } from "./MessagePane";
+import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }));
 
@@ -282,6 +283,8 @@ vi.mock("./ThreadPane", () => ({
     readOnly,
     isMember,
     onSendReply,
+    onForward,
+    onRetryEncryptionCheck,
     onPickReaction,
     onRequestDelete,
     currentUserId,
@@ -295,6 +298,8 @@ vi.mock("./ThreadPane", () => ({
     readOnly?: boolean;
     isMember?: boolean;
     onSendReply: (content: string) => Promise<boolean>;
+    onForward?: (msg: typeof fixture.root, attachments: unknown[]) => void;
+    onRetryEncryptionCheck?: () => void;
     onPickReaction?: (id: string) => void;
     onRequestDelete?: (id: string) => void;
     currentUserId: string | null;
@@ -308,7 +313,9 @@ vi.mock("./ThreadPane", () => ({
       data-current-user-id={currentUserId ?? ""}
       data-viewer-id={viewerId ?? ""}
       data-mention-user-id={mentionUserId ?? ""}
+      data-can-forward={String(!!onForward)}
     >
+      {onRetryEncryptionCheck ? <EncryptionCheckAlert onRetry={onRetryEncryptionCheck} /> : null}
       {root.content}
       {replies.map((reply) => (
         <p key={reply.id}>
@@ -866,6 +873,59 @@ describe("a reply that the server refuses until the thread is joined", () => {
 });
 
 describe("forwarding retry idempotency", () => {
+  it.each([
+    { thread: false, encrypted: false },
+    { thread: true, encrypted: false },
+    { thread: true, encrypted: true },
+  ])(
+    "rechecks the source before allowing forwarding (thread=$thread, encrypted=$encrypted)",
+    async ({ thread, encrypted }) => {
+      const request = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("store unavailable"))
+        .mockResolvedValue(encrypted);
+      fixture.e2ee = { worker: { request } };
+      fixture.feed = [fixture.root];
+      if (!thread) fixture.rootRows = [];
+      const retryNotes = thread ? vi.fn() : undefined;
+      const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
+      localStorage.setItem(LOCALE_STORAGE_KEY, "ja");
+      try {
+        const chat = (retry?: () => void) => (
+          <LocaleProvider>
+            <MessagePane channelId="general" isMember onRetryNotesEncryptionCheck={retry} />
+          </LocaleProvider>
+        );
+        const { rerender } = render(chat());
+        const canForward = () => !!screen.queryByRole("button", { name: "Forward old-root" });
+        await screen.findByText("暗号化の状態を読み込めませんでした。");
+        if (retryNotes) rerender(chat(retryNotes));
+        expect(canForward()).toBe(false);
+        if (thread) expect(screen.getByTestId("thread-pane-mock").dataset.canForward).toBe("false");
+        await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+        if (retryNotes) {
+          expect(retryNotes).toHaveBeenCalledOnce();
+          rerender(chat());
+        }
+        await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+        expect(request).toHaveBeenLastCalledWith({
+          op: "megolmIsKnownEncrypted",
+          channelId: "general",
+        });
+        await waitFor(() => expect(screen.queryByRole("button", { name: "再試行" })).toBeNull());
+        await waitFor(() => expect(canForward()).toBe(!encrypted));
+        if (thread)
+          expect(screen.getByTestId("thread-pane-mock").dataset.canForward).toBe(
+            String(!encrypted),
+          );
+        expect(fixture.api.post).not.toHaveBeenCalled();
+      } finally {
+        if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
+        else localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+    },
+  );
+
   it("reuses the same message id on retry after failure and rotates it when payload changes", async () => {
     const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
     localStorage.setItem(LOCALE_STORAGE_KEY, "ja");

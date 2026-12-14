@@ -1068,17 +1068,13 @@ export const ForwardedMessage = {
   }),
 } satisfies Story;
 
-async function unavailableCryptoStore(): Promise<boolean> {
-  throw new Error("store unavailable");
-}
-
 export const ForwardedEncryptionCheckFailed: Story = {
   parameters: { a11y: { test: "error" } },
   args: ForwardedMessage.args,
   decorators: [
     ...ForwardedMessage.decorators,
     (Story) => (
-      <EncryptionCheckProvider check={unavailableCryptoStore}>
+      <EncryptionCheckProvider>
         <Story />
       </EncryptionCheckProvider>
     ),
