@@ -654,6 +654,10 @@ impl App {
 
     pub fn on_shape(&mut self, event: ShapeEvent) {
         let selected = self.sidebar_items().get(self.sidebar_index).cloned();
+        let mut destinations_changed = matches!(&event,
+            ShapeEvent::Batch(ShapeId::Channels | ShapeId::Users | ShapeId::ChannelUsers, batch)
+                if batch.reset || !batch.changes.is_empty()
+        );
         let mut completed_resync = false;
         let previous_reply_counts = match &event {
             ShapeEvent::Batch(ShapeId::Messages(channel_id), batch) => {
@@ -678,6 +682,7 @@ impl App {
         let syncing = match &event {
             ShapeEvent::Batch(id @ ShapeId::Messages(channel_id), batch) => {
                 if batch.has_ciphertext() {
+                    destinations_changed = !self.links.has_ciphertext(channel_id);
                     self.links.saw_ciphertext(channel_id);
                 }
                 let synced = self.store.is_synced(id);
@@ -831,6 +836,9 @@ impl App {
             self.follow_pending_link(&channel_id);
         }
         self.restore_sidebar_selection(selected);
+        if destinations_changed {
+            self.refresh_forward_destinations();
+        }
     }
 
     pub fn on_app_event(&mut self, event: AppEvent) {
@@ -876,12 +884,20 @@ impl App {
             } => {
                 self.recipients.insert(channel_id, summary);
             }
-            AppEvent::Linked(generation, event) => self.links.apply(generation, event),
+            AppEvent::Linked(generation, event) => {
+                let new_ciphertext = matches!(&event, LinkedEvent::Ciphertext { channel_id }
+                    if !self.links.has_ciphertext(channel_id));
+                self.links.apply(generation, event);
+                if new_ciphertext {
+                    self.refresh_forward_destinations();
+                }
+            }
             AppEvent::KnownEncryptedChannels { known, failed } => {
                 self.known_encrypted_in_flight = false;
                 self.known_encrypted_loaded = true;
                 self.known_encrypted_channels.extend(known);
                 self.unrecorded_encrypted.extend(failed);
+                self.refresh_forward_destinations();
             }
             AppEvent::EditConflict {
                 channel_id,
@@ -2694,31 +2710,41 @@ impl App {
         if !self.can_forward(&channel, &id) {
             self.notify("このメッセージは転送できません");
         } else if let Some(message) = self.store.message(&channel, &id) {
-            self.mode = Mode::Forward(forwards::Form::new(message));
+            self.mode = Mode::Forward(forwards::Form::new(message, self.forward_destinations()));
         }
     }
 
-    pub(super) fn forward_destinations(&self, query: &str) -> Vec<(String, String)> {
-        let query = query.trim().to_lowercase();
+    fn can_forward_to(&self, channel: &electric::rows::Channel) -> bool {
+        channel.deleted_at.is_none()
+            && channel.archive_at.is_none()
+            && self.store.is_member(&channel.id, &self.me.id)
+            && (channel.posting_policy.as_deref() != Some("managers")
+                || self.me.is_admin
+                || channel.created_user_id.as_deref() == Some(&self.me.id))
+            && !self.channel_encryption(&channel.id).treat_as_encrypted()
+    }
+
+    fn forward_destinations(&self) -> Vec<forwards::Destination> {
         self.store
             .channels()
             .into_iter()
-            .filter(|channel| {
-                channel.archive_at.is_none()
-                    && self.store.channel_user(&channel.id, &self.me.id).is_some()
-                    && (channel.posting_policy.as_deref() != Some("managers")
-                        || self.me.is_admin
-                        || channel.created_user_id.as_deref() == Some(&self.me.id))
-                    && !self.channel_encryption(&channel.id).treat_as_encrypted()
-            })
-            .filter_map(|channel| {
-                let label = self.store.channel_label(channel, &self.me.id);
-                label
-                    .to_lowercase()
-                    .contains(&query)
-                    .then(|| (channel.id.clone(), label))
+            .filter(|channel| self.can_forward_to(channel))
+            .map(|channel| {
+                forwards::Destination::new(
+                    channel.id.clone(),
+                    self.store.channel_label(channel, &self.me.id),
+                )
             })
             .collect()
+    }
+
+    fn refresh_forward_destinations(&mut self) {
+        if matches!(self.mode, Mode::Forward(_)) {
+            let destinations = self.forward_destinations();
+            if let Mode::Forward(form) = &mut self.mode {
+                form.update_destinations(destinations);
+            }
+        }
     }
 
     fn on_forward_key(&mut self, key: KeyEvent, mut form: forwards::Form) {
@@ -2733,11 +2759,8 @@ impl App {
             }
             KeyCode::Up if form.destination.is_none() => form.index = form.index.saturating_sub(1),
             KeyCode::Down if form.destination.is_none() => {
-                form.index = (form.index + 1).min(
-                    self.forward_destinations(&form.query)
-                        .len()
-                        .saturating_sub(1),
-                )
+                let last = form.results().len().saturating_sub(1);
+                form.index = (form.index + 1).min(last);
             }
             KeyCode::Char(c) => form.edit(Some(&c.to_string())),
             KeyCode::Backspace => form.edit(None),
@@ -2745,9 +2768,13 @@ impl App {
                 form.edit(Some("\n"));
             }
             KeyCode::Enter => {
-                let destinations = self.forward_destinations(&form.query);
                 if let Some(destination) = &form.destination {
-                    if !destinations.iter().any(|(id, _)| id == destination)
+                    // 入力中に権限や暗号化状態が変わるため、送信時は最新の行で確認する。
+                    if !self
+                        .store
+                        .channel(destination)
+                        .is_some_and(|channel| self.can_forward_to(channel))
+                        || form.selected().is_none_or(|d| &d.id != destination)
                         || !self.can_forward(
                             &form.source.channel_id,
                             form.source.message_id.as_deref().unwrap_or_default(),
@@ -2777,8 +2804,8 @@ impl App {
                             .is_ok();
                         let _ = tx.send(AppEvent::ForwardSent(id, ok));
                     });
-                } else if let Some((id, _)) = destinations.get(form.index) {
-                    form.destination = Some(id.clone());
+                } else if let Some(selected) = form.selected() {
+                    form.destination = Some(selected.id.clone());
                     form.request_id = uuid::Uuid::new_v4().to_string();
                 }
             }

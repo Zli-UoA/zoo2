@@ -7,6 +7,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -153,10 +154,30 @@ impl Drop for Cache {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    pub id: String,
+    pub label: String,
+    search: String,
+}
+
+impl Destination {
+    pub fn new(id: String, label: String) -> Self {
+        Self {
+            id,
+            search: label.to_lowercase(),
+            label,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     pub source: LinkTarget,
     pub query: String,
     pub index: usize,
+    // キー操作で Mode を複製しても、候補と検索結果は共有する。
+    destinations: Arc<[Destination]>,
+    matches: Arc<[usize]>,
     pub destination: Option<String>,
     pub comment: String,
     pub request_id: String,
@@ -164,7 +185,7 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn new(message: &Message) -> Self {
+    pub fn new(message: &Message, destinations: Vec<Destination>) -> Self {
         Self {
             source: LinkTarget {
                 channel_id: message.channel_id.clone(),
@@ -173,11 +194,45 @@ impl Form {
             },
             query: String::new(),
             index: 0,
+            matches: (0..destinations.len()).collect(),
+            destinations: destinations.into(),
             destination: None,
             comment: String::new(),
             request_id: uuid::Uuid::new_v4().to_string(),
             sending: false,
         }
+    }
+
+    pub fn results(&self) -> impl ExactSizeIterator<Item = &Destination> {
+        self.matches.iter().map(|&i| &self.destinations[i])
+    }
+
+    pub fn selected(&self) -> Option<&Destination> {
+        self.matches.get(self.index).map(|&i| &self.destinations[i])
+    }
+
+    pub fn update_destinations(&mut self, destinations: Vec<Destination>) {
+        let selected = self
+            .destination
+            .clone()
+            .or_else(|| self.selected().map(|d| d.id.clone()));
+        self.destinations = destinations.into();
+        self.filter();
+        // 同期で並びが変わっても、選択中の宛先を別のチャンネルにすり替えない。
+        let index = self
+            .results()
+            .position(|d| Some(&d.id) == selected.as_ref());
+        self.index = index.unwrap_or(0);
+    }
+
+    fn filter(&mut self) {
+        let query = self.query.trim().to_lowercase();
+        self.matches = self
+            .destinations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| d.search.contains(&query).then_some(i))
+            .collect();
     }
 
     pub fn content(&self, base: &str) -> Option<String> {
@@ -218,6 +273,9 @@ impl Form {
             );
         } else {
             field.pop();
+        }
+        if self.destination.is_none() {
+            self.filter();
         }
     }
 }

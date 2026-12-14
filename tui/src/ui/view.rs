@@ -903,13 +903,12 @@ fn near_forwards(
 
 fn draw_forward(frame: &mut Frame, app: &App, form: &super::forwards::Form) {
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
-    let destinations = app.forward_destinations(&form.query);
     let mut lines = Vec::new();
     if let Some(id) = &form.destination {
-        let label = destinations
-            .iter()
-            .find(|(dest, _)| dest == id)
-            .map_or("転送できません", |(_, label)| label.as_str());
+        let label = form
+            .selected()
+            .filter(|dest| &dest.id == id)
+            .map_or("転送できません", |dest| dest.label.as_str());
         lines.push(Line::from(format!("転送先  {}", sanitize_display(label))));
         let view = app.link_view(&form.source, Instant::now(), &DrawCache::default());
         lines.extend(timeline::embed_lines(&view, width));
@@ -938,17 +937,20 @@ fn draw_forward(frame: &mut Frame, app: &App, form: &super::forwards::Form) {
             sanitize_display(&form.query)
         )));
         let room = usize::from(frame.area().height).saturating_sub(5).max(1);
-        if destinations.is_empty() {
+        if form.results().len() == 0 {
             lines.push(Line::from("転送先がありません"));
         }
-        for (i, (_, label)) in destinations
-            .iter()
+        for (i, dest) in form
+            .results()
             .enumerate()
             .skip(form.index.saturating_sub(room - 1))
             .take(room)
         {
             let marker = if form.index == i { "▶ " } else { "  " };
-            lines.push(Line::from(format!("{marker}{}", sanitize_display(label))));
+            lines.push(Line::from(format!(
+                "{marker}{}",
+                sanitize_display(&dest.label)
+            )));
         }
         lines.push(Line::styled("↑ ↓: 選ぶ / Enter: 次へ / Esc: 閉じる", DIM));
     }
@@ -2225,7 +2227,7 @@ mod tests {
         app.composer.insert_str("下書き");
         press(&mut app, KeyCode::Char('f'));
         assert!(render(&mut app).contains("転送先を検索"));
-        assert_eq!(app.forward_destinations("").len(), 1);
+        assert!(matches!(&app.mode, Mode::Forward(form) if form.results().len() == 1));
         app.on_terminal_event(Event::Paste("gene".into()));
         press(&mut app, KeyCode::Enter);
         assert!(render(&mut app).contains("コメント（任意）"));
@@ -2261,10 +2263,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forwarding_reuses_dm_candidates_until_members_or_access_change() {
+        let mut app = app_with_link("");
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![(
+                "dm",
+                json!({
+                    "id":"dm", "channel_name":"dm:u1:u2", "is_dm":"t", "is_private":"t"
+                }),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(vec![
+                ("me", json!({"user_id":"u1", "channel_id":"dm"})),
+                ("peer", json!({"user_id":"u2", "channel_id":"dm"})),
+            ]),
+        ));
+        press(&mut app, KeyCode::Char('f'));
+        let Mode::Forward(initial) = app.mode.clone() else {
+            panic!("転送画面")
+        };
+        let bob = initial.results().find(|d| d.id == "dm").unwrap();
+        assert_eq!(bob.label, "@Bob");
+        app.on_terminal_event(Event::Paste("bo".into()));
+        assert!(render(&mut app).contains("▶ @Bob"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('x'));
+        let Mode::Forward(editing) = &app.mode else {
+            panic!("コメント入力")
+        };
+        assert!(std::ptr::eq(editing.selected().unwrap(), bob));
+        assert_eq!(editing.comment, "x");
+
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![(
+                "u2",
+                json!({"id":"u2","user_name":"bob","display_name":"Bobby"}),
+            )]),
+        ));
+        assert!(render(&mut app).contains("@Bobby"));
+        app.on_app_event(AppEvent::Linked(
+            0,
+            LinkedEvent::Ciphertext {
+                channel_id: "dm".into(),
+            },
+        ));
+        assert!(render(&mut app).contains("転送できません"));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
+        press(&mut app, KeyCode::Esc);
+        assert!(render(&mut app).contains("転送先がありません"));
+    }
+
+    #[tokio::test]
     async fn forwarding_a_reply_preserves_its_thread_and_checks_the_destination_again() {
         let mut app = app_with_link("");
         let reply = app.store.message("c1", "r1").unwrap();
-        let form = crate::ui::forwards::Form::new(reply);
+        let form = crate::ui::forwards::Form::new(reply, vec![]);
         assert_eq!(
             form.content("https://zoo.test/").unwrap(),
             "https://zoo.test/channels/c1?thread=m1&message=r1"
@@ -2272,7 +2330,8 @@ mod tests {
         press(&mut app, KeyCode::Char('f'));
         press(&mut app, KeyCode::Enter);
         app.on_shape(ShapeEvent::Batch(ShapeId::Channels,batch(vec![("c1",json!({"id":"c1","channel_name":"general","is_private":"f","posting_policy":"managers","created_user_id":"u2"}))])));
-        assert!(app.forward_destinations("").is_empty());
+        assert!(matches!(&app.mode, Mode::Forward(form) if form.results().len() == 0));
+        assert!(render(&mut app).contains("転送できません"));
         press(&mut app, KeyCode::Enter);
         assert!(matches!(&app.mode,Mode::Forward(form) if !form.sending));
         press(&mut app, KeyCode::Esc);
