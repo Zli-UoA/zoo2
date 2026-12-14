@@ -164,6 +164,40 @@ it("decodes HTML files by BOM, MIME charset, then meta charset", async () => {
   );
   expect(bom.sections[0].text).toContain("日本");
 });
+it("does not inline cid images whose name is a blocked file type", async () => {
+  const eml = [
+    "From: a@example.test",
+    "Subject: cid",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/related; boundary="b"',
+    "",
+    "--b",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    '<img src="cid:evil"><img src="cid:ok">',
+    "--b",
+    "Content-Type: image/png",
+    "Content-ID: <evil>",
+    "Content-Transfer-Encoding: base64",
+    'Content-Disposition: inline; filename="logo.png.exe"',
+    "",
+    "iVBORw0KGgo=",
+    "--b",
+    "Content-Type: image/png",
+    "Content-ID: <ok>",
+    "Content-Transfer-Encoding: base64",
+    'Content-Disposition: inline; filename="logo.png"',
+    "",
+    "iVBORw0KGgo=",
+    "--b--",
+    "",
+  ].join("\r\n");
+  const mail = await parseDocument(new TextEncoder().encode(eml), "m.eml", "message/rfc822");
+  expect(mail.sections[0].html).toContain('src="cid:evil"');
+  expect(mail.sections[0].html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  expect(mail.sections[0].html).not.toContain('src="cid:ok"');
+});
+
 it("replaces only image references with cid images and respects the size limit", async () => {
   const mail = (html: string, parts = 1) =>
     [
