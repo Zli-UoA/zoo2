@@ -6,8 +6,8 @@
  * moment ago serves all of them. A finished read is reused only while it is younger than `maxAgeMs`
  * (half the poll interval, so a finished read is not handed to the same reader's next poll). A read in
  * flight is shared by every reader that asks, however long it has taken, the same reader's next poll
- * included: when `getStats()` takes longer than a poll, two polls of one reader get the same snapshot
- * (the same `id`), and each reader tells them apart by `id`.
+ * included: when `getStats()` takes longer than a poll, two polls of one reader get the same snapshot.
+ * Every reader that shares a read gets the same `id`.
  */
 export interface StatsSnapshot {
   /** When the read was started (`performance.now()`). Readers use it as the sample time. */
