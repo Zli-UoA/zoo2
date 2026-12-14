@@ -10,6 +10,7 @@ import { reactionUserLabel } from "../../../lib/emoji/reactions";
 import { createI18n } from "../../../lib/i18n";
 import { isLocale } from "../../../lib/i18n/locale";
 import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
+import { E2eeContext, useE2ee } from "../../../lib/e2ee/e2ee-context";
 import {
   EncryptedChannelContext,
   MentionUserNamesContext,
@@ -1034,7 +1035,7 @@ const forwardEntries = new Map<string, ForwardEntryState>([
   ["fwd-unavailable", { status: "unavailable" }],
 ]);
 
-export const ForwardedMessage: Story = {
+export const ForwardedMessage = {
   parameters: { a11y: { test: "error" } },
   args: {
     item: {
@@ -1064,6 +1065,35 @@ export const ForwardedMessage: Story = {
     await expect(
       canvas.getByRole("link", { name: /ゆいぴー.*#z_yuip.*あああてすと/ }),
     ).toBeVisible();
+  }),
+} satisfies Story;
+
+const unavailableCryptoStore = {
+  request: async () => {
+    throw new Error("store unavailable");
+  },
+  terminate() {},
+};
+
+export const ForwardedEncryptionCheckFailed: Story = {
+  parameters: { a11y: { test: "error" } },
+  args: ForwardedMessage.args,
+  decorators: [
+    ...ForwardedMessage.decorators,
+    function FailedCheck(Story) {
+      const context = useE2ee();
+      return (
+        <E2eeContext.Provider value={{ ...context, worker: unavailableCryptoStore }}>
+          <Story />
+        </E2eeContext.Provider>
+      );
+    },
+  ],
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("リンク先を読み込めませんでした")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "再試行" })).toBeVisible();
+    await expect(canvas.queryByText("あああてすと")).not.toBeInTheDocument();
   }),
 };
 

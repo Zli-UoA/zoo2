@@ -943,6 +943,31 @@ describe("転送（引用）のカードの中のリンク", () => {
     );
   });
 
+  it.each([false, true])(
+    "転送元の暗号化確認だけを再試行し、結果に応じて本文を表示する（暗号化済み %s）",
+    async (encrypted) => {
+      const known = vi
+        .fn<() => Promise<boolean>>()
+        .mockRejectedValueOnce(new Error("store unavailable"))
+        .mockResolvedValue(encrypted);
+      const { messagesFor } = setup({
+        content: "",
+        node: <ForwardPreview source={entry("転送元の本文")} interactive />,
+        worker: workerKnowing(known),
+      });
+      expect(await screen.findByText("リンク先を読み込めませんでした")).toBeVisible();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByText("転送元の本文")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+      const card = await screen.findByRole("link");
+      const expected = encrypted ? "このメッセージは暗号化されています" : "転送元の本文";
+      expect(within(card).getByText(expected)).toBeVisible();
+      if (encrypted) expect(card.textContent).not.toContain("転送元の本文");
+      expect(known).toHaveBeenCalledTimes(2);
+      expect(messagesFor).not.toHaveBeenCalledWith("c-general");
+    },
+  );
+
   it("転送ダイアログのプレビューでは移動も入れ子の取得もしない", async () => {
     setup({
       content: "",

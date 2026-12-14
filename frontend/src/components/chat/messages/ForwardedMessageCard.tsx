@@ -16,14 +16,16 @@ export function ForwardPreview({
 }) {
   const directory = useChannelDirectory();
   const listed = directory?.byId.get(source.channel_id);
-  const { treatAsEncrypted, checkingEncryption } = useEncryptedDisplay({
-    channelId: source.channel_id,
-    channelName: listed?.name ?? source.channel_name,
-    encrypted: listed?.encrypted,
-    hasCiphertext: false,
-    holdWhileOpening: true,
-  });
+  const { treatAsEncrypted, checkingEncryption, encryptionCheckFailed, retryEncryptionCheck } =
+    useEncryptedDisplay({
+      channelId: source.channel_id,
+      channelName: listed?.name ?? source.channel_name,
+      encrypted: listed?.encrypted,
+      hasCiphertext: false,
+      holdWhileOpening: true,
+    });
   if (interactive && directory?.ready && !listed) return <LinkNotice status="unavailable" />;
+  if (encryptionCheckFailed) return <LinkNotice status="failed" onRetry={retryEncryptionCheck} />;
   if (checkingEncryption) return <LinkNotice status="loading" />;
   const message = toLinkedMessage(
     {

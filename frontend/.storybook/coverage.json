@@ -528,6 +528,7 @@
         "EncryptedWithAttachments",
         "EncryptedAttachmentDecryptFailed",
         "ForwardedMessage",
+        "ForwardedEncryptionCheckFailed",
         "ForwardedCommentless",
         "ForwardedDeleted",
         "ForwardedUnavailable",
@@ -2170,8 +2171,11 @@
       "file": "src/components/chat/messages/ForwardedMessageCard.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardReplyで送信前のプレビューも確認する。",
-      "checks": ["src/components/chat/messages/ForwardedMessageCard.browser.test.tsx"]
+      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardedEncryptionCheckFailedで暗号化確認の再試行、ForwardReplyで送信前のプレビューも確認する。",
+      "checks": [
+        "src/components/chat/messages/ForwardedMessageCard.browser.test.tsx",
+        "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
+      ]
     },
     {
       "file": "src/components/chat/messages/ForwardMessageDialog.tsx",
