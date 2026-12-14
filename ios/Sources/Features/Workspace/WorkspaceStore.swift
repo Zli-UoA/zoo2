@@ -960,8 +960,12 @@ final class WorkspaceStore {
         guard active else { return }
         destinationGeneration = UUID()
         channelGeneration = UUID()
-        if let index = channels.firstIndex(where: { $0.id == channel.id }) {
-            channels[index] = channel.retainingPostingPolicy(from: channels[index])
+        let index = channels.firstIndex(where: { $0.id == channel.id })
+        var channel = channel.retainingPostingPolicy(from: index.map { channels[$0] })
+        // POST /api/dms は投稿ポリシーを返さない。DM では既定の members から変更できない。
+        if joined, channel.is_dm, channel.posting_policy == nil { channel.posting_policy = "members" }
+        if let index {
+            channels[index] = channel
         } else {
             channels.append(channel)
         }

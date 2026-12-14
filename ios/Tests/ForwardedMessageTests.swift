@@ -4,6 +4,28 @@ import Testing
 
 @MainActor @Suite("転送元メッセージ", .timeLimit(.minutes(1)))
 struct ForwardedMessageTests {
+    @Test("DM作成直後は一覧を再取得せずに平文のDMだけを転送先に選べる", arguments: [false, true])
+    func newlyCreatedDM(encrypted: Bool) async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let peer = UUID().uuidString.lowercased()
+        let dm = try await client.directMessage(userIDs: [peer], encrypted: encrypted)
+        #expect(dm.posting_policy == nil)
+        workspace.addAndOpen(dm, members: [peer, client.currentUser.id])
+        let added = try #require(workspace.channels.first { $0.id == dm.id })
+        #expect(added.posting_policy == "members")
+        #expect(workspace.canForward(to: added) == !encrypted)
+
+        var restricted = dm
+        restricted.posting_policy = "managers"
+        workspace.addAndOpen(restricted)
+        workspace.addAndOpen(dm)
+        let reopened = try #require(workspace.channels.first { $0.id == dm.id })
+        #expect(reopened.posting_policy == "managers")
+        #expect(!workspace.canForward(to: reopened))
+    }
+
     @Test("単件取得で投稿ポリシーが省略されても、一覧の転送権限を保つ", arguments: ["managers", "members"])
     func forwardingPolicyAfterOpeningMessage(policy: String) async throws {
         let client = PreviewChatClient()
