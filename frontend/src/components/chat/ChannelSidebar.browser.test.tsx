@@ -36,6 +36,7 @@ const fixture = vi.hoisted(() => ({
   pinsLoading: false,
   membershipsLoading: false,
   membershipsSynced: false,
+  snapshotRows: [] as Array<{ channel_id: string; channel_name: string }>,
   mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
@@ -122,6 +123,7 @@ vi.mock("../../lib/offline/channelSnapshot", () => ({
       )
       .map((channel) => ({ channel_id: channel.id, channel_name: channel.channel_name })),
   mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
+  readChannelSnapshotRows: () => fixture.snapshotRows,
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/api/client")>();
@@ -183,6 +185,7 @@ function mockedPinnedChannels() {
 beforeEach(() => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
   fixture.membershipsSynced = false;
+  fixture.snapshotRows = [];
   fixture.mirror.mockReset().mockResolvedValue(true);
   fixture.syncError = false;
   fixture.threads = [];
@@ -246,6 +249,24 @@ it("通常の一覧が読み込み中なら保存済みのピンも先に表示�
   expect(screen.queryByRole("link", { name: /general/ })).toBeNull();
   rerender(view(false));
   expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(2);
+});
+
+it("読み込み中は前回のチャンネル一覧をスケルトンの代わりに表示し、読み込み後は実一覧に切り替える", () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル" }];
+  const view = (loading: boolean, channels: ChannelRow[]) => (
+    <LocaleProvider>
+      <ChannelSidebar channels={channels} loading={loading} error={false} />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true, []));
+  const saved = screen.getByRole("link", { name: "前回のチャンネル" });
+  expect(saved.getAttribute("href")).toBe("/channels/saved");
+  expect(screen.queryByText("参加中のチャンネルはありません")).toBeNull();
+
+  rerender(view(false, [generalChannel]));
+  expect(screen.queryByRole("link", { name: "前回のチャンネル" })).toBeNull();
+  expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
 });
 
 it("waits for the current user's membership even when other users are cached", () => {

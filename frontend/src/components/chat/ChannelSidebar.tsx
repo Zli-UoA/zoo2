@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { HashIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,7 +13,11 @@ import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { useUsers } from "../../hooks/useRealtime";
 import { collectionDemand, useInitialNetworkSync } from "../../hooks/useInitialNetworkSync";
 import { useCollections } from "../../lib/electric/collections-context";
-import { buildChannelSnapshotRows, mirrorChannelSnapshot } from "../../lib/offline/channelSnapshot";
+import {
+  buildChannelSnapshotRows,
+  mirrorChannelSnapshot,
+  readChannelSnapshotRows,
+} from "../../lib/offline/channelSnapshot";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
 import { nowIso } from "../../lib/time";
@@ -31,6 +36,7 @@ import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { ChannelPinMenu } from "./ChannelPinMenu";
 import { PinnedSection } from "./PinnedSection";
+import { sidebarItemClassName } from "./sidebarStyles";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
 
@@ -141,6 +147,12 @@ export function ChannelSidebar({
   const sidebarChannels = useMemo(
     () => filterJoinedChannels(regularChannels, joinedChannelIds),
     [regularChannels, joinedChannelIds],
+  );
+  // 読み込み中は前回の控えをそのまま出し、起動シェルから一覧が消えないようにする。
+  // 表示専用で、未読・権限・書き込みには使わない。
+  const placeholderRows = useMemo(
+    () => (currentUserId ? readChannelSnapshotRows(currentUserId) : []),
+    [currentUserId],
   );
   // 起動シェルの控えは、channels と channel_user の初回ネットワーク同期が
   // 両方終わってからだけ差分を反映する。保存済みの不完全な行で控えを消さない。
@@ -261,9 +273,28 @@ export function ChannelSidebar({
         >
           <div className="flex flex-col gap-0.5 px-2 pb-2">
             {sidebarLoading ? (
-              SKELETON_ROWS.map((row) => (
-                <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
-              ))
+              placeholderRows.length > 0 ? (
+                placeholderRows.map((row) => {
+                  const active = shell.selectedChannelId === row.channel_id;
+                  return (
+                    <Link
+                      key={row.channel_id}
+                      to="/channels/$channelId"
+                      params={{ channelId: row.channel_id }}
+                      aria-current={active ? "page" : undefined}
+                      className={sidebarItemClassName(active, false)}
+                      onClick={handleOpen}
+                    >
+                      <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
+                    </Link>
+                  );
+                })
+              ) : (
+                SKELETON_ROWS.map((row) => (
+                  <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
+                ))
+              )
             ) : sidebarError ? (
               <p className="px-2 py-1 text-xs text-destructive">{t("channels.loadError")}</p>
             ) : regularChannels.length === 0 ? (

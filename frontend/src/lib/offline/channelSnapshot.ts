@@ -298,6 +298,20 @@ function loadCurrentSnapshotRows(collection: ChannelSnapshotCollection): unknown
   }
 }
 
+/**
+ * 保存済みの控えの行を同期で読む。表示専用の読み取りで、購読は作らない。
+ * 控えが無い・壊れている・読めないときは空を返し、起動を止めない。
+ */
+export function readChannelSnapshotRows(userId: string): ChannelSnapshotRow[] {
+  try {
+    const collection = getChannelSnapshotCollection(userId);
+    if (!collection) return [];
+    return normalizeChannelSnapshotRows(loadCurrentSnapshotRows(collection));
+  } catch {
+    return [];
+  }
+}
+
 /** 差分だけを1トランザクションで控えへ反映する。変化がなければ何も書かない。 */
 export async function applyChannelSnapshotRows(
   collection: ChannelSnapshotCollection,

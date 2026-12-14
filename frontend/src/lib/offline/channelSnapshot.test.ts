@@ -14,6 +14,7 @@ import {
   isChannelSnapshotStorageValid,
   mirrorChannelSnapshot,
   normalizeChannelSnapshotRows,
+  readChannelSnapshotRows,
   resolveChannelSnapshotUserId,
   validateChannelSnapshotRow,
   type ChannelSnapshotCollection,
@@ -269,6 +270,30 @@ describe("channel snapshot storage", () => {
     await applyChannelSnapshotRows(collection, [{ channel_id: GENERAL, channel_name: "general" }]);
     expect(loadRows(collection)).toEqual([{ channel_id: GENERAL, channel_name: "general" }]);
     expect(window.localStorage.getItem(channelSnapshotKey("alice"))).not.toContain(RANDOM);
+  });
+});
+
+describe("readChannelSnapshotRows", () => {
+  it("reads saved rows synchronously, dropping invalid ones and sorting by name", () => {
+    seedRaw("alice", {
+      [GENERAL]: { channel_id: GENERAL, channel_name: "general" },
+      [RANDOM]: { channel_id: RANDOM },
+      [DEV]: { channel_id: DEV, channel_name: "dev" },
+    });
+    expect(readChannelSnapshotRows("alice")).toEqual([
+      { channel_id: DEV, channel_name: "dev" },
+      { channel_id: GENERAL, channel_name: "general" },
+    ]);
+  });
+
+  it("returns an empty list when nothing is saved or the user id is empty", () => {
+    expect(readChannelSnapshotRows("alice")).toEqual([]);
+    expect(readChannelSnapshotRows("")).toEqual([]);
+  });
+
+  it("returns an empty list when the stored snapshot is broken", () => {
+    window.localStorage.setItem(channelSnapshotKey("alice"), "{broken");
+    expect(readChannelSnapshotRows("alice")).toEqual([]);
   });
 });
 
