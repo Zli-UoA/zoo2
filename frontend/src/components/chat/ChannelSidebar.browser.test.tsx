@@ -569,7 +569,7 @@ it("読み込み中の控えでも、閉じたフォルダには未読行を残�
     </LocaleProvider>,
   );
 
-  const folder = screen.getByRole("button", { name: "前回フォルダ" });
+  const folder = screen.getByRole("button", { name: "前回フォルダ · 未読" });
   expect(folder).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
 });

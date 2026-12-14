@@ -96,12 +96,16 @@ export function SnapshotChannelList({
       {entries.map((entry) => {
         if ("channel" in entry) return renderRow(entry.channel);
         const folderKey = themeTopicFolderStorageKey(apiBaseUrl, userId, entry.topic.prefix);
+        const unread = entry.channels.some((row) => unreadChannelIds?.has(row.channel_id));
         return (
           <CollapsibleSection
             key={folderKey}
             title={entry.topic.name}
             triggerVariant="item"
-            unread={entry.channels.some((row) => unreadChannelIds?.has(row.channel_id))}
+            unread={unread}
+            ariaLabel={
+              unread ? `${entry.topic.name} · ${t("notifications.unreadStatus")}` : undefined
+            }
             defaultOpen={() => !userId || readStorageValue(folderKey) !== "collapsed"}
             onOpenChange={(open) => {
               if (userId) writeStorageValue(folderKey, open ? "expanded" : "collapsed");
