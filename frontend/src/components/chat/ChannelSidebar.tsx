@@ -2,7 +2,14 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
+import {
+  FolderIcon,
+  HashIcon,
+  LockIcon,
+  LockKeyholeIcon,
+  PlusIcon,
+  SearchIcon,
+} from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
@@ -174,7 +181,12 @@ export function ChannelSidebar({
   const snapshotSignature = useMemo(
     () =>
       `${currentUserId ?? ""}|${snapshotRows
-        .map((row) => `${row.channel_id}:${row.channel_name}:${row.is_nsfw ? "1" : "0"}`)
+        .map(
+          (row) =>
+            `${row.channel_id}:${row.channel_name}:${row.is_nsfw ? "1" : "0"}:${
+              row.is_private ? "1" : "0"
+            }:${row.encrypted ? "1" : "0"}`,
+        )
         .join("|")}`,
     [currentUserId, snapshotRows],
   );
@@ -348,20 +360,36 @@ export function ChannelSidebar({
                 placeholderRows.map((row) => {
                   const active = shell.selectedChannelId === row.channel_id;
                   return (
-                    <Link
-                      key={row.channel_id}
-                      to="/channels/$channelId"
-                      params={{ channelId: row.channel_id }}
-                      aria-current={active ? "page" : undefined}
-                      className={sidebarItemClassName(active, false)}
-                      onClick={handleOpen}
-                    >
-                      <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
-                      {row.is_nsfw ? (
-                        <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
-                      ) : null}
-                    </Link>
+                    <div key={row.channel_id}>
+                      <Link
+                        to="/channels/$channelId"
+                        params={{ channelId: row.channel_id }}
+                        aria-current={active ? "page" : undefined}
+                        className={sidebarItemClassName(active, false)}
+                        onClick={handleOpen}
+                      >
+                        {row.encrypted ? (
+                          <span role="img" aria-label={t("e2ee.badge")} title={t("e2ee.badge")}>
+                            <LockKeyholeIcon className="size-4 shrink-0" aria-hidden="true" />
+                          </span>
+                        ) : row.is_private ? (
+                          <LockIcon className="size-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
+                        {row.is_nsfw ? (
+                          <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
+                        ) : null}
+                      </Link>
+                      <ChannelThreadItems
+                        channel={{ id: row.channel_id } as ChannelRow}
+                        threads={threadIndex.threads}
+                        onObserveThread={threadIndex.observeThread}
+                        selectedThreadId={active ? shell.threadRootId : null}
+                        onOpen={handleOpen}
+                      />
+                    </div>
                   );
                 })
               ) : (

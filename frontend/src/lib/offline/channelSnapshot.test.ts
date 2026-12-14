@@ -104,7 +104,7 @@ describe("buildChannelSnapshotRows", () => {
     );
     expect(rows).toEqual([
       { channel_id: GENERAL, channel_name: "general" },
-      { channel_id: RANDOM, channel_name: "random" },
+      { channel_id: RANDOM, channel_name: "random", is_private: true },
     ]);
   });
 
@@ -116,6 +116,20 @@ describe("buildChannelSnapshotRows", () => {
     expect(rows).toEqual([
       { channel_id: GENERAL, channel_name: "general", is_nsfw: true },
       { channel_id: RANDOM, channel_name: "random" },
+    ]);
+  });
+
+  it("keeps private and encrypted flags so placeholder rows match the real icons", () => {
+    const rows = buildChannelSnapshotRows(
+      [
+        channel(GENERAL, "general", { is_private: true }),
+        channel(RANDOM, "random", { encrypted: true }),
+      ],
+      new Set([GENERAL, RANDOM]),
+    );
+    expect(rows).toEqual([
+      { channel_id: GENERAL, channel_name: "general", is_private: true },
+      { channel_id: RANDOM, channel_name: "random", encrypted: true },
     ]);
   });
 
@@ -142,6 +156,14 @@ describe("snapshot row validation", () => {
     expect(
       validateChannelSnapshotRow({ channel_id: GENERAL, channel_name: "general", is_nsfw: "yes" }),
     ).toEqual({ channel_id: GENERAL, channel_name: "general" });
+    expect(
+      validateChannelSnapshotRow({
+        channel_id: GENERAL,
+        channel_name: "general",
+        is_private: true,
+        encrypted: true,
+      }),
+    ).toEqual({ channel_id: GENERAL, channel_name: "general", is_private: true, encrypted: true });
     expect(validateChannelSnapshotRow({ channel_id: GENERAL })).toBeNull();
     expect(validateChannelSnapshotRow({ channel_id: "", channel_name: "general" })).toBeNull();
     expect(validateChannelSnapshotRow({ channel_id: GENERAL, channel_name: 42 })).toBeNull();
@@ -195,6 +217,15 @@ describe("diffChannelSnapshotRows", () => {
       [{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }],
     );
     expect(diff.updates).toEqual([{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }]);
+    // 非公開・暗号化の印が変わったときも行を更新する。
+    expect(
+      diffChannelSnapshotRows(
+        [{ channel_id: GENERAL, channel_name: "general" }],
+        [{ channel_id: GENERAL, channel_name: "general", is_private: true, encrypted: true }],
+      ).updates,
+    ).toEqual([
+      { channel_id: GENERAL, channel_name: "general", is_private: true, encrypted: true },
+    ]);
     expect(
       diffChannelSnapshotRows(
         [{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }],

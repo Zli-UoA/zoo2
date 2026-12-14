@@ -42,7 +42,13 @@ const fixture = vi.hoisted(() => ({
   pinsLoading: false,
   membershipsLoading: false,
   membershipsSynced: false,
-  snapshotRows: [] as Array<{ channel_id: string; channel_name: string; is_nsfw?: boolean }>,
+  snapshotRows: [] as Array<{
+    channel_id: string;
+    channel_name: string;
+    is_nsfw?: boolean;
+    is_private?: boolean;
+    encrypted?: boolean;
+  }>,
   mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
@@ -132,6 +138,8 @@ vi.mock("../../lib/offline/channelSnapshot", () => ({
         channel_id: channel.id,
         channel_name: channel.channel_name,
         ...(channel.is_nsfw ? { is_nsfw: true } : {}),
+        ...(channel.is_private ? { is_private: true } : {}),
+        ...(channel.encrypted ? { encrypted: true } : {}),
       })),
   mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
   readChannelSnapshotRows: () => fixture.snapshotRows,
@@ -482,9 +490,20 @@ it("読み込み中は前回のチャンネル一覧をスケルトンの代わ�
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
 });
 
-it("初回同期が終わるまで参加行が空でも前回の控えを維持し、同期後に空表示を確定する", () => {
+it("初回同期が終わるまで参加行が空でも前回の控えを維持し、同期後に空表示を確定する", async () => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
-  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル", is_nsfw: true }];
+  fixture.threads = [
+    {
+      id: "saved-thread",
+      channel_id: "saved",
+      content: "前回のスレッド",
+      thread_archive_at: null,
+      reply_count: 3,
+    },
+  ];
+  fixture.snapshotRows = [
+    { channel_id: "saved", channel_name: "前回のチャンネル", is_nsfw: true, is_private: true },
+  ];
   const view = (initialSyncLoading: boolean) => (
     <LocaleProvider>
       <ChannelSidebar
@@ -500,6 +519,12 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   // channels の初回同期中は控えを維持する。
   expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
   expect(screen.getByText("NSFW")).toBeTruthy();
+  // 非公開チャンネルの控え行は、実一覧と同じ鍵アイコンで出す。
+  const savedLink = screen.getByRole("link", { name: /前回のチャンネル/ });
+  expect(savedLink.querySelector("svg.lucide-lock")).not.toBeNull();
+  expect(savedLink.querySelector("svg.lucide-hash")).toBeNull();
+  // 控え行の下にも、実一覧と同じスレッドツリーを出す。
+  expect(await screen.findByRole("link", { name: /前回のスレッド/ })).toBeTruthy();
   expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
   // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
   expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();
