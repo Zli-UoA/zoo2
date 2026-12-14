@@ -1,0 +1,18 @@
+{
+  "branch": "ci-pr-images",
+  "retentionDays": 14,
+  "maxImages": 40,
+  "maxRemovedNames": 50,
+  "maxArtifactBytes": 314572800,
+  "maxImageBytes": 5242880,
+  "maxTotalImageBytes": 209715200,
+  "sources": [
+    {
+      "key": "android",
+      "label": "Android",
+      "workflow": "CI Android",
+      "artifact": "zoo-android-test-reports",
+      "paths": ["ui-preview/build/reports/android-ui/"]
+    }
+  ]
+}

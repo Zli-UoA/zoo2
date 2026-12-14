@@ -1,54 +1,50 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useEffect } from "react";
-import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import { expect, fn, userEvent, waitFor, within } from "storybook/test";
+import { expect, fn, userEvent, within } from "storybook/test";
 
-import { Toaster } from "../ui/sonner";
-import { showAppUpdateToast } from "./AppUpdateNotice";
+import { setAppUpdateAvailable } from "../../lib/pwa/update-available";
+import { AppUpdateButton } from "./AppUpdateNotice";
 
 const reload = fn();
 
-/** デプロイされた画面が新しくなったときの知らせ。 */
-function UpdateToast() {
-  const { t } = useTranslation();
-  useEffect(() => {
-    showAppUpdateToast(t, reload);
-    return () => {
-      toast.dismiss();
-    };
-  }, [t]);
-  return <Toaster />;
-}
-
+/** デプロイされた画面が新しくなったときに、レールの「ツアー」の上へ出すアイコン。 */
 const meta = {
   title: "Features/Status/AppUpdate",
-  component: UpdateToast,
+  component: AppUpdateButton,
   parameters: { a11y: { test: "error" } },
   globals: { locale: "ja" },
+  args: { reload },
   decorators: [
     (Story) => (
-      <div className="min-h-48 bg-background">
+      <div className="flex min-h-24 w-16 flex-col items-center bg-sidebar p-3">
         <Story />
       </div>
     ),
   ],
   beforeEach: () => {
     reload.mockClear();
-    toast.dismiss();
+    return () => setAppUpdateAvailable(false);
   },
-} satisfies Meta<typeof UpdateToast>;
+} satisfies Meta<typeof AppUpdateButton>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Available: Story = {
+  beforeEach: () => {
+    setAppUpdateAvailable(true);
+  },
   play: async ({ canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
-    // トーストは DOM に入ってから表示されるまで少しかかるので、見えるまで待つ。
-    await waitFor(() => expect(body.getByText("新しい版の画面があります")).toBeVisible());
-    await userEvent.click(await body.findByRole("button", { name: "再読み込み" }));
+    const button = within(canvasElement).getByRole("button", {
+      name: "新しい版の画面があります - 再読み込み",
+    });
+    await expect(button).toBeVisible();
+    await userEvent.click(button);
     await expect(reload).toHaveBeenCalledTimes(1);
   },
 };
 
-export const Mobile: Story = { globals: { viewport: { value: "mobile" } } };
+/** 新しい版がないときは何も出さない。 */
+export const NotAvailable: Story = {
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).queryByRole("button")).not.toBeInTheDocument();
+  },
+};

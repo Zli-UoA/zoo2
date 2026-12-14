@@ -1,4 +1,5 @@
 import { hashedDatabaseName, resolveOfflineNamespace } from "./identity";
+import { clearReadStates } from "./readStatesCache";
 
 export const READ_POSITIONS_TTL_MS = 30_000;
 const KEY_PREFIX = "zoo.read-positions.v1.";
@@ -76,6 +77,8 @@ export function getReadPositionsGeneration(namespace: string): number {
 export function clearReadPositions(namespace: string): void {
   // Responses already in flight must not repopulate the signed-out account.
   storageGenerations.set(namespace, getReadPositionsGeneration(namespace) + 1);
+  // 未読一覧の控えも同じ名前空間で消す (ログアウト・アカウント切替)。
+  clearReadStates(namespace);
   try {
     window.localStorage.removeItem(storageKey(namespace));
   } catch {

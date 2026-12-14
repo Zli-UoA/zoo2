@@ -95,10 +95,39 @@ crypto-check:
 	cd crates/zoo-crypto && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --locked --target wasm32-unknown-unknown
 	cd crates/zoo-crypto-wasm && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
+# 外部 App・Bot 向けの Rust SDK（crates/zoo-app-sdk）。CI Zoo App SDK と同じ検査。
+.PHONY: zoo-app-sdk-check
+zoo-app-sdk-check:
+	cd crates/zoo-app-sdk && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+
+# ワークスペース標準 App（apps/zoobot）。CI zoobot の check と同じ検査（DB・backend なし）。
+.PHONY: zoobot-check zoobot-it
+zoobot-check:
+	cd apps/zoobot && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+
+# 実際の backend（開発用の認証）と Postgres を docker compose で起動し、zoobot の統合テストまで行う（Docker 必須）。
+# ZOOBOT_IT_ZOO_PORT・ZOOBOT_IT_DB_PORT（既定 18000・15433）でホスト側のポートを変えられる。
+zoobot-it:
+	docker compose -f apps/zoobot/compose.test.yaml up -d --build --wait zoo-postgres zoobot-postgres
+	docker compose -f apps/zoobot/compose.test.yaml up -d --build backend
+	@for i in $$(seq 1 60); do curl -fsS http://127.0.0.1:$${ZOOBOT_IT_ZOO_PORT:-18000}/health >/dev/null 2>&1 && exit 0; sleep 1; done; \
+		echo "backend did not become healthy in 60s" >&2; \
+		docker compose -f apps/zoobot/compose.test.yaml logs migrate backend >&2; \
+		exit 1
+	cd apps/zoobot && ZOOBOT_IT_ZOO_URL=http://127.0.0.1:$${ZOOBOT_IT_ZOO_PORT:-18000} \
+		ZOOBOT_TEST_DATABASE_URL=postgres://zoobot:zoobot@127.0.0.1:$${ZOOBOT_IT_DB_PORT:-15433}/zoobot \
+		cargo test --locked -- --include-ignored
+
 # Web（frontend）が link: 依存で読む wasm のパッケージ（crates/zoo-crypto-wasm/pkg）を作る（#352）。
 .PHONY: crypto-wasm
 crypto-wasm:
 	crates/zoo-crypto-wasm/build.sh
+
+# 通話の AI ノイズ除去（高品質、DeepFilterNet3）の配信物を frontend/public/denoise/dfn に作る。
+# 手元で高品質を試すときだけ要る（配信イメージは infra/Dockerfile-frontend-deploy で作る。docs/calls.md）。
+.PHONY: deepfilter-wasm
+deepfilter-wasm:
+	crates/zoo-deepfilter-wasm/build.sh
 
 # zoo-crypto の UniFFI バインディング（#353）。Android 向けのクロスビルドは
 # `nix develop .#android -c make crypto-ffi-android` で行う。

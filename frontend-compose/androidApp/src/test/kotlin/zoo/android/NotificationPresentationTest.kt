@@ -86,4 +86,12 @@ class NotificationPresentationTest {
         assertNotEquals(notificationGroup(row()), notificationGroup(row("reaction")))
         assertNotEquals(notificationGroup(row()), notificationGroup(row("dm")))
     }
+
+    /** 設定の一覧では、アプリが登録した通知チャンネルの名前をアプリの辞書で引く（Android の登録名は端末の言語のまま）。 */
+    @Test fun knownNotificationChannelsHaveDictionaryLabels() {
+        for (channel in DeliveryChannel.entries) assertNotNull(notificationChannelLabelKey("zoo.${channel.id}"), channel.id)
+        assertEquals("sip.status.incoming", notificationChannelLabelKey(zoo.android.phone.INCOMING_CHANNEL))
+        assertEquals("androidPhone.nativeCalls", notificationChannelLabelKey(zoo.android.phone.CALL_CHANNEL))
+        assertNull(notificationChannelLabelKey("other.app.channel"))
+    }
 }

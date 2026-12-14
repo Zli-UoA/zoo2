@@ -9,7 +9,6 @@ on:
     # Explicit list excludes this gate itself and prevents event recursion.
     workflows:
       - "PR review relay"
-      - "PR assign"
       - "CI"
       - "CI Android"
       - "CI Crypto"
@@ -19,8 +18,11 @@ on:
       - "CI Frontend Auth E2E"
       - "CI Frontend E2EE E2E"
       - "CI GitHub Bot"
+      - "CI MCP"
       - "CI sfu-bridge"
       - "CI TUI"
+      - "CI Zoo App SDK"
+      - "CI zoobot"
       - "Check DB ER diagram"
       - "DB ER diagram"
       - "Deployment badges"
@@ -29,6 +31,7 @@ on:
       - "Search query budget"
       - "Message components query budget"
       - "OpenTofu R2"
+      - "PR images"
       - "Read state and worker query budget"
       - "Validate Flux production status"
     types: [requested, in_progress, completed]

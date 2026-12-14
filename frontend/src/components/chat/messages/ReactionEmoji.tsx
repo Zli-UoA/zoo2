@@ -1,8 +1,8 @@
 import { ActivityPubEmoji } from "../../home/ActivityPubEmoji";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { AccountGlyph } from "./MfmAccounts";
 
-import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
+import { useUnknownEmojiReporter, useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import type { DisplayEmoji } from "../../../lib/electric/types";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import { kitchenImageUrl, kitchenLabel, kitchenParts } from "../../../lib/emoji/kitchen";
@@ -108,6 +108,11 @@ function CustomReactionEmoji({
       ? joined[name]
       : emojis.find((value) => value.name === name || value.aliases?.includes(name));
   const url = emoji ? imageUrl(emoji.url) : null;
+  const reportUnknown = useUnknownEmojiReporter();
+  useEffect(() => {
+    // 表示データにある名前が一覧にないなら、追加された可能性がある。
+    if (joined?.[name]) reportUnknown(name);
+  }, [joined, name, reportUnknown]);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const ratio = emoji?.width && emoji.height ? emoji.width / emoji.height : 1;
   const emojiVars = {

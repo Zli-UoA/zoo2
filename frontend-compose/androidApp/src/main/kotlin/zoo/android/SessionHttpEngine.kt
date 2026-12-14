@@ -7,20 +7,29 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.engine.okhttp.OkHttpConfig
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpMethod
 import io.ktor.http.encodedPath
+import io.ktor.util.AttributeKey
 import io.ktor.utils.io.InternalAPI
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import okhttp3.ConnectionPool
 
+internal val ZooLoginRouteFallback = AttributeKey<Unit>("ZooLoginRouteFallback")
+
 /** Selects a fresh connection pool for new calls after returning to the foreground. */
 internal class SessionHttpEngine(
     private val configure: OkHttpConfig.() -> Unit,
 ) : HttpClientEngineBase("zoo-session") {
-    private class Engines(val ordinary: HttpClientEngine, val liveShapes: HttpClientEngine) {
+    private class Engines(
+        val ordinary: HttpClientEngine,
+        val liveShapes: HttpClientEngine,
+        val zooLogin: HttpClientEngine,
+    ) {
         fun close() {
             ordinary.close()
             liveShapes.close()
+            zooLogin.close()
         }
     }
 
@@ -35,11 +44,15 @@ internal class SessionHttpEngine(
         // Live requests can wait for headers and consume all of OkHttp's per-host
         // slots. Give them their own dispatcher while keeping one connection pool.
         val connections = ConnectionPool()
-        fun engine() = OkHttp.create {
+        fun engine(allowRouteFallback: Boolean = false) = OkHttp.create {
             configure()
-            config { connectionPool(connections) }
+            config {
+                connectionPool(connections)
+                // The login user lookup is read-only. Token exchanges use the ordinary engine.
+                if (allowRouteFallback) retryOnConnectionFailure(true)
+            }
         }
-        return Engines(engine(), engine())
+        return Engines(engine(), engine(), engine(allowRouteFallback = true))
     }
 
     fun reconnect() {
@@ -60,7 +73,11 @@ internal class SessionHttpEngine(
         val liveShape = data.url.encodedPath.startsWith("/api/shapes/") && data.url.parameters["live"] == "true"
         val (engine, lease) = synchronized(lock) {
             check(!closed) { "Session HTTP engine is closed" }
-            val selected = if (liveShape) current.liveShapes else current.ordinary
+            val selected = when {
+                data.method == HttpMethod.Get && data.attributes.contains(ZooLoginRouteFallback) -> current.zooLogin
+                liveShape -> current.liveShapes
+                else -> current.ordinary
+            }
             selected to Job(selected.coroutineContext[Job])
         }
         // Keep the engine alive through streaming response bodies as well as request headers.

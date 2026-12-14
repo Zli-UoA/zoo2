@@ -149,7 +149,7 @@ pub(crate) struct PinnedChannelRef {
 /// チャンネルが見える条件。`{channel}` はチャンネルの別名、`{guest}` はゲストかを
 /// 表す bool パラメータ、`{user}` はメンバー判定に使うユーザー ID の式。
 /// `routes/shapes.rs` の where 句と同じ規則。
-fn channel_visibility_sql(channel: &str, guest: &str, user: &str) -> String {
+pub(crate) fn channel_visibility_sql(channel: &str, guest: &str, user: &str) -> String {
     format!(
         "((NOT {channel}.is_private AND NOT {channel}.is_dm AND NOT {guest}::boolean) \
          OR EXISTS (SELECT 1 FROM channel_user cu \

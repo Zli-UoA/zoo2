@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   createMemoryHistory,
@@ -175,5 +176,182 @@ describe("in-app links in message text", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("href")).toBe(`${origin}/channels/c1?message=m1`);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("does not push duplicate history entries when clicking a link to the current message URL", async () => {
+    const jumps: string[] = [];
+    const unsubscribe = subscribeMessageJump((messageId) => jumps.push(messageId));
+    try {
+      const root = createRootRoute({ component: Outlet });
+      const channel = createRoute({
+        getParentRoute: () => root,
+        path: "/channels/$channelId",
+        validateSearch: (
+          search: Record<string, unknown>,
+        ): { message?: string; notes?: string } => ({
+          message: typeof search.message === "string" ? search.message : undefined,
+          notes: typeof search.notes === "string" ? search.notes : undefined,
+        }),
+        component: () => <MfmContent content={`${origin}/channels/c1?message=m1`} />,
+      });
+      const history = createMemoryHistory({ initialEntries: ["/channels/c1?message=m1"] });
+      const router = createRouter({
+        routeTree: root.addChildren([channel]),
+        history,
+      });
+      render(<RouterProvider router={router} />);
+
+      const link = await screen.findByRole("link");
+      const lengthBefore = history.length;
+      await userEvent.click(link);
+      await userEvent.click(link);
+
+      expect(history.length).toBe(lengthBefore);
+      expect(jumps).toEqual(["m1", "m1"]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("defers message jump to history state when navigating from a notes view back to a message", async () => {
+    const jumps: string[] = [];
+    const unsubscribe = subscribeMessageJump((messageId) => jumps.push(messageId));
+    try {
+      const root = createRootRoute({ component: Outlet });
+      const channel = createRoute({
+        getParentRoute: () => root,
+        path: "/channels/$channelId",
+        validateSearch: (
+          search: Record<string, unknown>,
+        ): { message?: string; notes?: string } => ({
+          message: typeof search.message === "string" ? search.message : undefined,
+          notes: typeof search.notes === "string" ? search.notes : undefined,
+        }),
+        component: () => <MfmContent content={`${origin}/channels/c1?message=m1`} />,
+      });
+      const history = createMemoryHistory({
+        initialEntries: ["/channels/c1?message=m1&notes=active"],
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([channel]),
+        history,
+      });
+      render(<RouterProvider router={router} />);
+
+      const link = await screen.findByRole("link");
+      await userEvent.click(link);
+
+      await waitFor(() => expect(router.state.location.href).toBe("/channels/c1?message=m1"));
+      expect(jumps).toEqual([]);
+      expect(router.state.location.state.zooMessageJump?.messageId).toBe("m1");
+      expect(typeof router.state.location.state.zooMessageJump?.nonce).toBe("number");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not advance jump nonce during renders on a notes view", async () => {
+    let bumpRender!: () => void;
+    const root = createRootRoute({ component: Outlet });
+    const channel = createRoute({
+      getParentRoute: () => root,
+      path: "/channels/$channelId",
+      validateSearch: (search: Record<string, unknown>): { message?: string; notes?: string } => ({
+        message: typeof search.message === "string" ? search.message : undefined,
+        notes: typeof search.notes === "string" ? search.notes : undefined,
+      }),
+      component: function Page() {
+        const [, setTick] = useState(0);
+        bumpRender = () => setTick((n) => n + 1);
+        return <MfmContent content={`${origin}/channels/c1?message=m1`} />;
+      },
+    });
+    const history = createMemoryHistory({
+      initialEntries: ["/channels/c1?message=m1&notes=active"],
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([channel]),
+      history,
+    });
+    render(<RouterProvider router={router} />);
+
+    const link1 = await screen.findByRole("link");
+    await userEvent.click(link1);
+    await waitFor(() => expect(router.state.location.href).toBe("/channels/c1?message=m1"));
+    const firstNonce = router.state.location.state.zooMessageJump?.nonce;
+    expect(typeof firstNonce).toBe("number");
+
+    // Navigate back to notes and trigger several re-renders before clicking again
+    await router.navigate({
+      to: "/channels/$channelId",
+      params: { channelId: "c1" },
+      search: { message: "m1", notes: "active" },
+    });
+    const link2 = await screen.findByRole("link");
+    act(() => {
+      bumpRender();
+      bumpRender();
+      bumpRender();
+    });
+    await userEvent.click(link2);
+    await waitFor(() => expect(router.state.location.href).toBe("/channels/c1?message=m1"));
+    const secondNonce = router.state.location.state.zooMessageJump?.nonce;
+    expect(secondNonce).toBe((firstNonce ?? 0) + 1);
+  });
+
+  it("preserves notes and note query params in-app without triggering message jump", async () => {
+    const jumps: string[] = [];
+    const unsubscribe = subscribeMessageJump((messageId) => jumps.push(messageId));
+    try {
+      const root = createRootRoute({ component: Outlet });
+      const home = createRoute({
+        getParentRoute: () => root,
+        path: "/",
+        component: () => (
+          <MfmContent content={`確認 ${origin}/channels/c1?notes=active&note=n42`} />
+        ),
+      });
+      const channel = createRoute({
+        getParentRoute: () => root,
+        path: "/channels/$channelId",
+        validateSearch: (
+          search: Record<string, unknown>,
+        ): { message?: string; thread?: string; notes?: string; note?: string } => ({
+          message: typeof search.message === "string" ? search.message : undefined,
+          thread: typeof search.thread === "string" ? search.thread : undefined,
+          notes: search.notes === "active" || search.notes === "deleted" ? search.notes : undefined,
+          note:
+            (search.notes === "active" || search.notes === "deleted") &&
+            typeof search.note === "string" &&
+            search.note.length > 0
+              ? search.note
+              : undefined,
+        }),
+        component: function Channel() {
+          const location = useRouterState({ select: (state) => state.location });
+          const search = location.search as { notes?: string; note?: string };
+          return (
+            <output aria-label="NoteTarget">{`${search.notes ?? ""}|${search.note ?? ""}`}</output>
+          );
+        },
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([home, channel]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      });
+      render(<RouterProvider router={router} />);
+
+      const link = await screen.findByRole("link");
+      expect(link.getAttribute("target")).toBeNull();
+      expect(link.getAttribute("href")).toBe("/channels/c1?notes=active&note=n42");
+
+      await userEvent.click(link);
+      await waitFor(() =>
+        expect(screen.getByLabelText("NoteTarget").textContent).toBe("active|n42"),
+      );
+      expect(jumps).toEqual([]);
+    } finally {
+      unsubscribe();
+    }
   });
 });

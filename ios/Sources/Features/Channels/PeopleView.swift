@@ -11,11 +11,11 @@ struct PeopleView: View {
     @State private var error: String?
 
     private var eligibleIDs: Set<String> {
-        Set(workspace.people.values.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }.map(\.id))
+        Set(workspace.directoryPeople.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }.map(\.id))
     }
 
     private var candidates: [Person] {
-        workspace.people.values.filter {
+        workspace.directoryPeople.filter {
             $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated &&
             (recipients.contains($0.id) || search.isEmpty || $0.name.localizedStandardContains(search) ||
              $0.user_name.localizedStandardContains(search))
@@ -26,6 +26,16 @@ struct PeopleView: View {
         NavigationStack {
             AppList {
                 if let error { Text(error).foregroundStyle(.red) }
+                if workspace.peopleDirectoryLoading {
+                    Section { ProgressView(workspace.directory == nil ? "全員の一覧を取得中…" : "一覧を更新中…") }
+                } else if workspace.directoryFailed {
+                    Section {
+                        Text(workspace.directory == nil
+                             ? "全員の一覧を取得できませんでした。同じチャンネルのメンバーだけを表示しています。"
+                             : "最新の一覧を取得できませんでした。前回取得した一覧を表示しています。").foregroundStyle(.secondary)
+                        Button("再読み込み") { Task { await workspace.loadDirectory() } }
+                    }
+                }
                 if draftContent == nil, workspace.e2ee != nil {
                     Section {
                         Toggle("暗号化", isOn: $encrypted).accessibilityIdentifier("dm-encrypted")
@@ -57,6 +67,7 @@ struct PeopleView: View {
                     .disabled(recipients.isEmpty || submitting)
                     .accessibilityIdentifier("start-dm")
             }
+            .task { await workspace.loadDirectory() }
             .navigationTitle("新しいDM").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } }
@@ -70,7 +81,7 @@ struct PeopleView: View {
                     guard !ids.isEmpty else { throw ZooError.auth("宛先を選び直してください。") }
                     if let draftContent {
                         let actions = ShortcutActions(workspace: workspace)
-                        let targets = try actions.recipients(in: Array(workspace.people.values)).filter { recipients.contains($0.personID) }
+                        let targets = try actions.recipients(in: workspace.directoryPeople).filter { recipients.contains($0.personID) }
                         guard ids.count == 1, targets.count == 1, let target = targets.first else {
                             throw ZooError.auth("宛先を1人選び直してください。")
                         }

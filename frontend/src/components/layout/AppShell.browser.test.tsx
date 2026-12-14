@@ -59,7 +59,11 @@ vi.mock("../../hooks/useRealtime", () => ({
 vi.mock("../chat/AppSurfaceHost", () => ({ AppSurfaceHost: () => null }));
 vi.mock("../chat/ChannelSidebar", () => ({
   ChannelSidebar: ({ className }: { className?: string }) => (
-    <aside aria-label="Channels" className={className}>
+    <aside
+      aria-label="Channels"
+      className={className}
+      data-channel-id={useShell().selectedChannelId ?? ""}
+    >
       Channel navigation
     </aside>
   ),
@@ -79,6 +83,23 @@ vi.mock("../chat/ChannelMembersDialog", () => ({
     ) : null,
 }));
 vi.mock("../offline/OfflineBanner", () => ({ OfflineBanner: () => null }));
+const desktop = vi.hoisted(() => ({
+  channelIds: [] as (string | null)[],
+  callScreen: {} as { open?: boolean; chatOpen?: boolean },
+}));
+vi.mock("../desktop/DesktopBridge", () => ({
+  DesktopBridge: ({ channelId }: { channelId: string | null }) => {
+    desktop.channelIds.push(channelId);
+    return null;
+  },
+}));
+vi.mock("../call/call-screen-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../call/call-screen-context")>();
+  return {
+    ...actual,
+    useCallScreen: () => ({ ...actual.useCallScreen(), ...desktop.callScreen }),
+  };
+});
 vi.mock("./LeftRail", () => ({
   LeftRail: () => <button>Rail action</button>,
 }));
@@ -154,6 +175,8 @@ function setup(entries: string[]) {
 }
 
 beforeEach(() => {
+  desktop.channelIds = [];
+  desktop.callScreen = {};
   auth.state = { currentUserId: "user-1", isLoading: false, isAdmin: false, error: null };
   localStorage.setItem("zoo:onboarding:v1:user-1", "done");
 });
@@ -192,12 +215,16 @@ describe("shell navigation", () => {
 
   it("restores channel and thread views with Back and Forward", async () => {
     const router = setup(["/"]);
+    const sidebar = await screen.findByRole("complementary", { name: "Channels" });
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
     await userEvent.click(await screen.findByRole("link", { name: "General" }));
     await userEvent.click(await screen.findByRole("button", { name: "Open thread" }));
     await screen.findByText("thread:root");
     expect(router.state.location.search).toMatchObject({ thread: "root" });
+    expect(sidebar).toHaveAttribute("data-channel-id", "123e4567-e89b-12d3-a456-426614174000");
     await userEvent.click(screen.getByRole("link", { name: "Settings" }));
     await screen.findByText("Settings page");
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
     router.history.back();
     await screen.findByText("thread:root");
     router.history.back();
@@ -210,6 +237,7 @@ describe("shell navigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByRole("link", { name: "General" });
     expect(router.state.location.pathname).toBe("/");
+    expect(sidebar).toHaveAttribute("data-channel-id", "");
   });
 
   it("closes a deep-linked thread without leaving its channel", async () => {
@@ -312,4 +340,28 @@ it("waits for the initial account before mounting inputs and preserves them duri
   });
   expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
   expect(draft).toHaveValue("Keep this draft");
+});
+
+describe("desktop notifications", () => {
+  const channelId = "123e4567-e89b-12d3-a456-426614174000";
+
+  it("reports the open channel as viewed", async () => {
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
+
+  it("does not treat the channel as viewed while the call screen hides its chat", async () => {
+    desktop.callScreen = { open: true, chatOpen: false };
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBeNull();
+  });
+
+  it("treats the channel as viewed again once the chat is shown beside the call", async () => {
+    desktop.callScreen = { open: true, chatOpen: true };
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
 });

@@ -47,8 +47,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Test image planning and retention
-        run: node .github/scripts/images.test.mjs
+      - name: Test image planning, retention, and preview labeling
+        run: node --test .github/scripts/images.test.mjs .github/scripts/preview-label.test.mjs
       - name: Test runner selection
         run: node .github/scripts/select-runner.test.mjs
       - id: plan
@@ -343,7 +343,7 @@ jobs:
               return;
             }
             const aliases = Object.fromEntries(JSON.parse(process.env.ALIASES).map(({component, source}) => [component, source]));
-            for (const component of ['frontend', 'backend', 'sfu-bridge', 'migrate']) {
+            for (const component of ['frontend', 'backend', 'sfu-bridge', 'zoobot', 'migrate']) {
               const image = `ghcr.io/zli-uoa/zoo2-${component}`;
               const target = `${image}:${tag}`;
               // Immutable tags are never rewritten; a rerun keeps what was already published.

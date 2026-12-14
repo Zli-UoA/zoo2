@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ShieldAlertIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -12,7 +13,7 @@ import { useActiveChannels, useAllUsers } from "../../../hooks/useRealtime";
 import { AppCredentials } from "../../chat/AppSettingsSections";
 import { type ChannelWebhook, WebhookItem } from "../../chat/ChannelWebhooksDialog";
 import type { SectionProps } from "./AppConsole";
-import { type AppManifest, revisionChanges } from "./model";
+import { type AppManifest, type ApprovalWarning, approvalWarnings, revisionChanges } from "./model";
 
 function useAppResource<T>(props: SectionProps, path: string, initial: T) {
   const { client } = props;
@@ -282,6 +283,36 @@ export function CredentialsSection(props: SectionProps) {
   );
 }
 
+// 辞書のキーは `appConsole.install.warning_` + 接尾辞。x18n が前方一致で追えるようにする。
+const APPROVAL_WARNING_KEYS = {
+  addressed: "warning_addressed",
+  workspaceCommands: "warning_workspaceCommands",
+  unjoined: "warning_unjoined",
+} as const satisfies Record<ApprovalWarning, string>;
+
+/**
+ * The configuration under review lets the app work in channels its bot has not joined (`messages:read.addressed`,
+ * `command_availability: "workspace"`, `messages:write.unjoined`); say so before an administrator approves.
+ */
+function ApprovalWarnings({ manifest }: { manifest: Partial<AppManifest> }) {
+  const { t } = useTranslation();
+  const warnings = approvalWarnings(manifest);
+  if (warnings.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning-strong">
+      <p className="flex items-center gap-1.5 font-medium">
+        <ShieldAlertIcon className="size-4 shrink-0" aria-hidden="true" />
+        {t("appConsole.install.warnings")}
+      </p>
+      <ul className="ml-6 list-disc text-xs">
+        {warnings.map((warning) => (
+          <li key={warning}>{t(`appConsole.install.${APPROVAL_WARNING_KEYS[warning]}`)}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function InstallSection(props: SectionProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -305,6 +336,7 @@ export function InstallSection(props: SectionProps) {
           {t(`apps.status.${detail.status}`)}
           {stopped ? ` · ${t("appConsole.install.stopped")}` : ""}
         </p>
+        <ApprovalWarnings manifest={detail.manifest} />
         <div className="flex flex-wrap gap-2">
           {detail.status === "draft" || detail.status === "disabled" ? (
             <Button variant="outline" disabled={busy} onClick={() => void act("submit")}>
@@ -479,9 +511,99 @@ export function DeliveriesSection(props: SectionProps) {
 type Version = { revision: number; manifest: Partial<AppManifest>; created_at: string };
 type AuditEntry = { id: string; actor_id: string; action: string; created_at: string };
 
+/** Page size of `records/audit` (the server returns at most this many entries, newest first). */
+const AUDIT_PAGE = 100;
+
+function AuditList({ entries }: { entries: AuditEntry[] }) {
+  const { i18n } = useTranslation();
+  const people = useAllUsers().data;
+  // Each row looks its author up by ID (the post records grow page by page).
+  const names = useMemo(
+    () => new Map((people ?? []).map((user) => [user.id, user.display_name])),
+    [people],
+  );
+  return (
+    <ul className="divide-y rounded-lg border empty:hidden">
+      {entries.map((entry) => (
+        <li key={entry.id} className="flex flex-wrap gap-x-2 p-3 text-xs">
+          <span className="font-mono">{entry.action}</span>
+          <span className="text-muted-foreground">
+            {names.get(entry.actor_id) ?? entry.actor_id}
+          </span>
+          <span className="text-muted-foreground">
+            {formatTime(entry.created_at, i18n.language)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Records of posts to channels the bot has not joined (`messages:write.unjoined`, kept for 90 days).
+ * They are listed apart from the administrative audit log so that many posts never push administrative
+ * actions out of it; older pages load on demand with the server's keyset (`before_at`, `before_id`).
+ */
+function PostAuditSection(props: SectionProps & { base: string }) {
+  const { t } = useTranslation();
+  const latest = useAppResource<AuditEntry[]>(
+    props,
+    `${props.base}/records/audit?category=posts`,
+    [],
+  );
+  const [older, setOlder] = useState<{ entries: AuditEntry[]; done: boolean }>({
+    entries: [],
+    done: false,
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  useEffect(() => {
+    setOlder({ entries: [], done: false });
+    setMoreFailed(false);
+  }, [latest.value]);
+  const entries = [...latest.value, ...older.entries];
+  const last = entries.at(-1);
+  const canLoadMore =
+    !latest.loading && !older.done && last !== undefined && entries.length % AUDIT_PAGE === 0;
+  const loadMore = () => {
+    if (!last) return;
+    setLoadingMore(true);
+    setMoreFailed(false);
+    const query = new URLSearchParams({
+      category: "posts",
+      before_at: last.created_at,
+      before_id: last.id,
+    });
+    props.client
+      .get<AuditEntry[]>(`${props.base}/records/audit?${query}`)
+      .then((next) =>
+        setOlder((current) => ({
+          entries: [...current.entries, ...next],
+          done: next.length < AUDIT_PAGE,
+        })),
+      )
+      .catch(() => setMoreFailed(true))
+      .finally(() => setLoadingMore(false));
+  };
+  if (!latest.loading && !latest.failed && entries.length === 0) return null;
+  return (
+    <SettingsSection
+      title={t("appConsole.history.posts")}
+      description={t("appConsole.history.postsHelp")}
+    >
+      <LoadState loading={latest.loading} failed={latest.failed} onRetry={latest.reload} />
+      <AuditList entries={entries} />
+      {canLoadMore || moreFailed ? (
+        <Button variant="outline" size="sm" disabled={loadingMore} onClick={loadMore}>
+          {moreFailed ? t("apps.retry") : t("appConsole.history.loadMore")}
+        </Button>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
 export function HistorySection(props: SectionProps) {
   const { t, i18n } = useTranslation();
-  const people = useAllUsers().data ?? [];
   const base = `/api/apps/${encodeURIComponent(props.detail.id)}`;
   const versions = useAppResource<Version[]>(props, `${base}/records/versions`, []);
   const audit = useAppResource<AuditEntry[]>(props, `${base}/records/audit`, []);
@@ -518,20 +640,9 @@ export function HistorySection(props: SectionProps) {
       </SettingsSection>
       <SettingsSection title={t("appConsole.history.audit")}>
         <LoadState loading={audit.loading} failed={audit.failed} onRetry={audit.reload} />
-        <ul className="divide-y rounded-lg border empty:hidden">
-          {audit.value.map((entry) => (
-            <li key={entry.id} className="flex flex-wrap gap-x-2 p-3 text-xs">
-              <span className="font-mono">{entry.action}</span>
-              <span className="text-muted-foreground">
-                {people.find((user) => user.id === entry.actor_id)?.display_name ?? entry.actor_id}
-              </span>
-              <span className="text-muted-foreground">
-                {formatTime(entry.created_at, i18n.language)}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <AuditList entries={audit.value} />
       </SettingsSection>
+      <PostAuditSection {...props} base={base} />
     </>
   );
 }

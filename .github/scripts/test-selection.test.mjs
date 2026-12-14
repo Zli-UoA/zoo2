@@ -5,6 +5,7 @@ import { readdirSync } from 'node:fs';
 import { selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
+import { selectIos } from './ios-test-selection.mjs';
 
 const change = path => ({ status: 'M', path });
 
@@ -435,4 +436,44 @@ test('Only Android call implementation changes trigger an APK update', () => {
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }
+});
+
+test('an edit to the translation detection corpus selects the same jobs as an edit to its tests', () => {
+  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
+  const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [
+    { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' },
+    { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.browser.test.ts' },
+  ]);
+  assert.deepEqual(corpus, testFile);
+  // The suite runs in both the unit (Node) and browser projects.
+  assert.equal(corpus.frontend.unit, true);
+  assert.equal(corpus.frontend.browser, true);
+  for (const suite of ['container', 'catalog', 'storybook']) assert.equal(corpus.frontend[suite], false, suite);
+  assert.equal(corpus.storybookPreview, false);
+  assert.equal(corpus.clients.tui, false);
+});
+
+test('iOS screen capture runs only for app inputs; the toolchain check keeps its own inputs', () => {
+  const ios = (event, paths) => selectWorkflowPlan(event, 'ci-ios', paths?.map(change)).ios;
+  for (const path of ['ios/Sources/App/ZooApp.swift', 'ios/UITests/ScreenCaptureUITests.swift', 'ios/project.yml',
+    'ios/Zoo.xcodeproj/project.pbxproj', 'ios/Scripts/capture-screens.sh', 'ios/Sources/Preview/PreviewChatClient.swift']) {
+    assert.deepEqual(ios('pull_request', [path]), { check: false, capture: true }, path);
+  }
+  for (const path of ['crates/zoo-crypto-ffi/src/lib.rs', 'rust-toolchain.toml', 'flake.lock', '.github/workflows/ci-ios.yaml',
+    'ios/Sources/Resources/PrivacyInfo.xcprivacy']) {
+    assert.deepEqual(ios('pull_request', [path]), { check: true, capture: true }, path);
+  }
+  for (const path of ['ios/ci_scripts/ci_post_clone.sh', 'ios/Scripts/prepare-cloud-build.sh', 'ios/Scripts/cloud-release.test.mjs',
+    'ios/Scripts/app-store.test.mjs']) {
+    assert.deepEqual(ios('pull_request', [path]), { check: true, capture: false }, path);
+  }
+  assert.deepEqual(ios('pull_request', ['ios/Scripts/app-store.test.mjs', 'ios/project.yml']), { check: true, capture: true });
+  // 説明・画像・App Store の文言は、ci-ios.yaml の paths でも除外する（それだけの変更では ci-ios 自体が動かない）。
+  for (const path of ['ios/README.md', 'ios/docs/architecture.md', 'ios/artifacts/ios-screenshots-2026-11-19/02-channels.png', 'ios/app-store/1.0/description.txt']) {
+    assert.deepEqual(ios('pull_request', [path, 'ios/ci_scripts/ci_post_clone.sh']), { check: true, capture: false }, path);
+    assert.deepEqual(selectIos('pull_request', [change(path)]), { check: false, capture: false }, path);
+  }
+  assert.deepEqual(ios('merge_group', ['ios/Sources/App/ZooApp.swift']), { check: false, capture: true });
+  assert.deepEqual(ios('workflow_dispatch'), { check: true, capture: true });
+  assert.deepEqual(ios('pull_request'), { check: true, capture: true });
 });

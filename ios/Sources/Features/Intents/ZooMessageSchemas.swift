@@ -72,7 +72,14 @@ struct ZooMessagePersonQuery: EntityStringQuery, EnumerableEntityQuery, IntentVa
     @MainActor func values(for input: [IntentPerson]) async throws -> [ZooMessagePerson] {
         Logger(subsystem: "works.zli.zoo", category: "Siri").notice("Siriの連絡先をZooの宛先に変換します。")
         let workspace = try await AppSession.shared.prepareForShortcut()
-        let recipients = try await ShortcutActions(workspace: workspace).recipients()
+        let actions = ShortcutActions(workspace: workspace)
+        // Zoo の ID（アカウント付き）だけの入力は、最新の全件名簿を待たず ID で解決する。名前・ハンドルは最新の名簿で照合する。
+        let zooIDs = input.filter { !$0.isMe }.compactMap { person -> String? in
+            if case .applicationDefined(let id) = person.identifier, id.contains("|") { return id }
+            return nil
+        }
+        let recipients = if !zooIDs.isEmpty, zooIDs.count == input.filter({ !$0.isMe }).count { try await actions.recipients(including: zooIDs) }
+                         else { try await actions.recipients() }
         let result = values(for: input, in: recipients)
         #if DEBUG
         let logger = Logger(subsystem: "works.zli.zoo", category: "Siri")
@@ -100,7 +107,7 @@ struct ZooMessagePersonQuery: EntityStringQuery, EnumerableEntityQuery, IntentVa
         let ids = Set(identifiers)
         var people = ids.contains(author.id) ? [author] : []
         if ids.contains(where: { $0 != author.id }) {
-            people += try await ShortcutActions(workspace: workspace).recipients()
+            people += try await ShortcutActions(workspace: workspace).recipients(including: identifiers)
                 .filter { ids.contains($0.id) }.map(ZooMessagePerson.init)
         }
         return people
@@ -126,7 +133,12 @@ enum ZooMessageDestination {
     case members([ZooMessagePerson])
 
     @MainActor func resolve(in workspace: WorkspaceStore) async throws -> ShortcutRecipient {
-        let recipients = try await ShortcutActions(workspace: workspace).recipients()
+        let ids: [String]
+        switch self {
+        case .member(let member): ids = [member.id]
+        case .members(let values): ids = values.map(\.id)
+        }
+        let recipients = try await ShortcutActions(workspace: workspace).recipients(including: ids)
         return try resolve(in: recipients)
     }
 

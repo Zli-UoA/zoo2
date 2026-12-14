@@ -1,27 +1,23 @@
 //! Tauri 版の Rust 側と WebView 側の間の IPC。
 //!
-//! 画面は 2 案あり、同期 (Electric の Shape の購読) を持つ側が違う。
-//! 詳しくは `docs/desktop-tauri.md` の「同期の境界」を参照。
+//! 画面は、`https://zli.chat` の Web 版 (React) をリモートで読み込む。同期 (Electric の Shape の
+//! 購読) は WebView 側が持ち、書き込みの REST も WebView 側が直接呼ぶ。トークンは Rust 側が持ち、
+//! [`command::ACCESS_TOKEN`] で渡す。通知の判定は Rust 側 ([`crate::notify`]) で、行は
+//! [`command::NOTIFICATIONS_OBSERVED`] で受け取る。同梱の画面（静的な HTML と JS）はログインと設定の
+//! エラーの表示だけを持つ（メッセージ画面は廃止した）。詳しくは `docs/desktop-tauri.md` の
+//! 「同期の境界」を参照。
 //!
-//! | | (a) Leptos | (b) React (`https://zli.chat` を読み込む) |
-//! |---|---|---|
-//! | Shape の購読 | Rust 側。差分を [`event::SHAPE`] で流す | WebView 側 (既存の TanStack DB / Electric) |
-//! | 書き込み | [`command::SEND_MESSAGE`] で Rust 側が REST を呼ぶ | WebView 側が REST を直接呼ぶ |
-//! | トークン | Rust 側だけが持つ | [`command::ACCESS_TOKEN`] で受け取る |
-//! | 通知の判定 | Rust 側 ([`crate::notify`]) | Rust 側。行は [`command::NOTIFICATIONS_OBSERVED`] で受け取る |
+//! 通知の Shape は React が購読している (通知の画面で使う) ため、Rust 側は購読せず、React が
+//! 受け取った変化を渡してもらう。
 //!
-//! 同じ Shape を Rust 側と WebView 側の両方で購読しない。(b) では通知の Shape も React が
-//! 購読している (通知の画面で使う) ため、Rust 側は購読せず、React が受け取った変化を渡してもらう。
-//!
-//! 名前は Tauri のコマンド名・イベント名にそのまま使う。(b) は別にデプロイされる Web から
+//! 名前は Tauri のコマンド名・イベント名にそのまま使う。リモートの画面は別にデプロイされる Web から
 //! 呼ばれるので、互換を崩す変更をしたら [`PROTOCOL_VERSION`] を上げる。
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{Me, NotificationLevel},
-    links::LinkedFetch,
-    shape::{Batch, ShapeId},
+    shape::Batch,
 };
 
 /// WebView 側も同じ型で通知レベルを読む。
@@ -33,7 +29,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// WebView から Rust 側を呼ぶコマンドの名前 (`invoke` に渡す文字列)。
 pub mod command {
-    // (a)・(b) 共通
     /// 引数なし。[`super::SessionInfo`] を返す。
     pub const SESSION: &str = "zoo_session";
     /// `{ method?: LoginMethod }`。省略すると `browser`。ログインを始め、[`super::LoginPrompt`] を返す。
@@ -60,23 +55,6 @@ pub mod command {
     /// [`super::SetChannelNotificationLevel`]。変更後の [`super::ChannelNotificationSettings`] を返す。
     pub const SET_CHANNEL_NOTIFICATION_LEVEL: &str = "zoo_set_channel_notification_level";
 
-    // (a) Leptos だけ
-    /// [`super::OpenChannel`]。そのチャンネルのメッセージの Shape に購読を切り替える。
-    pub const OPEN_CHANNEL: &str = "zoo_open_channel";
-    /// 引数なし。Rust 側が持っている行を `reset` 付きの [`super::event::SHAPE`] で送り直す。
-    /// WebView を読み込み直したときに使う。
-    pub const RESYNC: &str = "zoo_resync";
-    pub const ACCOUNT_PROFILES: &str = "zoo_account_profiles";
-    /// [`super::SendMessage`]。[`super::SendResult`] を返す。
-    pub const SEND_MESSAGE: &str = "zoo_send_message";
-    /// [`super::InvokeAppAction`]。メッセージ部品のボタン・選択肢を押したことをアプリへ送る。
-    /// 古い版のアプリにはないので、呼べなかったら知らせる (`PROTOCOL_VERSION` は上げない)。
-    pub const INVOKE_APP_ACTION: &str = "zoo_invoke_app_action";
-    /// [`super::WatchLinks`]。画面の近くにある本文のリンクの、取得が要るリンク先を入れ替える。
-    /// 結果は [`super::event::LINKED`] で返す。
-    pub const WATCH_LINKS: &str = "zoo_watch_links";
-
-    // (b) React だけ
     /// 引数なし。[`super::AccessToken`] を返す。期限が近ければ Rust 側で更新してから返す。
     pub const ACCESS_TOKEN: &str = "zoo_access_token";
     /// [`super::ObservedNotifications`]。React が受け取った通知の Shape の変化を渡す。
@@ -124,13 +102,7 @@ pub const DOWNLOAD_OFFSET_HEADER: &str = "x-zoo-download-offset";
 pub mod event {
     /// [`super::SessionInfo`]。ログイン状態が変わったとき。
     pub const SESSION: &str = "zoo://session";
-    /// [`super::ShapeBatch`]。(a) だけ。
-    pub const SHAPE: &str = "zoo://shape";
-    /// [`super::LinkedUpdate`]。(a) だけ。[`super::command::WATCH_LINKS`] のリンク先で分かったこと。
-    pub const LINKED: &str = "zoo://linked";
-    /// [`super::ShapeFailed`]。(a) だけ。回復できない購読のエラー。
-    pub const SHAPE_FAILED: &str = "zoo://shape-failed";
-    /// [`super::LoginFailed`]。(a) だけ。ブラウザーでのログインが、始まったあとで失敗したとき。
+    /// [`super::LoginFailed`]。ブラウザーでのログインが、始まったあとで失敗したとき。
     pub const LOGIN_FAILED: &str = "zoo://login-failed";
     /// [`super::OpenTarget`]。通知やトレイ、ディープリンクから、あるメッセージを開くとき。
     pub const OPEN: &str = "zoo://open";
@@ -143,9 +115,9 @@ pub mod event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UiMode {
-    /// (a) 同梱の Leptos (CSR)。
-    Leptos,
-    /// (b) `https://zli.chat` などをリモートで読み込む。
+    /// 同梱の画面だけ（ログインと、設定のエラーの表示）。設定を読めないときに使う。
+    Bundled,
+    /// `https://zli.chat` などをリモートで読み込む。
     Remote,
 }
 
@@ -316,70 +288,11 @@ pub struct FocusState {
     pub channel_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenChannel {
-    pub channel_id: String,
-}
-
 /// 本文のリンクが指すメッセージ。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LinkedMessage {
     pub channel_id: String,
     pub message_id: String,
-}
-
-/// [`command::WATCH_LINKS`] の引数。画面の近くにある、取得が要るリンク先のすべて（空なら、なし）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WatchLinks {
-    pub targets: Vec<LinkedMessage>,
-    /// 移動先を確かめている間の、確認の番号。`targets` は移動先で、確認ごとに取り直す。
-    pub check: Option<u64>,
-}
-
-/// [`event::LINKED`] の内容。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LinkedUpdate {
-    /// 状態が変わったリンク先。
-    pub linked: Vec<Linked>,
-    /// 暗号文の行が届いたことのあるチャンネルのすべて。画面は覚えて、暗号化として扱う。
-    pub ciphertext: Vec<String>,
-}
-
-/// [`LinkedUpdate`] の 1 件。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Linked {
-    pub target: LinkedMessage,
-    /// `None` は、分かっていたことがなくなった（捨てた）。画面も捨てる。
-    pub fetch: Option<LinkedFetch>,
-    /// [`WatchLinks::check`] の確認のあとに始めた取得で届いた結果なら、その番号。移動先の判定には、
-    /// いまの確認の番号の結果だけを使う（ほかは、削除などを見落としているかもしれない。埋め込みには出す）。
-    pub checked: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SendMessage {
-    /// クライアントで作る id (UUID v4)。送り直しても二重にならないようにする。
-    pub id: String,
-    pub channel_id: String,
-    pub content: String,
-    pub parent_id: Option<String>,
-}
-
-/// メッセージ部品の操作 ([`command::INVOKE_APP_ACTION`])。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct InvokeAppAction {
-    pub app_id: String,
-    pub channel_id: String,
-    pub message_id: String,
-    pub custom_id: String,
-    /// ボタンの `value`、選んだ値 (select は配列)
-    pub value: serde_json::Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SendResult {
-    /// Shape でこの書き込みが届いたかを確かめるための txid。
-    pub txid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,21 +309,9 @@ pub struct ObservedNotifications {
     pub batch: Batch,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ShapeBatch {
-    pub shape: ShapeId,
-    pub batch: Batch,
-}
-
 /// ブラウザーでのログインが失敗した理由。`START_LOGIN` はもう成功を返しているので、イベントで知らせる。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginFailed {
-    pub message: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShapeFailed {
-    pub shape: ShapeId,
     pub message: String,
 }
 
@@ -432,7 +333,7 @@ pub struct IpcError {
 pub enum ErrorCode {
     /// ログインしていない、またはログインし直しが要る。
     NotLoggedIn,
-    /// 今の画面ではそのコマンドを使えない ((b) で `zoo_send_message` を呼んだなど)。
+    /// 今の画面ではそのコマンドを使えない (同梱の画面から `zoo_access_token` を呼んだなど)。
     WrongMode,
     /// 通信の失敗。再試行してよい。
     Network,
@@ -505,22 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_batch_and_error_json_is_stable() {
-        let batch = ShapeBatch {
-            shape: ShapeId::Messages("c1".into()),
-            batch: Batch {
-                reset: true,
-                changes: vec![],
-                up_to_date: true,
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&batch).unwrap(),
-            json!({
-                "shape": { "shape": "messages", "channel_id": "c1" },
-                "batch": { "reset": true, "changes": [], "up_to_date": true }
-            })
-        );
+    fn error_json_is_stable() {
         assert_eq!(
             serde_json::to_value(IpcError::new(ErrorCode::NotLoggedIn, "x")).unwrap(),
             json!({ "code": "not_logged_in", "message": "x" })
@@ -651,9 +537,6 @@ mod tests {
             command::SET_BADGE,
             command::CHANNEL_NOTIFICATION_SETTINGS,
             command::SET_CHANNEL_NOTIFICATION_LEVEL,
-            command::OPEN_CHANNEL,
-            command::RESYNC,
-            command::SEND_MESSAGE,
             command::ACCESS_TOKEN,
             command::NOTIFICATIONS_OBSERVED,
             command::TAKE_CALL_ACCEPT,
@@ -671,13 +554,7 @@ mod tests {
                 "{name}"
             );
         }
-        for name in [
-            event::SESSION,
-            event::SHAPE,
-            event::SHAPE_FAILED,
-            event::OPEN,
-            event::CALL_ACCEPT,
-        ] {
+        for name in [event::SESSION, event::OPEN, event::CALL_ACCEPT] {
             assert!(
                 name.chars()
                     .all(|c| c.is_ascii_alphanumeric() || "-/:_".contains(c)),

@@ -9,6 +9,9 @@ final class PreviewTestControl {
     var incomingDelivered = false
     var waitingForHistory = false
     var openedURL: String?
+    /// アプリの部品の操作で送った本文（`PreviewAppInvoke.swift`）。
+    var invocations: [String] = []
+    var surfaces: [AppSurface] = []
     static var typingVisible = true
     private static var historyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -200,7 +203,9 @@ final class PreviewChatClient: ChatClient {
             let wide = ProcessInfo.processInfo.arguments.contains("--uitesting-wide-image")
             allMessages[0].display_data?.attachments = [MessageAttachment(id: wide ? "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04",
                 file_name: wide ? "横長画像.png" : "縦長画像.png", content_type: "image/png",
-                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"))]
+                width: wide ? 1600 : 240, height: wide ? 400 : 1600,
+                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"),
+                blurhash: Self.previewBlurHash)]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image") { allMessages[0].content = "" }
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-multiple-images") {
@@ -208,8 +213,8 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", file_name: "さくら.png", content_type: "image/png"),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", file_name: "確認資料.pdf", content_type: "application/pdf"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png"),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png", width: 240, height: 1600),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png", width: 1600, height: 400),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05", file_name: "センシティブ画像.png", content_type: "image/png", is_sensitive: true)
             ]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-short-image-gallery") {
@@ -229,6 +234,73 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-document") {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
                 file_name: "確認用.csv", content_type: "text/csv")]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-cards") {
+            // 本文が空で添付のあるカードの投稿（Webhook）と、本文を隠す app_blocks・展開のある投稿（アプリ）。
+            let longDescription = (1...14).map { "ビルドログの \($0) 行目です。" }.joined(separator: "\\n")
+            allMessages[0].content = ""
+            allMessages[0].card = #"""
+            {"cards":[{"title":"ビルド失敗","description":"\#(longDescription)","url":"https://example.test/build/1","source":"CI","context":"main","badge":"failed","color":"danger","author":"CI bot",
+              "fields":[{"title":"ブランチ","value":"main","short":true},{"title":"コミット","value":"abc1234","short":true,"code":true},{"title":"ログ","value":"全文を見る","url":"https://example.test/log"}]},
+              {"title":"http のリンク","url":"http://insecure.test/build"}]}
+            """#
+            allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
+                file_name: "確認用.csv", content_type: "text/csv")]
+            allMessages[1].content = "ブロックの本文"
+            allMessages[1].app_origin_id = "99999999-9999-4999-8999-999999999999"
+            allMessages[1].app_blocks = .array([
+                .object(["type": .string("card"), "card": .object(["title": .string("ブロックのカード"), "source": .string("Tracker"), "badge": .string("open")])]),
+                .object(["type": .string("text"), "text": .string("ブロックの説明")]),
+                .object(["type": .string("button"), "action_id": .string("go"), "label": .string("実行")]),
+            ])
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-components") {
+            // 本文を隠す部品（Webhook・Slack と同じく、操作先のアプリがない）と、本文と併記する部品、読めない部品。
+            allMessages[0].content = "隠れる本文"
+            allMessages[0].components = .string(#"""
+            {"flags":32768,"components":[
+              {"type":17,"accent_color":16746496,"title":"ビルド結果","subtitle":"main ブランチ","components":[
+                {"type":10,"content":"**成功** しました"},
+                {"type":9,"components":[{"type":10,"content":"成果物"}],"accessory":{"type":11,"media":{"url":"https://ui.test.invalid/wide.png"},"description":"サムネイル"}},
+                {"type":12,"items":[{"media":{"url":"https://ui.test.invalid/wide.png"},"description":"画像1"},{"media":{"url":"https://ui.test.invalid/stamp.png"},"description":"画像2","spoiler":true}]},
+                {"type":14,"divider":true,"spacing":1},
+                {"type":13,"file":{"url":"attachment://report.pdf"},"name":"report.pdf"},
+                {"type":1,"components":[
+                  {"type":2,"style":5,"label":"ドキュメント","url":"https://example.test/docs"},
+                  {"type":2,"style":1,"label":"実行","custom_id":"run"}]},
+                {"type":1009,"header":true,"page_size":2,"caption":"結果表","rows":[
+                  [{"text":"<plain>名前</plain>"},{"text":"点数"}],[{"text":"A","number":3},{"text":"3","number":3}],
+                  [{"text":"B","number":1},{"text":"1","number":1}],[{"text":"C","number":2},{"text":"2","number":2}]]},
+                {"type":1010,"level":"warning","content":"注意してください"},
+                {"type":1013,"chart_type":"bar","title":"件数","categories":["月","火"],"series":[{"name":"成功","data":[{"label":"月","value":3},{"label":"火","value":5}]}]}
+              ]}]}
+            """#)
+            allMessages[0].app_attachments = .string(#"[{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01","name":"report.pdf"}]"#)
+            allMessages[1].content = "併記の本文"
+            allMessages[1].components = .string(#"{"flags":0,"components":[{"type":10,"content":"併記の部品"}]}"#)
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","components":{"flags":32768,"components":[{"type":10,"content":"展開の部品"}]}}]"#)
+            allMessages.append(Message(id: "66666666-6666-4666-8666-666666666667", user_id: colleague.id, channel_id: Self.channelID,
+                                       content: "読めない部品の本文", created_at: "2026-11-18T09:02:00Z", components: .string("{}")))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-actions") {
+            // 操作先のアプリ（app_origin_id）がある部品。押す・確認・選ぶ・入力して送信・モーダル・失敗・展開の詳細を試す。
+            let app = "99999999-9999-4999-8999-999999999999"
+            allMessages[0].content = ""
+            allMessages[0].app_origin_id = app
+            allMessages[0].components = .string(#"""
+            {"flags":32768,"components":[
+              {"type":1,"components":[
+                {"type":2,"style":1,"label":"実行","custom_id":"run","value":"v1"},
+                {"type":2,"style":4,"label":"削除","custom_id":"remove","confirm":{"title":"削除しますか？","text":"元に戻せません","confirm":"削除する","deny":"やめる","style":"danger"}},
+                {"type":2,"style":2,"label":"モーダル","custom_id":"modal"},
+                {"type":2,"style":2,"label":"失敗","custom_id":"fail"}]},
+              {"type":18,"label":"お名前","component":{"type":4,"custom_id":"name","placeholder":"名前を入力"}},
+              {"type":18,"label":"種類","component":{"type":3,"custom_id":"pick","placeholder":"種類を選ぶ","options":[{"label":"Aさん","value":"a"},{"label":"Bさん","value":"b"}]}}
+            ]}
+            """#)
+            allMessages[1].app_origin_id = app
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"\#(app)","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-thread-directory") {
             allMessages.append(Message(id: "77777777-7777-4777-8777-777777777777", user_id: currentUser.id,
@@ -417,7 +489,7 @@ final class PreviewChatClient: ChatClient {
         }
         throw CancellationError()
     }
-    func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState {
+    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-read-retry"), !failedReadOnce {
             failedReadOnce = true
             throw URLError(.notConnectedToInternet)
@@ -428,7 +500,14 @@ final class PreviewChatClient: ChatClient {
         ChannelReadState(channel_id: channelID, has_unread: channelID == Self.channelID && readPositions[channelID] == nil,
                          last_read_at: readPositions[channelID])
     }
+    /// UI テスト用の BlurHash。実際の画像とは無関係で、枠の表示確認にだけ使う。
+    static let previewBlurHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+
     func attachmentData(from url: URL) async throws -> Data {
+        // 読み込み中の枠を確認するため、画像だけ完了させない（キャンセルで終了する）。
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-slow-image"), url.pathExtension == "png" {
+            try await Task.sleep(for: .seconds(3600))
+        }
         if url.host == "ui.test.invalid", url.path.hasPrefix("/encrypted/") {
             guard let data = encryptedUploads[url.lastPathComponent] else { throw ZooError.invalidResponse }
             return data
@@ -440,6 +519,11 @@ final class PreviewChatClient: ChatClient {
             throw ZooError.invalidResponse
         }
         return url.path == "/invalid.pdf" ? Data("破損したPDF".utf8) : PreviewPDF.data
+    }
+
+    func appFileURL(id: String) async throws -> URL {
+        guard let url = URL(string: "https://ui.test.invalid/app-files/" + id) else { throw ZooError.invalidResponse }
+        return url
     }
 
     func attachmentURL(id: String) async throws -> URL {
@@ -578,19 +662,33 @@ final class PreviewChatClient: ChatClient {
             try await observeMessages(channelID: channelID) { receive(MessageFeedSnapshot(messages: $0)) }
             return
         }
-        if request.limit > 50 { await PreviewTestControl.waitForHistory(); try Task.checkCancellation() }
-        historyLimits[request.key] = request.limit
+        let demand = request.demand ?? MessageFeedDemand(request)
+        // 取得済みの件数を超える窓の要求は、画面テストが解放するまで待たせる。
+        var allowed = 50
+        let gate = Task { @MainActor in
+            for await _ in demand.subscribe() where demand.windows.values.contains(where: { $0.limit > 50 }) {
+                await PreviewTestControl.waitForHistory()
+                allowed = .max
+                return
+            }
+        }
+        defer { gate.cancel() }
+        if demand.windows.values.contains(where: { $0.limit > 50 }) { await PreviewTestControl.waitForHistory(); allowed = .max }
         try await observeMessages(channelID: channelID) { rows in
             let rows = rows ?? []
             var selected = Set<String>()
-            for (key, limit) in self.historyLimits {
-                let parent = key == "root" ? nil : key
-                selected.formUnion(rows.filter { $0.parent_id == parent }.suffix(limit).map(\.id))
-                if let parent { selected.insert(parent) }
+            var windows: [String: MessageWindow] = [:]
+            for window in demand.windows.values {
+                let limit = min(window.limit, allowed)
+                self.historyLimits[window.parentID ?? "root"] = limit
+                let count = rows.filter { $0.parent_id == window.parentID }.count
+                windows[window.parentID ?? "root"] = MessageWindow(parentID: window.parentID, limit: limit, hasMore: count > limit)
+                selected.formUnion(rows.filter { $0.parent_id == window.parentID }.suffix(limit).map(\.id))
+                if let parent = window.parentID { selected.insert(parent) }
             }
-            let count = rows.filter { $0.parent_id == request.parentID }.count
+            let active = windows[demand.activeKey]
             receive(MessageFeedSnapshot(messages: rows.filter { selected.contains($0.id) },
-                                        hasMore: count > request.limit, loadedLimit: request.limit))
+                                        hasMore: active?.hasMore ?? false, loadedLimit: active?.limit ?? 0, windows: windows))
         }
     }
 

@@ -211,7 +211,8 @@ val buildAndroidPhone by tasks.registering(Exec::class) {
 }
 val androidPhoneAssets by tasks.registering(Sync::class) {
     dependsOn(buildAndroidPhone)
-    from(phoneEngine) { include("engine.js") }
+    // AI ノイズ除去の worklet と wasm（PhoneWebView.kt の PHONE_DENOISE_ASSETS）
+    from(phoneEngine) { include("engine.js", "denoise/rnnoise-worklet.js", "denoise/rnnoise.wasm", "denoise/rnnoise_simd.wasm") }
     into(layout.buildDirectory.dir("generated/app-assets/phone"))
 }
 tasks.named("preBuild") { dependsOn(androidPhoneAssets) }

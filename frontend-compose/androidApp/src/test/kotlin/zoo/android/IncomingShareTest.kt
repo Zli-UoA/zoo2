@@ -17,6 +17,7 @@ import kotlin.test.*
 import kotlinx.serialization.json.JsonArray
 import zoo.obj
 import zoo.shapeCacheKey
+import zoo.text
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 28, 35])
@@ -60,19 +61,57 @@ class IncomingShareTest {
         fun save(name: String, vararg rows: zoo.Row) =
             cache.write(shapeCacheKey(config, name), JsonArray(rows.toList()).toString())
 
-        save("channels", channel("dev", "開発"), channel("dm", "DM", dm = true), channel("unjoined", "未参加"),
+        save("channels", channel("dev", "開発"), channel("dm", "dm:me:peer", dm = true), channel("unjoined", "未参加"),
+            obj("id" to "private", "channel_name" to "運営", "is_private" to true),
+            obj("id" to "encrypted", "channel_name" to "暗号化", "is_private" to true, "encrypted" to true),
             obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
-        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("archived"))
-        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru"))
+        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("private"), member("encrypted"), member("archived"))
+        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru", "avatar_url" to "/avatars/haru.png"))
 
         val destinations = app.cachedShareDestinations(account, "ja").flatMap { it.channels }
-        assertEquals(listOf("dev", "dm"), destinations.map { it.id })
+        assertEquals(setOf("dev", "private", "encrypted", "dm"), destinations.map { it.id }.toSet())
+        val byId = destinations.associateBy { it.id }
+        assertFalse(byId.getValue("dev").isPrivate)
+        assertFalse(byId.getValue("dev").encrypted)
+        assertTrue(byId.getValue("private").isPrivate)
+        assertFalse(byId.getValue("private").encrypted)
+        assertTrue(byId.getValue("encrypted").isPrivate)
+        assertTrue(byId.getValue("encrypted").encrypted)
         assertEquals("@haru", destinations.last().handle)
+        assertEquals("https://zoo.example/avatars/haru.png", destinations.last().avatar)
         assertTrue(destinations.last().direct)
         assertTrue(app.cachedShareDestinations(account.copy(userId = "other"), "ja").all { it.channels.isEmpty() })
         assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
         cache.clear()
         assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
+    }
+
+    @Test fun dmTypeAndPeerStayTheSameAfterParticipantsLeave() {
+        val users = mapOf(
+            "haru" to obj("display_name" to "はる", "avatar_url" to "/avatars/haru.png"),
+            "yui" to obj("display_name" to "ゆい", "avatar_url" to "/avatars/yui.png"),
+        )
+        val channels = listOf("plain" to "dm:haru:me", "encrypted" to "edm:me:haru", "group" to "dm:group:g1")
+            .map { (id, name) -> obj("id" to id, "channel_name" to name, "is_dm" to true) }
+        val ownMemberships = listOf("plain", "encrypted", "group").map { obj("channel_id" to it, "user_id" to "me") }
+        val remainingGroupMember = obj("channel_id" to "group", "user_id" to "yui")
+        val others = channels.map { obj("channel_id" to it.text("id"), "user_id" to "haru") }
+
+        for (memberships in listOf(ownMemberships + remainingGroupMember + others, ownMemberships + remainingGroupMember)) {
+            val items = channelSections(channels, users, memberships, "me", "ja", "https://zoo.example", translate = { it })
+                .flatMap { it.channels }.associateBy { it.id }
+            for (id in listOf("plain", "encrypted")) {
+                val dm = items.getValue(id)
+                assertFalse(dm.groupDm)
+                assertEquals("はる", dm.title)
+                assertEquals("https://zoo.example/avatars/haru.png", dm.avatar)
+            }
+            val group = items.getValue("group")
+            assertTrue(group.groupDm)
+            assertNull(group.avatar)
+            assertFalse(group.isUserName)
+            assertTrue(group.title.contains("ゆい"))
+        }
     }
 
     @Config(sdk = [26])

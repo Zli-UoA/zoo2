@@ -1,4 +1,5 @@
 import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-router";
+import { validateChannelSearch, type ChannelSearch } from "../notes/channelSearch";
 
 /** チャンネル画面（`/channels/$channelId`）が受け取る、メッセージへの移動先。 */
 export interface MessageLinkTarget {
@@ -6,10 +7,10 @@ export interface MessageLinkTarget {
   search: { message: string; thread?: string };
 }
 
-/** チャンネル画面が受け取る移動先。`message` も `thread` もなければ、チャンネルそのものを指す。 */
+/** チャンネル画面が受け取る移動先。検索条件がなければ、チャンネルそのものを指す。 */
 export interface ChannelLinkTarget {
   channelId: string;
-  search: { message?: string; thread?: string };
+  search: ChannelSearch;
 }
 
 /**
@@ -42,9 +43,9 @@ export function messageLinkUrl(
 }
 
 /**
- * 本文中の URL が、このアプリのチャンネルまたはメッセージへのリンク（`/channels/<ID>`、
- * メッセージリンクは `?message=` / `?thread=` 付き）なら、アプリ内の移動先を返す。
- * `messageLinkUrl` の逆で、チャンネル画面のルートと同じく `message` / `thread` だけを読む。
+ * 本文中の URL が、このアプリのチャンネル・メッセージ・ノートへのリンク（`/channels/<ID>`、
+ * `?message=` / `?thread=` / `?notes=` / `?note=` 付き）なら、アプリ内の移動先を返す。
+ * `messageLinkUrl` の逆で、チャンネル画面のルートと同じ検索パラメーターを読む。
  *
  * 別の origin、別のパス、ユーザー情報付きの URL は `null`（外部リンクとして扱う）。
  * 認証・API・アセットなど、チャンネル画面ではない同じ origin の URL を誤って奪わないよう、
@@ -67,13 +68,16 @@ export function parseChannelLink(href: string, origin: string): ChannelLinkTarge
     return null;
   }
   const params = defaultParseSearch(url.search) as Record<string, unknown>;
-  const message = typeof params.message === "string" && params.message ? params.message : null;
-  const thread = typeof params.thread === "string" && params.thread ? params.thread : null;
+  const validated = validateChannelSearch(params);
+  const message = validated.message && validated.message.length > 0 ? validated.message : null;
+  const thread = validated.thread && validated.thread.length > 0 ? validated.thread : null;
   return {
     channelId,
     search: {
       ...(thread ? { thread } : {}),
       ...(message ? { message } : {}),
+      ...(validated.notes ? { notes: validated.notes } : {}),
+      ...(validated.note ? { note: validated.note } : {}),
     },
   };
 }

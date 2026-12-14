@@ -15,6 +15,7 @@ import { AppConsent } from "./AppConsent";
 
 const fixture = vi.hoisted(() => ({
   config: {},
+  get: vi.fn(),
   request:
     vi.fn<(path: string, options: { signal?: AbortSignal }) => Promise<{ redirect_uri: string }>>(),
 }));
@@ -24,10 +25,7 @@ vi.mock("../../lib/electric/collections-context", () => ({
 vi.mock("../../hooks/useRealtime", () => ({ useAllUsers: () => ({ data: [] }) }));
 vi.mock("../../lib/api/client", () => ({
   createConfiguredApiClient: () => ({
-    get: async () => ({
-      name: "Test app",
-      manifest: { scopes: ["messages:read"], redirect_uris: ["https://example.com/callback"] },
-    }),
+    get: fixture.get,
     request: fixture.request,
   }),
 }));
@@ -35,6 +33,10 @@ vi.mock("../../lib/api/client", () => ({
 beforeEach(() => {
   localStorage.setItem("zoo-locale", "ja");
   fixture.request.mockReset();
+  fixture.get.mockReset().mockResolvedValue({
+    name: "Test app",
+    manifest: { scopes: ["messages:read"], redirect_uris: ["https://example.com/callback"] },
+  });
   window.history.replaceState(
     null,
     "",
@@ -103,4 +105,33 @@ it("redirects on a successful authorization while still on the consent screen", 
   await setup();
   await userEvent.click(screen.getByRole("button", { name: "許可する" }));
   await waitFor(() => expect(assign).toHaveBeenCalledWith("https://example.com/callback?code=ok"));
+});
+
+it.each([false, true])("submits MCP write consent only after opting in (%s)", async (optIn) => {
+  const url = new URL(window.location.href);
+  url.searchParams.set("mcp", "1");
+  url.searchParams.set("scope", "messages:read messages:write");
+  window.history.replaceState(null, "", url);
+  fixture.get.mockResolvedValue({
+    name: "Test app",
+    scopes: ["messages:read", "messages:write"],
+    redirect_uri: "https://example.com/callback",
+  });
+  fixture.request.mockResolvedValue({ redirect_uri: "https://example.com/callback?code=ok" });
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  await setup();
+  if (optIn) {
+    await userEvent.click(screen.getByRole("checkbox", { name: "あなたの名前で投稿・返信する" }));
+  }
+  await userEvent.click(screen.getByRole("button", { name: "許可する" }));
+  expect(fixture.request).toHaveBeenCalledWith(
+    "/api/mcp/oauth/consent",
+    expect.objectContaining({
+      body: expect.objectContaining({
+        approved: true,
+        confirm_write: optIn,
+        scopes: optIn ? ["messages:read", "messages:write"] : ["messages:read"],
+      }),
+    }),
+  );
 });

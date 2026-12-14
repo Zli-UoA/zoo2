@@ -32,7 +32,7 @@ export class AndroidSfuCall {
 
   constructor(
     private readonly session: string,
-    private readonly mic: MediaStreamTrack,
+    private mic: MediaStreamTrack,
     private readonly emit: Emit,
     participants: { session_id: string }[],
     private readonly keepRoomOpen: boolean,
@@ -168,10 +168,43 @@ export class AndroidSfuCall {
     }
   }
 
+  /**
+   * 送るマイク（複製）を差し替える。ミュートの状態を引き継ぎ、差し替えてから古い方を止める。
+   * 差し替えに失敗したら古いマイクに戻し、新しい方を止めて例外を投げる（古いマイクのまま通話を続ける）。
+   */
+  async replaceMicrophone(track: MediaStreamTrack) {
+    if (this.closed) {
+      track.stop();
+      return;
+    }
+    const previous = this.mic;
+    track.enabled = previous.enabled;
+    // 復旧（recover）で作り直すアダプタも新しいマイクを使うよう、先に入れ替える
+    this.mic = track;
+    try {
+      await this.adapter?.replaceMicTrack(track);
+    } catch (error) {
+      if (this.mic === track) {
+        previous.enabled = track.enabled;
+        this.mic = previous;
+        await this.adapter?.replaceMicTrack(previous).catch(() => {});
+      }
+      track.stop();
+      throw error;
+    }
+    previous.stop();
+    if (this.closed) track.stop();
+  }
+
   mute(muted: boolean) {
     // join の応答待ちでアダプタがまだなくても、送るマイク（複製）に反映する。
     this.mic.enabled = !muted;
     void this.adapter?.setMuted(muted);
+  }
+
+  /** 通信状況のために、Cloudflare との PeerConnection を返す。 */
+  peerConnections(): RTCPeerConnection[] {
+    return this.adapter?.peerConnections() ?? [];
   }
 
   /** 相手の声の大きさ（0〜1）。Cloudflare の PeerConnection の受信の統計から読む。 */

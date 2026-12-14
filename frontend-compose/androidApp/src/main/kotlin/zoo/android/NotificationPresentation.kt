@@ -26,6 +26,18 @@ internal enum class DeliveryChannel(val id: String, val label: Int) {
     }
 }
 
+/** アプリが登録した通知チャンネルの、アプリの辞書のキー（設定の一覧で表示言語に合わせる）。知らない ID は null。 */
+internal fun notificationChannelLabelKey(id: String): String? = when (id) {
+    "zoo.${DeliveryChannel.Mentions.id}" -> "android.notificationChannel.mentions"
+    "zoo.${DeliveryChannel.Replies.id}" -> "android.notificationChannel.replies"
+    "zoo.${DeliveryChannel.Messages.id}" -> "android.notificationChannel.directMessages"
+    "zoo.${DeliveryChannel.ChannelMessages.id}" -> "android.notificationChannel.channelMessages"
+    "zoo.${DeliveryChannel.Reactions.id}" -> "android.notificationChannel.reactions"
+    zoo.android.phone.INCOMING_CHANNEL -> "sip.status.incoming"
+    zoo.android.phone.CALL_CHANNEL -> "androidPhone.nativeCalls"
+    else -> null
+}
+
 internal fun deliveryChannel(kind: String) = when (kind) {
     "reaction" -> DeliveryChannel.Reactions
     "dm" -> DeliveryChannel.Messages

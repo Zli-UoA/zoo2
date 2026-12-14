@@ -15,6 +15,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     crates/zoo-crypto-wasm/build.sh
 
+# 通話の AI ノイズ除去（高品質、DeepFilterNet3）の配信物（docs/calls.md の「マイクの音声処理」）。
+# アプリの JS には含めず、/denoise/dfn/ に置いて、使う人だけが取得する。上流のファイルは build.sh が
+# 固定した版から取り、ハッシュを照合する。wasm-bindgen-cli は crypto-wasm の段で入れたものを使う。
+FROM crypto-wasm AS deepfilter-wasm
+COPY crates/zoo-deepfilter-wasm/ crates/zoo-deepfilter-wasm/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    set -eu; \
+    expected="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/zoo-deepfilter-wasm/Cargo.toml)"; \
+    actual="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/zoo-crypto-wasm/Cargo.toml)"; \
+    if [ "$expected" != "$actual" ]; then \
+      echo "zoo-deepfilter-wasm と zoo-crypto-wasm の wasm-bindgen の版をそろえてください" >&2; \
+      exit 1; \
+    fi; \
+    crates/zoo-deepfilter-wasm/build.sh /out/denoise/dfn
+
 FROM node:24-bookworm-slim AS build
 
 WORKDIR /app
@@ -74,6 +90,7 @@ FROM nginxinc/nginx-unprivileged:1.30.6-alpine AS runtime
 RUN sed -i '/^[[:space:]]*application\/javascript[[:space:]]/ s/[[:space:]]js;$/ js mjs;/' /etc/nginx/mime.types \
     && grep -Eq 'application/javascript[[:space:]]+js mjs;' /etc/nginx/mime.types
 COPY --from=build /app/dist/client/ /usr/share/nginx/html/
+COPY --from=deepfilter-wasm /out/denoise/ /usr/share/nginx/html/denoise/
 COPY --from=build /app/csp-script-src.txt /etc/nginx/csp-script-src.txt
 # 起動時に /etc/nginx/templates/*.template を envsubst する公式 entrypoint を使う。
 # filter で CSP_ 接頭辞だけを置換対象にし、nginx の $uri などは触らない。

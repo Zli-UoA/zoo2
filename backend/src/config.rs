@@ -305,6 +305,9 @@ impl SlackConfig {
     }
 }
 
+/// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
+pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
+
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -324,6 +327,9 @@ pub struct Config {
     /// `encrypted: true` のチャンネルと DM の作成を受け付けるか（`E2EE_ENCRYPTED_CHANNELS_ENABLED`。既定は false）。
     /// false のあいだは 403 `E2EE_DISABLED`。#358 の拒否が入ってから true にする（docs/e2ee.md）。
     pub e2ee_encrypted_channels_enabled: bool,
+    /// メッセージ翻訳サーバー（PLaMo 3 Translate を動かす llama.cpp server）の URL（`TRANSLATE_URL`）。
+    /// 未設定なら翻訳 API（`POST /api/translate`）は 503 を返す。
+    pub translate_url: Option<String>,
     /// 参加・退出・再Openの応答に載せる参加者一覧を、コミット後に読む時間の上限（ミリ秒）。超えたら、
     /// 一覧を省いて応答する（書き込みはコミット済み）。Web の POST の期限（10秒）より短くする。環境変数にはしない。
     pub thread_participants_read_timeout_ms: u64,
@@ -356,6 +362,7 @@ impl fmt::Debug for Config {
                 "e2ee_encrypted_channels_enabled",
                 &self.e2ee_encrypted_channels_enabled,
             )
+            .field("translate_url", &self.translate_url)
             .finish()
     }
 }
@@ -480,7 +487,7 @@ impl Config {
         let webrtc_ice_servers_json = env::var("WEBRTC_ICE_SERVERS_JSON")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string());
+            .unwrap_or_else(|| format!(r#"[{{"urls":["{DEFAULT_STUN_URL}"]}}]"#));
 
         let s3_endpoint =
             env::var("S3_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string());
@@ -543,6 +550,10 @@ impl Config {
             e2ee_encrypted_channels_enabled: parse_bool_flag(
                 env::var("E2EE_ENCRYPTED_CHANNELS_ENABLED").ok().as_deref(),
             ),
+            translate_url: env::var("TRANSLATE_URL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         }
@@ -552,6 +563,9 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         crate::routes::sip::parse_key(self.sip_encryption_key.as_deref())?;
         self.phone_gateway.validate()?;
+        if let Some(url) = &self.translate_url {
+            crate::translate::validate_url(url)?;
+        }
         if self.phone_gateway.enabled() && self.sip_encryption_key.is_none() {
             return Err("SIP_ENCRYPTION_KEY is required with SIP_GATEWAY_URL".into());
         }
@@ -799,6 +813,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -832,6 +847,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -877,6 +893,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -973,6 +990,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1005,6 +1023,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1047,6 +1066,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1105,6 +1125,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1211,6 +1232,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1265,6 +1287,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
@@ -1344,6 +1367,7 @@ mod tests {
             s3: dummy_s3_config(),
             slack: SlackConfig::default(),
             e2ee_encrypted_channels_enabled: false,
+            translate_url: None,
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };

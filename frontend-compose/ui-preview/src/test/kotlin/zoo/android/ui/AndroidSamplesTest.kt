@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -40,6 +42,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import zoo.phone.CallPeerStats
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -404,9 +407,14 @@ class AndroidSamplesTest {
                 SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
         )
         val channels = AndroidScreen.Channels(listOf(
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true)), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
-                ChannelItem("ops", "運営"), ChannelItem("news", "お知らせ"))),
-            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", isUserName = true))),
+                ChannelItem("news", "お知らせ"))),
+            ChannelSection("ダイレクトメッセージ", listOf(
+                ChannelItem("dm", "はる", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar"),
+                ChannelItem("read-dm", "ゆい", isUserName = true, direct = true),
+                ChannelItem("group-dm", "展示の準備", unread = true, direct = true, groupDm = true),
+            ), ChannelSectionKind.DirectMessages),
         ))
         val inbox = AndroidScreen.Notifications(listOf(
             InboxItem("reply", listOf(InboxActor("haru", "はる", "fixture-avatar")),
@@ -532,7 +540,7 @@ class AndroidSamplesTest {
             "channel-media" to conversation.copy(entries = listOf(illustratedMessage), input = InputState()),
             "channels" to channels,
             "notifications" to inbox,
-            "follow-response" to inbox.copy(items = listOf(inbox.items.last().copy(followResponse = "承認済み"))),
+            "follow-response" to inbox.copy(items = listOf(inbox.items.last().copy(followResponse = FollowResponse.Accepted))),
             "notifications-history-error" to inbox.copy(appendFailed = true),
             "channel-save-error" to AndroidScreen.EditChannel("チャンネルを編集", "開発", "展示の準備", "保存", true,
                 saveError = "保存できませんでした。接続を確認して、もう一度保存してください。"),
@@ -540,7 +548,7 @@ class AndroidSamplesTest {
                 attached = listOf(RecentPhoto("poster", "展示.png", true))),
             "chat-attachment-retry" to conversation.copy(input = InputState("写真を共有します",
                 files = listOf("poster" to "展示.png"), thumbnails = mapOf("poster" to gallery), failedFiles = setOf("poster"))),
-            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), "フォロー", followBusy = true),
+            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), FollowState.Follow, followBusy = true),
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
@@ -590,7 +598,7 @@ class AndroidSamplesTest {
             "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。[展示の案内](https://example.com/exhibit)",
                 homePosts.map {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
-                }, "フォロー", handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
+                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
             "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
             "search" to searchResults,
@@ -602,7 +610,7 @@ class AndroidSamplesTest {
                 from = listOf("haru", "yui"), inChannels = listOf("dev"), mine = true))),
             "search-error" to AndroidScreen.Search(SearchScreenState("議事録", "議事録", GlobalSearchType.All, error = true)),
             "channel-edit" to AndroidScreen.EditChannel("チャンネルを作成", "開発", "", "作成", true,
-                privateChannel = true, sensitive = false, encrypted = true),
+                creating = true, privateChannel = true, sensitive = false, encrypted = true),
             "channel-settings" to channelSettings,
             "channel-members" to AndroidScreen.Directory("メンバー", "", listOf(
                 SelectionItem("haru", "はる", isUserName = true),
@@ -661,8 +669,8 @@ class AndroidSamplesTest {
                 EmojiPicker("絵文字", AndroidColors(dark), choices,
                     custom = listOf(EmojiChoice(":party:", "", "party", "fixture-emoji", category = "イベント")),
                     loadKitchen = {
-                        KitchenChoices(listOf(EmojiChoice("1f431", "🐱", "cat"))) {
-                            listOf(EmojiChoice("kitchen:1f431_1f431", "🐱🐱", "cat duo", "fixture-emoji"))
+                        KitchenChoices(listOf(EmojiChoice("1f600", "😀", "grinning face"), EmojiChoice("1f431", "🐱", "cat"))) {
+                            listOf(EmojiChoice("kitchen:1f431_1f600", "😀🐱", "cat duo", "fixture-emoji"))
                         }
                     }, loadImage = { reactionEmoji }, dismiss = { emojiPicker = false }) { emojiPicker = false }
             }
@@ -709,11 +717,35 @@ class AndroidSamplesTest {
                     ui.onNodeWithContentDescription("はる", useUnmergedTree = true).assertDoesNotExist()
                 }
                 if (name == "channels") {
-                    // The list has no search field; finding and creating channels start from the header's ＋.
+                    // Finding and creating channels use separate actions in the header.
                     ui.onNodeWithText("チャンネルを探す").assertDoesNotExist()
-                    for (label in listOf("チャンネルを探す・作成", "チャンネルを作成", "DMを作成")) {
+                    for (label in listOf("チャンネルを探す", "チャンネルを作成", "DMを作成")) {
                         ui.onNodeWithContentDescription(label).assertHasClickAction()
                             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+                    }
+                    val browse = ui.onNodeWithContentDescription("チャンネルを探す").getUnclippedBoundsInRoot()
+                    val create = ui.onNodeWithContentDescription("チャンネルを作成").getUnclippedBoundsInRoot()
+                    assertEquals(browse.top, create.top)
+                    check(browse.right <= create.left)
+                    val dmAvatar = ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true).assertIsDisplayed()
+                        .assertWidthIsEqualTo(AndroidControlSize.icon).assertHeightIsEqualTo(AndroidControlSize.icon)
+                        .getUnclippedBoundsInRoot()
+                    val colors = AndroidColors(night)
+                    val unreadNameColor = if (night) Color.White else colors.foreground
+                    val titleStart = ui.onNodeWithText("開発", useUnmergedTree = true).getUnclippedBoundsInRoot().left
+                    assertEquals(12.dp, dmAvatar.left)
+                    assertEquals(10.dp, titleStart - dmAvatar.right)
+                    for ((title, unread) in listOf(
+                        "開発" to true, "雑談" to false, "はる" to true, "ゆい" to false, "展示の準備" to true,
+                    )) {
+                        val layouts = mutableListOf<TextLayoutResult>()
+                        val name = ui.onNodeWithText(title, useUnmergedTree = true)
+                        name.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                        val style = layouts.single().layoutInput.style
+                        assertEquals(if (unread) unreadNameColor else colors.readConversationName, style.color)
+                        assertEquals(if (unread) FontWeight.Bold else FontWeight.Normal, style.fontWeight)
+                        assertEquals(16.sp, style.fontSize)
+                        assertEquals(titleStart, name.getUnclippedBoundsInRoot().left)
                     }
                 }
                 if (name == "notifications") {
@@ -873,10 +905,18 @@ class AndroidSamplesTest {
             ui.onNodeWithText("イベント").assertIsDisplayed()
             capture("emoji-picker-custom-${if (night) "dark" else "light"}", bottomDialog = true)
             ui.onNodeWithText("Emoji Kitchen").performClick()
-            ui.onNodeWithContentDescription("cat").performClick()
-            ui.onNodeWithContentDescription("cat duo").assertIsDisplayed()
+            ui.onNodeWithContentDescription("1つ目の絵文字：grinning face").assertIsDisplayed()
+            ui.onNodeWithContentDescription("2つ目の絵文字：cat").assertIsDisplayed()
+            ui.onNodeWithContentDescription("組み合わせのプレビュー").assertIsDisplayed()
+            ui.onNodeWithText("Emoji Kitchenの画像はGoogleから読み込みます。").assertIsDisplayed()
             capture("emoji-picker-kitchen-${if (night) "dark" else "light"}", bottomDialog = true)
-            ui.onNodeWithContentDescription("cat duo").performClick()
+            ui.onNodeWithContentDescription("2つ目の絵文字：cat").performClick()
+            ui.onNodeWithContentDescription("grinning face").performClick()
+            ui.onNodeWithContentDescription("2つ目の絵文字：grinning face").assertIsDisplayed()
+            ui.onNodeWithText("この組み合わせは未対応です。").assertIsDisplayed()
+            ui.onNodeWithContentDescription("2つ目の絵文字：grinning face").performClick()
+            ui.onNodeWithContentDescription("cat").performClick()
+            ui.onNodeWithText("この組み合わせを追加").performClick()
         }
         ui.runOnIdle { screen = cases.first { it.first == "post-compose" }.second }
         ui.onNodeWithContentDescription("公開範囲：パブリック").performClick()
@@ -912,14 +952,33 @@ class AndroidSamplesTest {
             ))
         }
         ui.runOnIdle { screen = channels }
-        for (item in listOf("チャンネルを探す", "チャンネルを作成")) {
-            ui.onNodeWithContentDescription("チャンネルを探す・作成").performClick()
-            ui.onNodeWithText(item).performClick()
-            ui.onNodeWithText(item).assertDoesNotExist()
+        for (item in listOf("チャンネルを探す", "チャンネルを作成", "DMを作成")) {
+            ui.onNodeWithContentDescription(item).performClick()
         }
         ui.runOnIdle {
-            check(actions.takeLast(2) == listOf(AndroidUiAction.Browse, AndroidUiAction.CreateChannel)) { actions.takeLast(2).toString() }
+            assertEquals(listOf(AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm), actions.takeLast(3))
         }
+        val pinned = ui.onNodeWithText("ピン留め")
+        val joined = ui.onNodeWithText("参加中")
+        pinned.performClick()
+        ui.onNodeWithText("運営").assertDoesNotExist()
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        joined.performSemanticsAction(SemanticsActions.Collapse)
+        ui.onNodeWithText("開発").assertDoesNotExist()
+        ui.onNodeWithText("はる").assertIsDisplayed()
+        pinned.performSemanticsAction(SemanticsActions.Expand)
+        ui.onNodeWithText("運営").assertIsDisplayed()
+        ui.onNodeWithText("開発").assertDoesNotExist()
+        joined.performClick()
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        val dm = ui.onNodeWithText("ダイレクトメッセージ")
+        dm.performClick()
+        ui.onNodeWithText("はる").assertDoesNotExist()
+        ui.onNodeWithContentDescription("DMを作成").performTouchInput { click() }
+        ui.runOnIdle { assertEquals(AndroidUiAction.CreateDm, actions.last()) }
+        ui.onNodeWithText("はる").assertDoesNotExist()
+        dm.performSemanticsAction(SemanticsActions.Expand)
+        ui.onNodeWithText("はる").assertIsDisplayed()
         ui.onNode(isSelectable() and hasText("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
@@ -1972,7 +2031,7 @@ class AndroidSamplesTest {
         ui.setContent {
             AndroidScreens(AndroidScreen.Home(listOf(TimelineItem("entry", "みずき", "週末の展示に向けて準備しています。", "12:05"))),
                 dark, true, {}) { _, _ -> }
-            ShareDestinationSheet("週末の展示会場はこちらです。", 1, listOf(
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 1, listOf(
                 ChannelSection("参加中", listOf(ChannelItem("dev", "開発"), ChannelItem("gallery", "展示準備"))),
                 ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", direct = true)))),
                 AndroidColors(dark), false, null, {}, preview = {
@@ -1997,7 +2056,7 @@ class AndroidSamplesTest {
             }
             if (!canceled) {
                 ShareDestinationSheet(
-                    "展示会場はこちらです。", 0,
+                    "ja", "展示会場はこちらです。", 0,
                     listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
                     AndroidColors(false), busy = choice != null, error = null, cancel = { canceled = true },
                     allowCancelWhileBusy = true,
@@ -2023,7 +2082,7 @@ class AndroidSamplesTest {
         ui.setContent {
             val state = remember { ShareDestinationListState() }
             key(connected) {
-                ShareDestinationSheet("展示会場はこちらです。", 0, sections, AndroidColors(false),
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
                     false, null, {}, state = state, select = {})
             }
         }
@@ -2040,7 +2099,7 @@ class AndroidSamplesTest {
         var canceled by mutableStateOf(false)
         ui.setContent {
             if (!canceled) {
-                ShareDestinationSheet("展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
                     false, null, { canceled = true }, allowSelection = false, select = { error("No account") })
             }
         }
@@ -2060,7 +2119,7 @@ class AndroidSamplesTest {
         )
         var selected: String? = null
         ui.setContent {
-            ShareDestinationSheet("週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
                 select = { selected = it })
         }
         capture("share-many-destinations", bottomDialog = true)
@@ -2219,16 +2278,21 @@ class AndroidSamplesTest {
     fun capturesChannelCallAndSharedConnectionSheet() {
         var channel by mutableStateOf(true)
         var selection by mutableStateOf<AndroidUiAction?>(null)
+        val watches = mutableListOf<Boolean>()
+        // 架空の値。IP・URL は持たない（通信状況には出さない）。
+        val stats = CallPeerStats("connected", "connected", "relay", 182.0, .012, 9.4, 31.6, 29.8)
         ui.setContent {
             val call = AndroidScreen.Call(
                 if (channel) "雑談" else "はる", incoming = false, active = true, minimize = true,
                 participantCount = 2.takeIf { channel }, channelRoom = channel,
-                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel))),
+                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel, stats = stats)),
+                    micTrackState = "live", heartbeatAgeSeconds = 4, heartbeatFailures = 1,
+                    iceServerKinds = listOf("stun", "turn", "turns")),
                 invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
                     .takeIf { channel },
             )
             CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
-                dispatch = { selection = it })
+                dispatch = { if (it is AndroidUiAction.WatchCallDiagnostics) watches += it.on else selection = it })
         }
         ui.onNodeWithText("2人が参加中").assertIsDisplayed()
         ui.onNodeWithText("通信状況").assertDoesNotExist()
@@ -2241,10 +2305,19 @@ class AndroidSamplesTest {
         captureMenu("channel-call-menu-light")
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
-        ui.onNodeWithText("はる").assertIsDisplayed()
-        ui.onNodeWithText("接続済み · ミュート中").assertIsDisplayed()
+        ui.onNodeWithText("4s").assertIsDisplayed()
+        ui.onNodeWithText("STUN, TURN, TURNS").assertIsDisplayed()
+        ui.onNodeWithText("はる · ミュート中").assertIsDisplayed()
+        ui.onNodeWithText("やや不安定").assertIsDisplayed()
+        ui.onNodeWithTag("call-connection-sheet").performScrollToNode(hasText("30 kbps"))
+        ui.onNodeWithText("relay").assertIsDisplayed()
+        ui.onNodeWithText("182 ms").assertIsDisplayed()
+        ui.onNodeWithText("1.2%").assertIsDisplayed()
+        ui.onNodeWithText("32 kbps").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(listOf(true), watches) }
         capture("channel-call-connection-light", bottomDialog = true)
         ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle { assertEquals(listOf(true, false), watches) }
         ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("メンバーを招待").performClick()
         ui.onNodeWithText("あき").performClick()
@@ -2262,6 +2335,30 @@ class AndroidSamplesTest {
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
         capture("dm-call-connection-dark", bottomDialog = true)
+    }
+
+    @Test
+    fun connectionSheetShowsSfuFirstAndOmitsUnmeasuredPeers() {
+        val sfu = CallPeerStats("connected", "connected", "srflx", 48.0, .0, 4.0, 64.0, 30.0)
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true, participantCount = 8,
+                    connection = CallConnection(true, listOf(
+                        CallPeer("SFU", "connected", stats = sfu),
+                        CallPeer("はる", "connected", measured = false),
+                    ))),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+            )
+        }
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithTag("call-connection-sheet").performScrollToNode(hasText("はる"))
+        ui.onNodeWithText("SFU").assertExists()
+        ui.onNodeWithText("良好").assertExists()
+        // SFU の 1 本だけが数値を持ち、測れない参加者には品質も数値も出さない。
+        ui.onNodeWithText("計測中").assertDoesNotExist()
+        ui.onAllNodesWithText("経路").assertCountEquals(1)
+        capture("channel-call-connection-sfu-light", bottomDialog = true)
     }
 
     @Test

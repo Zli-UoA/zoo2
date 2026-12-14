@@ -328,10 +328,13 @@ class TelecomIntegrationTest {
             runCurrent()
             assertNull(it.shadow.nextStartedService)
             assertTrue(it.routes.isEmpty())
+            assertEquals(0, it.host.notificationNavigations.value)
 
             it.ring(id)
             runCurrent()
             assertEquals(listOf("/channels/target-dm"), it.routes)
+            // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
+            assertEquals(1, it.host.notificationNavigations.value)
             assertNotNull(it.shadow.nextStartedService)
         }
     }
@@ -505,6 +508,18 @@ class TelecomIntegrationTest {
             "$origin/__zoo_phone__/engine.js?secret=x",
             "file:///engine.js",
         )) assertNull(phoneAsset(origin, url))
+    }
+
+    @Test fun phoneWebViewOnlyServesDownloadedDeepFilterPaths() {
+        val origin = PHONE_ORIGIN
+        assertEquals("denoise/dfn/manifest.json", phoneDeepFilterPath(origin, "$origin/__zoo_phone__/denoise/dfn/manifest.json"))
+        for (url in listOf(
+            "$origin/__zoo_phone__/denoise/dfn/../../engine.js",
+            "$origin/__zoo_phone__/denoise/dfn/%2e%2e/x",
+            "$origin/__zoo_phone__/denoise/dfn/manifest.json?x=1",
+            "https://example.com/__zoo_phone__/denoise/dfn/manifest.json",
+            "$origin/denoise/dfn/manifest.json",
+        )) assertNull(phoneDeepFilterPath(origin, url))
     }
 
     @Suppress("DEPRECATION")

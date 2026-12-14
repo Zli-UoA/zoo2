@@ -32,7 +32,7 @@ final class AttachmentRenderState {
 
     func load(workspace: WorkspaceStore, channelID: String) async {
         guard !Task.isCancelled else { return }
-        guard attachment.isImage || attachment.is_sensitive != true || revealed,
+        guard attachment.is_sensitive != true || revealed,
               url == nil, image == nil, pdfThumbnail == nil, error == nil else { return }
         if let loadTask { await loadTask.value; return }
         let request = UUID()

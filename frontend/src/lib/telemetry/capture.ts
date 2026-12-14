@@ -1,6 +1,7 @@
 import type { AppConfig } from "../config";
 import {
   getTelemetryReporter,
+  type TelemetryCallConnectOutcome,
   type TelemetryCandidateType,
   type TelemetryElectricShape,
   type TelemetryElectricSyncState,
@@ -148,6 +149,31 @@ export function reportWebrtcEvent(params: {
     loss_ratio: params.lossRatio,
     trace_id: traceIds.traceId,
     span_id: traceIds.spanId,
+  });
+}
+
+/** 通話に入ってから最初の相手とつながるまで（入室 1 回につき 1 件）。値はミリ秒で、整数に丸めて送る。 */
+export function reportCallConnect(params: {
+  mode: "mesh" | "sfu";
+  outcome: TelemetryCallConnectOutcome;
+  mediaMs?: number;
+  roomStateMs?: number;
+  connectedMs?: number;
+  peers?: number;
+  candidateType?: TelemetryCandidateType;
+}): void {
+  const round = (v: number | undefined) =>
+    v === undefined || !Number.isFinite(v) || v < 0 ? undefined : Math.round(v);
+  getTelemetryReporter().enqueue({
+    kind: "call_connect",
+    platform: "web",
+    mode: params.mode,
+    outcome: params.outcome,
+    media_ms: round(params.mediaMs),
+    room_state_ms: round(params.roomStateMs),
+    connected_ms: round(params.connectedMs),
+    peers: params.peers,
+    candidate_type: params.candidateType,
   });
 }
 

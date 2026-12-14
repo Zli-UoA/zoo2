@@ -7,7 +7,9 @@ pub mod dispatcher_api;
 pub mod e2ee;
 pub mod events;
 pub mod files;
+pub mod grants;
 pub mod management;
+pub mod mcp_oauth;
 pub mod oauth;
 pub mod resources;
 pub mod ui;
@@ -21,6 +23,8 @@ use sha2::{Digest, Sha256};
 pub const SCOPES: &[&str] = &[
     "messages:read",
     "messages:write",
+    "messages:read.addressed",
+    "messages:write.unjoined",
     "reactions:write",
     "channels:read",
     "channels:manage",
@@ -58,6 +62,13 @@ pub const SCOPES: &[&str] = &[
 ];
 /// Bot が E2EE の端末として暗号化チャンネルに参加するための scope（#366。docs/e2ee.md の「Bot の端末」）。
 pub const E2EE_DEVICE_SCOPE: &str = "e2ee:device";
+/// 自分宛てのイベント（公開チャンネルのメンション、利用者の操作）を、Bot が参加していないチャンネルでも
+/// 受け取る scope（docs/apps.md の「参加していないチャンネルでのコマンド」）。判定は DB の
+/// `app_addressed_access` が持つ。
+pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
+/// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
+/// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
+pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -182,6 +193,26 @@ pub struct Manifest {
     pub functions: Vec<String>,
     #[serde(default)]
     pub user_connections: bool,
+    /// コマンド・ショートカット・部品の操作を、どのチャンネルで受け付けるか。既定の `joined` は保存しない
+    /// （旧 backend の `deny_unknown_fields` で、既存の App の manifest が読めなくならないように）。
+    #[serde(default, skip_serializing_if = "CommandAvailability::is_joined")]
+    pub command_availability: CommandAvailability,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAvailability {
+    /// Bot と利用者の両方が参加しているチャンネルだけ（これまでの動作）。
+    #[default]
+    Joined,
+    /// 利用者が見られる公開チャンネルなら、Bot が参加していなくてもよい（ゲストはメンバーのときだけ）。
+    /// `messages:read.addressed` が要る。非公開チャンネルは Bot の参加が要る。暗号化チャンネル・DM・
+    /// アーカイブ済み・削除済みのチャンネルでは使えない。
+    Workspace,
+}
+impl CommandAvailability {
+    pub fn is_joined(&self) -> bool {
+        *self == Self::Joined
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -263,6 +294,20 @@ impl Manifest {
                 "DMs require messages:read and dm:write".into(),
             ));
         }
+        if self.command_availability == CommandAvailability::Workspace
+            && !self.scopes.iter().any(|s| s == ADDRESSED_SCOPE)
+        {
+            return Err(AppError::BadRequest(
+                "command_availability workspace requires messages:read.addressed".into(),
+            ));
+        }
+        if self.scopes.iter().any(|s| s == UNJOINED_SCOPE)
+            && !self.scopes.iter().any(|s| s == "messages:write")
+        {
+            return Err(AppError::BadRequest(
+                "messages:write.unjoined requires messages:write".into(),
+            ));
+        }
         if self.dm_enabled && self.notification_only {
             return Err(AppError::BadRequest(
                 "Notification-only apps cannot enable DMs".into(),
@@ -338,6 +383,25 @@ pub async fn one(
         .next()
         .ok_or_else(|| AppError::NotFound("App resource not found".into()))
 }
+/// App API で、無いメッセージと見られないメッセージに返す 404（応答の違いから存在を探らせない）。
+pub fn message_not_found() -> AppError {
+    AppError::NotFound("Message not found".into())
+}
+/// メッセージを主キーで引く。無いときは [`message_not_found`]（toasty の「行が無い」を 500 にしない）。
+pub async fn message_or_not_found(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<crate::models::Message, AppError> {
+    crate::models::Message::get_by_id(tx, id)
+        .await
+        .map_err(|err| {
+            if err.is_record_not_found() {
+                message_not_found()
+            } else {
+                AppError::from(err)
+            }
+        })
+}
 pub async fn audit(
     tx: &mut toasty::Transaction<'_>,
     app: &str,
@@ -355,10 +419,85 @@ pub async fn audit(
     .await?;
     Ok(())
 }
+/// 操作する利用者が人間で、停止されていないか（Bot は 403、停止は受け付けの [`events::active_user_tx`] と同じ 403）。
+/// 管理の要求では受け付けの後にも呼び、設定の変更などはコミットの前にもう一度呼ぶ（ロックを待つ間の停止を拒否する）。
 pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result<(), AppError> {
-    let u = crate::models::User::get_by_id(tx, actor.id.as_str()).await?;
-    if u.is_bot {
+    let u = one(
+        tx,
+        "SELECT json_build_object('bot',is_bot,'disabled',is_deactivated)::text FROM users WHERE id=$1",
+        &[&actor.id],
+    )
+    .await?;
+    if u["bot"] == true {
         return Err(AppError::Forbidden("A human account is required".into()));
+    }
+    if u["disabled"] == true {
+        return Err(events::deactivated());
+    }
+    Ok(())
+}
+/// 開発者・管理者だけが読める記録（履歴・資格情報の一覧）の確認。[`can_manage`] と同じ判定だが、
+/// 行をロックしない。読み取りだけの要求を、同じ App への並行した要求や管理操作と直列にしないため。
+/// 資格情報が使える条件。受け付け（[`Principal`] の抽出）と、書き込みのコミット前の確認（[`live_credential`]）で
+/// 同じ条件を使い、両者が食い違わないようにする。失効・期限切れでなく、インストールが有効で、App が installed
+/// （停止・削除でない）で、トークンの scope がインストールの scope に含まれ、トークンの利用者（ユーザー代理なら
+/// その利用者、Bot トークンなら Bot の利用者）が停止されていないこと。期限は今の時刻（`clock_timestamp()`）で判定する。
+const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
+
+/// 資格情報 `credential`（インストール `installation` のもの）が今も [`LIVE_CREDENTIAL`] を満たし、トークンとインストールの
+/// 両方が `scopes` をすべて持つか（違えば受け付けのときと同じ 401）。書き込みの最後の文の後・コミットの前に呼び、
+/// ロック・トリガー・外部キーの検査を待つ間に、失効・再承認・App の無効化・利用者の停止がコミットしていれば書き込まない。
+/// 資格情報・インストール・App・利用者の主キーの 1 行ずつ。
+pub async fn live_credential(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    installation: &str,
+    scopes: &[&str],
+) -> Result<(), AppError> {
+    let scopes = scopes.join(",");
+    let live = query(
+        tx,
+        &format!("SELECT '{{}}'::text {LIVE_CREDENTIAL} AND t.id=$1 AND t.installation_id=$2 AND t.scopes::jsonb ?& string_to_array($3,',') AND i.scopes::jsonb ?& string_to_array($3,',')"),
+        &[credential, installation, &scopes],
+    )
+    .await?;
+    if live.is_empty() {
+        return Err(AppError::Unauthorized(
+            "Invalid or expired app token".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn can_view(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    id: &str,
+) -> Result<Value, AppError> {
+    human(tx, actor).await?;
+    let app = one(
+        tx,
+        "SELECT row_to_json(a)::text FROM apps a WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    require_manager(tx, state, actor, &app).await?;
+    Ok(app)
+}
+async fn require_manager(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    app: &Value,
+) -> Result<(), AppError> {
+    if app["owner_id"] != actor.id
+        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
+            .await?
+    {
+        return Err(AppError::Forbidden(
+            "Only the developer or an administrator can manage this app".into(),
+        ));
     }
     Ok(())
 }
@@ -375,14 +514,7 @@ pub async fn can_manage(
         &[id],
     )
     .await?;
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
-            .await?
-    {
-        return Err(AppError::Forbidden(
-            "Only the developer or an administrator can manage this app".into(),
-        ));
-    }
+    require_manager(tx, state, actor, &app).await?;
     let _ = query(
         tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1 FOR NO KEY UPDATE",
@@ -441,8 +573,18 @@ impl Principal {
     ) -> Result<(), AppError> {
         self.require(scope)?;
         lock_installation(tx, &self.installation_id).await?;
-        one(tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND t.scopes::jsonb ? $2 AND i.scopes::jsonb ? $2",&[&self.credential_id,scope]).await?;
-        Ok(())
+        self.require_live(tx, scope).await
+    }
+    /// トークンが今も有効で、インストールと App が有効で、`scope` を持つか（違えば 401）。ロックは取らない。
+    /// [`Principal::authorize_locked`] がインストールのロックの後に呼ぶほか、書き込みの最後の文の後・コミットの前に
+    /// 呼び、ロック・トリガー・外部キーの検査を待つ間に再承認・無効化・失効がコミットしていれば書き込まない。
+    /// 404 にすると、App がトークンの失効と対象が無いことを区別できないので、受け付けのときと同じ 401 にする。
+    pub async fn require_live(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        scope: &str,
+    ) -> Result<(), AppError> {
+        live_credential(tx, &self.credential_id, &self.installation_id, &[scope]).await
     }
     pub fn actor(&self) -> AuthUser {
         AuthUser {
@@ -513,7 +655,7 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,"SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)",&[&hash(token)]).await?;
+        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
         let v = rows
             .first()
             .ok_or_else(|| AppError::Unauthorized("Invalid or expired app token".into()))?;
@@ -559,7 +701,66 @@ pub async fn bot_can_chat(db: &mut toasty::Db, user: &str) -> Result<bool, AppEr
     Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.bot_user_id=$1 AND a.status='installed' AND i.active AND COALESCE((i.manifest::jsonb->>'dm_enabled')::boolean,false) AND NOT COALESCE((i.manifest::jsonb->>'notification_only')::boolean,false)))::text",&[user]).await?["ok"]==true)
 }
 
+/// ETagで再検証させるハンドラー（絵文字一覧）が付ける値。`no_store` はこの値だけを上書きしない。
+pub const REVALIDATE: &str = "private, no-cache";
+
+/// App API（`/api/apps/v1/*`）で、axum の抽出（`Json`・`Query`・`Path`）がハンドラーの前に返す既定の拒否
+/// （必須項目の欠落・未知の項目・型の不一致の 422、Content-Type の誤りの 415、壊れた JSON などの text/plain の
+/// 400）を、OpenAPI どおりの 400 と JSON の `Error`（`{"error": …}`）にそろえる。入力の検査（必須・未知の項目、
+/// 型）は各ハンドラーの型のまま保ち、応答の形だけを変える。ハンドラーが返す誤り（JSON）は変えない。
+///
+/// 作り直した応答にも、元の応答のヘッダー（本文の種類と長さを除く）を残し、[`no_store`] を適用する。どのルートにも
+/// 一致しない `/api/apps/v1/*`（404・405）など、`Cache-Control` の無い応答には `private, no-store` を付ける
+/// （ルートが付けた値は変えない）。
+pub async fn app_api_rejections(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    let app_api = request.uri().path().starts_with("/api/apps/v1/");
+    let response = next.run(request).await;
+    if !app_api {
+        return response;
+    }
+    let rejection = matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+    ) && response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/plain"));
+    if !rejection {
+        if response.headers().contains_key(header::CACHE_CONTROL) {
+            return response;
+        }
+        return no_store(response).await;
+    }
+    let (parts, body) = response.into_parts();
+    // 拒否の本文は短い説明文（どの項目が誤りか）。上限を超える本文は拒否ではないので、そのまま返さず文言を固定する。
+    let message = match axum::body::to_bytes(body, 16 * 1024).await {
+        Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => "Invalid request".to_owned(),
+    };
+    let mut converted = axum::response::IntoResponse::into_response(AppError::BadRequest(message));
+    let own: Vec<_> = converted.headers().keys().cloned().collect();
+    for (name, value) in parts.headers.iter() {
+        if name != header::CONTENT_TYPE && name != header::CONTENT_LENGTH && !own.contains(name) {
+            converted.headers_mut().append(name, value.clone());
+        }
+    }
+    no_store(converted).await
+}
 pub async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+    if response
+        .headers()
+        .get("cache-control")
+        .is_some_and(|value| value == REVALIDATE)
+    {
+        return response;
+    }
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("private, no-store"),
@@ -580,6 +781,32 @@ mod tests {
         .unwrap();
         assert!(m.validate().is_ok());
         assert!(validate_https("https://user:pass@example.com").is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"command_availability":"workspace"})).unwrap();
+        assert!(m.validate().is_err());
+        let m: Manifest = serde_json::from_value(
+            json!({"scopes":["messages:read.addressed"],"command_availability":"workspace"}),
+        )
+        .unwrap();
+        assert!(m.validate().is_ok());
+        assert!(
+            serde_json::from_value::<Manifest>(json!({"command_availability":"everywhere"}))
+                .is_err()
+        );
+        // 既定値は保存しない（旧 backend が読めなくならないように）
+        let joined = serde_json::to_value(Manifest::default()).unwrap();
+        assert!(joined.get("command_availability").is_none());
+        assert_eq!(
+            serde_json::to_value(m).unwrap()["command_availability"],
+            "workspace"
+        );
         assert!(validate_https("http://example.com").is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write.unjoined"]})).unwrap();
+        assert!(m.validate().is_err());
+        let m: Manifest =
+            serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
+                .unwrap();
+        assert!(m.validate().is_ok());
     }
 }

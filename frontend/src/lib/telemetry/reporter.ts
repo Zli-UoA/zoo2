@@ -33,6 +33,8 @@ export type TelemetryWebrtcState =
   | "sfu_fallback"
   | "sfu_failed";
 
+export type TelemetryCallConnectOutcome = "connected" | "failed" | "abandoned";
+
 export type TelemetryCandidateType = "host" | "srflx" | "prflx" | "relay" | "unknown";
 
 export type FrontendTelemetryEvent =
@@ -72,6 +74,17 @@ export type FrontendTelemetryEvent =
       loss_ratio?: number;
       trace_id?: string;
       span_id?: string;
+    }
+  | {
+      kind: "call_connect";
+      platform: "web" | "android" | "ios";
+      mode: "mesh" | "sfu";
+      outcome: TelemetryCallConnectOutcome;
+      media_ms?: number;
+      room_state_ms?: number;
+      connected_ms?: number;
+      peers?: number;
+      candidate_type?: TelemetryCandidateType;
     };
 
 export interface TelemetryReporterOptions {
@@ -124,6 +137,8 @@ function dedupKey(event: FrontendTelemetryEvent): string {
       return `electric:${event.shape}:${event.state}:${event.http_status ?? 0}`;
     case "webrtc":
       return `webrtc:${event.state}:${event.candidate_type ?? ""}`;
+    case "call_connect":
+      return `call_connect:${event.outcome}:${event.room_state_ms ?? ""}:${event.connected_ms ?? ""}`;
   }
 }
 

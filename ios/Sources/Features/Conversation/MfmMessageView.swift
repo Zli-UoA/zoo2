@@ -49,6 +49,9 @@ struct MfmMessageView: View {
                 ForEach(blocks) { block in
                     HStack(alignment: .top, spacing: 8) {
                         if block.quoted { Rectangle().fill(.secondary).frame(width: 2) }
+                        if block.isCode {
+                            MfmCodeBlockView(block: block, dark: colorScheme == .dark)
+                        } else {
                         block.text
                             .multilineTextAlignment(block.alignment)
                             .textRenderer(MfmNativeEffects(time: timeline.date.timeIntervalSince(state.animationStart), reducedMotion: reducedMotion, interactions: block.interactions))
@@ -70,6 +73,7 @@ struct MfmMessageView: View {
                             })
                             .coordinateSpace(name: ObjectIdentifier(block.interactions))
                             .id(ObjectIdentifier(block.interactions))
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -104,4 +108,26 @@ struct MfmMessageView: View {
         return .handled
     }
 
+}
+
+/// Web の `.mfm-code`: 角丸 0.25rem・余白 0.5rem・折り返さず横スクロール。
+/// 短いコードは表示幅いっぱいに広げ、`<center>` の中では中央に置く（複数行の文字揃えも `block.alignment` に従う）。
+private struct MfmCodeBlockView: View {
+    let block: MfmTextBlock
+    let dark: Bool
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            block.text
+                .multilineTextAlignment(block.alignment)
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(8)
+                .textSelection(.enabled)
+                .frame(minWidth: width, alignment: block.alignment == .center ? .center : .leading)
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+        .background(dark ? Color(white: 0.15) : Color(white: 0.95), in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityLabel(Text(verbatim: block.accessibilityLabel))
+    }
 }

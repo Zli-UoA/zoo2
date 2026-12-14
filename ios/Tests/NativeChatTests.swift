@@ -878,6 +878,8 @@ struct NativeChatTests {
         let preview = PreviewChatClient()
         let workspace = WorkspaceStore(client: preview, user: preview.currentUser)
         await workspace.refresh()
+        // 共有ユーザーの反映は一覧・未読とは別に、あとから行われる。
+        for _ in 0..<100 where workspace.people.count < 3 { try await Task.sleep(for: .milliseconds(20)) }
         let recipients = workspace.people.values.filter { $0.id != workspace.user.id }.map(\.id).sorted()
         #expect(recipients.count == 2)
         let dm = try await preview.directMessage(userIDs: recipients)
@@ -1121,6 +1123,8 @@ struct NativeChatTests {
                 return (200, [:], Data("[]".utf8))
             }
             await workspace.refresh()
+            // 共有ユーザーの反映は一覧・未読とは別に、あとから行われる。
+            for _ in 0..<100 where workspace.people[peerID]?.avatarURL?.absoluteString != avatar { try await Task.sleep(for: .milliseconds(20)) }
             #expect(workspace.error == nil)
             #expect(try #require(workspace.people[peerID]).avatarURL?.absoluteString == avatar)
             #expect(try #require(workspace.directMessagePeer(for: dm)).avatarURL?.absoluteString == avatar)

@@ -1,4 +1,93 @@
 {
+  "themeTopics": {
+    "title": "테마 토픽",
+    "description": "참여 중인 채널 이름이 입력한 접두사(예: z-, z_)로 시작하면 해당 폴더에 모읍니다. 여러 개가 일치하면 가장 긴 접두사를 사용합니다.",
+    "prefix": "접두사",
+    "displayName": "표시 이름",
+    "add": "추가",
+    "remove": "삭제",
+    "invalid": "채널 이름에 사용할 수 있는 문자 1~80자로 서로 다른 접두사를 입력하고 표시 이름은 80자 이내로 입력하세요.",
+    "saved": "테마 토픽을 저장했습니다."
+  },
+  "notes": {
+    "backToList": "노트 목록으로 돌아가기",
+    "tabsLabel": "노트 목록",
+    "chatTab": "채팅",
+    "tab": "노트",
+    "channelTabsLabel": "채널 탭",
+    "tabActive": "사용 중",
+    "tabDeleted": "삭제됨",
+    "newNote": "새 노트",
+    "reorder": "순서 변경",
+    "save": "저장",
+    "saving": "저장 중…",
+    "cancel": "취소",
+    "edit": "편집",
+    "delete": "삭제",
+    "restore": "복원",
+    "restoring": "복원 중…",
+    "overwrite": "덮어쓰기",
+    "applyLatest": "최신 버전 적용",
+    "reload": "새로고침",
+    "reloadLatest": "최신 버전 새로고침",
+    "discard": "버리기",
+    "loadMore": "더 불러오기",
+    "retry": "다시 시도",
+    "titleLabel": "제목",
+    "contentLabel": "내용",
+    "titleHint": "최대 {{max}}자까지 입력할 수 있습니다.",
+    "titleCounter": "{{length}}/{{max}}자",
+    "contentCounter": "{{length}}/{{max}}자",
+    "empty": "아직 노트가 없습니다.",
+    "deletedEmpty": "삭제된 노트가 없습니다.",
+    "deletedExpires": "{{date}}까지 복원할 수 있습니다.",
+    "readOnlyArchived": "이 채널은 보관되었습니다. 노트는 읽기 전용입니다.",
+    "readOnlyMembersOnly": "노트를 편집할 수 있는 사람은 채널 멤버뿐입니다.",
+    "notFound": "노트를 찾을 수 없습니다.",
+    "noAccess": "이 채널의 노트를 볼 권한이 없습니다.",
+    "accessRevoked": "노트에 대한 접근 권한이 취소되었습니다. 페이지를 새로고침해 확인하세요.",
+    "deletedAccessRevoked": "삭제된 노트에 대한 접근 권한이 취소되었습니다. 페이지를 새로고침해 확인하세요.",
+    "createHeading": "새 노트",
+    "editHeading": "노트 편집",
+    "conflictHeading": "편집하는 동안 노트가 변경되었습니다.",
+    "conflictDescription": "내 변경 사항과 최신 버전을 비교한 뒤 남길 내용을 선택하세요.",
+    "yourDraft": "내 변경 사항",
+    "latestVersion": "최신 버전",
+    "conflictLoading": "최신 버전을 불러오는 중…",
+    "conflictNotFound": "노트가 삭제되었거나 존재하지 않습니다.",
+    "conflictFetchError": "최신 버전을 불러오지 못했습니다.",
+    "conflictStaleAfterAccessLoss": "권한이 변경되었습니다. 덮어쓰기 전에 최신 버전을 다시 불러오세요.",
+    "confirmList": "목록 확인",
+    "confirmListMatchFound": "같은 제목의 노트가 목록에 이미 있습니다.",
+    "confirmListNoMatch": "전체 목록을 확인했습니다. 같은 제목의 노트는 없습니다.",
+    "openExistingNote": "기존 노트 열기",
+    "unknownOutcomeNotice": "이전 저장이 완료되지 않았을 수 있습니다. 새 노트를 만들기 전에 전체 목록을 확인하세요.",
+    "reorderHeading": "노트 순서 변경",
+    "reorderHint": "버튼으로 순서를 바꾼 뒤 저장하세요.",
+    "moveUp": "위로 이동",
+    "moveDown": "아래로 이동",
+    "moveUpNote": "{{title}} 위로 이동",
+    "moveDownNote": "{{title}} 아래로 이동",
+    "saveOrder": "순서 저장",
+    "reset": "되돌리기",
+    "reorderConflict": "다른 곳에서 노트 순서가 변경되었습니다. 최신 순서를 새로고침하세요.",
+    "reorderError": "순서를 저장하지 못했습니다. 변경 사항은 남아 있으니 다시 시도하세요.",
+    "deleteTitle": "노트를 삭제할까요?",
+    "deleteDescription": "{{title}} 노트를 삭제합니다. 채널 멤버는 24시간 이내에 복원할 수 있습니다.",
+    "errorTitleRequired": "제목을 입력하세요.",
+    "errorTitleTooLong": "제목이 너무 깁니다.",
+    "errorContentTooLong": "내용이 너무 깁니다.",
+    "errorNulNotAllowed": "사용할 수 없는 문자가 포함되어 있습니다.",
+    "errorCapacityExceeded": "이 채널의 노트 수가 한도에 도달했습니다.",
+    "errorConflict": "노트가 최신 버전과 충돌했습니다.",
+    "errorNotFound": "노트를 찾을 수 없습니다.",
+    "errorForbidden": "이 작업을 수행할 권한이 없습니다.",
+    "errorNetwork": "서버에 연결하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+    "errorUnknown": "작업이 실패했습니다. 다시 시도하세요.",
+    "unsavedTitle": "저장하지 않은 변경 사항을 버릴까요?",
+    "unsavedDescription": "이 노트의 변경 사항이 저장되지 않았습니다.",
+    "unsavedReorderDescription": "노트 순서 변경 사항이 저장되지 않았습니다."
+  },
   "linkEmbed": {
     "open": "임베드 열기",
     "unavailable": "임베드를 표시할 수 없습니다."
@@ -22,6 +111,9 @@
     "unexpectedError": "화면을 표시하는 중 문제가 발생했습니다. 페이지를 새로고침해 주세요."
   },
   "channels": {
+    "copyLink": "채널 링크 복사",
+    "linkCopied": "채널 링크를 복사했습니다",
+    "linkCopyFailed": "채널 링크를 복사하지 못했습니다",
     "view": "열기",
     "unread": "읽지 않은 메시지 있음",
     "editTitle": "채널 편집",
@@ -77,7 +169,8 @@
     "descriptionCounter": "{{length}}/{{max}}",
     "creating": "만드는 중…",
     "create": "채널 만들기",
-    "nsfw": "NSFW 채널"
+    "nsfw": "NSFW 채널",
+    "selectPrompt": "채널을 선택하세요"
   },
   "sync": {
     "title": "동기화 상태",
@@ -217,13 +310,15 @@
       "server": "서버에서 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
       "network": "서버에 연결하지 못했습니다. 연결을 확인한 후 다시 시도해 주세요.",
       "unexpected": "작업에 실패했습니다. 다시 시도해 주세요."
-    }
+    },
+    "ok": "확인"
   },
   "welcome": {
     "title": "Zoo에 오신 것을 환영합니다",
     "description": "왼쪽 목록에서 채널을 선택하면 메시지를 주고받을 수 있습니다."
   },
   "messages": {
+    "mcpPostedBy": "{{app}} 앱에서 게시했습니다",
     "loadingOlder": "이전 메시지를 불러오는 중…",
     "typing": "{{names}} 님이 입력 중…",
     "typingSeparator": ", ",
@@ -242,6 +337,8 @@
     "joinToPost": "참여하고 글쓰기",
     "joinToPostDescription": "글을 쓰려면 채널에 참여해 주세요.",
     "new": "새 메시지",
+    "loadNewer": "더 새로운 메시지 불러오기",
+    "returnToLatest": "최신 메시지로 이동",
     "title": "메시지",
     "fetchError": "메시지를 불러오지 못했습니다",
     "deleteTitle": "메시지를 삭제하시겠습니까?",
@@ -320,6 +417,7 @@
     "open": "{{name}} 열기",
     "download": "{{name}} 다운로드",
     "downloadShort": "다운로드",
+    "share": "공유",
     "downloadError": "다운로드하지 못했습니다.",
     "previewSaveUnsupported": "이 파일은 앱에서 저장할 수 없습니다. 링크를 새 탭에서 열어 저장해 주세요.",
     "downloadSaved": "{{name}}(으)로 저장했습니다.",
@@ -343,11 +441,18 @@
     "documentSummary": "본문과 셀의 간단한 미리보기입니다. 서식과 배치는 원본과 다를 수 있습니다.",
     "previewLimit": "미리보기의 크기, 파일 수 또는 처리 시간 제한을 초과했습니다. 파일을 다운로드해 확인해 주세요.",
     "emptyPreview": "내용 없음",
+    "htmlRendered": "렌더링",
+    "htmlSource": "소스",
+    "htmlText": "텍스트",
+    "htmlFrameTitle": "HTML 렌더링 결과",
+    "htmlNotice": "스크립트, 양식, 링크, 외부 이미지·글꼴·스타일은 차단됩니다.",
     "containedFiles": "포함된 파일",
     "previousPage": "이전 페이지",
     "nextPage": "다음 페이지",
     "pageNumber": "페이지 번호",
     "pdfPages": "PDF 페이지 목록",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
     "pdfPage": "PDF {{page}}페이지",
     "mail": {
       "subject": "제목",
@@ -446,6 +551,7 @@
     "tabKitchen": "Emoji Kitchen",
     "emojiLoading": "이모지를 불러오는 중…",
     "recent": "최근 사용한 이모지",
+    "frequent": "자주 쓰는 이모지",
     "accountEmojiCategory": "계정",
     "skinTone": "피부색"
   },
@@ -458,6 +564,7 @@
   },
   "language": {
     "switch": "언어 전환",
+    "system": "기기 언어에 따름",
     "title": "언어"
   },
   "dates": {
@@ -477,6 +584,11 @@
     "collapse": "입력창 접기",
     "dragHandle": "입력창 손잡이를 위아래로 스와이프",
     "formatting": "서식",
+    "showFormatting": "서식 표시",
+    "hideFormatting": "서식 닫기",
+    "link": "링크",
+    "quote": "인용",
+    "inlineCode": "코드",
     "bold": "굵게",
     "italic": "기울임꼴",
     "strike": "취소선",
@@ -573,8 +685,6 @@
     "reload": "새로고침"
   },
   "offline": {
-    "syncing": "동기화 중…",
-    "syncError": "동기화하지 못했습니다",
     "bannerTitle": "오프라인입니다",
     "bannerDescription": "저장된 내용을 표시하고 있습니다. 연결이 복구될 때까지 보낼 수 없습니다.",
     "cached": "저장된 내용을 표시하고 있습니다",
@@ -585,7 +695,9 @@
     "userErrorTitle": "로그인한 사용자를 확인하지 못했습니다. 다시 시도해 주세요.",
     "persistenceErrorTitle": "이 기기에 메시지를 저장할 수 없습니다",
     "persistenceErrorDescription": "브라우저의 저장 공간을 확인해 주세요. 채팅 자체는 계속할 수 있습니다.",
-    "deleteFailed": "기기에 저장된 데이터를 삭제하지 못했습니다. 다음 실행 시 다시 시도합니다."
+    "deleteFailed": "기기에 저장된 데이터를 삭제하지 못했습니다. 다음 실행 시 다시 시도합니다.",
+    "syncing": "동기화 중…",
+    "syncError": "동기화하지 못했습니다"
   },
   "pwa": {
     "install": "Zoo 설치",
@@ -674,6 +786,28 @@
     "micFallbackToDefault": "선택한 마이크를 사용할 수 없어 기본 마이크로 전환했습니다",
     "speakerSwitchFailed": "스피커를 전환하지 못했습니다",
     "speakerUnsupported": "이 브라우저에서는 스피커를 선택할 수 없습니다",
+    "audioProcessingTitle": "음성 처리",
+    "denoiseLabel": "AI 노이즈 제거",
+    "denoiseOff": "끄기",
+    "denoiseRnnoise": "경량(RNNoise)",
+    "denoiseDescription": "키보드 소리나 에어컨 소리 같은 잡음을 제거합니다. 주변 사람의 말소리는 제거되지 않습니다.",
+    "denoiseUnavailable": "이 환경에서는 AI 노이즈 제거를 사용할 수 없습니다",
+    "denoiseDeepFilter": "고품질(DeepFilterNet3)",
+    "denoiseDeepFilterDescription": "고품질은 목소리가 더 자연스럽게 남지만 기기 부하가 크고, 처음에 약 10MB를 다운로드합니다.",
+    "denoiseDeepFilterLoading": "고품질 노이즈 제거를 준비하고 있습니다. 준비될 때까지는 경량으로 제거합니다",
+    "denoiseDeepFilterFallback": "고품질 노이즈 제거를 불러오지 못했습니다. 지금은 경량으로 제거하고 있습니다",
+    "denoiseDeepFilterOverloaded": "이 기기에서는 고품질 노이즈 제거가 무거워서 경량으로 전환했습니다",
+    "denoiseDeepFilterDownloading": "고품질 노이즈 제거를 다운로드하고 있습니다({{percent}}%). 끝날 때까지는 경량으로 제거합니다",
+    "denoiseDeepFilterDownloadingOnly": "고품질 노이즈 제거를 다운로드하고 있습니다({{percent}}%)",
+    "denoiseDeepFilterDownloadFailed": "고품질 노이즈 제거를 다운로드하지 못했습니다. 지금은 경량으로 제거하고 있습니다",
+    "denoiseDeepFilterRetry": "다시 다운로드",
+    "audioProcessingFailed": "음성 처리 변경을 반영하지 못했습니다. 지금은 변경 전 설정으로 통화 중입니다",
+    "audioProcessingUnconfirmed": "음성 처리 변경이 반영되었는지 확인하지 못했습니다. 반영되면 이 표시는 사라집니다",
+    "audioProcessingRetry": "다시 반영",
+    "noiseSuppressionLabel": "노이즈 억제(기본)",
+    "echoCancellationLabel": "에코 제거",
+    "autoGainControlLabel": "자동 음량 조절",
+    "audioProcessingHint": "음악이나 악기를 틀 때는 AI 노이즈 제거, 노이즈 억제, 자동 음량 조절을 끄면 소리가 자연스러워집니다. 스피커로 통화할 때는 에코 제거를 켜 두세요.",
     "defaultsDescription": "통화에 참여할 때 사용할 장치입니다. 통화 중에는 통화 바에서도 변경할 수 있습니다.",
     "diagMe": "나",
     "diagServer": "서버",
@@ -696,6 +830,26 @@
     "diagNo": "없음",
     "diagConnected": "연결됨",
     "diagDisconnected": "연결 안 됨",
+    "diagSendAudio": "음성 송신",
+    "diagSendCamera": "카메라 송신",
+    "diagSendScreen": "화면 송신",
+    "diagSendVideo": "영상 송신",
+    "diagSendNormal": "낮추지 않음",
+    "diagSendAudioCapped": "{{kbps}} kbps로 제한(음성 우선)",
+    "diagSendMedium": "화질을 낮춤",
+    "diagSendLow": "화질을 크게 낮춤",
+    "diagSendPaused": "중지함",
+    "diagSendScreenPaused": "프레임 수를 크게 낮춤",
+    "diagSendAudioOnly": "음성을 우선해 중지함",
+    "diagSendRequested": "상대의 요청으로 중지함",
+    "diagSendBrowser": "브라우저가 화질을 조정 중({{reason}})",
+    "diagSendBecause": "{{note}}({{reasons}})",
+    "diagReasonJoin": ", ",
+    "diagReasonLink": "회선",
+    "diagReasonCrowd": "인원",
+    "diagReasonCpu": "CPU 부하",
+    "diagReasonBandwidth": "대역폭",
+    "diagReasonOther": "기타",
     "qualityGood": "양호",
     "qualityFair": "다소 불안정",
     "qualityPoor": "불안정",
@@ -721,7 +875,49 @@
     "connectError": "통화에 연결하지 못했습니다",
     "disconnected": "통화가 끊어졌습니다",
     "micPermissionDenied": "마이크 사용이 거부되었습니다. 브라우저 설정에서 마이크 접근을 허용해 주세요.",
-    "micNotFound": "마이크를 찾을 수 없습니다."
+    "micNotFound": "마이크를 찾을 수 없습니다.",
+    "cameraLabel": "카메라",
+    "cameraFallback": "카메라 {{n}}",
+    "cameraOn": "카메라 켜기",
+    "cameraOff": "카메라 끄기",
+    "cameraPermissionDenied": "카메라 사용이 거부되었습니다. 브라우저 설정에서 카메라 접근을 허용하세요.",
+    "cameraNotFound": "카메라를 찾을 수 없습니다.",
+    "cameraFailed": "카메라를 시작할 수 없습니다.",
+    "cameraSwitchFailed": "카메라를 전환할 수 없습니다",
+    "cameraFellBack": "선택한 카메라를 찾을 수 없어 기본 카메라를 사용합니다",
+    "cameraSwitchDescription": "전면 카메라와 후면 카메라 전환",
+    "screenShareStart": "화면 공유",
+    "screenShareStop": "화면 공유 중지",
+    "screenShareFailed": "화면을 공유할 수 없습니다.",
+    "screenShareUnsupported": "이 앱에서는 화면을 공유할 수 없습니다",
+    "sharingScreen": "화면을 공유하고 있습니다",
+    "videoUnavailableSfu": "대규모 통화에서는 영상을 사용할 수 없습니다",
+    "stageTitle": "영상",
+    "showVideo": "영상 표시",
+    "hideVideo": "영상 숨기기",
+    "screenOf": "{{name}}의 화면",
+    "paneLabel": "통화",
+    "chatShow": "채팅 표시",
+    "chatHide": "채팅 숨기기",
+    "minimizePane": "통화 화면을 닫고 작게 표시",
+    "focusTile": "{{name}} 크게 보기",
+    "unfocusTile": "목록 보기로 돌아가기",
+    "fullscreen": "전체 화면으로 보기",
+    "exitFullscreen": "전체 화면 종료",
+    "screenShareStarted": "{{name}} 님이 화면 공유를 시작했습니다",
+    "openCallScreen": "통화 화면 열기",
+    "popOut": "새 창에서 열기",
+    "popIn": "원래 창으로 돌아가기",
+    "windowTitle": "통화 - {{name}}",
+    "more": "더 보기",
+    "moreBack": "목록으로 돌아가기",
+    "qualityMedium": "영상 화질을 낮춰서 보내고 있습니다",
+    "qualityLow": "영상 화질을 크게 낮춰서 보내고 있습니다",
+    "qualityPaused": "회선이 불안정한 상대에게는 카메라 영상을 멈췄습니다",
+    "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 프레임 속도로 계속하고 있습니다",
+    "qualityAudioOnly": "회선이 불안정하여 음성을 우선하고 영상을 멈췄습니다",
+    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈췄습니다",
+    "receivePaused": "수신이 따라가지 못해 이 사람의 카메라 영상을 멈췄습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -862,6 +1058,11 @@
       "disabled": "비활성"
     },
     "consentTitle": "App 접근 허용",
+    "mcpScopeChannels": "참여한 채널 목록 보기",
+    "mcpScopeRead": "참여한 채널의 메시지 읽기",
+    "mcpScopeWrite": "내 이름으로 게시 및 답장하기",
+    "mcpSelfReportedName": "클라이언트가 신고한 이름",
+    "mcpSelfReportedNameDescription": "게시 및 답장을 허용하면 해당 메시지 아래에 이 이름이 표시됩니다. Zoo는 클라이언트 제공자를 확인하지 않았습니다.",
     "consentDescription": "이 App이 회원님을 대신하여 수행할 수 있는 작업을 선택해 주세요.",
     "allow": "허용",
     "cancel": "취소",
@@ -1060,7 +1261,8 @@
     "bio": "자기소개",
     "editProfile": "프로필 편집",
     "originalProfile": "원본 프로필",
-    "post": "게시"
+    "post": "게시",
+    "loadError": "프로필을 불러오지 못했습니다"
   },
   "slackImport": {
     "tab": "Slack 가져오기",
@@ -1189,7 +1391,9 @@
     "aliases": "별칭(쉼표로 구분)",
     "uncategorized": "미분류",
     "serviceHint": "이모지 등록과 편집은 공용 관리 서비스에서 합니다.",
-    "manageService": "이모지 관리 서비스 열기"
+    "manageService": "이모지 관리 서비스 열기",
+    "sync": "이모지 동기화",
+    "syncing": "동기화 중…"
   },
   "appConsole": {
     "title": "App 관리",
@@ -1309,7 +1513,12 @@
       "link_domains": "링크를 펼칠 도메인",
       "link_domainsHelp": "link.shared를 받을 도메인을 한 줄에 하나씩 입력합니다.",
       "functions": "함수",
-      "functionsHelp": "함수 이름을 한 줄에 하나씩 입력합니다. functions:execute가 필요합니다."
+      "functionsHelp": "함수 이름을 한 줄에 하나씩 입력합니다. functions:execute가 필요합니다.",
+      "availability": "명령어를 사용할 수 있는 채널",
+      "availability_joined": "Bot이 참가한 채널",
+      "availability_joinedHelp": "Bot과 이용자가 모두 참가한 채널에서만 사용할 수 있습니다.",
+      "availability_workspace": "이용자가 볼 수 있는 모든 공개 채널",
+      "availability_workspaceHelp": "Bot이 참가하지 않은 공개 채널에서도 사용할 수 있습니다(게스트는 멤버인 채널만). 비공개 채널에서는 Bot을 초대해야 하며, 암호화 채널과 사람 사이의 DM·그룹 DM에서는 사용할 수 없습니다(Bot과의 DM에서는 사용할 수 있습니다). messages:read.addressed가 필요합니다. 관리자의 승인 화면에 경고가 표시됩니다."
     },
     "home": {
       "title": "App 홈",
@@ -1325,7 +1534,11 @@
       "stopped": "설정이 바뀌어 재승인될 때까지 중지됨",
       "waiting": "관리자의 승인을 기다리고 있습니다.",
       "consent": "내 접근 허용",
-      "consentHelp": "사용자 대리 작업에서 내가 허용한 권한을 취소합니다."
+      "consentHelp": "사용자 대리 작업에서 내가 허용한 권한을 취소합니다.",
+      "warnings": "이 설정에서는 Bot이 참가하지 않은 채널에서도 App이 동작합니다",
+      "warning_addressed": "messages:read.addressed: Bot이 참가하지 않았어도 공개 채널에서 Bot에 대한 멘션을 받습니다(메시지 본문 포함).",
+      "warning_workspaceCommands": "명령어를 사용할 수 있는 채널이 \"이용자가 볼 수 있는 모든 공개 채널\"입니다: Bot이 참가하지 않았어도 명령어, 단축키, 버튼 조작(입력한 문자 포함)을 받습니다. 비공개 채널에서는 Bot을 초대해야 합니다. 암호화 채널과 사람 사이의 DM·그룹 DM에서는 사용할 수 없습니다(Bot과의 DM에서는 사용할 수 있습니다).",
+      "warning_unjoined": "messages:write.unjoined: 이용자의 명령어·버튼 조작이나 멘션에 응답하여, Bot이 참가하지 않은 공개 채널에도 게시합니다(@channel·@here 알림도 보낼 수 있습니다). 멘션에 응답할 때는 그 멘션이 App에 처음 전달된 후 15분, 멘션 1건당 3건까지입니다. 명령어·바로 가기·버튼·폼 조작 1회로 게시 허가를 만들면, 그 채널에 400일 동안 횟수 제한 없이 게시할 수 있습니다(리마인더 등). 관리자는 모든 App에 대해 이 게시를 중지할 수 있습니다."
     },
     "deliveries": {
       "help": "최근 100건의 이벤트 전송입니다. 전송되지 않은 것은 다시 보낼 수 있습니다.",
@@ -1337,7 +1550,10 @@
       "versions": "설정 리비전",
       "versionsHelp": "App 설정을 변경한 이력입니다. 이전 리비전에서 바뀐 항목을 표시합니다.",
       "approved": "승인됨",
-      "audit": "감사 이력"
+      "audit": "감사 이력",
+      "posts": "Bot이 참가하지 않은 채널에 대한 게시 기록",
+      "postsHelp": "Bot이 참가하지 않은 채널에 대한 게시·편집·삭제와, 게시 허가의 생성·취소 기록입니다. 90일 후 삭제됩니다.",
+      "loadMore": "더 불러오기"
     },
     "manifest": {
       "help": "각 항목과 같은 설정을 JSON으로 편집합니다. ‘반영’으로 양식에 반영하고 화면 아래의 ‘저장’으로 저장합니다.",
@@ -1859,6 +2075,12 @@
     "empty": "사용 가능한 공개 채널이 없습니다.",
     "saved": "저장했습니다."
   },
+  "appPostingSettings": {
+    "title": "Bot이 참가하지 않은 채널에 대한 App 게시",
+    "description": "messages:write.unjoined를 승인한 App은 이용자의 조작이나 멘션에 응답하여 Bot이 참가하지 않은 공개 채널에도 게시할 수 있습니다. 끄면 모든 App의 이 게시를 중지합니다. Bot이 참가한 채널에 대한 게시와 이미 게시한 메시지의 삭제는 계속할 수 있습니다.",
+    "toggle": "App 게시 허용",
+    "saved": "저장했습니다."
+  },
   "androidUpdate": {
     "title": "앱 업데이트"
   },
@@ -2025,6 +2247,7 @@
       "after": "시작일",
       "before": "종료일",
       "reversed": "시작일은 종료일과 같거나 그 이전이어야 합니다.",
+      "apply": "적용",
       "reset": "조건 초기화",
       "me": "{{name}} (나)",
       "searchPeople": "이름으로 찾기",
@@ -2062,5 +2285,402 @@
     "unreadTooOld": "이전 안 읽은 메시지가 아직 범위 밖에 있습니다. 더 불러온 뒤 읽음으로 표시해 주세요.",
     "loadMore": "더 불러오기",
     "unreadChanged": "읽는 동안 새로운 안 읽은 메시지가 도착했습니다. 이 대화는 읽지 않은 상태로 다음으로 넘어가 주세요."
+  },
+  "android": {
+    "thread": {
+      "reopen": "다시 열기",
+      "settingsTitle": "스레드 설정",
+      "participantsTitle": "스레드 참여자",
+      "archivedNotice": "이 스레드는 보관되었습니다."
+    },
+    "channel": {
+      "unarchive": "보관 해제",
+      "editNameDescription": "이름과 설명 편집",
+      "notifyAllPosts": "모든 게시물",
+      "notifyMentionsOnly": "멘션만 알림",
+      "openSettings": "채널 설정 열기",
+      "create": "만들기",
+      "archivedNotice": "보관됨. 기록을 열람할 수 있습니다.",
+      "notifyAllPostsDetail": "일반 채널 게시물도 알림을 받습니다",
+      "notifyMentionsDetail": "나에 대한 답장과 반응도 알림을 받습니다",
+      "notifyMentionsOnlyDetail": "나를 명시적으로 멘션한 경우만 알림을 받습니다"
+    },
+    "settings": {
+      "profile": "프로필",
+      "editNameIcon": "이름·아이콘 편집",
+      "viewPublicPage": "공개 페이지 보기",
+      "receiveDmCalls": "DM 통화 받기",
+      "themeSystem": "기기 설정에 따름",
+      "openOsNotifications": "Android 알림 설정 열기",
+      "allowed": "허용",
+      "appNotifications": "앱 알림",
+      "enabled": "켜짐",
+      "permissionNeeded": "허용 필요",
+      "stopped": "꺼짐",
+      "swipeRecognized": "답장 제스처를 인식했습니다",
+      "swipeTry": "여기를 왼쪽으로 스와이프해 보세요"
+    },
+    "bubble": {
+      "self": "나",
+      "description": "입력 중인 내용이 실시간으로 표시됩니다"
+    },
+    "dm": {
+      "createTitle": "다이렉트 메시지 만들기",
+      "start": "시작"
+    },
+    "entry": {
+      "deleteConfirmTitle": "삭제할까요?",
+      "deleteDenied": "이 게시물을 삭제할 권한이 없습니다",
+      "deleteFailed": "삭제하지 못했습니다. 다시 시도할 수 있습니다",
+      "deleteOffline": "연결한 후 다시 시도하세요",
+      "operationDenied": "{{name}} 권한이 없습니다",
+      "operationFailed": "{{name}}에 실패했습니다",
+      "operationOffline": "{{name}}을(를) 변경하려면 연결하세요",
+      "operationSending": "{{name}} 반영 중…"
+    },
+    "members": {
+      "removeTitle": "채널에서 삭제",
+      "alreadyJoined": "참여함",
+      "cannotInvite": "초대 권한 없음"
+    },
+    "post": {
+      "title": "게시물",
+      "new": "새 게시물",
+      "placeholder": "지금 무엇을 하고 있나요?",
+      "selectPhotos": "사진 선택",
+      "photo": "사진",
+      "federate": "ActivityPub로 배포",
+      "moreActions": "기타 게시물 작업",
+      "open": "게시물 열기",
+      "visibility": {
+        "direct": "받는 사람 전용"
+      },
+      "openArticle": "기사 열기",
+      "previewFailed": "게시물을 불러오지 못했습니다",
+      "previewLoading": "게시물을 불러오는 중",
+      "previewUnavailable": "이 게시물은 표시할 수 없습니다",
+      "quoteComment": "댓글 추가",
+      "quoteRenote": "인용 리포스트",
+      "removeQuote": "인용 제거",
+      "openInBrowser": "브라우저에서 게시물 열기"
+    },
+    "profile": {
+      "title": "프로필",
+      "openOriginal": "공개 프로필 열기",
+      "posts": "게시물",
+      "noPosts": "표시할 게시물이 없습니다",
+      "unfollow": "팔로우 해제",
+      "cancelFollowRequest": "요청 취소",
+      "followBusy": "처리 중"
+    },
+    "signIn": {
+      "description": "브라우저에서 인증을 마치면 Zoo로 돌아옵니다.",
+      "openLoginPage": "로그인 화면 열기",
+      "connectionSettings": "연결 대상 설정",
+      "setUpConnection": "연결 대상 설정하기",
+      "serverUrl": "Zoo 서버 URL",
+      "clientId": "Android용 public client ID",
+      "viewDiagnostics": "진단 로그 보기",
+      "diagnosticsTitle": "로그인 진단 로그",
+      "diagnosticsCopied": "진단 로그를 복사했습니다",
+      "tryAnyway": "그래도 시도",
+      "browserHint": "브라우저에서 인증을 완료하면 Zoo로 돌아옵니다.",
+      "retryAutoLogin": "자동 로그인 다시 시도"
+    },
+    "channels": {
+      "addMenu": "채널 찾기·만들기",
+      "createDm": "DM 만들기"
+    },
+    "channelEditor": {
+      "name": "채널 이름",
+      "description": "설명",
+      "sensitive": "민감한 내용 포함",
+      "encryptionNeedsPrivate": "암호화를 사용하려면 채널을 비공개로 설정하세요.",
+      "publicRemovesEncryption": "공개로 전환하면 암호화가 해제됩니다.",
+      "saveFailed": "저장하지 못했습니다. 연결을 확인하고 다시 저장하세요."
+    },
+    "message": {
+      "actions": "메시지 작업",
+      "beforeEdit": "편집 전",
+      "restoreDraft": "초안으로 되돌리기",
+      "sending": "보내는 중",
+      "sent": "보냄",
+      "unconfirmed": "전송을 확인하지 못했습니다",
+      "deliveryUnknown": "전달되었는지 확인하지 못했습니다",
+      "recheckDelivery": "다시 확인",
+      "pendingNotSent": "연결할 수 없어 보류 중인 메시지를 보내지 않았습니다",
+      "retryAfterConnect": "연결된 후 다시 시도해 주세요",
+      "retryAfterReconnect": "다시 연결한 후 시도해 주세요"
+    },
+    "emoji": {
+      "customTab": "커스텀",
+      "pickFirst": "첫 번째 이모지 선택",
+      "pickCombination": "조합 선택",
+      "loading": "이모지를 불러오는 중",
+      "customLoadError": "커스텀 이모지를 불러오지 못했습니다",
+      "empty": "선택할 수 있는 이모지가 없습니다",
+      "kitchenLoadError": "조합을 불러오지 못했습니다"
+    },
+    "composer": {
+      "liveHint": "입력 중인 내용을 참여자에게 공유",
+      "shrink": "입력창 줄이기",
+      "grow": "입력창 넓히기",
+      "attach": "첨부",
+      "format": "서식",
+      "clearLive": "입력 지우기",
+      "formattingTitle": "텍스트 서식",
+      "codeSample": "코드",
+      "quoteSample": "인용",
+      "overLimit_one": "{{count}}자 초과",
+      "overLimit_other": "{{count}}자 초과",
+      "remaining_one": "{{count}}자 남음",
+      "remaining_other": "{{count}}자 남음",
+      "sendDraftFirst": "편집 중인 초안을 먼저 보내세요"
+    },
+    "call": {
+      "minimize": "통화 화면 숨기기",
+      "pictureInPicture": "통화를 작은 창으로 표시",
+      "end": "통화 종료"
+    },
+    "notifications": {
+      "accountChanged": "이 알림을 받았을 때의 로그인 정보가 바뀌었습니다. 알림 목록을 확인하세요",
+      "followAccepted": "승인됨",
+      "followRejected": "거부됨",
+      "followRetry": "다시 시도할 수 있습니다",
+      "olderLoadError": "이전 알림을 불러오지 못했습니다"
+    },
+    "media": {
+      "playVideo": "동영상 재생",
+      "video": "동영상",
+      "previewFailed": "미리보기를 표시할 수 없습니다"
+    },
+    "login": {
+      "issuerHttps": "인증처는 HTTPS로 지정해 주세요",
+      "issuerUrlHttps": "인증처는 HTTPS issuer URL로 지정해 주세요",
+      "serverHttps": "서버에는 HTTPS origin URL을 지정해 주세요",
+      "clientRequired": "Public client ID를 지정해 주세요",
+      "discoveryFailed": "인증처 설정을 가져올 수 없습니다 (HTTP {{status}})",
+      "issuerMismatch": "issuer가 일치하지 않습니다",
+      "refreshUnreachable": "인증처에 연결할 수 없습니다. 통신 상태를 확인하고 다시 시도해 주세요.",
+      "refreshUnconfirmed": "토큰 갱신 결과를 확인할 수 없었습니다. 다시 로그인해 주세요.",
+      "noAccessToken": "인증 서버에서 토큰을 가져올 수 없었습니다. 다시 로그인해 주세요",
+      "step": {
+        "discovery": "인증처 설정 가져오기",
+        "token": "토큰 가져오기"
+      },
+      "invalidResponse": "{{stage}}에 실패했습니다 (HTTP {{status}}). 인증 서버의 응답을 확인해 주세요",
+      "stepFailed": "{{stage}}에 실패했습니다 ({{details}}). {{hint}}",
+      "oauthHint": {
+        "unauthorizedClient": "AuthZ에서 Public client의 인가 코드와 refresh_token 인증을 허용해 주세요",
+        "invalidTarget": "Resource / audience와 AuthZ의 API 설정, 클라이언트 연결을 확인해 주세요",
+        "invalidScope": "openid profile offline_access 사용이 허용되어 있는지 확인해 주세요",
+        "invalidClient": "Client ID와 클라이언트가 유효한 Public client인지 확인해 주세요",
+        "accessDenied": "브라우저에서 로그인이 거부되었습니다. 다시 로그인해 주세요",
+        "invalidGrant": "인증 정보가 유효하지 않거나 만료되었습니다. 다시 로그인해 주세요",
+        "checkServer": "인증 서버 설정을 확인해 주세요"
+      },
+      "wifiSignIn": "Wi-Fi 로그인이 필요합니다. Android의 Wi-Fi 설정에서 연결을 완료한 뒤 다시 시도해 주세요.",
+      "network": {
+        "dns": "연결 대상의 이름을 확인할 수 없습니다. Wi-Fi 연결 상태를 확인해 주세요.",
+        "certificate": "연결 대상의 인증서를 확인할 수 없습니다. 기기의 날짜와 시간, Wi-Fi 연결 상태를 확인해 주세요.",
+        "timeout": "연결 대상이 시간 내에 응답하지 않았습니다. 네트워크를 바꾸거나 다시 시도해 주세요.",
+        "connection": "연결 대상에 연결할 수 없습니다. Wi-Fi 연결 상태를 확인해 주세요."
+      },
+      "reauth": {
+        "noAuthorizationEndpoint": "이 IdP는 인가 코드 흐름을 지원하지 않습니다",
+        "browserUnavailable": "브라우저를 열 수 없습니다",
+        "timeout": "인증이 시간 내에 끝나지 않았습니다",
+        "cancelled": "인증이 취소되었습니다",
+        "noTokenEndpoint": "토큰 엔드포인트가 없습니다",
+        "invalidCallback": "인증 콜백을 확인할 수 없었습니다",
+        "callbackVerificationFailed": "브라우저에서 인증 콜백을 검증할 수 없었습니다",
+        "noIdToken": "ID 토큰을 받을 수 없었습니다 (HTTP {{status}})"
+      },
+      "store": {
+        "changed": "저장한 인증 정보가 변경되었습니다. 자동 로그인을 다시 시도해 주세요",
+        "superseded": "다른 로그인이 시작되었습니다. 로그인 화면에서 다시 해 주세요",
+        "removeOldFailed": "갱신 전 인증 정보를 삭제할 수 없었습니다. 기기의 여유 공간을 확인해 주세요",
+        "saveFailed": "인증 정보를 저장할 수 없었습니다. 기기의 여유 공간과 잠금 설정을 확인해 주세요",
+        "removeFailed": "저장한 인증 정보를 삭제할 수 없었습니다. 기기의 여유 공간과 잠금 설정을 확인해 주세요"
+      },
+      "failedGeneric": "로그인할 수 없습니다. 연결 대상과 네트워크를 확인해 주세요.",
+      "sessionExpired": "인증 정보의 유효 기간이 만료되었습니다. 다시 로그인해 주세요.",
+      "autoLoginFailed": "자동 로그인할 수 없었습니다. 네트워크를 확인하고 다시 시도해 주세요.",
+      "zooApiFailed": "Zoo에 연결할 수 없습니다 (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "브라우저에서 돌아오는 중",
+        "configuration": "연결 설정 확인",
+        "exchange": "인증 결과 교환 및 검증",
+        "network": "네트워크 확인",
+        "openBrowser": "브라우저 실행",
+        "restore": "저장된 인증 갱신",
+        "savedSession": "저장된 세션 불러오기",
+        "session": "앱 세션 초기화",
+        "zooApi": "Zoo API에 연결"
+      },
+      "accountMismatch": "저장한 계정과 일치하지 않습니다. 다시 로그인해 주세요.",
+      "zooApiUnreachable": "Zoo API와 통신하지 못했습니다.",
+      "userResponseNotJson": "사용자 정보 응답이 JSON 객체가 아닙니다.",
+      "userResponseMissingId": "사용자 정보 응답에 ID가 없습니다."
+    },
+    "encryption": {
+      "preparing": "이 기기의 암호화를 준비하고 있습니다",
+      "saveRecoveryKey": "복구 키를 안전한 곳에 기록해 두세요",
+      "recoveryKeyNoted": "키를 기록함",
+      "recoveryKeySaved": "저장됨",
+      "passkeyAdded": "패스키 추가됨",
+      "continueSetup": "초기 설정 계속하기",
+      "setUp": "암호화 설정",
+      "uploadBackup": "키 백업",
+      "restoreBackup": "키 백업 복원",
+      "operationFailed": "암호화 작업을 완료할 수 없었습니다",
+      "reload": "상태 다시 불러오기",
+      "revocation": {
+        "noteLine": "{{name}}: {{reasons}}",
+        "reasonSeparator": ", ",
+        "deviceLine": "{{name}} ({{id}})"
+      },
+      "deviceName": "기기 이름"
+    },
+    "update": {
+      "installing": "{{version}}을(를) 설치하고 있습니다",
+      "installed": "{{version}}(으)로 업데이트했습니다",
+      "notChecked": "아직 업데이트를 확인하지 않았습니다",
+      "previousUntranslated": "이전 확인 결과를 번역할 수 없습니다: {{detail}}",
+      "releaseOnly": "자동 업데이트는 서명된 release 빌드에서 사용할 수 있습니다",
+      "shizukuRequired": "Shizuku를 실행하고 Zoo의 사용을 허용해 주세요",
+      "checking": "main 업데이트를 확인하고 있습니다",
+      "upToDate": "최신 버전입니다 ({{version}})",
+      "downloading": "{{version}}을(를) 다운로드하고 있습니다",
+      "apkHttpError": "APK를 가져올 수 없습니다 (HTTP {{status}})",
+      "apkSizeMismatch": "APK 크기가 일치하지 않습니다",
+      "apkChecksumMismatch": "APK 체크섬이 일치하지 않습니다",
+      "apkUnreadable": "APK를 분석할 수 없습니다",
+      "failed": "업데이트하지 못했습니다: {{reason}}",
+      "channelMismatch": "업데이트 채널이 일치하지 않습니다",
+      "sourceMismatch": "업데이트 출처가 일치하지 않습니다",
+      "otherApp": "다른 앱의 APK입니다",
+      "versionMismatch": "APK 버전이 일치하지 않습니다",
+      "signerMismatch": "서명 키가 일치하지 않습니다. 현재 앱과 같은 키로 서명된 업데이트가 필요합니다",
+      "feedHttpError": "업데이트 정보를 가져올 수 없습니다 (HTTP {{status}})",
+      "feedTooLarge": "업데이트 정보가 너무 큽니다",
+      "noResultFromShizuku": "Shizuku 설치 프로그램에서 결과를 받지 못했습니다. Shizuku를 다시 시작한 뒤 다시 시도해 주세요",
+      "installerMismatch": "Shizuku 설치 프로그램의 연결 대상이 일치하지 않습니다: {{descriptor}}",
+      "shizukuDisconnected": "Shizuku와의 연결이 끊어졌습니다",
+      "installerConnectFailed": "Shizuku 설치 프로그램에 연결하지 못했습니다. Shizuku를 다시 시작한 뒤 다시 시도해 주세요",
+      "installFailed": "설치하지 못했습니다: {{detail}}",
+      "permissionDenied": "Shizuku 사용이 허용되지 않았습니다",
+      "version": "버전 {{version}}",
+      "description": "자동 업데이트는 Wi-Fi 등 데이터 요금이 부과되지 않는 연결에서 확인합니다. 설치가 끝나면 Zoo가 다시 열립니다.",
+      "shizukuGranted": "Shizuku 사용 허용됨",
+      "debugBuild": "자동 업데이트는 서명된 배포 버전에서 사용할 수 있습니다.",
+      "grantShizuku": "Shizuku 사용 허용",
+      "startShizukuFirst": "Shizuku 서비스를 실행한 뒤 허용해 주세요",
+      "shizukuGuide": "Shizuku 설치 방법",
+      "browserFailed": "브라우저를 열지 못했습니다",
+      "autoUpdate": "자동 업데이트",
+      "checkNow": "지금 업데이트 확인",
+      "downloadLatest": "최신 APK 다운로드",
+      "feedFailed": "업데이트 정보를 가져오지 못했습니다",
+      "manualInstall": "Shizuku를 사용하지 않는 경우 APK를 다운로드해 열고 직접 설치해 주세요.",
+      "shizukuPermissionNeeded": "Shizuku 사용 허용이 필요합니다",
+      "shizukuStopped": "Shizuku 서비스가 중지되어 있습니다"
+    },
+    "attachments": {
+      "descriptionOf": "이미지 설명 · {{name}}",
+      "editDescription": "{{name}} 설명 편집",
+      "file": "첨부 파일",
+      "markSensitive": "{{name}}을(를) 민감한 콘텐츠로 지정",
+      "unmarkSensitive": "{{name}}의 민감한 콘텐츠 지정 해제",
+      "removeNamed": "{{name}}을(를) 첨부에서 제거",
+      "retryUpload": "{{name}} 업로드 다시 시도"
+    },
+    "common": {
+      "done": "완료"
+    },
+    "home": {
+      "previousView": "이전 표시"
+    },
+    "leave": {
+      "channelDescription": "‘{{name}}’이(가) 참여 중인 목록에서 제외됩니다.",
+      "channelTitle": "채널 나가기",
+      "confirm": "나가기",
+      "threadDescription": "이 스레드의 알림을 끕니다. 채널에는 계속 참여합니다.",
+      "threadTitle": "스레드 나가기"
+    },
+    "navigationCache": {
+      "clear": "화면 전환 캐시 지우기",
+      "clearDetail": "홈과 이전에 연 화면의 저장 내용",
+      "cleared": "화면 전환 캐시를 지웠습니다",
+      "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 불러옵니다."
+    },
+    "search": {
+      "clear": "검색 지우기"
+    },
+    "share": {
+      "imageCount_one": "이미지 {{count}}개",
+      "imageCount_other": "이미지 {{count}}개",
+      "imageNumber": "이미지 {{number}}",
+      "noMatches": "공유할 대상을 찾을 수 없습니다",
+      "openDraft": "초안 열기",
+      "openFailed": "공유된 내용을 열지 못했습니다",
+      "scopeDirect": "DM",
+      "search": "공유 대상 검색",
+      "title": "공유 대상",
+      "destinationUnverified": "공유 대상을 확인할 수 없었습니다. 다시 시도해 주세요",
+      "destinationUnavailable": "이 공유 대상은 사용할 수 없습니다"
+    },
+    "notificationChannel": {
+      "mentions": "멘션",
+      "replies": "답글",
+      "directMessages": "다이렉트 메시지",
+      "channelMessages": "채널 메시지",
+      "reactions": "반응"
+    }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "실험 중인 기능을 이 기기와 계정에서 먼저 사용해 볼 수 있습니다. 실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
+    "empty": "지금 사용해 볼 수 있는 기능이 없습니다.",
+    "features": {
+      "messageTranslation": {
+        "name": "메시지 번역",
+        "description": "메시지와 보내기 전의 초안을 PLaMo 3 Translate로 번역합니다. 본문은 번역을 위해 Zoo 서버로 전송됩니다. 암호화된 채널에서는 사용할 수 없습니다."
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "번역",
+    "translating": "번역 중…",
+    "showOriginal": "원문 보기",
+    "showTranslation": "번역 보기",
+    "suggest": "번역하기",
+    "attribution": "PLaMo 3 Translate로 번역함",
+    "translateDraft": "초안 번역",
+    "translateDraftTo": "번역할 언어",
+    "targetWithForm": "{{language}}({{form}})",
+    "undo": "번역 되돌리기",
+    "targets": {
+      "ja": "일본어",
+      "en": "영어",
+      "zh-hans": "중국어(간체)",
+      "zh-hant": "중국어(번체)",
+      "ko": "한국어"
+    },
+    "forms": {
+      "polite": "경어체",
+      "plain": "평서체"
+    },
+    "errors": {
+      "encrypted": "암호화된 채널의 메시지는 번역할 수 없습니다.",
+      "tooLong": "너무 길어서 번역할 수 없습니다. 4,000자 이내로 줄여 주세요.",
+      "busy": "번역 요청이 많습니다. 잠시 후 다시 시도해 주세요.",
+      "unavailable": "지금은 번역을 사용할 수 없습니다.",
+      "failed": "번역하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+      "incomplete": "번역을 끝까지 완성하지 못했습니다. 본문이 길면 줄인 뒤 다시 시도해 주세요.",
+      "messageIncomplete": "이 메시지를 끝까지 번역하지 못했습니다.",
+      "messageTooLong": "이 메시지는 너무 길어서 번역할 수 없습니다.",
+      "draftChanged": "번역하는 동안 초안이 바뀌어 바꾸지 않았습니다."
+    }
   }
 }

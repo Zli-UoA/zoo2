@@ -148,7 +148,7 @@ final class LinkedMessageSync {
         let version = sync?.channelVersion(channelID)
         try self.check(version: version)
         do {
-            let request = try await api.request("api/shapes/messages", query: state.query.merging(["channel_id": channelID]) { _, new in new })
+            let request = try await api.request("api/shapes/messages", query: state.fullReplicaQuery.merging(["channel_id": channelID]) { _, new in new })
             let (data, response) = try await api.transport.send(request, timeout: .seconds(10))
             try self.check(version: version)
             try state.apply(data, response: response, onEncrypted: { self.demand?.recordEncryption() })
@@ -174,7 +174,7 @@ final class LinkedMessageSync {
         for await id in demand.stream {
             try check(version: version)
             guard demand.ids.contains(id) else { continue }
-            var query = state.query
+            var query = state.fullReplicaQuery
             query["live"] = nil; query["cursor"] = nil
             query["channel_id"] = channelID
             query["subset__where"] = "id = $1"
@@ -199,7 +199,7 @@ final class LinkedMessageSync {
         var sseFailures = 0
         while !Task.isCancelled {
             try check(version: version)
-            var query = state.query
+            var query = state.fullReplicaQuery
             query["channel_id"] = channelID
             let useSSE = sseFailures < 3 && state.shape.isLive
             let started = ContinuousClock.now

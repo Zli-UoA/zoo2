@@ -46,6 +46,12 @@ struct RootView: View {
                     Text(PreviewTestControl.shared.openedURL ?? "リンク未選択")
                         .accessibilityIdentifier("preview-opened-url")
                 }
+                if ProcessInfo.processInfo.arguments.contains("--uitesting-app-actions") {
+                    Text(PreviewTestControl.shared.invocations.last ?? "操作なし")
+                        .font(.caption2).accessibilityIdentifier("preview-last-invocation")
+                    Text(String(PreviewTestControl.shared.invocations.count)).font(.caption2)
+                        .accessibilityIdentifier("preview-invocation-count")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--uitesting-paged-history") {
                     Button("取得を再開") { PreviewTestControl.releaseHistory() }
                         .disabled(!PreviewTestControl.shared.waitingForHistory)

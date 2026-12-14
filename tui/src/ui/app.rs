@@ -15,6 +15,7 @@ use zoo2_client_core::{
     poll::PollGate,
 };
 
+use super::compose_format;
 use super::e2ee_chat::{
     self, ChannelEncryption, CreateForm, CreateKind, Decryptions, RowKey, Shown,
 };
@@ -35,6 +36,7 @@ use crate::{
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
+const EMOJI_CATALOG_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const ENCRYPTED_PLACEHOLDER: &str = "🔒 暗号化されたメッセージ";
 /// `on_tick` の間隔。`ui::run` の interval と合わせる。
 pub const TICK: Duration = Duration::from_millis(500);
@@ -75,9 +77,10 @@ pub enum AppEvent {
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
     AccountProfiles(zoo2_client_core::store::AccountProfiles),
+    /// 取得できた分だけ入れ替える（標準辞書とカスタム一覧は独立して更新する）。
     EmojiCatalog {
-        shortcodes: HashMap<String, String>,
-        custom: HashSet<String>,
+        shortcodes: Option<HashMap<String, String>>,
+        custom: Option<HashSet<String>>,
     },
     /// 送信に失敗した本文を、送り先と一緒に入力欄へ戻すか、戻せないときは保存しておく。
     RestoreDraft {
@@ -125,6 +128,14 @@ pub enum AppEvent {
     },
     ReadStatesPollFinished,
     EmojiPollFinished,
+    /// カスタム絵文字の確認が終わった。`etag` は次回の `If-None-Match` に使う。
+    EmojiCatalogChecked {
+        etag: Option<String>,
+        /// カスタム一覧の確認に成功した。標準辞書が失敗しても、一覧とETagは保存する。
+        custom_ok: bool,
+        /// カスタム一覧と標準辞書の両方に成功した。失敗なら1分後に再試行する。
+        ok: bool,
+    },
     TypingPollFinished,
     /// GitHub Releases に新しい版がある。
     UpdateAvailable(String),
@@ -205,6 +216,46 @@ pub enum SidebarItem {
     MoreThreads {
         archived: bool,
     },
+}
+
+/// キャレットを `cursor` に、選択があれば起点からキャレットまでを選択した状態にする。
+fn restore_cursor(
+    composer: &mut TextArea<'static>,
+    cursor: (usize, usize),
+    selection: Option<((usize, usize), (usize, usize))>,
+) {
+    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+        composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+    };
+    composer.cancel_selection();
+    match selection {
+        Some((anchor, caret)) => {
+            jump(composer, anchor);
+            composer.start_selection();
+            jump(composer, caret);
+        }
+        None => jump(composer, cursor),
+    }
+}
+
+/// 書式を当てる前の入力欄の状態。
+#[derive(Clone)]
+struct FormatUndo {
+    before: Vec<String>,
+    cursor: (usize, usize),
+    /// 選択の起点とキャレット（逆向きの選択を戻せるように、向きを持つ）。
+    selection: Option<((usize, usize), (usize, usize))>,
+    /// 切り取り・コピーした文字列（`Ctrl+Y` で貼る）。
+    yank: String,
+    /// 適用した書式。
+    format: compose_format::Format,
+    /// その適用が記号を付けた（外したのではない）か。
+    added: bool,
+    /// 適用後の本文。そのあとに書き足していなければ、戻せる。
+    after: Vec<String>,
+    /// 適用後のキャレットと選択（やり直したあとに戻す）。
+    after_cursor: (usize, usize),
+    after_selection: Option<((usize, usize), (usize, usize))>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +362,14 @@ pub struct App {
     /// 既読はここまでしか進めない。
     pub newest_shown: Option<(String, String)>,
     pub composer: TextArea<'static>,
+    /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
+    pub format_bar: bool,
+    /// 入力欄の表示の先頭の行と、左端の桁（キャレットが見えるように送る）。
+    pub composer_scroll: (usize, usize),
+    /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
+    format_undo: Option<FormatUndo>,
+    /// 書式を `Ctrl+U` で戻した直後の状態。`Ctrl+R` で 1 操作でやり直し、選択と次の `Ctrl+U` も復元する。
+    format_redo: Option<FormatUndo>,
     pub target: Target,
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
@@ -350,6 +409,15 @@ pub struct App {
     terminal_active: bool,
     read_poll: PollGate,
     emoji_poll: PollGate,
+    /// カスタム絵文字は変わらない前提で、24時間に1回だけ ETag で再検証する（失敗時は1分後）。
+    emoji_catalog_next: Option<Instant>,
+    emoji_catalog_running: bool,
+    emoji_etag: Option<String>,
+    emoji_shortcodes: HashMap<String, String>,
+    emoji_custom: HashSet<String>,
+    emoji_checked_at: i64,
+    /// 一覧の保存先。テストでは `None`（保存しない）。
+    emoji_cache: Option<std::path::PathBuf>,
     typing_poll: PollGate,
     /// 本文のアプリ内リンクの、リンク先の取得。
     pub links: LinkedCache,
@@ -436,6 +504,10 @@ impl App {
             thread: None,
             newest_shown: None,
             composer: new_composer(),
+            format_bar: false,
+            composer_scroll: (0, 0),
+            format_undo: None,
+            format_redo: None,
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
@@ -459,6 +531,13 @@ impl App {
             terminal_active: true,
             read_poll: PollGate::new(Duration::from_secs(10), Duration::from_secs(10)),
             emoji_poll: PollGate::new(Duration::from_secs(60), Duration::from_secs(60)),
+            emoji_catalog_next: None,
+            emoji_catalog_running: false,
+            emoji_etag: None,
+            emoji_shortcodes: HashMap::new(),
+            emoji_custom: HashSet::new(),
+            emoji_checked_at: 0,
+            emoji_cache: None,
             typing_poll: PollGate::new(Duration::from_millis(1500), Duration::from_secs(5)),
             decryptions: Decryptions::default(),
             recipients: HashMap::new(),
@@ -970,7 +1049,16 @@ impl App {
                 self.refresh_threads();
             }
             AppEvent::EmojiCatalog { shortcodes, custom } => {
-                crate::mfm::set_emoji_catalog(shortcodes, custom)
+                if let Some(shortcodes) = shortcodes {
+                    self.emoji_shortcodes = shortcodes;
+                }
+                if let Some(custom) = custom {
+                    self.emoji_custom = custom;
+                }
+                crate::mfm::set_emoji_catalog(
+                    self.emoji_shortcodes.clone(),
+                    self.emoji_custom.clone(),
+                );
             }
             AppEvent::NotificationLevelFinished {
                 channel_id,
@@ -1030,7 +1118,7 @@ impl App {
                 // 入力欄に書きかけの本文があるか別のチャンネルにいるときは、上書きせずに取っておく。
                 if self.current.as_deref() == Some(channel_id.as_str()) && self.composer.is_empty()
                 {
-                    self.composer = composer_with(&content);
+                    self.replace_composer(composer_with(&content));
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
                 } else {
@@ -1048,6 +1136,29 @@ impl App {
             }
             AppEvent::ReadStatesPollFinished => self.read_poll.finish(Instant::now(), true),
             AppEvent::EmojiPollFinished => self.emoji_poll.finish(Instant::now(), true),
+            AppEvent::EmojiCatalogChecked {
+                etag,
+                custom_ok,
+                ok,
+            } => {
+                self.emoji_catalog_running = false;
+                if custom_ok {
+                    self.emoji_etag = etag.or(self.emoji_etag.take());
+                    // 標準辞書が失敗した確認は「確認済み」にしない（再起動後すぐ取り直す）。
+                    if ok {
+                        self.emoji_checked_at = jiff::Timestamp::now().as_second();
+                    }
+                    self.save_emoji_catalog();
+                }
+                self.emoji_catalog_next = Some(
+                    Instant::now()
+                        + if ok {
+                            EMOJI_CATALOG_INTERVAL
+                        } else {
+                            Duration::from_secs(60)
+                        },
+                );
+            }
             AppEvent::PinsVersion(version) => self.pin_version = version,
             AppEvent::TypingPollFinished => self.typing_poll.finish(
                 Instant::now(),
@@ -1173,12 +1284,10 @@ impl App {
             tokio::spawn(async move {
                 let profiles = api.account_profiles().await.unwrap_or_default();
                 let _ = tx.send(AppEvent::AccountProfiles(profiles));
-                if let Ok((shortcodes, custom)) = api.emoji_catalog().await {
-                    let _ = tx.send(AppEvent::EmojiCatalog { shortcodes, custom });
-                }
                 let _ = tx.send(AppEvent::EmojiPollFinished);
             });
         }
+        self.poll_emoji_catalog(false);
         if self
             .notice
             .as_ref()
@@ -1598,6 +1707,84 @@ impl App {
         });
     }
 
+    /// 前回の一覧・ETag・確認時刻を端末から復元する。期限内なら起動直後の取得を省く。
+    pub fn restore_emoji_catalog(&mut self, path: std::path::PathBuf) {
+        if let Some(saved) = super::emoji_cache::load(&path, &self.api_base_url, &self.me.id) {
+            self.emoji_custom = super::emoji_cache::custom_set(&saved);
+            self.emoji_shortcodes = saved.shortcodes;
+            self.emoji_etag = saved.etag;
+            self.emoji_checked_at = saved.checked_at;
+            crate::mfm::set_emoji_catalog(self.emoji_shortcodes.clone(), self.emoji_custom.clone());
+            let elapsed = (jiff::Timestamp::now().as_second() - saved.checked_at).max(0) as u64;
+            if let Some(remaining) =
+                EMOJI_CATALOG_INTERVAL.checked_sub(Duration::from_secs(elapsed))
+                && !remaining.is_zero()
+            {
+                self.emoji_catalog_next = Some(Instant::now() + remaining);
+            }
+        }
+        self.emoji_cache = Some(path);
+    }
+
+    fn save_emoji_catalog(&self) {
+        if let Some(path) = &self.emoji_cache {
+            super::emoji_cache::save(
+                path,
+                &super::emoji_cache::Snapshot {
+                    server: self.api_base_url.clone(),
+                    user: self.me.id.clone(),
+                    etag: self.emoji_etag.clone(),
+                    checked_at: self.emoji_checked_at,
+                    custom: self.emoji_custom.iter().cloned().collect(),
+                    shortcodes: self.emoji_shortcodes.clone(),
+                },
+            );
+        }
+    }
+
+    /// カスタム絵文字の一覧を、ETag で再検証する。`force` は手動の同期（Y）で、共有カタログの
+    /// 再検証も依頼し、期限を待たない。進行中の取得には重ねない。
+    fn poll_emoji_catalog(&mut self, force: bool) {
+        let due = self
+            .emoji_catalog_next
+            .is_none_or(|next| Instant::now() >= next);
+        if self.emoji_catalog_running || !(force || (self.terminal_active && due)) {
+            return;
+        }
+        self.emoji_catalog_running = true;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let etag = self.emoji_etag.clone();
+        tokio::spawn(async move {
+            if force && api.sync_emojis().await.is_err() {
+                let _ = tx.send(AppEvent::EmojiCatalogChecked {
+                    etag: None,
+                    custom_ok: false,
+                    ok: false,
+                });
+                return;
+            }
+            // カスタム一覧のETagが同じでも、標準辞書は独立して取り直す（失敗は1分後に再試行）。
+            let custom = api.emoji_names_if_changed(etag.as_deref()).await;
+            let shortcodes = api.emoji_shortcodes().await;
+            let custom_ok = custom.is_ok();
+            let ok = custom_ok && shortcodes.is_ok();
+            let (names, etag) = match custom {
+                Ok(Some((names, etag))) => (Some(names), etag),
+                _ => (None, None),
+            };
+            let _ = tx.send(AppEvent::EmojiCatalog {
+                shortcodes: shortcodes.ok(),
+                custom: names,
+            });
+            let _ = tx.send(AppEvent::EmojiCatalogChecked {
+                etag,
+                custom_ok,
+                ok,
+            });
+        });
+    }
+
     pub fn on_terminal_event(&mut self, event: Event) {
         if matches!(event, Event::FocusLost | Event::FocusGained) {
             self.terminal_active = matches!(event, Event::FocusGained);
@@ -1759,6 +1946,10 @@ impl App {
             KeyCode::Char('J') => self.join_or_leave(true),
             KeyCode::Char('L') => self.join_or_leave(false),
             KeyCode::Char('N') => self.cycle_notification_level(),
+            KeyCode::Char('Y') => {
+                self.poll_emoji_catalog(true);
+                self.notify("絵文字を同期しています");
+            }
             KeyCode::Char('/') => self.mode = Mode::Search(String::new()),
             KeyCode::Char('S') => self.mode = Mode::GlobalSearch,
             KeyCode::Char('R') => self.restore_failed_draft(),
@@ -1874,7 +2065,76 @@ impl App {
     }
 
     fn on_insert_key(&mut self, key: KeyEvent) {
+        if self.format_bar {
+            // ツールバーを開いている間は、書式のキーか閉じるキーだけを受ける。
+            self.format_bar = false;
+            if let KeyCode::Char(c) = key.code
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && let Some(format) = compose_format::Format::from_key(c)
+            {
+                self.apply_format(format);
+                self.touch_typing();
+            }
+            return;
+        }
         match key.code {
+            KeyCode::Char('u')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self
+                        .format_undo
+                        .as_ref()
+                        .is_some_and(|undo| undo.after == self.composer.lines()) =>
+            {
+                // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
+                let undo = self.format_undo.take().expect("checked above");
+                self.format_redo = Some(undo.clone());
+                for _ in 0..2 {
+                    if self.composer.lines() == undo.before.as_slice() {
+                        break;
+                    }
+                    self.composer.undo();
+                }
+                if self.composer.lines() == undo.before.as_slice() {
+                    restore_cursor(&mut self.composer, undo.cursor, undo.selection);
+                } else {
+                    self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
+                }
+                self.composer.set_yank_text(undo.yank);
+            }
+            KeyCode::Char('r')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self
+                        .format_redo
+                        .as_ref()
+                        .is_some_and(|redo| redo.before == self.composer.lines()) =>
+            {
+                // 書式のやり直しも 1 回で行う（履歴では、削除と挿入の 2 回に分かれている）。
+                let redo = self.format_redo.take().expect("checked above");
+                for _ in 0..2 {
+                    if self.composer.lines() == redo.after.as_slice() {
+                        break;
+                    }
+                    self.composer.redo();
+                }
+                if self.composer.lines() == redo.after.as_slice() {
+                    // 履歴のやり直しは選択を解除するので、適用直後のキャレットと選択を戻す。
+                    restore_cursor(&mut self.composer, redo.after_cursor, redo.after_selection);
+                } else {
+                    self.composer = composer_with_lines(
+                        redo.after.clone(),
+                        redo.after_cursor,
+                        redo.after_selection,
+                    );
+                }
+                self.composer.set_yank_text(redo.yank.clone());
+                // もう一度 `Ctrl+U` で、1 回で戻せるようにする。
+                self.format_undo = Some(redo);
+            }
+            KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.format_bar = true;
+            }
             KeyCode::Esc => self.mode = Mode::Normal,
             KeyCode::Enter
                 if !key
@@ -1892,6 +2152,140 @@ impl App {
                 }
             }
         }
+        // 本文が変わったら、戻す情報は捨てる（移動だけなら残す）。
+        if self
+            .format_undo
+            .as_ref()
+            .is_some_and(|undo| undo.after != self.composer.lines())
+        {
+            self.format_undo = None;
+        }
+        // 戻した状態から本文が変わったら、やり直しの情報は捨てる。
+        if self
+            .format_redo
+            .as_ref()
+            .is_some_and(|redo| redo.before != self.composer.lines())
+        {
+            self.format_redo = None;
+        }
+    }
+
+    /// 入力欄の選択範囲（なければキャレット位置、引用は行）に書式を当てる。
+    fn apply_format(&mut self, format: compose_format::Format) {
+        let lines = self.composer.lines();
+        let offset = |(row, col): (usize, usize)| {
+            lines[..row.min(lines.len())]
+                .iter()
+                .map(|line| line.chars().count() + 1)
+                .sum::<usize>()
+                + col
+        };
+        let cursor = offset(self.composer.cursor());
+        let (start, end) = match self.composer.selection_range() {
+            Some((from, to)) => (offset(from), offset(to)),
+            None => (cursor, cursor),
+        };
+        let value = lines.join("\n");
+        // 直前に同じ書式を同じ選択へ当てた直後か（コードブロック内のインラインコードの繰り返し）。
+        let repeat = self.format_undo.as_ref().is_some_and(|undo| {
+            let ordered = |(a, b): ((usize, usize), (usize, usize))| (a.min(b), a.max(b));
+            undo.format == format
+                && undo.added
+                && (undo.after_selection.is_some() || undo.after_cursor == self.composer.cursor())
+                && undo.after.as_slice() == self.composer.lines()
+                && undo.after_selection.map(ordered)
+                    == self
+                        .composer
+                        .selection_range()
+                        .map(|(a, b)| ordered((a, b)))
+        });
+        let result = compose_format::apply_after(&value, start, end, format, repeat);
+        // 本文も選択も変わらない操作は、入力欄にも取り消し履歴にも触れない。
+        if result.value == value && result.selection_start == start && result.selection_end == end {
+            if format == compose_format::Format::Link
+                && value.chars().take(end).skip(start).any(|c| c == '\n')
+            {
+                self.notify("リンクは 1 行の選択にだけ付けられます");
+            }
+            return;
+        }
+        // `tui-textarea` の座標は `u16`。収まらない位置は、折り返さず書式を当てない。
+        let fits = |(row, col): (usize, usize)| {
+            row <= usize::from(u16::MAX) && col <= usize::from(u16::MAX)
+        };
+        let position = |target: usize| {
+            let mut rest = target;
+            for (row, line) in result.value.split('\n').enumerate() {
+                let len = line.chars().count();
+                if rest <= len {
+                    return Some((row, rest)).filter(|&p| fits(p));
+                }
+                rest -= len + 1;
+            }
+            None
+        };
+        let before = self.composer.lines().to_vec();
+        let before_cursor = self.composer.cursor();
+        // 選択の起点（キャレットの反対側）とキャレット。
+        let before_selection = self.composer.selection_range().map(|(from, to)| {
+            if before_cursor == from {
+                (to, from)
+            } else {
+                (from, to)
+            }
+        });
+        let Some((row, col)) = position(result.selection_start) else {
+            return;
+        };
+        let Some((end_row, end_col)) = position(result.selection_end) else {
+            return;
+        };
+        let before_fits = fits(before_cursor)
+            && before_selection.is_none_or(|(anchor, caret)| fits(anchor) && fits(caret));
+        if !before_fits {
+            return;
+        }
+        let yank = self.composer.yank_text();
+        let lines: Vec<String> = result.value.split('\n').map(str::to_string).collect();
+        let selection = (result.selection_end != result.selection_start).then(|| {
+            let (start, end) = ((row, col), (end_row, end_col));
+            // 逆向きの選択は、適用後も向きを保つ（キャレットは先頭側）。
+            if before_selection.is_some_and(|(anchor, caret)| anchor > caret) {
+                (end, start)
+            } else {
+                (start, end)
+            }
+        });
+        // 既存の入力欄の履歴を残すため、本文だけを置き換える（作り直さない）。
+        self.composer.cancel_selection();
+        self.composer
+            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+        self.composer.delete_str(value.chars().count());
+        self.composer.insert_str(&result.value);
+        if self.composer.lines() != lines.as_slice() {
+            self.composer = composer_with_lines(lines.clone(), (row, col), selection);
+        } else {
+            restore_cursor(&mut self.composer, (row, col), selection);
+        }
+        self.composer.set_yank_text(yank.clone());
+        self.format_undo = Some(FormatUndo {
+            before,
+            cursor: before_cursor,
+            selection: before_selection,
+            yank,
+            after_cursor: selection.map_or((row, col), |(_, caret)| caret),
+            after_selection: selection,
+            format,
+            added: result.value.chars().count() > value.chars().count(),
+            after: lines,
+        });
+    }
+
+    /// 入力欄を別の本文に置き換える。書式の取り消し情報は、元の下書きのものなので捨てる。
+    fn replace_composer(&mut self, composer: TextArea<'static>) {
+        self.composer = composer;
+        self.format_undo = None;
+        self.format_redo = None;
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
@@ -2985,7 +3379,7 @@ impl App {
             self.pending_link = None;
             // 編集中の本文は元のメッセージのものなので、別のチャンネルへは持ち越さない。
             if matches!(self.target, Target::Edit(_)) {
-                self.composer = new_composer();
+                self.replace_composer(new_composer());
             }
             self.target = Target::Channel;
         }
@@ -3049,7 +3443,7 @@ impl App {
         };
         if matches!(self.target, Target::Edit(_)) || self.target != target {
             if matches!(self.target, Target::Edit(_)) {
-                self.composer = new_composer();
+                self.replace_composer(new_composer());
             }
             self.target = target;
         }
@@ -3077,7 +3471,7 @@ impl App {
             self.open_channel(draft.channel_id);
             self.focus = Focus::Messages;
         }
-        self.composer = composer_with(&draft.content);
+        self.replace_composer(composer_with(&draft.content));
         self.set_edit_base(&draft.target, draft.edit_base);
         self.target = draft.target;
         self.mode = Mode::Insert;
@@ -3144,7 +3538,7 @@ impl App {
             self.notify("書きかけの下書きがあります。送信するか消してから編集してください");
             return;
         }
-        self.composer = composer_with(&body);
+        self.replace_composer(composer_with(&body));
         self.target = Target::Edit(message_id);
         self.mode = Mode::Insert;
     }
@@ -3530,7 +3924,7 @@ impl App {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let target = self.target.clone();
-        self.composer = new_composer();
+        self.replace_composer(new_composer());
         self.stop_typing();
         // 編集は1回で終わる。新規投稿と返信は続けて書けるよう入力モードのままにする。
         if matches!(target, Target::Edit(_)) {
@@ -3677,7 +4071,7 @@ impl App {
             sender: self.channel_sender.clone(),
         };
         let tx = self.app_tx.clone();
-        self.composer = new_composer();
+        self.replace_composer(new_composer());
         self.stop_typing();
         if matches!(target, Target::Edit(_)) {
             self.target = Target::Channel;
@@ -3763,6 +4157,28 @@ fn resolve_emoji(input: &str) -> Option<String> {
 fn new_composer() -> TextArea<'static> {
     let mut composer = TextArea::default();
     composer.set_cursor_line_style(ratatui::style::Style::new());
+    composer
+}
+
+/// 行とキャレット（`selection` が `(起点, キャレット)` なら、その範囲を選択した状態）から入力欄を作る。
+fn composer_with_lines(
+    lines: Vec<String>,
+    cursor: (usize, usize),
+    selection: Option<((usize, usize), (usize, usize))>,
+) -> TextArea<'static> {
+    let mut composer = TextArea::new(lines);
+    composer.set_cursor_line_style(ratatui::style::Style::new());
+    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+        composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+    };
+    match selection {
+        Some((anchor, caret)) => {
+            jump(&mut composer, anchor);
+            composer.start_selection();
+            jump(&mut composer, caret);
+        }
+        None => jump(&mut composer, cursor),
+    }
     composer
 }
 
@@ -3881,6 +4297,111 @@ mod tests {
             App::notification_level_label(NotificationLevel::Mute),
             "メンション以外を通知しない"
         );
+    }
+
+    #[tokio::test]
+    async fn format_bar_formats_the_selection_and_the_caret() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("hello\nworld");
+        let key = |app: &mut App, code: KeyCode, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(code, modifiers)));
+        };
+        // 選択なし: 記号だけを入れてキャレットを中に置く。
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        assert!(app.format_bar);
+        key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        assert!(!app.format_bar);
+        assert_eq!(app.composer.lines().join("\n"), "hello\nworld****");
+        assert_eq!(app.composer.cursor(), (1, 7));
+        // 選択あり: 直前の 2 行目の「world」ではなく、選択した 5 文字を囲む。
+        app.composer = composer_with("hello\nworld");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "hello\n<i>world</i>");
+        assert_eq!(app.composer.yank_text(), "");
+        assert_eq!(app.composer.selection_range(), Some(((1, 3), (1, 8))));
+        // 引用は行を単位にする。Esc でツールバーだけを閉じ、入力は続く。
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.format_bar);
+        assert_eq!(app.mode, Mode::Insert);
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "hello\n> <i>world</i>");
+    }
+
+    #[tokio::test]
+    async fn one_ctrl_u_undoes_a_format() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("abc");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        let key = |app: &mut App, c: char, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers)));
+        };
+        key(&mut app, 't', KeyModifiers::CONTROL);
+        key(&mut app, 'b', KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "**abc**");
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "abc");
+        assert_eq!(app.composer.selection_range(), Some(((0, 0), (0, 3))));
+    }
+
+    #[tokio::test]
+    async fn redo_restores_the_selection_and_the_next_ctrl_u() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("docs");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        let key = |app: &mut App, c: char, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers)));
+        };
+        key(&mut app, 't', KeyModifiers::CONTROL);
+        key(&mut app, 'l', KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "[docs](https://)");
+        let linked = app.composer.selection_range();
+        assert!(linked.is_some());
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "docs");
+        key(&mut app, 'r', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "[docs](https://)");
+        // 選択（URL）が戻り、続けて入力するとリンクの中に入る。
+        assert_eq!(app.composer.selection_range(), linked);
+        // もう一度の `Ctrl+U` 1 回で、書式の前に戻る。
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "docs");
+        assert_eq!(app.composer.selection_range(), Some(((0, 0), (0, 4))));
+    }
+
+    #[tokio::test]
+    async fn an_empty_line_quote_keeps_the_caret_after_the_marker() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        )));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        )));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.composer.lines().join("\n"), "> x");
     }
 
     fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {

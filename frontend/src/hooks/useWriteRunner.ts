@@ -38,6 +38,11 @@ function getPendingSnapshot(scope: Scope): number {
   return pendingCounts.get(scope) ?? 0;
 }
 
+/** 指定スコープ (通常は channelId) に未確定の書き込みがあるか。React の外から判定する。 */
+export function hasPendingWrites(scope?: string): boolean {
+  return getPendingSnapshot(scope) > 0;
+}
+
 /** 指定スコープに未確定の書き込みがあるか。控えの保存・消去の保留に使う。 */
 export function useAnyWritePending(scope?: string): boolean {
   const subscribe = useCallback(
@@ -57,7 +62,7 @@ export interface WriteRunner {
   isPending: boolean;
   setError: (message: string | null) => void;
   /** 楽観更新トランザクションを確定まで待ち、失敗はエラーメッセージにまとめる。 */
-  run: (action: () => Transaction | Promise<Transaction>) => Promise<void>;
+  run: (action: () => Transaction | Promise<Transaction | void> | void) => Promise<void>;
 }
 
 /**
@@ -66,6 +71,8 @@ export interface WriteRunner {
  * `collection.insert()` / `update()` / `delete()` は楽観更新の
  * `Transaction` を返す。`when("settled")` で確定まで待ち、REST 失敗や
  * `awaitTxId` のタイムアウトはロールバックとしてここで受け止める。
+ * 何も返さない非同期関数 (リアクションのように REST 後に同期を待つ書き込み) は、
+ * その完了までを待ち、失敗を同じ経路で扱う。
  *
  * `error` は従来どおり文字列だが、文言をロケールに合わせる必要があるため
  * `errorCause` に失敗原因をそのまま残す。`setError` で任意の文言を入れた
@@ -85,14 +92,15 @@ export function useWriteRunner(scope?: string): WriteRunner {
   }, []);
 
   const run = useCallback(
-    async (action: () => Transaction | Promise<Transaction>) => {
+    async (action: () => Transaction | Promise<Transaction | void> | void) => {
       setPendingCount((count) => count + 1);
       pendingCounts.set(scope, getPendingSnapshot(scope) + 1);
       emitPending(scope);
       setMessage(null);
       try {
         const transaction = await action();
-        await transaction.when("settled");
+        // `Transaction` でなく REST と同期待ちを直接行う書き込みは、完了まで await 済み。
+        if (transaction) await transaction.when("settled");
       } catch (cause) {
         setError(describeError(cause));
         setErrorCause(cause);

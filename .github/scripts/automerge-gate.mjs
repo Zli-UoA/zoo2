@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pullRequestPaths, pathMatcher } from './merge-queue-changes.mjs';
 
-export const ignoredWorkflows = new Set(['automerge-gate.yaml', 'cd-images.yaml', 'cd-preview-label.yaml', 'cd-storybook.yaml']);
+export const ignoredWorkflows = new Set(['automerge-gate.yaml', 'cd-image-cleanup.yaml', 'cd-images.yaml', 'cd-preview-label.yaml', 'cd-storybook.yaml', 'pr-assign.yaml']);
 const basename = path => path?.split('/').at(-1);
 const green = new Set(['success', 'skipped', 'neutral']);
 

@@ -19,4 +19,5 @@ pub struct Message {
     pub updated_at: Option<jiff::civil::DateTime>,
     pub deleted_at: Option<jiff::civil::DateTime>,
     pub parent_id: Option<String>,
+    pub mcp_app_name: Option<String>,
 }

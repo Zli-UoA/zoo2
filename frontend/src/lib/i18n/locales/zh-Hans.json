@@ -1,4 +1,93 @@
 {
+  "themeTopics": {
+    "title": "主题话题",
+    "description": "将已加入的频道按名称开头归入文件夹。请输入实际使用的前缀，例如 z- 或 z_。匹配多个前缀时使用最长的一个。",
+    "prefix": "前缀",
+    "displayName": "显示名称",
+    "add": "添加",
+    "remove": "删除",
+    "invalid": "请输入不重复的前缀，使用 1 至 80 个频道名称允许的字符。显示名称最多 80 个字符。",
+    "saved": "主题话题已保存。"
+  },
+  "notes": {
+    "backToList": "返回笔记列表",
+    "tabsLabel": "笔记列表",
+    "chatTab": "聊天",
+    "tab": "笔记",
+    "channelTabsLabel": "频道标签页",
+    "tabActive": "有效",
+    "tabDeleted": "已删除",
+    "newNote": "新建笔记",
+    "reorder": "重新排序",
+    "save": "保存",
+    "saving": "正在保存…",
+    "cancel": "取消",
+    "edit": "编辑",
+    "delete": "删除",
+    "restore": "恢复",
+    "restoring": "正在恢复…",
+    "overwrite": "覆盖",
+    "applyLatest": "应用最新版本",
+    "reload": "重新加载",
+    "reloadLatest": "重新加载最新版本",
+    "discard": "放弃",
+    "loadMore": "加载更多",
+    "retry": "重试",
+    "titleLabel": "标题",
+    "contentLabel": "内容",
+    "titleHint": "最多可输入 {{max}} 个字符。",
+    "titleCounter": "{{length}}/{{max}} 个字符",
+    "contentCounter": "{{length}}/{{max}} 个字符",
+    "empty": "还没有笔记。",
+    "deletedEmpty": "没有已删除的笔记。",
+    "deletedExpires": "可在 {{date}} 前恢复。",
+    "readOnlyArchived": "此频道已归档，笔记为只读。",
+    "readOnlyMembersOnly": "只有频道成员才能编辑笔记。",
+    "notFound": "找不到笔记。",
+    "noAccess": "你没有查看此频道笔记的权限。",
+    "accessRevoked": "你对这些笔记的访问权限已被撤销。请重新加载页面确认。",
+    "deletedAccessRevoked": "你对已删除笔记的访问权限已被撤销。请重新加载页面确认。",
+    "createHeading": "新建笔记",
+    "editHeading": "编辑笔记",
+    "conflictHeading": "编辑期间笔记已被更新。",
+    "conflictDescription": "请比较你的更改和最新版本，然后选择要保留的内容。",
+    "yourDraft": "你的更改",
+    "latestVersion": "最新版本",
+    "conflictLoading": "正在加载最新版本…",
+    "conflictNotFound": "该笔记已被删除或不存在。",
+    "conflictFetchError": "无法加载最新版本。",
+    "conflictStaleAfterAccessLoss": "权限已变更。覆盖前请重新加载最新版本。",
+    "confirmList": "确认列表",
+    "confirmListMatchFound": "列表中已存在相同标题的笔记。",
+    "confirmListNoMatch": "已确认完整列表，未找到相同标题的笔记。",
+    "openExistingNote": "打开已有笔记",
+    "unknownOutcomeNotice": "上次保存可能尚未完成。在新建笔记之前，请确认完整列表。",
+    "reorderHeading": "重新排序笔记",
+    "reorderHint": "使用按钮调整顺序，然后保存。",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "moveUpNote": "将 {{title}} 上移",
+    "moveDownNote": "将 {{title}} 下移",
+    "saveOrder": "保存顺序",
+    "reset": "重置",
+    "reorderConflict": "笔记顺序已在其他地方更改。请重新加载最新顺序。",
+    "reorderError": "无法保存顺序。你的更改仍然保留，请重试。",
+    "deleteTitle": "删除笔记？",
+    "deleteDescription": "将删除“{{title}}”。频道成员可在 24 小时内恢复。",
+    "errorTitleRequired": "请输入标题。",
+    "errorTitleTooLong": "标题过长。",
+    "errorContentTooLong": "内容过长。",
+    "errorNulNotAllowed": "文本包含无法使用的字符。",
+    "errorCapacityExceeded": "此频道的笔记数量已达上限。",
+    "errorConflict": "笔记与最新版本发生冲突。",
+    "errorNotFound": "找不到笔记。",
+    "errorForbidden": "你没有执行此操作的权限。",
+    "errorNetwork": "无法连接到服务器。请检查网络连接后重试。",
+    "errorUnknown": "操作失败，请重试。",
+    "unsavedTitle": "放弃未保存的更改？",
+    "unsavedDescription": "你对这篇笔记的更改尚未保存。",
+    "unsavedReorderDescription": "你对笔记顺序的更改尚未保存。"
+  },
   "linkEmbed": {
     "open": "打开嵌入内容",
     "unavailable": "无法显示嵌入内容。"
@@ -22,6 +111,9 @@
     "unexpectedError": "显示页面时出现问题，请重新加载。"
   },
   "channels": {
+    "copyLink": "复制频道链接",
+    "linkCopied": "已复制频道链接",
+    "linkCopyFailed": "无法复制频道链接",
     "view": "打开",
     "unread": "有未读消息",
     "editTitle": "编辑频道",
@@ -77,7 +169,8 @@
     "descriptionCounter": "{{length}}/{{max}}",
     "creating": "创建中…",
     "create": "创建频道",
-    "nsfw": "NSFW 频道"
+    "nsfw": "NSFW 频道",
+    "selectPrompt": "请选择频道"
   },
   "sync": {
     "title": "同步状态",
@@ -217,13 +310,15 @@
       "server": "服务器发生错误。请稍后再试。",
       "network": "无法连接到服务器。请检查网络后重试。",
       "unexpected": "操作失败。请重试。"
-    }
+    },
+    "ok": "确定"
   },
   "welcome": {
     "title": "欢迎使用 Zoo",
     "description": "从左侧列表选择频道，即可查看对话。"
   },
   "messages": {
+    "mcpPostedBy": "通过 {{app}} 发布",
     "loadingOlder": "正在加载较早的消息…",
     "typing": "{{names}}正在输入…",
     "typingSeparator": "、",
@@ -242,6 +337,8 @@
     "joinToPost": "加入并发言",
     "joinToPostDescription": "加入频道后即可发送消息。",
     "new": "新消息",
+    "loadNewer": "加载较新的消息",
+    "returnToLatest": "跳到最新消息",
     "title": "消息",
     "fetchError": "无法加载消息",
     "deleteTitle": "要删除此消息吗？",
@@ -320,6 +417,7 @@
     "open": "打开{{name}}",
     "download": "下载{{name}}",
     "downloadShort": "下载",
+    "share": "分享",
     "downloadError": "无法下载文件。",
     "previewSaveUnsupported": "应用无法保存此文件。请在新标签页中打开链接后保存。",
     "downloadSaved": "已保存为 {{name}}。",
@@ -343,11 +441,18 @@
     "documentSummary": "正文与单元格的简化预览，格式和布局可能与原文件不同。",
     "previewLimit": "预览超出大小、文件数量或处理时间限制，请下载文件查看。",
     "emptyPreview": "无内容",
+    "htmlRendered": "渲染",
+    "htmlSource": "源码",
+    "htmlText": "文本",
+    "htmlFrameTitle": "HTML 渲染结果",
+    "htmlNotice": "脚本、表单、链接以及外部图片、字体和样式均已禁用。",
     "containedFiles": "包含的文件",
     "previousPage": "上一页",
     "nextPage": "下一页",
     "pageNumber": "页码",
     "pdfPages": "PDF 页面列表",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
     "pdfPage": "PDF 第{{page}}页",
     "mail": {
       "subject": "主题",
@@ -446,6 +551,7 @@
     "tabKitchen": "Emoji Kitchen",
     "emojiLoading": "正在加载表情符号…",
     "recent": "最近使用的表情符号",
+    "frequent": "常用的表情符号",
     "accountEmojiCategory": "账号",
     "skinTone": "肤色"
   },
@@ -458,6 +564,7 @@
   },
   "language": {
     "switch": "切换语言",
+    "system": "跟随设备语言",
     "title": "语言"
   },
   "dates": {
@@ -477,6 +584,11 @@
     "collapse": "收起编辑器",
     "dragHandle": "上下滑动输入框顶部的拖动条",
     "formatting": "格式",
+    "showFormatting": "显示格式设置",
+    "hideFormatting": "关闭格式设置",
+    "link": "链接",
+    "quote": "引用",
+    "inlineCode": "代码",
     "bold": "粗体",
     "italic": "斜体",
     "strike": "删除线",
@@ -573,8 +685,6 @@
     "reload": "重新加载"
   },
   "offline": {
-    "syncing": "正在同步…",
-    "syncError": "同步失败",
     "bannerTitle": "你已离线",
     "bannerDescription": "正在显示已保存的内容。重新连接前无法发送消息。",
     "cached": "正在显示已保存的内容",
@@ -585,7 +695,9 @@
     "userErrorTitle": "无法确认当前登录用户。请重试。",
     "persistenceErrorTitle": "无法在此设备上保存消息",
     "persistenceErrorDescription": "请检查浏览器的存储设置。聊天仍可继续。",
-    "deleteFailed": "无法删除此设备上保存的数据。下次启动时会重试。"
+    "deleteFailed": "无法删除此设备上保存的数据。下次启动时会重试。",
+    "syncing": "正在同步…",
+    "syncError": "同步失败"
   },
   "pwa": {
     "install": "安装 Zoo",
@@ -674,6 +786,28 @@
     "micFallbackToDefault": "所选麦克风不可用，已改用默认麦克风",
     "speakerSwitchFailed": "无法切换扬声器",
     "speakerUnsupported": "此浏览器无法选择扬声器",
+    "audioProcessingTitle": "音频处理",
+    "denoiseLabel": "AI 降噪",
+    "denoiseOff": "关闭",
+    "denoiseRnnoise": "轻量（RNNoise）",
+    "denoiseDescription": "消除键盘声、空调声等杂音。周围人的说话声不会被消除。",
+    "denoiseUnavailable": "此环境无法使用 AI 降噪",
+    "denoiseDeepFilter": "高质量（DeepFilterNet3）",
+    "denoiseDeepFilterDescription": "高质量能让声音更自然，但设备负载较大，首次使用时会下载约 10MB。",
+    "denoiseDeepFilterLoading": "正在准备高质量降噪。准备完成前使用轻量降噪",
+    "denoiseDeepFilterFallback": "无法加载高质量降噪，目前使用轻量降噪",
+    "denoiseDeepFilterOverloaded": "高质量降噪对此设备负载过大，已切换为轻量",
+    "denoiseDeepFilterDownloading": "正在下载高质量降噪（{{percent}}%）。下载完成前使用轻量降噪",
+    "denoiseDeepFilterDownloadingOnly": "正在下载高质量降噪（{{percent}}%）",
+    "denoiseDeepFilterDownloadFailed": "无法下载高质量降噪，目前使用轻量降噪",
+    "denoiseDeepFilterRetry": "重新下载",
+    "audioProcessingFailed": "无法应用音频处理的更改，当前通话仍使用更改前的设置",
+    "audioProcessingUnconfirmed": "无法确认音频处理的更改是否已应用。应用后此提示会消失",
+    "audioProcessingRetry": "重新应用",
+    "noiseSuppressionLabel": "噪声抑制（标准）",
+    "echoCancellationLabel": "回声消除",
+    "autoGainControlLabel": "自动音量调节",
+    "audioProcessingHint": "播放音乐或乐器时，关闭 AI 降噪、噪声抑制和自动音量调节，声音会更自然。使用扬声器通话时，请保持回声消除开启。",
     "defaultsDescription": "加入通话时使用的设备。通话中也可从通话栏更改。",
     "diagMe": "自己",
     "diagServer": "服务器",
@@ -696,6 +830,26 @@
     "diagNo": "无",
     "diagConnected": "已连接",
     "diagDisconnected": "未连接",
+    "diagSendAudio": "音频发送",
+    "diagSendCamera": "摄像头发送",
+    "diagSendScreen": "屏幕发送",
+    "diagSendVideo": "视频发送",
+    "diagSendNormal": "未降低",
+    "diagSendAudioCapped": "限制为 {{kbps}} kbps（优先音频）",
+    "diagSendMedium": "已降低画质",
+    "diagSendLow": "已大幅降低画质",
+    "diagSendPaused": "已停止",
+    "diagSendScreenPaused": "已大幅降低帧率",
+    "diagSendAudioOnly": "为优先音频已停止",
+    "diagSendRequested": "应对方的请求已停止",
+    "diagSendBrowser": "浏览器正在调整画质（{{reason}}）",
+    "diagSendBecause": "{{note}}（{{reasons}}）",
+    "diagReasonJoin": "、",
+    "diagReasonLink": "线路",
+    "diagReasonCrowd": "人数",
+    "diagReasonCpu": "CPU 负载",
+    "diagReasonBandwidth": "带宽",
+    "diagReasonOther": "其他",
     "qualityGood": "良好",
     "qualityFair": "略不稳定",
     "qualityPoor": "不稳定",
@@ -721,7 +875,49 @@
     "connectError": "连接通话失败",
     "disconnected": "通话已断开",
     "micPermissionDenied": "麦克风权限被拒绝。请在浏览器设置中允许麦克风权限。",
-    "micNotFound": "未找到麦克风设备。"
+    "micNotFound": "未找到麦克风设备。",
+    "cameraLabel": "摄像头",
+    "cameraFallback": "摄像头 {{n}}",
+    "cameraOn": "打开摄像头",
+    "cameraOff": "关闭摄像头",
+    "cameraPermissionDenied": "摄像头访问被拒绝。请在浏览器设置中允许访问摄像头。",
+    "cameraNotFound": "未找到摄像头。",
+    "cameraFailed": "无法启动摄像头。",
+    "cameraSwitchFailed": "无法切换摄像头",
+    "cameraFellBack": "找不到所选摄像头，正在使用默认摄像头",
+    "cameraSwitchDescription": "切换前置和后置摄像头",
+    "screenShareStart": "共享屏幕",
+    "screenShareStop": "停止共享屏幕",
+    "screenShareFailed": "无法共享屏幕。",
+    "screenShareUnsupported": "此应用无法共享屏幕",
+    "sharingScreen": "正在共享你的屏幕",
+    "videoUnavailableSfu": "多人通话中无法使用视频",
+    "stageTitle": "视频",
+    "showVideo": "显示视频",
+    "hideVideo": "隐藏视频",
+    "screenOf": "{{name}} 的屏幕",
+    "paneLabel": "通话",
+    "chatShow": "显示聊天",
+    "chatHide": "隐藏聊天",
+    "minimizePane": "关闭通话界面并缩小显示",
+    "focusTile": "放大显示 {{name}}",
+    "unfocusTile": "返回列表显示",
+    "fullscreen": "全屏显示",
+    "exitFullscreen": "退出全屏",
+    "screenShareStarted": "{{name}} 开始共享屏幕",
+    "openCallScreen": "打开通话界面",
+    "popOut": "在新窗口中打开",
+    "popIn": "返回主窗口",
+    "windowTitle": "通话 - {{name}}",
+    "more": "更多操作",
+    "moreBack": "返回列表",
+    "qualityMedium": "正在以较低画质发送视频",
+    "qualityLow": "正在以大幅降低的画质发送视频",
+    "qualityPaused": "已暂停向网络不稳定的对方发送摄像头画面",
+    "qualityScreenPaused": "网络不稳定，屏幕共享正以极低帧率继续",
+    "qualityAudioOnly": "网络不稳定，已暂停视频以优先保证语音",
+    "qualityAudioSome": "对网络不稳定的对象，已暂停视频以优先保证语音",
+    "receivePaused": "接收跟不上，已暂停此人的摄像头画面"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -862,6 +1058,11 @@
       "disabled": "已停用"
     },
     "consentTitle": "授权 App",
+    "mcpScopeChannels": "查看已加入的频道列表",
+    "mcpScopeRead": "阅读已加入频道的消息",
+    "mcpScopeWrite": "以你的身份发帖和回复",
+    "mcpSelfReportedName": "客户端自行申报的名称",
+    "mcpSelfReportedNameDescription": "如果你允许发帖和回复，这个名称会显示在相应消息下方。Zoo 未核实客户端的提供方。",
     "consentDescription": "选择此 App 可以代表您执行哪些操作。",
     "allow": "允许",
     "cancel": "取消",
@@ -1060,7 +1261,8 @@
     "bio": "个人简介",
     "editProfile": "编辑个人资料",
     "originalProfile": "原始个人资料",
-    "post": "帖子"
+    "post": "帖子",
+    "loadError": "无法加载个人资料"
   },
   "slackImport": {
     "tab": "Slack 导入",
@@ -1189,7 +1391,9 @@
     "aliases": "别名（逗号分隔）",
     "uncategorized": "未分类",
     "serviceHint": "在共享管理服务中添加和编辑表情。",
-    "manageService": "打开表情管理服务"
+    "manageService": "打开表情管理服务",
+    "sync": "同步表情",
+    "syncing": "同步中…"
   },
   "appConsole": {
     "title": "App 管理",
@@ -1309,7 +1513,12 @@
       "link_domains": "展开链接的域名",
       "link_domainsHelp": "每行输入一个接收 link.shared 的域名。",
       "functions": "函数",
-      "functionsHelp": "每行输入一个函数名，需要 functions:execute。"
+      "functionsHelp": "每行输入一个函数名，需要 functions:execute。",
+      "availability": "可使用命令的频道",
+      "availability_joined": "Bot 已加入的频道",
+      "availability_joinedHelp": "仅可在 Bot 和用户都已加入的频道中使用。",
+      "availability_workspace": "用户可见的所有公开频道",
+      "availability_workspaceHelp": "在 Bot 未加入的公开频道中也可使用（访客仅限其为成员的频道）。私有频道需要邀请 Bot，加密频道以及用户之间的 DM、群组 DM 中不可用（与 Bot 的 DM 中可用）。需要 messages:read.addressed。管理员的批准界面会显示警告。"
     },
     "home": {
       "title": "App 主页",
@@ -1325,7 +1534,11 @@
       "stopped": "设置已更改，在重新批准前停止运行",
       "waiting": "正在等待管理员批准。",
       "consent": "我的访问授权",
-      "consentHelp": "撤销你授权此 App 代表你执行的权限。"
+      "consentHelp": "撤销你授权此 App 代表你执行的权限。",
+      "warnings": "此设置下，即使在 Bot 未加入的频道，App 也会运作",
+      "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也会收到公开频道中对 Bot 的提及（包括消息正文）。",
+      "warning_workspaceCommands": "可使用命令的频道为“用户可见的所有公开频道”：即使 Bot 未加入，也会收到命令、快捷方式和按钮操作（包括输入的文字）。私有频道需要邀请 Bot。加密频道以及用户之间的 DM、群组 DM 中不可用（与 Bot 的 DM 中可用）。",
+      "warning_unjoined": "messages:write.unjoined：响应用户的命令、按钮操作或提及，在 Bot 未加入的公开频道中也会发帖（也可以发送 @channel、@here 通知）。回复提及时，限该提及首次投递给 App 后 15 分钟内、每次提及最多 3 条。通过一次命令、快捷方式、按钮或表单操作创建发帖授权后，可在 400 天内不限次数地在该频道发帖（如提醒）。管理员可以为所有 App 停用此类发帖。"
     },
     "deliveries": {
       "help": "最近 100 条事件投递。未送达的可以重新投递。",
@@ -1337,7 +1550,10 @@
       "versions": "设置修订版",
       "versionsHelp": "App 设置的更改记录，并显示与上一修订版不同的项目。",
       "approved": "已批准",
-      "audit": "审计日志"
+      "audit": "审计日志",
+      "posts": "在 Bot 未加入的频道中发帖的记录",
+      "postsHelp": "在 Bot 未加入的频道中发帖、编辑、删除，以及创建、撤销发帖授权的记录。90 天后删除。",
+      "loadMore": "加载更多"
     },
     "manifest": {
       "help": "用 JSON 编辑与各项相同的设置。点击“应用”同步到表单，再点击下方的“保存”。",
@@ -1859,6 +2075,12 @@
     "empty": "没有可用的公开频道。",
     "saved": "已保存。"
   },
+  "appPostingSettings": {
+    "title": "App 在 Bot 未加入的频道中发帖",
+    "description": "已批准 messages:write.unjoined 的 App，可以响应用户的操作和提及，在 Bot 未加入的公开频道中发帖。关闭后，所有 App 的此类发帖都会停止。在 Bot 已加入的频道中发帖，以及删除已发送的消息，仍可继续。",
+    "toggle": "允许 App 发帖",
+    "saved": "已保存。"
+  },
   "androidUpdate": {
     "title": "应用更新"
   },
@@ -2025,6 +2247,7 @@
       "after": "开始日期",
       "before": "结束日期",
       "reversed": "开始日期不能晚于结束日期。",
+      "apply": "应用",
       "reset": "重置条件",
       "me": "{{name}}（我）",
       "searchPeople": "按名称搜索",
@@ -2062,5 +2285,402 @@
     "unreadTooOld": "部分较早的未读消息仍在加载范围外。请先加载更多再标为已读。",
     "loadMore": "加载更多",
     "unreadChanged": "阅读期间有新的未读消息。请保持此会话未读并继续。"
+  },
+  "android": {
+    "thread": {
+      "reopen": "重新开启",
+      "settingsTitle": "子线程设置",
+      "participantsTitle": "子线程参与者",
+      "archivedNotice": "此子线程已归档。"
+    },
+    "channel": {
+      "unarchive": "取消归档",
+      "editNameDescription": "编辑名称和说明",
+      "notifyAllPosts": "所有帖子",
+      "notifyMentionsOnly": "仅通知提及",
+      "openSettings": "打开频道设置",
+      "create": "创建",
+      "archivedNotice": "已归档，仍可查看历史记录。",
+      "notifyAllPostsDetail": "也会收到普通频道帖子",
+      "notifyMentionsDetail": "也会收到对你的回复和回应",
+      "notifyMentionsOnlyDetail": "仅在明确提及你时收到"
+    },
+    "settings": {
+      "profile": "个人资料",
+      "editNameIcon": "编辑名称和头像",
+      "viewPublicPage": "查看公开页面",
+      "receiveDmCalls": "接听私信来电",
+      "themeSystem": "跟随设备",
+      "openOsNotifications": "打开 Android 通知设置",
+      "allowed": "已允许",
+      "appNotifications": "应用通知",
+      "enabled": "开启",
+      "permissionNeeded": "需要权限",
+      "stopped": "已停用",
+      "swipeRecognized": "已识别回复手势",
+      "swipeTry": "在此向左滑动试试"
+    },
+    "bubble": {
+      "self": "自己",
+      "description": "输入的内容会实时显示"
+    },
+    "dm": {
+      "createTitle": "新建私信",
+      "start": "开始"
+    },
+    "entry": {
+      "deleteConfirmTitle": "要删除吗？",
+      "deleteDenied": "你没有删除此帖子的权限",
+      "deleteFailed": "无法删除，可以重试",
+      "deleteOffline": "请连接网络后重试",
+      "operationDenied": "你没有{{name}}的权限",
+      "operationFailed": "{{name}}失败",
+      "operationOffline": "要更改{{name}}，请先连接网络",
+      "operationSending": "正在应用{{name}}…"
+    },
+    "members": {
+      "removeTitle": "从频道移除",
+      "alreadyJoined": "已加入",
+      "cannotInvite": "无邀请权限"
+    },
+    "post": {
+      "title": "帖子",
+      "new": "新帖子",
+      "placeholder": "你在做什么？",
+      "selectPhotos": "选择照片",
+      "photo": "照片",
+      "federate": "通过 ActivityPub 分发",
+      "moreActions": "更多帖子操作",
+      "open": "打开帖子",
+      "visibility": {
+        "direct": "仅限提及的人"
+      },
+      "openArticle": "打开文章",
+      "previewFailed": "无法加载帖子",
+      "previewLoading": "正在加载帖子",
+      "previewUnavailable": "无法显示此帖子",
+      "quoteComment": "添加评论",
+      "quoteRenote": "引用转发",
+      "removeQuote": "移除引用",
+      "openInBrowser": "在浏览器中打开帖子"
+    },
+    "profile": {
+      "title": "个人资料",
+      "openOriginal": "打开公开个人资料",
+      "posts": "帖子",
+      "noPosts": "没有可显示的帖子",
+      "unfollow": "取消关注",
+      "cancelFollowRequest": "取消申请",
+      "followBusy": "处理中"
+    },
+    "signIn": {
+      "description": "在浏览器中完成验证后，将返回 Zoo。",
+      "openLoginPage": "打开登录界面",
+      "connectionSettings": "连接目标设置",
+      "setUpConnection": "设置连接目标",
+      "serverUrl": "Zoo 服务器 URL",
+      "clientId": "Android 用 public client ID",
+      "viewDiagnostics": "查看诊断日志",
+      "diagnosticsTitle": "登录诊断日志",
+      "diagnosticsCopied": "已复制诊断日志",
+      "tryAnyway": "仍然尝试",
+      "browserHint": "在浏览器中完成认证后，将返回 Zoo。",
+      "retryAutoLogin": "重试自动登录"
+    },
+    "channels": {
+      "addMenu": "浏览或创建频道",
+      "createDm": "创建私信"
+    },
+    "channelEditor": {
+      "name": "频道名称",
+      "description": "描述",
+      "sensitive": "包含敏感内容",
+      "encryptionNeedsPrivate": "要使用加密，请将频道设为私有。",
+      "publicRemovesEncryption": "切换为公开后将取消加密。",
+      "saveFailed": "无法保存。请检查网络连接后重新保存。"
+    },
+    "message": {
+      "actions": "消息操作",
+      "beforeEdit": "编辑前",
+      "restoreDraft": "恢复为草稿",
+      "sending": "正在发送",
+      "sent": "已发送",
+      "unconfirmed": "无法确认是否已发送",
+      "deliveryUnknown": "无法确认是否已送达",
+      "recheckDelivery": "重新确认",
+      "pendingNotSent": "由于无法连接，待发送的消息未发送",
+      "retryAfterConnect": "请在连接后重试",
+      "retryAfterReconnect": "请重新连接后再试"
+    },
+    "emoji": {
+      "customTab": "自定义",
+      "pickFirst": "选择第一个表情",
+      "pickCombination": "选择组合",
+      "loading": "正在加载表情",
+      "customLoadError": "无法加载自定义表情",
+      "empty": "没有可选的表情",
+      "kitchenLoadError": "无法获取组合"
+    },
+    "composer": {
+      "liveHint": "与参与者分享正在输入的内容",
+      "shrink": "缩小输入框",
+      "grow": "展开输入框",
+      "attach": "附件",
+      "format": "格式",
+      "clearLive": "清空输入",
+      "formattingTitle": "文字格式",
+      "codeSample": "代码",
+      "quoteSample": "引用",
+      "overLimit_one": "超出 {{count}} 个字符",
+      "overLimit_other": "超出 {{count}} 个字符",
+      "remaining_one": "还剩 {{count}} 个字符",
+      "remaining_other": "还剩 {{count}} 个字符",
+      "sendDraftFirst": "请先发送正在编辑的草稿"
+    },
+    "call": {
+      "minimize": "收起通话界面",
+      "pictureInPicture": "以小窗口显示通话",
+      "end": "结束通话"
+    },
+    "notifications": {
+      "accountChanged": "收到此通知时的登录信息已变更。请查看通知列表",
+      "followAccepted": "已批准",
+      "followRejected": "已拒绝",
+      "followRetry": "可以重试",
+      "olderLoadError": "无法获取以前的通知"
+    },
+    "media": {
+      "playVideo": "播放视频",
+      "video": "视频",
+      "previewFailed": "无法显示预览"
+    },
+    "login": {
+      "issuerHttps": "认证方请指定 HTTPS",
+      "issuerUrlHttps": "认证方请指定 HTTPS 的 issuer URL",
+      "serverHttps": "服务器请指定 HTTPS 的 origin URL",
+      "clientRequired": "请指定 Public client ID",
+      "discoveryFailed": "无法获取认证方的设置 (HTTP {{status}})",
+      "issuerMismatch": "issuer 不一致",
+      "refreshUnreachable": "无法连接到认证方。请检查网络状态后重试。",
+      "refreshUnconfirmed": "无法确认令牌更新的结果。请重新登录。",
+      "noAccessToken": "无法从认证服务器获取令牌。请重新登录",
+      "step": {
+        "discovery": "获取认证方设置",
+        "token": "获取令牌"
+      },
+      "invalidResponse": "{{stage}}失败 (HTTP {{status}})。请检查认证服务器的响应",
+      "stepFailed": "{{stage}}失败 ({{details}})。{{hint}}",
+      "oauthHint": {
+        "unauthorizedClient": "请在 AuthZ 中允许 Public client 使用授权码和 refresh_token 认证",
+        "invalidTarget": "请检查 Resource / audience，以及 AuthZ 的 API 设置和与客户端的关联",
+        "invalidScope": "请确认是否允许使用 openid profile offline_access",
+        "invalidClient": "请确认 Client ID，以及客户端是否为有效的 Public client",
+        "accessDenied": "浏览器中的登录被拒绝。请再次登录",
+        "invalidGrant": "认证信息无效或已过期。请再次登录",
+        "checkServer": "请检查认证服务器的设置"
+      },
+      "wifiSignIn": "需要登录 Wi-Fi。请在 Android 的 Wi-Fi 设置中完成连接后重试。",
+      "network": {
+        "dns": "无法解析连接目标的名称。请检查 Wi-Fi 连接状态。",
+        "certificate": "无法验证连接目标的证书。请检查设备的日期时间和 Wi-Fi 连接状态。",
+        "timeout": "连接目标未在规定时间内响应。请切换网络或重试。",
+        "connection": "无法连接到连接目标。请检查 Wi-Fi 连接状态。"
+      },
+      "reauth": {
+        "noAuthorizationEndpoint": "此 IdP 不支持授权码流程",
+        "browserUnavailable": "无法打开浏览器",
+        "timeout": "认证未在规定时间内完成",
+        "cancelled": "认证已取消",
+        "noTokenEndpoint": "没有令牌端点",
+        "invalidCallback": "无法确认认证的回调地址",
+        "callbackVerificationFailed": "浏览器无法验证认证的回调地址",
+        "noIdToken": "未能收到 ID 令牌 (HTTP {{status}})"
+      },
+      "store": {
+        "changed": "已保存的认证信息已更改。请重试自动登录",
+        "superseded": "已开始另一个登录。请从登录界面重新开始",
+        "removeOldFailed": "无法删除更新前的认证信息。请检查设备的可用空间",
+        "saveFailed": "无法保存认证信息。请检查设备的可用空间和锁定设置",
+        "removeFailed": "无法删除已保存的认证信息。请检查设备的可用空间和锁定设置"
+      },
+      "failedGeneric": "无法登录。请检查连接目标和网络。",
+      "sessionExpired": "认证信息已过期。请重新登录。",
+      "autoLoginFailed": "无法自动登录。请检查网络后重试。",
+      "zooApiFailed": "无法连接到 Zoo (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "从浏览器返回",
+        "configuration": "检查连接设置",
+        "exchange": "交换并验证认证结果",
+        "network": "检查网络",
+        "openBrowser": "打开浏览器",
+        "restore": "刷新已保存的认证",
+        "savedSession": "加载已保存的会话",
+        "session": "初始化应用会话",
+        "zooApi": "连接 Zoo API"
+      },
+      "accountMismatch": "与已保存的账户不一致。请重新登录。",
+      "zooApiUnreachable": "无法与 Zoo API 通信。",
+      "userResponseNotJson": "用户信息的响应不是 JSON 对象。",
+      "userResponseMissingId": "用户信息的响应中没有 ID。"
+    },
+    "encryption": {
+      "preparing": "正在准备此设备的加密",
+      "saveRecoveryKey": "请将恢复密钥记在安全的地方",
+      "recoveryKeyNoted": "已记下密钥",
+      "recoveryKeySaved": "已保存",
+      "passkeyAdded": "已添加通行密钥",
+      "continueSetup": "继续初始设置",
+      "setUp": "设置加密",
+      "uploadBackup": "备份密钥",
+      "restoreBackup": "恢复密钥备份",
+      "operationFailed": "无法完成加密操作",
+      "reload": "重新加载状态",
+      "revocation": {
+        "noteLine": "{{name}}：{{reasons}}",
+        "reasonSeparator": "、",
+        "deviceLine": "{{name}}（{{id}}）"
+      },
+      "deviceName": "设备名称"
+    },
+    "update": {
+      "installing": "正在安装 {{version}}",
+      "installed": "已更新到 {{version}}",
+      "notChecked": "尚未检查更新",
+      "previousUntranslated": "无法翻译之前的检查结果：{{detail}}",
+      "releaseOnly": "自动更新仅适用于已签名的 release 版本",
+      "shizukuRequired": "请启动 Shizuku 并允许 Zoo 使用",
+      "checking": "正在检查 main 的更新",
+      "upToDate": "已是最新版本（{{version}}）",
+      "downloading": "正在下载 {{version}}",
+      "apkHttpError": "无法获取 APK（HTTP {{status}}）",
+      "apkSizeMismatch": "APK 大小不一致",
+      "apkChecksumMismatch": "APK 校验和不一致",
+      "apkUnreadable": "无法解析 APK",
+      "failed": "无法更新：{{reason}}",
+      "channelMismatch": "更新渠道不一致",
+      "sourceMismatch": "更新来源不一致",
+      "otherApp": "这是其他应用的 APK",
+      "versionMismatch": "APK 版本不一致",
+      "signerMismatch": "签名密钥不一致。更新必须使用与当前应用相同的密钥签名",
+      "feedHttpError": "无法获取更新信息（HTTP {{status}}）",
+      "feedTooLarge": "更新信息过大",
+      "noResultFromShizuku": "无法从 Shizuku 安装程序获取结果。请重启 Shizuku 后重试",
+      "installerMismatch": "Shizuku 安装程序的连接对象不一致：{{descriptor}}",
+      "shizukuDisconnected": "与 Shizuku 的连接已断开",
+      "installerConnectFailed": "无法连接到 Shizuku 安装程序。请重启 Shizuku 后重试",
+      "installFailed": "无法安装：{{detail}}",
+      "permissionDenied": "未获准使用 Shizuku",
+      "version": "版本 {{version}}",
+      "description": "自动更新会在 Wi-Fi 等不按流量计费的连接上检查。安装完成后 Zoo 会重新打开。",
+      "shizukuGranted": "已允许使用 Shizuku",
+      "debugBuild": "自动更新仅适用于已签名的发布版本。",
+      "grantShizuku": "允许使用 Shizuku",
+      "startShizukuFirst": "请先启动 Shizuku 服务，然后再允许",
+      "shizukuGuide": "如何安装 Shizuku",
+      "browserFailed": "无法打开浏览器",
+      "autoUpdate": "自动更新",
+      "checkNow": "立即检查更新",
+      "downloadLatest": "下载最新 APK",
+      "feedFailed": "无法获取更新信息",
+      "manualInstall": "如不使用 Shizuku，请下载并打开 APK，手动安装。",
+      "shizukuPermissionNeeded": "需要允许使用 Shizuku",
+      "shizukuStopped": "Shizuku 服务已停止"
+    },
+    "attachments": {
+      "descriptionOf": "图片说明 · {{name}}",
+      "editDescription": "编辑 {{name}} 的说明",
+      "file": "附件",
+      "markSensitive": "将 {{name}} 标记为敏感内容",
+      "unmarkSensitive": "取消 {{name}} 的敏感内容标记",
+      "removeNamed": "从附件中移除 {{name}}",
+      "retryUpload": "重试上传 {{name}}"
+    },
+    "common": {
+      "done": "完成"
+    },
+    "home": {
+      "previousView": "上次查看"
+    },
+    "leave": {
+      "channelDescription": "“{{name}}”将从已加入的列表中移除。",
+      "channelTitle": "退出频道",
+      "confirm": "退出",
+      "threadDescription": "将停止此子线程的通知，你仍会留在频道中。",
+      "threadTitle": "退出子线程"
+    },
+    "navigationCache": {
+      "clear": "清除页面切换缓存",
+      "clearDetail": "首页和之前打开过的页面的保存内容",
+      "cleared": "已清除页面切换缓存",
+      "reloadHint": "减少数量后，返回旧页面时会重新加载。"
+    },
+    "search": {
+      "clear": "清除搜索"
+    },
+    "share": {
+      "imageCount_one": "{{count}} 张图片",
+      "imageCount_other": "{{count}} 张图片",
+      "imageNumber": "图片 {{number}}",
+      "noMatches": "找不到分享对象",
+      "openDraft": "打开草稿",
+      "openFailed": "无法打开分享的内容",
+      "scopeDirect": "私信",
+      "search": "搜索分享对象",
+      "title": "分享到",
+      "destinationUnverified": "无法确认分享目标。请重试",
+      "destinationUnavailable": "无法使用此分享目标"
+    },
+    "notificationChannel": {
+      "mentions": "提及",
+      "replies": "回复",
+      "directMessages": "私信",
+      "channelMessages": "频道消息",
+      "reactions": "表情回应"
+    }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "在此设备和账号上抢先试用实验性功能。实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
+    "empty": "目前没有可以试用的功能。",
+    "features": {
+      "messageTranslation": {
+        "name": "消息翻译",
+        "description": "使用 PLaMo 3 Translate 翻译消息和发送前的草稿。正文会发送到 Zoo 服务器进行翻译。加密频道中不可用。"
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "翻译",
+    "translating": "正在翻译…",
+    "showOriginal": "显示原文",
+    "showTranslation": "显示译文",
+    "suggest": "翻译",
+    "attribution": "由 PLaMo 3 Translate 翻译",
+    "translateDraft": "翻译草稿",
+    "translateDraftTo": "翻译为",
+    "targetWithForm": "{{language}}（{{form}}）",
+    "undo": "撤销翻译",
+    "targets": {
+      "ja": "日语",
+      "en": "英语",
+      "zh-hans": "简体中文",
+      "zh-hant": "繁体中文",
+      "ko": "韩语"
+    },
+    "forms": {
+      "polite": "敬体",
+      "plain": "常体"
+    },
+    "errors": {
+      "encrypted": "无法翻译加密频道中的消息。",
+      "tooLong": "内容过长，无法翻译。请控制在 4000 字以内。",
+      "busy": "翻译繁忙。请稍后再试。",
+      "unavailable": "翻译当前不可用。",
+      "failed": "无法翻译。请稍后再试。",
+      "incomplete": "未能完成翻译。如果正文较长，请缩短后再试。",
+      "messageIncomplete": "未能完整翻译此消息。",
+      "messageTooLong": "此消息过长，无法翻译。",
+      "draftChanged": "翻译期间草稿已更改，因此未替换。"
+    }
   }
 }

@@ -9,15 +9,49 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.*
 import android.telecom.*
+import android.view.View
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.jsonObject
+import java.io.File
 import java.util.UUID
 import zoo.*
 import zoo.android.PushBinding
 import zoo.phone.*
+
+private const val CALL_AUDIO_PROCESSING_KEY = "call-audio-processing"
+
+/** 通話の音声処理の設定。端末ごとに保存する（Web の localStorage と同じ扱い）。 */
+internal fun readCallAudioProcessing(preferences: SharedPreferences): CallAudioProcessing =
+    CallAudioProcessing.parse(runCatching {
+        preferences.getString(CALL_AUDIO_PROCESSING_KEY, null)?.let { json.parseToJsonElement(it).jsonObject }
+    }.getOrNull())
+
+internal fun saveCallAudioProcessing(preferences: SharedPreferences, value: CallAudioProcessing) {
+    preferences.edit().putString(CALL_AUDIO_PROCESSING_KEY, value.toRow().toString()).apply()
+}
+
+/**
+ * 通話の映像に使う API（`setCodecPreferences`・`deflate-raw` の `CompressionStream`）がある WebView か。
+ * `deflate-raw` は Chromium 103 から。エンジンも実行時に検査し、通らなければ映像付きのオファーを断る。
+ */
+internal fun callVideoSupported(context: Context): Boolean {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return false
+    val version = runCatching { android.webkit.WebView.getCurrentWebViewPackage()?.versionName }.getOrNull() ?: return false
+    return (version.substringBefore('.').toIntOrNull() ?: 0) >= 103
+}
 
 /** One owner per authenticated session, shared by all screens, notifications and Telecom. */
 internal class AndroidPhoneHost(
@@ -41,6 +75,12 @@ internal class AndroidPhoneHost(
     private val inviteEvaluation = MutableStateFlow(0L)
     private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
+
+    /**
+     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
+     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
+     */
+    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -49,17 +89,75 @@ internal class AndroidPhoneHost(
     private var ringbackInviteSeen = false
     private var service: PhoneService? = null
     internal var pendingMute: Boolean? = null
+    private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+    // 高品質の AI ノイズ除去の配信物の取得用。認証を付けず、大きなファイルなので全体の時間制限も置かない
+    private val downloadHttp = HttpClient(OkHttp) { followRedirects = false }
+    val deepFilter = DeepFilterDownload(File(context.filesDir, "deepfilter"), app.config.apiBaseUrl, downloadHttp, app.scope)
+    /** 通話の映像を受けられるか（WebView の版。docs/calls.md「ビデオと画面共有」）。申告と rtc.start に同じ値を使う。 */
+    private val videoSupported = callVideoSupported(context)
+    /** カメラの権限を要求する（画面を持つ Activity が設定する）。拒否されたら例外にする。 */
+    var prepareCamera: suspend () -> Unit = { error("Camera permission unavailable") }
+    /** 通話中のエンジンの WebView。映像の面に埋め込む。 */
+    var videoView by mutableStateOf<View?>(null); private set
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
-        stream = app.api::streamCall,
+        stream = { channel, session, event -> app.api.streamCall(channel, session, event, video = videoSupported) },
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events) },
+        media = { kind, events ->
+            val engine = PhoneWebView(context, { mayCapture(kind) }, events, deepFilter::asset) { mayCaptureVideo(kind) }
+            if (kind != "sip") videoView = engine.surface
+            object : PhoneMedia by engine {
+                override fun close() {
+                    if (videoView === engine.surface) videoView = null
+                    engine.close()
+                }
+            }
+        },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
+        initialAudioProcessing = readCallAudioProcessing(preferences),
+        saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
+        deepFilter = deepFilter,
+        reportCallConnect = ::sendCallConnect,
+        videoSupported = videoSupported,
+        cameraSupported = videoSupported && context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+        prepareCamera = {
+            if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) prepareCamera()
+            check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        },
+        videoLabels = {
+            obj(
+                "you" to app.t("call.diagMe"),
+                "screen_of" to app.t("call.screenOf"),
+                "quality_medium" to app.t("call.qualityMedium"),
+                "quality_low" to app.t("call.qualityLow"),
+                "quality_paused" to app.t("call.qualityPaused"),
+                "quality_audio_only" to app.t("call.qualityAudioOnly"),
+                "quality_audio_some" to app.t("call.qualityAudioSome"),
+                "switch_camera" to app.t("call.cameraSwitchDescription"),
+            )
+        },
     )
+    /**
+     * 入室から最初の相手とつながるまでの計測を送る（`POST /api/telemetry`）。認証の要らない口なので、利用者の認証は付けない
+     * （トークンの更新を待たせず、その失敗でも落とさない）。失敗はログだけにして、通話は待たせない。
+     */
+    private fun sendCallConnect(report: CallConnectReport) {
+        app.scope.launch {
+            try {
+                val response = http.post(endpoint(app.config.apiBaseUrl, "/api/telemetry")) {
+                    contentType(ContentType.Application.Json)
+                    setBody(report.toTelemetryBody().toString())
+                }
+                check(response.status.isSuccess()) { "HTTP ${response.status.value}" }
+            }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { android.util.Log.w("ZooTelemetry", "call_connect の送信に失敗しました: ${failure::class.simpleName}") }
+        }
+    }
     private val sipAvailability: Job
     private val state: Job
     init {
@@ -84,6 +182,10 @@ internal class AndroidPhoneHost(
         }
         if (available) controller.startDmWaiting()
     }
+    /** カメラは、利用者がカメラの操作をしている DM・チャンネルの通話の間だけ渡す。 */
+    private fun mayCaptureVideo(kind: String) =
+        mayCapture(kind) && kind != "sip" && controller.cameraBusy &&
+            context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -232,6 +334,8 @@ internal class AndroidPhoneHost(
                             if (row != null) {
                                 clearPushedInvite()
                                 app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
+                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
+                                notificationNavigations.value++
                             }
                         }
                         controller.invites(rows, app.config.userId, now,
@@ -315,6 +419,7 @@ internal class AndroidPhoneHost(
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
         app.navigate("/channels/${call.target.encodeURLPathPart()}")
+        notificationNavigations.value++
         controller.answer()
     }
 
@@ -353,7 +458,7 @@ internal class AndroidPhoneHost(
     }
     fun close() {
         if (current !== this) return
-        current = null; sipAvailability.cancel(); state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close()
+        current = null; sipAvailability.cancel(); state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close(); downloadHttp.close()
         connection?.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); connection?.destroy(); connection = null
         runCatching { manager.unregisterPhoneAccount(handle) }
         clearIncomingNotification()

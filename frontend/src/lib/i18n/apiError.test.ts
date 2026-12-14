@@ -117,4 +117,24 @@ describe("localizeApiError", () => {
       ),
     ).toBe(ja("common.errors.badRequest"));
   });
+
+  it("explains translation failures (docs/translation.md)", () => {
+    const translate = (status: number, body?: unknown) =>
+      localizeApiError(
+        new ApiError(status, "Request failed", body, { path: "/api/translate", method: "POST" }),
+        ja,
+      );
+    expect(translate(400, { code: "E2EE_TRANSLATION_UNAVAILABLE" })).toBe(
+      ja("translation.errors.encrypted"),
+    );
+    expect(translate(413, { code: "TRANSLATION_TEXT_TOO_LONG", limit: 4000 })).toBe(
+      ja("translation.errors.tooLong"),
+    );
+    expect(translate(502, { code: "TRANSLATION_INCOMPLETE" })).toBe(
+      "翻訳を最後まで完成できませんでした。本文が長い場合は、短くしてからもう一度お試しください。",
+    );
+    expect(translate(502)).toBe(ja("translation.errors.failed"));
+    expect(translate(429)).toBe(ja("translation.errors.busy"));
+    expect(translate(503)).toBe(ja("translation.errors.unavailable"));
+  });
 });

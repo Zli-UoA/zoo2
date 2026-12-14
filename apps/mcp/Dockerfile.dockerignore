@@ -1,0 +1,9 @@
+**
+!apps/mcp/package.json
+!apps/mcp/package-lock.json
+!apps/mcp/src/**
+!sdk/package.json
+!sdk/src/abort.ts
+!sdk/src/index.ts
+!sdk/src/components.ts
+!sdk/src/events.ts

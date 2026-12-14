@@ -1,0 +1,35 @@
+import { expect, it } from "vite-plus/test";
+import { storyChannels } from "../../../.storybook/fixtures";
+import { themeTopicFolders } from "./themeTopicFolders";
+
+it("groups channels by the longest case-sensitive literal prefix and keeps their order", () => {
+  const names = [
+    "z-api",
+    "z",
+    "z-api-client",
+    "z-",
+    "z_資料",
+    "z-web",
+    "Z-system",
+    "unused-a",
+    "zebra",
+    "z_api",
+  ];
+  const channels = names.map((channel_name) => ({
+    ...storyChannels[0],
+    id: channel_name,
+    channel_name,
+  }));
+  const hyphen = { prefix: "z-", name: "ハイフン" };
+  const underscore = { prefix: "z_", name: "アンダースコア" };
+  const generic = { prefix: "z", name: "共通" };
+  const api = { prefix: "z-api-", name: "API" };
+  expect(themeTopicFolders(channels, [generic, hyphen, underscore, api])).toEqual([
+    { topic: hyphen, channels: [channels[0], channels[3], channels[5]] },
+    { topic: generic, channels: [channels[1], channels[8]] },
+    { topic: api, channels: [channels[2]] },
+    { topic: underscore, channels: [channels[4], channels[9]] },
+    ...[6, 7].map((index) => ({ channel: channels[index] })),
+  ]);
+  expect(themeTopicFolders(channels, [])).toEqual(channels.map((channel) => ({ channel })));
+});

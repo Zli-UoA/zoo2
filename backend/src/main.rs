@@ -28,17 +28,23 @@ async fn main() -> anyhow::Result<()> {
     }
 
     backend::emoji_service::service_url()?;
-    if let Some(sfu) =
-        backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?
-    {
+    let call_sfu = backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(sfu) = &call_sfu {
         tracing::info!(config = ?sfu, "Call SFU enabled");
+    }
+
+    // TURN は、ここで確かめた設定を AppState に渡したときだけ使う（`AppState::new` は環境変数から読まない）。
+    let call_turn =
+        backend::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(turn) = &call_turn {
+        tracing::info!(config = ?turn, "Call TURN enabled");
     }
 
     // データベース接続初期化 (Toasty ORM)
     let db = init_db(&config.database_url).await?;
 
     // アプリケーション状態構築
-    let state = AppState::new(db, config.clone());
+    let state = AppState::with_call_configs(db, config.clone(), call_sfu, call_turn);
 
     // 開発・ステージング環境の場合、S3 バケットの存在を確認し必要に応じて作成
     if config.environment != "production" {
@@ -91,7 +97,31 @@ async fn main() -> anyhow::Result<()> {
     let emoji_worker = tokio::spawn(backend::emoji_service::worker(state.clone()));
     let thread_archive_worker = tokio::spawn(backend::routes::threads::worker(state.clone()));
     let e2ee_worker = tokio::spawn(backend::routes::e2ee::worker(state.clone()));
-    let app = create_router(state);
+    let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(state.clone()));
+    let app = create_router(state.clone());
+    let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
+    let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        let addr: SocketAddr = format!("{}:{port}", config.host).parse()?;
+        anyhow::ensure!(
+            addr.port() != 0 && addr.port() != config.port,
+            "MCP_INTERNAL_PORT must be separate from the public API port"
+        );
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let router = backend::apps::api::mcp_router(state.clone());
+        Some(tokio::spawn(async move {
+            let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = mcp_stopped.wait_for(|stopped| *stopped).await;
+            });
+            if let Err(error) = serve.await {
+                tracing::error!(%error, "MCP internal listener stopped");
+            }
+        }))
+    } else {
+        None
+    };
 
     let (metrics_stop_tx, mut metrics_stop_rx) = tokio::sync::watch::channel(false);
     let metrics_server =
@@ -124,6 +154,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_signal().await;
         // 接続の終了を待つ間も、取り込みは先に手放す (待つ間に強制終了されると、attempts を消費する)
         let _ = slack_import_stop.send(true);
+        let _ = mcp_stop.send(true);
     })
     .await?;
 
@@ -131,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
     display_worker.abort();
     emoji_worker.abort();
     e2ee_worker.abort();
+    mcp_cleanup.abort();
     home_image_worker.abort();
     note_cleanup_worker.abort();
     federation_worker.abort();
@@ -147,6 +179,9 @@ async fn main() -> anyhow::Result<()> {
         worker.abort();
     }
     thread_archive_worker.abort();
+    if let Some(handle) = mcp_server {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
     if let Some(handle) = metrics_server
         && tokio::time::timeout(std::time::Duration::from_secs(5), handle)
             .await

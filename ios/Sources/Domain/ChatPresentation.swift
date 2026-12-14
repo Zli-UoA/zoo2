@@ -45,11 +45,13 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
     var width: Int? = nil
     var height: Int? = nil
     var is_sensitive: Bool? = nil
+    // 暗号化チャンネルの添付には無い。
+    var blurhash: String? = nil
     // 復号情報はメモリーだけで参照し、APIやキャッシュへ書き出さない。
     var encryptedFileID: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, file_name, content_type, message_id, width, height, is_sensitive
+        case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash
     }
 
     var isImage: Bool { content_type.lowercased().hasPrefix("image/") }
@@ -78,6 +80,7 @@ extension MessageAttachment {
             }
         }
         width = try dimension(.width); height = try dimension(.height)
+        blurhash = try? values.decodeIfPresent(String.self, forKey: .blurhash)
         if let raw = try values.decodeIfPresent(JSONValue.self, forKey: .is_sensitive) {
             switch raw {
             case .bool(let value): is_sensitive = value

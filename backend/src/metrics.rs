@@ -27,8 +27,11 @@ pub struct Metrics {
     slack_import_duration_seconds: Histogram<f64>,
     frontend_errors_total: Counter<u64>,
     frontend_web_vitals_seconds: Histogram<f64>,
+    frontend_call_connect_seconds: Histogram<f64>,
     frontend_electric_sync_events_total: Counter<u64>,
     frontend_webrtc_events_total: Counter<u64>,
+    call_turn_credentials_total: Counter<u64>,
+    call_turn_wait_timeouts_total: Counter<u64>,
     message_components_total: Counter<u64>,
 }
 
@@ -88,6 +91,13 @@ impl Metrics {
                 .with_description("Frontend Web Vitals timings in seconds.")
                 .with_boundaries(vec![0.05, 0.1, 0.25, 0.5, 1.0, 1.8, 2.5, 4.0, 6.0, 10.0])
                 .build(),
+            frontend_call_connect_seconds: meter
+                .f64_histogram("zoo_frontend_call_connect_seconds")
+                .with_description(
+                    "Seconds from joining a call until the first peer connects, reported by clients.",
+                )
+                .with_boundaries(vec![0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 30.0])
+                .build(),
             frontend_electric_sync_events_total: meter
                 .u64_counter("zoo_frontend_electric_sync_events")
                 .with_description("Frontend Electric sync state/error events.")
@@ -95,6 +105,14 @@ impl Metrics {
             frontend_webrtc_events_total: meter
                 .u64_counter("zoo_frontend_webrtc_events")
                 .with_description("Frontend WebRTC connectivity/quality events.")
+                .build(),
+            call_turn_credentials_total: meter
+                .u64_counter("zoo_call_turn_credentials")
+                .with_description("TURN credential generations for calls by result.")
+                .build(),
+            call_turn_wait_timeouts_total: meter
+                .u64_counter("zoo_call_turn_wait_timeouts")
+                .with_description("Call joins that stopped waiting for TURN credentials and continued without TURN.")
                 .build(),
             message_components_total: meter
                 .u64_counter("zoo_message_components")
@@ -382,12 +400,56 @@ pub fn record_frontend_electric_sync(shape: &'static str, state: &'static str) {
     );
 }
 
+/// 通話に入ってから最初の相手とつながるまでの秒数。`seconds` がない（つながらなかった）ときは記録しない。
+/// つながらなかった件数は、ログ（`frontend_call_connect`）の `outcome` で数える。
+pub fn record_frontend_call_connect(
+    platform: &'static str,
+    mode: &'static str,
+    outcome: &'static str,
+    candidate_type: &'static str,
+    seconds: Option<f64>,
+) {
+    let Some(m) = METRICS.get() else {
+        return;
+    };
+    let Some(seconds) = seconds.filter(|s| s.is_finite() && *s >= 0.0) else {
+        return;
+    };
+    m.frontend_call_connect_seconds.record(
+        seconds,
+        &[
+            KeyValue::new("platform", platform),
+            KeyValue::new("mode", mode),
+            KeyValue::new("outcome", outcome),
+            KeyValue::new("candidate_type", candidate_type),
+        ],
+    );
+}
+
 pub fn record_frontend_webrtc(state: &'static str) {
     let Some(m) = METRICS.get() else {
         return;
     };
     m.frontend_webrtc_events_total
         .add(1, &[KeyValue::new("state", state)]);
+}
+
+/// 通話の TURN の認証情報の発行の結果（`ok`・`error`）。発行 1 回につき 1 回だけ数える。
+pub fn record_call_turn_credentials(result: &'static str) {
+    let Some(m) = METRICS.get() else {
+        return;
+    };
+    m.call_turn_credentials_total
+        .add(1, &[KeyValue::new("result", result)]);
+}
+
+/// 入室した人が、TURN の認証情報の発行を待ちきれず、TURN なしで進んだ回数。
+/// 1 回の発行を何人も待つので、発行の結果とは別に数える。
+pub fn record_call_turn_wait_timeout() {
+    let Some(m) = METRICS.get() else {
+        return;
+    };
+    m.call_turn_wait_timeouts_total.add(1, &[]);
 }
 
 #[cfg(test)]
@@ -501,6 +563,15 @@ mod tests {
         metrics
             .frontend_webrtc_events_total
             .add(1, &[KeyValue::new("state", "ice_failed")]);
+        metrics.frontend_call_connect_seconds.record(
+            2.4,
+            &[
+                KeyValue::new("platform", "web"),
+                KeyValue::new("mode", "mesh"),
+                KeyValue::new("outcome", "connected"),
+                KeyValue::new("candidate_type", "srflx"),
+            ],
+        );
 
         let encoder = TextEncoder::new();
         let mut out = Vec::new();
@@ -523,6 +594,7 @@ mod tests {
         assert!(text.contains("zoo_frontend_web_vitals_seconds_bucket{"));
         assert!(text.contains("zoo_frontend_electric_sync_events_total{"));
         assert!(text.contains("zoo_frontend_webrtc_events_total{"));
+        assert!(text.contains("zoo_frontend_call_connect_seconds_bucket{"));
         assert!(!text.contains("otel_scope_name"));
     }
 }

@@ -100,7 +100,7 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 | 送信・返信 | `POST /api/messages` |
 | 編集・削除 | `PATCH /api/messages/{id}`、`DELETE /api/messages/{id}` |
 | スタンプの追加・取り消し | `POST /api/messages/{id}/reactions`、`DELETE /api/messages/{id}/reactions?emoji=...` |
-| ワークスペースのスタンプ一覧 | `GET /api/emojis` |
+| ワークスペースのスタンプ一覧 | `GET /api/emojis`（ETag・`If-None-Match`。端末に保存し24時間は再取得しない） |
 | アカウントスタンプの名簿 | `GET /api/emoji-accounts` |
 | 既読 | `POST /api/channels/{id}/read-state` |
 | チャンネル・DM の作成 | `POST /api/channels`、`POST /api/dms` |
@@ -115,7 +115,7 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 チャンネルが削除されたり閲覧可能な一覧から外れたりしたら、その会話の状態を破棄します。
 認可はバックエンドが判断し、同期で 403／404 が返った場合も表示中のメッセージを消します。
 
-REST のユーザー応答には画像 URL が含まれないため、ユーザー一覧は Web と同じ users shape から取得します。
+REST のユーザー応答には画像 URL が含まれないため、ユーザー一覧は Web と同じ users shape から取得します。通常は同じチャンネルの人だけを `?scope=shared` で同期し、全員が必要な画面（DM 作成・メンバー追加・検証・検索の送信者・Siri 宛先）だけが `WorkspaceStore.loadDirectory()` で全件を遅延取得します。ユーザー一覧の同期は、チャンネル・未読の反映を待たせません。
 分割応答を `up-to-date` まで集めたスナップショットを使い、`avatar_url` の変更・削除を次の更新で反映します。
 アイコンは認証情報を含まないHTTPS URLだけを受け付け、`CachedRemoteImage`と`RemoteImageStore`で読み込みます。
 画像取得にはAPIのBearerトークンやCookieを付けません。自動リダイレクトは拒否し、
@@ -275,7 +275,7 @@ Web版の `origin/main`（`35cf0be3`）を基準に、ピンは `/api/channel-pi
 チャンネル名から詳細を開く操作と `@` から選ぶ候補は、[Slackのチャンネル操作](https://slack.com/help/articles/201375146-Leave-a-channel-Leave-a-channel)と[メンション入力](https://slack.com/help/articles/205240127-Use-mentions-in-Slack)を参考にしています。
 リアクションの長押しではメンバーのシートを開き、短いタップでは従来どおり追加・取り消しを行います。
 
-会話に入った時点で個別の read-state を取得し、他人のルート投稿でその時刻より新しい最初の投稿を未読境界にします。
+会話に入った時点で個別の read-state を取得し、他人のルート投稿でその時刻より新しい最初の投稿を未読境界にします。取得済みの窓内に境界があり、全体が 1 画面に収まらないときは、末尾ではなく「ここから未読」の位置へ移動し、末尾まで読み進めるまで既読にしません。未取得の会話は `offset=now` と最初の窓の取得後に、追いつきを待たず表示します（この間は既読にしません）。
 このスナップショットを画面の訪問中は保持し、日付は端末の暦とタイムゾーンで区切ります。
 入力補助はカーソル位置のメンショントークンを置き換え、メール・URL・コード内では候補を出しません。
 入力欄は提供されたiOS版Slackの画面に合わせ、通常時のカプセルと入力中の2段構成を切り替えます。補助操作と送信を下段に置き、メンション候補は本文を押し上げず直上に重ねます。スタンプ・メンションは選択位置へ挿入できます。
@@ -308,6 +308,7 @@ PDFは `application/pdf` で判定し、MIME型が未設定または汎用バイ
 ## 音声通話
 
 `WorkspaceStore` の `CallStore` が画面遷移から独立して通話を保持し、`NativeCallMedia` がネイティブWebRTCの音声接続を管理します。
+カメラの映像の送受信と、相手の画面共有の表示も同じ接続で扱います。シグナル・画質の調整は [通話の仕様](../../docs/calls.md#ios) を参照してください。
 Webと同じ最大6人のP2Pメッシュで、サーバーの `room_state.ice_servers` をそのまま利用します。
 SSE接続自体が入室となり、初期状態より先のイベントを保留し、セッションIDの辞書順で小さい側からOfferを送ります。
 SDPの適用前に届いたICE候補を保留し、重複Offerには保存済みAnswerを返します。

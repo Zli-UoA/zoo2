@@ -46,7 +46,13 @@ vi.mock("frimousse", async () => {
     );
   }
   return {
-    defaultEmojiDataResolver: vi.fn(),
+    defaultEmojiDataResolver: vi.fn(async () => ({
+      locale: "ja",
+      categories: [{ index: 0, label: "Smileys" }],
+      skinTones: {},
+      emojis: [{ emoji: "😀", category: 0, label: "grinning face", version: 1, tags: [] }],
+    })),
+    useSkinTone: () => ["none", () => {}, []],
     EmojiPicker: {
       Root,
       Search: ({ value, onChange, placeholder }: ComponentProps<"input">) =>

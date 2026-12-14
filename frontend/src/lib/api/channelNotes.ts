@@ -1,0 +1,299 @@
+import { parseUtcTimestamp } from "../timestamps";
+import type { ApiClient } from "./client";
+import { apiPath } from "./path";
+
+export const NOTE_TITLE_MAX_CHARS = 200;
+export const NOTE_CONTENT_MAX_CHARS = 100_000;
+export const MAX_ACTIVE_NOTES_PER_CHANNEL = 500;
+export const DEFAULT_NOTES_PAGE_LIMIT = 50;
+export const MAX_NOTES_PAGE_LIMIT = 200;
+export const DELETED_NOTE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export interface NoteSummary {
+  id: string;
+  channel_id: string;
+  title: string;
+  position: number;
+  version: number;
+  created_user_id: string;
+  created_at: string;
+  updated_at: string;
+  order_token: string;
+}
+
+export interface DeletedNoteSummary {
+  id: string;
+  channel_id: string;
+  title: string;
+  position: number;
+  version: number;
+  created_user_id: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string;
+}
+
+export interface NoteDetail {
+  id: string;
+  channel_id: string;
+  title: string;
+  content: string;
+  position: number;
+  version: number;
+  created_user_id: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at?: string;
+}
+
+export type NoteValidationError =
+  | "titleRequired"
+  | "titleTooLong"
+  | "contentTooLong"
+  | "nulNotAllowed";
+
+export type NoteValidationResult =
+  | { ok: true; trimmedTitle: string }
+  | { ok: false; error: NoteValidationError };
+
+export interface NoteInput {
+  title: string;
+  content: string;
+}
+
+export interface UpdateNoteInput extends NoteInput {
+  version: number;
+}
+
+export interface DeleteNoteInput {
+  version: number;
+}
+
+export interface ReorderNotesInput {
+  expected_note_ids: string[];
+  note_ids: string[];
+}
+
+export interface ListNotesOptions {
+  limit?: number;
+  after?: string;
+  signal?: AbortSignal;
+}
+
+export interface NoteRequestOptions {
+  signal?: AbortSignal;
+}
+
+export interface ChannelNotesApi {
+  listNotes(channelId: string, options?: ListNotesOptions): Promise<NoteSummary[]>;
+  listDeletedNotes(channelId: string, options?: ListNotesOptions): Promise<DeletedNoteSummary[]>;
+  getNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
+  getDeletedNote(
+    channelId: string,
+    noteId: string,
+    options?: NoteRequestOptions,
+  ): Promise<NoteDetail>;
+  createNote(
+    channelId: string,
+    input: NoteInput,
+    options?: NoteRequestOptions,
+  ): Promise<NoteDetail>;
+  updateNote(
+    channelId: string,
+    noteId: string,
+    input: UpdateNoteInput,
+    options?: NoteRequestOptions,
+  ): Promise<NoteDetail>;
+  deleteNote(
+    channelId: string,
+    noteId: string,
+    input: DeleteNoteInput,
+    options?: NoteRequestOptions,
+  ): Promise<{ deleted: true }>;
+  restoreNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
+  reorderNotes(
+    channelId: string,
+    input: ReorderNotesInput,
+    options?: NoteRequestOptions,
+  ): Promise<{ updated: true }>;
+}
+
+/**
+ * Rust の `str::trim` が空白として扱う 25 個の Unicode `White_Space`。
+ * U+FEFF (BOM) と U+200B (zero-width space) は含めない。
+ */
+const RUST_WHITESPACE_CODE_POINTS = new Set([
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x0085, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002,
+  0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f,
+  0x3000,
+]);
+
+export function trimRustWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && RUST_WHITESPACE_CODE_POINTS.has(value.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && RUST_WHITESPACE_CODE_POINTS.has(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+export function countCodePoints(value: string): number {
+  return Array.from(value).length;
+}
+
+export function validateNoteInput(input: NoteInput): NoteValidationResult {
+  const trimmedTitle = trimRustWhitespace(input.title);
+  if (trimmedTitle.length === 0) {
+    return { ok: false, error: "titleRequired" };
+  }
+  if (countCodePoints(trimmedTitle) > NOTE_TITLE_MAX_CHARS) {
+    return { ok: false, error: "titleTooLong" };
+  }
+  if (input.title.includes("\0") || input.content.includes("\0")) {
+    return { ok: false, error: "nulNotAllowed" };
+  }
+  if (countCodePoints(input.content) > NOTE_CONTENT_MAX_CHARS) {
+    return { ok: false, error: "contentTooLong" };
+  }
+  return { ok: true, trimmedTitle };
+}
+
+export function buildActiveCursor(
+  item: Pick<NoteSummary, "order_token" | "position" | "id">,
+): string {
+  return `${item.order_token} ${item.position} ${item.id}`;
+}
+
+export function buildDeletedCursor(item: Pick<DeletedNoteSummary, "deleted_at" | "id">): string {
+  return `${item.deleted_at} ${item.id}`;
+}
+
+export function parseNoteTimestamp(value: string): Date {
+  return parseUtcTimestamp(value);
+}
+
+export function getDeletedNoteExpiresAt(deletedAt: string): Date | null {
+  const parsed = parseNoteTimestamp(deletedAt);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return new Date(parsed.getTime() + DELETED_NOTE_RETENTION_MS);
+}
+
+export function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
+function listPath(path: string, options?: ListNotesOptions): string {
+  if (options?.limit === undefined && options?.after === undefined) {
+    return path;
+  }
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.after !== undefined) params.set("after", options.after);
+  return `${path}?${params.toString()}`;
+}
+
+function expectArray<T>(value: unknown): T[] {
+  if (!Array.isArray(value)) {
+    throw new Error("Expected an array in the API response");
+  }
+  return value as T[];
+}
+
+function expectObject<T>(value: unknown): T {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Expected an object in the API response");
+  }
+  return value as T;
+}
+
+export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
+  return {
+    listNotes: async (channelId, options) => {
+      const { data } = await client.requestWithTx<unknown>(
+        listPath(apiPath`/api/channels/${channelId}/notes`, options),
+        { method: "GET", signal: options?.signal },
+      );
+      return expectArray<NoteSummary>(data);
+    },
+    listDeletedNotes: async (channelId, options) => {
+      const { data } = await client.requestWithTx<unknown>(
+        listPath(apiPath`/api/channels/${channelId}/notes/deleted`, options),
+        { method: "GET", signal: options?.signal },
+      );
+      return expectArray<DeletedNoteSummary>(data);
+    },
+    getNote: async (channelId, noteId, options) => {
+      const { data } = await client.requestWithTx<unknown>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}`,
+        { method: "GET", signal: options?.signal },
+      );
+      return expectObject<NoteDetail>(data);
+    },
+    getDeletedNote: async (channelId, noteId, options) => {
+      const { data } = await client.requestWithTx<unknown>(
+        apiPath`/api/channels/${channelId}/notes/deleted/${noteId}`,
+        { method: "GET", signal: options?.signal },
+      );
+      return expectObject<NoteDetail>(data);
+    },
+    createNote: async (channelId, input, options) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/notes`,
+        {
+          method: "POST",
+          body: { title: input.title, content: input.content },
+          signal: options?.signal,
+        },
+      );
+      return data;
+    },
+    updateNote: async (channelId, noteId, input, options) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}`,
+        {
+          method: "PATCH",
+          body: { title: input.title, content: input.content, version: input.version },
+          signal: options?.signal,
+        },
+      );
+      return data;
+    },
+    deleteNote: async (channelId, noteId, input, options) => {
+      const { data } = await client.requestWithTx<{ deleted: true }>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}`,
+        {
+          method: "DELETE",
+          body: { version: input.version },
+          signal: options?.signal,
+        },
+      );
+      return data;
+    },
+    restoreNote: async (channelId, noteId, options) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}/restore`,
+        { method: "POST", signal: options?.signal },
+      );
+      return data;
+    },
+    reorderNotes: async (channelId, input, options) => {
+      const { data } = await client.requestWithTx<{ updated: true }>(
+        apiPath`/api/channels/${channelId}/notes/order`,
+        {
+          method: "PATCH",
+          body: { expected_note_ids: input.expected_note_ids, note_ids: input.note_ids },
+          signal: options?.signal,
+        },
+      );
+      return data;
+    },
+  };
+}

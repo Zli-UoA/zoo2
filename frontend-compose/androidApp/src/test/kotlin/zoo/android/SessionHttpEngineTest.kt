@@ -4,12 +4,17 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
+import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpProtocolVersion
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +29,42 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import zoo.text
 
 class SessionHttpEngineTest {
+    @Test
+    fun loginUserLookupFallsBackToAnotherAddressWhileTokenPostDoesNot() = runBlocking {
+        val unavailableAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2))
+        val workingAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        MockWebServer().use { server ->
+            server.start(workingAddress, 0)
+            server.enqueue(MockResponse().setBody("""{"id":"zoo-user"}"""))
+            val base = "http://zoo.example:${server.port}"
+            val engine = SessionHttpEngine {
+                config {
+                    proxy(Proxy.NO_PROXY)
+                    dns(object : okhttp3.Dns {
+                        override fun lookup(hostname: String) = listOf(unavailableAddress, workingAddress)
+                    })
+                    retryOnConnectionFailure(false)
+                }
+            }
+            val http = HttpClient(engine)
+            try {
+                assertFailsWith<ConnectException> { http.post("$base/token") }
+                assertEquals(0, server.requestCount)
+
+                val user = fetchZooLoginUser(http, base, emptyMap()) { error("unexpected logout") }
+                assertEquals("zoo-user", user.text("id"))
+                assertEquals("/api/users/me", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+                assertEquals(1, server.requestCount)
+            } finally {
+                http.close()
+                engine.close()
+            }
+        }
+    }
+
     @Test
     fun firstPageCanStartWhileFiveLiveRequestsWaitForHeaders() = runBlocking {
         MockWebServer().use { server ->

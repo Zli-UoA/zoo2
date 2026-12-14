@@ -12,7 +12,7 @@ import {
 import { parse, toString, type MfmNode } from "mfm-js";
 import katex from "katex";
 import hljs from "highlight.js/lib/common";
-import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
+import { useUnknownEmojiReporter, useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import type { DisplayEmoji } from "../../../lib/electric/types";
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { kitchenFromShortcode, kitchenImageUrl, kitchenLabel } from "../../../lib/emoji/kitchen";
@@ -48,6 +48,11 @@ export interface MfmContentProps {
    * コード・数式・絵文字・メンションの中は強調しない。
    */
   highlight?: readonly string[];
+  /**
+   * 本文中の `$[clickable]` を押せるボタンにするか。ノートのプレビューなど、操作を持たない
+   * 場所では `false` にして、ボタンも `onClickEvent` / `mfm-click` も出さない。
+   */
+  interactive?: boolean;
 }
 const ShortcodeContext = createContext<Readonly<Record<string, string>>>({});
 const linkClass = `${inlineLinkClassName} underline`;
@@ -335,7 +340,7 @@ function renderNode(
         );
       }
       if (name === "clickable")
-        return inLink ? (
+        return inLink || options.interactive === false ? (
           children()
         ) : (
           <button
@@ -426,11 +431,16 @@ function messageBlocks(nodes: MfmNode[]): MessageBlock[] {
   return blocks;
 }
 
-export function MfmContent({ content, ...options }: MfmContentProps) {
+export function MfmContent({ content, interactive = true, ...options }: MfmContentProps) {
   const shortcodes = useShortcodes(/:[a-zA-Z0-9_+-]+:/.test(content));
   const workspace = useWorkspaceEmojis(
     options.emojis === undefined && /:[a-z0-9_-]+:/.test(content),
   );
+  const reportUnknown = useUnknownEmojiReporter();
+  useEffect(() => {
+    // 投稿の表示データにあるのに一覧にない名前は、追加された可能性がある。
+    for (const name of Object.keys(options.emojis ?? {})) reportUnknown(name);
+  }, [options.emojis, reportUnknown]);
   const emojiUrls = Object.fromEntries(
     workspace.emojis.flatMap((e) =>
       [e.name, ...(e.aliases ?? [])].map((name) => [name, workspace.imageUrl(e.url)]),
@@ -438,6 +448,7 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
   );
   const resolvedOptions = {
     ...options,
+    interactive,
     emojiUrls:
       options.emojis !== undefined || workspace.emojis.length || options.emojiUrls
         ? {

@@ -27,7 +27,7 @@ internal fun RecoveryKeyField(label: String, value: String, enabled: Boolean, co
 @Composable
 internal fun LabeledField(label: String, value: String, colors: AndroidColors, singleLine: Boolean = true,
     enabled: Boolean = true, transformation: VisualTransformation = VisualTransformation.None,
-    keyboard: KeyboardOptions = KeyboardOptions.Default, change: (String) -> Unit) {
+    keyboard: KeyboardOptions = KeyboardOptions.Default, hint: String? = null, change: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, color = colors.secondary, fontSize = 13.sp)
         BasicTextField(value, change,
@@ -35,6 +35,12 @@ internal fun LabeledField(label: String, value: String, colors: AndroidColors, s
                 .padding(12.dp).semantics { contentDescription = label },
             enabled = enabled, singleLine = singleLine, minLines = if (singleLine) 1 else 3,
             visualTransformation = transformation, keyboardOptions = keyboard,
-            textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = 16.sp), cursorBrush = SolidColor(colors.inputText))
+            textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = 16.sp), cursorBrush = SolidColor(colors.inputText),
+            decorationBox = { field ->
+                Box {
+                    if (value.isEmpty() && hint != null) Text(hint, color = colors.inputHint, fontSize = 16.sp)
+                    field()
+                }
+            })
     }
 }

@@ -130,6 +130,29 @@ describe("parseChannelLink", () => {
     });
   });
 
+  it("チャンネルノートの検索パラメーター（notes / note）を保持する", () => {
+    expect(parseChannelLink(`${origin}/channels/c1?notes=active`, origin)).toEqual({
+      channelId: "c1",
+      search: { notes: "active" },
+    });
+    expect(parseChannelLink(`${origin}/channels/c1?notes=active&note=n1`, origin)).toEqual({
+      channelId: "c1",
+      search: { notes: "active", note: "n1" },
+    });
+    expect(parseChannelLink(`${origin}/channels/c1?notes=deleted&note=n2`, origin)).toEqual({
+      channelId: "c1",
+      search: { notes: "deleted", note: "n2" },
+    });
+    expect(parseChannelLink(`${origin}/channels/c1?note=n1`, origin)).toEqual({
+      channelId: "c1",
+      search: {},
+    });
+    expect(parseChannelLink(`${origin}/channels/c1?notes=invalid&note=n1`, origin)).toEqual({
+      channelId: "c1",
+      search: {},
+    });
+  });
+
   it.each([
     ["別のサイト", "https://example.com/channels/c1?message=m1"],
     ["同じホストの別ポート", "https://zli.chat:8443/channels/c1"],

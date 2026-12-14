@@ -1,3 +1,4 @@
+import type { OptimisticReactionChange } from "./optimisticReactions";
 import type { MessageRow, MessageReactionRow, MessageDisplayData } from "./types";
 
 import type { WorkspaceEmoji } from "../emoji/workspace";
@@ -15,12 +16,16 @@ export interface DisplayChanges {
   reactions: Map<string, Map<string, MessageReactionRow | null>>;
 }
 
-/** Compute local deltas once per collection update, not once per rendered row. */
+/**
+ * Compute local deltas once per collection update, not once per rendered row.
+ *
+ * Reactions come from the pending optimistic store (`optimisticReactions.ts`):
+ * the full `message_reactions` Shape is no longer subscribed.
+ */
 export function displayChanges(
   baseMessages: Rows<MessageRow>,
   localMessages: Rows<MessageRow>,
-  baseReactions: Rows<MessageReactionRow>,
-  localReactions: Rows<MessageReactionRow>,
+  pendingReactions: readonly OptimisticReactionChange[] = [],
 ): DisplayChanges {
   const changes: DisplayChanges = { replies: new Map(), reactions: new Map() };
   const count = (row: MessageRow | undefined, delta: number) => {
@@ -31,22 +36,10 @@ export function displayChanges(
     count(baseMessages.get(id), -1);
     count(localMessages.get(id), 1);
   }
-  const reaction = (row: MessageReactionRow, value: MessageReactionRow | null) => {
+  for (const { row, removed } of pendingReactions) {
     let updates = changes.reactions.get(row.message_id);
     if (!updates) changes.reactions.set(row.message_id, (updates = new Map()));
-    updates.set(row.id, value);
-  };
-  for (const id of new Set([...baseReactions.keys(), ...localReactions.keys()])) {
-    const before = baseReactions.get(id);
-    const after = localReactions.get(id);
-    if (
-      before?.message_id === after?.message_id &&
-      before?.emoji === after?.emoji &&
-      before?.user_id === after?.user_id
-    )
-      continue;
-    if (before) reaction(before, null);
-    if (after) reaction(after, after);
+    updates.set(row.id, removed ? null : row);
   }
   return changes;
 }

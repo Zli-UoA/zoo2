@@ -4,6 +4,7 @@ pub mod apps;
 pub mod auth;
 pub mod call_invites;
 pub mod call_sfu;
+pub mod call_turn;
 pub mod cards;
 pub mod components;
 pub mod config;
@@ -20,6 +21,7 @@ pub mod slack;
 pub mod state;
 pub mod storage;
 pub mod telemetry;
+pub mod translate;
 pub mod validation;
 
 pub mod emoji_accounts;

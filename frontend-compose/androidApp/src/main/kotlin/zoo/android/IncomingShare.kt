@@ -31,6 +31,9 @@ import zoo.android.ui.ShareDestinationListState
 import zoo.*
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.ChannelSectionKind
+import zoo.android.ui.androidLabel
+import zoo.android.ui.ChannelThreadItem
 
 internal class IncomingShare(val text: String, val images: List<Uri>)
 
@@ -70,11 +73,33 @@ internal data class ShareAccount(val server: String, val userId: String)
 internal data class PendingShareDestination(val share: IncomingShare, val account: ShareAccount, val channelId: String?)
 
 internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> =
-    AndroidChannelCache(this, account).channels().sections(account.userId, locale)
+    AndroidChannelCache(this, account).channels().sections(account, locale, localeText(locale))
+
+/** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
+internal fun Context.localeText(locale: String): (String) -> String {
+    val dictionary = runCatching { readAndroidDictionary(this, locale) }.getOrDefault(zoo.obj())
+    return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
+}
+
+private const val GroupDmPrefix = "dm:group:"
+private val directDmName = Regex("e?dm:([^:]+):([^:]+)")
+
+private fun directDmPeerId(channelName: String, userId: String): String? {
+    val (first, second) = directDmName.matchEntire(channelName)?.destructured ?: return null
+    return when {
+        first == userId && second != userId -> second
+        second == userId && first != userId -> first
+        else -> null
+    }
+}
 
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
+    apiBaseUrl: String,
     pins: List<String> = emptyList(), hasUnread: (String) -> Boolean = { false },
+    threads: (String) -> List<ChannelThreadItem> = { emptyList() },
+    /** 見出しの翻訳（表示言語の辞書）。 */
+    translate: (String) -> String,
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
     val active = channels.filter {
@@ -85,17 +110,29 @@ internal fun channelSections(
     val peersByChannel = members.filter { it.text("user_id") != userId }.groupBy { it.text("channel_id") }
     fun item(row: Row): ChannelItem {
         val id = row.text("id")
-        val peer = if (row.flag("is_dm")) peersByChannel[id]?.singleOrNull()?.let { users[it.text("user_id")] } else null
+        val channelName = row.text("channel_name")
+        val direct = row.flag("is_dm")
+        val groupDm = direct && channelName.startsWith(GroupDmPrefix)
+        val peer = if (direct && !groupDm) directDmPeerId(channelName, userId)?.let(users::get) else null
         val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-        return ChannelItem(id, userName ?: row.text("channel_name"), hasUnread(id), userName != null, direct = row.flag("is_dm"),
-            handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") })
+        val title = when {
+            groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
+                .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
+                .joinToString(", ").ifBlank { translate("dms.untitled") }
+            direct -> userName ?: translate("dms.untitled")
+            else -> channelName
+        }
+        return ChannelItem(id, title, hasUnread(id), userName != null, threads = threads(id),
+            direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
+            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm,
+            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
     return listOf(
-        ChannelSection("ピン留め", pins.mapNotNull(activeById::get).map(::item)),
-        ChannelSection("参加中", unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-        ChannelSection("ダイレクトメッセージ", unpinned.filter { it.flag("is_dm") }.map(::item)),
+        ChannelSection(translate("channelPins.title"), pins.mapNotNull(activeById::get).map(::item), ChannelSectionKind.Pinned),
+        ChannelSection(translate("members.joined"), unpinned.filterNot { it.flag("is_dm") }.map(::item)),
+        ChannelSection(translate("dms.title"), unpinned.filter { it.flag("is_dm") }.map(::item), ChannelSectionKind.DirectMessages),
     )
 }
 
@@ -105,13 +142,13 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
 
 @Composable
 internal fun IncomingShareSheet(
-    incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
+    language: String?, incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
     error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState, allowSelection: Boolean = true, select: (String?) -> Unit,
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
-    ShareDestinationSheet(incoming.text, incoming.images.size, destinations, colors, busy, error, cancel, preview = {
+    ShareDestinationSheet(language, incoming.text, incoming.images.size, destinations, colors, busy, error, cancel, preview = {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(incoming.images, key = { _, uri -> uri.toString() }) { index, uri ->
                 val thumbnail by produceState<ImageBitmap?>(null, uri) {
@@ -121,7 +158,7 @@ internal fun IncomingShareSheet(
                         catch (_: Exception) { null }
                     }
                 }
-                val label = "画像 ${index + 1}"
+                val label = androidLabel("android.share.imageNumber", "画像 ${index + 1}", "number" to (index + 1).toString())
                 Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
                     val bitmap = thumbnail
                     if (bitmap == null) Text(label, color = colors.secondary)

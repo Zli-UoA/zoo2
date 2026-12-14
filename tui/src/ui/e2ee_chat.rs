@@ -405,6 +405,7 @@ mod tests {
             card: None,
             components: None,
             app_origin_id: None,
+            mcp_app_name: None,
             created_at: "2026-11-01T00:00:00".parse().unwrap(),
             updated_at: None,
             deleted_at: None,

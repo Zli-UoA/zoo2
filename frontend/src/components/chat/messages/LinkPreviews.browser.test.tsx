@@ -434,3 +434,18 @@ it("opens the card of this app's message link in the same tab, but other cards i
   await screen.findByText("Channel opened");
   expect(router.state.location.href).toBe("/channels/c1?message=m1");
 });
+
+it("never sends own-origin channel note URLs to Summaly even outside ChannelDirectoryProvider", async () => {
+  api.get.mockResolvedValue({
+    title: "Should not be fetched",
+    description: null,
+    image: null,
+  });
+  const noteUrl = `${window.location.origin}/channels/c1?notes=active&note=n1`;
+  const view = render(<LinkPreviews content={noteUrl} />);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(api.get).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole("link")).toHaveLength(0);
+  view.unmount();
+});

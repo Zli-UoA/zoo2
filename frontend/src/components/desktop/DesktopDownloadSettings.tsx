@@ -1,4 +1,4 @@
-import { Switch } from "@base-ui/react/switch";
+import { Switch } from "../ui/switch";
 import { FolderIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -95,7 +95,7 @@ export function DesktopDownloadSettings() {
     <div className="flex flex-col items-end gap-2">
       <div className="flex items-center gap-2">
         <span className="text-xs text-muted-foreground">{t("downloads.askEveryTime")}</span>
-        <Switch.Root
+        <Switch
           checked={askEveryTime}
           aria-label={t("downloads.askEveryTime")}
           disabled={busy || settings === undefined}
@@ -104,10 +104,7 @@ export function DesktopDownloadSettings() {
             if (checked) void save({ ask_every_time: true });
             else void turnOffConfirmation();
           }}
-          className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:bg-primary"
-        >
-          <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[checked]:translate-x-[22px]" />
-        </Switch.Root>
+        />
       </div>
       {askEveryTime ? null : (
         <div className="flex w-72 max-w-full flex-col items-end gap-2">

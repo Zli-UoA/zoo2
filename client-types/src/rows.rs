@@ -87,6 +87,7 @@ pub struct Message {
     /// 部品を付けたアプリの ID。ボタンなどを押したとき、このアプリに送る。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_origin_id: Option<String>,
+    pub mcp_app_name: Option<String>,
     pub created_at: DateTime,
     pub updated_at: Option<DateTime>,
     pub deleted_at: Option<DateTime>,
@@ -326,6 +327,7 @@ impl FromRow for Message {
             card: opt_text(row, "card"),
             components: opt_text(row, "components"),
             app_origin_id: opt_text(row, "app_origin_id"),
+            mcp_app_name: opt_text(row, "mcp_app_name"),
             created_at: time(row, "created_at")?,
             updated_at: opt_time(row, "updated_at")?,
             deleted_at: opt_time(row, "deleted_at")?,

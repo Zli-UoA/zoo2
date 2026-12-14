@@ -21,6 +21,7 @@ export interface FeedMessage {
   app_attachments?: string | null;
   app_unfurls?: string | null;
   app_origin_id?: string | null;
+  mcp_app_name?: string | null;
   apub?: boolean;
   apub_visibility?: string | null;
   is_bot?: boolean | null;
@@ -28,6 +29,7 @@ export interface FeedMessage {
   avatar_url?: string | null;
   created_at: string;
   updated_at?: string | null;
+  deleted_at?: string | null;
   /** 返信先のルートメッセージ。`null` はチャンネル直下。 */
   parent_id: string | null;
   thread_archive_at?: string | null;

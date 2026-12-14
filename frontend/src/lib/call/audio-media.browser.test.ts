@@ -204,3 +204,128 @@ it("reduces audio bitrate on loss and restores WebRTC defaults after sustained r
     await context.close();
   }
 });
+it("Android engine: the answerer's restart request makes the offerer restart ICE on the same connection", async () => {
+  const context = new AudioContext();
+  const output = context.createMediaStreamDestination();
+  const oscillator = context.createOscillator();
+  oscillator.connect(output);
+  oscillator.start();
+  const startAudio = document.createElement("button");
+  startAudio.textContent = "Start test audio";
+  document.body.append(startAudio);
+  try {
+    const resumed = new Promise<void>((resolve, reject) => {
+      startAudio.onclick = () => void context.resume().then(resolve, reject);
+    });
+    await page.getByRole("button", { name: "Start test audio" }).click();
+    await resumed;
+  } finally {
+    startAudio.remove();
+  }
+  const acquire = async () =>
+    new MediaStream(output.stream.getAudioTracks().map((track) => track.clone()));
+  const signals: { from: string; signal: Record<string, unknown>; advisory?: boolean }[] = [];
+  const failed = vi.fn();
+  let a!: AudioCallMedia;
+  let b!: AudioCallMedia;
+  const route =
+    (target: () => AudioCallMedia, from: string) => (event: string, payload?: unknown) => {
+      if (event === "signal") {
+        const { signal, advisory } = payload as {
+          signal: Record<string, unknown>;
+          advisory?: boolean;
+        };
+        signals.push({ from, signal, advisory });
+        // Through JSON, as the backend relays it.
+        void target().event("signal", {
+          from_session_id: from,
+          signal: JSON.parse(JSON.stringify(signal)),
+        });
+      } else if (event === "failed") failed();
+    };
+  a = new AudioCallMedia(
+    "a",
+    [],
+    route(() => b, "a"),
+    acquire,
+    false,
+    undefined,
+    { iceRecovery: true },
+  );
+  b = new AudioCallMedia(
+    "b",
+    [],
+    route(() => a, "b"),
+    acquire,
+    false,
+    undefined,
+    { iceRecovery: true },
+  );
+  try {
+    await Promise.all([a.start(), b.start()]);
+    const participants = [
+      { session_id: "a", user_id: "alice" },
+      { session_id: "b", user_id: "bob" },
+    ];
+    await Promise.all([
+      a.event("room_state", { participants }),
+      b.event("room_state", { participants }),
+    ]);
+    await vi.waitFor(async () => expect(await a.remoteAudioLevel("bob")).toBeGreaterThan(0.05), {
+      timeout: 10000,
+    });
+    const [[, pcA]] = a.peerConnections();
+    const [[, pcB]] = b.peerConnections();
+    const ufrag = () => /a=ice-ufrag:(\S+)/.exec(pcB.remoteDescription?.sdp ?? "")?.[1];
+    const before = ufrag();
+
+    // b (the answerer, larger session) sees the link down and asks; a restarts ICE once.
+    void a.event("signal", { from_session_id: "b", signal: { type: "ice_restart_request" } });
+    void a.event("signal", { from_session_id: "b", signal: { type: "ice_restart_request" } });
+    await vi.waitFor(
+      () => {
+        expect(ufrag()).not.toBe(before);
+        expect(pcA.signalingState).toBe("stable");
+        expect(pcA.connectionState).toBe("connected");
+      },
+      { timeout: 10000 },
+    );
+    const restarts = signals.filter((s) => s.from === "a" && s.signal.type === "offer");
+    expect(restarts.filter((s) => s.signal.restart === true)).toHaveLength(1);
+    // The first offer ends the call when it cannot be sent; reconnection signals do not (advisory).
+    expect(restarts[0].advisory).toBeUndefined();
+    expect(restarts.find((s) => s.signal.restart === true)?.advisory).toBe(true);
+    expect(
+      signals.filter((s) => s.from === "b" && s.signal.type === "answer").at(-1)?.advisory,
+    ).toBe(true);
+    // Same connections on both sides: nobody left and rejoined.
+    expect(a.peerConnections()[0][1]).toBe(pcA);
+    expect(b.peerConnections()[0][1]).toBe(pcB);
+    await vi.waitFor(async () => expect(await b.remoteAudioLevel("alice")).toBeGreaterThan(0.05), {
+      timeout: 10000,
+    });
+
+    // iOS restarts ICE from either role without the restart flag: the same DTLS certificate tells a
+    // (the offerer here) to answer on the same connection instead of building a new one.
+    const beforeIos = /a=ice-ufrag:(\S+)/.exec(pcA.remoteDescription?.sdp ?? "")?.[1];
+    const offer = await pcB.createOffer({ iceRestart: true });
+    await pcB.setLocalDescription(offer);
+    void a.event("signal", { from_session_id: "b", signal: { type: "offer", sdp: offer.sdp } });
+    await vi.waitFor(
+      () => {
+        expect(/a=ice-ufrag:(\S+)/.exec(pcA.remoteDescription?.sdp ?? "")?.[1]).not.toBe(beforeIos);
+        expect(pcB.signalingState).toBe("stable");
+        expect(pcA.connectionState).toBe("connected");
+      },
+      { timeout: 10000 },
+    );
+    expect(a.peerConnections()[0][1]).toBe(pcA);
+    expect(b.peerConnections()[0][1]).toBe(pcB);
+    expect(failed).not.toHaveBeenCalled();
+  } finally {
+    a.close();
+    b.close();
+    output.stream.getTracks().forEach((t) => t.stop());
+    await context.close();
+  }
+});

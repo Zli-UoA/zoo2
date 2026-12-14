@@ -453,3 +453,191 @@ it("shows the boundary to encrypted messages and warns only about plaintext rows
   await waitFor(() => expect(screen.queryByText("暗号化されていません")).toBeNull());
   expect(screen.queryByRole("separator", { name: "ここから暗号化されています" })).toBeNull();
 });
+
+it("does not trigger auto loadOlder while hidden behind the notes tab", async () => {
+  const noop = () => {};
+  const messages: FeedMessage[] = Array.from({ length: 30 }, (_, index) => ({
+    id: `m-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(index).padStart(2, "0")}:00.000`,
+    content: `Hidden chat message ${index}`,
+  }));
+  const loadOlder = vi.fn();
+  const renderList = (active: boolean) => (
+    <LocaleProvider>
+      <div hidden={!active} className={active ? "flex h-[320px] w-[360px] flex-col" : "hidden"}>
+        <MessageList
+          channelId="ch-hidden-load-older"
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          hasOlder
+          onLoadOlder={() => loadOlder()}
+          isActive={active}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(renderList(true));
+  await screen.findByText("Hidden chat message 29");
+  loadOlder.mockClear();
+
+  // Switch to Notes (display:none) and re-render several times with fresh onLoadOlder closures
+  view.rerender(renderList(false));
+  view.rerender(renderList(false));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  expect(loadOlder).not.toHaveBeenCalled();
+  view.unmount();
+});
+
+it("defers targetMessageId scroll and flash until an initially hidden MessageList becomes active", async () => {
+  const noop = () => {};
+  const messages: FeedMessage[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `t-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(index).padStart(2, "0")}:00.000`,
+    content: `Targetable message ${index}`,
+  }));
+  const renderList = (active: boolean) => (
+    <LocaleProvider>
+      <div hidden={!active} className={active ? "flex h-[240px] w-[360px] flex-col" : "hidden"}>
+        <MessageList
+          channelId="ch-hidden-target"
+          targetMessageId="t-25"
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          isActive={active}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(renderList(false));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(document.querySelector("[data-message-target-highlight]")).toBeNull();
+
+  // Returning to Chat must scroll to t-25 (scrollTop > 0, row in viewport) and play its target highlight visibly
+  view.rerender(renderList(true));
+  await waitFor(() => {
+    const container = screen.getByTestId("message-scroll");
+    const row = document.querySelector<HTMLElement>('[data-message-id="t-25"]');
+    expect(container.scrollTop).toBeGreaterThan(0);
+    expect(row).not.toBeNull();
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row!.getBoundingClientRect();
+    expect(rowRect.bottom).toBeGreaterThan(containerRect.top);
+    expect(rowRect.top).toBeLessThan(containerRect.bottom);
+    expect(row?.querySelector("[data-message-target-highlight]")).not.toBeNull();
+  });
+  view.unmount();
+});
+
+it("restores both mid-list and bottom scroll positions after returning from hidden notes tab", async () => {
+  const noop = () => {};
+  const messages: FeedMessage[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `r-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(index).padStart(2, "0")}:00.000`,
+    content: `Restorable message ${index}`,
+  }));
+  const renderList = (active: boolean) => (
+    <LocaleProvider>
+      <div hidden={!active} className={active ? "flex h-[240px] w-[360px] flex-col" : "hidden"}>
+        <MessageList
+          channelId="ch-restore-scroll"
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          isActive={active}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  // Case A: at bottom -> hide -> show -> restored to bottom
+  const view = render(renderList(true));
+  await screen.findByText("Restorable message 39");
+  const scrollEl = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop).toBeLessThanOrEqual(
+      16,
+    ),
+  );
+
+  view.rerender(renderList(false));
+  expect(scrollEl.clientHeight).toBe(0);
+
+  view.rerender(renderList(true));
+  await waitFor(() =>
+    expect(scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop).toBeLessThanOrEqual(
+      16,
+    ),
+  );
+
+  // Case B: scrolled to middle -> hide -> show -> restored near saved anchor (not reset to 0 or bottom)
+  scrollEl.scrollTop = 450;
+  fireEvent.scroll(scrollEl);
+  await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  const savedScrollTop = scrollEl.scrollTop;
+  expect(savedScrollTop).toBeGreaterThan(200);
+  expect(scrollEl.scrollHeight - scrollEl.clientHeight - savedScrollTop).toBeGreaterThan(200);
+
+  view.rerender(renderList(false));
+  view.rerender(renderList(true));
+  await waitFor(() => {
+    expect(scrollEl.scrollTop).toBeGreaterThan(200);
+    expect(Math.abs(scrollEl.scrollTop - savedScrollTop)).toBeLessThan(80);
+  });
+  view.unmount();
+});

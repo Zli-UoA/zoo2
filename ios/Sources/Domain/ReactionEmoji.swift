@@ -16,7 +16,9 @@ enum ReactionEmoji {
     static func kitchenReaction(from shortcode: String) -> String? {
         guard shortcode.utf8.count <= 256, shortcode.hasPrefix(":kitchen_"), shortcode.hasSuffix(":") else { return nil }
         let pair = shortcode.dropFirst(9).dropLast()
-        guard pair.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == "-" || $0 == "_") }) else { return nil }
+        // Web の `/^kitchen_([a-f0-9]+...)$/` に合わせ、大文字の 16 進は受け付けない。
+        // `Character` は複数の Unicode スカラーを含みうる（`1️⃣` など）ため、UTF-8 のバイトで判定する。
+        guard pair.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D || $0 == 0x5F }) else { return nil }
         let value = "kitchen:" + pair
         guard kitchenParts(value) != nil else { return nil }
         return key(value)
@@ -28,8 +30,14 @@ enum ReactionEmoji {
     }
 
     @MainActor static func kitchenCatalog() async -> KitchenCatalog? {
-        let catalog = await catalogTask.value
-        resolvedCatalog = catalog
+        let task = catalogTask ?? makeCatalogTask()
+        catalogTask = task
+        let catalog = await task.value
+        if catalog == nil {
+            catalogTask = nil
+        } else {
+            resolvedCatalog = catalog
+        }
         return catalog
     }
 
@@ -45,9 +53,16 @@ enum ReactionEmoji {
 
     @MainActor private static var resolvedCatalog: KitchenCatalog?
 
-    private static let catalogTask = Task { @concurrent () -> KitchenCatalog? in
-        guard let url = Bundle.main.url(forResource: "emoji-kitchen", withExtension: "json") else { return nil }
-        return try? KitchenCatalog(data: Data(contentsOf: url))
+    @MainActor private static var catalogTask: Task<KitchenCatalog?, Never>?
+
+    /// 失敗(nil)したタスクは保持せず、次の呼び出しで読み込み直す。
+    @MainActor static func makeCatalogTask(
+        resource: String = "emoji-kitchen", bundle: Bundle = .main
+    ) -> Task<KitchenCatalog?, Never> {
+        Task { @concurrent () -> KitchenCatalog? in
+            guard let url = bundle.url(forResource: resource, withExtension: "json") else { return nil }
+            return try? KitchenCatalog(data: Data(contentsOf: url))
+        }
     }
 
     struct KitchenChoice: Identifiable, Sendable {
@@ -92,16 +107,6 @@ enum ReactionEmoji {
                 guard row.count == 3 else { return nil }
                 return KitchenChoice(id: row[0], emoji: row[1], name: row[2].replacingOccurrences(of: "_", with: " "),
                                      imageURL: nil, searchText: row.joined(separator: " "))
-            }
-        }
-
-        func choices(combining first: KitchenChoice?) -> [KitchenChoice] {
-            guard let first else { return components }
-            return components.compactMap { second in
-                guard let url = imageURL(left: first.emoji.replacingOccurrences(of: "\u{FE0F}", with: ""),
-                                         right: second.emoji.replacingOccurrences(of: "\u{FE0F}", with: "")) else { return nil }
-                return KitchenChoice(id: ReactionEmoji.key("kitchen:\(first.id)_\(second.id)"), emoji: first.emoji + second.emoji,
-                                     name: first.emoji + " + " + second.emoji, imageURL: url, searchText: second.searchText)
             }
         }
 

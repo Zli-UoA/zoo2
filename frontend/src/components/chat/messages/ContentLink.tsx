@@ -3,6 +3,7 @@ import { useCallback, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { useNearViewport } from "../../../hooks/useNearViewport";
 import { ExternalLink, inlineLinkClassName } from "../../ui/external-link";
+import { nextJumpNonce } from "../../layout/navigation";
 import { useChannelLinkInfo } from "./channelLinkInfo";
 import { useShortChannelLinkLabel } from "./channelLinkLabel";
 import { parseChannelLink, requestMessageJump, type ChannelLinkTarget } from "./messageLink";
@@ -47,6 +48,7 @@ export function ChannelLink({
   anchorRef?: Ref<HTMLAnchorElement>;
   children: ReactNode;
 }) {
+  const router = useRouter({ warn: false });
   const message = target.search.message;
   return (
     <Link
@@ -56,10 +58,37 @@ export function ChannelLink({
       search={target.search}
       className={className}
       onClick={(event) => {
-        // 移動先がいま表示中の対象メッセージと同じだと、URL が変わらず、一覧が再スクロールしない。
-        // ブラウザー既定の動作に任せる押し方（別タブなど）では、この画面を動かさない。
-        if (!message || event.button !== 0) return;
+        // ブラウザー既定の動作に任せる押し方（別タブなど）やノートへの移動では、メッセージジャンプを行わない。
+        if (!message || target.search.notes !== undefined || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const currentLocation = router?.state.location;
+        const nextHref = router?.buildLocation({
+          to: "/channels/$channelId",
+          params: { channelId: target.channelId },
+          search: target.search,
+        }).href;
+        // 移動先がいま表示中の URL と同じ場合は履歴を積まずにスクロールだけ要求する。
+        if (currentLocation && nextHref !== undefined && currentLocation.href === nextHref) {
+          event.preventDefault();
+          requestMessageJump(message);
+          return;
+        }
+        // ノート表示からメッセージへ戻るときは、遷移確定後に HistoryMessageJump が一度だけ発火する。
+        // state 関数を Link に渡すと描画中の buildLocation で nonce が進むため、クリック時にだけ付与する。
+        const currentSearch = currentLocation?.search as { notes?: unknown } | undefined;
+        if (currentSearch?.notes !== undefined && router) {
+          event.preventDefault();
+          void router.navigate({
+            to: "/channels/$channelId",
+            params: { channelId: target.channelId },
+            search: target.search,
+            state: (prev) => ({
+              ...prev,
+              zooMessageJump: { messageId: message, nonce: nextJumpNonce() },
+            }),
+          });
+          return;
+        }
         requestMessageJump(message);
       }}
     >
@@ -124,7 +153,7 @@ export function ContentLink({
     );
   }
   const linkClassName = cn(inlineLinkClassName, className);
-  if (bare && directory) {
+  if (bare && directory && target.search.notes === undefined) {
     return (
       <ResolvedChannelLink target={target} directory={directory} className={linkClassName}>
         {children}

@@ -161,19 +161,22 @@ final class SyncSession {
         onChannelAuthorized?(id)
     }
 
+    /// 書き込んだら true。キャッシュの対象外（暗号化への切替など）で書かなかったら false。
+    @discardableResult
     func store<T: Encodable & Sendable>(_ value: T, key: String, channelID: String? = nil,
-                                        channelVersion expectedVersion: UUID? = nil, revocationVersion: UUID? = nil) async throws {
+                                        channelVersion expectedVersion: UUID? = nil, revocationVersion: UUID? = nil) async throws -> Bool {
         try check(channelID: channelID, channelVersion: expectedVersion)
         try checkRevocationVersion(revocationVersion)
-        if let channelID, uncachedChannels.contains(channelID) { return }
+        if let channelID, uncachedChannels.contains(channelID) { return false }
         let data = try await encodeSyncValue(value)
         try check(channelID: channelID, channelVersion: expectedVersion)
         try checkRevocationVersion(revocationVersion)
-        if let channelID, uncachedChannels.contains(channelID) { return }
+        if let channelID, uncachedChannels.contains(channelID) { return false }
         try await cache.store(data, resource: key, channelID: channelID, channelVersion: expectedVersion,
                               revocationVersion: revocationVersion, lease: lease)
         try check(channelID: channelID, channelVersion: expectedVersion)
         try checkRevocationVersion(revocationVersion)
+        return true
     }
 
     /// 暗号化への切替では平文キャッシュだけを無効にし、閲覧権限と画面の世代は維持する。
@@ -230,15 +233,26 @@ final class SyncSession {
     func storeRecovery<T: Encodable & Sendable>(_ value: T, key: String, channelID: String? = nil,
                                                channelVersion: UUID? = nil, revocationVersion: UUID? = nil) async throws -> Bool {
         do {
-            try await store(value, key: key, channelID: channelID, channelVersion: channelVersion,
-                            revocationVersion: revocationVersion)
-            return true
+            return try await store(value, key: key, channelID: channelID, channelVersion: channelVersion,
+                                   revocationVersion: revocationVersion)
         } catch {
             try check(channelID: channelID, channelVersion: channelVersion)
             try checkRevocationVersion(revocationVersion)
             if error is CancellationError || error is SyncInvalidation { throw error }
             return false
         }
+    }
+
+    /// 旧形式（`replica=full` で作った同期位置）の記録を、この接続で 1 回だけ消す。新しい形式のキーでは読まない。
+    private var removedLegacyKeys: Set<String> = []
+    func removeLegacy(_ key: String) async {
+        guard !removedLegacyKeys.contains(key) else { return }
+        // 記録があるときだけ消す（毎回の保存を避ける）。消せなかったときは、次の保存で再試行する。
+        // 読み出しに失敗したときは、記録がないと決めつけず、次の保存で再試行する。
+        let existing: Data?
+        do { existing = try await cache.load(key, lease: lease) } catch { return }
+        guard existing != nil else { removedLegacyKeys.insert(key); return }
+        do { try await cache.remove(key, lease: lease); removedLegacyKeys.insert(key) } catch {}
     }
 
     func close() -> Task<Void, Error> {

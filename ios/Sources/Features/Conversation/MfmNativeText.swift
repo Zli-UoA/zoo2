@@ -24,6 +24,7 @@ struct MfmTextBlock: Identifiable {
     let accessibilityLabel: String
     let alignment: TextAlignment
     let quoted: Bool
+    var isCode = false
     let interactions: MfmInteractionMap
     let imageLinks: [MfmImageLink]
 }
@@ -84,6 +85,8 @@ private final class MfmTextBuilder {
         var italic = false
         var strike = false
         var code = false
+        /// 表示側（MfmMessageView）が背景を付けるトップレベルのコードブロック。
+        var blockCode = false
         var family = ""
         var foreground: Color?
         var background: Color?
@@ -181,7 +184,10 @@ private final class MfmTextBuilder {
                 result += blocks(node.children, alignment: node.kind == .center ? .center : alignment, quoted: quoted || node.kind == .quote)
             case .codeBlock, .mathBlock, .search:
                 flush()
-                result.append(block(node.id, text: render(node, style: Style(size: key.fontSize)), alignment: alignment, quoted: quoted))
+                var codeStyle = Style(size: key.fontSize); codeStyle.blockCode = node.kind == .codeBlock
+                var value = block(node.id, text: render(node, style: codeStyle), alignment: alignment, quoted: quoted)
+                value.isCode = node.kind == .codeBlock
+                result.append(value)
             default: pending.append(node)
             }
         }
@@ -301,7 +307,8 @@ private final class MfmTextBuilder {
         case .small: style.size *= 0.83
         case .code, .codeBlock:
             style.code = true
-            style.background = key.dark ? Color(white: 0.15) : Color(white: 0.95)
+            // トップレベルのコードブロックの背景・角丸・余白は表示側（MfmMessageView）で付ける。インラインコードと、関数内に入れ子になったコードブロックは文字の背景にする。
+            if node.kind == .code || !inherited.blockCode { style.background = key.dark ? Color(white: 0.15) : Color(white: 0.95) }
             return node.kind == .codeBlock ? highlighted(node.value, language: node.argument, style: style) : literal(node.value, style: style)
         case .link:
             if style.link == nil {
@@ -343,7 +350,7 @@ private final class MfmTextBuilder {
             guard MfmFunction.names.contains(function.name) else { return literal(node.source, style: style) }
             switch function.name {
             case "x2", "x3", "x4":
-                let factor = min(Double(function.name.dropFirst()) ?? 1, 8 / style.scale)
+                let factor = MfmFunction.scaleStep(function.name, inherited: style.scale)
                 style.size *= factor; style.scale *= factor
             case "fg": style.foreground = Self.color(function.args["color"]) ?? .red
             case "bg": style.background = Self.color(function.args["color"]) ?? .red
@@ -351,7 +358,8 @@ private final class MfmTextBuilder {
             case "unixtime":
                 let raw = node.value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard raw.range(of: #"^-?\d+$"#, options: .regularExpression) != nil, let seconds = Double(raw), abs(seconds) <= 8_640_000_000_000 else { return literal(node.source, style: style) }
-                let formatter = DateFormatter(); formatter.dateStyle = .short; formatter.timeStyle = .medium
+                // Web の `toLocaleString(undefined, { timeZoneName: "short" })` と同じく、時刻にタイムゾーン名（JST など）を付ける。
+                let formatter = DateFormatter(); formatter.dateStyle = .short; formatter.timeStyle = .long
                 formatter.locale = Locale(identifier: key.locale)
                 formatter.timeZone = TimeZone(identifier: key.timeZone)
                 return literal(formatter.string(from: Date(timeIntervalSince1970: seconds)), style: style)
@@ -392,12 +400,7 @@ private final class MfmTextBuilder {
     }
 
     static func color(_ raw: String?) -> Color? {
-        guard let raw, raw.range(of: #"^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"#, options: .regularExpression) != nil else { return nil }
-        let expanded = raw.count < 5 ? raw.map { "\($0)\($0)" }.joined() : raw
-        guard let number = UInt64(expanded, radix: 16) else { return nil }
-        let hasAlpha = expanded.count == 8
-        let rgb = hasAlpha ? number >> 8 : number
-        return Color(.sRGB, red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255, opacity: hasAlpha ? Double(number & 255) / 255 : 1)
+        MfmFunction.rgba(raw).map { Color(.sRGB, red: $0.red, green: $0.green, blue: $0.blue, opacity: $0.alpha) }
     }
 
     private func formula(_ source: String, block: Bool, style: Style) -> Text {
@@ -492,19 +495,28 @@ private final class MfmTextBuilder {
         return imageText(image, label: label, style: style, offset: -style.size / 5, regions: rasterRegions[cacheKey] ?? [], actions: innerActions)
     }
 
+    /// Web の `styles.css` の `--syntax-*`（ライト／ダーク）と同じ色。
+    private func syntaxColor(_ kind: MfmCodeSyntax.Kind) -> Color {
+        func hex(_ value: UInt32) -> Color { Color(.sRGB, red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255) }
+        switch kind {
+        case .keyword: return key.dark ? hex(0xff7b72) : hex(0xa62635)
+        case .value: return key.dark ? hex(0x79c0ff) : hex(0x0054ad)
+        case .string: return key.dark ? hex(0xa5d6ff) : hex(0x032f62)
+        case .comment: return key.dark ? hex(0xa3adb8) : hex(0x59636e)
+        case .symbol: return key.dark ? hex(0xffa657) : hex(0x943800)
+        }
+    }
+
     private func highlighted(_ source: String, language: String, style: Style) -> Text {
-        let supported: Set<String> = ["swift", "rust", "rs", "kotlin", "kt", "javascript", "js", "typescript", "ts", "python", "py", "go", "c", "cpp", "java", "json", "sh", "bash", "sql"]
-        guard supported.contains(language.lowercased()) else { return literal(source, style: style) }
-        let pattern = try! NSRegularExpression(pattern: #"(?m)//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\b(?:let|var|func|return|if|else|for|while|class|struct|enum|import|from|def|fn|pub|use|const|function|async|await|true|false|null|nil|SELECT|FROM|WHERE|JOIN|AND|OR)\b|\b\d+(?:\.\d+)?\b"#)
+        guard let tokens = MfmCodeSyntax.tokens(in: source, language: language), !tokens.isEmpty else { return literal(source, style: style) }
         let ns = source as NSString
         var runs: [Text] = []
         var cursor = 0
-        for match in pattern.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
-            if cursor < match.range.location { runs.append(literal(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), style: style)) }
-            let value = ns.substring(with: match.range)
-            var token = style
-            token.foreground = value.hasPrefix("//") || value.hasPrefix("#") || value.hasPrefix("/*") ? .secondary : value.hasPrefix("\"") || value.hasPrefix("'") ? (key.dark ? .mint : .green) : .purple
-            runs.append(literal(value, style: token)); cursor = NSMaxRange(match.range)
+        for token in tokens where token.range.location >= cursor {
+            if cursor < token.range.location { runs.append(literal(ns.substring(with: NSRange(location: cursor, length: token.range.location - cursor)), style: style)) }
+            var colored = style
+            colored.foreground = syntaxColor(token.kind)
+            runs.append(literal(ns.substring(with: token.range), style: colored)); cursor = NSMaxRange(token.range)
         }
         if cursor < ns.length { runs.append(literal(ns.substring(from: cursor), style: style)) }
         return join(runs[...])
@@ -628,10 +640,6 @@ struct MfmNativeEffects: TextRenderer {
         }
     }
     private func effectColor(_ raw: String?) -> Color? {
-        guard let raw, raw.range(of: #"^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"#, options: .regularExpression) != nil else { return nil }
-        let value = raw.count < 5 ? raw.map { "\($0)\($0)" }.joined() : raw
-        guard let bits = UInt64(value, radix: 16) else { return nil }
-        let rgb = value.count == 8 ? bits >> 8 : bits
-        return Color(.sRGB, red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255, opacity: value.count == 8 ? Double(bits & 255) / 255 : 1)
+        MfmFunction.rgba(raw).map { Color(.sRGB, red: $0.red, green: $0.green, blue: $0.blue, opacity: $0.alpha) }
     }
 }

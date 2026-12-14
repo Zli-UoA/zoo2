@@ -379,6 +379,214 @@ class RepositoryTest {
     }
 
     @Test
+    fun reconnectHidesMembershipsFromBeforeTheDisconnectUntilTheStreamCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        fun headers(offset: String) = headersOf(
+            "electric-handle" to listOf("members"),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    when {
+                        parameters["live"] == "true" || parameters["live_sse"] == "true" -> awaitCancellation()
+                        parameters["offset"] == "-1" -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("1_0"))
+                        else -> {
+                            // 切断中に外された。再接続の取り直しが届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            // 切断前の参加情報は、今の接続で追いつくまで出さない（画面の行は残る）。
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertNull(table.connectionRows.value)
+            assertEquals(listOf("private"), table.rows.value.map { it.text("channel_id") })
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    /**
+     * 再接続の前に受け取った応答の行が、再接続を始めたあとに遅れて受け入れられても、今の接続の応答とみなさない。
+     * 今の接続で追いついた応答（`lastSyncedAt` が進む）を受け取り、その位置までの行を受け入れてから確定する。
+     */
+    @Test
+    fun aDelayedDeliveryFromBeforeTheReconnectDoesNotConfirmIt() {
+        val old = electric4k.StreamStatus(started = true, connected = true, isUpToDate = true, offset = "5_0", lastSyncedAt = 100)
+        // 前の応答の行を遅れて受け入れた（位置は前の応答のまま）。
+        assertFalse(reconnectAnswered(old, syncedBefore = 100, acceptedOffset = "5_0"))
+        // 今の接続の応答で追いついたが、その位置の行をまだ受け入れていない。
+        val fresh = old.copy(offset = "7_0", lastSyncedAt = 101)
+        assertFalse(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "5_0"))
+        assertTrue(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "7_0"))
+        // 変更なし（204）で追いついた。
+        assertTrue(reconnectAnswered(old.copy(lastSyncedAt = 101), syncedBefore = 100, acceptedOffset = "5_0"))
+        assertFalse(reconnectAnswered(fresh.copy(isUpToDate = false), syncedBefore = 100, acceptedOffset = "7_0"))
+        assertFalse(reconnectAnswered(fresh.copy(paused = true), syncedBefore = 100, acceptedOffset = "7_0"))
+        // 同じミリ秒に届いた応答でも、lastSyncedAt は前の値から進む。
+        val clock = strictlyIncreasing { 100 }
+        assertEquals(listOf(100L, 101L, 102L), List(3) { clock() })
+    }
+
+    /**
+     * 再接続の最初の応答が、期限切れの handle を返すキャッシュの応答（stale-retry。受け取られない）でも、切断前の行を
+     * 今の接続の行として出さない。`forceDisconnectAndRefresh()` が戻っただけでは確定せず、今の接続の応答を受け入れてから出す。
+     */
+    @Test
+    fun aStaleCachedResponseAfterReconnectDoesNotPublishMembershipsFromBeforeTheDisconnect() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val refetched = CompletableDeferred<Unit>()
+        var invalidated = false
+        var staleServed = false
+        fun headers(handle: String, offset: String, cursor: String = "1") = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf(cursor),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/stale-shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら取り直しを求め、"members" を期限切れにする。
+                        !invalidated && live -> {
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        !invalidated -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> {
+                            // 取り直した Shape が追いついて live に進んだ。
+                            refetched.complete(Unit)
+                            awaitCancellation()
+                        }
+                        parameters["offset"] == "-1" && !staleServed -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "1_0"))
+                        !staleServed -> {
+                            // 再接続の最初の応答: CDN などに残った、期限切れの handle の応答。
+                            staleServed = true
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        }
+                        else -> {
+                            // 切断中に外された。今の接続の応答が届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0", cursor = "2"))
+                        }
+                    }
+                }
+            }
+        }
+        val staleConfig = Config("https://zoo.test", "/api/stale-shapes", "alice", false)
+        val table = SyncedTable("channel_users", staleConfig, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            refetched.await()
+            runCurrent()
+            assertEquals(listOf("private"), table.connectionRows.value?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertTrue(staleServed)
+            // 受け取られなかった応答では、切断前の参加情報を出さない。
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val invalidate = CompletableDeferred<Unit>()
+        var invalidated = false
+        fun headers(handle: String, offset: String) = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"insert"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら、サーバーが取り直し（409 = must-refetch）を求める。
+                        parameters["handle"] != "members-2" && live -> {
+                            if (invalidated) awaitCancellation()
+                            invalidate.await()
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        parameters["handle"] != "members-2" -> respond(
+                            """[$membership,{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> awaitCancellation()
+                        else -> {
+                            // 取り直した Shape では外れている。届くまで待たせる。
+                            catchUp.await()
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            // 取り直しの間は、直前の Shape の参加情報を今のものとして出さない。
+            invalidate.complete(Unit)
+            table.connectionRows.first { it == null }
+            runCurrent()
+            assertTrue(invalidated)
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRestartsAStalledInitialShapeRequest() = runTest {
         val requests = Channel<Url>(Channel.UNLIMITED)
         val http = HttpClient(MockEngine) {

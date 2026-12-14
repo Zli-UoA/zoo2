@@ -2,24 +2,32 @@ import { ChevronRightIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "cn";
 
+import { sidebarItemClassName } from "./sidebar-row-styles";
+
 export function CollapsibleSection({
+  id,
   title,
   icon,
   count,
   actions,
   children,
   className,
+  triggerVariant = "section",
+  unread = false,
   defaultOpen = true,
   onOpenChange,
   ariaLabel,
 }: {
+  id?: string;
   title: string;
   icon: ReactNode;
   count?: ReactNode;
   actions?: ReactNode;
-  children: ReactNode;
+  children: ReactNode | ((open: boolean) => ReactNode);
   className?: string;
-  defaultOpen?: boolean;
+  triggerVariant?: "section" | "item";
+  unread?: boolean;
+  defaultOpen?: boolean | (() => boolean);
   onOpenChange?: (open: boolean) => void;
   ariaLabel?: string;
 }) {
@@ -28,11 +36,12 @@ export function CollapsibleSection({
   const contentId = useId();
   return (
     <section
+      id={id}
       className={className}
       aria-labelledby={ariaLabel ? undefined : headingId}
       aria-label={ariaLabel}
     >
-      <div className="flex min-h-9 items-center gap-1 px-2">
+      <div className={cn("flex items-center gap-1", triggerVariant === "section" && "px-2")}>
         <h2 id={headingId} className="min-w-0 flex-1">
           <button
             type="button"
@@ -43,12 +52,18 @@ export function CollapsibleSection({
               setOpen(!open);
               onOpenChange?.(!open);
             }}
-            className="flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            className={
+              triggerVariant === "item"
+                ? cn(sidebarItemClassName(false, unread), "w-full text-left")
+                : "flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            }
           >
-            <ChevronRightIcon
-              aria-hidden="true"
-              className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
-            />
+            {triggerVariant === "section" && (
+              <ChevronRightIcon
+                aria-hidden="true"
+                className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
+              />
+            )}
             <span
               aria-hidden="true"
               className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-4"
@@ -65,8 +80,8 @@ export function CollapsibleSection({
         </h2>
         {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
       </div>
-      <div id={contentId} hidden={!open}>
-        {children}
+      <div id={contentId} hidden={!open && typeof children !== "function"}>
+        {typeof children === "function" ? children(open) : children}
       </div>
     </section>
   );

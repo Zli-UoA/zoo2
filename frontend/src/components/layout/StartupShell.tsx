@@ -16,9 +16,7 @@ import {
   type ChannelSnapshotRow,
 } from "../../lib/offline/channelSnapshot";
 import { markStartup } from "../../lib/pwa/startup-marks";
-import { sidebarItemClassName } from "../chat/sidebarStyles";
-import { Skeleton } from "../ui/skeleton";
-import { RailNavigation } from "./RailNavigation";
+import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 import { ShellSkeleton } from "./ShellSkeleton";
 
 /**
@@ -66,7 +64,6 @@ function ChannelSnapshotSidebar({
 
 /** ナビゲーションと枠を先に描画する。アカウントのデータは準備済みのシェルで表示する。 */
 export function StartupShell({ config: configProp }: { config?: AppConfig } = {}) {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
   const channelId = useRouterState({
     select: (state) => {
       for (const match of state.matches) {
@@ -103,9 +100,6 @@ export function StartupShell({ config: configProp }: { config?: AppConfig } = {}
     return normalizeChannelSnapshotRows(snapshotQuery.data ?? []);
   }, [collection, snapshotQuery.data, snapshotQuery.isLoadingError, snapshotQuery.isCrashed]);
 
-  const isIndex = pathname === "/";
-  const railSlot = <Skeleton aria-hidden="true" className="size-10 rounded-xl" />;
-
   return (
     <ShellSkeleton
       startup
@@ -114,20 +108,6 @@ export function StartupShell({ config: configProp }: { config?: AppConfig } = {}
           <ChannelSnapshotSidebar rows={snapshotRows} channelId={channelId} />
         ) : undefined
       }
-      rail={
-        pathname === "/settings" ? null : (
-          <RailNavigation
-            channelId={channelId}
-            notifications={railSlot}
-            catchUp={railSlot}
-            apps={railSlot}
-            onboarding={railSlot}
-            account={<Skeleton aria-hidden="true" className="size-8 rounded-full" />}
-          />
-        )
-      }
-      sidebarClassName={isIndex ? "flex" : channelId ? "hidden md:flex" : "hidden"}
-      mainClassName={isIndex ? "hidden md:flex" : "flex"}
     />
   );
 }

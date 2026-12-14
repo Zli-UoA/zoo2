@@ -26,8 +26,30 @@ final class LinkPreviewState {
     @ObservationIgnored var didRestore = false
 }
 
+/// 公開の画像プロクシの設定。Summaly の取得を始めずに、画像を出す画面（アプリの部品など）が共有して読む。
+@Observable @MainActor
+final class MediaProxyState {
+    enum Status: Equatable {
+        /// まだ取れていない（取得中を含む）。
+        case unknown
+        /// 取得できた設定。プロクシが設定されていなければ nil。
+        case ready(URL?)
+        /// 取得を諦めた。しばらくは取り直さない。
+        case failed
+    }
+
+    fileprivate(set) var status: Status = .unknown
+}
+
 @MainActor
 final class LinkPreviewStore {
+    /// 画像プロクシの設定。`loadMediaEndpoint()` か、外部プレビューの設定取得で入る。
+    let media = MediaProxyState()
+    private var mediaTask: Task<Void, Never>?
+    private var mediaFailedAt: Date?
+    private var mediaVersion: UUID?
+    private var mediaReaders: Set<UUID> = []
+    private var mediaRead: Task<(URL?, Bool), Never>?
     private let server: String
     private let transport: HTTPTransport
     private let sync: SyncSession?
@@ -76,6 +98,100 @@ final class LinkPreviewStore {
         return state
     }
 
+    /// 画像プロクシの設定だけを取る。Summaly の設定とリンク先のメタデータは取らない。
+    /// 同時に呼んでも要求は 1 本で、外部プレビューの設定取得とも進行中の要求を共有する。取れた設定は保持する。
+    /// 失敗は 2・4 秒後に最大 3 回取り直して止め、止まったあとは 30 秒以上たってからの呼び出しだけが取り直す。
+    /// 呼び出しがすべてキャンセルされたら、再試行も止める。
+    func loadMediaEndpoint() async {
+        guard active, !mediaSource.1 else { return }
+        let reader = UUID()
+        mediaReaders.insert(reader)
+        await withTaskCancellationHandler {
+            await runMediaLoad()
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.releaseMediaReader(reader) }
+        }
+        releaseMediaReader(reader)
+    }
+
+    private func releaseMediaReader(_ reader: UUID) {
+        guard mediaReaders.remove(reader) != nil, mediaReaders.isEmpty else { return }
+        mediaVersion = nil
+        mediaTask?.cancel(); mediaTask = nil
+        cancelUnusedMediaRead()
+    }
+
+    /// 画像だけの表示も外部プレビューの設定取得も残っていなければ、進行中の設定の要求を止める。
+    private func cancelUnusedMediaRead() {
+        guard readers.isEmpty, mediaReaders.isEmpty else { return }
+        mediaRead?.cancel(); mediaRead = nil
+    }
+
+    private func runMediaLoad() async {
+        guard active, !mediaSource.1 else { return }
+        if let mediaTask { await mediaTask.value; return }
+        if let failed = mediaFailedAt, now().timeIntervalSince(failed) < 30 { return }
+        let version = UUID()
+        mediaVersion = version
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if mediaVersion == version { mediaTask = nil; mediaVersion = nil } }
+            for attempt in 0..<3 {
+                guard active, !Task.isCancelled else { return }
+                let result = await readMedia()
+                guard active, !Task.isCancelled else { return }
+                if result.1 {
+                    mediaSource = result
+                    mediaFailedAt = nil
+                    publishMedia()
+                    return
+                }
+                guard attempt < 2 else { break }
+                do { try await Task.sleep(for: retryDelay * (1 << attempt)) } catch { return }
+            }
+            mediaFailedAt = now()
+            media.status = .failed
+        }
+        mediaTask = task
+        await task.value
+    }
+
+    /// 画像プロクシの設定の読み取り。進行中の要求は、画像だけの取得と外部プレビューの設定取得で共有する。
+    private func readMedia() async -> (URL?, Bool) {
+        if mediaSource.1 { return mediaSource }
+        if let mediaRead {
+            let result = await mediaRead.value
+            return settle(result)
+        }
+        let task = Task { [server, transport, mediaSource] in
+            await Self.readEndpoint("media-proxy-endpoint", server: server, transport: transport, cached: mediaSource)
+        }
+        mediaRead = task
+        let result = await task.value
+        if mediaRead == task { mediaRead = nil }
+        return settle(result)
+    }
+
+    /// 取れた設定は、Summaly の応答を待たずに保存して公開する。以後の呼び出しが取り直さない。
+    private func settle(_ result: (URL?, Bool)) -> (URL?, Bool) {
+        if active, !Task.isCancelled, result.1, !mediaSource.1 {
+            mediaSource = result
+            publishMedia()
+        }
+        // 共有要求の失敗が遅れて返っても、先に確定した設定を優先する。
+        return mediaSource.1 ? mediaSource : result
+    }
+
+    private func publishMedia() {
+        guard mediaSource.1 else { return }
+        media.status = .ready(mediaSource.0)
+        // 表示中のカードにも反映する（復元中に確定しても、`watch()` が設定取得を省くため）。
+        for (url, state) in states where readers[url] != nil {
+            state.mediaEndpoint = mediaSource.0
+            state.cachedMediaEndpoint = nil
+        }
+    }
+
     func watch(_ url: URL, persist: Bool = false) async {
         guard active, !Task.isCancelled, MessageLinks.safeURL(url.absoluteString) != nil,
               MessageLink.target(url, serverURL: server) == nil else { return }
@@ -96,6 +212,7 @@ final class LinkPreviewStore {
                 endpoints?.cancel(); endpoints = nil
                 for waiter in sourceWaiters.values { waiter.finish() }
                 sourceWaiters = [:]
+                cancelUnusedMediaRead()
             }
         }
         let state = state(for: url)
@@ -241,13 +358,15 @@ final class LinkPreviewStore {
         }
         let work = Task { [self] in
             async let summaly = Self.readEndpoint("summaly-endpoint", server: server, transport: transport, cached: summalySource)
-            async let media = Self.readEndpoint("media-proxy-endpoint", server: server, transport: transport, cached: mediaSource)
+            async let media = readMedia()
             let result = await (summaly, media)
             if active && !Task.isCancelled {
-                summalySource = result.0; mediaSource = result.1
+                summalySource = result.0
+                // 先に確定した成功済みの設定を、古い失敗の結果で上書きしない。
+                if result.1.1 && !mediaSource.1 { mediaSource = result.1; publishMedia() }
                 endpoints = nil
             }
-            return result
+            return (result.0, mediaSource.1 ? mediaSource : result.1)
         }
         endpoints = work
         let result = await work.value
@@ -294,6 +413,9 @@ final class LinkPreviewStore {
         endpoints?.cancel()
         for waiter in sourceWaiters.values { waiter.finish() }
         sourceWaiters = [:]
+        mediaTask?.cancel(); mediaTask = nil; mediaFailedAt = nil; mediaVersion = nil; mediaReaders = []
+        mediaRead?.cancel(); mediaRead = nil
+        media.status = .unknown
         requests = [:]; requestVersions = [:]; states = [:]; summalySource = (nil, false); mediaSource = (nil, false)
     }
 }

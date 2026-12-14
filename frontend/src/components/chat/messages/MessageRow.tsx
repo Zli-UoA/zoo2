@@ -6,6 +6,7 @@ import { cn } from "cn";
 import {
   BotIcon,
   CopyIcon,
+  LanguagesIcon,
   ForwardIcon,
   LinkIcon,
   LockKeyholeIcon,
@@ -23,10 +24,15 @@ import { decryptedMentionAllowlist, isAllowedMention } from "./mentions";
 import { messageLinkUrl } from "./messageLink";
 import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
+import { MessageTranslationView, useMessageTranslation } from "./MessageTranslation";
+import { detectMessageScript, shouldSuggestTranslation } from "../../../lib/translationDetect";
+import { isTranslationTextTooLong } from "../../../lib/api/translate";
+import { useLocale } from "../../i18n/LocaleProvider";
+import { messageBodySource } from "./messageBodySource";
+import { useLabFeature } from "../../../lib/labs";
 export { MessageBody } from "./MessageBody";
 
 import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
-import { useLocale } from "../../i18n/LocaleProvider";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import { kitchenLabel, kitchenParts, reactionKey } from "../../../lib/emoji/kitchen";
 import { addRecentEmoji, loadRecentEmojis } from "../../../lib/emoji/recents";
@@ -47,12 +53,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../
 import { Textarea } from "../../ui/textarea";
 import { Dialog, DialogContent, DialogTitle } from "../../ui/dialog";
 import { usePostTimestamp } from "./PostTimestamp";
-import {
-  authorLabel,
-  formatDateSeparator,
-  isSameLocalDay,
-  messageTextSegments,
-} from "./messageFormat";
+import { authorLabel, formatDateSeparator, messageTextSegments } from "./messageFormat";
 import type { MessageItem } from "./messageGrouping";
 import { EncryptedMessageAttachments } from "./EncryptedMessageAttachments";
 import { MessageAttachments } from "./MessageAttachments";
@@ -364,9 +365,10 @@ export function MessageRow({
 }: MessageRowProps) {
   const { t } = useTranslation();
   const { message } = item;
-  const { dateTime, title, label, today } = usePostTimestamp(message.created_at);
-  const isToday = isSameLocalDay(new Date(dateTime), today);
-  const showHeader = item.isGroupStart || message.apub || !isToday;
+  const { dateTime, title, label, clock, today } = usePostTimestamp(message.created_at);
+  // 連投の続きは日時を常時出さず、アバターの位置にホバー・フォーカスで時刻だけ出す。
+  // 日付は同じまとまりの先頭と同じ日で、日付区切りが示す。連合の印だけは行の上に残す。
+  const showHeader = item.isGroupStart || !!message.apub;
   const isEncryptedChannel = useEncryptedChannel();
   const decryptionFromPane = useMessageDecryption(message.id);
   // 暗号化に切り替える前の平文のメッセージ（#367）。本文はそのまま出し、編集させない。
@@ -377,6 +379,30 @@ export function MessageRow({
   const warnUnencrypted = beforeEncryption && (unencryptedAfterEncrypted ?? afterEncryptedFromTime);
   const resolvedDecryption = resolveMessageDecryption(message, decryption ?? decryptionFromPane);
   const canForward = !!onForward && !isEncryptedChannel && !resolvedDecryption;
+  // 翻訳は Labs でオンにした人だけ。暗号化チャンネルでは本文をサーバーに送らないので出さない（docs/translation.md）。
+  const translationLab = useLabFeature("messageTranslation");
+  const canTranslate =
+    translationLab &&
+    !isEncryptedChannel &&
+    !resolvedDecryption &&
+    !!message.channel_id &&
+    message.content.trim().length > 0 &&
+    // 本文の代わりにカードや部品を出す投稿は、訳文を出す場所がないので対象にしない。
+    messageBodySource({
+      components: message.components,
+      appBlocks: message.app_blocks,
+      card: message.card,
+    }).kind === "text";
+  const translation = useMessageTranslation(message.id, message.updated_at, canTranslate);
+  // 本文の文字の種類が表示言語と違う系統なら、本文の下に「翻訳する」を出す（押すまで訳さない）。
+  const { locale: uiLocale } = useLocale();
+  const suggestTranslation =
+    canTranslate &&
+    // 自分の投稿には自動で出さない（メニューの「翻訳」は残す）。
+    !isOwn &&
+    // 翻訳 API の上限を超える本文は、押しても訳せないので勧めない（メニューの「翻訳」は残す）。
+    !isTranslationTextTooLong(message.content) &&
+    shouldSuggestTranslation(detectMessageScript(message.id, message.content), uiLocale);
   const canSubmitEmptyEdit =
     !resolvedDecryption &&
     (attachments.length > 0 || (message.forwarded_message_ids?.length ?? 0) > 0);
@@ -542,15 +568,13 @@ export function MessageRow({
           />
         ) : (
           <div className="flex h-lh w-8 shrink-0 items-center justify-end text-sm leading-relaxed">
-            {!showHeader ? (
-              <time
-                className="text-2xs leading-none text-muted-foreground tabular-nums opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
-                dateTime={dateTime}
-                title={title}
-              >
-                {label}
-              </time>
-            ) : null}
+            <time
+              className="text-2xs leading-none text-muted-foreground tabular-nums opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+              dateTime={dateTime}
+              title={title}
+            >
+              {clock}
+            </time>
           </div>
         )}
 
@@ -558,13 +582,15 @@ export function MessageRow({
           {showHeader ? (
             <div className="flex flex-wrap items-center gap-2">
               {item.isGroupStart ? <AuthorIdentity message={message} /> : null}
-              <time
-                className="shrink-0 text-micro text-muted-foreground tabular-nums"
-                dateTime={dateTime}
-                title={title}
-              >
-                {label}
-              </time>
+              {item.isGroupStart ? (
+                <time
+                  className="shrink-0 text-micro text-muted-foreground tabular-nums"
+                  dateTime={dateTime}
+                  title={title}
+                >
+                  {label}
+                </time>
+              ) : null}
               {message.apub ? (
                 <ActivityPubBadge visibility={message.apub_visibility ?? "public"} />
               ) : null}
@@ -605,7 +631,23 @@ export function MessageRow({
                     editedAt={message.updated_at}
                     previews={resolvedDecryption ? "manual" : "auto"}
                     mentions={mentionAllowlist}
+                    afterText={
+                      canTranslate ? (
+                        <MessageTranslationView
+                          state={translation.state}
+                          suggest={suggestTranslation}
+                          emojis={message.display_data?.emojis}
+                          onShowOriginal={translation.showOriginal}
+                          onShowTranslation={translation.request}
+                        />
+                      ) : null
+                    }
                   />
+                  {message.mcp_app_name && !message.deleted_at ? (
+                    <p className="text-xs text-muted-foreground wrap-anywhere">
+                      {t("messages.mcpPostedBy", { app: message.mcp_app_name })}
+                    </p>
+                  ) : null}
                 </>
               )}
               {/* 暗号化チャンネルでは、サーバーの添付の行（encrypted.bin）ではなく、復号した本文の
@@ -807,7 +849,7 @@ export function MessageRow({
                 <MoreHorizontalIcon />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {/* 並びは、リアクション・スレッド・転送・編集・原文コピー・リンクコピー・App・削除の順。 */}
+                {/* 並びは、リアクション・スレッド・転送・翻訳・編集・原文コピー・リンクコピー・App・削除の順。 */}
                 <DropdownMenuItem
                   className={touchHitArea}
                   disabled={!canReact}
@@ -826,6 +868,12 @@ export function MessageRow({
                   <DropdownMenuItem className={touchHitArea} onClick={onForward}>
                     <ForwardIcon />
                     {t("messages.forward")}
+                  </DropdownMenuItem>
+                ) : null}
+                {canTranslate ? (
+                  <DropdownMenuItem className={touchHitArea} onClick={translation.request}>
+                    <LanguagesIcon />
+                    {t("translation.translateMessage")}
                   </DropdownMenuItem>
                 ) : null}
                 {canEdit ? (
@@ -945,6 +993,10 @@ export function MessageRow({
           className="inset-x-0 bottom-0 top-auto max-w-none translate-x-0 translate-y-0 rounded-t-2xl rounded-b-none pb-6 sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-w-sm sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
         >
           <DialogTitle>{t("messages.actions")}</DialogTitle>
+          {/* ホバーのない端末では連投の続きの時刻を行内に出せないので、操作シートで確かめられるようにする。 */}
+          <time className="text-xs text-muted-foreground tabular-nums" dateTime={dateTime}>
+            {label}
+          </time>
           {canReact ? (
             <RecentReactions
               values={recentEmojis}
@@ -994,6 +1046,19 @@ export function MessageRow({
               >
                 <ForwardIcon className="size-4 shrink-0" aria-hidden="true" />
                 {t("messages.forward")}
+              </button>
+            ) : null}
+            {canTranslate ? (
+              <button
+                type="button"
+                className={sheetActionClass}
+                onClick={() => {
+                  setSheetOpen(false);
+                  translation.request();
+                }}
+              >
+                <LanguagesIcon className="size-4 shrink-0" aria-hidden="true" />
+                {t("translation.translateMessage")}
               </button>
             ) : null}
             {canEdit ? (

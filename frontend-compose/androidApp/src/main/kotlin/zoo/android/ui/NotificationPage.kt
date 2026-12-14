@@ -42,7 +42,7 @@ internal data class InboxItem(
     val kind: String = "", val unreadIds: List<String> = emptyList(), val destination: String? = null,
     val reactions: List<InboxReactionEmoji> = emptyList(),
     val reactionContext: InboxReactionContext? = null,
-    val followResponse: String? = null,
+    val followResponse: FollowResponse? = null,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -136,9 +136,10 @@ internal fun NotificationPage(
                                 color = colors.foreground, fontWeight = AndroidWeights.entryAuthor, fontSize = entryTextSize, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             Text(item.time, color = colors.secondary, fontSize = metadataTextSize)
+                            val unreadLabel = androidLabel("notifications.unreadStatus", "未読")
                             if (item.unread) Box(
                                 Modifier.size(8.dp).background(colors.accent, CircleShape).border(1.dp, colors.secondary, CircleShape)
-                                    .semantics { contentDescription = "未読" },
+                                    .semantics { contentDescription = unreadLabel },
                             )
                         }
                         if (item.detail.isNullOrBlank()) Text(item.summary, color = colors.secondary, fontSize = 13.sp)
@@ -154,11 +155,11 @@ internal fun NotificationPage(
                             Text(it, color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    item.followResponse?.let { Text(it, color = colors.secondary, fontSize = 13.sp) }
-                    if (item.followActor != null && item.followActivity != null && item.followResponse in listOf(null, "再試行できます")) {
+                    item.followResponse?.let { Text(androidLabel(it.key, it.fallback), color = colors.secondary, fontSize = 13.sp) }
+                    if (item.followActor != null && item.followActivity != null && item.followResponse.canRespond) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextAction("承認", colors, icon = UiIcon.Check) { respond(item.followActor, item.followActivity, true) }
-                            TextAction("拒否", colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { respond(item.followActor, item.followActivity, false) }
+                            TextAction(androidLabel("home.approve", "承認"), colors, icon = UiIcon.Check) { respond(item.followActor, item.followActivity, true) }
+                            TextAction(androidLabel("home.reject", "拒否"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { respond(item.followActor, item.followActivity, false) }
                         }
                     }
                 }
@@ -166,8 +167,8 @@ internal fun NotificationPage(
         }
         if (appendFailed) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("過去の通知を取得できませんでした", Modifier.weight(1f), color = colors.secondary)
-                TextAction("再試行", colors, icon = UiIcon.Refresh, click = loadMore)
+                Text(androidLabel("android.notifications.olderLoadError", "過去の通知を取得できませんでした"), Modifier.weight(1f), color = colors.secondary)
+                TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh, click = loadMore)
             }
         }
     }
@@ -217,3 +218,14 @@ private fun String?.activityIcon(): UiIcon = when (this) {
     "follow_request", "follow_accepted" -> UiIcon.UserAdd
     else -> UiIcon.Bell
 }
+
+/** フォローリクエストへの応答の状態。表示は翻訳し、判定は値で行う。 */
+internal enum class FollowResponse(val key: String, val fallback: String) {
+    Sending("android.profile.followBusy", "処理中"),
+    Accepted("android.notifications.followAccepted", "承認済み"),
+    Rejected("android.notifications.followRejected", "拒否済み"),
+    Retry("android.notifications.followRetry", "再試行できます"),
+}
+
+/** 承認・拒否のボタンを出せるか（まだ応答していないか、前回の応答に失敗した）。 */
+internal val FollowResponse?.canRespond: Boolean get() = this == null || this == FollowResponse.Retry

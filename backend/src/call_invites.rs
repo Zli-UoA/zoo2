@@ -228,6 +228,7 @@ pub async fn accept_on_join(
 
 /// 部屋が空になった（呼んだ人が全員抜けた）のに `pending` のままの招待を `cancelled` にする。
 /// `channel_id` が `None` なら全チャンネルが対象（定期処理）。失敗しても通話の処理は止めない。
+/// 期限を過ぎた招待は対象にしない。`sweep` の不在着信の処理（1 回に 100 件まで）が、次の回で `missed` にする。
 pub async fn cancel_orphaned(db: &mut toasty::Db, channel_id: &str) {
     cancel_orphaned_in(db, Some(channel_id)).await;
 }
@@ -236,13 +237,15 @@ async fn cancel_orphaned_in(db: &mut toasty::Db, channel_id: Option<&str>) {
     let result = toasty::sql::query(format!(
         "UPDATE call_invites c SET status = 'cancelled', responded_at = statement_timestamp()
          WHERE c.status = 'pending'
+           AND c.expires_at > statement_timestamp()
            AND ($1::text IS NULL OR c.channel_id = $1)
            AND NOT EXISTS (
              SELECT 1 FROM call_presence p
              WHERE p.channel_id = c.channel_id AND p.expires_at > statement_timestamp())
          {RETURNING_INVITE}"
     ))
-    .bind(channel_id.map(ToString::to_string))
+    // `None` は型を推測できず、bind が実行前に失敗する（定期処理の側が毎回失敗していた）。
+    .bind_typed(channel_id, toasty::schema::db::Type::Text)
     .exec(db)
     .await;
     match result {

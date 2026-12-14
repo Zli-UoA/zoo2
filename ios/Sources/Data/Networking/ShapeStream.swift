@@ -166,6 +166,12 @@ struct ShapeStream {
 
     func snapshot<T: Decodable & Sendable>(_ path: String, query: [String: String] = [:], as type: T.Type,
                                           restoreCached: Bool = true) async throws -> [T] {
+        try await snapshotResult(path, query: query, as: type, restoreCached: restoreCached).values
+    }
+
+    /// `fresh` が偽のときは、オフラインのため保存済みの行を返している。
+    func snapshotResult<T: Decodable & Sendable>(_ path: String, query: [String: String] = [:], as type: T.Type,
+                                                restoreCached: Bool = true) async throws -> (values: [T], fresh: Bool) {
         let key = cacheKey(path, query: query, prefix: "snapshot:")
         let version = query["channel_id"].flatMap { sync?.channelVersion($0) }
         let revocationVersion = sync?.revocationVersion(for: path)
@@ -187,14 +193,14 @@ struct ShapeStream {
                                           revocationVersion: revocationVersion)
                 }
                 try sync?.checkRevocationVersion(revocationVersion)
-                if let values = result.values { return values }
+                if let values = result.values { return (values, true) }
                 if state.offset == "-1" { try await Task.sleep(for: .milliseconds(250)) }
             }
             throw CancellationError()
         } catch {
             try sync?.check(channelID: query["channel_id"], channelVersion: version)
             try sync?.checkRevocationVersion(revocationVersion)
-            if isOfflineFailure(error), let cached { return cached }
+            if isOfflineFailure(error), let cached { return (cached, false) }
             if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 {
                 if let channelID = query["channel_id"] { try await sync?.revokeChannel(channelID) }
                 else if let sync { try await sync.cache.remove(key, lease: sync.lease) }

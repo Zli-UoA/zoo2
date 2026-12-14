@@ -3,8 +3,7 @@
 #
 # 使い方: scripts/desktop-bench.sh [-n 回数] 名前 実行ファイル [引数...]
 # 例:
-#   ZOO_DESKTOP_UI=leptos scripts/desktop-bench.sh tauri-leptos desktop-tauri/src-tauri/target/release/zoo2-desktop-tauri
-#   ZOO_DESKTOP_UI=remote scripts/desktop-bench.sh tauri-remote desktop-tauri/src-tauri/target/release/zoo2-desktop-tauri
+#   scripts/desktop-bench.sh tauri-remote desktop-tauri/src-tauri/target/release/zoo2-desktop-tauri
 #
 # 測るもの (ログイン前の画面で測る。実際の AuthZ ログインと backend は使わない):
 #   first_paint_ms 起動から、絵が空でなくなる (輝度の標準偏差が閾値以上になる) 最初の絵が出るまで

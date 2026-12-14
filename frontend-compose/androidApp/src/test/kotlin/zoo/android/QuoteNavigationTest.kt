@@ -70,7 +70,7 @@ class QuoteNavigationTest {
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
             state.restorePostSettings()
-            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }).entry(source, emptyMap())
+            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName).entry(source, emptyMap())
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             assertEquals("post", state.overlay)

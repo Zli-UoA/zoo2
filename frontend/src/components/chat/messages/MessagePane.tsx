@@ -5,6 +5,7 @@ import {
 } from "../../../lib/electric/threads";
 import { isThreadJoinRequired, useThreadMembership } from "../../../hooks/useThreadMembership";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
+import { appClientContext } from "../../../lib/appClientContext";
 import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
@@ -34,11 +35,17 @@ import type {
 import {
   useActiveChannels,
   useChannelMembers,
+  useFeedCacheCiphertextCheck,
   useUsers,
   useMessageFeed,
   useMyChannelMemberships,
 } from "../../../hooks/useRealtime";
-import { useMessageById, useThreadFeed, useThreadRoot } from "../../../hooks/useThread";
+import {
+  useChannelHasCiphertext,
+  useMessageById,
+  useThreadFeed,
+  useThreadRoot,
+} from "../../../hooks/useThread";
 import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
@@ -64,6 +71,8 @@ import type { FeedMessage } from "./messageFormat";
 import { ReactionPicker } from "./ReactionPicker";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadPaneStatus } from "./ThreadPaneStatus";
+import { hasLegacyDisplayRows } from "../../../lib/electric/legacyDisplay";
+import { UnreadChannelPrefetch } from "../../../hooks/ChannelPrefetch";
 import { useChannelReactions } from "./useChannelReactions";
 import { EncryptionRecipientsNotice } from "./EncryptionRecipientsNotice";
 import { encryptedMentions } from "./mentions";
@@ -87,6 +96,10 @@ import {
 import type { RecipientSummary } from "../../../lib/e2ee/store/megolm";
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { apiPath } from "../../../lib/api/path";
+import { parseUtcTimestamp } from "../../../lib/timestamps";
+import { useUnreadHistory } from "../../../hooks/useUnreadHistory";
+import { useMessageReadState } from "./useMessageReadState";
+import { useLabFeature } from "../../../lib/labs";
 
 /** 通知・リンクの対象を含むまで、古い方へ広げるページ数の上限 (1 ページは `MESSAGE_PAGE_SIZE` 件)。 */
 const MAX_REVEAL_PAGES = 200;
@@ -124,6 +137,12 @@ function JoinToPostPrompt({
  * 未参加の公開チャンネルでは Composer の代わりに参加導線を出し、参加後に
  * 通常の Composer へ戻す（`isMember` は `useChannelAccess` の判定）。
  */
+export type PaneCiphertextState = {
+  hasCiphertext: boolean;
+  checking: boolean;
+  failed: boolean;
+};
+
 export function MessagePane({
   channelId,
   isMember,
@@ -139,6 +158,9 @@ export function MessagePane({
   members: membersProp,
   channels: channelsProp,
   isChannelsInitialSyncLoading: channelsInitialSyncLoadingProp,
+  isActive = true,
+  ciphertextCheckNonce = 0,
+  onCiphertextStateChange,
 }: {
   channelId: string;
   isMember: boolean;
@@ -162,9 +184,15 @@ export function MessagePane({
   members?: ChannelUserRow[];
   channels?: ChannelRow[];
   isChannelsInitialSyncLoading?: boolean;
+  /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
+  isActive?: boolean;
+  /** 保存済みページ（IndexedDB）の暗号文確認を再試行するための世代番号。 */
+  ciphertextCheckNonce?: number;
+  /** フィードと保存済みページ（IndexedDB）の暗号文有無・確認中・失敗状態を親へ通知する。 */
+  onCiphertextStateChange?: (state: PaneCiphertextState) => void;
 }) {
   const { t } = useTranslation();
-  const { messages, channelUsers, config } = useCollections();
+  const { messages, channelUsers, config, namespace } = useCollections();
   const appClient = useMemo(() => createConfiguredApiClient(config), [config]);
   const usersQuery = useUsers(usersProp === undefined);
   const usersData = usersProp ?? usersQuery.data;
@@ -184,14 +212,107 @@ export function MessagePane({
   const messagesCollection = messages(channelId);
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
-  const feed = messagesQuery.data ?? [];
+  const latest = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
+  const { currentUserId, isAdmin } = useCurrentUser();
+  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
+  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
+  const visit = useMemo(
+    () => ({ key: JSON.stringify([namespace, channelId, currentUserId]) }),
+    [namespace, channelId, currentUserId],
+  );
+  const [dismissedHistory, setDismissedHistory] = useState<typeof visit | null>(null);
+  const seekUnread = !readOnly && !targetMessageId && dismissedHistory !== visit;
+  const canHaveHistory = messagesQuery.hasNextPage ?? messagesQuery.hasOlder;
+  const lookaheadAt = useMemo(() => {
+    const window = messagesQuery.state;
+    if (!canHaveHistory || window?.size !== latest.length + 1) return undefined;
+    const visibleIds = new Set(latest.map((row) => row.id));
+    // The infinite query may already have one more row for its hasNextPage check.
+    return [...window.values()].find((row) => !visibleIds.has(row.id))?.created_at;
+  }, [canHaveHistory, latest, messagesQuery.state]);
+  const readState = useMessageReadState(
+    channelId,
+    readOnly ? null : currentUserId,
+    latest,
+    messagesQuery.isInitialSyncLoading ||
+      messagesQuery.isLoading ||
+      messagesQuery.isLoadingError ||
+      messagesQuery.isCrashed,
+    isWritePending,
+    isActive,
+    seekUnread ? { hasOlder: canHaveHistory, lookaheadAt } : undefined,
+  );
+  const boundaryTime = readState.boundary
+    ? parseUtcTimestamp(readState.boundary.created_at).getTime()
+    : null;
+  // An ID match alone does not cover other unread rows tied at the page edge.
+  const latestCoversBoundary =
+    boundaryTime !== null &&
+    latest.some((row) => row.id === readState.boundary?.id) &&
+    (!canHaveHistory ||
+      parseUtcTimestamp(lookaheadAt ?? latest[0]!.created_at).getTime() < boundaryTime);
+  const historyAnchor = useMemo(() => {
+    if (!seekUnread || !readState.needsHistory || !readState.boundary || latestCoversBoundary)
+      return null;
+    // PostgreSQL JSON uses T and the messages Shape uses a space. Preserve microseconds.
+    return {
+      ...readState.boundary,
+      created_at: readState.boundary.created_at.replace("T", " ").replace(/Z$/, ""),
+    };
+  }, [seekUnread, readState.needsHistory, readState.boundary, latestCoversBoundary]);
+  const history = useUnreadHistory(
+    channelId,
+    historyAnchor,
+    readState.window,
+    latest,
+    currentUserId,
+    usersQuery.data ?? [],
+    isActive,
+  );
+  const showingHistory = Boolean(historyAnchor && history.ready && history.rows.length);
+  // Keep the initial unread jump pending through failures so a retry can still land there.
+  const waitingForUnread =
+    readState.needsHistory &&
+    (readState.boundary === undefined ||
+      (historyAnchor !== null && readState.window !== null && !history.ready));
+  const unreadUnavailable =
+    readState.needsHistory &&
+    !latestCoversBoundary &&
+    (!waitingForUnread || readState.boundaryFailed || history.failed);
+  const feed = showingHistory ? history.rows : latest;
+  // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
+  // 下書きの翻訳を出すかの判定にも使うので、Labs の翻訳がオンなら DM でも確認する。
+  const translationLab = useLabFeature("messageTranslation");
+  const reportsCiphertextState = Boolean(onCiphertextStateChange);
+  const feedCacheCheck = useFeedCacheCiphertextCheck(channelId, {
+    enabled: !encrypted && (reportsCiphertextState || translationLab),
+    retryNonce: ciphertextCheckNonce,
+  });
+  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
+  const feedHasCiphertext =
+    latest.some((row) => row.ciphertext != null) ||
+    (showingHistory && history.rows.some((row) => row.ciphertext != null));
+  // 表示範囲を切り替えても、共有 Shape にある暗号文を格下げの判定に使う。
+  const hasCiphertext =
+    syncedRowsHaveCiphertext ||
+    feedHasCiphertext ||
+    (reportsCiphertextState && feedCacheCheck.hasCiphertext);
+  const isCiphertextChecking = !hasCiphertext && reportsCiphertextState && feedCacheCheck.checking;
+  const isCiphertextCheckFailed = !hasCiphertext && reportsCiphertextState && feedCacheCheck.failed;
+  useEffect(() => {
+    onCiphertextStateChange?.({
+      hasCiphertext,
+      checking: isCiphertextChecking,
+      failed: isCiphertextCheckFailed,
+    });
+  }, [hasCiphertext, isCiphertextChecking, isCiphertextCheckFailed, onCiphertextStateChange]);
   const channelUpload = useAttachmentUpload(channelId);
   const e2ee = useE2ee();
   const { downgraded, checkingEncryption, treatAsEncrypted } = useEncryptedDisplay({
     channelId,
     channelName,
     encrypted,
-    hasCiphertext: feed.some((row) => row.ciphertext != null),
+    hasCiphertext,
   });
   // 暗号化チャンネルには、送る直前に Megolm で暗号化して送る（docs/e2ee.md）。このタブが暗号ストアを
   // 開いていない（別のタブが開いている、登録中、使えないブラウザー）あいだは、平文を送らないよう
@@ -211,6 +332,18 @@ export function MessagePane({
     [appClient, e2ee, encrypted],
   );
   const sendBlocked = (encrypted && cryptoDeps === null) || downgraded || checkingEncryption;
+  // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
+  // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
+  // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
+  const translationChannelId =
+    treatAsEncrypted ||
+    downgraded ||
+    checkingEncryption ||
+    feedCacheCheck.hasCiphertext ||
+    feedCacheCheck.checking ||
+    feedCacheCheck.failed
+      ? undefined
+      : channelId;
   // 暗号化チャンネルの添付は、暗号化して上げ、鍵などを Megolm で暗号化した本文の attachments に入れる
   // （#364。docs/e2ee.md の「暗号化した添付」）。Composer には今までどおり ID を返し、本文に入れる
   // AttachmentInfo は送信まで ID ごとに持っておく。送れないあいだ（sendBlocked。cryptoDeps がない、格下げ、確認待ち）は出さない。
@@ -246,7 +379,6 @@ export function MessagePane({
       ? uploadEncryptedAttachment
       : undefined
     : channelUpload;
-  const { currentUserId, isAdmin } = useCurrentUser();
   const { locale } = useLocale();
   const channelsQuery = useActiveChannels(channelsProp === undefined);
   const channelsData = channelsProp ?? channelsQuery.data;
@@ -255,14 +387,16 @@ export function MessagePane({
       ? channelsQuery.isInitialSyncLoading
       : (channelsInitialSyncLoadingProp ?? false);
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
-  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
   const canWrite = isOnline && !sessionSync;
   const syncStatus =
     sessionSync && isOnline
       ? t(sessionSync === "error" ? "offline.syncError" : "offline.syncing")
       : undefined;
-  const typing = useTyping(channelId, null, !readOnly && canWrite && isMember && !!currentUserId);
-  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
+  const typing = useTyping(
+    channelId,
+    null,
+    isActive && !readOnly && canWrite && isMember && !!currentUserId,
+  );
 
   const { threadRootId, openThread, closeThread } = useShell();
   const threadQuery = useThreadFeed(channelId, threadRootId);
@@ -270,7 +404,7 @@ export function MessagePane({
   const threadTyping = useTyping(
     channelId,
     threadRootId,
-    !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
+    isActive && !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
@@ -328,13 +462,9 @@ export function MessagePane({
   const decryptionRows = useMemo(
     () =>
       treatAsEncrypted
-        ? [
-            ...(messagesQuery.data ?? []),
-            ...(threadQuery.data ?? []),
-            ...(threadRoot ? [threadRoot] : []),
-          ]
+        ? [...feed, ...(threadQuery.data ?? []), ...(threadRoot ? [threadRoot] : [])]
         : [],
-    [treatAsEncrypted, messagesQuery.data, threadQuery.data, threadRoot],
+    [treatAsEncrypted, feed, threadQuery.data, threadRoot],
   );
   const workerDecryptions = useMessageDecryptions(channelId, decryptionRows);
   // 暗号化チャンネルの、暗号文がなく `epoch` だけがある（削除されていない）行は、暗号ストアがなくても本文を
@@ -360,11 +490,14 @@ export function MessagePane({
     [noticeJoinRequired, t],
   );
 
+  const displayRows = useMemo(
+    () => [...feed, ...threadReplies, ...(threadRoot ? [threadRoot] : [])],
+    [feed, threadReplies, threadRoot],
+  );
+  // 添付・リアクションの別 Shape は、display_data を持たない旧キャッシュ行があるときだけ購読する。
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    [...feed, ...threadReplies, ...(threadRoot ? [threadRoot] : [])].some(
-      (row) => !row.display_data,
-    ),
+    hasLegacyDisplayRows(messagesCollection, displayRows),
   );
   const attachmentsByMessage = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),
@@ -443,7 +576,9 @@ export function MessagePane({
     currentUserId,
     users: usersData,
     usersLoading: usersLoading,
-    readOnly,
+    readOnly: readOnly || !canWrite,
+    syncStopped: messagesQuery.isSyncError,
+    rows: displayRows,
     isBlockedMessage: isBlockedReactionMessage,
     runWrite: run,
   });
@@ -457,14 +592,16 @@ export function MessagePane({
 
   // 対象が返信なら、そのスレッドを開く。
   useEffect(() => {
+    if (!isActive) return;
     if (target?.parent_id && !target.deleted_at) openThread(target.parent_id);
-  }, [target?.id, target?.parent_id, target?.deleted_at, openThread]);
+  }, [isActive, target?.id, target?.parent_id, target?.deleted_at, openThread]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。
   const revealedPages = useRef({ id: "", pages: 0 });
   const { hasOlder, isLoadingOlder, loadOlder } = messagesQuery;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || target.parent_id) return;
     if (revealedPages.current.id !== target.id) revealedPages.current = { id: target.id, pages: 0 };
     if (feed.some((row) => row.id === target.id)) return;
@@ -475,13 +612,14 @@ export function MessagePane({
     }
     revealedPages.current.pages += 1;
     void loadOlder();
-  }, [target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
+  }, [isActive, target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
 
   // 対象がスレッドの返信なら、スレッドの範囲も、含まれるまで広げる。
   const revealedThreadPages = useRef({ id: "", pages: 0 });
   const { hasOlder: threadHasOlder, isLoadingOlder: threadLoadingOlder } = threadQuery;
   const loadOlderReplies = threadQuery.loadOlder;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || !target.parent_id || target.parent_id !== threadRootId) {
       return;
     }
@@ -497,6 +635,7 @@ export function MessagePane({
     revealedThreadPages.current.pages += 1;
     void loadOlderReplies();
   }, [
+    isActive,
     target,
     threadRootId,
     threadReplies,
@@ -519,6 +658,7 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
+    if (!isActive) return;
     if (
       !threadRootId ||
       threadRootQuery.isLoading ||
@@ -536,6 +676,7 @@ export function MessagePane({
       toast.info(t("threads.rootDeleted"), { id: "thread-root-deleted" });
     }
   }, [
+    isActive,
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
@@ -598,12 +739,13 @@ export function MessagePane({
               name: command[1],
               channel_id: channelId,
               values: { text: command[2] ?? "" },
+              ...appClientContext(locale),
             },
           });
         } else {
           await appClient.request(apiPath`/api/apps/commands/${command[1]}`, {
             method: "POST",
-            body: { channel_id: channelId, text: command[2] ?? "" },
+            body: { channel_id: channelId, text: command[2] ?? "", ...appClientContext(locale) },
           });
         }
         refreshAppSurfaces();
@@ -614,7 +756,7 @@ export function MessagePane({
         return false;
       }
     },
-    [appClient, channelId, t],
+    [appClient, channelId, locale, t],
   );
 
   const handleSend = useCallback(
@@ -1089,6 +1231,9 @@ export function MessagePane({
       encryptedSince={encryptedSince}
     >
       <ForwardedMessagesProvider value={forwardedMessages}>
+        {isActive && !messagesQuery.isInitialSyncLoading ? (
+          <UnreadChannelPrefetch activeChannelId={channelId} />
+        ) : null}
         <section className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {channelReactions.isError ||
@@ -1122,8 +1267,37 @@ export function MessagePane({
 
             <MessageList
               targetMessageId={targetMessageId}
-              key={`${channelId}:${currentUserId}`}
+              key={`${visit.key}:${dismissedHistory === visit}`}
               channelId={channelId}
+              readState={readState}
+              unreadNavigationPending={waitingForUnread}
+              unreadBoundaryId={
+                showingHistory
+                  ? history.boundaryId
+                  : dismissedHistory === visit
+                    ? null
+                    : latestCoversBoundary
+                      ? readState.boundary?.id
+                      : readState.needsHistory
+                        ? null
+                        : undefined
+              }
+              autoLoadToUnread={false}
+              pauseMarkRead={
+                showingHistory ||
+                waitingForUnread ||
+                (readState.needsHistory && !latestCoversBoundary)
+              }
+              onLoadNewer={
+                showingHistory && history.hasNewer && isOnline ? history.loadNewer : undefined
+              }
+              historyNewerEdgeId={showingHistory ? history.newerEdgeId : undefined}
+              onRetryUnreadHistory={history.failed && isOnline ? history.retry : undefined}
+              onReturnToLatest={
+                showingHistory || (unreadUnavailable && isOnline)
+                  ? () => setDismissedHistory(visit)
+                  : undefined
+              }
               messages={feed}
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
@@ -1157,10 +1331,20 @@ export function MessagePane({
               onOpenThread={openThread}
               canCompose={isMember}
               isOffline={!isOnline}
-              hasOlder={messagesQuery.hasOlder}
-              isLoadingOlder={messagesQuery.isLoadingOlder}
-              onLoadOlder={() => void messagesQuery.loadOlder()}
+              hasOlder={
+                !waitingForUnread &&
+                (showingHistory ? isOnline && history.hasOlder : messagesQuery.hasOlder)
+              }
+              isLoadingOlder={
+                showingHistory || history.failed ? history.loading : messagesQuery.isLoadingOlder
+              }
+              onLoadOlder={
+                showingHistory
+                  ? () => void history.loadOlder()
+                  : () => void messagesQuery.loadOlder()
+              }
               onRetry={() => window.location.reload()}
+              isActive={isActive}
             />
 
             {readOnly ? null : isMember ? (
@@ -1184,6 +1368,7 @@ export function MessagePane({
                   mentionUsers={mentionUsers}
                   mentionMemberIds={mentionMemberIds}
                   key={channelId}
+                  translationChannelId={translationChannelId}
                   onSend={handleSend}
                   onUploadAttachment={uploadAttachment}
                   onTyping={typing.onTyping}
@@ -1223,6 +1408,7 @@ export function MessagePane({
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
+              isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
               key={threadPaneRoot.id}
@@ -1278,6 +1464,7 @@ export function MessagePane({
               onSendReply={handleSendReply}
               onOpenThread={openThread}
               onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
+              translationChannelId={translationChannelId}
               composeDisabledReason={
                 syncStatus ??
                 (postingForbidden

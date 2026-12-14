@@ -2,8 +2,17 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { Transaction } from "@tanstack/react-db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  ENCRYPTED_CHANNEL_STORAGE_PREFIX,
+  resetSeenEncryptedChannels,
+} from "../lib/e2ee/encryptionGuard";
 import { feedCacheDatabaseName, loadFeedCache } from "../lib/offline/feedCache";
-import { useActiveChannels, useMessageFeed, useMyChannelMemberships } from "./useRealtime";
+import {
+  useActiveChannels,
+  useFeedCacheCiphertextCheck,
+  useMessageFeed,
+  useMyChannelMemberships,
+} from "./useRealtime";
 import { useWriteRunner } from "./useWriteRunner";
 
 const state = vi.hoisted(() => ({
@@ -28,6 +37,8 @@ const state = vi.hoisted(() => ({
   /** 楽観更新中 ($hasPendingWrites=true) の行。 */
   pendingIds: new Set<string>(),
   saveFails: false,
+  messagesHaveErrors: false,
+  progress: { startedAt: 0 },
   saveCalls: [] as Array<{ channelId: string; ids: string[] }>,
 }));
 
@@ -36,6 +47,9 @@ const channel = "c-cache";
 
 function stubCollection() {
   return {
+    get health() {
+      return { hasErrors: state.messagesHaveErrors };
+    },
     get: (key: string | number) => {
       const row = state.query.data.find((item) => item.id === key);
       if (!row) return undefined;
@@ -75,6 +89,7 @@ vi.mock("./useOptimisticDisplay", () => ({
 
 vi.mock("./useInitialNetworkSync", async (original) => ({
   ...(await original<typeof import("./useInitialNetworkSync")>()),
+  networkSyncProgress: () => state.progress,
   useInitialNetworkSync: (_collection: unknown, demand: { key: string } | null) => {
     if (!demand) return false;
     state.demandKeys.push(demand.key);
@@ -97,9 +112,12 @@ vi.mock("../lib/offline/feedCache", async (original) => {
       channelId: string,
       rows: readonly { id: string }[],
       limit: number,
+      observation: Parameters<typeof actual.saveFeedCache>[4],
     ) => {
       state.saveCalls.push({ channelId, ids: rows.map((row) => row.id) });
-      return state.saveFails ? Promise.resolve() : actual.saveFeedCache(ns, channelId, rows, limit);
+      return state.saveFails
+        ? Promise.resolve()
+        : actual.saveFeedCache(ns, channelId, rows, limit, observation);
     },
   };
 });
@@ -168,6 +186,7 @@ beforeEach(() => {
   state.unconfirmedIds.clear();
   state.pendingIds.clear();
   state.saveFails = false;
+  state.messagesHaveErrors = false;
   state.saveCalls = [];
   state.query = {
     data: [],
@@ -183,7 +202,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetSeenEncryptedChannels();
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) {
+      localStorage.removeItem(key);
+    }
+  }
 });
 
 describe("useMessageFeed", () => {
@@ -391,15 +418,18 @@ describe("useMessageFeed", () => {
       await new Promise((resolve) => setTimeout(resolve, 1_800));
       expect(catchup.result.current.data).toEqual([]);
       expect(catchup.result.current.isInitialSyncLoading).toBe(false);
-      // 通常一覧の控えは残る (キャッチアップの要求で消さない)。
-      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+      expect(await loadFeedCache(namespace, channel)).toBeNull();
     });
   });
 
   it("削除の応答待ちの間は控えを残し、確定後に消す", async () => {
     await withFeedEntry([makeRow("only", "body")], async () => {
-      // 楽観 update で deleted_at が入ると live query から行が消えて 0 件に見える。
-      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.query = {
+        ...state.query,
+        data: [makeRow("only", "body")],
+        isLoading: false,
+        isReady: true,
+      };
       state.listSynced = true;
       let settle!: () => void;
       const pending = new Promise<void>((resolve) => {
@@ -410,9 +440,11 @@ describe("useMessageFeed", () => {
         write: useWriteRunner(channel),
       }));
       await act(async () => {
-        void harness.result.current.write.run(
-          () => ({ when: () => pending }) as unknown as Transaction,
-        );
+        void harness.result.current.write.run(() => {
+          // 楽観削除は書き込みを保留にしてからクエリに反映される。
+          state.query = { ...state.query, data: [] };
+          return { when: () => pending } as unknown as Transaction;
+        });
       });
       expect(harness.result.current.write.isPending).toBe(true);
       // 1 秒の保存/消去タイマーが回っても、未確定の削除では控えを消さない。
@@ -428,7 +460,7 @@ describe("useMessageFeed", () => {
     });
   });
 
-  it("同期前に控えを保存しても、同期で表示した新着はすぐ保存する", async () => {
+  it("初回同期で表示した新着はすぐ保存する", async () => {
     const old = makeRow("old", "保存済みの本文");
     const fresh = makeRow("fresh", "同期で届いた本文");
     await withFeedEntry([old], async () => {
@@ -439,9 +471,7 @@ describe("useMessageFeed", () => {
         isReady: true,
       };
       const feed = renderHook(() => useMessageFeed(channel));
-      await waitFor(() => expect(state.saveCalls).toEqual([{ channelId: channel, ids: ["old"] }]), {
-        timeout: 3_000,
-      });
+      expect(state.saveCalls).toEqual([]);
 
       await act(async () => {
         state.query = { ...state.query, data: [fresh, old] };
@@ -511,7 +541,7 @@ describe("useMessageFeed", () => {
         isLoading: false,
         isReady: true,
       };
-      state.listSynced = true;
+      state.networkSynced = true;
       let settle!: () => void;
       const pending = new Promise<void>((resolve) => {
         settle = resolve;
@@ -541,7 +571,12 @@ describe("useMessageFeed", () => {
 
   it("A と同じチャンネルの削除待ちでは控えが保持される", async () => {
     await withFeedEntry([makeRow("only", "body")], async () => {
-      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.query = {
+        ...state.query,
+        data: [makeRow("only", "body")],
+        isLoading: false,
+        isReady: true,
+      };
       state.listSynced = true;
       let settle!: () => void;
       const pending = new Promise<void>((resolve) => {
@@ -552,9 +587,10 @@ describe("useMessageFeed", () => {
         write: useWriteRunner(channel),
       }));
       await act(async () => {
-        void harness.result.current.write.run(
-          () => ({ when: () => pending }) as unknown as Transaction,
-        );
+        void harness.result.current.write.run(() => {
+          state.query = { ...state.query, data: [] };
+          return { when: () => pending } as unknown as Transaction;
+        });
       });
       expect(harness.result.current.write.isPending).toBe(true);
       // 同じチャンネルの削除が確定するまでは、直前の控えを消さない。
@@ -600,8 +636,90 @@ describe("useMessageFeed", () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
       // 正常な空応答を記録済みなので、通信断でも古い控えは復活しない。
       expect(catchup.result.current.data).toEqual([]);
-      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+      expect(await loadFeedCache(namespace, channel)).toBeNull();
     });
+  });
+});
+
+describe("useFeedCacheCiphertextCheck", () => {
+  it("ライブ行が先に届いて useMessageFeed がキャッシュ表示を打ち切っても、保存済みページの暗号文を検知する", async () => {
+    await withFeedEntry([{ ...makeRow("legacy-enc", ""), ciphertext: "megolm-blob" }], async () => {
+      // ライブ行が 1 件すでに届いている（useMessageFeed の wantCache は false）。
+      state.query = {
+        ...state.query,
+        data: [makeRow("live-plain", "plaintext from downgraded server")],
+        isLoading: false,
+        isReady: true,
+      };
+      state.listSynced = true;
+      const hook = renderHook(() => ({
+        feed: useMessageFeed(channel),
+        check: useFeedCacheCiphertextCheck(channel, { enabled: true }),
+      }));
+      expect(hook.result.current.check).toEqual({
+        hasCiphertext: false,
+        checking: true,
+        failed: false,
+      });
+      await waitFor(() => expect(hook.result.current.check.checking).toBe(false));
+      // ライブ行の上書きが先に走った場合でも、暗号文の検知か encryptionGuard への引き継ぎのいずれかが必ず成立する。
+      expect(
+        hook.result.current.check.hasCiphertext ||
+          localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}${channel}`) === "1",
+      ).toBe(true);
+      expect(hook.result.current.check.failed).toBe(false);
+    });
+  });
+
+  it("IndexedDB 読み取り失敗時は checking=true・failed=true で保留し、retryNonce の更新で再試行できる", async () => {
+    vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+    const hook = renderHook(
+      ({ retryNonce }: { retryNonce: number }) =>
+        useFeedCacheCiphertextCheck(channel, { enabled: true, retryNonce }),
+      { initialProps: { retryNonce: 0 } },
+    );
+
+    expect(hook.result.current).toEqual({
+      hasCiphertext: false,
+      checking: true,
+      failed: false,
+    });
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({
+        hasCiphertext: false,
+        checking: true,
+        failed: true,
+      }),
+    );
+
+    hook.rerender({ retryNonce: 1 });
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({
+        hasCiphertext: false,
+        checking: false,
+        failed: false,
+      }),
+    );
+  });
+
+  it("無効にしてから有効に戻したら、前の結果を使わず確かめ直すまで checking=true にする", async () => {
+    const hook = renderHook(
+      ({ enabled }: { enabled: boolean }) => useFeedCacheCiphertextCheck(channel, { enabled }),
+      { initialProps: { enabled: true } },
+    );
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({ hasCiphertext: false, checking: false, failed: false }),
+    );
+
+    hook.rerender({ enabled: false });
+    expect(hook.result.current).toEqual({ hasCiphertext: false, checking: false, failed: false });
+
+    hook.rerender({ enabled: true });
+    expect(hook.result.current.checking).toBe(true);
+    await waitFor(() => expect(hook.result.current.checking).toBe(false));
   });
 });
 
@@ -625,5 +743,149 @@ describe("初回同期が失敗しても投稿先を消さない", () => {
     state.networkSynced = true;
     const synced = renderHook(() => useActiveChannels());
     expect(synced.result.current.isInitialSyncLoading).toBe(false);
+  });
+});
+
+it("キャッチアップで同期した最新50件を、開き直した直後の本文に使う", async () => {
+  const old = { ...makeRow("dec06", "old"), created_at: "2026-12-06 12:00:00.000" };
+  const latest = { ...makeRow("dec12", "new"), created_at: "2026-12-12 12:00:00.000" };
+  const history = Array.from({ length: 50 }, (_, i) => makeRow(`history-${i}`, "history"));
+  await withFeedEntry([old], async () => {
+    const feed = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
+    await waitFor(() => expect(feed.result.current.data?.at(-1)?.id).toBe(old.id));
+    state.query = {
+      ...state.query,
+      data: [latest, ...history, old],
+      isLoading: false,
+      isReady: true,
+    };
+    state.catchupSynced = true;
+    feed.rerender();
+    expect(feed.result.current.data?.at(-1)?.id).toBe(latest.id);
+    feed.unmount();
+    await waitFor(async () => {
+      const entry = await loadFeedCache<{ id: string }>(namespace, channel);
+      expect(entry?.rows).toHaveLength(50);
+      expect(entry?.rows.at(-1)?.id).toBe(latest.id);
+    });
+
+    state.query = { ...state.query, data: [], isLoading: true, isReady: false };
+    state.catchupSynced = false;
+    const reopened = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
+    await waitFor(() => expect(reopened.result.current.data?.at(-1)?.id).toBe(latest.id));
+    expect(reopened.result.current.isInitialSyncLoading).toBe(true);
+  });
+});
+
+it("通常画面で初回同期後に届いた新着と末尾の削除を、離脱しても保存する", async () => {
+  const old = makeRow("old", "old");
+  const latest = makeRow("latest", "new");
+  await withFeedEntry([old], async () => {
+    state.listSynced = true;
+    state.query = { ...state.query, data: [old], isLoading: false, isReady: true };
+    const feed = renderHook(() => useMessageFeed(channel));
+    state.query = { ...state.query, data: [latest, old] };
+    feed.rerender();
+    expect(feed.result.current.data?.at(-1)?.id).toBe(latest.id);
+    feed.unmount();
+    await waitFor(async () =>
+      expect((await loadFeedCache<{ id: string }>(namespace, channel))?.rows.at(-1)?.id).toBe(
+        latest.id,
+      ),
+    );
+
+    const reopened = renderHook(() => useMessageFeed(channel));
+    state.query = { ...state.query, data: [old] };
+    reopened.rerender();
+    expect(reopened.result.current.data?.at(-1)?.id).toBe(old.id);
+    reopened.unmount();
+    await waitFor(async () =>
+      expect((await loadFeedCache<{ id: string }>(namespace, channel))?.rows.at(-1)?.id).toBe(
+        old.id,
+      ),
+    );
+  });
+});
+
+it("未同期のコレクションに古い行があっても最新の控えを書き換えない", async () => {
+  const saved = makeRow("saved", "saved");
+  await withFeedEntry([saved], async () => {
+    state.query = {
+      ...state.query,
+      data: [makeRow("old", "old")],
+      isLoading: false,
+      isReady: true,
+    };
+    const feed = renderHook(() => useMessageFeed(channel));
+    expect(feed.result.current.isInitialSyncLoading).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(state.saveCalls).toEqual([]);
+    expect((await loadFeedCache(namespace, channel))?.rows).toEqual([saved]);
+  });
+});
+
+it("通常画面の先読みは保存し、キャッチアップの先読みは控えを変更しない", async () => {
+  const old = makeRow("old", "old");
+  await withFeedEntry([old], async () => {
+    state.catchupSynced = true;
+    state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+    const catchup = renderHook(() => useMessageFeed(channel, { pageSize: 150, prefetch: true }));
+    expect(catchup.result.current.isInitialSyncLoading).toBe(false);
+    expect(state.saveCalls).toEqual([]);
+    expect((await loadFeedCache(namespace, channel))?.rows).toEqual([old]);
+    catchup.unmount();
+
+    const latest = makeRow("latest", "new");
+    state.listSynced = true;
+    state.query = { ...state.query, data: [latest] };
+    renderHook(() => useMessageFeed(channel, { prefetch: true }));
+    await waitFor(async () =>
+      expect((await loadFeedCache(namespace, channel))?.rows).toEqual([latest]),
+    );
+  });
+});
+
+it("投稿者情報の同期エラー中も確定した新着を保存し、空の結果では控えを維持する", async () => {
+  const old = makeRow("old", "old");
+  const latest = makeRow("new", "new");
+  await withFeedEntry([old], async () => {
+    state.listSynced = true;
+    state.query = { ...state.query, data: [old], isLoading: false, isReady: true };
+    const feed = renderHook(() => useMessageFeed(channel));
+    state.query = { ...state.query, data: [latest, old], isSyncError: true };
+    feed.rerender();
+    expect(feed.result.current.data?.at(-1)?.id).toBe(latest.id);
+    state.query = { ...state.query, data: [] };
+    feed.rerender();
+    feed.unmount();
+    await waitFor(async () => {
+      const cached = await loadFeedCache<{ id: string }>(namespace, channel);
+      expect(cached?.rows.at(-1)?.id).toBe(latest.id);
+    });
+  });
+});
+
+it("本文側の同期が回復したら、表示が同じでも最新の控えを保存する", async () => {
+  const old = makeRow("old", "old");
+  const latest = makeRow("new", "new");
+  await withFeedEntry([old], async () => {
+    state.listSynced = true;
+    state.messagesHaveErrors = true;
+    state.query = {
+      ...state.query,
+      data: [latest],
+      isLoading: false,
+      isReady: true,
+      isSyncError: true,
+    };
+    const feed = renderHook(() => useMessageFeed(channel));
+    expect(state.saveCalls).toEqual([]);
+
+    state.messagesHaveErrors = false;
+    state.query = { ...state.query, isSyncError: false };
+    feed.rerender();
+    await waitFor(async () =>
+      expect((await loadFeedCache(namespace, channel))?.rows).toEqual([latest]),
+    );
   });
 });

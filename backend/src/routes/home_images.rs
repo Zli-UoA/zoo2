@@ -163,6 +163,87 @@ async fn repair_thumbnail(client: &aws_sdk_s3::Client, bucket: &str, original: &
     Some(())
 }
 
+/// Recent answers of [`stored_thumbnail_key`], so that issuing attachment URLs does not cost
+/// two sequential S3 `HeadObject` round trips every time (#945). Only the S3 state is cached:
+/// callers still check the viewer's access to the attachment before every lookup.
+struct ThumbnailPresence {
+    entries: HashMap<String, (Option<String>, Instant)>,
+}
+
+/// Confirmed thumbnails of originals that can no longer be replaced. Rechecked hourly so that a
+/// thumbnail removed by garbage collection or an operator is not served for long.
+const THUMBNAIL_PRESENT_TTL: Duration = Duration::from_secs(60 * 60);
+/// Confirmed thumbnails of originals that a still-valid upload URL may yet replace. Short, so the
+/// first URL issued after this time checks the original again with `If-Match`; on a mismatch that
+/// response carries no thumbnail URL, and the thumbnail is regenerated in the background when a
+/// repair can be started. Expiry alone does not trigger a recheck.
+const THUMBNAIL_REPLACEABLE_TTL: Duration = Duration::from_secs(30);
+/// Missing, stale or unconfirmable thumbnails: short, so the first URL issued after this time
+/// looks again and a repair shows up.
+const THUMBNAIL_ABSENT_TTL: Duration = Duration::from_secs(30);
+const THUMBNAIL_PRESENCE_CAPACITY: usize = 16_384;
+
+static THUMBNAIL_PRESENCE: LazyLock<Mutex<ThumbnailPresence>> = LazyLock::new(|| {
+    Mutex::new(ThumbnailPresence {
+        entries: HashMap::new(),
+    })
+});
+
+impl ThumbnailPresence {
+    fn get(&mut self, original: &str, now: Instant) -> Option<Option<String>> {
+        match self.entries.get(original) {
+            Some((thumbnail, expires_at)) if *expires_at > now => Some(thumbnail.clone()),
+            Some(_) => {
+                self.entries.remove(original);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn insert(&mut self, original: &str, thumbnail: Option<String>, ttl: Duration, now: Instant) {
+        if self.entries.len() >= THUMBNAIL_PRESENCE_CAPACITY {
+            self.entries.retain(|_, (_, expires_at)| *expires_at > now);
+            if self.entries.len() >= THUMBNAIL_PRESENCE_CAPACITY {
+                // Bounded memory: dropping everything only costs S3 round trips.
+                self.entries.clear();
+            }
+        }
+        self.entries
+            .insert(original.to_owned(), (thumbnail, now + ttl));
+    }
+}
+
+/// [`stored_thumbnail_key`] with a per-process cache of recent answers. `immutable` tells that
+/// the original can no longer be overwritten (its presigned upload URL has expired, or the
+/// server wrote it), so a confirmed thumbnail stays valid for an hour; otherwise every answer is
+/// kept only briefly, and the first request after it expires checks the original again.
+pub(crate) async fn cached_stored_thumbnail_key(
+    client: &aws_sdk_s3::Client,
+    bucket: &str,
+    original: &str,
+    immutable: bool,
+) -> Option<String> {
+    if let Some(cached) = THUMBNAIL_PRESENCE
+        .lock()
+        .unwrap()
+        .get(original, Instant::now())
+    {
+        return cached;
+    }
+    let thumbnail = stored_thumbnail_key(client, bucket, original).await;
+    let ttl = match (&thumbnail, immutable) {
+        (Some(_), true) => THUMBNAIL_PRESENT_TTL,
+        (Some(_), false) => THUMBNAIL_REPLACEABLE_TTL,
+        (None, _) => THUMBNAIL_ABSENT_TTL,
+    };
+    THUMBNAIL_PRESENCE
+        .lock()
+        .unwrap()
+        .insert(original, thumbnail.clone(), ttl, Instant::now());
+    thumbnail
+}
+
 pub(crate) async fn stored_thumbnail_key(
     client: &aws_sdk_s3::Client,
     bucket: &str,
@@ -1015,6 +1096,30 @@ pub async fn worker(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thumbnail_presence_expires_and_stays_bounded() {
+        let mut cache = ThumbnailPresence {
+            entries: HashMap::new(),
+        };
+        let now = Instant::now();
+        cache.insert(
+            "a",
+            Some("a.thumbnail.webp".into()),
+            Duration::from_secs(10),
+            now,
+        );
+        cache.insert("b", None, Duration::from_secs(1), now);
+        assert_eq!(cache.get("a", now), Some(Some("a.thumbnail.webp".into())));
+        assert_eq!(cache.get("b", now), Some(None));
+        let later = now + Duration::from_secs(2);
+        assert_eq!(cache.get("b", later), None);
+        assert!(!cache.entries.contains_key("b"));
+        assert_eq!(cache.get("c", later), None);
+        for index in 0..THUMBNAIL_PRESENCE_CAPACITY + 10 {
+            cache.insert(&index.to_string(), None, Duration::from_secs(1), now);
+        }
+        assert!(cache.entries.len() <= THUMBNAIL_PRESENCE_CAPACITY);
+    }
     #[test]
     fn list_thumbnail_is_smaller_and_preserves_aspect_ratio() {
         let mut value = 1_u32;

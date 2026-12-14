@@ -63,3 +63,17 @@ it("aborts on hide, pauses timers, and fetches immediately on return", async () 
   document.dispatchEvent(new Event("visibilitychange"));
   expect(load).toHaveBeenCalledTimes(2);
 });
+it("follows the visibility of the given document (a call window) instead of the main one", async () => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const other = document.implementation.createHTMLDocument("call");
+  let otherState: DocumentVisibilityState = "visible";
+  vi.spyOn(other, "visibilityState", "get").mockImplementation(() => otherState);
+  const load = vi.fn().mockResolvedValue(true);
+  polling = visiblePoll(load, { interval: 1000, document: other });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(load).toHaveBeenCalledTimes(3);
+  otherState = "hidden";
+  other.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(load).toHaveBeenCalledTimes(3);
+});

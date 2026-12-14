@@ -14,11 +14,10 @@ final class CallBannerLayoutUITests: XCTestCase {
         let state = app.staticTexts["call-connection-status"]
         XCTAssertTrue(state.waitForExistence(timeout: 5))
         XCTAssertTrue(state.wait(for: \.label, toEqual: "参加者を待機中", timeout: 5))
-        let diagnostics = app.buttons["call-diagnostics"]
-        if !diagnostics.isHittable { app.swipeUp() }
-        diagnostics.tap()
+        // 通信状況は、メニューから開くシートにある（Android と同じ）。
+        app.buttons["call-menu"].tap()
+        app.buttons["call-diagnostics"].tap()
         let server = app.staticTexts["call-diagnostics-server"]
-        for _ in 0..<3 where !server.isHittable { app.swipeUp() }
         XCTAssertTrue(server.waitForExistence(timeout: 5))
         XCTAssertTrue(server.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -26,10 +25,17 @@ final class CallBannerLayoutUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         XCTAssertTrue(server.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(server.label, "通話情報の接続：接続済み")
-        XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "接続サーバー：なし")
-        if !diagnostics.isHittable { app.swipeDown() }
-        diagnostics.tap()
+        XCTAssertEqual(server.label, "接続済み")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-state"].label, "参加者を待機中")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-muted"].label, "なし")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-mic"].label, "-")
+        let heartbeat = app.staticTexts["call-diagnostics-heartbeat"]
+        XCTAssertTrue(heartbeat.waitForExistence(timeout: 5))
+        XCTAssertNotNil(heartbeat.label.wholeMatch(of: /\d+s/), heartbeat.label)
+        XCTAssertEqual(app.staticTexts["call-diagnostics-heartbeat-failures"].label, "0")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "-")
+        XCTAssertTrue(app.staticTexts["call-diagnostics-no-peers"].exists)
+        app.buttons["閉じる"].tap()
         app.buttons["call-end"].tap()
         XCTAssertTrue(app.buttons["active-call"].waitForNonExistence(timeout: 5))
     }

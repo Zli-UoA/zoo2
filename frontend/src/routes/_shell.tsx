@@ -12,6 +12,7 @@ import { StartupShell } from "../components/layout/StartupShell";
 import { IncomingCallDialog } from "../components/call/IncomingCallDialog";
 import { CallProvider } from "../lib/call/call-context";
 import { PinnedChannelsProvider } from "../hooks/usePinnedChannels";
+import { ThemeTopicsProvider } from "../hooks/useThemeTopics";
 import { NotificationsProvider } from "../hooks/useUnifiedNotifications";
 import { UnreadProvider } from "../hooks/useUnread";
 import { resolveConfig } from "../lib/config";
@@ -35,9 +36,11 @@ function ShellLayout() {
               <NotificationsProvider>
                 <UnreadProvider>
                   <PinnedChannelsProvider>
-                    <AppShell>
-                      <Outlet />
-                    </AppShell>
+                    <ThemeTopicsProvider>
+                      <AppShell>
+                        <Outlet />
+                      </AppShell>
+                    </ThemeTopicsProvider>
                     <SasVerificationHost />
                     <IncomingCallDialog />
                   </PinnedChannelsProvider>

@@ -88,6 +88,15 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+export const SyncingWithSavedMessages: Story = {
+  parameters: { collections: { ...collections, messageSyncPending: true } },
+  play: async () => {
+    await expect(await screen.findByText("レビューをお願いします。")).toBeVisible();
+    await expect(screen.getByRole("button", { name: "既読にする" })).toBeDisabled();
+    await expect(screen.getByText("同期中…")).toBeVisible();
+  },
+};
+
 export const AuthorWithoutUserRow: Story = {
   parameters: {
     collections: {

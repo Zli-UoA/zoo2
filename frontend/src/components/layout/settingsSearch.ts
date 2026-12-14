@@ -9,6 +9,7 @@ export const SETTINGS_TABS = [
   "emojis",
   "slack",
   "slack-import",
+  "labs",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 

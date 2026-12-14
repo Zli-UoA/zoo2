@@ -86,7 +86,14 @@ class ReauthRequest private constructor(
 }
 
 /** 再認証の失敗。 */
-class ReauthException(val reason: Reason, message: String) : Exception(message) {
+class ReauthException(
+    val reason: Reason, message: String,
+    /** ID トークンの検証で受け付けなかった理由（[Reason.INVALID_ID_TOKEN] のとき）。画面の表示言語の文言を選ぶのに使う。 */
+    val idTokenProblem: IdTokenProblem? = null,
+) : Exception(message) {
+    /** ID トークンを受け付けなかった理由（Web の `auth.oidcErrors.*` と同じ分け方）。 */
+    enum class IdTokenProblem { MALFORMED, ISSUER_MISMATCH, AUDIENCE_MISMATCH, EXPIRED, NONCE_MISMATCH }
+
     enum class Reason {
         /** AuthZ がエラーを返した、または利用者が取り消した。 */
         DENIED,
@@ -146,26 +153,27 @@ private const val CLOCK_SKEW_SECONDS = 60L
  * 署名はサーバーが AuthZ の JWKS で確かめる）。
  */
 fun validateIdToken(idToken: String, issuer: String, clientId: String, nonce: String, nowSeconds: Long) {
-    fun invalid(message: String): Nothing = throw ReauthException(ReauthException.Reason.INVALID_ID_TOKEN, message)
-    val payload = idToken.split('.').getOrNull(1) ?: invalid("JWT の形式ではありません")
+    fun invalid(message: String, problem: ReauthException.IdTokenProblem): Nothing =
+        throw ReauthException(ReauthException.Reason.INVALID_ID_TOKEN, message, problem)
+    val payload = idToken.split('.').getOrNull(1) ?: invalid("JWT の形式ではありません", ReauthException.IdTokenProblem.MALFORMED)
     val claims =
         try {
             CryptoStore.json.parseToJsonElement(
                 Base64.getUrlDecoder().decode(payload.trimEnd('=')).decodeToString()
             ) as JsonObject
         } catch (_: Exception) {
-            invalid("ペイロードを読めません")
+            invalid("ペイロードを読めません", ReauthException.IdTokenProblem.MALFORMED)
         }
     fun text(key: String) = (claims[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-    if (text("iss")?.trimEnd('/') != issuer.trimEnd('/')) invalid("iss が一致しません")
+    if (text("iss")?.trimEnd('/') != issuer.trimEnd('/')) invalid("iss が一致しません", ReauthException.IdTokenProblem.ISSUER_MISMATCH)
     val audience =
         when (val aud = claims["aud"]) {
             is JsonPrimitive -> aud.isString && aud.content == clientId
             is JsonArray -> aud.any { (it as? JsonPrimitive)?.contentOrNull == clientId }
             else -> false
         }
-    if (!audience) invalid("aud が一致しません")
+    if (!audience) invalid("aud が一致しません", ReauthException.IdTokenProblem.AUDIENCE_MISMATCH)
     val exp = (claims["exp"] as? JsonPrimitive)?.longOrNull
-    if (exp == null || exp <= nowSeconds - CLOCK_SKEW_SECONDS) invalid("期限切れです")
-    if (text("nonce") != nonce) invalid("nonce が一致しません")
+    if (exp == null || exp <= nowSeconds - CLOCK_SKEW_SECONDS) invalid("期限切れです", ReauthException.IdTokenProblem.EXPIRED)
+    if (text("nonce") != nonce) invalid("nonce が一致しません", ReauthException.IdTokenProblem.NONCE_MISMATCH)
 }

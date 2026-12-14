@@ -1,13 +1,19 @@
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
 import { eq, isNull, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-db";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { createConfiguredApiClient } from "../lib/api/client";
+import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
-import { clearFeedCache, loadFeedCache, saveFeedCache } from "../lib/offline/feedCache";
+import {
+  checkFeedCacheHasCiphertext,
+  loadFeedCache,
+  saveFeedCache,
+  feedCacheSource,
+} from "../lib/offline/feedCache";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
 import { canAddChannelMember, canManageChannel } from "./channelPermissions";
@@ -15,6 +21,7 @@ import { useCurrentUser } from "./useCurrentUser";
 import {
   collectionDemand,
   messageFeedDemand,
+  networkSyncProgress,
   useInitialNetworkSync,
 } from "./useInitialNetworkSync";
 import { useAnyWritePending } from "./useWriteRunner";
@@ -69,6 +76,8 @@ export interface MessageFeedOptions {
   parentId?: string | null;
   /** 1ページで取得する件数。キャッチアップでは未読範囲を早く覆うため大きくする。 */
   pageSize?: number;
+  /** 大きい窓の先読みは、本表示が開くまで最新ページの控えを更新しない。 */
+  prefetch?: boolean;
 }
 
 /**
@@ -107,6 +116,7 @@ function confirmedRows<Row extends { id: string }>(
  */
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
   const { messages, users, namespace } = useCollections();
+  useRetainChannel(channelId);
   const { isOnline } = useOfflineStatus();
   // 楽観削除の行は live query から消えて 0 件に見える。書き込みが確定するまで
   // 控えの保存・消去と「正常な空応答」の記録を止め、直前の控えを保持する。
@@ -124,7 +134,10 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     () => messageFeedDemand(namespace, channelId, parentId, pageSize),
     [namespace, channelId, parentId, pageSize],
   );
-  const demandSynced = useInitialNetworkSync(messageCollection, demand);
+  const cacheable = parentId === null;
+  const canSaveCache = cacheable && (!options.prefetch || pageSize === MESSAGE_PAGE_SIZE);
+  const demandSynced = useInitialNetworkSync(messageCollection, demand, cacheable);
+  const progress = networkSyncProgress(messageCollection, demand.key);
   // クエリは新しい順。画面は古い順に並べる。
   const oldestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
   const live = oldestFirst as FeedRow[];
@@ -147,15 +160,6 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     setConfirmedEmptyKeys((prev) => (prev.has(demandKey) ? prev : new Set(prev).add(demandKey)));
   }, [loadedEmpty, isWritePending, demandKey]);
   const emptyConfirmed = confirmedEmptyKeys.has(demandKey);
-  // 控えは画面に出ている行をそのまま残すものなので、同期状態や別の Shape のエラーで
-  // 保存を止めない (BASE と同じ)。楽観更新中・未確定の行は confirmedRows が除く。
-  const liveReady = !query.isLoading && live.length > 0;
-
-  const cacheable = parentId === null;
-  // 控えの保存・削除は通常一覧 (parentId=null, MESSAGE_PAGE_SIZE) の最新ページだけを対象にする。
-  // キャッチアップ (別 pageSize) の結果で上書き・削除しない。表示は BASE と同じく
-  // parentId=null なら控えを使い、この要求の demandSynced で終了する。
-  const isListDemand = cacheable && pageSize === MESSAGE_PAGE_SIZE;
   const [cached, setCached] = useState<{
     namespace: string;
     channelId: string;
@@ -187,42 +191,32 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       ? cached.rows
       : null;
 
-  // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
-  // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
-  const syncedSavedCollection = useRef<typeof messageCollection | null>(null);
+  // 本文の保存は messages の状態で判断する。空の確定だけは users の結合失敗も除外する。
+  const cacheReady =
+    live.length === 0 ? loadedEmpty : !query.isLoading && !messageCollection.health?.hasErrors;
+  // 確定した最新ページをすぐ書き始める。画面を離れても IndexedDB の書き込みは続く。
   useEffect(() => {
-    if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
-    const save = () => {
-      const confirmed = confirmedRows(live, messageCollection);
-      if (confirmed.length === 0) return;
-      if (demandSynced) syncedSavedCollection.current = messageCollection;
-      void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
-    };
-    if (demandSynced && syncedSavedCollection.current !== messageCollection) {
-      save();
+    if (!canSaveCache || !isOnline || !demandSynced || !cacheReady || isWritePending || !progress)
       return;
-    }
-    const timer = setTimeout(save, 1_000);
-    return () => clearTimeout(timer);
+    const confirmed = confirmedRows(live, messageCollection);
+    if (live.length > 0 && confirmed.length === 0) return;
+    void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE, {
+      source: feedCacheSource(messageCollection),
+      startedAt: progress.startedAt,
+      position: progress.position,
+    });
   }, [
-    isListDemand,
+    canSaveCache,
     isOnline,
-    liveReady,
     demandSynced,
+    cacheReady,
     isWritePending,
     namespace,
     channelId,
+    progress,
     live,
     messageCollection,
   ]);
-
-  // 通常一覧で削除が同期されて 0 件になったら、空の結果を控えに反映する。
-  // 楽観削除の応答待ちの間は確定していないので、直前の控えを消さない。
-  useEffect(() => {
-    if (!isListDemand || !loadedEmpty || isWritePending) return;
-    const timer = setTimeout(() => void clearFeedCache(namespace, channelId), 1_000);
-    return () => clearTimeout(timer);
-  }, [isListDemand, loadedEmpty, isWritePending, namespace, channelId]);
 
   const data = useOptimisticDisplay(channelId, cachedRows ?? oldestFirst);
   const fromCache = cachedRows !== null;
@@ -240,6 +234,75 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     hasOlder: fromCache || !isOnline ? false : query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
   };
+}
+
+export type FeedCacheCiphertextCheckState = {
+  hasCiphertext: boolean;
+  checking: boolean;
+  failed: boolean;
+};
+
+/**
+ * 指定チャンネルの保存済みページ（IndexedDB）に暗号文の行が残っているかを独立して確認する。
+ * `useMessageFeed` の表示用フォールバック（`wantCache`）とは切り離しているため、ライブ行が先に
+ * 届いても確認を打ち切らず、読み取り失敗時も `failed: true` として送信保留＋再試行できるようにする。
+ */
+export function useFeedCacheCiphertextCheck(
+  channelId: string,
+  { enabled, retryNonce = 0 }: { enabled: boolean; retryNonce?: number },
+): FeedCacheCiphertextCheckState {
+  const { namespace } = useCollections();
+  const active = enabled && typeof namespace === "string" && namespace.length > 0;
+  const [result, setResult] = useState<{
+    namespace: string;
+    channelId: string;
+    retryNonce: number;
+    status: "ok" | "error";
+    hasCiphertext: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!active) {
+      // 止めたら前の結果を捨てる。再び有効にしたとき（Labs をオンに戻したなど）に、古い「暗号文なし」を
+      // 使わず、確かめ直すまで確認中にする。
+      setResult(null);
+      return;
+    }
+    let cancelled = false;
+    void checkFeedCacheHasCiphertext(namespace, channelId).then((outcome) => {
+      if (cancelled) return;
+      if (outcome.status === "error") {
+        setResult({ namespace, channelId, retryNonce, status: "error", hasCiphertext: false });
+        return;
+      }
+      setResult({
+        namespace,
+        channelId,
+        retryNonce,
+        status: "ok",
+        hasCiphertext: outcome.status === "ok" && outcome.hasCiphertext,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, namespace, channelId, retryNonce]);
+
+  if (!active) {
+    return { hasCiphertext: false, checking: false, failed: false };
+  }
+  const settled =
+    result !== null &&
+    result.namespace === namespace &&
+    result.channelId === channelId &&
+    result.retryNonce === retryNonce;
+  if (!settled) {
+    return { hasCiphertext: false, checking: true, failed: false };
+  }
+  if (result.status === "error") {
+    return { hasCiphertext: false, checking: true, failed: true };
+  }
+  return { hasCiphertext: result.hasCiphertext, checking: false, failed: false };
 }
 
 /** 指定チャンネルの参加メンバー（channel_user）を購読する。 */
@@ -260,13 +323,17 @@ export function useChannelMembers(channelId: string | null) {
   return { ...query, isInitialSyncLoading: query.isLoading || !networkSynced };
 }
 
-/** チャンネル内のメッセージへのリアクションを購読する。 */
-export function useMessageReactions(channelId: string) {
+/**
+ * `display_data` を持たない旧キャッシュ行があるときだけ、チャンネル内のリアクションを購読する。
+ *
+ * 通常の表示用リアクション (連合ユーザー含む) は `messages.display_data` に同梱される。
+ * 全履歴の `message_reactions` Shape を常時購読すると初回表示の接続・帯域を奪うため、
+ * `useMessageAttachments` と同じく、旧行の表示に必要なときだけ起動する。
+ */
+export function useMessageReactions(channelId: string, enabled = true) {
   const { reactions } = useCollections();
-  const native = useLiveQuery((q) => q.from({ reactions: reactions(channelId) }));
-  // Display reactions, including federated actors, arrive with messages.display_data.
-  // Keep this collection for optimistic writes and legacy cached messages only.
-  return native;
+  useRetainChannel(enabled ? channelId : null);
+  return useLiveQuery((q) => (enabled ? q.from({ reactions: reactions(channelId) }) : undefined));
 }
 
 export interface WorkspaceAdminIds {

@@ -37,7 +37,7 @@ internal fun SearchInput(
                     if (value.isEmpty()) Text(hint, color = colors.inputHint, fontSize = 16.sp, maxLines = 1)
                     field()
                 }
-                if (value.isNotEmpty()) UiIconButton(UiIcon.Close, "検索をクリア", colors.secondary, { change("") },
+                if (value.isNotEmpty()) UiIconButton(UiIcon.Close, androidLabel("android.search.clear", "検索をクリア"), colors.secondary, { change("") },
                     iconSize = AndroidControlSize.inlineIcon, modifier = Modifier.size(32.dp))
             }
         })

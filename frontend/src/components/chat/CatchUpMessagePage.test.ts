@@ -3,15 +3,20 @@ import { createElement, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { MessageReactionRow } from "../../lib/electric/types";
+import { ShellContext, type ShellContextValue } from "../layout/shell-context";
 import { CatchUpMessagePage } from "./CatchUpMessagePage";
 
 const mocks = vi.hoisted(() => ({
   messages: [] as Array<{ id: string; user_id: string; created_at: string }>,
   feedLoading: false,
   feedError: false,
+  feedSyncError: false,
   feedInitialSyncLoading: false,
   isOnline: true,
+  sessionSync: undefined as "checking" | "error" | undefined,
   reactions: [] as MessageReactionRow[],
+  displayReactions: [] as MessageReactionRow[],
+  legacy: false,
   reactionsLoading: false,
   reactionsError: false,
   insertReaction: vi.fn(),
@@ -43,6 +48,7 @@ vi.mock("../../hooks/useRealtime", () => ({
     data: mocks.messages,
     isLoading: mocks.feedLoading,
     isLoadingError: mocks.feedError,
+    isSyncError: mocks.feedSyncError,
     isCrashed: false,
     isInitialSyncLoading: mocks.feedInitialSyncLoading,
     hasOlder: mocks.hasOlder,
@@ -50,30 +56,46 @@ vi.mock("../../hooks/useRealtime", () => ({
     loadOlder: mocks.loadOlder,
   }),
   useUsers: () => ({ data: [], isLoading: false }),
-  useMessageReactions: () => ({
-    data: mocks.reactions,
+  useMessageReactions: (_channelId: string, enabled: boolean) => ({
+    data: enabled ? mocks.reactions : undefined,
     isLoading: mocks.reactionsLoading,
     isLoadingError: mocks.reactionsError,
     isCrashed: false,
   }),
 }));
-vi.mock("../../lib/electric/collections-context", () => ({
-  useCollections: () => ({
-    messages: () => ({
-      get: (id: string) => {
-        const row = mocks.messages.find((item) => item.id === id);
-        return row
-          ? { ...row, parent_id: null, deleted_at: null, thread_archive_at: null }
-          : undefined;
-      },
+vi.mock("../../lib/electric/collections-context", () => {
+  const collection = {
+    get: (id: string) => {
+      const row = mocks.messages.find((item) => item.id === id);
+      return row
+        ? {
+            ...row,
+            parent_id: null,
+            deleted_at: null,
+            thread_archive_at: null,
+            display_data: {
+              emojis: {},
+              attachments: [],
+              reactions: mocks.displayReactions,
+              reply_count: 0,
+            },
+          }
+        : undefined;
+    },
+    // 旧キャッシュ行 (display_data なし) の検出に使う、サーバー確定済みの状態。
+    base: {
+      get: (id: string) =>
+        mocks.legacy ? mocks.messages.find((item) => item.id === id) : undefined,
+    },
+    utils: {},
+  };
+  return {
+    useCollections: () => ({
+      messages: () => collection,
+      reactionActions: { add: mocks.insertReaction, remove: mocks.deleteReaction },
     }),
-    reactions: () => ({
-      values: () => mocks.reactions.values(),
-      insert: mocks.insertReaction,
-      delete: mocks.deleteReaction,
-    }),
-  }),
-}));
+  };
+});
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "me" }),
 }));
@@ -82,7 +104,7 @@ vi.mock("../../hooks/useKitchenCatalog", () => ({ useKitchenCatalog: () => ({ ca
 vi.mock("../../hooks/useAttachments", () => ({ useMessageAttachments: () => ({ data: [] }) }));
 vi.mock("../../lib/attachments", () => ({ groupAttachmentsByMessage: () => new Map() }));
 vi.mock("../../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({ isOnline: mocks.isOnline }),
+  useOfflineStatus: () => ({ isOnline: mocks.isOnline, sessionSync: mocks.sessionSync }),
 }));
 vi.mock("../../hooks/useEncryptedDisplay", () => ({
   useEncryptedDisplay: ({
@@ -130,9 +152,13 @@ afterEach(() => {
   mocks.messages = [];
   mocks.feedLoading = false;
   mocks.feedError = false;
+  mocks.feedSyncError = false;
   mocks.feedInitialSyncLoading = false;
   mocks.isOnline = true;
+  mocks.sessionSync = undefined;
   mocks.reactions = [];
+  mocks.displayReactions = [];
+  mocks.legacy = false;
   mocks.reactionsLoading = false;
   mocks.reactionsError = false;
   mocks.insertReaction.mockReset();
@@ -194,6 +220,8 @@ it.each([
     label: "reactions loading",
     props: {},
     setup: () => {
+      mocks.legacy = true;
+      mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
       mocks.reactionsLoading = true;
     },
   },
@@ -201,6 +229,8 @@ it.each([
     label: "reactions error",
     props: {},
     setup: () => {
+      mocks.legacy = true;
+      mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
       mocks.reactionsError = true;
     },
   },
@@ -251,8 +281,8 @@ it("re-enables reacting once the message feed finishes loading", () => {
 
 it("adds and toggles reactions via ReactionPicker without moving the read boundary", async () => {
   mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
-  mocks.insertReaction.mockReturnValue({ when: () => Promise.resolve() });
-  mocks.deleteReaction.mockReturnValue({ when: () => Promise.resolve() });
+  mocks.insertReaction.mockResolvedValue(undefined);
+  mocks.deleteReaction.mockResolvedValue(undefined);
   const onBoundaryMessage = vi.fn();
 
   render(
@@ -278,10 +308,11 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   });
   expect(mocks.insertReaction).toHaveBeenCalledWith(
     expect.objectContaining({ message_id: "m1", user_id: "me", emoji: "🎉" }),
+    expect.anything(),
   );
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
 
-  mocks.reactions = [
+  mocks.displayReactions = [
     {
       id: "r-own",
       message_id: "m1",
@@ -293,12 +324,15 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   await act(async () => {
     listProps.onReaction("m1", "👍");
   });
-  expect(mocks.deleteReaction).toHaveBeenCalledWith("r-own");
+  expect(mocks.deleteReaction).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "r-own" }),
+    expect.anything(),
+  );
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
 });
 
-it("保存済み行が見えているだけでは既読境界を固定しない", () => {
-  mocks.messages = [message("m1", "2026-01-01T10:00:00Z"), message("m2", "2026-01-01T10:05:00Z")];
+it("保存済み行を同期中と表示し、完了後の最新行を既読境界にする", () => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
   mocks.feedInitialSyncLoading = true;
   const onBoundaryMessage = vi.fn();
   const view = render(
@@ -308,9 +342,12 @@ it("保存済み行が見えているだけでは既読境界を固定しない"
       onBoundaryMessage,
     }),
   );
-  // 表示する行はあるが、Shape の初回同期が済んでいないので境界は確定しない。
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: true }),
+  );
   expect(onBoundaryMessage).not.toHaveBeenCalled();
 
+  mocks.messages = [...mocks.messages, message("m2", "2026-01-01T10:05:00Z")];
   mocks.feedInitialSyncLoading = false;
   view.rerender(
     createElement(CatchUpMessagePage, {
@@ -319,7 +356,77 @@ it("保存済み行が見えているだけでは既読境界を固定しない"
       onBoundaryMessage,
     }),
   );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
   expect(onBoundaryMessage).toHaveBeenCalledWith("m2", expect.any(Number));
+});
+
+it("チャンネル一覧の同期バナーが消えてから本文の同期中表示を出す", () => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
+  mocks.feedInitialSyncLoading = true;
+  const onBoundaryMessage = vi.fn();
+  const shell: ShellContextValue = {
+    pane: "chat",
+    showSidebar: vi.fn(),
+    showChat: vi.fn(),
+    membersOpen: false,
+    setMembersOpen: vi.fn(),
+    toggleMembers: vi.fn(),
+    threadRootId: null,
+    openThread: vi.fn(),
+    closeThread: vi.fn(),
+    selectedChannelId: null,
+  };
+  const page = createElement(CatchUpMessagePage, {
+    channelId: "c1",
+    firstUnreadAt: null,
+    onBoundaryMessage,
+  });
+  const view = render(
+    createElement(ShellContext.Provider, { value: { ...shell, isChannelListSyncing: true } }, page),
+  );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
+
+  view.rerender(
+    createElement(
+      ShellContext.Provider,
+      { value: { ...shell, isChannelListSyncing: false } },
+      page,
+    ),
+  );
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: true }),
+  );
+  expect(onBoundaryMessage).not.toHaveBeenCalled();
+});
+
+it.each([
+  { isOnline: false },
+  { feedSyncError: true },
+  { feedError: true },
+  { sessionSync: "checking" as const },
+  { sessionSync: "error" as const },
+])("同期を待っていても %o では本文の同期中表示を消す", (state) => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
+  mocks.feedInitialSyncLoading = true;
+  const onBoundaryMessage = vi.fn();
+  const page = createElement(CatchUpMessagePage, {
+    channelId: "c1",
+    firstUnreadAt: null,
+    onBoundaryMessage,
+  });
+  const view = render(page);
+  expect(mocks.messageList).toHaveBeenLastCalledWith(expect.objectContaining({ isSyncing: true }));
+
+  Object.assign(mocks, state);
+  view.rerender(createElement(CatchUpMessagePage, page.props));
+  expect(mocks.messageList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messages: mocks.messages, isSyncing: false }),
+  );
+  expect(onBoundaryMessage).not.toHaveBeenCalled();
 });
 
 it("keeps the boundary at the newest message shown when the page opened", async () => {

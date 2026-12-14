@@ -1,4 +1,93 @@
 {
+  "themeTopics": {
+    "title": "Theme topics",
+    "description": "Group joined channels by the start of their names. Enter the exact prefix, such as z- or z_. The longest match wins.",
+    "prefix": "Prefix",
+    "displayName": "Display name",
+    "add": "Add",
+    "remove": "Remove",
+    "invalid": "Use a unique prefix of 1–80 channel-name characters and a display name of up to 80 characters.",
+    "saved": "Theme topics saved."
+  },
+  "notes": {
+    "backToList": "Back to notes",
+    "tabsLabel": "Note lists",
+    "chatTab": "Chat",
+    "tab": "Notes",
+    "channelTabsLabel": "Channel tabs",
+    "tabActive": "Active",
+    "tabDeleted": "Deleted",
+    "newNote": "New note",
+    "reorder": "Reorder",
+    "save": "Save",
+    "saving": "Saving…",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "delete": "Delete",
+    "restore": "Restore",
+    "restoring": "Restoring…",
+    "overwrite": "Overwrite",
+    "applyLatest": "Apply latest",
+    "reload": "Reload",
+    "reloadLatest": "Reload latest",
+    "discard": "Discard",
+    "loadMore": "Load more",
+    "retry": "Retry",
+    "titleLabel": "Title",
+    "contentLabel": "Content",
+    "titleHint": "Up to {{max}} characters.",
+    "titleCounter": "{{length}}/{{max}} characters",
+    "contentCounter": "{{length}}/{{max}} characters",
+    "empty": "No notes yet.",
+    "deletedEmpty": "No deleted notes.",
+    "deletedExpires": "Expires {{date}}",
+    "readOnlyArchived": "This channel is archived. Notes are read-only.",
+    "readOnlyMembersOnly": "Only channel members can edit notes.",
+    "notFound": "Note not found.",
+    "noAccess": "You do not have access to notes in this channel.",
+    "accessRevoked": "Your access to these notes was revoked. Reload the page to check again.",
+    "deletedAccessRevoked": "Your access to deleted notes was revoked. Reload the page to check again.",
+    "createHeading": "New note",
+    "editHeading": "Edit note",
+    "conflictHeading": "This note changed while you were editing.",
+    "conflictDescription": "Compare your changes with the latest version, then choose what to keep.",
+    "yourDraft": "Your changes",
+    "latestVersion": "Latest version",
+    "conflictLoading": "Loading the latest version…",
+    "conflictNotFound": "The note was deleted or no longer exists.",
+    "conflictFetchError": "Could not load the latest version.",
+    "conflictStaleAfterAccessLoss": "Permissions changed. Reload the latest version before overwriting.",
+    "confirmList": "Confirm list",
+    "confirmListMatchFound": "A note with the same title already exists in the list.",
+    "confirmListNoMatch": "Checked the full list. No note with this title was found.",
+    "openExistingNote": "Open existing note",
+    "unknownOutcomeNotice": "A previous save may not have completed. Confirm the full list before creating another note.",
+    "reorderHeading": "Reorder notes",
+    "reorderHint": "Use the buttons to change the order, then save.",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moveUpNote": "Move up: {{title}}",
+    "moveDownNote": "Move down: {{title}}",
+    "saveOrder": "Save order",
+    "reset": "Reset",
+    "reorderConflict": "The note order changed elsewhere. Reload the latest order.",
+    "reorderError": "Could not save the order. Your changes are still here; try again.",
+    "deleteTitle": "Delete note?",
+    "deleteDescription": "{{title}} will be deleted. Channel members can restore it for 24 hours.",
+    "errorTitleRequired": "Enter a title.",
+    "errorTitleTooLong": "The title is too long.",
+    "errorContentTooLong": "The content is too long.",
+    "errorNulNotAllowed": "The text contains a character that cannot be used.",
+    "errorCapacityExceeded": "This channel has reached its note limit.",
+    "errorConflict": "The note conflicted with the latest version.",
+    "errorNotFound": "The note was not found.",
+    "errorForbidden": "You do not have permission to do this.",
+    "errorNetwork": "Could not connect to the server. Check your connection and try again.",
+    "errorUnknown": "The action failed. Try again.",
+    "unsavedTitle": "Discard unsaved changes?",
+    "unsavedDescription": "Your changes to this note have not been saved.",
+    "unsavedReorderDescription": "Your changes to the note order have not been saved."
+  },
   "linkEmbed": {
     "open": "Open embed",
     "unavailable": "Could not display the embed."
@@ -22,6 +111,9 @@
     "unexpectedError": "Something went wrong while displaying this page. Please reload."
   },
   "channels": {
+    "copyLink": "Copy channel link",
+    "linkCopied": "Channel link copied",
+    "linkCopyFailed": "Could not copy the channel link",
     "view": "Open",
     "unread": "Unread messages",
     "editTitle": "Edit channel",
@@ -77,7 +169,8 @@
     "descriptionCounter": "{{length}}/{{max}}",
     "creating": "Creating…",
     "create": "Create channel",
-    "nsfw": "NSFW channel"
+    "nsfw": "NSFW channel",
+    "selectPrompt": "Select a channel"
   },
   "sync": {
     "title": "Sync status",
@@ -217,13 +310,15 @@
       "server": "The server encountered an error. Wait a moment and try again.",
       "network": "Could not connect to the server. Check your connection and try again.",
       "unexpected": "The action failed. Try again."
-    }
+    },
+    "ok": "OK"
   },
   "welcome": {
     "title": "Welcome to Zoo",
     "description": "Select a channel from the list to view the conversation."
   },
   "messages": {
+    "mcpPostedBy": "Posted from {{app}}",
     "loadingOlder": "Loading older messages…",
     "typing": "{{names}} typing…",
     "typingSeparator": ", ",
@@ -242,6 +337,8 @@
     "joinToPost": "Join to post",
     "joinToPostDescription": "Join this channel to send messages.",
     "new": "New messages",
+    "loadNewer": "Load newer messages",
+    "returnToLatest": "Jump to latest messages",
     "title": "Messages",
     "fetchError": "Failed to load messages",
     "deleteTitle": "Delete this message?",
@@ -320,6 +417,7 @@
     "open": "Open {{name}}",
     "download": "Download {{name}}",
     "downloadShort": "Download",
+    "share": "Share",
     "downloadError": "Could not download the file.",
     "previewSaveUnsupported": "This file cannot be saved by the app. Open the link in a new tab to save it.",
     "downloadSaved": "Saved as {{name}}.",
@@ -344,11 +442,18 @@
     "documentSummary": "Simplified text and cell preview. Formatting and layout may differ from the original.",
     "previewLimit": "This preview exceeds the size, file count or processing time limit. Download the file to view it.",
     "emptyPreview": "No content",
+    "htmlRendered": "Rendered",
+    "htmlSource": "Source",
+    "htmlText": "Text",
+    "htmlFrameTitle": "Rendered HTML",
+    "htmlNotice": "Scripts, forms, links and external images/fonts/styles are blocked.",
     "containedFiles": "Contained files",
     "previousPage": "Previous page",
     "nextPage": "Next page",
     "pageNumber": "Page number",
     "pdfPages": "PDF pages",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
     "pdfPage": "PDF page {{page}}",
     "mail": {
       "subject": "Subject",
@@ -446,6 +551,7 @@
     "tabKitchen": "Emoji Kitchen",
     "emojiLoading": "Loading emojis…",
     "recent": "Recent emojis",
+    "frequent": "Frequently used emojis",
     "accountEmojiCategory": "Accounts",
     "skinTone": "Skin tone"
   },
@@ -458,6 +564,7 @@
   },
   "language": {
     "switch": "Switch language",
+    "system": "Use device language",
     "title": "Language"
   },
   "dates": {
@@ -477,6 +584,11 @@
     "collapse": "Collapse editor",
     "dragHandle": "Swipe the editor handle up or down",
     "formatting": "Formatting",
+    "showFormatting": "Show formatting",
+    "hideFormatting": "Hide formatting",
+    "link": "Link",
+    "quote": "Quote",
+    "inlineCode": "Code",
     "bold": "Bold",
     "italic": "Italic",
     "strike": "Strikethrough",
@@ -573,8 +685,6 @@
     "reload": "Reload"
   },
   "offline": {
-    "syncing": "Syncing…",
-    "syncError": "Couldn't sync",
     "bannerTitle": "You're offline",
     "bannerDescription": "Showing saved content. Sending is disabled until you reconnect.",
     "cached": "Showing saved content",
@@ -585,7 +695,9 @@
     "userErrorTitle": "Could not verify the signed-in user. Please try again.",
     "persistenceErrorTitle": "Messages can't be saved on this device",
     "persistenceErrorDescription": "Check your browser's storage settings. You can keep chatting.",
-    "deleteFailed": "Could not delete saved data on this device. It will be retried on the next start."
+    "deleteFailed": "Could not delete saved data on this device. It will be retried on the next start.",
+    "syncing": "Syncing…",
+    "syncError": "Couldn't sync"
   },
   "pwa": {
     "install": "Install Zoo",
@@ -674,6 +786,28 @@
     "micFallbackToDefault": "The selected microphone is unavailable, so the default microphone is being used",
     "speakerSwitchFailed": "Could not switch the speaker",
     "speakerUnsupported": "This browser cannot select a speaker",
+    "audioProcessingTitle": "Audio processing",
+    "denoiseLabel": "AI noise removal",
+    "denoiseOff": "Off",
+    "denoiseRnnoise": "Light (RNNoise)",
+    "denoiseDescription": "Removes noise such as typing and air conditioning. Other people's voices are not removed.",
+    "denoiseUnavailable": "AI noise removal is not available here",
+    "denoiseDeepFilter": "High quality (DeepFilterNet3)",
+    "denoiseDeepFilterDescription": "High quality keeps voices more natural, but uses more of your device and downloads about 10 MB the first time.",
+    "denoiseDeepFilterLoading": "Preparing high-quality noise removal. Light removal is used until it is ready",
+    "denoiseDeepFilterFallback": "Could not load high-quality noise removal. Light removal is used instead",
+    "denoiseDeepFilterOverloaded": "High-quality noise removal is too heavy for this device, so it switched to light",
+    "denoiseDeepFilterDownloading": "Downloading high-quality noise removal ({{percent}}%). Light removal is used until it finishes",
+    "denoiseDeepFilterDownloadingOnly": "Downloading high-quality noise removal ({{percent}}%)",
+    "denoiseDeepFilterDownloadFailed": "Could not download high-quality noise removal. Light removal is used instead",
+    "denoiseDeepFilterRetry": "Download again",
+    "audioProcessingFailed": "Could not apply the audio processing change. The call is using the previous settings",
+    "audioProcessingUnconfirmed": "Could not confirm whether the audio processing change was applied. This message goes away once it is applied",
+    "audioProcessingRetry": "Apply again",
+    "noiseSuppressionLabel": "Noise suppression (standard)",
+    "echoCancellationLabel": "Echo cancellation",
+    "autoGainControlLabel": "Automatic volume",
+    "audioProcessingHint": "When playing music or an instrument, turn off AI noise removal, noise suppression and automatic volume for a more natural sound. Keep echo cancellation on when talking through speakers.",
     "defaultsDescription": "Devices used when you join a call. You can also change them from the call bar during a call.",
     "diagMe": "You",
     "diagServer": "Server",
@@ -696,6 +830,26 @@
     "diagNo": "No",
     "diagConnected": "Connected",
     "diagDisconnected": "Disconnected",
+    "diagSendAudio": "Audio sent",
+    "diagSendCamera": "Camera sent",
+    "diagSendScreen": "Screen sent",
+    "diagSendVideo": "Video sent",
+    "diagSendNormal": "Not reduced",
+    "diagSendAudioCapped": "Capped at {{kbps}} kbps (audio first)",
+    "diagSendMedium": "Quality lowered",
+    "diagSendLow": "Quality greatly lowered",
+    "diagSendPaused": "Stopped",
+    "diagSendScreenPaused": "Frame rate greatly lowered",
+    "diagSendAudioOnly": "Stopped to keep the audio",
+    "diagSendRequested": "Stopped at the other person's request",
+    "diagSendBrowser": "The browser is adjusting quality ({{reason}})",
+    "diagSendBecause": "{{note}} ({{reasons}})",
+    "diagReasonJoin": " / ",
+    "diagReasonLink": "connection",
+    "diagReasonCrowd": "participants",
+    "diagReasonCpu": "CPU load",
+    "diagReasonBandwidth": "bandwidth",
+    "diagReasonOther": "other",
     "qualityGood": "Good",
     "qualityFair": "Fair",
     "qualityPoor": "Poor",
@@ -721,7 +875,49 @@
     "connectError": "Failed to connect to call",
     "disconnected": "Call was disconnected",
     "micPermissionDenied": "Microphone access denied. Please allow microphone permissions in browser settings.",
-    "micNotFound": "No microphone found."
+    "micNotFound": "No microphone found.",
+    "cameraLabel": "Camera",
+    "cameraFallback": "Camera {{n}}",
+    "cameraOn": "Turn on camera",
+    "cameraOff": "Turn off camera",
+    "cameraPermissionDenied": "Camera access was denied. Allow camera access in your browser settings.",
+    "cameraNotFound": "No camera was found.",
+    "cameraFailed": "Could not start the camera.",
+    "cameraSwitchFailed": "Could not switch the camera",
+    "cameraFellBack": "The selected camera was not found, so the default camera is being used",
+    "cameraSwitchDescription": "Switch between the front and back cameras",
+    "screenShareStart": "Share screen",
+    "screenShareStop": "Stop sharing screen",
+    "screenShareFailed": "Could not share the screen.",
+    "screenShareUnsupported": "Screen sharing is not available in this app",
+    "sharingScreen": "You are sharing your screen",
+    "videoUnavailableSfu": "Video is not available in large calls",
+    "stageTitle": "Video",
+    "showVideo": "Show video",
+    "hideVideo": "Hide video",
+    "screenOf": "{{name}}'s screen",
+    "paneLabel": "Call",
+    "chatShow": "Show chat",
+    "chatHide": "Hide chat",
+    "minimizePane": "Close the call view and show it small",
+    "focusTile": "Show {{name}} large",
+    "unfocusTile": "Back to the grid",
+    "fullscreen": "Full screen",
+    "exitFullscreen": "Exit full screen",
+    "screenShareStarted": "{{name}} started sharing their screen",
+    "openCallScreen": "Open the call view",
+    "popOut": "Open in a separate window",
+    "popIn": "Return to the main window",
+    "windowTitle": "Call - {{name}}",
+    "more": "More actions",
+    "moreBack": "Back",
+    "qualityMedium": "Sending your video at reduced quality",
+    "qualityLow": "Sending your video at much lower quality",
+    "qualityPaused": "Your camera is paused for people whose connection is unstable",
+    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable",
+    "qualityAudioOnly": "Your video is paused so your voice gets through on an unstable connection",
+    "qualityAudioSome": "Your video is paused for some people on an unstable connection, so your voice gets through",
+    "receivePaused": "This camera is paused because your connection or device can't keep up"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
@@ -862,6 +1058,11 @@
       "disabled": "Disabled"
     },
     "consentTitle": "Authorize app",
+    "mcpScopeChannels": "List channels you have joined",
+    "mcpScopeRead": "Read messages in joined channels",
+    "mcpScopeWrite": "Post and reply as you",
+    "mcpSelfReportedName": "Self-reported client name",
+    "mcpSelfReportedNameDescription": "If you allow posting and replying, this name appears below those messages. Zoo has not verified who provides this client.",
     "consentDescription": "Choose what this app can do on your behalf.",
     "allow": "Allow",
     "cancel": "Cancel",
@@ -1060,7 +1261,8 @@
     "bio": "Bio",
     "editProfile": "Edit profile",
     "originalProfile": "Original profile",
-    "post": "Post"
+    "post": "Post",
+    "loadError": "Couldn't load your profile"
   },
   "slackImport": {
     "tab": "Slack import",
@@ -1189,7 +1391,9 @@
     "aliases": "Aliases (comma separated)",
     "uncategorized": "Uncategorized",
     "serviceHint": "Register and edit emoji in the shared management service.",
-    "manageService": "Open emoji management"
+    "manageService": "Open emoji management",
+    "sync": "Sync emojis",
+    "syncing": "Syncing…"
   },
   "appConsole": {
     "title": "App management",
@@ -1309,7 +1513,12 @@
       "link_domains": "Domains to unfurl",
       "link_domainsHelp": "Enter one domain per line to receive link.shared.",
       "functions": "Functions",
-      "functionsHelp": "Enter one function name per line. Requires functions:execute."
+      "functionsHelp": "Enter one function name per line. Requires functions:execute.",
+      "availability": "Channels where commands work",
+      "availability_joined": "Channels the bot has joined",
+      "availability_joinedHelp": "Only in channels that both the bot and the person belong to.",
+      "availability_workspace": "Every public channel people can see",
+      "availability_workspaceHelp": "Also in public channels the bot has not joined (guests only in channels they belong to). Private channels need the bot to be invited; encrypted channels and DMs or group DMs between people are excluded (DMs with the bot still work). Requires messages:read.addressed. Administrators see a warning when approving."
     },
     "home": {
       "title": "App home",
@@ -1325,7 +1534,11 @@
       "stopped": "stopped until re-approval because the configuration changed",
       "waiting": "Waiting for an administrator's approval.",
       "consent": "Your access permission",
-      "consentHelp": "Revoke the permissions you granted this app to act on your behalf."
+      "consentHelp": "Revoke the permissions you granted this app to act on your behalf.",
+      "warnings": "With this configuration, the app works in channels its bot has not joined",
+      "warning_addressed": "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined.",
+      "warning_workspaceCommands": "Commands work in every public channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Private channels need the bot to be invited. Not available in encrypted channels and DMs or group DMs between people (DMs with the bot still work).",
+      "warning_unjoined": "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (posts can notify @channel and @here). A reply to a mention is limited to 15 minutes from when the mention is first delivered to the app, and to 3 posts per mention. A single command, shortcut, button or form action can create a post grant that lets the app keep posting to that channel for 400 days with no limit on the number of posts (for reminders). Administrators can turn this off for every app."
     },
     "deliveries": {
       "help": "The latest 100 event deliveries. Undelivered ones can be retried.",
@@ -1337,7 +1550,10 @@
       "versions": "Configuration revisions",
       "versionsHelp": "Changes to the app configuration, with the fields that changed from the previous revision.",
       "approved": "approved",
-      "audit": "Audit log"
+      "audit": "Audit log",
+      "posts": "Posts to channels the bot has not joined",
+      "postsHelp": "Posts, edits and deletions in channels the bot has not joined, and post grants created or revoked. Kept for 90 days.",
+      "loadMore": "Load more"
     },
     "manifest": {
       "help": "Edit the same settings as JSON. Apply copies it into the forms; Save at the bottom stores it.",
@@ -1859,6 +2075,12 @@
     "empty": "No public channels are available.",
     "saved": "Saved."
   },
+  "appPostingSettings": {
+    "title": "App posts in channels the bot has not joined",
+    "description": "Apps approved with messages:write.unjoined can post in public channels their bot has not joined, in reply to people's actions and mentions. Turning this off stops these posts for every app. Posts in channels the bot has joined, and deleting messages already posted, keep working.",
+    "toggle": "Allow app posts",
+    "saved": "Saved."
+  },
   "androidUpdate": {
     "title": "App updates"
   },
@@ -2025,6 +2247,7 @@
       "after": "From date",
       "before": "To date",
       "reversed": "The start date must be on or before the end date.",
+      "apply": "Apply",
       "reset": "Reset filters",
       "me": "{{name}} (you)",
       "searchPeople": "Search by name",
@@ -2062,5 +2285,402 @@
     "unreadTooOld": "Some older unread messages are still outside the loaded range. Load more before marking as read.",
     "loadMore": "Load more",
     "unreadChanged": "New unread messages arrived while reading. Keep this conversation unread and continue."
+  },
+  "android": {
+    "thread": {
+      "reopen": "Reopen",
+      "settingsTitle": "Thread settings",
+      "participantsTitle": "Thread participants",
+      "archivedNotice": "This thread is archived."
+    },
+    "channel": {
+      "unarchive": "Unarchive",
+      "editNameDescription": "Edit name and description",
+      "notifyAllPosts": "All posts",
+      "notifyMentionsOnly": "Only notify for mentions",
+      "openSettings": "Open channel settings",
+      "create": "Create",
+      "archivedNotice": "Archived. You can still read the history.",
+      "notifyAllPostsDetail": "You also get regular channel posts",
+      "notifyMentionsDetail": "You also get replies and reactions to you",
+      "notifyMentionsOnlyDetail": "You only get explicit mentions of you"
+    },
+    "settings": {
+      "profile": "Profile",
+      "editNameIcon": "Edit name and icon",
+      "viewPublicPage": "View public page",
+      "receiveDmCalls": "Receive DM calls",
+      "themeSystem": "Use device setting",
+      "openOsNotifications": "Open Android notification settings",
+      "allowed": "Allowed",
+      "appNotifications": "App notifications",
+      "enabled": "On",
+      "permissionNeeded": "Permission needed",
+      "stopped": "Off",
+      "swipeRecognized": "Reply gesture recognized",
+      "swipeTry": "Swipe left here to try it"
+    },
+    "bubble": {
+      "self": "You",
+      "description": "What you type appears in real time"
+    },
+    "dm": {
+      "createTitle": "New direct message",
+      "start": "Start"
+    },
+    "entry": {
+      "deleteConfirmTitle": "Delete?",
+      "deleteDenied": "You don't have permission to delete this post",
+      "deleteFailed": "Couldn't delete. You can try again",
+      "deleteOffline": "Connect, then try again",
+      "operationDenied": "You don't have permission for {{name}}",
+      "operationFailed": "{{name}} failed",
+      "operationOffline": "Connect to change {{name}}",
+      "operationSending": "Applying {{name}}…"
+    },
+    "members": {
+      "removeTitle": "Remove from channel",
+      "alreadyJoined": "Already a member",
+      "cannotInvite": "Can't invite"
+    },
+    "post": {
+      "title": "Post",
+      "new": "New post",
+      "placeholder": "What are you up to?",
+      "selectPhotos": "Choose photos",
+      "photo": "Photo",
+      "federate": "Deliver via ActivityPub",
+      "moreActions": "More post actions",
+      "open": "Open post",
+      "visibility": {
+        "direct": "Mentioned people only"
+      },
+      "openArticle": "Open article",
+      "previewFailed": "Couldn't load the post",
+      "previewLoading": "Loading post",
+      "previewUnavailable": "This post can't be shown",
+      "quoteComment": "Add a comment",
+      "quoteRenote": "Quote",
+      "removeQuote": "Remove quote",
+      "openInBrowser": "Open post in browser"
+    },
+    "profile": {
+      "title": "Profile",
+      "openOriginal": "Open public profile",
+      "posts": "Posts",
+      "noPosts": "No posts to show",
+      "unfollow": "Unfollow",
+      "cancelFollowRequest": "Cancel request",
+      "followBusy": "Working…"
+    },
+    "signIn": {
+      "description": "Finish signing in in your browser to return to Zoo.",
+      "openLoginPage": "Open the sign-in screen",
+      "connectionSettings": "Server settings",
+      "setUpConnection": "Set up server",
+      "serverUrl": "Zoo server URL",
+      "clientId": "Public client ID for Android",
+      "viewDiagnostics": "View diagnostic log",
+      "diagnosticsTitle": "Login diagnostic log",
+      "diagnosticsCopied": "Copied the diagnostic log",
+      "tryAnyway": "Try anyway",
+      "browserHint": "Finish authenticating in the browser to return to Zoo.",
+      "retryAutoLogin": "Retry automatic login"
+    },
+    "channels": {
+      "addMenu": "Browse or create channels",
+      "createDm": "Create a DM"
+    },
+    "channelEditor": {
+      "name": "Channel name",
+      "description": "Description",
+      "sensitive": "Contains sensitive content",
+      "encryptionNeedsPrivate": "To use encryption, make the channel private.",
+      "publicRemovesEncryption": "Making it public turns off encryption.",
+      "saveFailed": "Couldn't save. Check your connection and save again."
+    },
+    "message": {
+      "actions": "Message actions",
+      "beforeEdit": "Before editing",
+      "restoreDraft": "Back to draft",
+      "sending": "Sending",
+      "sent": "Sent",
+      "unconfirmed": "Couldn't confirm it was sent",
+      "deliveryUnknown": "Couldn't confirm delivery",
+      "recheckDelivery": "Check again",
+      "pendingNotSent": "Couldn't connect, so the pending messages weren't sent",
+      "retryAfterConnect": "Please try again after connecting",
+      "retryAfterReconnect": "Please reconnect and try again"
+    },
+    "emoji": {
+      "customTab": "Custom",
+      "pickFirst": "Pick the first emoji",
+      "pickCombination": "Pick a combination",
+      "loading": "Loading emojis",
+      "customLoadError": "Couldn't load custom emoji",
+      "empty": "No emojis to choose from",
+      "kitchenLoadError": "Couldn't load the combinations"
+    },
+    "composer": {
+      "liveHint": "Share what you type with participants",
+      "shrink": "Shrink the editor",
+      "grow": "Enlarge the editor",
+      "attach": "Attach",
+      "format": "Format",
+      "clearLive": "Clear input",
+      "formattingTitle": "Text formatting",
+      "codeSample": "code",
+      "quoteSample": "quote",
+      "overLimit_one": "{{count}} character over",
+      "overLimit_other": "{{count}} characters over",
+      "remaining_one": "{{count}} character left",
+      "remaining_other": "{{count}} characters left",
+      "sendDraftFirst": "Send the draft you're editing first"
+    },
+    "call": {
+      "minimize": "Hide call screen",
+      "pictureInPicture": "Show call in a small window",
+      "end": "End call"
+    },
+    "notifications": {
+      "accountChanged": "The account that received this notification has changed. Check your notifications",
+      "followAccepted": "Approved",
+      "followRejected": "Declined",
+      "followRetry": "You can try again",
+      "olderLoadError": "Couldn't load older notifications"
+    },
+    "media": {
+      "playVideo": "Play video",
+      "video": "Video",
+      "previewFailed": "Can't show the preview"
+    },
+    "login": {
+      "issuerHttps": "Specify an HTTPS URL for the identity provider.",
+      "issuerUrlHttps": "Specify an HTTPS issuer URL for the identity provider.",
+      "serverHttps": "Specify an HTTPS origin URL for the server.",
+      "clientRequired": "Enter the public client ID.",
+      "discoveryFailed": "Couldn't get the identity provider's configuration (HTTP {{status}})",
+      "issuerMismatch": "The issuer doesn't match",
+      "refreshUnreachable": "Can't connect to the identity provider. Check your connection and try again.",
+      "refreshUnconfirmed": "Couldn't confirm the result of the token refresh. Please log in again.",
+      "noAccessToken": "Couldn't get a token from the authorization server. Please log in again",
+      "step": {
+        "discovery": "Getting the identity provider's configuration",
+        "token": "Getting the token"
+      },
+      "invalidResponse": "{{stage}} failed (HTTP {{status}}). Check the authorization server's response",
+      "stepFailed": "{{stage}} failed ({{details}}). {{hint}}",
+      "oauthHint": {
+        "unauthorizedClient": "In AuthZ, allow the authorization code and refresh_token grants for the public client",
+        "invalidTarget": "Check the resource / audience, and the API settings and client assignment in AuthZ",
+        "invalidScope": "Check that openid profile offline_access is allowed",
+        "invalidClient": "Check the client ID and that the client is an enabled public client",
+        "accessDenied": "Login was denied in the browser. Please log in again",
+        "invalidGrant": "Your credentials are invalid or have expired. Please log in again",
+        "checkServer": "Check the authorization server's settings"
+      },
+      "wifiSignIn": "This Wi-Fi network requires sign-in. Finish connecting in Android's Wi-Fi settings, then try again.",
+      "network": {
+        "dns": "Can't resolve the server's name. Check your Wi-Fi connection.",
+        "certificate": "Can't verify the server's certificate. Check the device's date and time and your Wi-Fi connection.",
+        "timeout": "The server didn't respond in time. Switch networks or try again.",
+        "connection": "Can't connect to the server. Check your Wi-Fi connection."
+      },
+      "reauth": {
+        "noAuthorizationEndpoint": "This IdP doesn't support the authorization code flow",
+        "browserUnavailable": "Can't open the browser",
+        "timeout": "Authentication didn't finish in time",
+        "cancelled": "Authentication was cancelled",
+        "noTokenEndpoint": "There's no token endpoint",
+        "invalidCallback": "Couldn't verify the authentication callback",
+        "callbackVerificationFailed": "The browser couldn't verify the authentication callback",
+        "noIdToken": "Couldn't receive an ID token (HTTP {{status}})"
+      },
+      "store": {
+        "changed": "The saved credentials changed. Try automatic login again",
+        "superseded": "Another login was started. Start again from the login screen",
+        "removeOldFailed": "Couldn't delete the old credentials. Check the device's free storage",
+        "saveFailed": "Couldn't save the credentials. Check the device's free storage and screen lock settings",
+        "removeFailed": "Couldn't delete the saved credentials. Check the device's free storage and screen lock settings"
+      },
+      "failedGeneric": "Can't log in. Check the server settings and your network.",
+      "sessionExpired": "Your credentials have expired. Please log in again.",
+      "autoLoginFailed": "Couldn't log in automatically. Check your network and try again.",
+      "zooApiFailed": "Can't connect to Zoo (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "Returning from the browser",
+        "configuration": "Checking connection settings",
+        "exchange": "Exchanging and verifying the sign-in result",
+        "network": "Checking the network",
+        "openBrowser": "Opening the browser",
+        "restore": "Refreshing the saved sign-in",
+        "savedSession": "Loading the saved session",
+        "session": "Starting the app session",
+        "zooApi": "Connecting to the Zoo API"
+      },
+      "accountMismatch": "This doesn't match the saved account. Please log in again.",
+      "zooApiUnreachable": "Couldn't communicate with the Zoo API.",
+      "userResponseNotJson": "The user information response is not a JSON object.",
+      "userResponseMissingId": "The user information response has no ID."
+    },
+    "encryption": {
+      "preparing": "Preparing encryption on this device",
+      "saveRecoveryKey": "Write down your recovery key and keep it somewhere safe",
+      "recoveryKeyNoted": "I've saved the key",
+      "recoveryKeySaved": "Saved",
+      "passkeyAdded": "Passkey added",
+      "continueSetup": "Continue setup",
+      "setUp": "Set up encryption",
+      "uploadBackup": "Back up keys",
+      "restoreBackup": "Restore key backup",
+      "operationFailed": "Couldn't complete the encryption operation",
+      "reload": "Reload status",
+      "revocation": {
+        "noteLine": "{{name}}: {{reasons}}",
+        "reasonSeparator": ", ",
+        "deviceLine": "{{name}} ({{id}})"
+      },
+      "deviceName": "Device name"
+    },
+    "update": {
+      "installing": "Installing {{version}}",
+      "installed": "Updated to {{version}}",
+      "notChecked": "Updates haven't been checked yet",
+      "previousUntranslated": "The previous check result can't be translated: {{detail}}",
+      "releaseOnly": "Automatic updates are available in signed release builds",
+      "shizukuRequired": "Start Shizuku and allow Zoo to use it",
+      "checking": "Checking for main updates",
+      "upToDate": "Up to date ({{version}})",
+      "downloading": "Downloading {{version}}",
+      "apkHttpError": "Can't get the APK (HTTP {{status}})",
+      "apkSizeMismatch": "The APK size doesn't match",
+      "apkChecksumMismatch": "The APK checksum doesn't match",
+      "apkUnreadable": "Can't read the APK",
+      "failed": "Couldn't update: {{reason}}",
+      "channelMismatch": "The update channel doesn't match",
+      "sourceMismatch": "The update source doesn't match",
+      "otherApp": "This APK is for a different app",
+      "versionMismatch": "The APK version doesn't match",
+      "signerMismatch": "The signing key doesn't match. The update must be signed with the same key as the current app",
+      "feedHttpError": "Can't get update information (HTTP {{status}})",
+      "feedTooLarge": "The update information is too large",
+      "noResultFromShizuku": "Couldn't get a result from the Shizuku installer. Restart Shizuku and try again",
+      "installerMismatch": "The Shizuku installer connection doesn't match: {{descriptor}}",
+      "shizukuDisconnected": "Lost the connection to Shizuku",
+      "installerConnectFailed": "Couldn't connect to the Shizuku installer. Restart Shizuku and try again",
+      "installFailed": "Couldn't install: {{detail}}",
+      "permissionDenied": "Permission to use Shizuku wasn't granted",
+      "version": "Version {{version}}",
+      "description": "Automatic updates are checked on unmetered connections such as Wi-Fi. Zoo reopens when the installation finishes.",
+      "shizukuGranted": "Shizuku access granted",
+      "debugBuild": "Automatic updates are available in signed release builds.",
+      "grantShizuku": "Allow Shizuku",
+      "startShizukuFirst": "Start the Shizuku service, then allow it",
+      "shizukuGuide": "How to set up Shizuku",
+      "browserFailed": "Couldn't open the browser",
+      "autoUpdate": "Automatic updates",
+      "checkNow": "Check for updates now",
+      "downloadLatest": "Download the latest APK",
+      "feedFailed": "Couldn't get update information",
+      "manualInstall": "Without Shizuku, download the APK, open it and install it manually.",
+      "shizukuPermissionNeeded": "Shizuku needs permission",
+      "shizukuStopped": "The Shizuku service isn't running"
+    },
+    "attachments": {
+      "descriptionOf": "Image description · {{name}}",
+      "editDescription": "Edit the description of {{name}}",
+      "file": "Attachment",
+      "markSensitive": "Mark {{name}} as sensitive",
+      "unmarkSensitive": "Unmark {{name}} as sensitive",
+      "removeNamed": "Remove {{name}} from attachments",
+      "retryUpload": "Retry uploading {{name}}"
+    },
+    "common": {
+      "done": "Done"
+    },
+    "home": {
+      "previousView": "Last time"
+    },
+    "leave": {
+      "channelDescription": "“{{name}}” will be removed from your joined channels.",
+      "channelTitle": "Leave channel",
+      "confirm": "Leave",
+      "threadDescription": "You'll stop getting notifications for this thread. You'll stay in the channel.",
+      "threadTitle": "Leave thread"
+    },
+    "navigationCache": {
+      "clear": "Clear navigation cache",
+      "clearDetail": "Saved Home and previously opened screens",
+      "cleared": "Navigation cache cleared",
+      "reloadHint": "With fewer entries, older screens reload when you go back to them."
+    },
+    "search": {
+      "clear": "Clear search"
+    },
+    "share": {
+      "imageCount_one": "{{count}} image",
+      "imageCount_other": "{{count}} images",
+      "imageNumber": "Image {{number}}",
+      "noMatches": "No matching destinations",
+      "openDraft": "Open draft",
+      "openFailed": "Couldn't open the shared content",
+      "scopeDirect": "DMs",
+      "search": "Search destinations",
+      "title": "Share to",
+      "destinationUnverified": "Couldn't verify the destination. Try again",
+      "destinationUnavailable": "This destination isn't available"
+    },
+    "notificationChannel": {
+      "mentions": "Mentions",
+      "replies": "Replies",
+      "directMessages": "Direct messages",
+      "channelMessages": "Channel messages",
+      "reactions": "Reactions"
+    }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "Try experimental features early on this device and account. Experimental features may change or disappear without notice.",
+    "empty": "No features to try right now.",
+    "features": {
+      "messageTranslation": {
+        "name": "Message translation",
+        "description": "Translate messages and drafts with PLaMo 3 Translate. The text is sent to the Zoo server for translation. Not available in encrypted channels."
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "Translate",
+    "translating": "Translating…",
+    "showOriginal": "Show original",
+    "showTranslation": "Show translation",
+    "suggest": "Translate",
+    "attribution": "Translated by PLaMo 3 Translate",
+    "translateDraft": "Translate draft",
+    "translateDraftTo": "Translate into",
+    "targetWithForm": "{{language}} ({{form}})",
+    "undo": "Undo translation",
+    "targets": {
+      "ja": "Japanese",
+      "en": "English",
+      "zh-hans": "Simplified Chinese",
+      "zh-hant": "Traditional Chinese",
+      "ko": "Korean"
+    },
+    "forms": {
+      "polite": "polite",
+      "plain": "plain"
+    },
+    "errors": {
+      "encrypted": "Messages in encrypted channels can't be translated.",
+      "tooLong": "Too long to translate. Keep it within 4,000 characters.",
+      "busy": "Translation is busy. Wait a moment and try again.",
+      "unavailable": "Translation isn't available right now.",
+      "failed": "Couldn't translate. Wait a moment and try again.",
+      "incomplete": "Couldn't finish the translation. If the text is long, shorten it and try again.",
+      "messageIncomplete": "Couldn't finish translating this message.",
+      "messageTooLong": "This message is too long to translate.",
+      "draftChanged": "The draft changed while translating, so it wasn't replaced."
+    }
   }
 }

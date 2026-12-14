@@ -96,7 +96,7 @@ describe("App interaction regressions", () => {
     expect((await screen.findByRole("img", { name: ":party-parrot:" })).getAttribute("src")).toBe(
       "https://www.gstatic.com/review-emoji.png",
     );
-    expect(api.get).toHaveBeenCalledWith("/api/emojis");
+    expect(api.get).toHaveBeenCalledWith("/api/emojis", expect.any(Object));
   });
 
   it("refreshes an already rendered custom emoji after a registry edit", async () => {

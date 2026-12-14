@@ -9,6 +9,7 @@ const languageIndependentKeys = new Set([
   "bubbleChat.title",
   "bubbleChat.navTitle",
   "home.title", // The navigation name is explicitly Home in Japanese too.
+  "labs.tab", // The settings tab keeps the feature program's name "Labs" in every locale (#618).
   "reactions.tabKitchen",
   "webhooks.url",
   "dms.moreNames",
@@ -16,6 +17,10 @@ const languageIndependentKeys = new Set([
   "appConsole.events.requestUrl",
   "messages.typingSeparator", // Korean also separates names with a comma and a space.
   "e2ee.deviceName.withOs", // Korean also writes the OS in half-width parentheses.
+  // Android's revocation notes: Korean uses the same half-width colon, comma and parentheses as English.
+  "android.encryption.revocation.noteLine",
+  "android.encryption.revocation.reasonSeparator",
+  "android.encryption.revocation.deviceLine",
 ]);
 
 export function englishCopyKeys(

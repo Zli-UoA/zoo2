@@ -572,4 +572,162 @@ struct MfmTests {
         let text = String(repeating: "😀日本語\n", count: 6_000)
         #expect(MfmDocument(text).nodes.map(\.plainText).joined() == text)
     }
+
+    @Test("見出しの末尾の # と空白は文字に含めず、本文中の # は残す", arguments: [
+        ("# 見出し #", "見出し"), ("## 見出し ###  ", "見出し"), ("### 見出し", "見出し"), ("# C# 入門", "C# 入門"), ("# a#", "a#"), ("# #", "#"), ("# **太** ##", "太"), ("# a ##  ## ", "a ##")
+    ])
+    func headingTrailingHashes(_ source: String, _ expected: String) throws {
+        let heading = try #require(MfmDocument(source).nodes.first)
+        #expect(heading.kind == .heading)
+        #expect(heading.children.map(\.plainText).joined() == expected)
+    }
+
+    @Test("unixtimeの表示にタイムゾーン名を付ける")
+    func unixtimeTimeZone() throws {
+        let state = MfmNativeState(content: "$[unixtime 1700000000]")
+        let block = try #require(state.prepare(key: key(), images: [:]).first)
+        #expect(block.accessibilityLabel.contains("JST"))
+    }
+
+    @Test("x2〜x4の累積は8倍で止める")
+    func scaleAccumulation() {
+        var scale = 1.0
+        for name in ["x4", "x4", "x2", "x3"] { scale *= MfmFunction.scaleStep(name, inherited: scale) }
+        #expect(scale == 8)
+        #expect(MfmFunction.scaleStep("x3", inherited: 1) == 3)
+        #expect(MfmFunction.scaleStep("x4", inherited: 2) == 4)
+        #expect(MfmFunction.scaleStep("x4", inherited: 4) == 2)
+    }
+
+    @Test("scale・rotate・border・positionの数値を範囲内に収め、不正値は既定値にする")
+    func effectNumberRanges() throws {
+        func function(_ source: String) throws -> MfmFunction { MfmFunction(try #require(MfmDocument(source).nodes.first)) }
+        let scale = try function("$[scale.x=99,y=-99 文字]")
+        #expect(scale.number("x", fallback: 1, range: -5...5) == 5)
+        #expect(scale.number("y", fallback: 1, range: -5...5) == -5)
+        let rotate = try function("$[rotate.deg=99999 文字]")
+        #expect(rotate.number("deg", fallback: 90, range: -36000...36000) == 36000)
+        #expect(try function("$[rotate 文字]").number("deg", fallback: 90, range: -36000...36000) == 90)
+        #expect(try function("$[rotate.deg=abc 文字]").number("deg", fallback: 90, range: -36000...36000) == 90)
+        let position = try function("$[position.x=9,y=-9 文字]")
+        #expect(position.number("x", fallback: 0, range: -2...2) == 2)
+        #expect(position.number("y", fallback: 0, range: -2...2) == -2)
+        let border = try function("$[border.width=500,radius=5000 文字]")
+        #expect(border.number("width", fallback: 1, range: 0...100) == 100)
+        #expect(border.number("radius", fallback: 0, range: 0...1000) == 1000)
+        #expect(try function("$[border 文字]").number("width", fallback: 1, range: 0...100) == 1)
+    }
+
+    @Test("色は3・4・6・8桁の16進だけを受け付ける", arguments: [
+        ("f00", 1.0, 0.0, 0.0, 1.0), ("f008", 1.0, 0.0, 0.0, 0x88 / 255.0), ("00ff00", 0.0, 1.0, 0.0, 1.0), ("0000ff80", 0.0, 0.0, 1.0, 0x80 / 255.0)
+    ])
+    func colorDigits(_ raw: String, _ red: Double, _ green: Double, _ blue: Double, _ alpha: Double) throws {
+        let color = try #require(MfmFunction.rgba(raw))
+        #expect(color.red == red && color.green == green && color.blue == blue)
+        #expect(abs(color.alpha - alpha) < 0.0001)
+    }
+
+    @Test("5桁・7桁・16進でない文字・#付きの色は無効", arguments: ["", "f", "ff", "fffff", "fffffff", "ggg", "#fff", "ff00ff00f"])
+    func invalidColor(_ raw: String) {
+        #expect(MfmFunction.rgba(raw) == nil)
+    }
+
+    @Test("コードの言語は highlight.js common の別名を受け付け、未知の言語は色分けしない", arguments: [
+        ("yaml", true), ("yml", true), ("css", true), ("html", true), ("ruby", true), ("rb", true), ("php", true), ("diff", true), ("golang", true), ("c++", true), ("cs", true), ("toml", true), ("tsx", true), ("zsh", true),
+        ("markdown", true), ("md", true), ("python-repl", true), ("pycon", true), ("php-template", true), ("wasm", true),
+        ("nope", false), ("", false)
+    ])
+    func codeLanguages(_ language: String, _ known: Bool) {
+        #expect((MfmCodeSyntax.tokens(in: "x", language: language) != nil) == known)
+    }
+
+    private func codeTokens(_ source: String, _ language: String) -> [String] {
+        let ns = source as NSString
+        return (MfmCodeSyntax.tokens(in: source, language: language) ?? []).map { "\($0.kind):\(ns.substring(with: $0.range))" }
+    }
+
+    @Test("# はハッシュコメントの言語だけコメントにする")
+    func hashComments() {
+        #expect(codeTokens("int x; // c\n#include <a>", "c").contains("comment:// c"))
+        #expect(!codeTokens("#include <a>", "c").contains { $0.hasPrefix("comment:") })
+        #expect(codeTokens("let a = 1 // c # d", "swift") == ["keyword:let", "value:1", "comment:// c # d"])
+        #expect(codeTokens("x = 1 # c", "python").contains("comment:# c"))
+        #expect(codeTokens("a: 1 # c", "yaml").contains("comment:# c"))
+        #expect(!codeTokens("a = \"#x\" // y", "go").contains { $0.hasPrefix("comment:#") })
+    }
+
+    @Test("diff・HTML・CSS・YAMLを言語固有の規則で色分けする")
+    func extendedLanguages() {
+        #expect(codeTokens("+ add\n- del\n@@ -1 +1 @@", "diff") == ["string:+ add", "keyword:- del", "symbol:@@ -1 +1 @@"])
+        #expect(codeTokens("<!-- c --><a href=\"x\">", "html") == ["comment:<!-- c -->", "symbol:<a", "value:href", "string:\"x\""])
+        #expect(codeTokens("a { color: #fff; } /* c */", "css").contains("value:#fff"))
+        #expect(codeTokens(".name {\n  color: red;\n}", "css").contains("value:.name"))
+        #expect(codeTokens("name: true", "yml") == ["value:name", "value:true"])
+        #expect(codeTokens("\"name\": \"zoo\"\n'k': 'v'\nx: \"a:b\"", "yaml") == ["value:\"name\"", "string:\"zoo\"", "value:'k'", "string:'v'", "value:x", "string:\"a:b\""])
+        #expect(codeTokens("'user''s name': zoo\nk: 'it''s'", "yaml") == ["value:'user''s name'", "value:k", "string:'it''s'"])
+        #expect(codeTokens("[解説](docs/guide_(ja).md) [b](c)", "markdown") == ["string:[解説](docs/guide_(ja).md)", "string:[b](c)"])
+        #expect(codeTokens("const path = input.replace(/^\\/*/, '');\nconst count = 1;", "js") == ["keyword:const", "string:''", "keyword:const", "value:1"])
+        #expect(codeTokens("const path = input.replace(/^\\/*/, '');\nconst count = 1;", "ts").contains("value:1"))
+        #expect(codeTokens("a /* c", "css").contains("comment:/* c"))
+        #expect(codeTokens("<!-- c", "html") == ["comment:<!-- c"])
+        #expect(codeTokens("a { color: red }", "css").contains("value:color"))
+        #expect(codeTokens(">>> a = 1\n... b = \"x\"\nout\n>>> c", "python-repl") == ["value:>>>", "value:1", "value:...", "string:\"x\"", "value:>>>"])
+        #expect(codeTokens("[a [b](c) d](e)", "markdown") == ["string:[b](c)"])
+        #expect(codeTokens("{\"name\": \"zoo\"}", "json") == ["value:\"name\"", "string:\"zoo\""])
+    }
+
+    @Test("markdown・python-repl・php-template・wasm は代表的な入力で色分けする", arguments: [
+        ("# 見出し\n`code` [link](https://example.com)", "markdown", ["keyword:# 見出し", "comment:`code`", "string:[link](https://example.com)"]),
+        (">>> x = \"a\" # c\n3", "python-repl", ["value:>>>", "string:\"a\"", "comment:# c"]),
+        ("<?php echo \"a\"; // c\n$x ?>", "php-template", ["keyword:<?php", "keyword:echo", "string:\"a\"", "comment:// c", "value:$x", "keyword:?>"]),
+        ("(module ;; c\n (func $f (result i32) (i32.const 1)))", "wasm", ["keyword:module", "comment:;; c", "keyword:func", "value:$f", "keyword:result", "keyword:i32", "keyword:i32.const", "value:1"])
+    ])
+    func newlyColoredLanguages(_ source: String, _ language: String, _ expected: [String]) {
+        let tokens = codeTokens(source, language)
+        #expect(!tokens.isEmpty)
+        for token in expected { #expect(tokens.contains(token), "\(language): \(token) in \(tokens)") }
+    }
+
+    @Test("長い空白・英数字の入力でも見出しと色分けは線形時間で終わる")
+    func linearTimeOnLongInput() {
+        let spaces = String(repeating: " ", count: 100_000)
+        let word = String(repeating: "a", count: 100_000)
+        // 入力ごとに時間を測り、どの入力も 100k 文字で数秒以内に終わることを確認する（二乗時間なら桁違いに遅くなる）。
+        let cases: [(String, () -> Void)] = [
+            ("heading spaces", { _ = MfmDocument("# 見出し" + spaces).nodes }),
+            ("heading closing", { _ = MfmDocument("# 見出し" + spaces + "#" + spaces).nodes }),
+            ("xml tag", { _ = self.codeTokens("<a " + word + ">", "xml") }),
+            ("xml word", { _ = self.codeTokens(word, "xml") }),
+            ("yaml spaces", { _ = self.codeTokens(spaces, "yaml") }),
+            ("yaml hyphens", { _ = self.codeTokens(String(repeating: "-", count: 100_000), "yaml") }),
+            ("yaml spaces+word", { _ = self.codeTokens(spaces + word, "yaml") }),
+            ("yaml quotes", { _ = self.codeTokens(String(repeating: "\"a\" ", count: 25_000), "yaml") }),
+            ("markdown word", { _ = self.codeTokens(word, "markdown") }),
+            ("markdown spaces", { _ = self.codeTokens(spaces, "markdown") }),
+            ("markdown [", { _ = self.codeTokens(String(repeating: "[", count: 100_000), "markdown") }),
+            ("markdown [a", { _ = self.codeTokens(String(repeating: ".a", count: 30_000), "markdown") }),
+            ("markdown [a](", { _ = self.codeTokens(String(repeating: "[a](", count: 25_000), "markdown") }),
+            ("css .word", { _ = self.codeTokens("." + word, "css") }),
+            ("css .a", { _ = self.codeTokens(String(repeating: ".a", count: 30_000), "css") }),
+            ("css prop", { _ = self.codeTokens(word, "css") }),
+            ("markdown [a]((", { _ = self.codeTokens(String(repeating: "[a]((", count: 20_000), "markdown") }),
+            ("yaml ''", { _ = self.codeTokens(String(repeating: "'", count: 100_000), "yaml") }),
+            ("block comment /*", { _ = self.codeTokens(String(repeating: "/*", count: 50_000), "swift") }),
+            ("block comment \"/* \"", {
+                let source = String(repeating: "/* ", count: 50_000)
+                let tokens = MfmCodeSyntax.tokens(in: source, language: "swift") ?? []
+                #expect(tokens.count == 1 && tokens[0].kind == .comment && tokens[0].range.length == (source as NSString).length)
+            }),
+            ("block comment /* word", { _ = self.codeTokens("/* " + String(repeating: "a ", count: 50_000), "css") }),
+            ("html <!--", { _ = self.codeTokens(String(repeating: "<!--", count: 25_000), "html") }),
+            ("python \"\"\"", { _ = self.codeTokens(String(repeating: "\"\"\"a", count: 25_000), "python") }),
+            ("lua --[[", { _ = self.codeTokens(String(repeating: "--[[", count: 25_000), "lua") }),
+            ("ruby =begin", { _ = self.codeTokens(String(repeating: "=begin\n", count: 15_000), "ruby") }),
+            ("scss #a", { _ = self.codeTokens(String(repeating: "#a ", count: 33_000), "scss") }),
+        ]
+        for (label, body) in cases {
+            let elapsed = ContinuousClock().measure(body)
+            #expect(elapsed < .seconds(5), "\(label)")
+        }
+    }
 }

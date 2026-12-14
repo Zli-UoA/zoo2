@@ -22,6 +22,7 @@ on:
       - "!frontend/playwright.*.config.ts"
       - "frontend/e2e/oidc.spec.ts"
       - "frontend/playwright.oidc.config.ts"
+      - "apps/mcp/**"
       - "backend/**"
       - "!backend/tests/**"
       # frontend が link: 依存で読む E2EE の wasm（@zoo/crypto-wasm）。
@@ -58,6 +59,7 @@ on:
       - "!frontend/playwright.*.config.ts"
       - "frontend/e2e/oidc.spec.ts"
       - "frontend/playwright.oidc.config.ts"
+      - "apps/mcp/**"
       - "backend/**"
       - "!backend/tests/**"
       # frontend が link: 依存で読む E2EE の wasm（@zoo/crypto-wasm）。
@@ -235,6 +237,13 @@ jobs:
       - name: Apply migrations
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
+
+      - name: Run MCP OAuth E2E
+        working-directory: .
+        run: |
+          npm ci --prefix apps/mcp --ignore-scripts
+          MCP_TEST_DATABASE_URL="$DATABASE_URL" MCP_TEST_ELECTRIC_URL="$ELECTRIC_URL" \
+            node --test apps/mcp/test/oauth.e2e.ts
 
       - name: Run OIDC E2E (mock IdP + production auth)
         run: |

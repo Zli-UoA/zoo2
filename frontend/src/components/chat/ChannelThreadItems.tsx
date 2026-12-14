@@ -11,7 +11,7 @@ import {
 } from "../../hooks/useThreadIndex";
 import { useThreadRoot } from "../../hooks/useThread";
 import type { ChannelRow } from "../../lib/electric/types";
-import { sidebarItemClassName } from "./sidebarStyles";
+import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 
 /**
  * チャンネル行の下のスレッド一覧。選択中のスレッド ID はサイドバー（親）が

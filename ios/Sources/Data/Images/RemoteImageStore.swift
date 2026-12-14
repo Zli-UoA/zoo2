@@ -10,6 +10,14 @@ enum RemoteImagePolicy: Sendable {
     case cachedOnly
 }
 
+/// 画像の取得先がリダイレクトしたときの扱い。
+enum RemoteImageRedirects: Sendable {
+    /// https であれば、別のホストへも追従する。
+    case follow
+    /// 最初の URL と同じホストへの https だけに追従する。画像プロクシ経由の取得で、プロクシの外へ端末が接続しないようにする。
+    case sameHost
+}
+
 @Observable @MainActor
 final class RemoteImageState {
     fileprivate(set) var image: UIImage?
@@ -49,9 +57,21 @@ final class RemoteImageStore {
         init(_ value: RemoteImageState) { self.value = value }
     }
     private var liveStates: [URL: WeakState] = [:]
-    private var pending: [URL: Task<Void, Never>] = [:]
+    /// 進行中の取得と、その結果を待つ表示元の数。表示元が 0 になれば取得を止める。
+    @MainActor private final class Pending {
+        let key: PendingKey
+        var task: Task<Void, Never>?
+        var viewers = 0
+        init(key: PendingKey) { self.key = key }
+    }
+    @MainActor private final class Viewer { var released = false }
+    /// 進行中の取得の合流キー。リダイレクトの扱いが違う要求は合流させず、別の取得にする。
+    private struct PendingKey: Hashable { let url: URL; let redirects: RemoteImageRedirects }
+    private var pending: [PendingKey: Pending] = [:]
     #if DEBUG
     var onRequestJoined: (() -> Void)?
+    /// ディスクの読み取り直後に呼ぶ。テストが、読み取り後のキャンセルを決まった順序で起こすために使う。
+    var afterDiskRead: (@MainActor () async -> Void)?
     #endif
     private var active = true
     nonisolated private static let refreshInterval: TimeInterval = 5 * 60
@@ -101,13 +121,14 @@ final class RemoteImageStore {
         return state
     }
 
-    func load(_ url: URL, policy: RemoteImagePolicy = .refreshing) async {
+    func load(_ url: URL, policy: RemoteImagePolicy = .refreshing, redirects: RemoteImageRedirects = .follow) async {
         guard active, !Task.isCancelled, Self.isValid(url) else { return }
-        while let request = pending[url] {
+        let key = PendingKey(url: url, redirects: redirects)
+        while let entry = pending[key] {
             #if DEBUG
             onRequestJoined?()
             #endif
-            await request.value
+            await wait(for: entry)
             guard active, !Task.isCancelled else { return }
             if policy == .cachedOnly { return }
         }
@@ -116,23 +137,47 @@ final class RemoteImageStore {
         let time = uptime()
         guard state.retryAfter.map({ time >= $0 }) ?? true,
               state.image == nil || (policy == .refreshing && time >= state.refreshAfter) else { return }
-        // 行の消滅で共有リクエストを止めず、同じ画像を待つ別の行へも結果を渡す。
-        let request = Task { [weak self] in
+        // 待っている表示元が残る間は取得を続け、全員が離れたら止める。結果は同じ画像を待つ別の行へも渡す。
+        let entry = Pending(key: key)
+        entry.task = Task { [weak self, weak entry] in
             guard let self else { return }
-            defer { pending[url] = nil }
-            await fetch(url, state: state, policy: policy)
+            defer { if let entry, pending[key] === entry { pending[key] = nil } }
+            await fetch(url, state: state, policy: policy, redirects: redirects)
         }
-        pending[url] = request
-        await request.value
+        pending[key] = entry
+        await wait(for: entry)
     }
 
-    func watch(_ displayed: [URL: RemoteImageState], policy: RemoteImagePolicy = .refreshing) async {
+    /// 取得の完了を待つ。待っている側がキャンセルされたら表示元から外し、最後の 1 つなら取得を止める。
+    private func wait(for entry: Pending) async {
+        guard let task = entry.task else { return }
+        entry.viewers += 1
+        let viewer = Viewer()
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.release(viewer, from: entry) }
+        }
+        release(viewer, from: entry)
+    }
+
+    private func release(_ viewer: Viewer, from entry: Pending) {
+        guard !viewer.released else { return }
+        viewer.released = true
+        entry.viewers -= 1
+        guard entry.viewers == 0 else { return }
+        entry.task?.cancel()
+        if pending[entry.key] === entry { pending[entry.key] = nil }
+    }
+
+    func watch(_ displayed: [URL: RemoteImageState], policy: RemoteImagePolicy = .refreshing,
+               redirects: RemoteImageRedirects = .follow) async {
         guard active, !Task.isCancelled else { return }
         // body が監視した状態を表示中は保持し、退避後も同じ状態に取得結果を届ける。
         defer { withExtendedLifetime(displayed) {} }
         while active, !Task.isCancelled {
             await withTaskGroup(of: Void.self) { group in
-                for url in displayed.keys { group.addTask { await self.load(url, policy: policy) } }
+                for url in displayed.keys { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
             }
             if policy == .cachedOnly { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
@@ -154,9 +199,13 @@ final class RemoteImageStore {
         return delay
     }
 
-    private func fetch(_ url: URL, state: RemoteImageState, policy: RemoteImagePolicy) async {
+    private func fetch(_ url: URL, state: RemoteImageState, policy: RemoteImagePolicy, redirects: RemoteImageRedirects) async {
         do {
             var saved = state.image == nil || state.hasValidators ? await disk.load(url, namespace: namespace) : nil
+            #if DEBUG
+            await afterDiskRead?()
+            #endif
+            try Task.checkCancellation()
             if state.image == nil, let cached = saved {
                 if let decoded = try? await Self.decode(cached.bytes) {
                     try Task.checkCancellation()
@@ -170,7 +219,8 @@ final class RemoteImageStore {
             guard policy != .cachedOnly else { return }
             // 保存が失敗した場合は、古いディスク画像の確認結果で現在の画像を上書きしない。
             if state.image == nil || state.digest != saved?.bodyDigest { saved = nil }
-            let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators)
+            try Task.checkCancellation()
+            let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators, redirects: redirects)
             let decoded: Decoded?
             if let data { decoded = try await Self.decode(data) }
             else { decoded = nil }
@@ -206,7 +256,7 @@ final class RemoteImageStore {
 
     func close() {
         active = false
-        for request in pending.values { request.cancel() }
+        for entry in pending.values { entry.task?.cancel() }
         pending.removeAll()
         liveStates.removeAll()
         states.removeAllObjects()
@@ -234,7 +284,8 @@ final class RemoteImageStore {
     }
 
     @concurrent private static func download(_ url: URL, session: URLSession,
-                                            validators: RemoteImageValidators?) async throws -> (Data?, RemoteImageValidators?) {
+                                            validators: RemoteImageValidators?,
+                                            redirects: RemoteImageRedirects = .follow) async throws -> (Data?, RemoteImageValidators?) {
         var current = url
         for _ in 0..<4 {
             guard isValid(current) else { throw ZooError.invalidResponse }
@@ -250,6 +301,7 @@ final class RemoteImageStore {
             if [301, 302, 303, 307, 308].contains(response.statusCode),
                let location = response.value(forHTTPHeaderField: "Location"),
                let next = URL(string: location, relativeTo: current)?.absoluteURL {
+                if redirects == .sameHost, next.host?.lowercased() != url.host?.lowercased() { throw ZooError.invalidResponse }
                 current = next
                 continue
             }

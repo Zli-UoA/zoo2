@@ -199,56 +199,119 @@ async fn sync_profile_picture(
     Ok(())
 }
 
-/// 修正前に JIT で作成された `display_name = "user"` のユーザーを UserInfo から補正する。
+/// UserInfo から表示名の候補を選ぶ。空白だけの値は除外し、どちらも空なら `None`。
+fn userinfo_display_name(info: &OidcUserInfo) -> Option<&str> {
+    fn non_empty(value: &str) -> Option<&str> {
+        let value = value.trim();
+        (!value.is_empty()).then_some(value)
+    }
+    info.name.as_deref().and_then(non_empty).or_else(|| {
+        info.preferred_username
+            .as_deref()
+            .and_then(|name| non_empty(name.split('@').next()?))
+    })
+}
+
+/// 検証済みトークンから表示名の候補を選ぶ。空白だけの値は除外する。
+fn claims_display_name(claims: &OidcClaims) -> Option<&str> {
+    fn non_empty(value: &str) -> Option<&str> {
+        let value = value.trim();
+        (!value.is_empty()).then_some(value)
+    }
+    claims.name.as_deref().and_then(non_empty).or_else(|| {
+        preferred_username(claims, None).and_then(|name| non_empty(name.split('@').next()?))
+    })
+}
+
+/// AuthZ から取り込んだ名前の記録を返す。
+async fn recorded_oidc_name(db: &toasty::Db, user_id: &str) -> Result<Option<String>, AppError> {
+    let mut db_client = db.clone();
+    let rows = toasty::sql::query("SELECT display_name FROM user_oidc_names WHERE user_id=$1")
+        .bind(user_id)
+        .exec(&mut db_client)
+        .await?;
+    Ok(match rows.first() {
+        Some(toasty::stmt::Value::Record(record)) => match record.fields.first() {
+            Some(toasty::stmt::Value::String(value)) => Some(value.clone()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// AuthZ の表示名を `users.display_name` へ同期する。
 ///
-/// ユーザー本人が `PATCH /api/users/me` で編集した表示名を上書きしないよう、
-/// 未編集 (`updated_at` が NULL) かつ旧フォールバック値のままの場合だけ更新する。
-async fn repair_legacy_display_name(
+/// 前回 AuthZ から取り込んだ名前は、公開しない `user_oidc_names` に記録する (`users` の Shape に
+/// 載せないため、別テーブルにしている)。本人が zoo2 で別の名前に編集した場合は `display_name` と
+/// 食い違うため上書きしない。記録が無い既存ユーザーは、未編集 (`updated_at` が NULL) のときだけ
+/// 上書きする。判定は UPDATE の条件にも含め、読み取り後の `PATCH /api/users/me` を上書きしない。
+/// 同期では `updated_at` を立てず、記録だけが変わるときは `users` を更新しない。
+///
+/// 通常の同期は、`profile` scope があり UserInfo を取得できたときに、その応答の名前だけを使う
+/// (トークンの `name` は古い可能性がある)。旧フォールバック表示名の補正だけは従来どおり
+/// トークンの名前も使う。
+async fn sync_display_name_from_oidc(
     db: &toasty::Db,
     user_cache: &UserResolutionCache,
     claims: &OidcClaims,
     user: User,
     user_info: Option<&OidcUserInfo>,
+    // 旧フォールバック名の判定で既に読んだ記録 (`None` は未読)。同じ行を読み直さない。
+    recorded_hint: Option<Option<String>>,
 ) -> Result<User, AppError> {
-    if user.display_name != FALLBACK_USER_NAME || user.updated_at.is_some() {
-        return Ok(user);
-    }
-
-    if !user_cache.should_attempt_profile_repair(&user.id).await {
-        return Ok(user);
-    }
-
-    let Some(candidate) = display_name_candidate(claims, user_info) else {
+    // 旧フォールバック名の補正は、AuthZ の名前を一度も取り込んでいないユーザーだけが対象。
+    // 取り込み済みの `user` (AuthZ が返した名前) を、古いトークンの名前で戻さない。
+    let legacy = user.display_name == FALLBACK_USER_NAME
+        && user.updated_at.is_none()
+        && matches!(recorded_hint, Some(None));
+    let from_userinfo = match user_info {
+        Some(info) if claims.has_scope("profile") || legacy => userinfo_display_name(info),
+        _ => None,
+    };
+    // 通常の同期は UserInfo の名前だけを使う。補正だけは、UserInfo に有効な候補が無ければ
+    // トークンの名前も使う。
+    let candidate = from_userinfo.or_else(|| legacy.then(|| claims_display_name(claims)).flatten());
+    let Some(candidate) = candidate else {
         // UserInfo が成功しても名前が無い場合は、しばらく再試行を抑止する
-        if user_info.is_some() {
+        if user_info.is_some() && legacy {
             user_cache.mark_profile_repair_attempted(&user.id).await;
         }
         return Ok(user);
     };
-
     let new_display_name = sanitize_for_display_name(candidate, &user.user_name);
-    if new_display_name == user.display_name || new_display_name == FALLBACK_USER_NAME {
-        if user_info.is_some() {
-            user_cache.mark_profile_repair_attempted(&user.id).await;
-        }
+    let recorded = match recorded_hint {
+        Some(recorded) => recorded,
+        None => recorded_oidc_name(db, &user.id).await?,
+    };
+
+    // 記録済みの名前と同じなら何も書かない (本人が別名を使い続けても、同期のたびに書き込まない)
+    if recorded.as_deref() == Some(new_display_name.as_str()) {
         return Ok(user);
     }
 
     let mut db_client = db.clone();
     let mut tx = db_client.transaction().await?;
-    let now = crate::models::now_utc_millis();
-    // 読み取り後に本人が PATCH /api/users/me で編集している可能性があるため、
-    // 旧フォールバックのまま未編集であることを UPDATE の条件にも含める。
-    User::filter(
-        User::fields()
-            .id()
-            .eq(user.id.as_str())
-            .and(User::fields().display_name().eq(FALLBACK_USER_NAME))
-            .and(User::fields().updated_at().is_none()),
+    // 別レプリカの同時解決と直列化する。ロック取得後の文は最新のコミット済みの記録を読むため、
+    // `users.display_name` と `user_oidc_names` が食い違ったまま残らない。
+    toasty::sql::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user.id.as_str())
+        .exec(&mut tx)
+        .await?;
+    // 1つの文で、記録の確認・`users` の更新・記録の保存を同じスナップショットで行う。
+    toasty::sql::statement(
+        "WITH prev AS (SELECT display_name FROM user_oidc_names WHERE user_id = $1), \
+         upd AS ( \
+           UPDATE users SET display_name = $2 \
+           WHERE id = $1 AND display_name IS DISTINCT FROM $2 \
+             AND (EXISTS (SELECT 1 FROM prev WHERE prev.display_name = users.display_name) \
+                  OR (NOT EXISTS (SELECT 1 FROM prev) AND users.updated_at IS NULL)) \
+           RETURNING id) \
+         INSERT INTO user_oidc_names (user_id, display_name) VALUES ($1, $2) \
+         ON CONFLICT (user_id) DO UPDATE SET display_name = EXCLUDED.display_name \
+         WHERE user_oidc_names.display_name IS DISTINCT FROM EXCLUDED.display_name",
     )
-    .update()
-    .display_name(new_display_name.as_str())
-    .updated_at(Some(now))
+    .bind(user.id.as_str())
+    .bind(new_display_name.as_str())
     .exec(&mut tx)
     .await?;
     let updated_user = User::get_by_id(&mut tx, user.id.as_str()).await?;
@@ -328,8 +391,14 @@ pub async fn resolve_or_provision_user(
 
     if let Some(identity) = existing_identity {
         let user = User::get_by_id(&mut db_client, &identity.user_id).await?;
-        let needs_name_repair = user.display_name == FALLBACK_USER_NAME
-            && user.updated_at.is_none()
+        // 旧フォールバック表示名 ("user") は、`profile` scope が無くても UserInfo で補正する
+        let legacy_possible = user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none();
+        let recorded_hint = if legacy_possible {
+            Some(recorded_oidc_name(db, &user.id).await?)
+        } else {
+            None
+        };
+        let needs_name_repair = matches!(recorded_hint, Some(None))
             && user_cache.should_attempt_profile_repair(&user.id).await;
         let user_info = if claims.has_scope("profile") || needs_name_repair {
             fetch_userinfo_for_profile(
@@ -344,8 +413,15 @@ pub async fn resolve_or_provision_user(
             None
         };
         sync_profile_picture(db, &user.id, claims, user_info.as_ref(), false).await?;
-        let user =
-            repair_legacy_display_name(db, user_cache, claims, user, user_info.as_ref()).await?;
+        let user = sync_display_name_from_oidc(
+            db,
+            user_cache,
+            claims,
+            user,
+            user_info.as_ref(),
+            recorded_hint,
+        )
+        .await?;
 
         let auth_user = AuthUser {
             id: user.id,
@@ -461,6 +537,17 @@ pub async fn resolve_or_provision_user(
                 continue;
             }
         };
+
+        // 作成時の AuthZ の名前を記録する (以後の同期で本人の編集と区別するため)
+        if display_name_candidate(claims, user_info.as_ref()).is_some() {
+            toasty::sql::statement(
+                "INSERT INTO user_oidc_names (user_id, display_name) VALUES ($1, $2)",
+            )
+            .bind(created_user.id.as_str())
+            .bind(display_name.as_str())
+            .exec(&mut tx)
+            .await?;
+        }
 
         let create_identity_res = toasty::create!(UserIdentity {
             id: identity_id.as_str(),

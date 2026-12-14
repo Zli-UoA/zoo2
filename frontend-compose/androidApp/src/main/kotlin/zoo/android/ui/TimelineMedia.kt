@@ -133,11 +133,38 @@ internal fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = tr
     }
 }
 
+/**
+ * 名前のない添付・メディアの表示名（読み込み中の表示と TalkBack の説明）を表示言語で返す。
+ * 日本語の既定値は持たせない。timelinePostMedia などは呼び出し側にこれを必ず渡させる。
+ */
+internal fun translatedTimelineMediaName(kind: TimelineMediaKind, t: (String) -> String): String =
+    t(if (kind == TimelineMediaKind.Video) "android.media.video" else "home.image")
+
 internal fun timelineMediaKind(mimeType: String): TimelineMediaKind? = when (mimeType.lowercase().substringBefore('/')) {
     "image" -> TimelineMediaKind.Image
     "video" -> TimelineMediaKind.Video
     else -> null
 }
+
+/** 定型文の `{{name}}` に入れる目印。利用者の名前に現れない私用領域の文字にする。 */
+internal const val repostNameMark = "\uE000"
+
+/**
+ * リノートした人の表示。[template] は `{{name}}` に [repostNameMark] を入れて訳した定型文で、目印の位置に [actor] を
+ * 太字で入れる。名前を訳文から探さないので、名前が定型文の語（英語の by など）と同じでも、入れた名前だけを太字にする。
+ */
+internal fun repostAttributionLabel(template: String, actor: String): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        val text = template.ifBlank { repostNameMark }
+        val at = text.indexOf(repostNameMark)
+        if (at < 0) append(text) else {
+            append(text.substring(0, at))
+            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+            append(actor)
+            pop()
+            append(text.substring(at + repostNameMark.length).replace(repostNameMark, actor))
+        }
+    }
 
 @Composable
 internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidColors) {
@@ -150,12 +177,9 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
             if (bitmap == null) UiGlyph(UiIcon.Person, colors.renote, 14.dp)
             else Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        val label = androidx.compose.ui.text.buildAnnotatedString {
-            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-            append(actor)
-            pop()
-            append("さんがリノート")
-        }
+        // 名前の代わりに目印を入れて訳し、目印の位置で定型文を分ける（翻訳によって名前の位置が変わる）。
+        val template = androidLabel("home.repostedBy", "${repostNameMark}さんがリノート", "name" to repostNameMark)
+        val label = repostAttributionLabel(template, actor)
         Text(label, color = colors.renote, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -169,24 +193,26 @@ internal fun TimelineQuoteCard(
     Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape).background(colors.background)
         .border(1.dp, colors.inputBoundary, shape).padding(horizontal = 12.dp, vertical = 8.dp)) {
         if (!quote.canOpen) {
-            Text(androidLabel("home.embeddedPostUnavailable", "この投稿は表示できません"), color = colors.secondary)
+            Text(androidLabel("android.post.previewUnavailable", "この投稿は表示できません"), color = colors.secondary)
             return@Column
         }
         val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
         val quoteLink = quoteFrame.clickable(role = Role.Button, onClick = open)
+        val openProfileLabel = androidLabel("home.openAuthorProfile", "「${quote.author}」のプロフィールを開く", "author" to quote.author)
+        val openPostLabel = androidLabel("android.post.open", "投稿を開く")
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
                 val profileAction = if (openProfile == null) Modifier else Modifier
                     .clickable(role = Role.Button, onClick = openProfile)
-                    .semantics { contentDescription = "「${quote.author}」のプロフィールを開く" }
+                    .semantics { contentDescription = openProfileLabel }
                 Row(Modifier.fillMaxWidth().then(profileAction).heightIn(min = 28.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (quote.author.isNotBlank()) Box(Modifier.testTag("quote-avatar")) {
                         TimelineAvatar(quote.author, quote.avatar, colors, 20.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
+                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: openPostLabel },
                             quote.authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
                             colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                         quote.handle?.let { handle ->
@@ -331,7 +357,7 @@ internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open
             .heightIn(min = AndroidControlSize.target).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(UiIcon.Play, colors.secondary, AndroidControlSize.inlineIcon)
-            Text("動画を再生", color = colors.foreground, fontSize = 14.sp)
+            Text(androidLabel("android.media.playVideo", "動画を再生"), color = colors.foreground, fontSize = 14.sp)
         }
         return
     }
@@ -461,7 +487,7 @@ internal fun TimelineReactions(
             }
         }
         if (showAdd && entry.canReact) {
-            val label = androidLabel("home.addReaction", "リアクションを追加")
+            val label = androidLabel("reactions.add", "リアクションを追加")
             Box(
                 Modifier.size(width = 38.dp, height = 32.dp).clip(ReactionShape)
                     .border(1.dp, colors.inputBoundary, ReactionShape)

@@ -69,7 +69,7 @@ describe("detectDesktop", () => {
     install(() => session(DESKTOP_PROTOCOL_VERSION + 1, "remote"));
     await expect(detectDesktop()).resolves.toBe(false);
     resetDesktopForTest();
-    install(() => session(DESKTOP_PROTOCOL_VERSION, "leptos"));
+    install(() => session(DESKTOP_PROTOCOL_VERSION, "bundled"));
     await expect(detectDesktop()).resolves.toBe(false);
   });
 

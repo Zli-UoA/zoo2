@@ -1,4 +1,5 @@
 import { SipPanel } from "../sip/SipPanel";
+import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createConfiguredApiClient } from "../../lib/api/client";
@@ -16,7 +17,7 @@ import {
   SearchIcon,
   Volume2Icon,
 } from "lucide-react";
-import { Switch } from "@base-ui/react/switch";
+import { Switch } from "../ui/switch";
 import { Tabs } from "@base-ui/react/tabs";
 import { useLiveQuery } from "@tanstack/react-db";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -36,11 +37,14 @@ import { DesktopDownloadSettings } from "../desktop/DesktopDownloadSettings";
 import { AppsPanel } from "../chat/AppsDialog";
 import { CallSettingsDevices } from "../call/CallSettingsDevices";
 import { CallSoundsSwitch } from "../call/CallSoundsSwitch";
+import { AppPostingSettings } from "./AppPostingSettings";
 import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
+import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
 import { SlackImportPanel } from "./SlackImportPanel";
 import { SlackLinkPanel } from "./SlackLinkPanel";
+import { LabsPanel } from "./LabsPanel";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMyChannelMemberships } from "../../hooks/useRealtime";
 import { normalizeSettingsSearch, type SettingsTab } from "./settingsSearch";
@@ -148,6 +152,9 @@ export function ZooSettings() {
                 {t("slackImport.tab")}
               </Tabs.Tab>
             ) : null}
+            <Tabs.Tab value="labs" className={panelTabClassName}>
+              {t("labs.tab")}
+            </Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="general" keepMounted className="min-h-0 data-[hidden]:hidden">
             <h2 className="sr-only">{t("settings.general")}</h2>
@@ -164,14 +171,11 @@ export function ZooSettings() {
                   label={t("munhwaoFilter.settingLabel")}
                   description={t("munhwaoFilter.settingDescription")}
                 >
-                  <Switch.Root
+                  <Switch
                     checked={munhwaoFilterEnabled}
                     aria-label={t("munhwaoFilter.settingLabel")}
                     onCheckedChange={setMunhwaoFilterEnabled}
-                    className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-[checked]:bg-primary"
-                  >
-                    <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[checked]:translate-x-[22px]" />
-                  </Switch.Root>
+                  />
                 </SettingRow>
               ) : null}
               <SettingRow icon={<SearchIcon />} label={t("search.engine")}>
@@ -251,12 +255,14 @@ export function ZooSettings() {
             <h2 className="sr-only">{t("home.customEmojis")}</h2>
             <CustomEmojiSettings />
           </Tabs.Panel>
-          <Tabs.Panel value="apps" className="min-h-0">
+          <Tabs.Panel value="apps" className="min-h-0 space-y-4">
+            {isAdmin ? <AppPostingSettings /> : null}
             <AppsPanel channelId={search.channel} onClose={() => {}} />
           </Tabs.Panel>
           <Tabs.Panel value="members" className="min-h-0 space-y-4">
             <h2 className="sr-only">{t("members.title")}</h2>
             {isAdmin ? <DefaultChannelsSettings /> : null}
+            {isAdmin ? <ThemeTopicsSettings /> : null}
             <WorkspaceMembers />
           </Tabs.Panel>
           <Tabs.Panel value="slack" className="min-h-0">
@@ -269,6 +275,10 @@ export function ZooSettings() {
               <SlackImportPanel />
             </Tabs.Panel>
           ) : null}
+          <Tabs.Panel value="labs" className="min-h-0">
+            <h2 className="sr-only">{t("labs.tab")}</h2>
+            <LabsPanel />
+          </Tabs.Panel>
         </Tabs.Root>
       </div>
     </section>
@@ -528,6 +538,32 @@ function ActivityPubSettings() {
   );
 }
 
+/** 共有カタログを再検証し、変更があれば一覧を取り直す。連打は進行中の取得に合流する。 */
+function EmojiSyncButton({ onSynced }: { onSynced?: () => void }) {
+  const { t } = useTranslation();
+  const { sync, syncing, failed } = useWorkspaceEmojis(false);
+  const [error, setError] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={syncing}
+        onClick={() => {
+          setError(false);
+          void sync()
+            .then(onSynced)
+            .catch(() => setError(true));
+        }}
+      >
+        {syncing ? t("customEmoji.syncing") : t("customEmoji.sync")}
+      </Button>
+      {syncing ? <span role="status">{t("home.loading")}</span> : null}
+      {error || failed ? <span role="alert">{t("home.controlsError")}</span> : null}
+    </div>
+  );
+}
+
 function CustomEmojiSettings() {
   const { t } = useTranslation();
   const { config } = useCollections();
@@ -551,6 +587,7 @@ function CustomEmojiSettings() {
       {service?.url && /^https?:\/\//.test(service.url) ? (
         <ExternalLink href={service.url}>{t("customEmoji.manageService")}</ExternalLink>
       ) : null}
+      {service?.url ? <EmojiSyncButton /> : null}
       {!service && !failed ? <p role="status">{t("home.loading")}</p> : null}
       {failed ? (
         <p role="alert">
@@ -721,6 +758,7 @@ function LocalCustomEmojiSettings() {
           </Button>
         ) : null}
       </form>
+      <EmojiSyncButton onSynced={() => void load()} />
       {loading ? <p role="status">{t("home.loading")}</p> : null}
       {failed ? (
         <p role="alert">

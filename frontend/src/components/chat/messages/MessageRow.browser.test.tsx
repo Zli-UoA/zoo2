@@ -51,6 +51,7 @@ vi.mock("../../../lib/emoji/workspace", () => ({
     failed: false,
     retry: () => {},
   }),
+  useUnknownEmojiReporter: () => () => {},
 }));
 import { MessageRow, type MessageRowProps } from "./MessageRow";
 import { MESSAGE_TARGET_FLASH_MS } from "./messageTarget";
@@ -170,39 +171,31 @@ describe("MessageRow", () => {
     }
   });
 
-  it("moves a grouped timestamp from the gutter to the header at local New Year", async () => {
-    const now = new Date(2026, 11, 31, 23, 59, 59);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    vi.setSystemTime(now);
-    try {
-      const { container, unmount } = renderRow({
-        ...buildItem({ created_at: now.toISOString() }),
-        isGroupStart: false,
-        showDateSeparator: true,
-      });
-      const gutterTime = screen.getByText("23:59");
-      expect(container.querySelectorAll("time")).toHaveLength(1);
-      expect(getComputedStyle(gutterTime).opacity).toBe("0");
-      expect(screen.getByRole("separator")).toHaveTextContent("今日");
-      await act(() => vi.advanceTimersByTimeAsync(1000));
-      expect(gutterTime).not.toBeInTheDocument();
-      const headerTime = screen.getByText("2026/12/31 23:59");
-      expect(getComputedStyle(headerTime).opacity).toBe("1");
-      expect(screen.getByRole("separator")).toHaveTextContent("昨日");
-      unmount();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("keeps a grouped timestamp in the avatar column, shown only on hover or focus", async () => {
+    // 今日ではない連投の続きでも、日時を常時は出さない。時刻だけをアバターの列に出す。
+    const { container } = renderRow({
+      ...buildItem({ created_at: "2025-01-02 09:04:00.000" }),
+      isGroupStart: false,
+    });
+    const times = container.querySelectorAll("time");
+    expect(times).toHaveLength(1);
+    const time = times[0]!;
+    expect(time.textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(time).toHaveAttribute("title");
+    expect(getComputedStyle(time).opacity).toBe("0");
+    expect(time.closest("div.w-8")).not.toBeNull();
+    screen.getByRole("button", { name: "その他の操作" }).focus();
+    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
   });
 
-  it("shows one visible timestamp alongside the badge on a grouped federated message", () => {
+  it("hides the timestamp of a grouped federated message until hover or focus", () => {
     const { container } = renderRow({
       ...buildItem({ apub: true, created_at: new Date().toISOString() }),
       isGroupStart: false,
     });
     const timestamps = container.querySelectorAll("time");
     expect(timestamps).toHaveLength(1);
-    expect(getComputedStyle(timestamps[0]!).opacity).toBe("1");
+    expect(getComputedStyle(timestamps[0]!).opacity).toBe("0");
   });
 
   it("keeps touch hit areas on the primary message actions", async () => {

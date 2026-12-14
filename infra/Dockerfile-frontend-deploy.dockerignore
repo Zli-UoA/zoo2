@@ -11,6 +11,10 @@
 !crates/zoo-crypto/**
 !crates/zoo-crypto-wasm/
 !crates/zoo-crypto-wasm/**
+!crates/zoo-deepfilter-wasm/
+!crates/zoo-deepfilter-wasm/**
+crates/zoo-deepfilter-wasm/upstream
+crates/zoo-deepfilter-wasm/dist
 crates/*/target
 crates/*/pkg
 frontend/node_modules

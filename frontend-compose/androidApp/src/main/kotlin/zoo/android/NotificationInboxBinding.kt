@@ -13,12 +13,13 @@ import zoo.android.ui.InboxItem
 import zoo.android.ui.InboxActor
 import zoo.android.ui.InboxReactionContext
 import zoo.android.ui.InboxReactionEmoji
+import zoo.android.ui.FollowResponse
 
 internal class NotificationInboxBinding(private val app: Session) {
     private val inbox = NotificationInbox(app)
 
     @Composable
-    fun screen(responses: Map<String, String> = emptyMap()): AndroidScreen.Notifications {
+    fun screen(responses: Map<String, FollowResponse> = emptyMap()): AndroidScreen.Notifications {
         val notifications by app.repo.notifications.rows.collectAsState()
         val users by app.repo.users.rows.collectAsState()
         return AndroidScreen.Notifications(
@@ -39,7 +40,7 @@ internal class NotificationInboxBinding(private val app: Session) {
 }
 
 
-internal fun NotificationDisplay.inboxItem(response: String? = null): InboxItem =
+internal fun NotificationDisplay.inboxItem(response: FollowResponse? = null): InboxItem =
     InboxItem(id, actors.map { actor -> InboxActor(actor.id, actor.name, actor.avatar) },
         summary, snippet, time, unread, target, followActor, followActivity, kind, unreadIds, destination,
         reactions.map { reaction -> InboxReactionEmoji(reaction.emoji, reaction.image) },

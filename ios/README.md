@@ -1,7 +1,7 @@
 # Zoo の iOS アプリ
 
 SwiftUI と Swift で実装した Zoo の iPhone・iPad アプリです。iOS／iPadOS 26 以降に対応し、
-チャンネル・DM・スレッドでのチャット、全文検索、添付ファイル、音声通話、通知を利用できます。
+チャンネル・DM・スレッドでのチャット、全文検索、添付ファイル、音声通話（カメラの映像と、相手の画面共有の表示を含む）、通知を利用できます。
 iPhoneと幅の狭いiPadでは「チャンネル」「DM」「通知」「検索」「プロフィール」の5タブを使います。
 iPadの通常幅では切り替えボタン・会話一覧・本文を並べ、縦・横・上下逆向きの表示に対応します。
 REST API と Electric の差分同期で `https://zli.chat` に直接接続します。
@@ -24,6 +24,7 @@ Webと同じく最大3件のプレビューを表示します。外部リンク�
 コード・`plain`・サイレントリンクはプレビューの対象外です。閲覧できないリンク先は内容を表示せず、暗号化投稿の抜粋も表示しません。
 暗号化チャンネルの外部プレビューは「リンクのプレビューを読み込む」を押した本文だけ取得します。
 表示中のリンクの取得をアカウント内で共有し、外部のメタデータ取得に認証情報は付けず、画像は設定済みのプロクシ経由で読み込みます。
+入力欄の「Aa」で書式設定バーを開き、選択部分に太字・斜体・取り消し線・リンク・引用・コード・コードブロックのMFMを挿入できます。囲み系は再度押すと外れ、開閉は端末に保存します。
 入力補完は物理キーボードの上下・Enter・Tab・Escでも操作でき、IME変換中はシステムの変換操作を優先します。
 
 この説明は2026-11-21時点のmain（[`285e7c3`](https://github.com/Zli-UoA/zoo2-ios/commit/285e7c34111981e153cd2262bd0eb732e6e6f198)）の実装に基づきます。
@@ -160,7 +161,7 @@ Watchからの拒否と音声送受信は未検証です。今回の移行PRで�
 - `URLSession` によるHTTPS通信とElectricのSSE差分同期。SSEに接続できない場合はロングポーリングへ切り替えます。
 - SwiftDataによる履歴・同期位置の保存と、添付・公開画像のディスクキャッシュ。
 - デバイスコード認証、Keychainによるトークン保存、通常通知・VoIP通知の登録と解除、通知サービス拡張。
-- WebRTC 157.0.0による音声通話、CallKit・PushKit、WatchConnectivity、SiriKit・App Intents、ActivityKit・WidgetKit。
+- WebRTC 157.0.0による音声通話とカメラの映像（[通話の仕様](../docs/calls.md#ios)）、CallKit・PushKit、WatchConnectivity、SiriKit・App Intents、ActivityKit・WidgetKit。
 - Swift Testing の単体・結合テスト、XCTest の画面操作テスト。
 
 チャットAPIの照合記録は2026-11-19の `Zli-UoA/zoo2` main `35cf0be3` です。
@@ -337,6 +338,28 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 さらにCloudと共通の `ios/Scripts/prepare-cloud-build.sh` を実行し、Homebrewのrustupによる準備から
 実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
 このCIは暗号コアとFFIクレートの変更でも実行します。
+
+同じworkflowの画面撮影ジョブ（`capture`）は、`ios/` のアプリ・テスト・プロジェクト、暗号コアとFFIクレート、
+固定Rust版、開発シェルの変更で実行します。READMEなどの説明・`ios/artifacts/`・`ios/app-store/`・Xcode Cloud用スクリプトだけの変更では実行しません。
+選別は `.github/scripts/ios-test-selection.mjs` が行い、従来の検証（`check`）も同じ選別で従来の入力の変更時だけ実行します。
+撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で
+チャンネル一覧・会話（ライト・ダーク）・チャンネル詳細・DM一覧・通知・プロフィール・設定を表示し、PNGを書き出します。
+アプリはiOS 27 SDKのAPIを使うため、撮影はGitHubの `xcode-27` イメージでXcode 27.2を選んで実行します（`macos-26` の既定のXcode 26.6ではビルドできません）。
+画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
+ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、
+端末は `IOS_CAPTURE_DESTINATION`（`xcodebuild -destination` の形式で `id=` か `name=`、任意で `OS=`。既定は最新のiOSランタイムのiPhone）で指定できます。
+画像は作業用ディレクトリー（`IOS_CAPTURE_WORK_DIR`、既定は `ios/.build/capture`）の下に実行ごとに作る一時ディレクトリーに書き出し、8枚そろったときだけ、
+同じ名前の画像を出力先で置き換えます（一時ファイルからの名前の置き換えなので、同名のシンボリックリンクのリンク先は書き換えません）。
+既存の画像の権限は引き継ぎ、新しい画像は実行者の `umask` に従います。画像の名前がディレクトリーを指す場合は、置き換えを始める前にエラーで止めます。結果バンドル（作業用ディレクトリーの `ScreenCapture.xcresult`）は撮影のたびに消すため、出力先がその中にある場合（別の綴りやリンクを経由する場合を含む）は、撮影の前にエラーで止めます。出力先は、リンクを解決した場所として扱います。出力先のほかの画像は消さず、撮影に失敗したときは出力先を変えません。
+置き換えは、8枚を出力先の一時ディレクトリーへ用意してから行い、途中で失敗・中断した場合（変更禁止のフラグ、Ctrl-C や `SIGTERM` など）は、終了時に置き換えた画像を元に戻して、新旧の画像が混ざらないようにします。
+撮影中は時計と電池の表示を固定し、終了時に固定を解除します。`simctl` は既存の固定を読み出せないため、撮影前に同じシミュレーターの状態バーを別に固定していた場合も、その固定は解除されます。
+
+```sh
+nix develop .#ios -c make -C ios generate
+nix develop .#ios -c bash ios/Scripts/capture-screens.sh
+```
+
+`xcodebuild` から直接実行する場合は、`TEST_RUNNER_ZOO_IOS_CAPTURE_DIR` に出力先を渡します。指定しない場合も、結果バンドルに添付として残ります。
 
 clone後のスクリプトは、配布元を検査した後、共通の準備スクリプトで `rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
 既存の `ios/Scripts/build-crypto-xcframework.sh` で `ZooCrypto` を生成します。

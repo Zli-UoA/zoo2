@@ -8,6 +8,8 @@ struct Person: Codable, Identifiable, Hashable, Sendable {
     var is_admin: Bool? = nil
     var is_deactivated: Bool = false
     var avatar_url: String? = nil
+    /// ボットのとき、そのアプリ。旧形式のブロックの操作先に使う（Web の `message.app_id`）。
+    var app_id: String? = nil
 
     var name: String { display_name.isEmpty ? user_name : display_name }
 
@@ -27,6 +29,7 @@ extension Person {
         user_name = try values.decode(String.self, forKey: .user_name)
         display_name = try values.decode(String.self, forKey: .display_name)
         avatar_url = try values.decodeIfPresent(String.self, forKey: .avatar_url)
+        app_id = try values.decodeIfPresent(String.self, forKey: .app_id)
         // REST は Bool、Electric は PostgreSQL の真偽値を文字列で返す。
         func flag(_ key: CodingKeys) throws -> Bool? {
             guard let raw = try values.decodeIfPresent(JSONValue.self, forKey: key) else { return nil }

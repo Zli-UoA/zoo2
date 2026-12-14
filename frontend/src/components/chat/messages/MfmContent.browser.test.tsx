@@ -137,3 +137,21 @@ it("retains local rendering when the initial shortcode service request fails", a
   expect(view.container.textContent).toContain(":unknown_standard_code:");
   view.unmount();
 });
+
+it("suppresses $[clickable] button and onClickEvent when interactive={false}", () => {
+  let clicked = 0;
+  const view = render(
+    <MfmContent
+      content="$[clickable.ev=ping Press me]"
+      interactive={false}
+      onClickEvent={() => {
+        clicked += 1;
+      }}
+    />,
+  );
+  expect(view.container.textContent).toContain("Press me");
+  expect(screen.queryByRole("button", { name: "Press me" })).toBeNull();
+  view.container.firstElementChild?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(clicked).toBe(0);
+  view.unmount();
+});

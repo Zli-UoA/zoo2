@@ -1,0 +1,304 @@
+package zoo.android
+
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import zoo.Session
+import zoo.android.ui.*
+
+/** 添付の PDF をアプリ内で開く（iOS の `PDFPreviewView`）。平文の添付は署名付き URL から、暗号化した添付は復号した内容から開く。 */
+internal sealed interface DocumentSource {
+    val name: String
+    data class Signed(val attachmentId: String, override val name: String) : DocumentSource
+    class Decrypted(val bytes: ByteArray, override val name: String) : DocumentSource
+    /** 暗号化した添付を取得・復号している間。ビューアーは読み込み中を出し、閉じると [job] を取り消す。 */
+    class Decrypting(override val name: String) : DocumentSource { var job: kotlinx.coroutines.Job? = null }
+}
+
+/** PDF として開く添付か（名前で判定する。中身は開くときに `%PDF-` で確かめる）。 */
+internal fun isPdfAttachment(name: String): Boolean = name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
+
+internal fun isPdfHeader(header: ByteArray): Boolean = header.size >= 5 && header.decodeToString(0, 5) == "%PDF-"
+
+/**
+ * [open] で開いたものを返す。開き終えたあとに呼び出し元が取り消され、`withContext` が戻り値を捨てるときも、
+ * 開いたものを閉じてから取り消しを伝える（PdfRenderer とファイル記述子を残さない）。
+ */
+internal suspend fun <T : AutoCloseable> openClosingOnCancel(
+    context: kotlin.coroutines.CoroutineContext, open: () -> T,
+): T {
+    val opened = java.util.concurrent.atomic.AtomicReference<T?>()
+    try {
+        return withContext(context) { open().also(opened::set) }
+    } catch (failure: Throwable) {
+        opened.getAndSet(null)?.close()
+        throw failure
+    }
+}
+
+/** ページの描画などの失敗だけを null にする。取り消し（拡大で描き直すときなど）は失敗として扱わず、そのまま伝える。 */
+internal suspend fun <T> nullOnFailure(block: suspend () -> T): T? =
+    try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+
+/**
+ * 端末の [PdfRenderer] で 1 ページずつ描く。PdfRenderer は同時に 1 ページしか開けないので、描画を順に行う。
+ * 描いたページは表示幅に合わせた大きさ（画素数に上限あり）で、最大 [MAX_CACHED_PAGES] 枚・[MAX_CACHED_BYTES] まで残す。
+ */
+internal class PdfPages(file: File) : AutoCloseable {
+    private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    private val renderer = try { PdfRenderer(descriptor) } catch (failure: Exception) { descriptor.close(); throw failure }
+    private val lock = Mutex()
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var released = false
+    private var cachedBytes = 0L
+    private val cache = LinkedHashMap<Pair<Int, Int>, Bitmap>(8, 0.75f, true)
+    val count: Int = renderer.pageCount
+
+    /** ページの縦横比（高さ ÷ 幅）。 */
+    suspend fun ratio(index: Int): Float = withRenderer {
+        renderer.openPage(index).use { it.height.toFloat() / it.width.coerceAtLeast(1) }
+    }
+
+    suspend fun render(index: Int, width: Int): Bitmap {
+        locked { cache[index to width] }?.let { return it }
+        return withRenderer {
+            renderer.openPage(index).use { page ->
+                val (target, height) = pageSize(page.width, page.height, width)
+                Bitmap.createBitmap(target, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+            }
+        }.also { bitmap -> locked { if (!closed.get()) remember(index to width, bitmap) } }
+    }
+
+    /** キャッシュは枚数とバイト数の両方で抑える。古く使ったものから捨てる。 */
+    private fun remember(key: Pair<Int, Int>, bitmap: Bitmap) {
+        cache.put(key, bitmap)?.let { cachedBytes -= it.allocationByteCount }
+        cachedBytes += bitmap.allocationByteCount
+        val entries = cache.entries.iterator()
+        while ((cache.size > MAX_CACHED_PAGES || cachedBytes > MAX_CACHED_BYTES) && cache.size > 1 && entries.hasNext()) {
+            val eldest = entries.next()
+            if (eldest.key == key) continue
+            cachedBytes -= eldest.value.allocationByteCount
+            entries.remove()
+        }
+    }
+
+    /**
+     * レンダラーを使う処理を 1 つずつ行う。閉じたあとは新しく始めない。描画中に閉じられたら、
+     * そのページを閉じ終えてから（ロックを離したところで）レンダラーを解放する。
+     */
+    private suspend fun <T> withRenderer(block: () -> T): T = locked {
+        check(!closed.get()) { "closed" }
+        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { block() }
+    }
+
+    private suspend inline fun <T> locked(block: () -> T): T = try { lock.withLock { block() } } finally { releaseIfClosed() }
+
+    private fun releaseIfClosed() {
+        if (!closed.get() || !lock.tryLock()) return
+        try {
+            if (released) return
+            released = true
+            cache.clear()
+            cachedBytes = 0
+            renderer.close()
+            descriptor.close()
+        } finally { lock.unlock() }
+    }
+
+    /** 画面から外すときに呼ぶ（UI スレッドから呼んでも、描画中のページを待たない）。 */
+    override fun close() {
+        closed.set(true)
+        releaseIfClosed()
+    }
+
+    companion object {
+        const val MAX_CACHED_PAGES = 6
+        /** 拡大したときの描画幅の上限（等倍の表示幅ではこれより小さい）。 */
+        const val MAX_PAGE_WIDTH = 3072
+        /** 1 ページの画素数の上限（ARGB_8888 で 32 MiB。拡大したときだけ届く）。縦長のページは幅を縮めて収める。 */
+        const val MAX_PAGE_PIXELS = 8L * 1024 * 1024
+        /** ビットマップの一辺の上限。端末のテクスチャの上限（多くは 4096 以上）を超えると表示できない。 */
+        const val MAX_PAGE_SIDE = 4096
+        /** 拡大して描いた大きいページは 2 枚ほどしか残さない（古いものから捨てる）。 */
+        const val MAX_CACHED_BYTES = 64L * 1024 * 1024
+
+        /** 表示幅に合わせた描画の大きさ。縦横比を保ち、幅は [MAX_PAGE_WIDTH]、各辺は [MAX_PAGE_SIDE]、画素数は [MAX_PAGE_PIXELS] までにする。 */
+        fun pageSize(pageWidth: Int, pageHeight: Int, width: Int): Pair<Int, Int> {
+            val ratio = pageHeight.coerceAtLeast(1).toDouble() / pageWidth.coerceAtLeast(1)
+            var target = width.coerceIn(1, MAX_PAGE_WIDTH)
+            val byPixels = kotlin.math.sqrt(MAX_PAGE_PIXELS / ratio).toInt().coerceAtLeast(1)
+            val bySide = (MAX_PAGE_SIDE / ratio).toInt().coerceAtLeast(1)
+            target = minOf(target, byPixels, bySide)
+            val limit = minOf(MAX_PAGE_SIDE.toLong(), MAX_PAGE_PIXELS / target).toInt().coerceAtLeast(1)
+            val height = (target * ratio).toInt().coerceIn(1, limit)
+            return target to height
+        }
+    }
+}
+
+/**
+ * プレビュー用の一時ファイルの置き場所。表示中にプロセスが終わると onDispose で消せないので、
+ * プロセスで最初に使うとき（起動時にも呼ぶ）に前回の残りを消す。
+ */
+internal object DocumentPreviewFiles {
+    private val purged = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun directory(cacheDir: File): File {
+        val directory = File(cacheDir, "document-preview")
+        if (purged.compareAndSet(false, true)) directory.listFiles()?.forEach { it.delete() }
+        directory.mkdirs()
+        return directory
+    }
+}
+
+/**
+ * プレビューで取得した一時ファイル。画面と、画面を閉じたあとも続く保存・共有の写しが共有して持ち、
+ * 全員が使い終えたときに消す（保存・共有の途中で閉じても、写し終えるまでは残す）。
+ */
+internal class SharedPreviewFile(val file: File) {
+    // 画面が 1 人目の持ち主。
+    private var holders = 1
+
+    /** 保存・共有の前に持ち主に加わる。すでに消したあとなら false。 */
+    @Synchronized fun retain(): Boolean = (holders > 0).also { if (it) holders++ }
+
+    @Synchronized fun release() {
+        if (holders == 0) return
+        if (--holders == 0) file.delete()
+    }
+}
+
+/**
+ * [active] が false の間（アプリが裏にある、全画面の通話を出している）は描画をやめるが、取得したファイルと
+ * 閲覧位置は利用者が閉じるまで保つ（復帰時に取り直さない）。
+ */
+@Composable
+internal fun DocumentPreview(
+    session: Session, platform: AndroidPlatform, source: DocumentSource, dark: Boolean, active: Boolean = true,
+    /** 平文の PDF の接続先が公開の HTTPS でない（VPN の中のストレージなど）ときに、対応するアプリで開く経路。 */
+    openExternally: ((DocumentSource.Signed) -> Unit)? = null,
+    dismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val currentOpenExternally by rememberUpdatedState(openExternally)
+    var file by remember(source) { mutableStateOf<SharedPreviewFile?>(null) }
+    var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
+    var failed by remember(source) { mutableStateOf(false) }
+    var attempt by remember(source) { mutableIntStateOf(0) }
+    // 閲覧位置（縦・拡大率・横）は文書ごとに持つ。裏に回ってビューアーを外しても、戻ったら読んでいた所から続ける。
+    val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
+    val zoom = remember(source) { DocumentZoom() }
+    val horizontal = remember(source) { androidx.compose.foundation.ScrollState(0) }
+    // 画面の持ち分だけ外す。保存・共有が写している間は、写し終えたときに消える。
+    DisposableEffect(source) { onDispose { pages?.close(); file?.release() } }
+    LaunchedEffect(source, attempt) {
+        failed = false
+        pages?.close(); pages = null
+        // 復号が終わると、呼び出し元が Decrypted に置き換える。それまでは読み込み中のまま待つ。
+        if (source is DocumentSource.Decrypting) return@LaunchedEffect
+        try {
+            // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
+            val downloaded = file?.file ?: when (source) {
+                is DocumentSource.Signed -> downloadPdf(session.attachmentLinks.get(source.attachmentId),
+                    DocumentPreviewFiles.directory(context.cacheDir))
+                is DocumentSource.Decrypted -> {
+                    require(isPdfHeader(source.bytes.copyOf(minOf(source.bytes.size, 8))))
+                    val temporary = File.createTempFile("zoo-preview-", ".pdf", DocumentPreviewFiles.directory(context.cacheDir))
+                    // 画面に引き渡すまでは、ここで消す責任を持つ（書き込み中に閉じた・失敗したときも残さない）。
+                    try { withContext(Dispatchers.IO) { temporary.writeBytes(source.bytes) }; temporary }
+                    catch (failure: Throwable) { temporary.delete(); throw failure }
+                }
+                is DocumentSource.Decrypting -> return@LaunchedEffect
+            }
+            // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
+            if (file == null) file = SharedPreviewFile(downloaded)
+            pages = openClosingOnCancel(Dispatchers.IO) { PdfPages(downloaded) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // アプリ内のビューアーは公開の HTTPS からだけ取る。それ以外の接続先（VPN の中など）は、従来の添付の経路で
+            // 対応するアプリに渡す（端末からは開けることがある）。
+            val external = currentOpenExternally
+            if (source is DocumentSource.Signed && file == null && external != null && failure.isNonPublicPreviewDestination()) {
+                external(source)
+            } else failed = true
+        }
+    }
+    val save = {
+        val fetched = file
+        // 画面を閉じても写し終えるまでファイルを残すよう、押した時点で持ち主に加わる（閉じたあとなら取り直す）。
+        val held = fetched?.takeIf { source is DocumentSource.Signed && it.retain() }
+        when (source) {
+            // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
+            is DocumentSource.Signed -> if (held != null) session.run {
+                try { platform.saveToDownloads(held.file, source.name, "application/pdf") }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+                finally { held.release() }
+            } else session.attachmentLinks.download(zoo.obj("id" to source.attachmentId, "file_name" to source.name))
+            is DocumentSource.Decrypted -> session.run {
+                try { platform.saveToDownloads(source.bytes, source.name, "application/pdf") }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+            }
+            is DocumentSource.Decrypting -> Unit
+        }
+    }
+    // 平文の PDF は取得が終わるまで共有できない（取得したファイルから写す）。復号した PDF は手元の内容から共有する。
+    // 取得に失敗したとき（通信の途中で切れたなど）は、共有のときにプレビューと同じ条件（HTTPS・公開アドレス・先頭が %PDF-）で
+    // 一時ファイルへ取り直して渡す。条件を満たさない接続先や、PDF でない応答（HTML のエラーページなど）は共有しない。
+    // 取得と検証は済んで描画だけ失敗した PDF（パスワード付きなど）は、手元のファイルをそのまま共有する。
+    val downloaded = file
+    val canShare = downloaded != null || source is DocumentSource.Decrypted || (failed && source is DocumentSource.Signed)
+    val share: () -> Unit = {
+        val held = downloaded?.takeIf { it.retain() }
+        session.run {
+            try {
+                when {
+                    held != null -> try { platform.shareFile(held.file, source.name, "application/pdf") } finally { held.release() }
+                    source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
+                    source is DocumentSource.Signed -> {
+                        val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),
+                            DocumentPreviewFiles.directory(context.cacheDir))
+                        try { platform.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+        }
+    }
+    val document = pages
+    if (!active) return
+    DocumentViewer(
+        source.name, dark,
+        state = when {
+            failed -> DocumentViewerState.Failed
+            document == null -> DocumentViewerState.Loading
+            else -> DocumentViewerState.Ready(document.count)
+        },
+        ratio = { index -> document?.let { nullOnFailure { it.ratio(index) } } },
+        // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す（取り消しは失敗にしない）。
+        page = { index, width -> document?.let { nullOnFailure { it.render(index, width).asImageBitmap() } } },
+        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
+        // 復号が終わるまでは保存するものがないので、押せないようにする。
+        canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal,
+    )
+}
+
+private const val MaxDocumentBytes = 64L * 1024 * 1024
+
+/** 平文の PDF を取得する（プレビューと共有で共通）。HTTPS の公開アドレスだけに接続し、先頭が `%PDF-` のものだけを受け付ける。 */
+internal suspend fun downloadPdf(url: String, directory: File): File =
+    downloadPreviewFile(url, directory, ".pdf", MaxDocumentBytes, ::isPdfHeader)

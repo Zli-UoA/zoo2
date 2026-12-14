@@ -134,24 +134,118 @@ class Session(
     var workspaceEmojiError by mutableStateOf(false)
         private set
     private var workspaceEmojiChecked by mutableLongStateOf(0L)
+    private var workspaceEmojiEtag: String? = null
+    private var workspaceEmojiHydrated = false
+    private fun workspaceEmojiCacheKey() =
+        config.userId.takeIf { it.isNotEmpty() }?.let { "emoji-catalog:v1:${config.apiBaseUrl}:$it" }
+
+    /** 前回の一覧を端末から読み、起動直後でもすぐ表示する（取得済みなら上書きしない）。 */
+    private suspend fun hydrateWorkspaceEmojis() {
+        if (workspaceEmojiHydrated) return
+        workspaceEmojiHydrated = true
+        val key = workspaceEmojiCacheKey() ?: return
+        try {
+            val saved = json.parseToJsonElement(platform.readCache(key) ?: return) as? JsonObject ?: return
+            if (workspaceEmojiChecked != 0L) return
+            workspaceEmojis = saved["emojis"]?.rows() ?: return
+            workspaceEmojiEtag = (saved["etag"] as? JsonPrimitive)?.contentOrNull
+            workspaceEmojiChecked = (saved["checked"] as? JsonPrimitive)?.longOrNull ?: 0L
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 壊れた保存は無視して、通常どおり取得する。
+        }
+    }
+
+    private suspend fun saveWorkspaceEmojis() {
+        val key = workspaceEmojiCacheKey() ?: return
+        try {
+            platform.writeCache(
+                key,
+                obj(
+                    "etag" to workspaceEmojiEtag,
+                    "checked" to workspaceEmojiChecked,
+                    "emojis" to JsonArray(workspaceEmojis),
+                ).toString(),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 保存できなくても、メモリのキャッシュで動く。
+        }
+    }
 
     fun workspaceEmojiCatalogIsFresh(): Boolean =
         workspaceEmojiCatalogIsFresh(kotlin.time.Clock.System.now().toEpochMilliseconds())
 
+    /** カスタム絵文字はほぼ変わらないので、セッション内では24時間保つ。手動の同期は force で行う。 */
+    private val WORKSPACE_EMOJI_FRESH_MS = 24 * 60 * 60 * 1000L
     internal fun workspaceEmojiCatalogIsFresh(now: Long): Boolean =
-        workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < 60_000
+        workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < WORKSPACE_EMOJI_FRESH_MS
+
+    private var emojiNamesFor: List<Row>? = null
+    private var emojiNames: Set<String> = emptySet()
+    private val emojiMisses = HashMap<String, String?>()
+    private var emojiMissAt = 0L
+
+    /**
+     * 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+     * 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする（進行中の取得にも重ねない）。
+     */
+    fun noteUnknownEmojis(names: Collection<String>) {
+        if (names.isEmpty() || workspaceEmojiChecked == 0L || workspaceEmojiLoading) return
+        if (emojiNamesFor !== workspaceEmojis) {
+            emojiNamesFor = workspaceEmojis
+            emojiNames = workspaceEmojis.flatMapTo(HashSet()) { emoji ->
+                listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            }
+        }
+        // 連合リアクション（`apub:`）はワークスペースの一覧にないので、再検証の理由にしない。
+        val unknown = names.map { it.trim(':') }.filter {
+            it.isNotBlank() && !it.startsWith("apub:") && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
+        }
+        if (unknown.isEmpty()) return
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        if (now - emojiMissAt < 5 * 60_000L) return
+        emojiMissAt = now
+        if (emojiMisses.size > 512) emojiMisses.clear()
+        val tried = workspaceEmojiEtag
+        unknown.forEach { emojiMisses[it] = tried }
+        scope.launch {
+            try { loadWorkspaceEmojis(force = true) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+                unknown.forEach { if (emojiMisses[it] == tried) emojiMisses.remove(it) }
+            }
+        }
+    }
 
     private val workspaceEmojiMutex = kotlinx.coroutines.sync.Mutex()
-    suspend fun loadWorkspaceEmojis(force: Boolean = false) {
+    suspend fun loadWorkspaceEmojis(force: Boolean = false, sync: Boolean = false) {
         workspaceEmojiMutex.lock()
         try {
+            hydrateWorkspaceEmojis()
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            if (!force && workspaceEmojiCatalogIsFresh(now)) return
+            if (!force && !sync && workspaceEmojiCatalogIsFresh(now)) return
             workspaceEmojiLoading = true
             workspaceEmojiError = false
             try {
-                workspaceEmojis = api.request("/api/emojis").rows()
+                // 同期は共有カタログの再検証も依頼する（バックエンドの60秒ゲートが最短間隔）。
+                if (sync) runCatching { api.request("/api/emojis/sync", "POST") }
+                var status = 0
+                var etag: String? = null
+                val body = api.request(
+                    "/api/emojis",
+                    ifNoneMatch = workspaceEmojiEtag,
+                    onResponse = { code, tag -> status = code; etag = tag },
+                )
+                if (status != 304) {
+                    workspaceEmojis = body.rows()
+                    workspaceEmojiEtag = etag
+                }
                 workspaceEmojiChecked = now
+                saveWorkspaceEmojis()
             } catch (e: CancellationException) {
                 workspaceEmojiChecked = 0L
                 throw e
@@ -668,6 +762,19 @@ class Session(
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /**
+         * 登録済みスラッシュコマンドの API の要求を始める直前（認証ヘッダーを得たあと）に呼ぶ。以後に応答を失うと、コマンドが
+         * 実行されたかは分からない。ここで投げると要求は送らない（送れなかった失敗として扱う）。
+         */
+        onCommandRequest: (suspend () -> Unit)? = null,
+        /**
+         * コマンドの API が 4xx（404 で通常の投稿へ切り替える場合を除く）を返したときに呼ぶ。サーバーはアプリへの配信を
+         * 1 つのトランザクションの最後に積むので、4xx はコマンドを実行する前に断ったもの（同名コマンドの競合の 409 など）。
+         * [onCommandRequest] を待つ間にチャンネルが暗号化と分かり、要求を始めなかったときも呼ぶ（コマンドは実行されていない）。
+         */
+        onCommandRejected: (suspend () -> Unit)? = null,
+        /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
+        onCommandFallback: (suspend () -> Unit)? = null,
     ): Boolean {
         try { encryptedChannels.remember() }
         catch (failure: CancellationException) { throw failure }
@@ -694,7 +801,7 @@ class Session(
             }
         }
         if (encryptedAttachments.isNotEmpty()) { toast = t("common.writeError"); return false }
-        val command = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$").matchEntire(content.trim())
+        val command = slashCommand(content)
         if (command != null && attachmentIds.isEmpty()) {
             try {
                 val body = buildJsonObject {
@@ -711,14 +818,33 @@ class Session(
                     else "/api/apps/${commandAppId.encodeURLParameter()}/invoke",
                     "POST",
                     body,
+                    beforeSend = {
+                        onCommandRequest?.invoke()
+                        // 待つ間（端末への書き込みなど）に暗号化と分かったチャンネルへは、平文のコマンドを送らない。
+                        // 最後に待ったあと、要求を始める直前に確かめる。要求を始めなかったので、実行されていないと知らせる。
+                        if (isEncryptedChannel(channel)) {
+                            onCommandRejected?.invoke()
+                            throw ChannelEncryptedBeforeRequest()
+                        }
+                    },
                 )
                 invalidateSurfaces()
                 return true
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ChannelEncryptedBeforeRequest) {
+                toast = t("apps.actionError")
+                return false
             } catch (e: Exception) {
                 if (commandAppId != null || (e as? ApiException)?.status != 404) {
+                    if ((e as? ApiException)?.status in 400..499) onCommandRejected?.invoke()
                     toast = t("apps.actionError")
+                    return false
+                }
+                onCommandFallback?.invoke()
+                // 待つ間に暗号化と分かったチャンネルへは、平文の通常の投稿として送らない（送り直すと暗号化して送る）。
+                if (isEncryptedChannel(channel)) {
+                    toast = t("common.writeError")
                     return false
                 }
             }
@@ -744,7 +870,10 @@ class Session(
             if (sensitiveAttachmentIds.isNotEmpty()) put("sensitive_attachment_ids", JsonArray(sensitiveAttachmentIds.map(::JsonPrimitive)))
         }
         return try {
-            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted)
+            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted,
+                // 初回の同期・認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。最後に待ったあと、
+                // 要求を始める直前に確かめる（送り直すと暗号化して送る）。
+                beforeSend = { if (isEncryptedChannel(channel)) throw ChannelEncryptedBeforeRequest() })
             // 移行中、未移行の子スレッドへの返信はサーバーで最上位の親へ正規化される。
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
@@ -753,6 +882,9 @@ class Session(
             true
         } catch (e: CancellationException) {
             throw e
+        } catch (_: ChannelEncryptedBeforeRequest) {
+            toast = t("common.writeError")
+            false
         } catch (e: Exception) {
             // 参加が必要なスレッドへの返信は、参加（スレッドの「参加する」）を案内する。
             toast = t(sendFailureKey(parent, e, encrypted = false))
@@ -760,7 +892,20 @@ class Session(
         }
     }
 
+    /** コマンドの要求・平文の投稿を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
+    private class ChannelEncryptedBeforeRequest : Exception()
+
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */
+    /**
+     * チャンネル一覧から暗号化チャンネルの ID を 1 回の走査で求める（行の `encrypted` と、これまでに確認した ID）。
+     * 一覧の全行に [isEncryptedChannel] を呼ぶと、行ごとに一覧を走査することになる。
+     */
+    fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
+        val id = row.text("id")
+        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
+    }
+
     fun isEncryptedChannel(channel: String): Boolean {
         if (isEncryptedChannel(repo.channels.rows.value, channel)) encryptedChannels.observe(channel)
         return encryptedChannels.contains(channel)
@@ -855,3 +1000,11 @@ internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Bool
 
 /** 件数に合う複数形のキー (`key_one` / `key_other`) */
 fun pluralKey(key: String, count: Int): String = "${key}_${if (count == 1) "one" else "other"}"
+
+private val slashCommandPattern = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$")
+
+/**
+ * `/name 引数` の形の本文。添付がなければ [Session.send] は登録済みスラッシュコマンドとして送る（`groupValues[1]` が名前、
+ * `groupValues[2]` が引数）。コマンドの API は送信 ID を使わないので、元の ID ではサーバーで実行されたかを確かめられない。
+ */
+fun slashCommand(content: String): MatchResult? = slashCommandPattern.matchEntire(content.trim())

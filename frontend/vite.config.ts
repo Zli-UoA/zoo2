@@ -20,8 +20,17 @@ const offlineAssets: Plugin = {
   apply: "build",
   generateBundle(_options, bundle) {
     if (this.environment.name !== "client") return;
+    // 通話の AI ノイズ除去（RNNoise）の worklet と wasm は、選んで通話したときだけ取得する。
+    // 事前取得すると、通話を使わない人にも両方の版（SIMD・通常）を配ることになる（docs/calls.md）。
+    const onDemand = (name: string) => {
+      const output = bundle[name];
+      return (
+        output?.type === "asset" &&
+        output.originalFileNames.some((file) => file.includes("web-noise-suppressor"))
+      );
+    };
     const assets = Object.keys(bundle)
-      .filter((name) => name.startsWith("assets/") && !name.endsWith(".map"))
+      .filter((name) => name.startsWith("assets/") && !name.endsWith(".map") && !onDemand(name))
       .map((name) => `/${name}`)
       .sort();
     const entry = assets.find((name) => /^\/assets\/index-[^/]+\.js$/.test(name));

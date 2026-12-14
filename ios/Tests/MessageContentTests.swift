@@ -64,13 +64,11 @@ struct MessageRenderCacheTests {
                                            content_type: pdf ? "application/pdf" : "image/png", is_sensitive: true)
         let state = AttachmentRenderState(attachment: attachment)
         await state.load(workspace: workspace, channelID: "11111111-1111-4111-8111-111111111111")
-        if pdf { #expect(state.pdfThumbnail == nil) }
-        else { #expect(state.image != nil && !state.revealed) }
-        let preloaded = state.image
+        // センシティブな画像もPDFも、表示操作までは本体を取得しない。
+        #expect(state.pdfThumbnail == nil && state.image == nil && !state.revealed)
         state.revealed = true
         await state.load(workspace: workspace, channelID: "11111111-1111-4111-8111-111111111111")
         let original = try #require(pdf ? state.pdfThumbnail : state.image)
-        if !pdf { #expect(original === preloaded) }
         #expect(max(original.size.width, original.size.height) <= 1200)
         state.cancelLoad()
         await state.load(workspace: workspace, channelID: "11111111-1111-4111-8111-111111111111")

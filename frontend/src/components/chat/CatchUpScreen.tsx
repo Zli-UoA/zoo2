@@ -27,7 +27,8 @@ import { ScreenHeader } from "../layout/PaneHeader";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { buildDmLabels } from "./dm";
-import { CatchUpMessagePage } from "./CatchUpMessagePage";
+import { CATCHUP_PAGE_SIZE, CatchUpMessagePage } from "./CatchUpMessagePage";
+import { ChannelPrefetcher } from "../../hooks/ChannelPrefetch";
 
 /**
  * SlackモバイルのCatch up相当。未読の会話を古い順に1件ずつ出し、既読にするか
@@ -59,6 +60,8 @@ export function CatchUpScreen() {
     boundaryTooOld: false,
   });
   const [isWriting, setIsWriting] = useState(false);
+  // 表示中の会話の初回同期が済んだら、次の会話を先読みする。
+  const [syncedChannelId, setSyncedChannelId] = useState<string | null>(null);
   const [boundary, setBoundary] = useState<{
     channelId: string;
     messageId: string | null;
@@ -137,6 +140,7 @@ export function CatchUpScreen() {
   }, [channelById, membershipsQuery.data, usersQuery.data, currentUserId, locale, t]);
 
   const current = queue && queue[index];
+  const nextChannelId = queue?.[index + 1]?.channel_id;
   const total = queue?.length ?? 0;
   const goNext = useCallback(() => {
     setWriteError(false);
@@ -304,9 +308,13 @@ export function CatchUpScreen() {
               firstUnreadAt={current.first_unread_at ?? null}
               onBoundaryMessage={onBoundaryMessage}
               onRangeReady={onRangeReady}
+              onInitialSync={setSyncedChannelId}
               loadOlderRef={loadOlderRef}
             />
           </div>
+          {syncedChannelId === current.channel_id && nextChannelId ? (
+            <ChannelPrefetcher channelIds={[nextChannelId]} pageSize={CATCHUP_PAGE_SIZE} />
+          ) : null}
           {rangeState.boundaryTooOld ? (
             <p role="status" className="border-t px-4 py-2 text-xs text-muted-foreground">
               {t("catchUp.unreadChanged")}

@@ -10,6 +10,7 @@ pub mod import;
 pub mod legacy_card;
 pub mod link;
 pub mod migration_notice;
+pub mod owner;
 pub mod recheck;
 pub mod reformat;
 pub mod sync;

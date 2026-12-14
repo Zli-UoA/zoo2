@@ -36,6 +36,145 @@ pub fn router() -> Router<AppState> {
         .route("/api/apps/v1/shapes/{shape}", get(shape))
         .layer(axum::middleware::map_response(super::no_store))
 }
+
+/// Only the MCP workloads can reach this listener. Browser consent uses AuthUser on the Zoo API.
+pub fn mcp_router(state: AppState) -> Router {
+    Router::new()
+        .merge(super::mcp_oauth::public_routes())
+        .route("/api/apps/v1/auth", get(mcp_auth))
+        .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
+        .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::from_fn(super::app_api_rejections))
+        .layer(axum::middleware::map_response(super::no_store))
+        .with_state(state)
+}
+
+use super::mcp_oauth::McpUser;
+
+async fn mcp_auth(user: McpUser) -> Json<Value> {
+    Json(json!({"client_id": user.client, "scopes": user.scopes, "expires_at": user.expires_at}))
+}
+
+async fn mcp_shape(
+    State(state): State<AppState>,
+    user: McpUser,
+    Path(name): Path<String>,
+    Query(mut params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response, AppError> {
+    use crate::routes::shapes;
+    params
+        .retain(|name, _| !matches!(name.as_str(), "live" | "live_sse" | "experimental_live_sse"));
+    let limit_key = format!("mcp:{}", user.actor.id);
+    crate::routes::shape_limit::SHAPE_LIMIT_KEY
+        .scope(limit_key, async {
+            match name.as_str() {
+                "channels" => {
+                    user.require("channels:read")?;
+                    shapes::member_channels_shape(state, &user.actor.id, params).await
+                }
+                "messages" => {
+                    user.require("messages:read")?;
+                    let id = params
+                        .get("channel_id")
+                        .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?
+                        .clone();
+                    uuid::Uuid::parse_str(&id)
+                        .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
+                    let actor_id = user.actor.id.clone();
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    params.insert("_app_metadata_allowed".into(), "false".into());
+                    let response =
+                        shapes::messages_shape(State(state.clone()), user.actor, Query(params))
+                            .await?;
+                    let (parts, body) = response.into_parts();
+                    use futures_util::StreamExt;
+                    let mut body = body.into_data_stream();
+                    let mut bytes = Vec::new();
+                    while let Some(chunk) = body.next().await {
+                        let chunk = chunk.map_err(|_| {
+                            AppError::BadGateway("Invalid MCP history response".into())
+                        })?;
+                        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                            return Err(AppError::Coded {
+                                status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                code: "mcp_history_page_too_large",
+                                message: "MCP history response exceeds 2 MiB".into(),
+                                extra: serde_json::Map::new(),
+                            });
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    require_mcp_message_channel(&state, &id, &actor_id).await?;
+                    Ok(axum::response::Response::from_parts(
+                        parts,
+                        axum::body::Body::from(bytes),
+                    ))
+                }
+                _ => Err(AppError::NotFound("Unknown MCP shape".into())),
+            }
+        })
+        .await
+}
+
+async fn require_mcp_message_channel(
+    state: &AppState,
+    channel: &str,
+    actor: &str,
+) -> Result<(), AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = one(
+        &mut tx,
+        "SELECT json_build_object('encrypted',c.encrypted)::text
+         FROM channels c JOIN channel_user m ON m.channel_id=c.id
+         WHERE c.id=$1 AND m.user_id=$2 AND c.deleted_at IS NULL",
+        &[channel, actor],
+    )
+    .await?;
+    if row["encrypted"] == true {
+        return Err(crate::routes::e2ee_channels::apps_forbidden());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpPost {
+    id: String,
+    channel_id: String,
+    content: String,
+    parent_id: Option<String>,
+}
+
+async fn create_mcp_message(
+    State(state): State<AppState>,
+    user: McpUser,
+    Json(body): Json<McpPost>,
+) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
+    user.require("messages:write")?;
+    let payload = m::CreateMessageRequest {
+        app_unjoined: None,
+        mcp_app_name: Some(user.client_label),
+        id: Some(body.id),
+        channel_id: body.channel_id,
+        parent_id: body.parent_id,
+        content: body.content,
+        attachment_ids: None,
+        sensitive: false,
+        sensitive_attachment_ids: vec![],
+        kind: "message".into(),
+        broadcast: false,
+        metadata: None,
+        ciphertext: None,
+        epoch: None,
+        revision: None,
+        mentions: None,
+        forwarded_message_ids: None,
+    };
+    let (_, response) =
+        m::create_message_impl(state, user.actor, payload, true, None, None, None, None).await?;
+    Ok(response)
+}
 async fn auth(p: Principal) -> Json<Value> {
     Json(
         json!({"app_id":p.app_id,"installation_id":p.installation_id,"user_id":p.user_id,"bot_user_id":p.bot_user_id,"scopes":p.scopes,"delegated":p.delegated}),
@@ -69,6 +208,7 @@ async fn check_e2ee(
 }
 /// メッセージのチャンネルを確かめる。メンバーが許可した Bot の端末には暗号化チャンネルも通す
 /// （作成、編集、削除、リアクションは、暗号化チャンネルでもサーバーが平文を受け取らない。#366）。
+/// 無いメッセージと、Bot が見られないチャンネルのメッセージは、同じ 404（同じ文言）にする。
 async fn message_check(
     state: &AppState,
     p: &Principal,
@@ -78,15 +218,77 @@ async fn message_check(
     p.require(scope)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let message = crate::models::Message::get_by_id(&mut tx, id).await?;
-    p.e2ee_channel(&mut tx, &message.channel_id, true).await
+    let message = super::message_or_not_found(&mut tx, id).await?;
+    match p.e2ee_channel(&mut tx, &message.channel_id, true).await {
+        Err(AppError::NotFound(_)) => Err(super::message_not_found()),
+        other => other,
+    }
 }
+/// `POST /api/apps/v1/messages` の本文。利用者の投稿の本文に、App だけが使う項目を足したもの。
+#[derive(Deserialize)]
+struct AppMessageRequest {
+    #[serde(flatten)]
+    message: m::CreateMessageRequest,
+    /// Bot が参加していないチャンネルへ投稿するときの文脈（`messages:write.unjoined`。[`super::grants`]）。
+    /// Bot が参加しているチャンネルでは使わない（使用回数も数えない）。
+    #[serde(default)]
+    /// 形の誤り（`{"event_id":123}` など）は、編集・部品の差し替えと同じ 400 にするため、`Value` で受けて
+    /// [`parse_context`] で読む（型で受けると、ハンドラーに届く前に 422 になる）。
+    context: Option<Value>,
+    /// 通知とプッシュを作らずに投稿する（未読は増える）。Bot と利用者 1 人の DM だけ。
+    #[serde(default)]
+    silent: bool,
+}
+#[derive(Deserialize)]
+struct AppUpdateRequest {
+    #[serde(flatten)]
+    message: m::UpdateMessageRequest,
+    /// 形は投稿者と削除の状態を確かめた後に読む（他人の投稿・無い投稿は、形に関わらず同じ 404）。
+    #[serde(default)]
+    context: Option<Value>,
+}
+/// `context` の形を読む（誤りは 400。部品の差し替えと同じ文言）。
+fn parse_context(v: Value) -> Result<super::grants::PostContext, AppError> {
+    serde_json::from_value(v).map_err(|_| AppError::BadRequest("Invalid context".into()))
+}
+
+/// Bot がチャンネルに参加していれば `None`。参加しておらず文脈があれば、参加していないチャンネルへの
+/// 書き込みとして返す（認可は書き込みのトランザクションで行う）。どちらでもなければ、これまでどおりの誤り。
+async fn member_or_unjoined(
+    state: &AppState,
+    p: &Principal,
+    channel: &str,
+    context: Option<Value>,
+) -> Result<Option<super::grants::Unjoined>, AppError> {
+    match check_e2ee(state, p, channel, "messages:write", true).await {
+        Ok(()) => {
+            // 参加しているチャンネルでは使わないが、形の誤りは編集と同じく 400 にする。
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+            Ok(None)
+        }
+        Err(AppError::NotFound(_)) if context.is_some() => {
+            super::grants::unjoined(p, parse_context(context.unwrap())?).map(Some)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 async fn create_message(
     State(state): State<AppState>,
     p: Principal,
-    Json(body): Json<m::CreateMessageRequest>,
+    Json(body): Json<AppMessageRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    check_e2ee(&state, &p, &body.channel_id, "messages:write", true).await?;
+    let AppMessageRequest {
+        message: mut body,
+        context,
+        silent,
+    } = body;
+    body.app_unjoined = member_or_unjoined(&state, &p, &body.channel_id, context).await?;
+    if silent {
+        super::grants::require_silent_target(&state, &p, &body.channel_id).await?;
+    }
     if body.metadata.is_some() {
         p.require("metadata:write")?;
     }
@@ -99,8 +301,11 @@ async fn create_message(
     if let Some(id) = &body.id {
         let mut db = state.db.clone();
         let att_ids = body.attachment_ids.clone().unwrap_or_default();
-        if let Some(msg_res) = m::check_idempotent_existing_message(
+        // 参加していないチャンネルへの再送は、文脈の検証から照合までを 1 つのトランザクションで行う（stored_retry）。
+        let existing = m::stored_retry(
             &mut db,
+            body.app_unjoined.as_ref(),
+            state.config.dev_auth_enabled,
             id,
             &p.user_id,
             &body.channel_id,
@@ -111,25 +316,47 @@ async fn create_message(
             body.metadata.as_ref(),
             &att_ids,
             &[],
+            false,
         )
-        .await?
-        {
+        .await?;
+        if let Some(msg_res) = existing {
             return Ok(Json(crate::routes::response::ApiResponse::new(
                 msg_res, None,
             )));
         }
     }
     let (_, res) =
-        m::create_message_impl(state, p.actor(), body, true, None, None, None, None).await?;
+        m::create_message_impl(state, p.actor(), body, !silent, None, None, None, None).await?;
     Ok(res)
 }
 async fn update_message(
     State(s): State<AppState>,
     p: Principal,
     Path(id): Path<String>,
-    Json(b): Json<m::UpdateMessageRequest>,
+    Json(b): Json<AppUpdateRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    message_check(&s, &p, &id, "messages:write").await?;
+    let AppUpdateRequest {
+        message: mut b,
+        context,
+    } = b;
+    // 参加していないチャンネルの自分の投稿の編集は、投稿と同じ文脈を要求する（認可は update_message の中）。
+    match message_check(&s, &p, &id, "messages:write").await {
+        Ok(()) => {
+            if let Some(v) = context {
+                parse_context(v)?;
+            }
+        }
+        Err(AppError::NotFound(_)) if context.is_some() => {
+            // 他人の投稿・削除済み・無い投稿は、文脈や scope を確かめる前に同じ 404 にする（400・403 との
+            // 違いから、Bot が見られないチャンネルの投稿の有無を探らせない）。
+            own_live_message(&s, &p, &id).await?;
+            b.app_unjoined = Some(super::grants::unjoined(
+                &p,
+                parse_context(context.unwrap())?,
+            )?);
+        }
+        Err(err) => return Err(err),
+    }
     m::update_message(State(s), p.actor(), Path(id), Json(b)).await
 }
 async fn delete_message(
@@ -137,8 +364,63 @@ async fn delete_message(
     p: Principal,
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::MessageResponse>>, AppError> {
-    message_check(&s, &p, &id, "messages:write").await?;
-    m::delete_message(State(s), p.actor(), Path(id)).await
+    let unjoined_channel = match message_check(&s, &p, &id, "messages:write").await {
+        Ok(()) => None,
+        // 参加していないチャンネルに残る自分の投稿は、文脈なしで消せる（messages:write.unjoined の App だけ）。
+        Err(AppError::NotFound(_)) if p.scopes.iter().any(|s| s == UNJOINED_SCOPE) => {
+            Some(unjoined_own_message(&s, &p, &id).await?)
+        }
+        Err(err) => return Err(err),
+    };
+    // 監査は削除と同じトランザクションで書く（削除だけが残る、監査だけが残る、を起こさない）。
+    let app_audit = unjoined_channel.map(|channel| m::UnjoinedDelete {
+        app_id: p.app_id.as_str(),
+        action: format!("unjoined.deleted message:{id} channel:{channel}"),
+        credential_id: p.credential_id.as_str(),
+        installation_id: p.installation_id.as_str(),
+    });
+    m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
+}
+/// このトークンの利用者自身の、削除されていない投稿か。違えば（無い投稿を含めて）[`super::message_not_found`]。
+/// メッセージの主キーで 1 行を引く。
+async fn own_live_message(state: &AppState, p: &Principal, id: &str) -> Result<(), AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = query(
+        &mut tx,
+        "SELECT '{}'::text FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",
+        &[id, &p.user_id],
+    )
+    .await?;
+    tx.commit().await?;
+    if row.is_empty() {
+        return Err(super::message_not_found());
+    }
+    Ok(())
+}
+/// 参加していないチャンネルにある、この Bot 自身の投稿か（委任でない Bot のトークン）。他人の投稿・無い投稿は
+/// 同じ 404。チャンネルの ID を返す（監査用）。メッセージの主キーで 1 行を引く。
+///
+/// チャンネルの状態（削除済み 404、暗号化・非公開 403、アーカイブ 400）は、ここでは見ない。削除の処理
+/// （[`m::delete_message_audited`]）がチャンネルの行をロックした後に、投稿・編集と同じ順でまとめて判定する
+/// （ここで非公開を先に返すと、削除済みのチャンネルの 404 に届かない）。
+async fn unjoined_own_message(
+    state: &AppState,
+    p: &Principal,
+    id: &str,
+) -> Result<String, AppError> {
+    if p.delegated || p.user_id != p.bot_user_id {
+        return Err(AppError::NotFound("Message not found".into()));
+    }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = query(&mut tx,"SELECT json_build_object('channel',channel_id)::text FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",&[id,&p.bot_user_id]).await?;
+    let row = row
+        .into_iter()
+        .next()
+        .ok_or_else(super::message_not_found)?;
+    tx.commit().await?;
+    Ok(row["channel"].as_str().unwrap_or_default().to_owned())
 }
 async fn add_reaction(
     State(s): State<AppState>,
@@ -266,7 +548,7 @@ async fn shape(
                 }
                 "channels" => {
                     p.require("channels:read")?;
-                    shapes::app_channels_shape(s, &p, params).await
+                    shapes::member_channels_shape(s, &p.user_id, params).await
                 }
                 "users" => {
                     p.require("users:read")?;

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   APP_SCOPES,
   type AppDetail,
+  approvalWarnings,
   dirtySections,
   draftFromDetail,
   endpointCheck,
@@ -11,6 +12,7 @@ import {
   needsReapproval,
   parseManifestJson,
   saveBody,
+  normalizeManifest,
   settingScopes,
   toggleEvent,
   withSettingScopes,
@@ -158,6 +160,63 @@ describe("app console model", () => {
     ]);
     const plain = draftFromDetail(detail).manifest;
     expect(withSettingScopes(plain)).toBe(plain);
+  });
+
+  it("asks for messages:read.addressed when commands work in every channel", () => {
+    const manifest = {
+      ...draftFromDetail(detail).manifest,
+      command_availability: "workspace" as const,
+    };
+    expect(settingScopes(manifest)).toEqual({
+      "messages:read.addressed": ["command_availability"],
+    });
+    expect(withSettingScopes(manifest).scopes).toEqual([
+      "messages:write",
+      "messages:read.addressed",
+    ]);
+    expect(
+      dirtySections(draftFromDetail(detail), { ...draftFromDetail(detail), manifest }),
+    ).toEqual(["interactivity"]);
+  });
+
+  it("keeps the default command availability out of the saved manifest", () => {
+    const saved = draftFromDetail(detail);
+    expect(saved.manifest.command_availability).toBe("joined");
+    expect(saveBody(saved, saved, "t").manifest).not.toHaveProperty("command_availability");
+    const workspace = {
+      ...saved,
+      manifest: withSettingScopes({
+        ...saved.manifest,
+        command_availability: "workspace" as const,
+      }),
+    };
+    expect(saveBody(workspace, saved, "t").manifest).toMatchObject({
+      command_availability: "workspace",
+    });
+    expect(parseManifestJson('{"command_availability":"everywhere"}')).toEqual({
+      ok: false,
+      field: "command_availability",
+    });
+  });
+
+  it("warns before approving events from channels the bot has not joined", () => {
+    expect(approvalWarnings(detail.manifest)).toEqual([]);
+    expect(
+      approvalWarnings({
+        scopes: ["messages:read.addressed"],
+        command_availability: "workspace",
+      }),
+    ).toEqual(["addressed", "workspaceCommands"]);
+    expect(approvalWarnings({ scopes: ["messages:write", "messages:write.unjoined"] })).toEqual([
+      "unjoined",
+    ]);
+    // messages:write.unjoined needs messages:write (Manifest::validate), so choosing it adds and locks it.
+    const unjoined = normalizeManifest({ scopes: ["messages:write.unjoined"] });
+    expect(settingScopes(unjoined)).toEqual({ "messages:write": ["messages:write.unjoined"] });
+    expect(withSettingScopes(unjoined).scopes).toEqual([
+      "messages:write.unjoined",
+      "messages:write",
+    ]);
   });
 
   it("rejects manifest fields of the wrong type or unknown keys", () => {
