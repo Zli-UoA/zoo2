@@ -513,6 +513,21 @@ function sheetText(xml: Uint8Array, shared: string[]) {
   parser.write(text(xml)).close();
   return rows.join("\n");
 }
+/** 表示用の段落を持たない ODS のセルの値（型に応じた `office:value` など）。 */
+function odsValueAttribute(node: {
+  attributes: Record<string, { local: string; uri: string; value: string }>;
+}) {
+  return (
+    ["value", "date-value", "time-value", "boolean-value", "string-value"]
+      .map(
+        (local) =>
+          Object.values(node.attributes).find(
+            (a) => a.local === local && a.uri.endsWith(":office:1.0"),
+          )?.value ?? "",
+      )
+      .find(Boolean) ?? ""
+  );
+}
 /** OpenDocument の表計算（`.ods`）。行（`table-row`）とセル（`table-cell`）の単位で、タブ区切りにする。 */
 function odsText(xml: Uint8Array) {
   const parser = new SaxesParser({ xmlns: true });
@@ -526,6 +541,7 @@ function odsText(xml: Uint8Array) {
   let tableDepth = 0; // 表の入れ子。セルの中の表は、外側の行・セルの状態を壊さないよう、値を外側のセルへ平らに入れる。
   let inCell = false; // セルの中だけを出力する（セルの外のテキストボックスなどの段落は数えない）。
   let annotation = 0; // セルのコメント（`office:annotation`）の入れ子。コメントはセルの値に含めない。
+  const nested: { value: string; paragraph: boolean }[] = []; // セルの中の表のセル。
   let valueAttribute = ""; // 段落を持たないセルの値（`office:value` など）。
   let column = 0; // 行の中の次の列の位置（空のセルの繰り返しも数える）。
   // 出力する文字数（本文・タブ・改行の実際の個数）。繰り返しを広げる前に上限を確かめる。
@@ -542,8 +558,11 @@ function odsText(xml: Uint8Array) {
   });
   parser.on("opentag", (node) => {
     if (node.local === "table" && tableDepth++ > 0) return;
-    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local))
+    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local)) {
+      if (node.local !== "table-row")
+        nested.push({ value: odsValueAttribute(node), paragraph: false });
       return;
+    }
     if (node.local === "table") {
       rows = [];
       lastContentRow = 0;
@@ -555,15 +574,7 @@ function odsText(xml: Uint8Array) {
       inCell = true;
       cell = "";
       paragraphs = 0;
-      valueAttribute =
-        ["value", "date-value", "time-value", "boolean-value", "string-value"]
-          .map(
-            (local) =>
-              Object.values(node.attributes).find(
-                (a) => a.local === local && a.uri.endsWith(":office:1.0"),
-              )?.value ?? "",
-          )
-          .find(Boolean) ?? "";
+      valueAttribute = odsValueAttribute(node);
       const attribute = Object.values(node.attributes).find(
         (a) => a.local === "number-columns-repeated",
       );
@@ -571,6 +582,8 @@ function odsText(xml: Uint8Array) {
     } else if (node.local === "annotation") {
       annotation++;
     } else if (node.local === "p" && annotation === 0 && inCell) {
+      const innermost = nested[nested.length - 1];
+      if (innermost) innermost.paragraph = true;
       if (depth++ === 0 && paragraphs++ > 0) {
         cell += "\n";
         add(1);
@@ -585,8 +598,19 @@ function odsText(xml: Uint8Array) {
   parser.on("text", append);
   parser.on("cdata", append);
   parser.on("closetag", (node) => {
-    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local))
+    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local)) {
+      const done = node.local === "table-row" ? undefined : nested.pop();
+      if (done && !done.paragraph && done.value) {
+        // 段落のない内側のセルは、属性の値を外側のセルへ足す。
+        if (cell !== "") {
+          cell += " ";
+          add(1);
+        }
+        cell += done.value;
+        add(done.value.length);
+      }
       return;
+    }
     if (node.local === "annotation") annotation = Math.max(0, annotation - 1);
     else if (node.local === "p") {
       if (annotation === 0 && inCell) depth = Math.max(0, depth - 1);

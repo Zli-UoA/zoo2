@@ -202,6 +202,14 @@ it("keeps the outer ODS row when a cell contains a nested table", async () => {
   expect(result.sections[0].text).toBe("outer\ninner\tnext\nsecond");
 });
 
+it("keeps typed values of cells without a paragraph inside a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><text:p>合計</text:p><table:table><table:table-row><table:table-cell office:value-type="float" office:value="123"/></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("合計 123");
+});
+
 it("ignores paragraphs outside any ODS cell", async () => {
   const bytes = ods(
     "<text:p>stray</text:p><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row>",
