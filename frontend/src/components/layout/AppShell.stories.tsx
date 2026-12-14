@@ -11,6 +11,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import {
+  createStoryConfig,
   DEFAULT_CURRENT_USER_ID,
   storyChannels,
   storyCollections,
@@ -98,7 +99,9 @@ export const StartupSnapshot: Story = {
       { channel_id: storyChannels[0]!.id, channel_name: storyChannels[0]!.channel_name },
       { channel_id: storyChannels[1]!.id, channel_name: storyChannels[1]!.channel_name },
     ]);
-    writeChannelSnapshotTopics(DEFAULT_CURRENT_USER_ID, [{ prefix: "des", name: "デザイン" }]);
+    writeChannelSnapshotTopics(createStoryConfig().apiBaseUrl, DEFAULT_CURRENT_USER_ID, [
+      { prefix: "des", name: "デザイン" },
+    ]);
     return () => {
       clearChannelSnapshotCaches();
     };

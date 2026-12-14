@@ -359,12 +359,12 @@ export function readChannelSnapshotRows(userId: string): ChannelSnapshotRow[] {
 /**
  * テーマ別フォルダの控え。同期前の控え一覧も同期後と同じフォルダに
  * 分けるための、表示専用の控え。チャンネル行とは別のキーに置き、
- * ユーザー別に分ける（ログアウト時は控え行と一緒に消える）。
+ * 接続先とユーザー別に分ける（ログアウト時は控え行と一緒に消える）。
  */
 const CHANNEL_SNAPSHOT_TOPICS_PREFIX = "zoo.channel-snapshot-topics.v1:";
 
-export function channelSnapshotTopicsKey(userId: string): string {
-  return `${CHANNEL_SNAPSHOT_TOPICS_PREFIX}${userId}`;
+export function channelSnapshotTopicsKey(apiBaseUrl: string, userId: string): string {
+  return `${CHANNEL_SNAPSHOT_TOPICS_PREFIX}${JSON.stringify([apiBaseUrl, userId])}`;
 }
 
 function validateThemeTopics(value: unknown): ThemeTopic[] | null {
@@ -380,10 +380,10 @@ function validateThemeTopics(value: unknown): ThemeTopic[] | null {
 }
 
 /** 保存済みのテーマ一覧を同期で読む。無い・壊れているときは null（フォルダなし）。 */
-export function readChannelSnapshotTopics(userId: string): ThemeTopic[] | null {
+export function readChannelSnapshotTopics(apiBaseUrl: string, userId: string): ThemeTopic[] | null {
   if (!userId) return null;
   try {
-    const raw = snapshotStorage.api.getItem(channelSnapshotTopicsKey(userId));
+    const raw = snapshotStorage.api.getItem(channelSnapshotTopicsKey(apiBaseUrl, userId));
     if (raw === null) return null;
     return validateThemeTopics(JSON.parse(raw) as unknown);
   } catch {
@@ -392,12 +392,19 @@ export function readChannelSnapshotTopics(userId: string): ThemeTopic[] | null {
 }
 
 /** 取得できたテーマ一覧を控えへ書く。書けなくても起動や同期は止めない。 */
-export function writeChannelSnapshotTopics(userId: string, topics: readonly ThemeTopic[]): void {
+export function writeChannelSnapshotTopics(
+  apiBaseUrl: string,
+  userId: string,
+  topics: readonly ThemeTopic[],
+): void {
   if (!userId) return;
   const valid = validateThemeTopics(topics);
   if (!valid) return;
   try {
-    snapshotStorage.api.setItem(channelSnapshotTopicsKey(userId), JSON.stringify(valid));
+    snapshotStorage.api.setItem(
+      channelSnapshotTopicsKey(apiBaseUrl, userId),
+      JSON.stringify(valid),
+    );
   } catch {
     // 表示専用の控え。書けなくてもフォルダなしで表示する。
   }

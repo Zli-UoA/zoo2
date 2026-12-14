@@ -99,8 +99,8 @@ export function StartupShell({ config: configProp }: { config?: AppConfig } = {}
     return normalizeChannelSnapshotRows(snapshotQuery.data ?? []);
   }, [collection, snapshotQuery.data, snapshotQuery.isLoadingError, snapshotQuery.isCrashed]);
   const snapshotTopics = useMemo(
-    () => (snapshotUserId ? readChannelSnapshotTopics(snapshotUserId) : null),
-    [snapshotUserId],
+    () => (snapshotUserId ? readChannelSnapshotTopics(config.apiBaseUrl, snapshotUserId) : null),
+    [config.apiBaseUrl, snapshotUserId],
   );
 
   return (

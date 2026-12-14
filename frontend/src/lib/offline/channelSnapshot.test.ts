@@ -393,24 +393,30 @@ describe("resolveChannelSnapshotUserId", () => {
 });
 
 describe("channel snapshot topics", () => {
-  it("round-trips the theme topics per user and clears them on logout", () => {
-    writeChannelSnapshotTopics("alice", [{ prefix: "dev-", name: "開発" }]);
-    expect(readChannelSnapshotTopics("alice")).toEqual([{ prefix: "dev-", name: "開発" }]);
-    expect(readChannelSnapshotTopics("bob")).toBeNull();
-    expect(window.localStorage.getItem(channelSnapshotTopicsKey("alice"))).toContain("dev-");
+  const API = "https://api.example.test";
+  it("round-trips the theme topics per workspace and user and clears them on logout", () => {
+    writeChannelSnapshotTopics(API, "alice", [{ prefix: "dev-", name: "開発" }]);
+    expect(readChannelSnapshotTopics(API, "alice")).toEqual([{ prefix: "dev-", name: "開発" }]);
+    // 接続先が違えば別の控えとして扱う。
+    expect(readChannelSnapshotTopics("https://other.example.test", "alice")).toBeNull();
+    expect(readChannelSnapshotTopics(API, "bob")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey(API, "alice"))).toContain("dev-");
 
     clearChannelSnapshotCaches();
 
-    expect(readChannelSnapshotTopics("alice")).toBeNull();
-    expect(window.localStorage.getItem(channelSnapshotTopicsKey("alice"))).toBeNull();
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey(API, "alice"))).toBeNull();
   });
 
   it("returns null for broken or empty-user topics", () => {
-    window.localStorage.setItem(channelSnapshotTopicsKey("alice"), "{broken");
-    expect(readChannelSnapshotTopics("alice")).toBeNull();
-    window.localStorage.setItem(channelSnapshotTopicsKey("alice"), JSON.stringify([{ prefix: 1 }]));
-    expect(readChannelSnapshotTopics("alice")).toBeNull();
-    expect(readChannelSnapshotTopics("")).toBeNull();
+    window.localStorage.setItem(channelSnapshotTopicsKey(API, "alice"), "{broken");
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    window.localStorage.setItem(
+      channelSnapshotTopicsKey(API, "alice"),
+      JSON.stringify([{ prefix: 1 }]),
+    );
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    expect(readChannelSnapshotTopics(API, "")).toBeNull();
   });
 });
 

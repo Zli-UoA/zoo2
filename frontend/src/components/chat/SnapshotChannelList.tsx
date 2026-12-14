@@ -19,6 +19,7 @@ export function SnapshotChannelList({
   rows,
   topics,
   activeChannelId,
+  unreadChannelIds,
   userId,
   apiBaseUrl,
   onOpen,
@@ -27,6 +28,8 @@ export function SnapshotChannelList({
   rows: ChannelSnapshotRow[];
   topics: readonly ThemeTopic[] | null;
   activeChannelId: string | null;
+  /** 折りたたみ中も未読行を残すための未読 ID。起動シェルでは渡さない。 */
+  unreadChannelIds?: ReadonlySet<string>;
   userId: string | null;
   apiBaseUrl: string;
   onOpen?: () => void;
@@ -79,6 +82,7 @@ export function SnapshotChannelList({
             <div
               className={cn(
                 "absolute inset-x-0 top-0 after:absolute after:inset-x-0 after:top-1/2 after:border-t after:border-border",
+                sidebarItemSizeClassName,
               )}
             />
           </div>
@@ -97,6 +101,7 @@ export function SnapshotChannelList({
             key={folderKey}
             title={entry.topic.name}
             triggerVariant="item"
+            unread={entry.channels.some((row) => unreadChannelIds?.has(row.channel_id))}
             defaultOpen={() => !userId || readStorageValue(folderKey) !== "collapsed"}
             onOpenChange={(open) => {
               if (userId) writeStorageValue(folderKey, open ? "expanded" : "collapsed");
@@ -106,7 +111,10 @@ export function SnapshotChannelList({
             {(open) => {
               const visibleChannels = open
                 ? entry.channels
-                : entry.channels.filter((row) => row.channel_id === activeChannelId);
+                : entry.channels.filter(
+                    (row) =>
+                      row.channel_id === activeChannelId || unreadChannelIds?.has(row.channel_id),
+                  );
               return (
                 <div className="flex flex-col gap-0.5">
                   {visibleChannels.map((row, index) =>

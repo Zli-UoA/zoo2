@@ -160,7 +160,7 @@ describe("StartupShell channel snapshot", () => {
       { channel_id: GENERAL, channel_name: "dev-general" },
       { channel_id: RANDOM, channel_name: "random" },
     ]);
-    writeChannelSnapshotTopics("user-a", [{ prefix: "dev-", name: "開発" }]);
+    writeChannelSnapshotTopics(config.apiBaseUrl, "user-a", [{ prefix: "dev-", name: "開発" }]);
     render(view());
 
     expect(await screen.findByRole("button", { name: "開発" }, { timeout: 10_000 })).toBeVisible();

@@ -151,14 +151,17 @@ export function ChannelSidebar({
     [currentUserId],
   );
   // 同期前の控え一覧も同期後と同じフォルダに分ける。テーマ一覧がまだ
-  // 届いていない間は、前回控えたテーマ一覧を使う。
-  const placeholderTopics = useMemo(
-    () => topics ?? (currentUserId ? readChannelSnapshotTopics(currentUserId) : null),
-    [topics, currentUserId],
+  // 届いていない間は、前回控えたテーマ一覧を使う（空配列の応答はそちらを優先する）。
+  const effectiveTopics = useMemo(
+    () =>
+      topics ??
+      (currentUserId ? readChannelSnapshotTopics(config.apiBaseUrl, currentUserId) : null),
+    [topics, currentUserId, config.apiBaseUrl],
   );
   useEffect(() => {
-    if (currentUserId && topics) writeChannelSnapshotTopics(currentUserId, topics);
-  }, [currentUserId, topics]);
+    if (currentUserId && topics)
+      writeChannelSnapshotTopics(config.apiBaseUrl, currentUserId, topics);
+  }, [config.apiBaseUrl, currentUserId, topics]);
   // 起動シェルの控えは、channels と channel_user の初回ネットワーク同期が
   // 両方終わってからだけ差分を反映する。保存済みの不完全な行で控えを消さない。
   const membershipsDemand = useMemo(
@@ -217,8 +220,8 @@ export function ChannelSidebar({
     snapshotSignature,
   ]);
   const entries = useMemo(
-    () => themeTopicFolders(sidebarChannels, topics ?? []),
-    [sidebarChannels, topics],
+    () => themeTopicFolders(sidebarChannels, effectiveTopics ?? []),
+    [sidebarChannels, effectiveTopics],
   );
   const folderIdPrefix = useId();
   const getChannelFolder = (channelId: string) => {
@@ -362,8 +365,9 @@ export function ChannelSidebar({
               placeholderRows.length > 0 ? (
                 <SnapshotChannelList
                   rows={placeholderRows}
-                  topics={placeholderTopics}
+                  topics={effectiveTopics}
                   activeChannelId={shell.selectedChannelId}
+                  unreadChannelIds={unreadChannelIds}
                   userId={currentUserId}
                   apiBaseUrl={config.apiBaseUrl}
                   onOpen={handleOpen}
