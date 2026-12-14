@@ -1158,7 +1158,14 @@
     },
     {
       "file": "src/components/chat/components/ComponentTree.stories.tsx",
-      "states": ["AllDisplay", "InteractiveWithoutApp", "Interactive", "ModalInputs", "Narrow"]
+      "states": [
+        "AllDisplay",
+        "InteractiveWithoutApp",
+        "Interactive",
+        "ModalInputs",
+        "Narrow",
+        "AppAttachment"
+      ]
     },
     {
       "file": "src/components/ui/media-preview.stories.tsx",
