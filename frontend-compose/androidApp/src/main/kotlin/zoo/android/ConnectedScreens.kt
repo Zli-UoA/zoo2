@@ -112,8 +112,8 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
-    val linkLists = rememberChannelLinkLists(session)
-    val channelLinks = rememberChannelLinks(session, linkLists, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
+    val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
+    val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
     LaunchedEffect(state, reconnects, env.online, env.visible) {
         if (env.online && env.visible) state.observeThemeTopics(reconnects)
@@ -1283,7 +1283,7 @@ internal fun ConnectedScreens(
                         if (channel == null || source == null || messages.none { it.id == id && it.canForward }) {
                             LaunchedEffect(id) { state.forwardingId = null }
                         } else key(session, channelId, id) {
-                            ForwardSheet(session, source, channel, channels, usersById, memberships,
+                            ForwardSheet(session, source, channel, channels, linkLists, memberships,
                                 dismiss = { state.forwardingId = null })
                         }
                     }

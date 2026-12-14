@@ -125,6 +125,27 @@ class ForwardedMessagesTest {
     }
 
     @Test
+    fun keepsRegisteredEmojiInForwardPreviewsAndResolvedCards() {
+        val base = "https://zoo.example"
+        val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!
+        val emojis = obj("猫" to obj("url" to "/api/emoji-images/cat"))
+        val content = "\$[ruby **星**:猫:ねこ]"
+        fun excerpt(row: zoo.Row, workspace: Map<String, String> = emptyMap()): String {
+            val info = zoo.resolveChannelLink(zoo.ChannelLinkTarget("room", "source"), channel, true,
+                zoo.LinkedMessageState(zoo.LinkedRow.Found(row)), false, zoo.EncryptionRecords.Loaded, emptyMap(),
+                customEmojis = { linkEmojiCodes(base, it, workspace) }, hidesContent = { false })
+            return assertIs<zoo.ChannelLinkInfo.Message>(info).message.excerpt
+        }
+        val source = obj("id" to "source", "content" to content, "display_data" to obj("emojis" to emojis))
+        val resolved = forwardRow(obj("id" to "source", "content" to content, "emojis" to emojis))
+        val withoutEmojis = forwardRow(obj("id" to "source", "content" to content))
+        assertEquals("星:猫:", excerpt(source))
+        assertEquals("星:猫:", excerpt(resolved))
+        assertEquals("星:猫:", excerpt(withoutEmojis, mapOf(":猫:" to "$base/api/emoji-images/cat")))
+        assertEquals("星", excerpt(withoutEmojis))
+    }
+
+    @Test
     fun forwardsOnlyTheLinkAndOptionalComment() {
         val url = "https://zoo.example/channels/room?thread=root&message=reply"
         val reply = obj("id" to "reply", "parent_id" to "root", "content" to "original")

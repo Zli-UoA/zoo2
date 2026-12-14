@@ -42,7 +42,7 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
 
 @Composable
 internal fun ForwardSheet(
-    session: Session, source: Row, channel: Row, channels: List<Row>, users: Map<String, Row>,
+    session: Session, source: Row, channel: Row, channels: List<Row>, lists: ChannelLinkLists,
     memberships: List<Row>, dismiss: () -> Unit,
 ) {
     val config = session.config
@@ -50,7 +50,8 @@ internal fun ForwardSheet(
     val list = remember { ShareDestinationListState() }
     val scope = rememberCoroutineScope()
     val from = channel.text("id")
-    val preview = forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, users)
+    val users = lists.users.value
+    val preview = forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, lists)
     val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
     val encrypted = remember(session, channels, ciphertext, records) {

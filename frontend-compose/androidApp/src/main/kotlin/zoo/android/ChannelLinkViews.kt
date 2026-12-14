@@ -27,16 +27,20 @@ import zoo.resolveChannelLink
 import zoo.text
 
 @Composable
-internal fun rememberChannelLinkLists(session: Session): ChannelLinkLists {
+internal fun rememberChannelLinkLists(
+    session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
+): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
     val channels = session.repo.channels.rows.collectAsState()
     val synchronized = session.repo.channels.synchronizedRows.collectAsState()
     val users = session.repo.users.rows.collectAsState()
-    return remember(channels, synchronized, users) {
+    return remember(channels, synchronized, users, workspaceEmojis, onEmojiDemand) {
         ChannelLinkLists(
             channels = derivedStateOf { channels.value.associateBy { it.text("id") } },
             synchronized = derivedStateOf { synchronized.value != null },
             users = derivedStateOf { users.value.associateBy { it.text("id") } },
+            workspaceEmojis = workspaceEmojis,
+            onEmojiDemand = onEmojiDemand,
         )
     }
 }
@@ -44,13 +48,12 @@ internal fun rememberChannelLinkLists(session: Session): ChannelLinkLists {
 /** 本文のアプリ内リンクを、行き先の状態を購読して表示する [ChannelLinkProvider]。 */
 @Composable
 internal fun rememberChannelLinks(
-    session: Session, lists: ChannelLinkLists, workspaceEmojis: () -> Map<String, String>,
-    onEmojiDemand: (Boolean) -> Unit, open: (ChannelLinkTarget, String?) -> Unit,
+    session: Session, lists: ChannelLinkLists, open: (ChannelLinkTarget, String?) -> Unit,
 ): ChannelLinkProvider {
-    return remember(session, lists, workspaceEmojis, onEmojiDemand, open) {
+    return remember(session, lists, open) {
         ChannelLinkProvider(
             target = { url -> parseChannelLink(url, session.config.apiBaseUrl) },
-            view = { target -> channelLinkState(session, lists, target, workspaceEmojis, onEmojiDemand) },
+            view = { target -> channelLinkState(session, lists, target) },
             open = open,
         )
     }
@@ -61,12 +64,13 @@ internal class ChannelLinkLists(
     /** 一覧の初回同期（保存した控えではなく、サーバーから）が終わったか。終わるまで「見られない」と決めない。 */
     val synchronized: State<Boolean>,
     val users: State<Map<String, Row>>,
+    val workspaceEmojis: () -> Map<String, String>,
+    val onEmojiDemand: (Boolean) -> Unit,
 )
 
 @Composable
 private fun channelLinkState(
     session: Session, lists: ChannelLinkLists, target: ChannelLinkTarget,
-    workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
 ): ChannelLinkView {
     val row = lists.channels.value[target.channelId]
     val channel = remember(row, target.channelId) { linkedChannel(listOfNotNull(row), target.channelId) }
@@ -80,6 +84,18 @@ private fun channelLinkState(
         if (messageId == null) LinkedMessageState() else session.repo.linkedMessages.peek(target.channelId, messageId)
     }
     val message by updates.collectAsState(initial)
+    return resolvedChannelLinkView(session, lists, target, channel, message)
+}
+
+/** 通常の行は display_data.emojis、一括解決した転送は行直下の emojis を使う。 */
+internal fun linkEmojiCodes(base: String, row: Row, workspace: Map<String, String>): Set<String> =
+    timelineBodyEmojis(base, row, row, row.text("content"), isPost = false, workspace = workspace).keys
+
+@Composable
+internal fun resolvedChannelLinkView(
+    session: Session, lists: ChannelLinkLists, target: ChannelLinkTarget,
+    channel: LinkedChannel?, message: LinkedMessageState,
+): ChannelLinkView {
     val records by remember(session) { session.encryptionRecords() }
         .collectAsState(remember(session) { session.currentEncryptionRecords })
     var needsWorkspaceEmoji = false
@@ -88,24 +104,21 @@ private fun channelLinkState(
         recorded = channel != null && session.isEncryptedChannel(channel.id), records = records,
         users = lists.users.value,
         customEmojis = { linked ->
-            val body = linked.text("content")
-            val workspace = workspaceEmojis()
-            val codes = timelineBodyEmojis(session.config.apiBaseUrl, linked, linked, body,
-                isPost = false, workspace = workspace).keys
+            val workspace = lists.workspaceEmojis()
+            val codes = linkEmojiCodes(session.config.apiBaseUrl, linked, workspace)
             if (!session.workspaceEmojiCatalogIsFresh()) {
                 val attachedCodes = if (workspace.isEmpty()) codes else
-                    timelineBodyEmojis(session.config.apiBaseUrl, linked, linked, body,
-                        isPost = false, workspace = emptyMap()).keys
-                needsWorkspaceEmoji = messageExcerptNeedsWorkspaceEmoji(body, attachedCodes)
+                    linkEmojiCodes(session.config.apiBaseUrl, linked, emptyMap())
+                needsWorkspaceEmoji = messageExcerptNeedsWorkspaceEmoji(linked.text("content"), attachedCodes)
             }
             codes
         },
         hidesContent = ::isAppMessage,
     )
     if (info is ChannelLinkInfo.Message && needsWorkspaceEmoji) {
-        DisposableEffect(onEmojiDemand, target) {
-            onEmojiDemand(true)
-            onDispose { onEmojiDemand(false) }
+        DisposableEffect(lists.onEmojiDemand, target) {
+            lists.onEmojiDemand(true)
+            onDispose { lists.onEmojiDemand(false) }
         }
     }
     return channelLinkView(session, info)

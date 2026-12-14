@@ -163,7 +163,7 @@ internal fun rememberForwardedMessages(
                 val channel = linkedChannel(listOfNotNull(lists.channels.value[channelId]), channelId)
                 if (channel == null) ForwardNotice(session.t(if (lists.synchronized.value) "channelLink.messageUnavailable" else "channelLink.loading"), colors)
                 else {
-                    val view = forwardMessageView(session, forwardRow(row), channel, lists.users.value)
+                    val view = forwardMessageView(session, forwardRow(row), channel, lists)
                     ChannelLinkCardContent(view, colors, menu = menu) {
                         if (menu != null) open(ChannelLinkTarget(channel.id, row.text("id")), row.text("parent_id").ifBlank { null })
                     }
@@ -183,13 +183,10 @@ internal fun forwardRow(row: Row): Row {
 }
 
 @Composable
-internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, users: Map<String, Row>): ChannelLinkView {
-    val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, lists: ChannelLinkLists): ChannelLinkView {
     val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
-    val info = resolveChannelLink(
-        ChannelLinkTarget(channel.id, row.text("id")), channel, true,
+    return resolvedChannelLinkView(
+        session, lists, ChannelLinkTarget(channel.id, row.text("id")), channel,
         LinkedMessageState(LinkedRow.Found(row), hasCiphertext = channel.id in ciphertext),
-        session.isEncryptedChannel(channel.id), records, users, hidesContent = ::isAppMessage,
     )
-    return channelLinkView(session, info)
 }
