@@ -4,6 +4,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { StoryShell } from "../../../../.storybook/shell";
+import { EncryptionCheckProvider } from "../../../../.storybook/encryption-check";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
 import { ForwardMessageDialog, type ForwardDestination } from "./ForwardMessageDialog";
 
@@ -108,6 +109,28 @@ export const CiphertextDestination: Story = {
     const dialog = within(await screen.findByRole("dialog"));
     await expect(await dialog.findByRole("alert")).toHaveTextContent("平文では送信しません");
     await expect(dialog.queryByRole("option", { name: "locked" })).toBeNull();
+    await expect(dialog.getByRole("button", { name: "転送する" })).toBeDisabled();
+  }),
+};
+
+async function checkDestination(channelId: string) {
+  if (channelId === "ch-dev") throw new globalThis.Error("store unavailable");
+  return false;
+}
+
+export const EncryptionCheckFailed: Story = {
+  args: SelectedDestination.args,
+  decorators: [
+    (Story) => (
+      <EncryptionCheckProvider check={checkDestination}>
+        <Story />
+      </EncryptionCheckProvider>
+    ),
+  ],
+  play: playForImplementation(async () => {
+    const dialog = within(await screen.findByRole("dialog"));
+    await expect(await dialog.findByText("暗号化の状態を読み込めませんでした。")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "再試行" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "転送する" })).toBeDisabled();
   }),
 };

@@ -550,6 +550,7 @@
         "Default",
         "SelectedDestination",
         "CiphertextDestination",
+        "EncryptionCheckFailed",
         "ForwardReply",
         "SearchEmpty",
         "NoDestinations",

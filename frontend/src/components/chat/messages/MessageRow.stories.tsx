@@ -10,7 +10,7 @@ import { reactionUserLabel } from "../../../lib/emoji/reactions";
 import { createI18n } from "../../../lib/i18n";
 import { isLocale } from "../../../lib/i18n/locale";
 import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
-import { E2eeContext, useE2ee } from "../../../lib/e2ee/e2ee-context";
+import { EncryptionCheckProvider } from "../../../../.storybook/encryption-check";
 import {
   EncryptedChannelContext,
   MentionUserNamesContext,
@@ -1068,26 +1068,20 @@ export const ForwardedMessage = {
   }),
 } satisfies Story;
 
-const unavailableCryptoStore = {
-  request: async () => {
-    throw new Error("store unavailable");
-  },
-  terminate() {},
-};
+async function unavailableCryptoStore(): Promise<boolean> {
+  throw new Error("store unavailable");
+}
 
 export const ForwardedEncryptionCheckFailed: Story = {
   parameters: { a11y: { test: "error" } },
   args: ForwardedMessage.args,
   decorators: [
     ...ForwardedMessage.decorators,
-    function FailedCheck(Story) {
-      const context = useE2ee();
-      return (
-        <E2eeContext.Provider value={{ ...context, worker: unavailableCryptoStore }}>
-          <Story />
-        </E2eeContext.Provider>
-      );
-    },
+    (Story) => (
+      <EncryptionCheckProvider check={unavailableCryptoStore}>
+        <Story />
+      </EncryptionCheckProvider>
+    ),
   ],
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);

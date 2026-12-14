@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createStoryCollections, storyMessages } from "../../../../.storybook/fixtures";
+import { EncryptionCheckProvider } from "../../../../.storybook/encryption-check";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
 import {
   ENCRYPTED_CHANNEL_STORAGE_PREFIX,
@@ -393,6 +394,64 @@ describe("ForwardMessageDialog", () => {
     expect(open).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "retries a failed destination check without losing the comment (encrypted=%s)",
+    async (encrypted) => {
+      const onSubmit = vi.fn();
+      let finish!: (known: boolean) => void;
+      const retry = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      const checkDestination = vi
+        .fn<() => Promise<boolean>>()
+        .mockRejectedValueOnce(new Error("store unavailable"))
+        .mockReturnValue(retry);
+      render(
+        <LocaleProvider>
+          <EncryptionCheckProvider
+            check={(id) => (id === "ch-priv" ? checkDestination() : Promise.resolve(false))}
+          >
+            <ForwardMessageDialog
+              open
+              onOpenChange={() => {}}
+              source={SOURCE}
+              destinations={destinations}
+              onSubmit={onSubmit}
+            />
+          </EncryptionCheckProvider>
+        </LocaleProvider>,
+      );
+      const comment = screen.getByRole("textbox", { name: "コメント" });
+      await userEvent.type(comment, "確認お願いします");
+      await userEvent.click(screen.getByRole("option", { name: "secret-team" }));
+      const submit = screen.getByRole("button", { name: "転送する" });
+      await screen.findByText("暗号化の状態を読み込めませんでした。");
+      expect(submit).toBeDisabled();
+      await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+      await screen.findByText("このチャンネルの暗号化を確かめています…");
+      expect(checkDestination).toHaveBeenCalledTimes(2);
+      expect(comment).toHaveValue("確認お願いします");
+      expect(submit).toBeDisabled();
+      expect(onSubmit).not.toHaveBeenCalled();
+
+      finish(encrypted);
+      if (encrypted) {
+        await waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toContain("平文では送信しません"),
+        );
+        expect(submit).toBeDisabled();
+        expect(onSubmit).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(submit).toBeEnabled());
+        await userEvent.click(submit);
+        expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+          "ch-priv",
+          window.location.origin + "/channels/ch-pub?message=msg-1\n確認お願いします",
+        );
+      }
+    },
+  );
 
   it("blocks sending a plain link to a previously encrypted destination", async () => {
     localStorage.setItem(ENCRYPTED_CHANNEL_STORAGE_PREFIX + "ch-priv", "1");

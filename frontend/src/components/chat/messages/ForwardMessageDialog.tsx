@@ -438,7 +438,22 @@ export function ForwardMessageDialog({
             </p>
           ) : null}
 
-          {issue ? (
+          {destination.encryptionCheckFailed ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive"
+            >
+              <span>{t("e2ee.errors.loadFailed")}</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={destination.retryEncryptionCheck}
+              >
+                {t("offline.retry")}
+              </Button>
+            </div>
+          ) : issue ? (
             <p role="alert" className="text-xs text-destructive">
               {issue}
             </p>
