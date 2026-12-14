@@ -501,6 +501,8 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
   expect(screen.getByText("NSFW")).toBeTruthy();
   expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
+  // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
+  expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();
 
   // channels が終わっても memberships の同期が終わるまでは維持する。
   rerender(view(false));

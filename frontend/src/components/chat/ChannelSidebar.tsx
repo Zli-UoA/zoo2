@@ -160,6 +160,7 @@ export function ChannelSidebar({
   // 取得中はピン節だけを隠すため、通常の一覧表示を遅らせない。
   // ただし参加行がまだ無く初回同期が終わっていない間は、空表示を確定せず
   // 前回の控えを維持する（`networkTimeoutMs: 0` で `isLoading` が先に落ちるため）。
+  // この条件は通常チャンネルの表示だけに使う。DM 節には従来の `channelsLoading` を渡す。
   const sidebarLoading =
     channelsLoading ||
     (!sidebarError &&
@@ -459,7 +460,7 @@ export function ChannelSidebar({
           memberships={membershipsQuery.data ?? []}
           users={usersQuery.data ?? []}
           currentUserId={currentUserId}
-          loading={sidebarLoading || usersQuery.isLoading}
+          loading={channelsLoading || usersQuery.isLoading}
           error={error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed}
           usersError={usersQuery.isLoadingError || usersQuery.isCrashed}
           activeChannelId={shell.selectedChannelId}

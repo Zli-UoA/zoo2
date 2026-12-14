@@ -16,15 +16,19 @@ import type { ChannelRow } from "../electric/types";
  * 権威データは Electric + OPFS の `channels` / `channel_user` のまま。
  * この控えは表示専用のヒントで、権限判定・書き込み・未読の判定には使わない。
  * 既存コレクションには相乗りせず、localStorage の独立したコレクションに
- * `zoo.channel-snapshot.v1:<userId>` のユーザー別キーで1方向にミラーする。
+ * `zoo.channel-snapshot.v2:<userId>` のユーザー別キーで1方向にミラーする。
+ *
+ * v2 は NSFW の区分を含む形式。v1 には区分が無く、NSFW チャンネルを
+ * 警告なしで開けるため表示対象にしない（ログアウト時は両方のキーを消す）。
  */
-export const CHANNEL_SNAPSHOT_PREFIX = "zoo.channel-snapshot.v1:";
+export const CHANNEL_SNAPSHOT_PREFIX = "zoo.channel-snapshot.v2:";
+const LEGACY_CHANNEL_SNAPSHOT_PREFIX = "zoo.channel-snapshot.v1:";
 export const CHANNEL_SNAPSHOT_LIMIT = 300;
 
 export interface ChannelSnapshotRow {
   channel_id: string;
   channel_name: string;
-  /** NSFW の印。古い控えには無いため未設定は false として扱う。 */
+  /** NSFW の印。v2 では true のときだけ保存し、未設定は false として扱う。 */
   is_nsfw?: boolean;
 }
 
@@ -279,6 +283,8 @@ export function getChannelSnapshotCollection(userId: string): ChannelSnapshotCol
   if (existing) return existing;
   try {
     const key = channelSnapshotKey(userId);
+    // 旧形式（v1）は NSFW の区分が分からないため表示せず、そのまま消す。
+    snapshotStorage.api.removeItem(`${LEGACY_CHANNEL_SNAPSHOT_PREFIX}${userId}`);
     if (!isChannelSnapshotStorageValid(snapshotStorage.api.getItem(key))) {
       snapshotStorage.api.removeItem(key);
     }
@@ -392,6 +398,7 @@ export function clearChannelSnapshotCaches(): void {
     }
   }
   snapshotStorage.removeByPrefix(CHANNEL_SNAPSHOT_PREFIX);
+  snapshotStorage.removeByPrefix(LEGACY_CHANNEL_SNAPSHOT_PREFIX);
   for (const collection of collections) {
     try {
       void collection.cleanup().catch(() => {});

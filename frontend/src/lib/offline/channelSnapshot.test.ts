@@ -65,8 +65,8 @@ beforeEach(() => {
 
 describe("channel snapshot keys", () => {
   it("uses a versioned per-user key and collection id", () => {
-    expect(channelSnapshotKey("alice")).toBe("zoo.channel-snapshot.v1:alice");
-    expect(channelSnapshotCollectionId("alice")).toBe("zoo.channel-snapshot.v1:alice");
+    expect(channelSnapshotKey("alice")).toBe("zoo.channel-snapshot.v2:alice");
+    expect(channelSnapshotCollectionId("alice")).toBe("zoo.channel-snapshot.v2:alice");
     expect(channelSnapshotKey("bob")).not.toBe(channelSnapshotKey("alice"));
     expect(channelSnapshotCollectionId("bob")).not.toBe(channelSnapshotCollectionId("alice"));
   });
@@ -244,6 +244,21 @@ describe("channel snapshot storage", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("does not show legacy v1 rows whose NSFW flag is unknown", () => {
+    const legacyKey = "zoo.channel-snapshot.v1:alice";
+    window.localStorage.setItem(
+      legacyKey,
+      JSON.stringify({
+        [`s:${GENERAL}`]: {
+          versionKey: "v1",
+          data: { channel_id: GENERAL, channel_name: "general" },
+        },
+      }),
+    );
+    expect(readChannelSnapshotRows("alice")).toEqual([]);
+    expect(window.localStorage.getItem(legacyKey)).toBeNull();
   });
 
   it("falls back to an empty snapshot when the stored JSON is broken", () => {

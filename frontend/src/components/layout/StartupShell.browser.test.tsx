@@ -88,6 +88,9 @@ function view() {
 beforeEach(async () => {
   clearChannelSnapshotCaches();
   window.localStorage.clear();
+  // clear で消えるロケールを戻す（ブラウザーの言語が en の CI では
+  // 日本語のラベルが見つからなくなる）。
+  window.localStorage.setItem("zoo-locale", "ja");
   fixture.listeners.clear();
   fixture.pathname = "/";
   fixture.channelId = null;
