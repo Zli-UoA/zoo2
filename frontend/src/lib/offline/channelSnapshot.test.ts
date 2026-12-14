@@ -8,6 +8,7 @@ import {
   buildChannelSnapshotRows,
   channelSnapshotCollectionId,
   channelSnapshotKey,
+  channelSnapshotTopicsKey,
   clearChannelSnapshotCaches,
   diffChannelSnapshotRows,
   getChannelSnapshotCollection,
@@ -15,8 +16,10 @@ import {
   mirrorChannelSnapshot,
   normalizeChannelSnapshotRows,
   readChannelSnapshotRows,
+  readChannelSnapshotTopics,
   resolveChannelSnapshotUserId,
   validateChannelSnapshotRow,
+  writeChannelSnapshotTopics,
   type ChannelSnapshotCollection,
 } from "./channelSnapshot";
 
@@ -386,6 +389,34 @@ describe("resolveChannelSnapshotUserId", () => {
     expect(resolveChannelSnapshotUserId({ currentUserId: null, isLoading: true })).toBeNull();
     // 検証中に別ユーザーへ切り替わっても、解決前は新しい控えを出さない。
     expect(resolveChannelSnapshotUserId({ currentUserId: "bob", isLoading: true })).toBeNull();
+  });
+});
+
+describe("channel snapshot topics", () => {
+  const API = "https://api.example.test";
+  it("round-trips the theme topics per workspace and user and clears them on logout", () => {
+    writeChannelSnapshotTopics(API, "alice", [{ prefix: "dev-", name: "開発" }]);
+    expect(readChannelSnapshotTopics(API, "alice")).toEqual([{ prefix: "dev-", name: "開発" }]);
+    // 接続先が違えば別の控えとして扱う。
+    expect(readChannelSnapshotTopics("https://other.example.test", "alice")).toBeNull();
+    expect(readChannelSnapshotTopics(API, "bob")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey(API, "alice"))).toContain("dev-");
+
+    clearChannelSnapshotCaches();
+
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey(API, "alice"))).toBeNull();
+  });
+
+  it("returns null for broken or empty-user topics", () => {
+    window.localStorage.setItem(channelSnapshotTopicsKey(API, "alice"), "{broken");
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    window.localStorage.setItem(
+      channelSnapshotTopicsKey(API, "alice"),
+      JSON.stringify([{ prefix: 1 }]),
+    );
+    expect(readChannelSnapshotTopics(API, "alice")).toBeNull();
+    expect(readChannelSnapshotTopics(API, "")).toBeNull();
   });
 });
 

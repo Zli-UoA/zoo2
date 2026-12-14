@@ -8,6 +8,7 @@ import {
   channelSnapshotKey,
   clearChannelSnapshotCaches,
   mirrorChannelSnapshot,
+  writeChannelSnapshotTopics,
 } from "../../lib/offline/channelSnapshot";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { StartupShell } from "./StartupShell";
@@ -151,6 +152,20 @@ describe("StartupShell channel snapshot", () => {
     expect(general.querySelector("svg.lucide-hash")).toBeNull();
     const random = await screen.findByRole("link", { name: /random/ }, { timeout: 10_000 });
     expect(random.querySelector("svg.lucide-lock-keyhole")).not.toBeNull();
+  });
+
+  it("groups snapshot rows into topic folders like the real list", async () => {
+    clearChannelSnapshotCaches();
+    await mirrorChannelSnapshot("user-a", [
+      { channel_id: GENERAL, channel_name: "dev-general" },
+      { channel_id: RANDOM, channel_name: "random" },
+    ]);
+    writeChannelSnapshotTopics(config.apiBaseUrl, "user-a", [{ prefix: "dev-", name: "開発" }]);
+    render(view());
+
+    expect(await screen.findByRole("button", { name: "開発" }, { timeout: 10_000 })).toBeVisible();
+    expect(await screen.findByRole("link", { name: /dev-general/ })).toBeVisible();
+    expect(screen.getByRole("link", { name: /random/ })).toBeVisible();
   });
 
   it("collapses the snapshot list from its section heading like the real sidebar", async () => {

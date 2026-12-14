@@ -11,6 +11,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import {
+  createStoryConfig,
   DEFAULT_CURRENT_USER_ID,
   storyChannels,
   storyCollections,
@@ -19,6 +20,7 @@ import {
 import {
   clearChannelSnapshotCaches,
   mirrorChannelSnapshot,
+  writeChannelSnapshotTopics,
 } from "../../lib/offline/channelSnapshot";
 import { ChannelScreen } from "../chat/ChannelScreen";
 import { NotificationsScreen } from "../chat/NotificationsScreen";
@@ -97,6 +99,9 @@ export const StartupSnapshot: Story = {
       { channel_id: storyChannels[0]!.id, channel_name: storyChannels[0]!.channel_name },
       { channel_id: storyChannels[1]!.id, channel_name: storyChannels[1]!.channel_name },
     ]);
+    writeChannelSnapshotTopics(createStoryConfig().apiBaseUrl, DEFAULT_CURRENT_USER_ID, [
+      { prefix: "des", name: "デザイン" },
+    ]);
     return () => {
       clearChannelSnapshotCaches();
     };
@@ -108,6 +113,7 @@ export const StartupSnapshot: Story = {
     await expect(general).toHaveAttribute("href", `/channels/${storyChannels[0]!.id}`);
     await expect(general).toHaveAttribute("aria-current", "page");
     await expect(within(nav).getByRole("link", { name: "design" })).toBeVisible();
+    await expect(within(nav).getByRole("button", { name: "デザイン" })).toBeVisible();
   }),
 };
 

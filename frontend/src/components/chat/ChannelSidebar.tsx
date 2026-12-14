@@ -1,15 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import {
-  FolderIcon,
-  HashIcon,
-  LockIcon,
-  LockKeyholeIcon,
-  PlusIcon,
-  SearchIcon,
-} from "lucide-react";
+import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
@@ -25,6 +17,8 @@ import {
   buildChannelSnapshotRows,
   mirrorChannelSnapshot,
   readChannelSnapshotRows,
+  readChannelSnapshotTopics,
+  writeChannelSnapshotTopics,
 } from "../../lib/offline/channelSnapshot";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
@@ -45,7 +39,7 @@ import { DmSection } from "./DmSection";
 import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { PinnedSection } from "./PinnedSection";
-import { sidebarItemClassName } from "../ui/sidebar-row-styles";
+import { SnapshotChannelList } from "./SnapshotChannelList";
 import { themeTopicFolders, themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
@@ -156,6 +150,18 @@ export function ChannelSidebar({
     () => (currentUserId ? readChannelSnapshotRows(currentUserId) : []),
     [currentUserId],
   );
+  // 同期前の控え一覧も同期後と同じフォルダに分ける。テーマ一覧がまだ
+  // 届いていない間は、前回控えたテーマ一覧を使う（空配列の応答はそちらを優先する）。
+  const effectiveTopics = useMemo(
+    () =>
+      topics ??
+      (currentUserId ? readChannelSnapshotTopics(config.apiBaseUrl, currentUserId) : null),
+    [topics, currentUserId, config.apiBaseUrl],
+  );
+  useEffect(() => {
+    if (currentUserId && topics)
+      writeChannelSnapshotTopics(config.apiBaseUrl, currentUserId, topics);
+  }, [config.apiBaseUrl, currentUserId, topics]);
   // 起動シェルの控えは、channels と channel_user の初回ネットワーク同期が
   // 両方終わってからだけ差分を反映する。保存済みの不完全な行で控えを消さない。
   const membershipsDemand = useMemo(
@@ -214,8 +220,8 @@ export function ChannelSidebar({
     snapshotSignature,
   ]);
   const entries = useMemo(
-    () => themeTopicFolders(sidebarChannels, topics ?? []),
-    [sidebarChannels, topics],
+    () => themeTopicFolders(sidebarChannels, effectiveTopics ?? []),
+    [sidebarChannels, effectiveTopics],
   );
   const folderIdPrefix = useId();
   const getChannelFolder = (channelId: string) => {
@@ -357,41 +363,26 @@ export function ChannelSidebar({
           <div className="flex flex-col gap-0.5 px-2 pb-2">
             {sidebarLoading ? (
               placeholderRows.length > 0 ? (
-                placeholderRows.map((row) => {
-                  const active = shell.selectedChannelId === row.channel_id;
-                  return (
-                    <div key={row.channel_id}>
-                      <Link
-                        to="/channels/$channelId"
-                        params={{ channelId: row.channel_id }}
-                        aria-current={active ? "page" : undefined}
-                        className={sidebarItemClassName(active, false)}
-                        onClick={handleOpen}
-                      >
-                        {row.encrypted ? (
-                          <span role="img" aria-label={t("e2ee.badge")} title={t("e2ee.badge")}>
-                            <LockKeyholeIcon className="size-4 shrink-0" aria-hidden="true" />
-                          </span>
-                        ) : row.is_private ? (
-                          <LockIcon className="size-4 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-                        )}
-                        <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
-                        {row.is_nsfw ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
-                        ) : null}
-                      </Link>
-                      <ChannelThreadItems
-                        channel={{ id: row.channel_id } as ChannelRow}
-                        threads={threadIndex.threads}
-                        onObserveThread={threadIndex.observeThread}
-                        selectedThreadId={active ? shell.threadRootId : null}
-                        onOpen={handleOpen}
-                      />
-                    </div>
-                  );
-                })
+                <SnapshotChannelList
+                  rows={placeholderRows}
+                  topics={effectiveTopics}
+                  activeChannelId={shell.selectedChannelId}
+                  unreadChannelIds={unreadChannelIds}
+                  userId={currentUserId}
+                  apiBaseUrl={config.apiBaseUrl}
+                  onOpen={handleOpen}
+                  renderThreads={(row) => (
+                    <ChannelThreadItems
+                      channel={{ id: row.channel_id } as ChannelRow}
+                      threads={threadIndex.threads}
+                      onObserveThread={threadIndex.observeThread}
+                      selectedThreadId={
+                        shell.selectedChannelId === row.channel_id ? shell.threadRootId : null
+                      }
+                      onOpen={handleOpen}
+                    />
+                  )}
+                />
               ) : (
                 SKELETON_ROWS.map((row) => (
                   <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />

@@ -18,7 +18,7 @@ beforeEach(() => {
   try {
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
       const key = localStorage.key(index);
-      if (key?.startsWith("zoo.channel-pins.v1:") || key?.startsWith("zoo.channel-snapshot.")) {
+      if (key?.startsWith("zoo.channel-pins.v1:") || key?.startsWith("zoo.channel-snapshot")) {
         localStorage.removeItem(key);
       }
     }
