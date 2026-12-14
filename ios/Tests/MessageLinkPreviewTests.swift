@@ -654,6 +654,19 @@ struct MessageLinkPreviewTests {
         #expect(requests.withLock { $0 } == 2)
     }
 
+    @Test("数字だけの投稿IDと親IDはWebの引用符の有無にかかわらず桁を保つ", arguments: ["", "%22"])
+    func numericIDs(quote: String) throws {
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let message = "12345678901234567890123456789012"
+        let thread = "01234567890123456789012345678901"
+        let base = "https://zoo.test/channels/\(channel)"
+        let url = try #require(URL(string: "\(base)?thread=\(quote)\(thread)\(quote)&message=\(quote)\(message)\(quote)"))
+        let expected = MessageLink.Target(channelID: channel, messageID: message, threadID: thread)
+        #expect(MessageLink.target(url, serverURL: "https://zoo.test") == expected)
+        let malformed = try #require(URL(string: "\(base)?message=%22\(message)"))
+        #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
+    }
+
     @Test("異なる表記のUUIDをそのまま移動先に渡し、不正な投稿指定を拒む", arguments: [
         "22222222222242228222222222222222", "urn:uuid:22222222-2222-4222-8222-222222222222",
         "{22222222-2222-4222-8222-222222222222}", "URN:UUID:22222222-2222-4222-8222-222222222222"

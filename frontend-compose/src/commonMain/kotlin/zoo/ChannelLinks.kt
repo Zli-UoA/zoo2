@@ -27,6 +27,10 @@ private val messageIdPattern = Regex(
  */
 fun isMessageId(value: String): Boolean = messageIdPattern.matches(value)
 
+// Web のルーターが数値に見える ID を JSON 文字列として保存したリンクも読み取る。
+private fun Url.messageParameter(name: String): String? =
+    parameters[name]?.takeIf { it.isNotEmpty() }?.removeSurrounding("\"")
+
 /**
  * [url] が、接続先（[appBaseUrl]）と同じ origin の `/channels/<ID>` なら行き先を返す（Web の `parseChannelLink`）。
  * 別の origin、別のパス、ユーザー情報の付いた URL は `null`（外部のリンクとして扱う）。
@@ -37,8 +41,8 @@ fun parseChannelLink(url: String, appBaseUrl: String): ChannelLinkTarget? {
     return try {
         ChannelLinkTarget(
             channelId = match.groupValues[1].decodeURLPart(),
-            messageId = link.parameters["message"]?.takeIf { it.isNotEmpty() },
-            threadId = link.parameters["thread"]?.takeIf { it.isNotEmpty() },
+            messageId = link.messageParameter("message"),
+            threadId = link.messageParameter("thread"),
         )
     } catch (_: Exception) {
         null
@@ -81,7 +85,7 @@ fun channelLinkDestination(target: ChannelLinkTarget, thread: String?, open: Lon
 /** パスの `?thread=`（アプリ内のリンクで開くスレッド）。なければ `null`。 */
 fun linkedThread(path: String): String? =
     if (!path.startsWith("/channels/")) null
-    else Url("https://zoo.invalid$path").parameters["thread"]?.takeIf { it.isNotEmpty() }
+    else Url("https://zoo.invalid$path").messageParameter("thread")
 
 /** 1 つの本文から取得するリンク先のメッセージの数。他の人が書いた 1 件の投稿で、購読や要求が増え続けないようにする。 */
 const val LINK_FETCH_LIMIT = 3

@@ -77,6 +77,17 @@ class ChannelLinksTest {
     }
 
     @Test
+    fun numericMessageIdsKeepTheirDigitsWithOrWithoutWebQuotes() {
+        val message = "12345678901234567890123456789012"
+        val thread = "01234567890123456789012345678901"
+        for (quote in listOf("", "%22")) {
+            val path = "/channels/c?thread=$quote$thread$quote&message=$quote$message$quote"
+            assertEquals(ChannelLinkTarget("c", message, thread), parseChannelLink("https://zoo.test$path", app))
+            assertEquals(thread, linkedThread(path))
+        }
+    }
+
+    @Test
     fun threadOnlyLinksPointAtTheParent() {
         assertEquals("m1", ChannelLinkTarget("c", threadId = "m1").linkedMessageId)
         assertEquals("m2", ChannelLinkTarget("c", messageId = "m2", threadId = "m1").linkedMessageId)
