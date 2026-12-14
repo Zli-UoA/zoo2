@@ -875,6 +875,65 @@ describe("a reply that the server refuses until the thread is joined", () => {
 });
 
 describe("forwarding retry idempotency", () => {
+  it.each([false, true])(
+    "blocks forwarding during saved-page checks and retries in chat and thread (DM=%s)",
+    async (dm) => {
+      const channelId = dm ? "dm-alice-bob" : "general";
+      fixture.feed = [{ ...fixture.root, channel_id: channelId }];
+      fixture.rootRows = fixture.feed;
+      const report = dm ? undefined : vi.fn();
+      const retry = dm ? undefined : vi.fn();
+      const chat = (nonce = 0) => (
+        <LocaleProvider>
+          <MessagePane
+            channelId={channelId}
+            isMember
+            ciphertextCheckNonce={nonce}
+            onCiphertextStateChange={report}
+            onRetryNotesEncryptionCheck={fixture.feedCacheCheck.failed ? retry : undefined}
+          />
+        </LocaleProvider>
+      );
+      const expectForward = (enabled: boolean) => {
+        expect(!!screen.queryByRole("button", { name: "Forward old-root" })).toBe(enabled);
+        expect(screen.getByTestId("thread-pane-mock").dataset.canForward).toBe(String(enabled));
+      };
+      const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
+      localStorage.setItem(LOCALE_STORAGE_KEY, "ja");
+      try {
+        fixture.feedCacheCheck.checking = true;
+        const { rerender } = render(chat());
+        expectForward(false);
+        fixture.feedCacheCheck.failed = true;
+        rerender(chat());
+        expectForward(false);
+        await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+        if (retry) expect(retry).toHaveBeenCalledOnce();
+        fixture.feedCacheCheck.failed = false;
+        const nonce = dm ? 0 : 1;
+        rerender(chat(nonce));
+        expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith(channelId, {
+          enabled: true,
+          retryNonce: 1,
+        });
+        expectForward(false);
+        fixture.feedCacheCheck.checking = false;
+        rerender(chat(nonce));
+        expectForward(true);
+        await userEvent.click(screen.getByRole("button", { name: "Forward old-root" }));
+        expect(screen.getByRole("dialog")).toBeVisible();
+        fixture.feedCacheCheck.hasCiphertext = true;
+        rerender(chat(nonce));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expectForward(false);
+        expect(fixture.api.post).not.toHaveBeenCalled();
+      } finally {
+        if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
+        else localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+    },
+  );
+
   it.each([
     { thread: false, encrypted: false },
     { thread: true, encrypted: false },
@@ -1271,11 +1330,11 @@ describe("background suppression while hidden (isActive=false)", () => {
       });
     });
 
-    it("does not check saved pages for a DM while the lab is off", () => {
+    it("checks saved pages for DM forwarding even while the translation lab is off", () => {
       fixture.feed = [fixture.root];
       renderDm();
       expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith(DM_ID, {
-        enabled: false,
+        enabled: true,
         retryNonce: 0,
       });
     });

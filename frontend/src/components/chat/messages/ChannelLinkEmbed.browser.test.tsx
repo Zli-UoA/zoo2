@@ -943,6 +943,18 @@ describe("転送（引用）のカードの中のリンク", () => {
     );
   });
 
+  it("転送元の別の投稿に暗号文があれば、購読を増やさずに旧形式の本文を伏せる", async () => {
+    const source = { ...entry("転送元の本文"), channel_id: "c-downgraded" };
+    const { messagesFor } = setup({
+      content: "",
+      node: <ForwardPreview source={source} interactive />,
+    });
+    const card = await screen.findByRole("link");
+    expect(within(card).getByText("このメッセージは暗号化されています")).toBeVisible();
+    expect(card.textContent).not.toContain("転送元の本文");
+    expect(messagesFor).not.toHaveBeenCalledWith(source.channel_id);
+  });
+
   it.each([false, true])(
     "転送元の暗号化確認だけを再試行し、結果に応じて本文を表示する（暗号化済み %s）",
     async (encrypted) => {

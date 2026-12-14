@@ -125,6 +125,22 @@ class ForwardedMessagesTest {
     }
 
     @Test
+    fun hidesPlaintextWhenOnlyThePrefetchedChannelContainsCiphertext() {
+        val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!
+        val row = forwardRow(obj("id" to "source", "channel_id" to "room", "content" to "private"))
+        fun message(cached: String): zoo.LinkedMessage {
+            val state = forwardMessageState(row, channel.id, emptySet()) { it == cached }
+            val info = zoo.resolveChannelLink(zoo.ChannelLinkTarget(channel.id, "source"), channel, true,
+                state, false, zoo.EncryptionRecords.Loaded, emptyMap(), hidesContent = { false })
+            return assertIs<zoo.ChannelLinkInfo.Message>(info).message
+        }
+        assertEquals("private", message("other").excerpt)
+        val hidden = message("room")
+        assertEquals(zoo.LinkedMessageKind.Encrypted, hidden.kind)
+        assertEquals("", hidden.excerpt)
+    }
+
+    @Test
     fun keepsRegisteredEmojiInForwardPreviewsAndResolvedCards() {
         val base = "https://zoo.example"
         val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!

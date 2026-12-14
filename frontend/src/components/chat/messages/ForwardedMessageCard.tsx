@@ -1,6 +1,7 @@
 import { useForwardedMessagesContext } from "../../../hooks/useForwardedMessages";
 import { useEncryptedDisplay } from "../../../hooks/useEncryptedDisplay";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
+import { useOptionalCollections } from "../../../lib/electric/collections-context";
 import { LinkNotice, MessageEmbed } from "./ChannelLinkEmbed";
 import { toLinkedMessage } from "./channelLinkInfo";
 import { useChannelDirectory } from "./MfmChannels";
@@ -16,12 +17,13 @@ export function ForwardPreview({
 }) {
   const directory = useChannelDirectory();
   const listed = directory?.byId.get(source.channel_id);
+  const collections = useOptionalCollections();
   const { treatAsEncrypted, checkingEncryption, encryptionCheckFailed, retryEncryptionCheck } =
     useEncryptedDisplay({
       channelId: source.channel_id,
       channelName: listed?.name ?? source.channel_name,
       encrypted: listed?.encrypted,
-      hasCiphertext: false,
+      hasCiphertext: collections?.hasLoadedCiphertext(source.channel_id) ?? false,
       holdWhileOpening: true,
     });
   if (interactive && directory?.ready && !listed) return <LinkNotice status="unavailable" />;

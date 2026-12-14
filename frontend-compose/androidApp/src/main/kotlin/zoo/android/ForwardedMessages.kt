@@ -182,11 +182,18 @@ internal fun forwardRow(row: Row): Row {
     ))
 }
 
+/** リンクの観測前に先読みした会話も、購読を増やさずに確認する。 */
+internal fun forwardMessageState(
+    row: Row, channelId: String, observed: Set<String>, hasLoadedCiphertext: (String) -> Boolean,
+) = LinkedMessageState(
+    LinkedRow.Found(row), hasCiphertext = channelId in observed || hasLoadedCiphertext(channelId),
+)
+
 @Composable
 internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, lists: ChannelLinkLists): ChannelLinkView {
     val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
     return resolvedChannelLinkView(
         session, lists, ChannelLinkTarget(channel.id, row.text("id")), channel,
-        LinkedMessageState(LinkedRow.Found(row), hasCiphertext = channel.id in ciphertext),
+        forwardMessageState(row, channel.id, ciphertext, session.repo::hasLoadedCiphertext),
     )
 }

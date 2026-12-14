@@ -96,7 +96,6 @@ import { apiPath } from "../../../lib/api/path";
 import { parseUtcTimestamp } from "../../../lib/timestamps";
 import { useUnreadHistory } from "../../../hooks/useUnreadHistory";
 import { useMessageReadState } from "./useMessageReadState";
-import { useLabFeature } from "../../../lib/labs";
 
 /** 通知・リンクの対象を含むまで、古い方へ広げるページ数の上限 (1 ページは `MESSAGE_PAGE_SIZE` 件)。 */
 const MAX_REVEAL_PAGES = 200;
@@ -280,13 +279,11 @@ export function MessagePane({
     !latestCoversBoundary &&
     (!waitingForUnread || readState.boundaryFailed || history.failed);
   const feed = showingHistory ? history.rows : latest;
-  // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
-  // 下書きの翻訳を出すかの判定にも使うので、Labs の翻訳がオンなら DM でも確認する。
-  const translationLab = useLabFeature("messageTranslation");
-  const reportsCiphertextState = Boolean(onCiphertextStateChange);
+  // 転送と下書きの翻訳では、ノートのない DM でも保存済みページを確認する。
+  const [localCacheRetry, setLocalCacheRetry] = useState(0);
   const feedCacheCheck = useFeedCacheCiphertextCheck(channelId, {
-    enabled: !encrypted && (reportsCiphertextState || translationLab),
-    retryNonce: ciphertextCheckNonce,
+    enabled: !encrypted,
+    retryNonce: ciphertextCheckNonce + localCacheRetry,
   });
   const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
   const feedHasCiphertext =
@@ -294,11 +291,9 @@ export function MessagePane({
     (showingHistory && history.rows.some((row) => row.ciphertext != null));
   // 表示範囲を切り替えても、共有 Shape にある暗号文を格下げの判定に使う。
   const hasCiphertext =
-    syncedRowsHaveCiphertext ||
-    feedHasCiphertext ||
-    (reportsCiphertextState && feedCacheCheck.hasCiphertext);
-  const isCiphertextChecking = !hasCiphertext && reportsCiphertextState && feedCacheCheck.checking;
-  const isCiphertextCheckFailed = !hasCiphertext && reportsCiphertextState && feedCacheCheck.failed;
+    syncedRowsHaveCiphertext || feedHasCiphertext || feedCacheCheck.hasCiphertext;
+  const isCiphertextChecking = !hasCiphertext && feedCacheCheck.checking;
+  const isCiphertextCheckFailed = !hasCiphertext && feedCacheCheck.failed;
   useEffect(() => {
     onCiphertextStateChange?.({
       hasCiphertext,
@@ -349,25 +344,20 @@ export function MessagePane({
           : sendBlocked
             ? t("e2ee.deviceNotReady")
             : undefined;
+  const retryCacheHere =
+    isCiphertextCheckFailed && !treatAsEncrypted && !onRetryNotesEncryptionCheck;
   const retryFailedChecks =
-    encryptionCheckFailed || onRetryNotesEncryptionCheck
+    encryptionCheckFailed || retryCacheHere || onRetryNotesEncryptionCheck
       ? () => {
           if (encryptionCheckFailed) retryEncryptionCheck();
+          if (retryCacheHere) setLocalCacheRetry((nonce) => nonce + 1);
           onRetryNotesEncryptionCheck?.();
         }
       : undefined;
-  // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
-  // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
-  // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
-  const translationChannelId =
-    treatAsEncrypted ||
-    downgraded ||
-    checkingEncryption ||
-    feedCacheCheck.hasCiphertext ||
-    feedCacheCheck.checking ||
-    feedCacheCheck.failed
-      ? undefined
-      : channelId;
+  // 転送元のリンクと翻訳する下書きは、保存ページと暗号ストアの両方を確認してから送る。
+  const plaintextConfirmed =
+    !treatAsEncrypted && !checkingEncryption && !isCiphertextChecking && !isCiphertextCheckFailed;
+  const translationChannelId = plaintextConfirmed ? channelId : undefined;
   // 暗号化チャンネルの添付は、暗号化して上げ、鍵などを Megolm で暗号化した本文の attachments に入れる
   // （#364。docs/e2ee.md の「暗号化した添付」）。Composer には今までどおり ID を返し、本文に入れる
   // AttachmentInfo は送信まで ID ごとに持っておく。送れないあいだ（sendBlocked。cryptoDeps がない、格下げ、確認待ち）は出さない。
@@ -1134,7 +1124,7 @@ export function MessagePane({
   >(() => {
     if (
       !forwardSelection ||
-      treatAsEncrypted ||
+      !plaintextConfirmed ||
       forwardSelection.userId !== currentUserId ||
       forwardSelection.channelId !== channelId
     )
@@ -1170,7 +1160,7 @@ export function MessagePane({
     };
   }, [
     forwardSelection,
-    treatAsEncrypted,
+    plaintextConfirmed,
     currentUserId,
     channelId,
     displayRows,
@@ -1210,19 +1200,18 @@ export function MessagePane({
 
   const handleOpenForward = useCallback(
     (msg: FeedMessage) => {
-      if (treatAsEncrypted || checkingEncryption || !currentUserId) return;
+      if (!plaintextConfirmed || !currentUserId) return;
       pendingForwardKeyRef.current = null;
       setForwardError(null);
       setForwardSelection({ id: msg.id, userId: currentUserId, channelId });
     },
-    [treatAsEncrypted, checkingEncryption, currentUserId, channelId],
+    [plaintextConfirmed, currentUserId, channelId],
   );
 
-  const onForward =
-    !treatAsEncrypted && !checkingEncryption && currentUserId ? handleOpenForward : undefined;
+  const onForward = plaintextConfirmed && currentUserId ? handleOpenForward : undefined;
   const handleSubmitForward = useCallback(
     async (destinationChannelId: string, content: string) => {
-      if (!forwardingSource || isForwarding || treatAsEncrypted || checkingEncryption) return;
+      if (!forwardingSource || isForwarding || !plaintextConfirmed) return;
       if (!forwardDestinations.some((dest) => dest.id === destinationChannelId)) return;
       setIsForwarding(true);
       setForwardError(null);
@@ -1274,8 +1263,7 @@ export function MessagePane({
     [
       forwardingSource,
       isForwarding,
-      treatAsEncrypted,
-      checkingEncryption,
+      plaintextConfirmed,
       appClient,
       forwardDestinations,
       hasLoadedCiphertext,
