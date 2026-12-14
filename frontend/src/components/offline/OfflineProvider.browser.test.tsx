@@ -133,6 +133,23 @@ it("opens OPFS without waiting for the Service Worker on a first visit", async (
   expect(mocks.reload).not.toHaveBeenCalled();
 });
 
+it("does not reload after showing the app when the background worker update finishes", async () => {
+  mocks.canStartWithoutWorker.mockResolvedValue(true);
+  // 裏で新しい版が用意されても、表示済みの画面は再読み込みしない
+  // （更新は AppUpdateButton で知らせる）。
+  mocks.reload.mockResolvedValue(true);
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "App" })).toBeTruthy();
+  await act(async () => {});
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "App" })).toBeTruthy();
+});
+
 it("does not reload after a background deployment when retrying or changing namespace", async () => {
   function Retry() {
     const { retryPersistence } = useOfflineStatus();

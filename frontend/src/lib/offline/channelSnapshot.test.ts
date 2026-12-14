@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ChannelRow } from "../electric/types";
 import {
@@ -108,6 +108,17 @@ describe("buildChannelSnapshotRows", () => {
     ]);
   });
 
+  it("keeps the NSFW flag so the placeholder row can show the label", () => {
+    const rows = buildChannelSnapshotRows(
+      [channel(GENERAL, "general", { is_nsfw: true }), channel(RANDOM, "random")],
+      new Set([GENERAL, RANDOM]),
+    );
+    expect(rows).toEqual([
+      { channel_id: GENERAL, channel_name: "general", is_nsfw: true },
+      { channel_id: RANDOM, channel_name: "random" },
+    ]);
+  });
+
   it("deduplicates channels and stops at the limit", () => {
     const many = Array.from({ length: CHANNEL_SNAPSHOT_LIMIT + 5 }, (_, index) =>
       channel(`channel-${index}`, `channel-${index}`),
@@ -124,6 +135,13 @@ describe("snapshot row validation", () => {
       channel_id: GENERAL,
       channel_name: "general",
     });
+    // NSFW は true のときだけ残し、古い控え（未設定）は false として扱う。
+    expect(
+      validateChannelSnapshotRow({ channel_id: GENERAL, channel_name: "general", is_nsfw: true }),
+    ).toEqual({ channel_id: GENERAL, channel_name: "general", is_nsfw: true });
+    expect(
+      validateChannelSnapshotRow({ channel_id: GENERAL, channel_name: "general", is_nsfw: "yes" }),
+    ).toEqual({ channel_id: GENERAL, channel_name: "general" });
     expect(validateChannelSnapshotRow({ channel_id: GENERAL })).toBeNull();
     expect(validateChannelSnapshotRow({ channel_id: "", channel_name: "general" })).toBeNull();
     expect(validateChannelSnapshotRow({ channel_id: GENERAL, channel_name: 42 })).toBeNull();
@@ -169,6 +187,20 @@ describe("diffChannelSnapshotRows", () => {
       { channel_id: DEV, channel_name: "dev" },
     ]);
     expect(diff.deletes).toEqual(["stale"]);
+  });
+
+  it("updates a row when only the NSFW flag changes", () => {
+    const diff = diffChannelSnapshotRows(
+      [{ channel_id: GENERAL, channel_name: "general" }],
+      [{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }],
+    );
+    expect(diff.updates).toEqual([{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }]);
+    expect(
+      diffChannelSnapshotRows(
+        [{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }],
+        [{ channel_id: GENERAL, channel_name: "general", is_nsfw: true }],
+      ),
+    ).toEqual({ inserts: [], updates: [], deletes: [] });
   });
 
   it("is empty when the snapshot already matches", () => {
@@ -308,5 +340,28 @@ describe("resolveChannelSnapshotUserId", () => {
     expect(resolveChannelSnapshotUserId({ currentUserId: null, isLoading: true })).toBeNull();
     // 検証中に別ユーザーへ切り替わっても、解決前は新しい控えを出さない。
     expect(resolveChannelSnapshotUserId({ currentUserId: "bob", isLoading: true })).toBeNull();
+  });
+});
+
+// このテストで実ストレージへの書き込みを止める（`blocked`）ため、ファイルの最後に置く。
+describe("channel snapshot storage quota", () => {
+  it("still removes the stored snapshot on logout after a quota failure", async () => {
+    await mirrorChannelSnapshot("alice", [{ channel_id: GENERAL, channel_name: "general" }]);
+    expect(window.localStorage.getItem(channelSnapshotKey("alice"))).toContain(GENERAL);
+
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      await mirrorChannelSnapshot("alice", [
+        { channel_id: GENERAL, channel_name: "general-updated" },
+      ]);
+    } finally {
+      setItem.mockRestore();
+    }
+
+    clearChannelSnapshotCaches();
+
+    expect(window.localStorage.getItem(channelSnapshotKey("alice"))).toBeNull();
   });
 });

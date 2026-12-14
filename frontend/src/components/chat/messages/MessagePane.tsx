@@ -198,8 +198,8 @@ export function MessagePane({
   const usersData = usersProp ?? usersQuery.data;
   const usersLoading = usersProp === undefined ? usersQuery.isLoading : (usersLoadingProp ?? false);
   const mentionUsers = (usersData ?? []).filter((user) => !user.is_bot || user.bot_mentionable);
-  const members =
-    membersProp ?? useChannelMembers(membersProp === undefined ? channelId : null).data;
+  const channelMembersQuery = useChannelMembers(membersProp === undefined ? channelId : null);
+  const members = membersProp ?? channelMembersQuery.data;
   // 復号した `mentions.user_ids` を本文の `@name` と突き合わせるための、ユーザー ID からユーザー名への表。
   const mentionUserNames = useMemo(
     () => new Map((usersData ?? []).map((user) => [user.id, user.user_name])),

@@ -95,6 +95,9 @@ export const StartupSnapshot: Story = {
       { channel_id: storyChannels[0]!.id, channel_name: storyChannels[0]!.channel_name },
       { channel_id: storyChannels[1]!.id, channel_name: storyChannels[1]!.channel_name },
     ]);
+    return () => {
+      clearChannelSnapshotCaches();
+    };
   },
   play: playForImplementation(async () => {
     const nav = await screen.findByRole("navigation", { name: "チャンネル" });

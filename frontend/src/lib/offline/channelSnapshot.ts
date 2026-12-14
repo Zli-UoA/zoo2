@@ -24,6 +24,8 @@ export const CHANNEL_SNAPSHOT_LIMIT = 300;
 export interface ChannelSnapshotRow {
   channel_id: string;
   channel_name: string;
+  /** NSFW の印。古い控えには無いため未設定は false として扱う。 */
+  is_nsfw?: boolean;
 }
 
 export type ChannelSnapshotCollection = Collection<
@@ -46,7 +48,12 @@ export function validateChannelSnapshotRow(value: unknown): ChannelSnapshotRow |
   const row = value as Record<string, unknown>;
   if (typeof row.channel_id !== "string" || row.channel_id.length === 0) return null;
   if (typeof row.channel_name !== "string" || row.channel_name.length === 0) return null;
-  return { channel_id: row.channel_id, channel_name: row.channel_name };
+  const result: ChannelSnapshotRow = {
+    channel_id: row.channel_id,
+    channel_name: row.channel_name,
+  };
+  if (row.is_nsfw === true) result.is_nsfw = true;
+  return result;
 }
 
 /**
@@ -83,6 +90,7 @@ export function buildChannelSnapshotRows(
     const row = validateChannelSnapshotRow({
       channel_id: channel.id,
       channel_name: channel.channel_name,
+      is_nsfw: channel.is_nsfw === true,
     });
     if (row && !byId.has(row.channel_id)) byId.set(row.channel_id, row);
     if (byId.size >= CHANNEL_SNAPSHOT_LIMIT) break;
@@ -128,7 +136,10 @@ export function diffChannelSnapshotRows(
   for (const row of desired.values()) {
     if (!current.has(row.channel_id)) {
       inserts.push(row);
-    } else if (current.get(row.channel_id)?.channel_name !== row.channel_name) {
+    } else if (
+      current.get(row.channel_id)?.channel_name !== row.channel_name ||
+      (current.get(row.channel_id)?.is_nsfw === true) !== (row.is_nsfw === true)
+    ) {
       updates.push(row);
     }
   }
@@ -194,6 +205,16 @@ function createSnapshotStorage(): {
       return null;
     }
   };
+  // 削除は、容量超過などで書き込みを止めた後でも試みる。ログアウト後に
+  // チャンネル名を含む古い控えを端末に残さないため。
+  const realStorageForRemoval = (): Storage | null => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage ?? null;
+    } catch {
+      return null;
+    }
+  };
   const api: SnapshotStorageApi = {
     getItem(key) {
       const storage = realStorage();
@@ -218,12 +239,12 @@ function createSnapshotStorage(): {
     },
     removeItem(key) {
       memory.delete(key);
-      const storage = realStorage();
+      const storage = realStorageForRemoval();
       if (!storage) return;
       try {
         storage.removeItem(key);
       } catch {
-        blocked = true;
+        // 削除に失敗してもメモリ側は消えている。以後の書き込みは止めない。
       }
     },
   };
@@ -231,7 +252,7 @@ function createSnapshotStorage(): {
     for (const key of memory.keys()) {
       if (key.startsWith(prefix)) memory.delete(key);
     }
-    const storage = realStorage();
+    const storage = realStorageForRemoval();
     if (!storage) return;
     try {
       for (let index = storage.length - 1; index >= 0; index -= 1) {
@@ -239,7 +260,7 @@ function createSnapshotStorage(): {
         if (key?.startsWith(prefix)) storage.removeItem(key);
       }
     } catch {
-      blocked = true;
+      // 容量超過で書き込みを止めていても、削除はここで試みる。
     }
   };
   return { api, removeByPrefix };
@@ -285,10 +306,11 @@ function loadCurrentSnapshotRows(collection: ChannelSnapshotCollection): unknown
     subscription = undefined;
   }
   try {
-    return [...collection.values()].map((row) => ({
-      channel_id: row.channel_id,
-      channel_name: row.channel_name,
-    }));
+    return [...collection.values()].map((row) =>
+      row.is_nsfw === true
+        ? { channel_id: row.channel_id, channel_name: row.channel_name, is_nsfw: true }
+        : { channel_id: row.channel_id, channel_name: row.channel_name },
+    );
   } finally {
     try {
       subscription?.unsubscribe();
@@ -332,6 +354,7 @@ export async function applyChannelSnapshotRows(
       for (const row of diff.updates) {
         collection.update(row.channel_id, (draft) => {
           draft.channel_name = row.channel_name;
+          draft.is_nsfw = row.is_nsfw === true;
         });
       }
       if (diff.deletes.length > 0) collection.delete(diff.deletes);

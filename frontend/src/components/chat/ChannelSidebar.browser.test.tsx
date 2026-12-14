@@ -42,7 +42,7 @@ const fixture = vi.hoisted(() => ({
   pinsLoading: false,
   membershipsLoading: false,
   membershipsSynced: false,
-  snapshotRows: [] as Array<{ channel_id: string; channel_name: string }>,
+  snapshotRows: [] as Array<{ channel_id: string; channel_name: string; is_nsfw?: boolean }>,
   mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
@@ -128,7 +128,11 @@ vi.mock("../../lib/offline/channelSnapshot", () => ({
           !channel.archive_at &&
           joinedChannelIds.has(channel.id),
       )
-      .map((channel) => ({ channel_id: channel.id, channel_name: channel.channel_name })),
+      .map((channel) => ({
+        channel_id: channel.id,
+        channel_name: channel.channel_name,
+        ...(channel.is_nsfw ? { is_nsfw: true } : {}),
+      })),
   mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
   readChannelSnapshotRows: () => fixture.snapshotRows,
 }));
@@ -476,6 +480,38 @@ it("読み込み中は前回のチャンネル一覧をスケルトンの代わ�
   rerender(view(false, [generalChannel]));
   expect(screen.queryByRole("link", { name: "前回のチャンネル" })).toBeNull();
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
+});
+
+it("初回同期が終わるまで参加行が空でも前回の控えを維持し、同期後に空表示を確定する", () => {
+  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル", is_nsfw: true }];
+  const view = (initialSyncLoading: boolean) => (
+    <LocaleProvider>
+      <ChannelSidebar
+        channels={[generalChannel]}
+        loading={false}
+        error={false}
+        initialSyncLoading={initialSyncLoading}
+      />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true));
+
+  // channels の初回同期中は控えを維持する。
+  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
+  expect(screen.getByText("NSFW")).toBeTruthy();
+  expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
+
+  // channels が終わっても memberships の同期が終わるまでは維持する。
+  rerender(view(false));
+  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
+  expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
+
+  // 両方の同期が終わったら、参加行が無いことを確定する。
+  fixture.membershipsSynced = true;
+  rerender(view(false));
+  expect(screen.queryByRole("link", { name: /前回のチャンネル/ })).toBeNull();
+  expect(screen.getByText(/参加中のチャンネルはありません/)).toBeTruthy();
 });
 
 it("waits for the current user's membership even when other users are cached", () => {

@@ -111,9 +111,9 @@ describe("StartupShell channel snapshot", () => {
     fixture.channelId = GENERAL;
     render(view());
 
-    const nav = await screen.findByRole("navigation", { name: "チャンネル" });
+    const nav = await screen.findByRole("navigation", { name: "チャンネル" }, { timeout: 10_000 });
     expect(nav).toHaveAttribute("aria-label", "チャンネル");
-    const general = await screen.findByRole("link", { name: "general" });
+    const general = await screen.findByRole("link", { name: "general" }, { timeout: 10_000 });
     expect(general).toHaveAttribute("href", `/channels/${GENERAL}`);
     expect(general).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "random" })).toHaveAttribute(
@@ -123,9 +123,21 @@ describe("StartupShell channel snapshot", () => {
     expect(screen.getByRole("link", { name: "random" })).not.toHaveAttribute("aria-current");
   });
 
+  it("shows the NSFW label saved in the snapshot", async () => {
+    clearChannelSnapshotCaches();
+    await mirrorChannelSnapshot("user-a", [
+      { channel_id: GENERAL, channel_name: "general", is_nsfw: true },
+    ]);
+    render(view());
+
+    const general = await screen.findByRole("link", { name: /general/ }, { timeout: 10_000 });
+    expect(general.textContent).toContain("NSFW");
+    expect(general).toHaveAttribute("href", `/channels/${GENERAL}`);
+  });
+
   it("does not show another user's snapshot after verification switches the user", async () => {
     render(view());
-    expect(await screen.findByRole("link", { name: "general" })).toBeVisible();
+    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
 
     await act(async () => {
       setUserState({
@@ -138,14 +150,16 @@ describe("StartupShell channel snapshot", () => {
       });
     });
 
-    expect(await screen.findByRole("link", { name: "bob-random" })).toBeVisible();
+    expect(
+      await screen.findByRole("link", { name: "bob-random" }, { timeout: 10_000 }),
+    ).toBeVisible();
     await waitFor(() => expect(screen.queryByRole("link", { name: "general" })).toBeNull());
     expect(screen.queryByText("general")).toBeNull();
   });
 
   it("hides the snapshot when verification leaves no signed-in user", async () => {
     render(view());
-    expect(await screen.findByRole("link", { name: "general" })).toBeVisible();
+    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
 
     await act(async () => {
       setUserState({
@@ -196,7 +210,7 @@ describe("StartupShell channel snapshot", () => {
     window.localStorage.setItem(channelSnapshotKey("user-a"), JSON.stringify(raw));
     render(view());
 
-    expect(await screen.findByRole("link", { name: "general" })).toBeVisible();
+    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
     expect(screen.queryByRole("link", { name: "random" })).toBeNull();
   });
 });

@@ -135,9 +135,6 @@ export function ChannelSidebar({
   const leaveDates = useChannelLeaveDates(currentUserId, joinedChannelIds);
   const channelsLoading =
     loading || membershipsQuery.isLoading || (currentUserLoading && !currentUserId);
-  // 一覧は参加状態がそろえば出す。ピン留めは前回の確定状態を控えから先に出し、
-  // 取得中はピン節だけを隠すため、通常の一覧表示を遅らせない。
-  const sidebarLoading = channelsLoading;
   // 通信断 (isSyncError) は同期の補助表示に留め、保存済みの一覧は隠さない。
   // 一覧をエラーに置き換えるのは取得失敗 (isLoadingError / isCrashed) だけ。
   const sidebarError = error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed;
@@ -159,6 +156,16 @@ export function ChannelSidebar({
     [namespace],
   );
   const membershipsNetworkSynced = useInitialNetworkSync(channelUsers, membershipsDemand);
+  // 一覧は参加状態がそろえば出す。ピン留めは前回の確定状態を控えから先に出し、
+  // 取得中はピン節だけを隠すため、通常の一覧表示を遅らせない。
+  // ただし参加行がまだ無く初回同期が終わっていない間は、空表示を確定せず
+  // 前回の控えを維持する（`networkTimeoutMs: 0` で `isLoading` が先に落ちるため）。
+  const sidebarLoading =
+    channelsLoading ||
+    (!sidebarError &&
+      sidebarChannels.length === 0 &&
+      placeholderRows.length > 0 &&
+      (initialSyncLoading || !membershipsNetworkSynced));
   const snapshotRows = useMemo(
     () => buildChannelSnapshotRows(channels, joinedChannelIds),
     [channels, joinedChannelIds],
@@ -166,7 +173,7 @@ export function ChannelSidebar({
   const snapshotSignature = useMemo(
     () =>
       `${currentUserId ?? ""}|${snapshotRows
-        .map((row) => `${row.channel_id}:${row.channel_name}`)
+        .map((row) => `${row.channel_id}:${row.channel_name}:${row.is_nsfw ? "1" : "0"}`)
         .join("|")}`,
     [currentUserId, snapshotRows],
   );
@@ -350,6 +357,9 @@ export function ChannelSidebar({
                     >
                       <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
+                      {row.is_nsfw ? (
+                        <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
+                      ) : null}
                     </Link>
                   );
                 })

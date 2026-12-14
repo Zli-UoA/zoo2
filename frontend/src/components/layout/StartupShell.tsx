@@ -53,6 +53,9 @@ function ChannelSnapshotSidebar({
               >
                 <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
+                {row.is_nsfw ? (
+                  <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
+                ) : null}
               </Link>
             </li>
           );

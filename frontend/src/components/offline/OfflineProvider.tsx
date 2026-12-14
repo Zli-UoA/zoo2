@@ -42,6 +42,8 @@ import {
   retryPendingOfflineDeletion,
 } from "../../lib/offline/persistence";
 import { markStartup } from "../../lib/pwa/startup-marks";
+import { isShellOutdated } from "../../lib/pwa/shell-update";
+import { setAppUpdateAvailable } from "../../lib/pwa/update-available";
 import {
   canOpenCachedShell,
   canStartWithoutWorker,
@@ -132,7 +134,10 @@ export function OfflineProvider({
       }
       // 初回訪問だけ SW インストールを待たず OPFS の準備を先に始める。
       // 登録済み・更新あり・working-shell 控えありは従来どおり待つ。
-      if (await canStartWithoutWorker()) return "first-visit";
+      if (await canStartWithoutWorker()) {
+        markStartup("shellCheck");
+        return "first-visit";
+      }
       return (await prepareUpdatedShell()) ? "reloading" : "ready";
     });
   }, []);
@@ -246,13 +251,17 @@ export function OfflineProvider({
           .catch(() => {})
           .then(async () => {
             markStartup("swReady");
-            // If the background update activated a newer shell, reload onto
-            // it instead of running the old document on purged assets.
-            const reloading = await reloadIfShellUpdated();
-            // リロードしない場合だけ作業シェルを控える。初回訪問では制御が
-            // まだ無く OPFS を開いた時点では控えられなかったため、ここで
-            // 控えて2回目以降の起動を cached 経路に入れる。
-            if (!reloading) rememberWorkingShell(currentShellKey());
+            // 本画面はもう出ている。裏で新しい版が見つかっても自動では
+            // 再読み込みしない（入力中のフォームを消さない）。更新は
+            // `AppUpdateButton` で知らせ、再読み込みは利用者が決める。
+            // 自動再読み込みは、本画面を出す前の `prepareUpdatedShell` だけ。
+            if (await isShellOutdated()) {
+              setAppUpdateAvailable(true);
+              return;
+            }
+            // 初回訪問では制御がまだ無く OPFS を開いた時点では控えられなかったため、
+            // ここで作業シェルを控えて2回目以降の起動を cached 経路に入れる。
+            rememberWorkingShell(currentShellKey());
           });
       }
       markStartup("dbOpen");
