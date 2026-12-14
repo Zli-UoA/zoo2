@@ -46,7 +46,6 @@ export function AppFileLink({
       <Button
         type="button"
         variant="link"
-        className="h-auto justify-start"
         disabled={busy && !useLink}
         onClick={() => (useLink ? void open(file.id) : void save())}
       >

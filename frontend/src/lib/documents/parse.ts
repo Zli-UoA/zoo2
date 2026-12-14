@@ -523,6 +523,8 @@ function odsText(xml: Uint8Array) {
   let repeat = 1;
   let paragraphs = 0;
   let depth = 0; // セルの中の段落（`p`）の入れ子。
+  let tableDepth = 0; // 表の入れ子。セルの中の表は、外側の行・セルの状態を壊さないよう、値を外側のセルへ平らに入れる。
+  let inCell = false; // セルの中だけを出力する（セルの外のテキストボックスなどの段落は数えない）。
   let annotation = 0; // セルのコメント（`office:annotation`）の入れ子。コメントはセルの値に含めない。
   let valueAttribute = ""; // 段落を持たないセルの値（`office:value` など）。
   let column = 0; // 行の中の次の列の位置（空のセルの繰り返しも数える）。
@@ -539,6 +541,9 @@ function odsText(xml: Uint8Array) {
     throw new Error("DTD is not supported");
   });
   parser.on("opentag", (node) => {
+    if (node.local === "table" && tableDepth++ > 0) return;
+    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local))
+      return;
     if (node.local === "table") {
       rows = [];
       lastContentRow = 0;
@@ -547,6 +552,7 @@ function odsText(xml: Uint8Array) {
       cells = [];
       column = 0;
     } else if (node.local === "table-cell" || node.local === "covered-table-cell") {
+      inCell = true;
       cell = "";
       paragraphs = 0;
       valueAttribute =
@@ -564,7 +570,7 @@ function odsText(xml: Uint8Array) {
       repeat = Math.max(1, Number(attribute?.value) || 1);
     } else if (node.local === "annotation") {
       annotation++;
-    } else if (node.local === "p" && annotation === 0) {
+    } else if (node.local === "p" && annotation === 0 && inCell) {
       if (depth++ === 0 && paragraphs++ > 0) {
         cell += "\n";
         add(1);
@@ -572,17 +578,20 @@ function odsText(xml: Uint8Array) {
     }
   });
   const append = (content: string) => {
-    if (depth === 0 || annotation > 0) return;
+    if (depth === 0 || annotation > 0 || !inCell) return;
     cell += content;
     add(content.length);
   };
   parser.on("text", append);
   parser.on("cdata", append);
   parser.on("closetag", (node) => {
+    if (tableDepth > 1 && ["table-row", "table-cell", "covered-table-cell"].includes(node.local))
+      return;
     if (node.local === "annotation") annotation = Math.max(0, annotation - 1);
     else if (node.local === "p") {
-      if (annotation === 0) depth = Math.max(0, depth - 1);
+      if (annotation === 0 && inCell) depth = Math.max(0, depth - 1);
     } else if (node.local === "table-cell" || node.local === "covered-table-cell") {
+      inCell = false;
       if (paragraphs === 0 && valueAttribute) {
         // 表示用の段落がないセルは、型に応じた値の属性を使う（`cell` の 1 回分をここで数える）。
         cell = valueAttribute;
@@ -610,6 +619,7 @@ function odsText(xml: Uint8Array) {
       }
       rows.push(cells.join("\t"));
     } else if (node.local === "table") {
+      if (--tableDepth > 0) return;
       while (rows.length && rows[rows.length - 1] === "") rows.pop();
       if (tableHasContent && contentTables++ > 0) add(2);
       tables.push(rows.join("\n"));

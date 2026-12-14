@@ -194,6 +194,22 @@ it("respects an empty display paragraph instead of showing the raw ODS value", a
   expect(result.sections[0].text).toBe("\tx");
 });
 
+it("keeps the outer ODS row when a cell contains a nested table", async () => {
+  const bytes = ods(
+    "<table:table-row><table:table-cell><text:p>outer</text:p><table:table><table:table-row><table:table-cell><text:p>inner</text:p></table:table-cell></table:table-row></table:table></table:table-cell><table:table-cell><text:p>next</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>second</text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("outer\ninner\tnext\nsecond");
+});
+
+it("ignores paragraphs outside any ODS cell", async () => {
+  const bytes = ods(
+    "<text:p>stray</text:p><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("a");
+});
+
 it("keeps ODS cell comments out of the cell value", async () => {
   const bytes = ods(
     '<table:table-row><table:table-cell office:value-type="float" office:value="123"><text:p>123</text:p><office:annotation><text:p>要確認</text:p></office:annotation></table:table-cell><table:table-cell><office:annotation><text:p>comment only</text:p></office:annotation></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
