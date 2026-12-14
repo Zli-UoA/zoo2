@@ -176,7 +176,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 取り消せた許可に印を付ける | `grant_id = ANY($1)` | 主キー | `K_r` 行 |
 | 作成での採用の確認（チャンネル宛て） | advisory lock、`grant_id = $1`（まだ始めていない行は削除） | 主キー | 1 行 |
 | 片付けで取り消しに回す | `NOT EXISTS (reminder_grants.grant_id = g)` を付けた insert | `reminder_grants_grant`・主キー | 1 行 |
-| 投稿の結果・再試行の予約・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at AND (state = 'pending') IS TRUE`（再試行の予約は、本文が届いていれば `body_posted_at` を、本文の POST の答えを読めなかったなら `maybe_posted` も同じ更新で記録する） | 主キー | 1 行 |
+| 投稿の結果・再試行の予約・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at AND (state = 'pending') IS NOT FALSE`（条件はどちらの部分索引も暗示しないので、使える索引は主キーだけ。再試行の予約は、本文が届いていれば `body_posted_at` を、本文の POST の答えを読めなかったなら `maybe_posted` も同じ更新で記録する） | 主キー | 1 行 |
 | 本文の投稿の記録 | `UPDATE reminder_fires SET body_posted_at WHERE reminder_id AND fire_at AND body_posted_at IS NULL`（`state` の条件は付けない） | 主キー | 1 行 |
 | DM を忘れる・覚える | `zoobot_users WHERE user_id` | 主キー | 1 行 |
 | 設定（タイムゾーン・クライアントのタイムゾーン）を読む・書く | `zoobot_users WHERE user_id` | 主キー | 1 行 |
@@ -188,7 +188,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 作成・スヌーズ: ブロック | `(user_id, blocked_user_id)` | 主キー | 1 行 |
 | 作成: 番号 | `zoobot_users` の `last_reminder_number` を `INSERT … ON CONFLICT DO UPDATE`（`max(number)` と比べる） | 主キー・`reminders_number_key` を逆順 | 1 行＋1 行 |
 | ブロック: 未投稿の発火の取り消し | `reminders (target_user_id, creator_id, kind='user')` を引き、それぞれの未投稿の発火を `f.reminder_id = r.id AND (f.state = 'pending') IS TRUE` で結合して更新（入れ子のループ。外側がリマインダー） | `reminders_target_user (target_user_id, creator_id)`・`reminder_fires_pending_reminder` | その作成者からその人宛ての行 `M`（完了済みを含む。固定の上限なし）＋それぞれの未投稿の発火 `P_r` の合計。発火の履歴 `F_r` は読まない |
-| 投稿の直前の確認（発火がまだ `pending` か、メンバー宛てはブロック）・いまの許可 | 主キー | 主キー | 1 行 |
+| 投稿の直前の確認（発火がまだ `pending` か、メンバー宛てはブロック）・いまの許可 | 発火は `reminder_id AND fire_at AND (state = 'pending') IS NOT FALSE`（更新と存在の確認の 2 か所）、ブロック・許可は主キー | 主キー（部分索引は使えない） | 1 行ずつ |
 | 一覧 | `creator_id AND active ORDER BY number LIMIT 100` | `reminders_active_by_creator` | 100 行 |
 | 完了（未投稿の発火の取り消しを含む） | 主キーで 1 行、`reminder_fires` は `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires_pending_reminder` | 1 行＋そのリマインダーの未投稿の発火 `P_r`（発火の履歴 `F_r` は読まない） |
 | 番号・ID で引く・完了・スヌーズ | `(creator_id, number)`・`id` | 一意索引・主キー | 1 行 |
@@ -237,7 +237,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 本文の投稿の記録 | 主キー | 21 | 22 |
 | スヌーズ（有効な行、`RETURNING next_fire_at`） | `reminders` の主キー | 33 | 36 |
 | 再試行の予約（本文の投稿の記録を含む） | 主キー | 21 | 21 |
-| 主キーで引く発火の更新 7 文（投稿の結果・再試行・あきらめ・取り消し・移動・本文の記録・直前の確認）の汎用計画。統計は pending が少ない時に取り、その後 pending が 20,000 行溜まった状態 | 主キー（部分索引を使わない。`reminder_fires_pending_reminder` を足した後の汎用計画は、こちらでそのリマインダーの未投稿の発火 `P_r` だけを読むことがある） | 6〜71 | 6〜71 |
+| 主キーで引く発火の更新 7 文（投稿の結果・再試行・あきらめ・取り消し・移動・本文の記録・直前の確認）の汎用計画。統計は pending が少ない時に取り、その後 pending が 20,000 行溜まった状態 | 主キー（部分索引は使えない。条件を `IS NOT FALSE` にしたので、`reminder_fires_pending_reminder` を足した後も同じ） | 6〜71 | 6〜71 |
 | 冪等・番号・ID で引く | 一意索引 | 4 | 4 |
 | 有効な件数（`heavy`、100 行） | `reminders_active_by_creator`（Index Only） | 6 | 7 |
 | 1 日の件数（`heavy`、200 行） | `reminder_creations_by_creator`（Index Only） | 5 | 5 |
@@ -266,13 +266,23 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 完了の発火の取り消し（履歴 50,000 件のリマインダー） | `reminder_fires_pending_reminder` | 3 バッファ（読んだ行 1） | 3 バッファ（読んだ行 1） |
 | ブロック: 未投稿の発火の取り消し（100 件、それぞれ履歴 500 件） | `reminders_target_user`→`reminder_fires_pending_reminder`（入れ子のループ） | 304 バッファ（読んだ発火 100） | 304 バッファ（読んだ発火 100） |
 
-索引を足す前は、同じデータで完了の取り消しが主キーの範囲で履歴 50,000 件を読み（1,215 バッファ）、条件を `state = 'pending'` にすると、個別の計画が `reminder_fires_pending` で滞留 20,099 行を読んで捨てました（308 バッファ）。部分索引の条件を `(state = 'pending') IS TRUE` にしたのはこのためです。条件が `state = 'pending'` の `reminder_fires_pending` は、この形の文には使えません。回帰テスト `cancelling_pending_fires_reads_neither_history_nor_backlog` が、両方の計画で、主キー・`reminder_fires_pending`・Seq Scan を使わないことを確かめます。
+索引を足す前は、同じデータで完了の取り消しが主キーの範囲で履歴 50,000 件を読み（1,215 バッファ）、条件を `state = 'pending'` にすると、個別の計画が `reminder_fires_pending` で滞留 20,099 行を読んで捨てました（308 バッファ）。部分索引の条件を `(state = 'pending') IS TRUE` にしたのはこのためです。条件が `state = 'pending'` の `reminder_fires_pending` は、この形の文には使えません。回帰テスト `fire_statements_read_only_what_they_change` が、両方の計画で、主キー・`reminder_fires_pending`・Seq Scan を使わないことを確かめます。
 
 索引と SQL を見直した点（計測で見つけたもの）:
 
 - 投稿許可は、はじめリマインダーの行ごとに持ち、作成のたびに作成者×チャンネルの全行（`heavy` の `c1` で 509 行、14,000 バッファ）を書き換えていました。作成者×チャンネルで 1 行の `reminder_grants` に分け、差し替えを 1 行の更新にしました。
 - ブロックで完了は、はじめ BitmapAnd で作成者の全行（6100）を読んでいました。また 300k では、送る側・受け取る側の件数で、プランナーが期限の索引（`reminders_due`）を選び、有効な行を 45,075 行読んで捨てる計画になりました。条件と同じ部分索引（`reminders_sent`・`reminders_received`）にして、どちらも `LIMIT` の行数だけにしました。
-- 主キーで発火を引く文に `state = 'pending'` を付けると、統計によっては pending の部分索引（`reminder_fires_pending`）を全部読んで主キーで絞る計画になりました（本文の投稿の記録の 300k の計画と、再試行の予約の汎用計画で見つけた）。pending の行は普段は少ないものの、停止明けには何万行も溜まるので、1 件の更新ごとに滞留の全部を読むことになります。条件を `(state = 'pending') IS TRUE`（`state` は NOT NULL なので意味は同じ）にすると部分索引の条件に当たらず、使える索引が主キーだけになります。完了の取り消しは、はじめ主キーでその行の発火 `F_r` を読んでいました（2,881 件で 70 バッファ。履歴に比例する）。今は `reminder_fires_pending_reminder` でそのリマインダーの未投稿の発火だけを読みます（上の計測）。
+- 主キーで発火を引く文に `state = 'pending'` を付けると、統計によっては pending の部分索引（`reminder_fires_pending`）を全部読んで主キーで絞る計画になりました（本文の投稿の記録の 300k の計画と、再試行の予約の汎用計画で見つけた）。pending の行は普段は少ないものの、停止明けには何万行も溜まるので、1 件の更新ごとに滞留の全部を読むことになります。はじめ条件を `(state = 'pending') IS TRUE` にして、使える索引を主キーだけにしていました。完了の取り消しは、主キーでその行の発火 `F_r` を読んでいました（2,881 件で 70 バッファ。履歴に比例する）。そこで、部分索引 `reminder_fires_pending_reminder (reminder_id) WHERE (state = 'pending') IS TRUE` を足し、取り消しはそれでそのリマインダーの未投稿の発火だけを読むようにしました（上の計測）。ところが、同じ `IS TRUE` の条件で発火 1 件を引く文も、汎用計画ではこの部分索引を選び、そのリマインダーの未投稿の発火を全部読んで `fire_at` で絞るようになりました（EXPLAIN で確認）。そのため、発火 1 件を引く文の条件は `(state = 'pending') IS NOT FALSE` に変えました。
+- `reminder_fires` の `state` の条件と、それが暗示する部分索引（プランナーは、文の条件が部分索引の条件を暗示するときだけ、その部分索引を使う。`state` は NOT NULL なので、意味はどれも `state = 'pending'` と同じ）。`store.rs` の `reminder_fires` を `reminder_id`・`fire_at` で引くすべての文を、この表で分けています。
+
+  | 条件 | 暗示する部分索引 | 使う文 | 読む行 |
+  | --- | --- | --- | --- |
+  | `state = 'pending'` | `reminder_fires_pending (next_attempt_at)` | 取り出し・次の時刻（`reminder_id` では引かない） | `LIMIT` の行 |
+  | `(state = 'pending') IS TRUE` | `reminder_fires_pending_reminder (reminder_id)` だけ | 1 つのリマインダーの未投稿の発火の取り消し（完了・あきらめた発火・ブロック） | そのリマインダーの未投稿の発火 `P_r` |
+  | `(state = 'pending') IS NOT FALSE` | なし（主キーだけ） | 発火 1 件の更新（投稿の結果・再試行の予約・あきらめ・投稿先の移動）と、投稿の直前の確認の 2 か所 | 主キーで 1 行 |
+  | 条件なし | なし（主キーだけ） | 本文の投稿の記録・投稿先の保存（`reminder_id AND fire_at`）、取り出しの更新（主キーで結合） | 主キーで 1 行 |
+
+  個別・汎用の両方の計画で、これを回帰テスト `fire_statements_read_only_what_they_change` が確かめます。
 - 作成の記録の削除は、`IN (副問い合わせ)` だと Hash Semi Join で表を Seq Scan したので、`= ANY(ARRAY(…))` にして主キーで引くようにしました。
 
 死んだタプル: 確定のたびに `due_at` が変わる（HOT にならない）ので、`reminders_due` には死んだ索引の項目が残ります。停止明けの大量の確定をまとめて取り消した直後（`VACUUM` が索引の掃除を省いたとき）は、準備済み文の取り出しで、死んだ 20,000 件を 1 回だけ読みました（約 20,000 バッファ）。2 回目からは、死んだ項目に印が付き、約 100 バッファでした。読む量は、直近の更新の件数で決まり、総履歴には比例しません。autovacuum が既定のまま動いていることが前提です。

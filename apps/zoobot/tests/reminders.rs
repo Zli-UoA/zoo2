@@ -4349,12 +4349,13 @@ async fn maintenance_purges_expired_rows_beyond_one_batch() {
     task.await.unwrap();
 }
 
-/// 完了・あきらめた発火・ブロックで未投稿の発火を取り消す文は、そのリマインダーの未投稿の発火だけを読む。
+/// 完了・あきらめた発火・ブロックで未投稿の発火を取り消す文は、そのリマインダーの未投稿の発火だけを読み、
+/// 発火 1 件を引く文（投稿の結果・再試行の予約・あきらめ・投稿先の移動・投稿の直前の確認）は主キーで 1 行だけを読む。
 /// 発火の履歴（主キーの範囲）も、ほかのリマインダーの pending の滞留（`reminder_fires_pending`）も読まない
 /// （準備済み文の個別の計画・汎用の計画の両方）。履歴の長いリマインダーと、停止明けの滞留を置いて確かめる。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
-async fn cancelling_pending_fires_reads_neither_history_nor_backlog() {
+async fn fire_statements_read_only_what_they_change() {
     let store = store().await;
     sqlx::raw_sql(
         "INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, content, time_zone, next_fire_at) \
@@ -4368,6 +4369,9 @@ async fn cancelling_pending_fires_reads_neither_history_nor_backlog() {
          'posted', now() FROM generate_series(1, 20000) n; \
          INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content) \
          SELECT id, now(), gen_random_uuid(), 'x' FROM reminders; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content) \
+         SELECT '00000000-0000-0000-0000-000000000001'::uuid, now() + n * interval '1 minute', gen_random_uuid(), 'x' \
+         FROM generate_series(1, 3) n; \
          ANALYZE reminders; ANALYZE reminder_fires;",
     )
     .execute(store.pool())
@@ -4408,6 +4412,53 @@ async fn cancelling_pending_fires_reads_neither_history_nor_backlog() {
             assert!(!plan.contains("reminder_fires_pkey"), "{mode}\n{plan}");
             assert!(!plan.contains("reminder_fires_pending "), "{mode}\n{plan}");
             assert!(!plan.contains("Seq Scan"), "{mode}\n{plan}");
+        }
+    }
+    // 発火 1 件を主キーで引く文は、どちらの部分索引も使わず、主キーで 1 行だけを読む（同じリマインダーに未投稿の
+    // 発火が重なっていても、それを全部読まない）。
+    let fire = "'00000000-0000-0000-0000-000000000001', 0";
+    let single = [
+        (zoobot::reminders::store::FIRE_POSTED_SQL, fire.to_owned()),
+        (
+            zoobot::reminders::store::FIRE_RETRY_SQL,
+            format!("{fire}, 'x', 30, false, false"),
+        ),
+        (
+            zoobot::reminders::store::FIRE_FAILED_SQL,
+            format!("{fire}, 'x'"),
+        ),
+        (
+            zoobot::reminders::store::MOVE_FIRE_SQL,
+            format!("{fire}, 'c', '00000000-0000-0000-0000-0000000000ff'"),
+        ),
+        (
+            zoobot::reminders::store::SKIP_BEFORE_POST_SQL,
+            format!("{fire}, 'target', 'heavy'"),
+        ),
+    ];
+    for (n, (sql, args)) in single.iter().enumerate() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PREPARE s{n} AS {sql}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        for mode in ["auto", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let plan: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (COSTS OFF) EXECUTE s{n}({args})"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .join("\n");
+            assert!(plan.contains("reminder_fires_pkey"), "{mode}\n{plan}");
+            assert!(!plan.contains("reminder_fires_pending"), "{mode}\n{plan}");
+            assert!(
+                !plan.contains("Seq Scan on reminder_fires"),
+                "{mode}\n{plan}"
+            );
         }
     }
 }
