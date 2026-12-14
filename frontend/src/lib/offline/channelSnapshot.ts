@@ -30,6 +30,10 @@ export interface ChannelSnapshotRow {
   channel_name: string;
   /** NSFW の印。v2 では true のときだけ保存し、未設定は false として扱う。 */
   is_nsfw?: boolean;
+  /** 非公開チャンネルの印。実一覧の鍵アイコンにそろえるために保存する。未設定は false。 */
+  is_private?: boolean;
+  /** 暗号化チャンネルの印。実一覧の鍵アイコンにそろえるために保存する。未設定は false。 */
+  encrypted?: boolean;
 }
 
 export type ChannelSnapshotCollection = Collection<
@@ -57,6 +61,8 @@ export function validateChannelSnapshotRow(value: unknown): ChannelSnapshotRow |
     channel_name: row.channel_name,
   };
   if (row.is_nsfw === true) result.is_nsfw = true;
+  if (row.is_private === true) result.is_private = true;
+  if (row.encrypted === true) result.encrypted = true;
   return result;
 }
 
@@ -95,6 +101,8 @@ export function buildChannelSnapshotRows(
       channel_id: channel.id,
       channel_name: channel.channel_name,
       is_nsfw: channel.is_nsfw === true,
+      is_private: channel.is_private === true,
+      encrypted: channel.encrypted === true,
     });
     if (row && !byId.has(row.channel_id)) byId.set(row.channel_id, row);
     if (byId.size >= CHANNEL_SNAPSHOT_LIMIT) break;
@@ -142,7 +150,9 @@ export function diffChannelSnapshotRows(
       inserts.push(row);
     } else if (
       current.get(row.channel_id)?.channel_name !== row.channel_name ||
-      (current.get(row.channel_id)?.is_nsfw === true) !== (row.is_nsfw === true)
+      (current.get(row.channel_id)?.is_nsfw === true) !== (row.is_nsfw === true) ||
+      (current.get(row.channel_id)?.is_private === true) !== (row.is_private === true) ||
+      (current.get(row.channel_id)?.encrypted === true) !== (row.encrypted === true)
     ) {
       updates.push(row);
     }
@@ -312,11 +322,16 @@ function loadCurrentSnapshotRows(collection: ChannelSnapshotCollection): unknown
     subscription = undefined;
   }
   try {
-    return [...collection.values()].map((row) =>
-      row.is_nsfw === true
-        ? { channel_id: row.channel_id, channel_name: row.channel_name, is_nsfw: true }
-        : { channel_id: row.channel_id, channel_name: row.channel_name },
-    );
+    return [...collection.values()].map((row) => {
+      const mapped: ChannelSnapshotRow = {
+        channel_id: row.channel_id,
+        channel_name: row.channel_name,
+      };
+      if (row.is_nsfw === true) mapped.is_nsfw = true;
+      if (row.is_private === true) mapped.is_private = true;
+      if (row.encrypted === true) mapped.encrypted = true;
+      return mapped;
+    });
   } finally {
     try {
       subscription?.unsubscribe();
@@ -361,6 +376,8 @@ export async function applyChannelSnapshotRows(
         collection.update(row.channel_id, (draft) => {
           draft.channel_name = row.channel_name;
           draft.is_nsfw = row.is_nsfw === true;
+          draft.is_private = row.is_private === true;
+          draft.encrypted = row.encrypted === true;
         });
       }
       if (diff.deletes.length > 0) collection.delete(diff.deletes);

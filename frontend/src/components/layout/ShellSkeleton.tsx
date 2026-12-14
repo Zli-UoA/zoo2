@@ -76,16 +76,21 @@ export function ShellSkeleton({
       <div
         aria-hidden={sidebar ? undefined : "true"}
         className={cn(
-          "w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
+          "w-72 max-w-full shrink-0 flex-col border-r",
           isIndex ? "flex max-md:min-w-0 max-md:flex-1" : channelId ? "hidden md:flex" : "hidden",
         )}
       >
         {sidebar ?? (
           <>
-            <Skeleton className="h-6 w-24" />
-            {SIDEBAR_ROWS.map((row) => (
-              <Skeleton key={row} className="h-9 w-full rounded-lg" />
-            ))}
+            {/* 同期後の節見出し・一覧と同じ位置と間隔にする。 */}
+            <div className="mt-1 flex min-h-9 items-center px-3">
+              <Skeleton className="h-4 w-24" />
+            </div>
+            <div className="flex flex-col gap-0.5 px-2 pb-2">
+              {SIDEBAR_ROWS.map((row) => (
+                <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
+              ))}
+            </div>
           </>
         )}
       </div>

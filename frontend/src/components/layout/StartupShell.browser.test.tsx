@@ -138,6 +138,32 @@ describe("StartupShell channel snapshot", () => {
     expect(general).toHaveAttribute("href", `/channels/${GENERAL}`);
   });
 
+  it("shows lock icons for private and encrypted snapshot rows like the real list", async () => {
+    clearChannelSnapshotCaches();
+    await mirrorChannelSnapshot("user-a", [
+      { channel_id: GENERAL, channel_name: "general", is_private: true },
+      { channel_id: RANDOM, channel_name: "random", encrypted: true },
+    ]);
+    render(view());
+
+    const general = await screen.findByRole("link", { name: /general/ }, { timeout: 10_000 });
+    expect(general.querySelector("svg.lucide-lock")).not.toBeNull();
+    expect(general.querySelector("svg.lucide-hash")).toBeNull();
+    const random = await screen.findByRole("link", { name: /random/ }, { timeout: 10_000 });
+    expect(random.querySelector("svg.lucide-lock-keyhole")).not.toBeNull();
+  });
+
+  it("collapses the snapshot list from its section heading like the real sidebar", async () => {
+    render(view());
+    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
+
+    const heading = screen.getByRole("button", { name: "チャンネル" });
+    heading.click();
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: "general" })).toBeNull());
+    expect(heading).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("does not show another user's snapshot after verification switches the user", async () => {
     render(view());
     expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
