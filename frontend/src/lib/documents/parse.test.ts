@@ -210,6 +210,22 @@ it("keeps typed values of cells without a paragraph inside a nested ODS table", 
   expect(result.sections[0].text).toBe("合計 123");
 });
 
+it("keeps both the outer and the inner typed values of a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="string" office:string-value="合計"><table:table><table:table-row><table:table-cell office:value-type="float" office:value="123"/></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("合計 123");
+});
+
+it("separates a typed value from the display paragraph that follows it in a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><table:table><table:table-row><table:table-cell office:value-type="float" office:value="12"/><table:table-cell><text:p>34</text:p></table:table-cell></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("12 34");
+});
+
 it("ignores paragraphs outside any ODS cell", async () => {
   const bytes = ods(
     "<text:p>stray</text:p><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row>",

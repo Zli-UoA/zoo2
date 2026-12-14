@@ -542,6 +542,7 @@ function odsText(xml: Uint8Array) {
   let inCell = false; // セルの中だけを出力する（セルの外のテキストボックスなどの段落は数えない）。
   let annotation = 0; // セルのコメント（`office:annotation`）の入れ子。コメントはセルの値に含めない。
   const nested: { value: string; paragraph: boolean }[] = []; // セルの中の表のセル。
+  let ownParagraph = false; // セル自身（内側の表のセルではなく）の表示段落があるか。
   let valueAttribute = ""; // 段落を持たないセルの値（`office:value` など）。
   let column = 0; // 行の中の次の列の位置（空のセルの繰り返しも数える）。
   // 出力する文字数（本文・タブ・改行の実際の個数）。繰り返しを広げる前に上限を確かめる。
@@ -574,6 +575,7 @@ function odsText(xml: Uint8Array) {
       inCell = true;
       cell = "";
       paragraphs = 0;
+      ownParagraph = false;
       valueAttribute = odsValueAttribute(node);
       const attribute = Object.values(node.attributes).find(
         (a) => a.local === "number-columns-repeated",
@@ -584,9 +586,16 @@ function odsText(xml: Uint8Array) {
     } else if (node.local === "p" && annotation === 0 && inCell) {
       const innermost = nested[nested.length - 1];
       if (innermost) innermost.paragraph = true;
-      if (depth++ === 0 && paragraphs++ > 0) {
-        cell += "\n";
-        add(1);
+      else ownParagraph = true;
+      if (depth++ === 0) {
+        if (paragraphs++ > 0) {
+          cell += "\n";
+          add(1);
+        } else if (cell !== "") {
+          // 内側の表の、段落のないセルの値のあとに続く段落とは、空白で区切る。
+          cell += " ";
+          add(1);
+        }
       }
     }
   });
@@ -616,10 +625,10 @@ function odsText(xml: Uint8Array) {
       if (annotation === 0 && inCell) depth = Math.max(0, depth - 1);
     } else if (node.local === "table-cell" || node.local === "covered-table-cell") {
       inCell = false;
-      if (paragraphs === 0 && valueAttribute) {
-        // 表示用の段落がないセルは、型に応じた値の属性を使う（`cell` の 1 回分をここで数える）。
-        cell = valueAttribute;
-        add(cell.length);
+      if (!ownParagraph && valueAttribute) {
+        // 表示用の段落がないセルは、型に応じた値の属性を使う。内側の表から集めた値は、そのあとに続ける。
+        add(valueAttribute.length + (cell === "" ? 0 : 1));
+        cell = cell === "" ? valueAttribute : `${valueAttribute} ${cell}`;
       }
       if (cell === "") {
         // 空のセルの大量の繰り返し（行末まで）は、広げずに位置だけ進める。
