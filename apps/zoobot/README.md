@@ -76,8 +76,8 @@ App の準備（Zoo の管理画面で行う）:
 1. App はマイグレーションが承認待ちで作る（manifest も同じマイグレーションが決め、管理画面からは変えられない。変えるときはマイグレーションで行い、再承認する）。
 2. 管理者が App 管理画面で承認し、「トークンを発行」で access と refresh を受け取る（この画面でしか見られない）。
 3. zoo2-infra の Secret に入れ、Flux で反映する。`/healthz` が `connected` になれば、Zoo への接続は完了。
-4. zoobot に投稿を受けさせるチャンネルで、App 詳細を開いて「このチャンネルに追加」する（[App・Bot 基盤](../../docs/apps.md)。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が要る）。Bot が参加していないチャンネルの `message.created` は配信されないので、接続できていても何も届かない。
-5. そのチャンネルに人が投稿し、zoobot のログに `zoobot received an event` が出て、`zoobot_events_total{result="acked"}` が増えることを確かめたら完了。
+4. 通常の投稿（`message.created`）を zoobot に受けさせるチャンネルで、App 詳細を開いて「このチャンネルに追加」する（[App・Bot 基盤](../../docs/apps.md)。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が要る）。Bot が参加していないチャンネルの `message.created` は配信されない。一方、`/remind` などのコマンドと `@zoobot` のメンションは、manifest の `command_availability: "workspace"` と scope `messages:read.addressed` により、**Bot が参加していない公開チャンネルでも届く**（[参加していないチャンネルでのコマンド](../../docs/apps.md#参加していないチャンネルでのコマンド)）。非公開チャンネルでは、コマンドもメンションも Bot の参加が要る。`/remind` だけを使うなら、公開チャンネルへの追加は要らない。
+5. 追加したチャンネルに人が投稿し、zoobot のログに `zoobot received an event` が出て、`zoobot_events_total{result="acked"}` が増えることを確かめる（通常の投稿の配信の確認）。追加していない公開チャンネルで `/remind me テスト 1分後` を実行し、1 分後にリマインダーが届くことも確かめたら完了（コマンドの配信の確認）。
 
 ## ロールバック
 
