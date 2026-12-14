@@ -4,6 +4,7 @@ import type { UserRow } from "../../lib/electric/types";
 import {
   DM_MAX_MEMBERS,
   DM_MAX_TARGETS,
+  canStartDmWith,
   filterDmCandidates,
   isGroupDm,
   parseOneToOneDmIds,
@@ -11,7 +12,10 @@ import {
   waitForDmAvailability,
 } from "./dm";
 
-type DmUser = Pick<UserRow, "id" | "display_name" | "user_name" | "is_bot">;
+type DmUser = Pick<
+  UserRow,
+  "id" | "display_name" | "user_name" | "is_bot" | "is_deactivated" | "bot_dm_enabled"
+>;
 
 const users: DmUser[] = [
   { id: "u1", user_name: "alice", display_name: "Alice" },
@@ -128,10 +132,17 @@ describe("DM candidate filtering", () => {
     ).toEqual(["u4"]);
   });
 
-  it("excludes bot users from the candidates", () => {
+  it("excludes bots that do not accept DMs", () => {
     const withBot: DmUser[] = [
       ...users,
       { id: "bot-1", user_name: "zoo-bot", display_name: "Zoo Bot", is_bot: true },
+      {
+        id: "bot-2",
+        user_name: "zoo-webhook",
+        display_name: "Zoo Webhook",
+        is_bot: true,
+        bot_dm_enabled: false,
+      },
     ];
     expect(
       filterDmCandidates({
@@ -141,6 +152,39 @@ describe("DM candidate filtering", () => {
         query: "zoo",
       }),
     ).toEqual([]);
+  });
+
+  it("offers approved DM-enabled bots for plain DMs but not for encrypted DMs", () => {
+    const zoobot: DmUser = {
+      id: "bot-zoobot",
+      user_name: "zoobot",
+      display_name: "Zoo Bot",
+      is_bot: true,
+      bot_dm_enabled: true,
+    };
+    const withBot: DmUser[] = [...users, zoobot];
+    expect(
+      filterDmCandidates({
+        users: withBot,
+        currentUserId: "u1",
+        selectedIds: [],
+        query: "zoo",
+      }).map((user) => user.id),
+    ).toEqual(["bot-zoobot"]);
+    expect(
+      filterDmCandidates({
+        users: withBot,
+        currentUserId: "u1",
+        selectedIds: [],
+        query: "zoo",
+        encrypted: true,
+      }),
+    ).toEqual([]);
+    expect(canStartDmWith(zoobot)).toBe(true);
+    expect(canStartDmWith(zoobot, true)).toBe(false);
+    expect(canStartDmWith({ ...zoobot, is_deactivated: true })).toBe(false);
+    expect(canStartDmWith({ is_bot: false, is_deactivated: true })).toBe(false);
+    expect(canStartDmWith({ is_bot: false }, true)).toBe(true);
   });
 
   it("keeps the maximum group size at ten including yourself", () => {

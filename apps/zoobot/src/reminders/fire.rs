@@ -1,8 +1,14 @@
-//! 発火のループ。
+//! リマインダーのループ（発火・通知・保守）。
 //!
+//! - **構成**: [`run`] は、発火のループ（期限の確定と投稿）・通知のループ（未送信の通知の送信）・保守の
+//!   ループ（保持期間の削除・許可の取り消しと取り消し直し・作れなかった作成の許可の片付け。起動の直後と
+//!   [`MAINTENANCE`] ごと）を別のタスクで動かす。発火のループは、通知の DM や取り消しの応答を待たない
+//!   （遅い・多い取り消しで、期限の来たリマインダーを遅らせない）。扱う行は別で、取り出しは
+//!   `FOR UPDATE SKIP LOCKED` とリースで分けるので、並べても二重に送らない。3 つは [`JoinSet`] で持ち、
+//!   [`run`] が打ち切られると一緒に打ち切られる。
 //! - **必要性**: 期限は zoobot の DB にしか無く、Zoo からは何も届かないので、zoobot が時刻を見て動く。
-//! - **頻度**: 次の期限（`min(due_at)`）か発火の再試行（`min(next_attempt_at)`）まで眠る。どちらも索引の
-//!   先頭 1 行で求める。眠る長さは最大 [`MAX_SLEEP`]（ほかのプロセスが足した行・時計のずれに追いつく）。
+//! - **頻度**: 次の期限（`min(due_at)`）か発火の再試行（`min(next_attempt_at)`）まで眠る（通知のループは
+//!   未送信の通知の `min(next_attempt_at)` まで）。どれも索引の先頭 1 行で求める。眠る長さは最大 [`MAX_SLEEP`]（ほかのプロセスが足した行・時計のずれに追いつく）。
 //!   作成・スヌーズでは [`Notify`] で起こす。期限の来た行が残っている間は、待たずに続ける。
 //! - **接続との連動**: WebSocket が接続している間だけ確定・投稿する（`connected`）。切断中（SDK が
 //!   再接続している間）は待ち、Zoo の障害の間に投稿の失敗を数えて再試行の上限を使い切らない。
@@ -14,17 +20,22 @@
 //!   停止したものは数えない）。4xx（チャンネルが見えなくなった、許可の取り消しなど）は試し直さず、
 //!   作成者の DM に知らせる。チャンネル宛ては、そのリマインダーを止める（完了にする）。発火を `failed` に
 //!   するのと同じトランザクションで、リマインダーを止め、作成者への通知を未送信として残す
-//!   （`reminder_notices`）。通知は送れたら消し、一時的な失敗・送る前の停止からは、このループが同じ ID で
+//!   （`reminder_notices`）。通知は送れたら消し、一時的な失敗・送る前の停止からは、通知のループが同じ ID で
 //!   再試行する（元の発火は投稿し直さない。上限は発火と同じ）。
-//! - **DM が変わったとき**: 保存した Bot DM への投稿が 403・404 なら、DM を開き直して 1 回だけ試し直す。
-//!   開き直したチャンネルとメッセージ ID（前の ID とチャンネルから決める）を発火の行に保存するので、
-//!   その後の再試行も新しいチャンネルに同じ ID で送る。
+//! - **App の再承認待ち**: Zoo が 403 `APP_PENDING_APPROVAL` を返したら、停止・切断と同じく試行の回数に数えず、
+//!   失敗にも通知にもしない。発火・通知はリースが切れた後に取り直し、承認の後に同じ ID で送る（接続は
+//!   `awaiting_approval` で待ち、その間は取り出さない）。同じ回の残りも送らない。
+//! - **DM が変わったとき**: 保存した Bot DM への投稿が 403・404 なら、DM を開き直して 1 回だけ試し直す
+//!   （再承認待ちの 403 は除く）。同じ DM に Bot が戻った（App の無効化と再承認の後）なら、同じチャンネルに
+//!   元のメッセージ ID で送る。別の DM になったなら、開き直したチャンネルとメッセージ ID（前の ID と
+//!   チャンネルから決める）を発火の行に保存するので、その後の再試行も新しいチャンネルに同じ ID で送る。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
@@ -32,7 +43,11 @@ use zoo_app_sdk::{Error as SdkError, PostContext, PostMessage, ZooApp};
 use super::model::TargetKind;
 use super::render;
 use super::store::{self, Confirmed, Fire, Notice, Reminder};
-use super::{HandleError, Reminders, is_permanent, revoke_grants, show_components};
+use super::{
+    HandleError, Reminders, ReopenedDm, dm_unusable, is_permanent, retry_grant_revocations,
+    revoke_grants, show_components,
+};
+use crate::zoo_error::awaiting_approval;
 
 /// 眠る長さの上限。
 pub const MAX_SLEEP: Duration = Duration::from_secs(30);
@@ -44,7 +59,7 @@ const POST_BATCH: i64 = 20;
 const DB_RETRY: Duration = Duration::from_secs(5);
 /// 1 回に送る、未送信の通知の数。
 const NOTICE_BATCH: i64 = 20;
-/// 保守（保持期間を過ぎた行の削除）の間隔。
+/// 保守（保持期間を過ぎた行の削除・投稿許可の取り消し直し）の間隔。
 const MAINTENANCE: Duration = Duration::from_secs(600);
 
 /// 期限の来た行の、本文と次の規則どおりの回を決める。遅れて確定したとき（zoobot が止まっていた）は、
@@ -64,35 +79,73 @@ pub fn confirm(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> Confirmed {
     }
 }
 
-/// 発火のループ。`stop` が取り消されるまで動く。`connected` が false の間（WebSocket の切断中）は待つ。
+/// 発火・通知・保守のループを、別々のタスクで動かす。`stop` が取り消されるまで動く。`connected` が false の間
+/// （WebSocket の切断中）は、どのループも Zoo に送らずに待つ。
+///
+/// 3 つを分けるのは、Zoo への送信が遅いとき（失敗の通知の DM、投稿許可の取り消しを 1 件ずつ送る保守）に、期限の
+/// 来たリマインダーの投稿を待たせないため。どのループも同じ `stop` で止まり、このタスクが打ち切られる（`abort`）と
+/// [`JoinSet`] を捨てるので、3 つとも打ち切られる（セッションごとに 1 回だけ呼ぶので、二重には動かない）。
 pub async fn run(
+    reminders: Arc<Reminders>,
+    app: ZooApp,
+    stop: CancellationToken,
+    connected: watch::Receiver<bool>,
+) {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(fire_loop(
+        reminders.clone(),
+        app.clone(),
+        stop.clone(),
+        connected.clone(),
+    ));
+    tasks.spawn(notice_loop(
+        reminders.clone(),
+        app.clone(),
+        stop.clone(),
+        connected.clone(),
+    ));
+    tasks.spawn(maintenance_loop(reminders, app, stop, connected));
+    while let Some(result) = tasks.join_next().await {
+        if let Err(error) = result
+            && error.is_panic()
+        {
+            tracing::error!("a zoobot reminder loop panicked");
+        }
+    }
+}
+
+/// 接続するまで待つ。止まった・送り手（セッション）が無くなったら false。
+async fn wait_connected(stop: &CancellationToken, connected: &mut watch::Receiver<bool>) -> bool {
+    if *connected.borrow_and_update() {
+        return !stop.is_cancelled();
+    }
+    tokio::select! {
+        _ = stop.cancelled() => false,
+        changed = connected.wait_for(|c| *c) => changed.is_ok() && !stop.is_cancelled(),
+    }
+}
+
+/// 眠る長さ（次の時刻まで、最大 [`MAX_SLEEP`]）。
+fn sleep_until(next: Result<Option<Timestamp>, sqlx::Error>) -> Duration {
+    match next {
+        Ok(Some(at)) => {
+            let ms = at.as_millisecond() - Timestamp::now().as_millisecond();
+            Duration::from_millis(ms.max(0) as u64).min(MAX_SLEEP)
+        }
+        Ok(None) => MAX_SLEEP,
+        Err(_) => DB_RETRY,
+    }
+}
+
+/// 期限の確定と発火の投稿。
+async fn fire_loop(
     reminders: Arc<Reminders>,
     app: ZooApp,
     stop: CancellationToken,
     mut connected: watch::Receiver<bool>,
 ) {
     let wake = reminders.wake();
-    let mut last_maintenance: Option<tokio::time::Instant> = None;
-    while !stop.is_cancelled() {
-        if !*connected.borrow_and_update() {
-            tokio::select! {
-                _ = stop.cancelled() => break,
-                changed = connected.wait_for(|c| *c) => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-        }
-        if last_maintenance.is_none_or(|t| t.elapsed() >= MAINTENANCE) {
-            last_maintenance = Some(tokio::time::Instant::now());
-            maintain(&reminders, &app).await;
-            // 保守の間に停止・切断されたら、確定・取り出しを始めない（ループの先頭で再接続を待つ）。
-            if halted(&stop, &connected) {
-                continue;
-            }
-        }
+    while wait_connected(&stop, &mut connected).await {
         let busy = match tick(&reminders, &app, &stop, &connected).await {
             Ok(busy) => busy,
             Err(error) => {
@@ -106,14 +159,7 @@ pub async fn run(
         if busy {
             continue;
         }
-        let sleep = match reminders.store().next_wake().await {
-            Ok(Some(at)) => {
-                let ms = at.as_millisecond() - Timestamp::now().as_millisecond();
-                Duration::from_millis(ms.max(0) as u64).min(MAX_SLEEP)
-            }
-            Ok(None) => MAX_SLEEP,
-            Err(_) => DB_RETRY,
-        };
+        let sleep = sleep_until(reminders.store().next_wake().await);
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = wake.notified() => {}
@@ -121,6 +167,60 @@ pub async fn run(
             changed = connected.changed() => if changed.is_err() { break },
             _ = tokio::time::sleep(sleep) => {}
         }
+    }
+}
+
+/// 未送信の通知（発火をあきらめたときの失敗の通知、再承認待ちで続けられなかった操作の知らせ、一時的な失敗・
+/// 送る前の停止で残ったもの）を送る。元の発火は投稿し直さない。
+async fn notice_loop(
+    reminders: Arc<Reminders>,
+    app: ZooApp,
+    stop: CancellationToken,
+    mut connected: watch::Receiver<bool>,
+) {
+    let wake = reminders.notice_wake();
+    while wait_connected(&stop, &mut connected).await {
+        let busy = match send_notices(&reminders, &app, &stop, &connected).await {
+            Ok(busy) => busy,
+            Err(error) => {
+                tracing::warn!(error = %error, "zoobot could not send reminder notices; retrying");
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(DB_RETRY) => continue,
+                }
+            }
+        };
+        if busy {
+            continue;
+        }
+        let sleep = sleep_until(reminders.store().next_notice_wake().await);
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = wake.notified() => {}
+            changed = connected.changed() => if changed.is_err() { break },
+            _ = tokio::time::sleep(sleep) => {}
+        }
+    }
+}
+
+/// 保守（セッションの始めに 1 回、その後 [`MAINTENANCE`] ごと）。
+async fn maintenance_loop(
+    reminders: Arc<Reminders>,
+    app: ZooApp,
+    stop: CancellationToken,
+    mut connected: watch::Receiver<bool>,
+) {
+    let mut next = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tokio::time::sleep_until(next) => {}
+        }
+        if !wait_connected(&stop, &mut connected).await {
+            break;
+        }
+        maintain(&reminders, &app, &stop, &connected).await;
+        next = tokio::time::Instant::now() + MAINTENANCE;
     }
 }
 
@@ -158,12 +258,12 @@ async fn tick(
             // 取り出したが投稿しない分は、リースが切れた後に再試行される（試行の回数には数えない）。
             break;
         }
-        post_while(reminders, app, &fire, stop, connected).await?;
+        if post_while(reminders, app, &fire, stop, connected).await? == Posted::Paused {
+            // 再承認待ち。残りも同じ答えになるので送らず、リースの後に取り直す（回数には数えない）。
+            return Ok(false);
+        }
     }
-    // 失敗の通知（発火をあきらめたときに残したもの、一時的な失敗・送る前の停止で残ったもの）。
-    // 元の発火は投稿し直さない。止まる・切断されたら取らない（各通知の直前にも確かめる）。
-    let notices_left = send_notices(reminders, app, stop, connected).await?;
-    Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH || notices_left)
+    Ok(confirmed as i64 == CONFIRM_BATCH || claimed as i64 == POST_BATCH)
 }
 
 /// 投稿の失敗の扱い。
@@ -172,6 +272,17 @@ enum Failure {
     Retry(String),
     /// 試し直しても直らない。
     Permanent(String),
+    /// App が再承認を待っている（403 `APP_PENDING_APPROVAL`）。承認の後に通るので、試行の回数に数えない。
+    Paused(String),
+}
+
+/// [`post_while`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posted {
+    /// 記録した（投稿できた・再試行の予約・失敗）、または停止・切断で持ち越した。
+    Done,
+    /// App が再承認を待っている。試行の回数に数えずに持ち越した。
+    Paused,
 }
 
 fn classify(error: &HandleError) -> Failure {
@@ -180,6 +291,7 @@ fn classify(error: &HandleError) -> Failure {
         HandleError::Zoo(error) => {
             let code = error.api().and_then(|e| e.code()).unwrap_or("").to_owned();
             match error.status() {
+                Some(_) if awaiting_approval(error) => Failure::Paused(code),
                 Some(status) if is_permanent(error) => {
                     Failure::Permanent(format!("{status} {code}").trim().to_owned())
                 }
@@ -211,13 +323,14 @@ fn halted(stop: &CancellationToken, connected: &watch::Receiver<bool>) -> bool {
 }
 
 /// 取り出した発火を 1 件投稿し、結果を記録する（停止・切断を見ない。テストと単発の呼び出し用）。
-pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(), sqlx::Error> {
+pub async fn post(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<Posted, sqlx::Error> {
     let (_keep, connected) = watch::channel(true);
     post_while(reminders, app, fire, &CancellationToken::new(), &connected).await
 }
 
 /// 取り出した発火を 1 件投稿し、結果を記録する。投稿の間に停止・切断され、結果が一時的な失敗なら、
 /// 試行の回数に数えずにリースに任せる（切断による失敗で上限を使い切らない）。Zoo の答え（4xx）は数える。
+/// ただし App の再承認待ち（403 `APP_PENDING_APPROVAL`）は数えず、失敗にも通知にもしない（[`Posted::Paused`]）。
 /// あきらめたときの通知は、ここでは送らない（`tick` の通知の送信が、停止・切断を確かめてから送る）。
 pub async fn post_while(
     reminders: &Reminders,
@@ -225,7 +338,7 @@ pub async fn post_while(
     fire: &Fire,
     stop: &CancellationToken,
     connected: &watch::Receiver<bool>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Posted, sqlx::Error> {
     let store = reminders.store();
     let metrics = reminders.metrics();
     // 取り出した後に完了・削除されたもの、受け取る人が作成者をブロックしたものは届けない（どの宛先でも、
@@ -235,7 +348,7 @@ pub async fn post_while(
             .reminder_fires
             .with_label_values(&["cancelled"])
             .inc();
-        return Ok(());
+        return Ok(Posted::Done);
     }
     match deliver(reminders, app, fire).await {
         // 本文は届いたが、ボタンを一時的な失敗で付けられなかった。本文の投稿の失敗とは分ける: 失敗の通知は
@@ -243,10 +356,11 @@ pub async fn post_while(
         // （本文を投稿できたことは、再試行の予約と同じ更新でも記録する。直後の記録が失敗していても残る）。
         // 上限ならボタン無しで投稿できたことにする。
         Err(Delivery::Buttons(error)) => {
-            let reason = match classify(&error) {
-                Failure::Retry(reason) | Failure::Permanent(reason) => reason,
+            let (reason, paused) = match classify(&error) {
+                Failure::Retry(reason) | Failure::Permanent(reason) => (reason, false),
+                Failure::Paused(reason) => (reason, true),
             };
-            if halted(stop, connected) {
+            if paused || halted(stop, connected) {
                 tracing::info!(
                     reminder_id = %fire.reminder_id,
                     reason = %reason,
@@ -263,7 +377,7 @@ pub async fn post_while(
                         "zoobot could not record a posted reminder body"
                     );
                 }
-                return Ok(());
+                return Ok(if paused { Posted::Paused } else { Posted::Done });
             }
             if fire.attempts + 1 >= store::MAX_ATTEMPTS {
                 tracing::warn!(
@@ -316,7 +430,17 @@ pub async fn post_while(
                         reason = %reason,
                         "zoobot was interrupted while posting a reminder; retrying after the lease"
                     );
-                    return Ok(());
+                    return Ok(Posted::Done);
+                }
+                Failure::Paused(reason) => {
+                    // 届いた可能性（500 などの後）は、ここでは答えが 403 なので無い。前の試行の記録は残る。
+                    tracing::info!(
+                        reminder_id = %fire.reminder_id,
+                        reason = %reason,
+                        "zoobot is awaiting approval in Zoo; keeping the reminder for after the approval"
+                    );
+                    metrics.reminder_fires.with_label_values(&["paused"]).inc();
+                    return Ok(Posted::Paused);
                 }
                 Failure::Retry(reason) => (reason, Some(backoff_seconds(fire.attempts + 1))),
                 Failure::Permanent(reason) => (reason, None),
@@ -345,12 +469,12 @@ pub async fn post_while(
                 .with_label_values(&[if failed { "failed" } else { "retry" }])
                 .inc();
             if failed && notice.is_some() {
-                // 同じ回の `tick` の通知の送信で送る（停止・切断を確かめてから）。
-                reminders.wake().notify_one();
+                // 通知のループが送る（停止・切断を確かめてから）。
+                reminders.notice_wake().notify_one();
             }
         }
     }
-    Ok(())
+    Ok(Posted::Done)
 }
 
 /// 発火を届けられなかった理由。
@@ -429,6 +553,14 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
     if fire.body_posted {
         return buttons(fire.message_id.to_string()).await;
     }
+    // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
+    let finish = |id: String| async move {
+        store
+            .fire_body_posted(fire)
+            .await
+            .map_err(|error| Delivery::Buttons(error.into()))?;
+        buttons(id).await
+    };
     let user = fire.target_user_id.as_deref().unwrap_or_default();
     let channel = match &fire.channel_id {
         Some(channel) => channel.clone(),
@@ -444,10 +576,17 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         .await
     {
         Ok(_) => id,
-        Err(error) if matches!(error.status(), Some(403 | 404)) => {
-            // 保存した DM が使えない（App の無効化と再承認で変わったなど）。開き直して 1 回だけ試す。
-            let Some(reopened) = reminders.reopen_dm(app, user, &channel).await? else {
-                return Err(Delivery::Body(error));
+        Err(error) if dm_unusable(&error) => {
+            // 保存した DM が使えない（App の無効化と再承認で Bot が外れた・DM が変わったなど）。開き直して
+            // 1 回だけ試す。同じ DM に Bot が戻ったなら、同じチャンネルに元の ID で送り直す。
+            let reopened = match reminders.reopen_dm(app, user, &channel).await? {
+                ReopenedDm::Restored => {
+                    app.post_message(PostMessage::new(&channel, &fire.content).with_id(&id))
+                        .await
+                        .map_err(Delivery::Body)?;
+                    return finish(id).await;
+                }
+                ReopenedDm::Moved(reopened) => reopened,
             };
             let moved = Uuid::new_v5(&fire.message_id, reopened.as_bytes());
             store.move_fire_channel(fire, &reopened, moved).await?;
@@ -459,12 +598,7 @@ async fn deliver(reminders: &Reminders, app: &ZooApp, fire: &Fire) -> Result<(),
         }
         Err(error) => return Err(Delivery::Body(error)),
     };
-    // 本文は届いた。記録してからボタンを付ける（記録に失敗しても、本文の投稿の失敗にはしない）。
-    store
-        .fire_body_posted(fire)
-        .await
-        .map_err(|error| Delivery::Buttons(error.into()))?;
-    buttons(id).await
+    finish(id).await
 }
 
 /// 未送信の失敗の通知を、送る時刻の来たものから送る。取り出した数が上限なら true（まだ残っている）。
@@ -504,6 +638,14 @@ pub async fn send_notices(
                         );
                         return Ok(false);
                     }
+                    // 再承認待ち: 数えずにリースに任せ、残りも送らない（承認の後に同じ ID で送る）。
+                    Failure::Paused(reason) => {
+                        tracing::info!(
+                            reason = %reason,
+                            "zoobot is awaiting approval in Zoo; keeping the notice for after the approval"
+                        );
+                        return Ok(false);
+                    }
                     Failure::Retry(reason) => (reason, Some(backoff_seconds(notice.attempts + 1))),
                     Failure::Permanent(reason) => (reason, None),
                 };
@@ -534,15 +676,17 @@ async fn deliver_notice(
     let dm = reminders.dm(app, &notice.creator_id).await?;
     match post(&dm).await {
         Ok(_) => Ok(()),
-        // 覚えた DM が使えない（App の無効化と再承認で変わったなど）: 開き直して 1 回だけ送り直す。
-        Err(error) if matches!(error.status(), Some(403 | 404)) => {
-            match reminders.reopen_dm(app, &notice.creator_id, &dm).await? {
-                Some(reopened) => match post(&reopened).await {
-                    Ok(_) => Ok(()),
-                    Err(error) if error.status() == Some(409) => Ok(()),
-                    Err(error) => Err(error.into()),
-                },
-                None => Err(error.into()),
+        // 覚えた DM が使えない（App の無効化と再承認で Bot が外れた・DM が変わったなど）: 開き直して 1 回だけ
+        // 送り直す。同じ DM に Bot が戻ったなら、同じチャンネルに同じ ID で送る。
+        Err(error) if dm_unusable(&error) => {
+            let dm = match reminders.reopen_dm(app, &notice.creator_id, &dm).await? {
+                ReopenedDm::Restored => dm,
+                ReopenedDm::Moved(reopened) => reopened,
+            };
+            match post(&dm).await {
+                Ok(_) => Ok(()),
+                Err(error) if error.status() == Some(409) => Ok(()),
+                Err(error) => Err(error.into()),
             }
         }
         // 同じ ID の通知が既にある（送った後、行を消す前に止まった）。
@@ -552,21 +696,41 @@ async fn deliver_notice(
 }
 
 /// 保持期間を過ぎた行を消し、使われなくなった投稿許可を取り消す。
-async fn maintain(reminders: &Reminders, app: &ZooApp) {
-    match reminders.store().purge_expired(store::PURGE_BATCH).await {
-        Ok(purged) => {
-            if purged.reminders > 0 || purged.fires > 0 {
-                tracing::info!(
-                    reminders = purged.reminders,
-                    fires = purged.fires,
-                    "zoobot removed expired reminder data"
-                );
+async fn maintain(
+    reminders: &Reminders,
+    app: &ZooApp,
+    stop: &CancellationToken,
+    connected: &watch::Receiver<bool>,
+) {
+    // 保持期間を過ぎた行は、残りが無くなるまで `PURGE_BATCH` 行ずつ消す（1 回の SQL は各表 `PURGE_BATCH` 行まで。
+    // 1 回だけでは、10 分に `PURGE_BATCH` 行を超えて期限が来ると残り続ける）。止まったら、残りは次の保守に回す。
+    loop {
+        match reminders.store().purge_expired(store::PURGE_BATCH).await {
+            Ok(purged) => {
+                if purged.reminders > 0 || purged.fires > 0 {
+                    tracing::info!(
+                        reminders = purged.reminders,
+                        fires = purged.fires,
+                        "zoobot removed expired reminder data"
+                    );
+                }
+                revoke_grants(app, reminders.store(), &purged.orphan_grants).await;
+                if !purged.more || halted(stop, connected) {
+                    break;
+                }
             }
-            revoke_grants(app, &purged.orphan_grants).await;
+            Err(error) => {
+                tracing::warn!(error = %error, "zoobot could not remove expired reminder data");
+                break;
+            }
         }
-        Err(error) => {
-            tracing::warn!(error = %error, "zoobot could not remove expired reminder data")
-        }
+    }
+    // 作成に使えなかった許可（DB の失敗）のうち、再送でも取り直せなくなったものを取り消しに回す。
+    reminders.settle_unsaved_grants().await;
+    if let Err(error) =
+        retry_grant_revocations(app, reminders.store(), || halted(stop, connected)).await
+    {
+        tracing::warn!(error = %error, "zoobot could not retry revoking post grants");
     }
 }
 

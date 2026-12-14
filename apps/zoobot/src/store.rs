@@ -163,7 +163,7 @@ impl std::fmt::Debug for Store {
 
 impl Store {
     pub async fn connect(database_url: &str, cipher: Cipher) -> Result<Self, StoreError> {
-        // 資格情報・イベントの処理（同時に数件）・発火のループで使う。
+        // 資格情報・イベントの処理（同時に数件）・リマインダーのループ（発火・通知・保守）で使う。
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(10))

@@ -69,6 +69,10 @@ pub const ADDRESSED_SCOPE: &str = "messages:read.addressed";
 /// Bot が参加していないチャンネルへ、利用者の操作（イベント文脈・投稿グラント）を根拠に投稿する scope
 /// （docs/apps.md の「参加していないチャンネルへの投稿」。判定は [`grants`]）。
 pub const UNJOINED_SCOPE: &str = "messages:write.unjoined";
+/// App API のレート上限（インストールごと、1 分あたりの要求数）の既定値（`app_installations.rate_limit_per_minute`
+/// の既定値と同じ）。標準 App（`apps.system_key`）の上限は DB の `app_system_rate_limit` が持ち、インストールの行を
+/// 書くたびにトリガーが入れる（docs/apps.md の「標準 App」）。
+pub const DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 120;
 pub const EVENTS: &[&str] = &[
     "message.created",
     "message.updated",
@@ -444,6 +448,25 @@ pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result
 /// その利用者、Bot トークンなら Bot の利用者）が停止されていないこと。期限は今の時刻（`clock_timestamp()`）で判定する。
 const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
 
+/// [`LIVE_CREDENTIAL`] のうち、App の承認だけが欠けている資格情報（設定の変更で `draft`・`pending` になり、再承認を
+/// 待っている App）。失効・期限切れ・無効化（`disabled` は資格情報を失効させる）・利用者の停止は含めない。
+/// 標準 App は scope を狭めない再承認で同じ資格情報が使えるようになるので、恒久的な拒否（401）と分けて
+/// [`pending_approval`]（403）を返す（docs/apps.md の「標準 App」）。
+pub(crate) const AWAITING_APPROVAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND i.active AND a.status IN('draft','pending') AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
+
+/// 資格情報は有効だが、App が再承認を待っている（403 `APP_PENDING_APPROVAL`）。資格情報は失効していないので、
+/// App は更新トークンを捨てずに待ち、承認の後に同じ資格情報で使い直せる（承認で失効したときは 401 になる）。
+pub(crate) fn pending_approval() -> AppError {
+    AppError::Coded {
+        status: axum::http::StatusCode::FORBIDDEN,
+        code: "APP_PENDING_APPROVAL",
+        message:
+            "The app is awaiting approval; keep the credentials and retry after it is approved"
+                .into(),
+        extra: serde_json::Map::new(),
+    }
+}
+
 /// 資格情報 `credential`（インストール `installation` のもの）が今も [`LIVE_CREDENTIAL`] を満たし、トークンとインストールの
 /// 両方が `scopes` をすべて持つか（違えば受け付けのときと同じ 401）。書き込みの最後の文の後・コミットの前に呼び、
 /// ロック・トリガー・外部キーの検査を待つ間に、失効・再承認・App の無効化・利用者の停止がコミットしていれば書き込まない。
@@ -655,13 +678,27 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
-        let v = rows
-            .first()
-            .ok_or_else(|| AppError::Unauthorized("Invalid or expired app token".into()))?;
+        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
+        let Some(v) = rows.first() else {
+            // 期限内で、App の再承認だけを待っている資格情報は 403（恒久的な 401 と分ける）。
+            let waiting = query(
+                &mut tx,
+                &format!("SELECT '{{}}'::text {AWAITING_APPROVAL} AND t.token_hash=$1 AND t.expires_at>clock_timestamp()"),
+                &[&hash(token)],
+            )
+            .await?;
+            return Err(if waiting.is_empty() {
+                AppError::Unauthorized("Invalid or expired app token".into())
+            } else {
+                pending_approval()
+            });
+        };
         let count=one(&mut tx,"INSERT INTO app_rate_limits(installation_id,window_start,requests) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests+1 RETURNING json_build_object('requests',requests)::text",&[v["installation_id"].as_str().unwrap()]).await?;
         tx.commit().await?;
-        if count["requests"].as_u64().unwrap_or(0) > 120 {
+        let limit = v["rate_limit"]
+            .as_u64()
+            .unwrap_or(u64::from(DEFAULT_RATE_LIMIT_PER_MINUTE));
+        if count["requests"].as_u64().unwrap_or(0) > limit {
             return Err(AppError::RateLimited);
         }
         Ok(Self {

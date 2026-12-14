@@ -155,6 +155,11 @@ pub fn reply_message_id(event_id: &str, part: &str, channel: &str) -> Uuid {
     Uuid::new_v5(&NAMESPACE, name.as_bytes())
 }
 
+/// 再承認待ちで続けられなかった操作の知らせの ID の元。
+pub fn deferred_notice_id(event_id: &str) -> Uuid {
+    Uuid::new_v5(&NAMESPACE, format!("deferred:{event_id}").as_bytes())
+}
+
 /// zoobot の決定的な ID の名前空間（固定の値）。
 const NAMESPACE: Uuid = Uuid::from_u128(0x7a6f_6f62_6f74_5eed_8000_0000_0000_0001);
 
