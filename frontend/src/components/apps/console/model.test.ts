@@ -12,6 +12,7 @@ import {
   needsReapproval,
   parseManifestJson,
   saveBody,
+  normalizeManifest,
   settingScopes,
   toggleEvent,
   withSettingScopes,
@@ -206,6 +207,16 @@ describe("app console model", () => {
         command_availability: "workspace",
       }),
     ).toEqual(["addressed", "workspaceCommands"]);
+    expect(approvalWarnings({ scopes: ["messages:write", "messages:write.unjoined"] })).toEqual([
+      "unjoined",
+    ]);
+    // messages:write.unjoined needs messages:write (Manifest::validate), so choosing it adds and locks it.
+    const unjoined = normalizeManifest({ scopes: ["messages:write.unjoined"] });
+    expect(settingScopes(unjoined)).toEqual({ "messages:write": ["messages:write.unjoined"] });
+    expect(withSettingScopes(unjoined).scopes).toEqual([
+      "messages:write.unjoined",
+      "messages:write",
+    ]);
   });
 
   it("rejects manifest fields of the wrong type or unknown keys", () => {

@@ -16,16 +16,16 @@ mod events;
 mod signature;
 mod types;
 
-pub use client::{ZooApp, ZooAppBuilder};
+pub use client::{TokenExchange, ZooApp, ZooAppBuilder};
 pub use error::{BoxError, Error, Result, SharedError, ZooError};
 pub use event_types::EVENT_TYPES;
-pub use events::EventStore;
+pub use events::{EventStore, SocketEvent};
 pub use reqwest::Method;
 pub use signature::{verify_signature, verify_signature_at};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
-    AppEvent, AuthInfo, Created, Credentials, Delivery, MessageKind, PostMessage, Shape,
-    SocketTicket, Surface, SurfaceKind,
+    AppEvent, AuthInfo, Created, Credentials, Delivery, MessageKind, PostContext, PostGrant,
+    PostMessage, Shape, SocketTicket, Surface, SurfaceKind,
 };
 
 /// メッセージ部品（Discord Components V2 形式）のモデルと検証。

@@ -11,6 +11,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tui_textarea::TextArea;
 use zoo2_client_core::{
+    api::{AppCommand, MessageShortcut},
     links::{self, EncryptionCheck, LinkState, LinkTarget, LinkedFetch},
     poll::PollGate,
 };
@@ -33,6 +34,8 @@ use crate::{
     http::{ApiError, Credentials},
     store::Store,
 };
+
+pub(super) mod commands;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -91,6 +94,18 @@ pub enum AppEvent {
         content: String,
         /// 暗号化したメッセージの編集を始めたときの版（#361）。下書きと一緒に戻す。
         edit_base: Option<u64>,
+        /// 補完で選んだコマンドの App。下書きと一緒に戻す（Web の `Composer` と同じ）。
+        command: Option<commands::CommandChoice>,
+        /// 戻す理由（App のコマンドの失敗など）。下書きを入力欄に戻せず保存するときも、保存の案内と
+        /// 一緒に出す（別の通知にすると、保存の案内で上書きされる）。
+        reason: Option<String>,
+    },
+    /// 名前で実行したコマンドが、このチャンネルになかった（404）。暗号化を確かめ直してから、普通の
+    /// 投稿として送る。
+    CommandNotFound {
+        channel_id: String,
+        target: Target,
+        content: String,
     },
     ReadStates(Vec<ReadState>),
     Threads {
@@ -186,6 +201,16 @@ pub enum AppEvent {
         requested_encryption: bool,
         encrypted: bool,
     },
+    /// `/` の補完に出す、App のコマンドの一覧（`generation` が今の補完のものと違えば捨てる）。
+    AppCommands {
+        generation: u64,
+        result: Result<Vec<AppCommand>, String>,
+    },
+    /// メッセージのショートカットの一覧（`generation` が今の画面のものと違えば捨てる）。
+    MessageShortcuts {
+        generation: u64,
+        result: Result<Vec<MessageShortcut>, String>,
+    },
     /// 通知レベルの変更が終わった。失敗したときは、最後に確定した値まで戻す。
     NotificationLevelFinished {
         channel_id: String,
@@ -254,8 +279,8 @@ struct FormatUndo {
     selection: Option<((usize, usize), (usize, usize))>,
     /// 切り取り・コピーした文字列（`Ctrl+Y` で貼る）。
     yank: String,
-    /// 適用した書式。
-    format: compose_format::Format,
+    /// 適用した書式（`None` は App のコマンドの補完の確定）。
+    format: Option<compose_format::Format>,
     /// その適用が記号を付けた（外したのではない）か。
     added: bool,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
@@ -263,6 +288,10 @@ struct FormatUndo {
     /// 適用後のキャレットと選択（やり直したあとに戻す）。
     after_cursor: (usize, usize),
     after_selection: Option<((usize, usize), (usize, usize))>,
+    /// 適用前と適用後の、補完で選んだコマンドの App。取り消し・やり直しで本文と一緒に戻す（別の
+    /// チャンネルへ移っていれば、`drop_stale_command_choice` が捨てる）。
+    command_before: Option<commands::CommandChoice>,
+    command_after: Option<commands::CommandChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +329,10 @@ pub enum Mode {
         targets: Vec<LinkTarget>,
         index: usize,
     },
+    /// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。
+    Shortcuts(commands::ShortcutPicker),
+    /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる。
+    ConfirmCommandPost(commands::CommandPostConfirm),
 }
 
 /// 入力欄の送り先。
@@ -318,6 +351,8 @@ pub struct FailedDraft {
     pub content: String,
     /// 暗号化したメッセージの編集を始めたときの版（#361）。戻したときの競合の確かめに使う。
     pub edit_base: Option<u64>,
+    /// 補完で選んだコマンドの App。`R` で下書きと一緒に戻す。
+    pub command: Option<commands::CommandChoice>,
 }
 
 pub struct ThreadView {
@@ -372,6 +407,21 @@ pub struct App {
     pub composer: TextArea<'static>,
     /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
     pub format_bar: bool,
+    /// 入力欄の先頭の `/` で開く、App のコマンドの補完。
+    pub command_menu: Option<commands::CommandMenu>,
+    /// コマンドとショートカットの一覧の取得に振る番号（古い結果を捨てる）。
+    command_generation: u64,
+    /// 補完で選んだコマンドの App（同じ名前のコマンドが複数の App にあるとき、この App で実行する）。
+    /// 本文がそのコマンドでなくなったか、別のチャンネルへ移ったら捨てる。
+    command_choice: Option<commands::CommandChoice>,
+    /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿することを案内したチャンネル（補完の案内か、
+    /// 送信を一度止めた案内）。案内せずに、App 宛てのつもりの引数をチャンネルに投稿しない。
+    pub(super) encrypted_command: commands::EncryptedCommandState,
+    /// 進行中の、コマンドかショートカットの一覧の取得。補完・画面を閉じたときと取り直すときに中断する。
+    app_listing: Option<JoinHandle<()>>,
+    /// コマンド・ショートカットに添えるタイムゾーンと言語を固定する（テスト用）。`None` なら、実行の
+    /// たびに OS のタイムゾーンを読む。
+    fixed_app_context: Option<zoo2_client_core::api::AppClientContext>,
     /// 入力欄の表示の先頭の行と、左端の桁（キャレットが見えるように送る）。
     pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
@@ -514,6 +564,12 @@ impl App {
             newest_shown: None,
             composer: new_composer(),
             format_bar: false,
+            command_menu: None,
+            command_generation: 0,
+            command_choice: None,
+            encrypted_command: Default::default(),
+            app_listing: None,
+            fixed_app_context: None,
             composer_scroll: (0, 0),
             format_undo: None,
             format_redo: None,
@@ -839,9 +895,17 @@ impl App {
         if destinations_changed {
             self.refresh_forward_destinations();
         }
+        // チャンネルの行が暗号化に変わったら、開いている補完と選んだ App を確かめ直す。
+        self.refresh_command_state();
     }
 
     pub fn on_app_event(&mut self, event: AppEvent) {
+        self.apply_app_event(event);
+        // 暗号化の状態が変わったかもしれないので、開いている補完と選んだ App を確かめ直す。
+        self.refresh_command_state();
+    }
+
+    fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Forwards(generation, items) => {
                 self.forwards.apply(generation, items, Instant::now())
@@ -864,6 +928,17 @@ impl App {
             }
             AppEvent::Encryption(event) => self.encryption.on_event(event),
             AppEvent::Devices(event) => self.devices.on_event(event),
+            AppEvent::AppCommands { generation, result } => {
+                self.on_app_commands(generation, result)
+            }
+            AppEvent::CommandNotFound {
+                channel_id,
+                target,
+                content,
+            } => self.on_command_not_found(channel_id, target, content),
+            AppEvent::MessageShortcuts { generation, result } => {
+                self.on_message_shortcuts(generation, result)
+            }
             AppEvent::Verification(event) => self.on_verification(event),
             AppEvent::Decrypted {
                 channel_id,
@@ -922,6 +997,8 @@ impl App {
                         target: Target::Edit(message_id),
                         content,
                         edit_base,
+                        command: None,
+                        reason: None,
                     });
                 }
             }
@@ -1156,6 +1233,8 @@ impl App {
                 target,
                 content,
                 edit_base,
+                command,
+                reason,
             } => {
                 // 入力欄に書きかけの本文があるか別のチャンネルにいるときは、上書きせずに取っておく。
                 if self.current.as_deref() == Some(channel_id.as_str()) && self.composer.is_empty()
@@ -1163,17 +1242,28 @@ impl App {
                     self.replace_composer(composer_with(&content));
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
+                    self.command_choice = command;
+                    // 戻した本文から補完を出し直す（409 の案内どおり、すぐに App を選べるように）。
+                    self.sync_command_menu();
+                    if let Some(reason) = reason {
+                        self.notify(format!("{reason}（下書きを入力欄に戻しました）"));
+                    }
                 } else {
                     self.failed_drafts.push(FailedDraft {
                         channel_id,
                         target,
                         content,
                         edit_base,
+                        command,
                     });
-                    self.notify(format!(
+                    let saved = format!(
                         "送れなかった本文を保存しました ({}件)。R で入力欄に戻せます",
                         self.failed_drafts.len()
-                    ));
+                    );
+                    self.notify(match reason {
+                        Some(reason) => format!("{reason}。{saved}"),
+                        None => saved,
+                    });
                 }
             }
             AppEvent::ReadStatesPollFinished => self.read_poll.finish(Instant::now(), true),
@@ -1864,6 +1954,8 @@ impl App {
             Mode::Normal => self.on_normal_key(key),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
+            Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
+            Mode::ConfirmCommandPost(confirm) => self.on_command_post_key(key, confirm),
             Mode::Insert => self.on_insert_key(key),
             Mode::ConfirmDelete { message_id } => {
                 if matches!(key.code, KeyCode::Char('y' | 'Y'))
@@ -2000,6 +2092,7 @@ impl App {
             KeyCode::Char('u') => self.reopen_thread(),
             KeyCode::Char('f') => self.start_forward(),
             KeyCode::Char('o') => self.open_link(),
+            KeyCode::Char('a') => self.open_message_shortcuts(),
             KeyCode::Char('c') => self.mode = Mode::Create(CreateForm::channel()),
             KeyCode::Char('m') => self.mode = Mode::Create(CreateForm::dm()),
             KeyCode::Char('V') => {
@@ -2110,6 +2203,39 @@ impl App {
     }
 
     fn on_insert_key(&mut self, key: KeyEvent) {
+        // 1 文字ずつの入力と削除のほかで本文が変わったら（`Ctrl+Y` の貼り付け・取り消し・やり直し・
+        // 書式・Enter の改行など）、前に見せた暗号化の案内は効かせない（送るときに案内し直す）。
+        // 選択範囲の削除・置き換えも 1 文字ずつの入力とはみなさない。
+        let typing = !self.format_bar
+            && !self.composer.is_selecting()
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && matches!(
+                key.code,
+                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+            );
+        let before = self.composer.lines().join("\n");
+        self.on_insert_key_inner(key);
+        let after = self.composer.lines().join("\n");
+        if before == after {
+            return;
+        }
+        if !typing {
+            self.encrypted_command = Default::default();
+            return;
+        }
+        // 暗号化チャンネルで、`/` から 1 文字ずつ書き始めた（補完の案内で確認済みにできる）。
+        if let Some(channel_id) = self.current.clone()
+            && commands::command_token(&before).is_none()
+            && commands::command_token(&after).is_some()
+            && self.channel_encryption(&channel_id) == ChannelEncryption::Encrypted
+        {
+            self.encrypted_command.typed = Some(channel_id);
+        }
+    }
+
+    fn on_insert_key_inner(&mut self, key: KeyEvent) {
         if self.format_bar {
             // ツールバーを開いている間は、書式のキーか閉じるキーだけを受ける。
             self.format_bar = false;
@@ -2122,9 +2248,14 @@ impl App {
                 self.apply_format(format);
                 self.touch_typing();
             }
+            // 書式で行の先頭が変わる（引用の `> ` など）ので、補完の状態を本文から決め直す。
+            self.sync_command_menu();
             return;
         }
+        // `/` の補完を出しているあいだは、選ぶ・入れる・閉じるキーを先に受ける。
+        let handled = self.on_command_menu_key(key);
         match key.code {
+            _ if handled => {}
             KeyCode::Char('u')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && self
@@ -2135,6 +2266,7 @@ impl App {
                 // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
                 let undo = self.format_undo.take().expect("checked above");
                 self.format_redo = Some(undo.clone());
+                self.command_choice = undo.command_before.clone();
                 for _ in 0..2 {
                     if self.composer.lines() == undo.before.as_slice() {
                         break;
@@ -2174,6 +2306,7 @@ impl App {
                     );
                 }
                 self.composer.set_yank_text(redo.yank.clone());
+                self.command_choice = redo.command_after.clone();
                 // もう一度 `Ctrl+U` で、1 回で戻せるようにする。
                 self.format_undo = Some(redo);
             }
@@ -2207,6 +2340,7 @@ impl App {
         {
             self.format_redo = None;
         }
+        self.sync_command_menu();
     }
 
     /// 入力欄の選択範囲（なければキャレット位置、引用は行）に書式を当てる。
@@ -2228,7 +2362,7 @@ impl App {
         // 直前に同じ書式を同じ選択へ当てた直後か（コードブロック内のインラインコードの繰り返し）。
         let repeat = self.format_undo.as_ref().is_some_and(|undo| {
             let ordered = |(a, b): ((usize, usize), (usize, usize))| (a.min(b), a.max(b));
-            undo.format == format
+            undo.format == Some(format)
                 && undo.added
                 && (undo.after_selection.is_some() || undo.after_cursor == self.composer.cursor())
                 && undo.after.as_slice() == self.composer.lines()
@@ -2314,9 +2448,11 @@ impl App {
             yank,
             after_cursor: selection.map_or((row, col), |(_, caret)| caret),
             after_selection: selection,
-            format,
+            format: Some(format),
             added: result.value.chars().count() > value.chars().count(),
             after: lines,
+            command_before: self.command_choice.clone(),
+            command_after: self.command_choice.clone(),
         });
     }
 
@@ -2325,6 +2461,8 @@ impl App {
         self.composer = composer;
         self.format_undo = None;
         self.format_redo = None;
+        self.encrypted_command = Default::default();
+        self.drop_stale_command_choice();
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
@@ -2358,11 +2496,15 @@ impl App {
         if self.mode != Mode::Insert {
             return;
         }
+        // 貼り付けたら、前に見せた暗号化の案内は効かせない（貼り付けた本文がコマンドなら、最初の送信で
+        // 案内し直す）。
+        self.encrypted_command = Default::default();
         // 端末によっては改行を CR だけで送ってくる。
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.composer.insert_str(text) {
             self.touch_typing();
         }
+        self.sync_command_menu();
     }
 
     fn on_global_search_key(&mut self, key: KeyEvent) {
@@ -3600,6 +3742,9 @@ impl App {
             self.scroll = 0;
             self.thread = None;
             self.pending_link = None;
+            // 補完で選んだ App と暗号化の案内は、そのチャンネルのもの。
+            self.command_choice = None;
+            self.encrypted_command = Default::default();
             // 編集中の本文は元のメッセージのものなので、別のチャンネルへは持ち越さない。
             if matches!(self.target, Target::Edit(_)) {
                 self.replace_composer(new_composer());
@@ -3653,6 +3798,7 @@ impl App {
         // 書きかけの編集 (送信に失敗して戻ったものを含む) は、編集のまま続ける。
         if matches!(self.target, Target::Edit(_)) && !self.composer.is_empty() {
             self.mode = Mode::Insert;
+            self.sync_command_menu();
             return;
         }
         // リンクで開いたスレッドは、行がそろうまで実際の親が分からないので、返信を書き始めない。
@@ -3671,6 +3817,8 @@ impl App {
             self.target = target;
         }
         self.mode = Mode::Insert;
+        // 書きかけのコマンドがあれば、次のキーを待たずに補完を出す。
+        self.sync_command_menu();
     }
 
     /// 保存した失敗の本文を新しい順に1件、送り先のチャンネルを開いて入力欄に戻す。
@@ -3697,7 +3845,9 @@ impl App {
         self.replace_composer(composer_with(&draft.content));
         self.set_edit_base(&draft.target, draft.edit_base);
         self.target = draft.target;
+        self.command_choice = draft.command;
         self.mode = Mode::Insert;
+        self.sync_command_menu();
     }
 
     /// 戻した下書きの、編集を始めたときの版を入力欄に戻す（ほかの下書きの版で確かめないため）。
@@ -4141,6 +4291,11 @@ impl App {
         if content.trim().is_empty() {
             return;
         }
+        // App のコマンド（`/名前 引数`）は App に送る。編集はコマンドにしない。
+        if !matches!(self.target, Target::Edit(_)) && self.submit_command(content.clone()) {
+            self.close_command_menu();
+            return;
+        }
         let Some(channel_id) = self.current.clone() else {
             return;
         };
@@ -4154,46 +4309,7 @@ impl App {
             self.target = Target::Channel;
             self.mode = Mode::Normal;
         }
-        tokio::spawn(async move {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut resolved_parent: Option<String> = None;
-            let result = match &target {
-                Target::Channel => api.send_message(&id, &channel_id, &content, None).await,
-                Target::Reply(root_id) => api
-                    .send_reply(&id, &channel_id, &content, root_id)
-                    .await
-                    .map(|(txid, parent)| {
-                        resolved_parent = parent.filter(|parent| parent != root_id);
-                        txid
-                    }),
-                Target::Edit(message_id) => api.edit_message(message_id, &content).await,
-            };
-            if let Err(err) = result {
-                let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
-                let _ = tx.send(AppEvent::RestoreDraft {
-                    channel_id,
-                    target,
-                    content,
-                    edit_base: None,
-                });
-            } else {
-                let reopened = match target {
-                    Target::Reply(root_id) => {
-                        if let Some(parent) = resolved_parent {
-                            let _ = tx.send(AppEvent::ThreadRedirected {
-                                from: root_id,
-                                to: parent.clone(),
-                            });
-                            Some(parent)
-                        } else {
-                            Some(root_id)
-                        }
-                    }
-                    _ => None,
-                };
-                let _ = tx.send(AppEvent::ThreadsChanged { reopened });
-            }
-        });
+        tokio::spawn(send_plain(api, tx, channel_id, target, content));
     }
 
     /// 暗号化チャンネルに送る（docs/e2ee.md の「membership_epoch と送信の順序」。#361）。本文は送る直前に
@@ -4211,6 +4327,27 @@ impl App {
         let Some(channel_id) = self.current.clone() else {
             return;
         };
+        // 暗号化チャンネルでは、コマンドの文字を App に送らない（Web と同じく、本文として暗号化して送る）。
+        if !matches!(self.target, Target::Edit(_))
+            && zoo2_client_core::api::parse_app_command(&content).is_some()
+        {
+            self.close_command_menu();
+            self.command_choice = None;
+            // 平文のときに書き始めたコマンドかもしれない。App 宛てのつもりの引数を、投稿先を見せないまま
+            // チャンネルに投稿しない。確かめる画面を出し、案内を末尾まで出してから投稿を選ばせる
+            // （どの端末の大きさでも、スクロールして読める）。
+            if let Some(warning) = commands::EncryptedCommandWarning::new(&channel_id, &content)
+                && self.encrypted_command.confirmed.take().as_ref() != Some(&warning)
+            {
+                self.mode = Mode::ConfirmCommandPost(commands::CommandPostConfirm {
+                    warning,
+                    scroll: 0,
+                    read: false,
+                });
+                return;
+            }
+            self.notify(commands::ENCRYPTED_COMMANDS);
+        }
         // 編集は、始めたときの版を基準にする。そのあとに版が進んでいたら（別の端末で編集された）、
         // 下書きを残したまま知らせ、送らない。
         if let Target::Edit(message_id) = &self.target {
@@ -4354,10 +4491,62 @@ impl App {
                         target,
                         content,
                         edit_base,
+                        command: None,
+                        reason: None,
                     });
                 }
             }
         });
+    }
+}
+
+/// 平文のチャンネルに送る（新規投稿・返信・編集）。失敗したら、本文を入力欄に戻す。
+async fn send_plain(
+    api: ApiClient,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    channel_id: String,
+    target: Target,
+    content: String,
+) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut resolved_parent: Option<String> = None;
+    let result = match &target {
+        Target::Channel => api.send_message(&id, &channel_id, &content, None).await,
+        Target::Reply(root_id) => api
+            .send_reply(&id, &channel_id, &content, root_id)
+            .await
+            .map(|(txid, parent)| {
+                resolved_parent = parent.filter(|parent| parent != root_id);
+                txid
+            }),
+        Target::Edit(message_id) => api.edit_message(message_id, &content).await,
+    };
+    if let Err(err) = result {
+        let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+        let _ = tx.send(AppEvent::RestoreDraft {
+            channel_id,
+            target,
+            content,
+            edit_base: None,
+            command: None,
+            reason: None,
+        });
+    } else {
+        let reopened = match target {
+            Target::Reply(root_id) => {
+                if let Some(parent) = resolved_parent {
+                    let _ = tx.send(AppEvent::ThreadRedirected {
+                        from: root_id,
+                        to: parent.clone(),
+                    });
+                    Some(parent)
+                } else {
+                    Some(root_id)
+                }
+            }
+            _ => None,
+        };
+        let _ = tx.send(AppEvent::ThreadsChanged { reopened });
     }
 }
 
@@ -4627,7 +4816,7 @@ mod tests {
         assert_eq!(app.composer.lines().join("\n"), "> x");
     }
 
-    fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
+    pub(super) fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
         let http = reqwest::Client::new();
         let credentials = Credentials::Dev("u1".into());
         let api = ApiClient::new(http.clone(), base, credentials.clone());
@@ -5934,7 +6123,7 @@ mod tests {
         );
     }
 
-    fn upsert_rows(app: &mut App, shape: ShapeId, rows: &[(&str, serde_json::Value)]) {
+    pub(super) fn upsert_rows(app: &mut App, shape: ShapeId, rows: &[(&str, serde_json::Value)]) {
         for (key, row) in rows {
             app.on_shape(ShapeEvent::Batch(
                 shape.clone(),

@@ -86,6 +86,40 @@ pub struct PostMessage {
     /// `metadata:write` が要る。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// Bot が参加していない公開チャンネルへ投稿するときの根拠（`messages:write.unjoined`）。
+    /// Bot が参加しているチャンネルでは Zoo が使わない（回数も数えない）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<PostContext>,
+    /// 通知とプッシュを作らずに投稿する。Bot と 1 人だけの DM に限る（それ以外は 403
+    /// `SILENT_TARGET_UNSUPPORTED`）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
+}
+
+/// 参加していないチャンネルへの書き込みの根拠（`docs/apps.md` の「参加していないチャンネルへの投稿」）。
+/// `event_id`（配信された対話イベント。最初の配信から 15 分・3 回）か `grant_id`（投稿許可。400 日）の
+/// どちらか一方。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostContext {
+    EventId(String),
+    GrantId(String),
+}
+
+/// `POST /api/apps/v1/post-grants` の応答（投稿許可）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PostGrant {
+    pub id: String,
+    pub channel_id: String,
+    /// 許可を作った利用者（イベントを起こした利用者）。投稿制限はこの利用者で確かめる。
+    pub granted_by: String,
+    #[serde(default)]
+    pub source_event_id: Option<String>,
+    /// RFC 3339 の時刻。
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
 }
 
 impl PostMessage {
@@ -98,6 +132,8 @@ impl PostMessage {
             kind: None,
             broadcast: false,
             metadata: None,
+            context: None,
+            silent: false,
         }
     }
 
@@ -110,6 +146,18 @@ impl PostMessage {
     /// 冪等キーを決める（UUID）。
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// 参加していないチャンネルへの書き込みの根拠を付ける（`messages:write.unjoined`）。
+    pub fn with_context(mut self, context: PostContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    /// 通知を出さずに投稿する（Bot と 1 人だけの DM）。
+    pub fn silent(mut self) -> Self {
+        self.silent = true;
         self
     }
 }

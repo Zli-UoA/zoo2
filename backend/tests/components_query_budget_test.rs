@@ -195,7 +195,7 @@ ANALYZE;
         q(
             "invoke-surface",
             UI,
-            "SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>now()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",
+            "SELECT json_build_object('document',document::jsonb,'kind',kind)::text FROM app_ui WHERE id=$1 AND installation_id=$2 AND user_id=$3 AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND kind IN('home','modal','ephemeral') AND channel_id IS NOT DISTINCT FROM NULLIF($4,'') FOR UPDATE",
             &[
                 "cb-surface",
                 "cb-inst",
@@ -227,7 +227,7 @@ ANALYZE;
         q(
             "options-provide",
             UI,
-            "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>now() RETURNING '{}'::text",
+            "UPDATE app_ui SET document=$3,updated_at=now() WHERE id=$1 AND installation_id=$2 AND kind='options' AND expires_at>clock_timestamp() RETURNING json_build_object('live',expires_at>clock_timestamp())::text",
             &["cb-options", "cb-inst", r#"{"options":[]}"#],
             &[],
         ),
@@ -275,7 +275,7 @@ ANALYZE;
         q(
             "publish-read",
             UI,
-            "SELECT json_build_object('content',content,'components',components)::text FROM messages WHERE id=$1 FOR UPDATE",
+            "SELECT json_build_object('content',content,'components',components,'live',deleted_at IS NULL)::text FROM messages WHERE id=$1 FOR UPDATE",
             &[&mid],
             &[],
         ),
