@@ -1180,6 +1180,7 @@
         "Spreadsheet",
         "Slides",
         "OpenDocument",
+        "OpenDocumentSpreadsheet",
         "Archive",
         "ArchiveWithExecutable",
         "Text",
@@ -2111,6 +2112,12 @@
         "src/components/chat/components/parse.test.ts",
         "src/components/chat/components/ComponentTree.browser.test.tsx"
       ]
+    },
+    {
+      "file": "src/components/chat/components/AppFileLink.tsx",
+      "story": "src/components/chat/components/ComponentTree.stories.tsx",
+      "composed": true,
+      "reason": "ComponentTree の File 部品（attachment://）と、AppBlocks の投稿末尾の添付ボタンが共有する保存の操作。進捗・中止の表示は DownloadProgressButton.stories.tsx で確認する。"
     },
     {
       "file": "src/components/ui/document-preview.tsx",

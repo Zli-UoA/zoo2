@@ -17,6 +17,7 @@ const ComponentTree = lazy(() =>
   import("./components/ComponentTree").then((m) => ({ default: m.ComponentTree })),
 );
 import { parseComponents } from "./components/parse";
+import { AppFileLink } from "./components/AppFileLink";
 
 type Block =
   | { type: "card"; card: CardData }
@@ -231,7 +232,7 @@ function ConnectedMessageAppContent({ message }: { message: FeedMessage }) {
     /* Ignore malformed link metadata. */
   }
   let blocks: unknown = [];
-  let files: { id: string; name: string }[] = [];
+  let files: { id: string; name: string; size?: number | null }[] = [];
   try {
     blocks = JSON.parse(message.app_blocks ?? "[]");
   } catch {
@@ -240,15 +241,24 @@ function ConnectedMessageAppContent({ message }: { message: FeedMessage }) {
   try {
     const parsed: unknown = JSON.parse(message.app_attachments ?? "[]");
     if (Array.isArray(parsed))
-      files = parsed.filter((v) => typeof v?.id === "string" && typeof v?.name === "string");
+      files = parsed
+        .filter((v) => typeof v?.id === "string" && typeof v?.name === "string")
+        .map((v) => ({
+          id: v.id,
+          name: v.name,
+          size: typeof v.size_bytes === "number" ? v.size_bytes : null,
+        }));
   } catch {
     /* Keep text readable. */
   }
+  async function resolveFileUrl(id: string) {
+    const result = await client.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
+    if (!result.url.startsWith("https://")) throw new Error("Unsupported file URL");
+    return result.url;
+  }
   async function download(id: string) {
     try {
-      const result = await client.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
-      if (result.url.startsWith("https://"))
-        window.open(result.url, "_blank", "noopener,noreferrer");
+      window.open(await resolveFileUrl(id), "_blank", "noopener,noreferrer");
     } catch {
       setError(t("apps.actionError"));
     }
@@ -332,9 +342,7 @@ function ConnectedMessageAppContent({ message }: { message: FeedMessage }) {
         ) : null;
       })}
       {files.map((file) => (
-        <Button key={file.id} type="button" variant="link" onClick={() => void download(file.id)}>
-          {file.name}
-        </Button>
+        <AppFileLink key={file.id} file={file} resolveUrl={resolveFileUrl} open={download} />
       ))}
       {error ? <p role="alert">{error}</p> : null}
     </>
