@@ -107,6 +107,9 @@ pub enum Created {
     UserTargetLimit,
     ReceivedLimit,
     Blocked,
+    /// このイベントで取った投稿許可の取り消しが始まっていた（作れなかった作成の許可を片付けた後に、遅れて
+    /// 作成が届いたなど）。取り消した許可は使えないので作らない。
+    GrantRevoked,
 }
 
 /// スヌーズの結果。
@@ -449,6 +452,28 @@ impl ReminderStore {
                 Some(Snoozed::Blocked) => return Ok((Created::Blocked, None)),
                 Some(Snoozed::UserTargetLimit) => return Ok((Created::UserTargetLimit, None)),
                 Some(_) => return Ok((Created::ReceivedLimit, None)),
+            }
+        }
+        // 採用する許可の取り消しが始まっていないか（許可ごとの lock の下で、取り消しの開始と直列にする）。
+        // 始まっていれば採用しない。まだ始めていない取り消し（作れなかった作成の許可の片付け）は取りやめる。
+        if let (TargetKind::Channel, Some(grant)) = (new.kind, &new.post_grant_id) {
+            Self::lock_grant(&mut tx, grant).await?;
+            let revoking: Option<bool> = sqlx::query_scalar(
+                "SELECT started_at IS NOT NULL OR revoked_at IS NOT NULL \
+                 FROM reminder_grant_revocations WHERE grant_id = $1",
+            )
+            .bind(grant)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match revoking {
+                Some(true) => return Ok((Created::GrantRevoked, None)),
+                Some(false) => {
+                    sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = $1")
+                        .bind(grant)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                None => {}
             }
         }
         // 番号は作成者ごとに最後に発行したものの次（削除した番号を使い回さない）。記録が無い・古い
@@ -1337,10 +1362,13 @@ impl ReminderStore {
         Ok(true)
     }
 
-    /// 取り消せなかった投稿許可を、後で取り消し直すために残す（同じ許可は 1 行）。
+    /// 後で取り消すために残す（まだ始めない。同じ許可は 1 行）。作れなかった作成の許可の片付けで使う。
+    /// 採用されている（作成者×チャンネルの許可になっている）許可は残さない。この後に採用されたら、採用する
+    /// 作成が行を消す（[`Self::create_with_grant`]）。
     pub async fn queue_grant_revocations(&self, grants: &[String]) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO reminder_grant_revocations (grant_id) SELECT unnest($1::text[]) \
+            "INSERT INTO reminder_grant_revocations (grant_id) SELECT g FROM unnest($1::text[]) g \
+             WHERE NOT EXISTS (SELECT 1 FROM reminder_grants WHERE grant_id = g) \
              ON CONFLICT (grant_id) DO NOTHING",
         )
         .bind(grants)
@@ -1349,8 +1377,54 @@ impl ReminderStore {
         Ok(())
     }
 
-    /// 取り消し直す許可を古い順に `batch` 件。許可の期限（400 日）を過ぎた行は、Zoo が失効させるので先に消す
-    /// （どちらも索引 reminder_grant_revocations_created の範囲）。
+    /// 許可の取り消しを始める（Zoo に DELETE を送る直前に呼ぶ）。許可ごとの advisory lock の下で、採用されて
+    /// いない（`reminder_grants` に無い）ことを確かめ、`started_at` を書く。この後に同じ許可を採用しようとした
+    /// 作成は、行を見て断る（取り消した許可を採用しない）。採用されていれば、残した行を消して false（取り消さない）。
+    /// 取り消し済みの行があっても false。
+    pub async fn begin_grant_revocation(&self, grant: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        Self::lock_grant(&mut tx, grant).await?;
+        let adopted: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM reminder_grants WHERE grant_id = $1)")
+                .bind(grant)
+                .fetch_one(&mut *tx)
+                .await?;
+        let begun = if adopted {
+            sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = $1")
+                .bind(grant)
+                .execute(&mut *tx)
+                .await?;
+            false
+        } else {
+            sqlx::query(
+                "INSERT INTO reminder_grant_revocations (grant_id, started_at) VALUES ($1, now()) \
+                 ON CONFLICT (grant_id) DO UPDATE SET started_at = now() \
+                 WHERE reminder_grant_revocations.revoked_at IS NULL RETURNING 1",
+            )
+            .bind(grant)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some()
+        };
+        tx.commit().await?;
+        Ok(begun)
+    }
+
+    /// 許可ごとの advisory lock（取り消しの開始と、作成での採用を直列にする）。
+    async fn lock_grant(
+        tx: &mut Transaction<'_, Postgres>,
+        grant: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('zoobot:grant:' || $1, 0))")
+            .bind(grant)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    /// 取り消し直す許可（取り消し済みを除く）を古い順に `batch` 件。許可の期限（400 日）を過ぎた行は Zoo が
+    /// 失効させ、取り消し済みの行は 1 日（採用を断る印の期間）を過ぎたら要らないので、先に消す（それぞれ索引
+    /// reminder_grant_revocations_created・_revoked の範囲。取り出しは _pending）。
     pub async fn claim_grant_revocations(&self, batch: i64) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query(
             "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
@@ -1360,23 +1434,34 @@ impl ReminderStore {
         .bind(batch)
         .execute(&self.pool)
         .await?;
+        sqlx::query(
+            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
+             FROM reminder_grant_revocations WHERE revoked_at < now() - interval '1 day' \
+             ORDER BY revoked_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&self.pool)
+        .await?;
         sqlx::query_scalar(
-            "SELECT grant_id FROM reminder_grant_revocations ORDER BY created_at LIMIT $1",
+            "SELECT grant_id FROM reminder_grant_revocations WHERE revoked_at IS NULL \
+             ORDER BY created_at LIMIT $1",
         )
         .bind(batch)
         .fetch_all(&self.pool)
         .await
     }
 
-    /// 取り消せた（既に無い）許可を表から消す。
+    /// 取り消せた（既に無い）許可に印を付ける（1 日残し、その間は採用を断る）。
     pub async fn grant_revocations_done(&self, grants: &[String]) -> Result<(), sqlx::Error> {
         if grants.is_empty() {
             return Ok(());
         }
-        sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = ANY($1)")
-            .bind(grants)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE reminder_grant_revocations SET revoked_at = now() WHERE grant_id = ANY($1)",
+        )
+        .bind(grants)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

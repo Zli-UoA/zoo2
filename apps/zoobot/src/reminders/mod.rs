@@ -216,7 +216,9 @@ impl Reminders {
     ///
     /// - 操作の結果を記録していれば（状態を変える操作・作成。記録は状態の更新と同じトランザクション）、その
     ///   返事を送る（操作はやり直さない）。記録の前に止まっていたら「処理済み」と送る。
-    /// - 記録が無ければ（作る前の確認で止まった・読み取りだけの操作）、何もしていないので、承認の後に
+    /// - 結果の記録が無くても、そのイベントの作成の記録があれば（作成をコミットした後、返事を記録する前に
+    ///   止まった）、作成済みの番号を送る。
+    /// - どちらも無ければ（作る前の確認で止まった・読み取りだけの操作）、何もしていないので、承認の後に
     ///   もう一度操作するよう送る。
     /// - 操作した人の無いイベント（退会の掃除など）は、ログだけ残して ACK する。
     async fn defer(&self, event: &AppEvent) -> Result<(), HandleError> {
@@ -241,7 +243,18 @@ impl Reminders {
 {REPLAYED_TEXT}",
                 render::DEFERRED_RESULT
             ),
-            None => render::DEFERRED_RETRY.to_owned(),
+            // 結果の記録が無くても、作成の記録があれば作成済み（作成をコミットした後、返事を記録する前に
+            // 止まった）。作り直しを案内しない。
+            None => match self.store.created_number(&event.id).await? {
+                Some(number) => format!(
+                    "{}
+
+{}",
+                    render::DEFERRED_RESULT,
+                    created_replay_text(number)
+                ),
+                None => render::DEFERRED_RETRY.to_owned(),
+            },
         };
         let content = render::fit(&content, render::MAX_NOTICE_CHARS);
         self.store
@@ -747,6 +760,11 @@ impl Reminders {
                     None
                 } else {
                     match app.create_post_grant(&event.id).await {
+                        // 同じイベントには同じ許可が返る。取り消し済みなら（作れなかった作成の許可を片付けた
+                        // 後の再送など）使えないので作らない。
+                        Ok(grant) if grant.revoked_at.is_some() => {
+                            return Ok(GRANT_REVOKED_TEXT.into());
+                        }
                         Ok(grant) => {
                             new_grant = Some(grant.id.clone());
                             Some(grant.id)
@@ -846,6 +864,8 @@ impl Reminders {
         match (&outcome, &new_grant) {
             // 作成済み（差し替え済み）。再送は、同じ許可を使う作成済みの行がある。
             (Created::Created { .. } | Created::Existing { .. }, _) | (_, None) => {}
+            // 取り消しが始まっている許可（取り消しは保守が続ける）。
+            (Created::GrantRevoked, _) => {}
             // 上限で断った: 取った許可を残さない（インストールごとの上限 1000 件を使い切らないため）。
             (_, Some(grant)) => revoke_grants(app, &self.store, std::slice::from_ref(grant)).await,
         }
@@ -873,6 +893,7 @@ impl Reminders {
             Created::ReceivedLimit | Created::Blocked => {
                 return Ok("⚠️ この人にはリマインダーを作れません。".into());
             }
+            Created::GrantRevoked => return Ok(GRANT_REVOKED_TEXT.into()),
         };
         self.wake.notify_one();
         let mut notes = Vec::new();
@@ -1192,6 +1213,9 @@ fn zoo_id(s: &str) -> Option<&str> {
     (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
 }
 
+/// このイベントで取った投稿許可が取り消されていた（取り消しが始まっていた）ときの返事。
+const GRANT_REVOKED_TEXT: &str = "⚠️ このチャンネルへの投稿の許可を使えなくなったため、作成していません。もう一度実行してください。";
+
 /// 作成のイベントの再送で、返事を記録する前に止まっていたときの返事（作成済みの番号だけを答える）。
 fn created_replay_text(number: i32) -> String {
     format!(
@@ -1269,16 +1293,36 @@ pub fn event_time(event: &AppEvent) -> Timestamp {
     }
 }
 
-/// 使われなくなった投稿許可を取り消す。取り消せなかったもの（404 以外の失敗。通信・5xx・App の再承認待ち）は
-/// `reminder_grant_revocations` に残し、保守（[`retry_grant_revocations`]）が取り消し直す（Zoo の許可はインストール
-/// ごとに 1,000 件・400 日なので、取り消せなかった許可で枠を使い切らない）。
+/// 使われなくなった投稿許可を取り消す。どの経路（差し替え・上限で断った作成・削除・退会・保持期間切れ・
+/// 取り消し直し）も、Zoo に送る前に [`ReminderStore::begin_grant_revocation`] で、採用されていないことを確かめて
+/// `reminder_grant_revocations` に記録する（採用と同じ lock の下。採用されていれば取り消さない）。取り消せなかった
+/// もの（404 以外の失敗。通信・5xx・App の再承認待ち）は行が残り、保守（[`retry_grant_revocations`]）が取り消し
+/// 直す（Zoo の許可はインストールごとに 1,000 件・400 日なので、取り消せなかった許可で枠を使い切らない）。
 pub async fn revoke_grants(app: &ZooApp, store: &ReminderStore, grants: &[String]) {
-    let (_, failed) = revoke_now(app, grants).await;
-    if !failed.is_empty()
-        && let Err(error) = store.queue_grant_revocations(&failed).await
-    {
-        tracing::warn!(error = %error, "zoobot could not keep post grants to revoke later");
+    if let Err(error) = revoke_recorded(app, store, grants, || false).await {
+        tracing::warn!(error = %error, "zoobot could not record post grants to revoke");
     }
+}
+
+/// 採用されていないことを確かめて記録してから取り消し、取り消せた・既に無い（404）ものに印を付ける。
+/// 記録できなかった（DB の失敗）許可は取り消さない（採用と順序を付けられないため。残った許可は 400 日で失効）。
+async fn revoke_recorded(
+    app: &ZooApp,
+    store: &ReminderStore,
+    grants: &[String],
+    halted: impl Fn() -> bool,
+) -> Result<(), sqlx::Error> {
+    let mut begun = Vec::new();
+    for grant in grants {
+        if halted() {
+            break;
+        }
+        if store.begin_grant_revocation(grant).await? {
+            begun.push(grant.clone());
+        }
+    }
+    let (done, _) = revoke_until(app, &begun, halted).await;
+    store.grant_revocations_done(&done).await
 }
 
 /// 残した取り消しをやり直す（保守のループから呼ぶ。発火とは別のタスクなので、遅くても発火を待たせない）。
@@ -1294,13 +1338,7 @@ pub async fn retry_grant_revocations(
     if grants.is_empty() {
         return Ok(());
     }
-    let (done, _) = revoke_until(app, &grants, halted).await;
-    store.grant_revocations_done(&done).await
-}
-
-/// 取り消す。戻り値は（取り消せた・既に無い、取り消せなかった）。
-async fn revoke_now(app: &ZooApp, grants: &[String]) -> (Vec<String>, Vec<String>) {
-    revoke_until(app, grants, || false).await
+    revoke_recorded(app, store, &grants, halted).await
 }
 
 /// 取り消す。`halted` が真になったら、残りは試さずに「取り消せなかった」に入れる。
