@@ -1441,6 +1441,12 @@
       ]
     },
     {
+      "file": "src/components/chat/SnapshotChannelList.tsx",
+      "story": "src/components/layout/AppShell.stories.tsx",
+      "composed": true,
+      "reason": "StartupSnapshot・MobileStartupSnapshot Story で控え行がテーマ別フォルダに入ることを確認する。読み込み中の表示とスレッドツリーは ChannelSidebar.browser.test.tsx、起動シェルでのフォルダ表示は StartupShell.browser.test.tsx で検証する。"
+    },
+    {
       "file": "src/components/chat/PinnedSection.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,

@@ -49,6 +49,8 @@ const fixture = vi.hoisted(() => ({
     is_private?: boolean;
     encrypted?: boolean;
   }>,
+  snapshotTopics: [] as Array<{ prefix: string; name: string }>,
+  writeTopics: vi.fn(),
   mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
@@ -143,6 +145,9 @@ vi.mock("../../lib/offline/channelSnapshot", () => ({
       })),
   mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
   readChannelSnapshotRows: () => fixture.snapshotRows,
+  readChannelSnapshotTopics: () => fixture.snapshotTopics,
+  writeChannelSnapshotTopics: (userId: string, topics: unknown) =>
+    fixture.writeTopics(userId, topics),
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/api/client")>();
@@ -207,6 +212,8 @@ beforeEach(() => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
   fixture.membershipsSynced = false;
   fixture.snapshotRows = [];
+  fixture.snapshotTopics = [];
+  fixture.writeTopics.mockClear();
   fixture.mirror.mockReset().mockResolvedValue(true);
   fixture.syncError = false;
   fixture.threads = [];
@@ -504,6 +511,7 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   fixture.snapshotRows = [
     { channel_id: "saved", channel_name: "前回のチャンネル", is_nsfw: true, is_private: true },
   ];
+  fixture.snapshotTopics = [{ prefix: "前回", name: "前回フォルダ" }];
   const view = (initialSyncLoading: boolean) => (
     <LocaleProvider>
       <ChannelSidebar
@@ -525,6 +533,8 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   expect(savedLink.querySelector("svg.lucide-hash")).toBeNull();
   // 控え行の下にも、実一覧と同じスレッドツリーを出す。
   expect(await screen.findByRole("link", { name: /前回のスレッド/ })).toBeTruthy();
+  // テーマ一覧がまだ届かない間も、前回の控えで同じフォルダに分ける。
+  expect(screen.getByRole("button", { name: "前回フォルダ" })).toBeTruthy();
   expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
   // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
   expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();

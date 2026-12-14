@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-db";
 
 import { filterJoinedChannels } from "../../components/chat/channelSearch";
+import type { ThemeTopic } from "../../hooks/useThemeTopics";
 import type { CurrentUserState } from "../currentUser";
 import type { ChannelRow } from "../electric/types";
 
@@ -355,6 +356,53 @@ export function readChannelSnapshotRows(userId: string): ChannelSnapshotRow[] {
   }
 }
 
+/**
+ * テーマ別フォルダの控え。同期前の控え一覧も同期後と同じフォルダに
+ * 分けるための、表示専用の控え。チャンネル行とは別のキーに置き、
+ * ユーザー別に分ける（ログアウト時は控え行と一緒に消える）。
+ */
+const CHANNEL_SNAPSHOT_TOPICS_PREFIX = "zoo.channel-snapshot-topics.v1:";
+
+export function channelSnapshotTopicsKey(userId: string): string {
+  return `${CHANNEL_SNAPSHOT_TOPICS_PREFIX}${userId}`;
+}
+
+function validateThemeTopics(value: unknown): ThemeTopic[] | null {
+  if (!Array.isArray(value)) return null;
+  const topics: ThemeTopic[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return null;
+    const topic = entry as Record<string, unknown>;
+    if (typeof topic.prefix !== "string" || typeof topic.name !== "string") return null;
+    topics.push({ prefix: topic.prefix, name: topic.name });
+  }
+  return topics;
+}
+
+/** 保存済みのテーマ一覧を同期で読む。無い・壊れているときは null（フォルダなし）。 */
+export function readChannelSnapshotTopics(userId: string): ThemeTopic[] | null {
+  if (!userId) return null;
+  try {
+    const raw = snapshotStorage.api.getItem(channelSnapshotTopicsKey(userId));
+    if (raw === null) return null;
+    return validateThemeTopics(JSON.parse(raw) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+/** 取得できたテーマ一覧を控えへ書く。書けなくても起動や同期は止めない。 */
+export function writeChannelSnapshotTopics(userId: string, topics: readonly ThemeTopic[]): void {
+  if (!userId) return;
+  const valid = validateThemeTopics(topics);
+  if (!valid) return;
+  try {
+    snapshotStorage.api.setItem(channelSnapshotTopicsKey(userId), JSON.stringify(valid));
+  } catch {
+    // 表示専用の控え。書けなくてもフォルダなしで表示する。
+  }
+}
+
 /** 差分だけを1トランザクションで控えへ反映する。変化がなければ何も書かない。 */
 export async function applyChannelSnapshotRows(
   collection: ChannelSnapshotCollection,
@@ -414,8 +462,8 @@ export function clearChannelSnapshotCaches(): void {
       // Storage can be disabled; the keys below are removed best-effort.
     }
   }
-  snapshotStorage.removeByPrefix(CHANNEL_SNAPSHOT_PREFIX);
-  snapshotStorage.removeByPrefix(LEGACY_CHANNEL_SNAPSHOT_PREFIX);
+  // v2・旧 v1・テーマ控えはすべてこの接頭辞で始まる。
+  snapshotStorage.removeByPrefix("zoo.channel-snapshot");
   for (const collection of collections) {
     try {
       void collection.cleanup().catch(() => {});

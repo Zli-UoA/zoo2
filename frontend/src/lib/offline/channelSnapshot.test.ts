@@ -8,6 +8,7 @@ import {
   buildChannelSnapshotRows,
   channelSnapshotCollectionId,
   channelSnapshotKey,
+  channelSnapshotTopicsKey,
   clearChannelSnapshotCaches,
   diffChannelSnapshotRows,
   getChannelSnapshotCollection,
@@ -15,8 +16,10 @@ import {
   mirrorChannelSnapshot,
   normalizeChannelSnapshotRows,
   readChannelSnapshotRows,
+  readChannelSnapshotTopics,
   resolveChannelSnapshotUserId,
   validateChannelSnapshotRow,
+  writeChannelSnapshotTopics,
   type ChannelSnapshotCollection,
 } from "./channelSnapshot";
 
@@ -386,6 +389,28 @@ describe("resolveChannelSnapshotUserId", () => {
     expect(resolveChannelSnapshotUserId({ currentUserId: null, isLoading: true })).toBeNull();
     // 検証中に別ユーザーへ切り替わっても、解決前は新しい控えを出さない。
     expect(resolveChannelSnapshotUserId({ currentUserId: "bob", isLoading: true })).toBeNull();
+  });
+});
+
+describe("channel snapshot topics", () => {
+  it("round-trips the theme topics per user and clears them on logout", () => {
+    writeChannelSnapshotTopics("alice", [{ prefix: "dev-", name: "開発" }]);
+    expect(readChannelSnapshotTopics("alice")).toEqual([{ prefix: "dev-", name: "開発" }]);
+    expect(readChannelSnapshotTopics("bob")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey("alice"))).toContain("dev-");
+
+    clearChannelSnapshotCaches();
+
+    expect(readChannelSnapshotTopics("alice")).toBeNull();
+    expect(window.localStorage.getItem(channelSnapshotTopicsKey("alice"))).toBeNull();
+  });
+
+  it("returns null for broken or empty-user topics", () => {
+    window.localStorage.setItem(channelSnapshotTopicsKey("alice"), "{broken");
+    expect(readChannelSnapshotTopics("alice")).toBeNull();
+    window.localStorage.setItem(channelSnapshotTopicsKey("alice"), JSON.stringify([{ prefix: 1 }]));
+    expect(readChannelSnapshotTopics("alice")).toBeNull();
+    expect(readChannelSnapshotTopics("")).toBeNull();
   });
 });
 
