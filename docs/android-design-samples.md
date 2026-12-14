@@ -17,6 +17,7 @@
 | Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
 | メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する |
+| 転送時の暗号化確認エラー | [ライト](images/android-design/rebuild/forward-encryption-error-light.png)・[ダーク](images/android-design/rebuild/forward-encryption-error-dark.png) | 転送先とコメントを保ったまま、端末の暗号化記録を読み直す。平文と確認できるまで転送できない |
 | スレッド内の転送カード | [ライト](images/android-design/forwarded-message-light.png)・[ダーク](images/android-design/forwarded-message-dark.png) | メッセージリンクと共通の抜粋と「メッセージが見つかりません」の案内 |
 
 [Bubble・設定のモック](images/android-design/reference/bubble-settings.png) · [投稿詳細・会話・スレッドのモック](images/android-design/reference/detail.png) · [初回のチャンネル一覧とスレッドの比較](images/android-design/agreed-comparison.png)

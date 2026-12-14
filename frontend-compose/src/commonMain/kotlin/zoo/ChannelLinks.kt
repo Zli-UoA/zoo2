@@ -193,6 +193,9 @@ sealed interface ChannelLinkInfo {
     /** 取得できなかった。見られるかは分からない。 */
     data object Failed : ChannelLinkInfo
 
+    /** 端末の暗号化記録を読めなかった。メッセージの取得はやり直さない。 */
+    data object EncryptionCheckFailed : ChannelLinkInfo
+
     data class Channel(val channel: LinkedChannel) : ChannelLinkInfo
 
     data class Message(val channel: LinkedChannel, val message: LinkedMessage) : ChannelLinkInfo
@@ -240,7 +243,7 @@ fun resolveChannelLink(
     val linked = linkedMessage(row, shown, users, customEmojis, hidesContent)
     // 暗号化かどうかが決まるまで、本文は出さない。本文を出さない種類（暗号化・App）は待たない。
     if (linked.kind == LinkedMessageKind.Text && records != EncryptionRecords.Loaded) {
-        return if (records == EncryptionRecords.Unreadable) ChannelLinkInfo.Failed else ChannelLinkInfo.Loading
+        return if (records == EncryptionRecords.Unreadable) ChannelLinkInfo.EncryptionCheckFailed else ChannelLinkInfo.Loading
     }
     return ChannelLinkInfo.Message(shown, linked)
 }

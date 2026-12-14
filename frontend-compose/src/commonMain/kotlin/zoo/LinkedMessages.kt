@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,7 +79,7 @@ const val LINK_MAX_CHANNELS = 8
 
 /**
  * 端末の暗号化チャンネルの記録の読み込み。状態と読み込みは、表示するすべてのリンクで共有する。始めてから [timeout]
- * （画面を離れた間も数える）で終わらないか、失敗したら、読めないものとする。次の [states] で読み直し、読めたら
+ * （画面を離れた間も数える）で終わらないか、失敗したら、読めないものとする。[retry] または次の [states] で読み直し、読めたら
  * 表示中のリンクもすべて切り替える。
  */
 class EncryptionRecordsLoader(
@@ -89,6 +90,7 @@ class EncryptionRecordsLoader(
 ) {
     private val state = MutableStateFlow(EncryptionRecords.Loading)
     private var loading: Job? = null
+    private var timedOut = false
 
     /** 読み込みを始めずに、いま分かっている状態を返す（最初の描画用）。 */
     fun current(): EncryptionRecords = if (isLoaded()) EncryptionRecords.Loaded else state.value
@@ -99,16 +101,31 @@ class EncryptionRecordsLoader(
         emitAll(state)
     }
 
-    private fun start() {
+    /** 表示中のカードからの再試行。別のカードがすでに読み直していたら、その結果を待つ。 */
+    fun retry() {
+        if (state.value == EncryptionRecords.Unreadable) start(explicitRetry = true)
+    }
+
+    private fun start(explicitRetry: Boolean = false) {
         if (isLoaded()) {
             state.value = EncryptionRecords.Loaded
             return
         }
-        if (loading?.isActive == true) return
-        // 読み直す間は、読み込み中に戻さず、読めないものとして出したままにする。
+        val previous = loading
+        if (previous?.isActive == true && !(explicitRetry && timedOut)) return
+        timedOut = false
+        // 自動で読み直すときは失敗表示を保ち、利用者が再試行したときだけ読み込み中に戻す。
+        if (explicitRetry) state.value = EncryptionRecords.Loading
         loading = scope.launch {
-            val result = async { load() }
-            if (withTimeoutOrNull(timeout) { result.await() } == null) state.value = EncryptionRecords.Unreadable
+            val result = async {
+                // 時間切れでも自動では読み込みを止めない。手動でやり直すときは同時に2件読まない。
+                previous?.cancelAndJoin()
+                load()
+            }
+            if (withTimeoutOrNull(timeout) { result.await() } == null) {
+                timedOut = true
+                state.value = EncryptionRecords.Unreadable
+            }
             state.value = if (result.await()) EncryptionRecords.Loaded else EncryptionRecords.Unreadable
         }
     }

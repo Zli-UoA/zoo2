@@ -189,7 +189,8 @@ class ChannelLinksTest {
     @Test
     fun plaintextWaitsForTheEncryptionRecords() {
         assertEquals(ChannelLinkInfo.Loading, resolve(records = EncryptionRecords.Loading))
-        assertEquals(ChannelLinkInfo.Failed, resolve(records = EncryptionRecords.Unreadable))
+        assertEquals(ChannelLinkInfo.EncryptionCheckFailed, resolve(records = EncryptionRecords.Unreadable))
+        assertEquals(ChannelLinkInfo.Failed, resolve(LinkedRow.Failed, records = EncryptionRecords.Unreadable))
     }
 
     @Test

@@ -32,8 +32,8 @@ internal sealed interface ChannelLinkView {
     /** 取得中。カードの形だけを置く。 */
     data class Loading(val label: String) : ChannelLinkView
 
-    /** 見られない・読み込めない。押せない。 */
-    data class Notice(val icon: UiIcon, val text: String) : ChannelLinkView
+    /** 見られない・読み込めない。やり直せる場合だけ再試行を表示する。 */
+    data class Notice(val icon: UiIcon, val text: String, val retry: (() -> Unit)? = null) : ChannelLinkView
 
     data class Channel(
         /** `#名前`（DM は総称）。 */
@@ -101,7 +101,7 @@ internal fun ChannelLinkCardContent(
             // 読み込み中は、行の高さが後から大きく動かないよう、カードの形だけを置く。
             surface.height(84.dp).semantics { contentDescription = view.label },
         )
-        is ChannelLinkView.Notice -> ForwardNotice(view.text, colors)
+        is ChannelLinkView.Notice -> ForwardNotice(view.text, colors, androidLabel("offline.retry", "再試行"), view.retry)
         is ChannelLinkView.Channel -> Unit
         is ChannelLinkView.Message -> Row(pressable, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TimelineAvatar(view.author, view.avatar, colors, size = 24.dp)

@@ -51,9 +51,14 @@ internal fun ForwardSheet(
     val scope = rememberCoroutineScope()
     val from = channel.text("id")
     val users = lists.users.value
-    val preview = forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, lists)
     val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+    // 本文を表示しない種類の投稿でも、転送する前に元と宛先の暗号化記録が必要。
+    val preview = when (records) {
+        EncryptionRecords.Loading -> channelLinkView(session, ChannelLinkInfo.Loading)
+        EncryptionRecords.Unreadable -> channelLinkView(session, ChannelLinkInfo.EncryptionCheckFailed)
+        EncryptionRecords.Loaded -> forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, lists)
+    }
     val encrypted = remember(session, channels, ciphertext, records) {
         session.forwardEncryptedIds(channels)
     }
@@ -76,7 +81,7 @@ internal fun ForwardSheet(
         return
     }
     ForwardConfirmation(destination, preview, comment, colors, busy, failed, length,
-        canSend = session.env.online && preview is ChannelLinkView.Message && length <= 40_000,
+        canSend = session.env.online && preview is ChannelLinkView.Message && from !in encrypted && length <= 40_000,
         change = { comment = it; failed = false },
         back = { destinationId = null; failed = false },
         submit = {

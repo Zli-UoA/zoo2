@@ -606,6 +606,8 @@ class Session(
     /** 端末の暗号化チャンネルの記録を読み込みながら、状態を返す（本文を出す前の確認に使う）。 */
     fun encryptionRecords(): Flow<EncryptionRecords> = encryptionRecordsLoader.states()
 
+    fun retryEncryptionRecords() = encryptionRecordsLoader.retry()
+
     private suspend fun loadEncryptionRecords(): Boolean =
         try {
             encryptedChannels.remember()

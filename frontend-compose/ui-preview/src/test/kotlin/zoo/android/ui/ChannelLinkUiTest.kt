@@ -142,6 +142,21 @@ class ChannelLinkCardTest {
     }
 
     @Test
+    fun retryingAnEncryptionFailureDoesNotOpenTheOriginalMessage() {
+        var retries = 0
+        var opened = 0
+        ui.setContent {
+            val failure = ChannelLinkView.Notice(UiIcon.CloudOff, "暗号化の状態を読み込めませんでした。") { retries++ }
+            ChannelLinkCardContent(failure, AndroidColors(false)) { opened++ }
+        }
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            assertEquals(0, opened)
+        }
+    }
+
+    @Test
     fun unavailableAndLoadingCardsDoNotNavigate() {
         show(listOf(entry("e1", "${url("gone")} ${url("wait")}", listOf(url("gone"), url("wait")))))
         // 見られない行き先と読み込み中は、URL のまま。

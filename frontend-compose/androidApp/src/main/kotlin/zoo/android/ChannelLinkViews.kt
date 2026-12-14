@@ -126,9 +126,11 @@ internal fun resolvedChannelLinkView(
 
 internal fun channelLinkView(session: Session, info: ChannelLinkInfo): ChannelLinkView {
     val platform = session.platform
-    val view = channelLinkView(info, { key, args -> session.t(key, *args) }) { createdAt ->
-        channelLinkTime(createdAt, platform.now(), platform::day, platform::time)
-    }
+    val view = channelLinkView(
+        info, { key, args -> session.t(key, *args) },
+        { createdAt -> channelLinkTime(createdAt, platform.now(), platform::day, platform::time) },
+        session::retryEncryptionRecords,
+    )
     return if (view is ChannelLinkView.Message && info is ChannelLinkInfo.Message) {
         view.copy(avatar = timelineAvatarUrl(session.config.apiBaseUrl, zoo.obj("avatar_url" to info.message.avatar)))
     } else view
@@ -148,6 +150,7 @@ internal fun channelLinkView(
     info: ChannelLinkInfo,
     t: (String, Array<out Pair<String, String>>) -> String,
     time: (String) -> String,
+    retryEncryptionRecords: () -> Unit,
 ): ChannelLinkView {
     fun text(key: String, vararg args: Pair<String, String>) = t(key, args)
     // DM の名前は内部の識別子なので、一覧と同じ総称を出す。
@@ -155,6 +158,8 @@ internal fun channelLinkView(
     return when (info) {
         ChannelLinkInfo.Loading -> ChannelLinkView.Loading(text("channelLink.loading"))
         ChannelLinkInfo.Failed -> ChannelLinkView.Notice(UiIcon.CloudOff, text("channelLink.loadFailed"))
+        ChannelLinkInfo.EncryptionCheckFailed ->
+            ChannelLinkView.Notice(UiIcon.CloudOff, text("e2ee.errors.loadFailed"), retryEncryptionRecords)
         is ChannelLinkInfo.Unavailable -> ChannelLinkView.Notice(
             UiIcon.VisibilityOff,
             text(if (info.message) "channelLink.messageUnavailable" else "channelLink.channelUnavailable"),

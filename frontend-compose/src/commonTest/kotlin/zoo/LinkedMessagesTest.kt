@@ -321,6 +321,59 @@ class LinkedMessagesTest {
     }
 
     @Test
+    fun explicitRetryReplacesATimedOutReadWithoutOverlap() = runTest {
+        var attempts = 0
+        var active = false
+        val records = EncryptionRecordsLoader(backgroundScope, { false }, {
+            assertFalse(active)
+            active = true
+            try {
+                if (++attempts == 1) awaitCancellation()
+                true
+            } finally {
+                active = false
+            }
+        }, 10.seconds)
+        backgroundScope.launch { records.states().collect {} }
+        advanceTimeBy(10_001.milliseconds)
+        assertEquals(EncryptionRecords.Unreadable, records.current())
+        records.retry()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(EncryptionRecords.Loaded, records.current())
+    }
+
+    @Test
+    fun cardsRetryTheSameEncryptionRecordsWithoutResubscribing() = runTest {
+        val result = CompletableDeferred<Boolean>()
+        var loads = 0
+        var loaded = false
+        val records = EncryptionRecordsLoader(backgroundScope, { loaded }, {
+            if (++loads == 1) false else result.await().also { loaded = it }
+        })
+        val preview = mutableListOf<EncryptionRecords>()
+        val card = mutableListOf<EncryptionRecords>()
+        backgroundScope.launch { records.states().collect { preview += it } }
+        backgroundScope.launch { records.states().collect { card += it } }
+        runCurrent()
+        assertEquals(EncryptionRecords.Unreadable, preview.last())
+        assertEquals(EncryptionRecords.Unreadable, card.last())
+        records.retry()
+        records.retry()
+        runCurrent()
+        assertEquals(2, loads)
+        assertEquals(EncryptionRecords.Loading, preview.last())
+        assertEquals(EncryptionRecords.Loading, card.last())
+        result.complete(true)
+        runCurrent()
+        assertEquals(EncryptionRecords.Loaded, preview.last())
+        assertEquals(EncryptionRecords.Loaded, card.last())
+        records.retry()
+        runCurrent()
+        assertEquals(2, loads)
+    }
+
+    @Test
     fun recordsThatFailedToLoadStayUnreadableWhileRetrying() = runTest {
         val retry = CompletableDeferred<Unit>()
         var loaded = false
