@@ -30,6 +30,8 @@ const meta = {
   title: "Pages/Shell",
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    // 前の Story が残した起動シェルの控えを引き継がない。
+    clearChannelSnapshotCaches();
   },
   component: AppShell,
   tags: ["autodocs"],

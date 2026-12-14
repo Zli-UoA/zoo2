@@ -13,11 +13,16 @@ import {
   storyCollections,
   storyMessages,
 } from "../../../.storybook/fixtures";
+import { clearChannelSnapshotCaches } from "../../lib/offline/channelSnapshot";
 import { ChannelSidebar } from "./ChannelSidebar";
 import { themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const meta = {
   title: "Features/Channels/Sidebar",
+  // 前の Story が残した起動シェルの控えを、読み込み中の表示に混ぜない。
+  beforeEach: () => {
+    clearChannelSnapshotCaches();
+  },
   component: ChannelSidebar,
   tags: ["autodocs"],
   parameters: { a11y: { test: "todo" } },
