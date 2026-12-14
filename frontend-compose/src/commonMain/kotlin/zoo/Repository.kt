@@ -12,6 +12,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
 
@@ -149,6 +152,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 /** 1 回の subset snapshot で取る行数と、オフライン用の控えの行数。Web の `MESSAGE_PAGE_SIZE` と揃える。 */
 const val MESSAGE_PAGE_SIZE = 50
 private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
+/** 先読みで 1 チャンネルの最新ページ（と控えの書き込み）を待つ上限。 */
+private const val PREFETCH_PAGE_TIMEOUT_MILLIS = 12_000L
+/** 保存した控えがこれより古く、未読があるチャンネルは、先読みで取り直す。 */
+internal val PREFETCH_STALE_AFTER = 60.seconds
 
 sealed interface UnreadWindowResult {
     data object Unavailable : UnreadWindowResult
@@ -313,6 +320,8 @@ internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
 fun shapeCacheKey(config: Config, name: String, params: Map<String, String> = emptyMap(), onDemand: Boolean = false): String =
     "zoo-compose:${if (onDemand) "v3" else "v2"}:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$name:${params.entries.sortedBy { it.key }}"
 
+internal data class SavedMessagePage(val savedAt: TimeMark, val newestOtherMessageAt: Long?)
+
 /**
  * One Shape per resource/channel; its owner closes the HTTP stream on navigation or logout.
  *
@@ -332,6 +341,7 @@ class SyncedTable(
     private val onDemand: Boolean = false,
     initialRows: List<Row> = emptyList(),
     initialCachedPage: PageState? = null,
+    private val cacheClock: TimeSource = TimeSource.Monotonic,
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -339,9 +349,11 @@ class SyncedTable(
     val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
     private val navigationCache = MutableStateFlow<CachedFeed?>(null)
     internal val navigationFeed get() = navigationCache.value
+    private val savedMessagePage = MutableStateFlow<SavedMessagePage?>(null)
+    internal val lastSavedMessagePage get() = savedMessagePage.value
 
-    internal suspend fun awaitCachedHistory() {
-        navigationCache.first { it != null }
+    internal suspend fun awaitSavedMessagePage() {
+        savedMessagePage.first { it != null }
     }
     private val cachedPage = MutableStateFlow(initialCachedPage)
     val cachedMainPage: StateFlow<PageState?> = cachedPage.asStateFlow()
@@ -601,7 +613,8 @@ class SyncedTable(
             }
         }, {})
         try {
-            val snapshots = subsets.map { source.fetchSnapshot(it) }
+            // 未読境界の前後など、複数の範囲は並べて取る（応答の順は subsets の順のまま）。
+            val snapshots = coroutineScope { subsets.map { async { source.fetchSnapshot(it) } }.awaitAll() }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
             return snapshots.zip(subsets).map { (snapshot, subset) ->
@@ -784,8 +797,14 @@ class SyncedTable(
                         if (persist) {
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
                             platform.writeCache(cacheKey, encoded)
-                            if (onDemand) navigationCache.value =
-                                snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
+                            if (onDemand) {
+                                navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
+                                val newestOtherMessageAt = snapshot.rows.asSequence()
+                                    .filter { it.text("user_id") != config.userId }
+                                    .mapNotNull { timestampMillis(it.text("created_at")) }
+                                    .maxOrNull()
+                                savedMessagePage.value = SavedMessagePage(cacheClock.markNow(), newestOtherMessageAt)
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -949,23 +968,26 @@ class SyncedTable(
                         }
                 }
             }
+            // changes_only の最初の up-to-date は空なので、待たずに最新ページの subset snapshot を送る（往復を 1 回減らす）。
+            // handle のない最初の要求でも、Electric は handle と offset を返し、live はその位置から続く。
+            // 行は subset snapshot が届くまで反映しない。
+            val firstPage = if (onDemand) {
+                ready.complete(source)
+                // 最初のページが取れるまで、間隔を空けて（最大 10 秒）やり直す。遅い応答は待つ。
+                launch {
+                    var attempt = 0
+                    while (pages.value[PageScope.Main]?.loaded != true) {
+                        refetching.first { !it }
+                        if (pages.value[PageScope.Main]?.loaded == true || loadPage(PageScope.Main)) break
+                        attempt++
+                        delay(minOf(1_000L * attempt, 10_000L))
+                    }
+                }
+            } else null
             try {
                 materialized.awaitRows()
                 initialSyncCompleted.value = true
-                if (onDemand) {
-                    // changes_only の最初の up-to-date は空。行は subset snapshot が届くまで反映しない。
-                    ready.complete(source)
-                    // 最初のページが取れるまで、間隔を空けて（最大 10 秒）やり直す。遅い応答は待つ。
-                    launch {
-                        var attempt = 0
-                        while (pages.value[PageScope.Main]?.loaded != true) {
-                            refetching.first { !it }
-                            if (pages.value[PageScope.Main]?.loaded == true || loadPage(PageScope.Main)) break
-                            attempt++
-                            delay(minOf(1_000L * attempt, 10_000L))
-                        }
-                    }
-                } else {
+                if (!onDemand) {
                     acceptSnapshot(materialized.currentRows)
                     markConnectionSynced()
                 }
@@ -977,6 +999,7 @@ class SyncedTable(
                 loading.value = false
             } finally {
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
+                firstPage?.cancel()
                 acceptNow = {}
                 saveMainCache = {}
                 cacheWriter.cancel()
@@ -1060,6 +1083,10 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    internal suspend fun awaitClosed() {
+        tableScope.coroutineContext.job.join()
+    }
+
     /** 今の接続で追いついた行を入れる。入れたあとに届いた変更も取りこぼさないよう、もう一度読み直す。 */
     private fun markConnectionSynced() {
         if (onDemand) return
@@ -1127,9 +1154,13 @@ class Repository(
     val notifications = SyncedTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, SyncedTable>()
     private val recentMessages = linkedMapOf<String, CachedFeed>()
+    /** ディスクに保存した最新ページ。メモリから本文を追い出しても先読みの判定に使う。 */
+    private val savedMessagePages = mutableMapOf<String, SavedMessagePage>()
+    internal var clock: TimeSource = TimeSource.Monotonic
     var navigationCacheLimit: Int = 8
         set(value) {
             field = value.coerceIn(0, 16)
+            if (field == 0) savedMessagePages.clear()
             trimRecentMessages()
         }
 
@@ -1174,18 +1205,28 @@ class Repository(
                         onDemand = true,
                         initialRows = cached?.rows.orEmpty(),
                         initialCachedPage = cached?.page,
+                        cacheClock = clock,
                     )
                 }
             else -> error("Unknown Shape resource")
         }
 
-    fun releaseChannel(channelId: String) {
+    /**
+     * チャンネルの購読を閉じる。`keepInMemory` が偽なら、最新ページをメモリの控え（[recentMessages]）に残さない
+     * （ディスクの控えは書き込み済みのまま残り、次に開いたときに読む）。
+     */
+    fun releaseChannel(channelId: String, keepInMemory: Boolean = true) {
         dynamic.keys
             .filter { it.second == channelId }
             .toList()
             .forEach { key ->
                 val table = dynamic.remove(key) ?: return@forEach
-                if (navigationCacheLimit > 0 && table.error.value == null && table.pageStates.value[PageScope.Main]?.loaded == true) {
+                if (navigationCacheLimit > 0) {
+                    table.lastSavedMessagePage?.let { savedMessagePages[channelId] = it }
+                }
+                if (keepInMemory && navigationCacheLimit > 0 && table.error.value == null &&
+                    table.pageStates.value[PageScope.Main]?.loaded == true
+                ) {
                     val cached = table.navigationFeed
                     if (cached != null && cached.rows.isNotEmpty()) {
                         recentMessages[channelId] = cached
@@ -1198,18 +1239,42 @@ class Repository(
 
     fun messages(channelId: String) = table("messages", channelId)
 
-    internal fun canPrefetchChannel(channelId: String): Boolean =
-        synchronize && navigationCacheLimit > 0 && ("messages" to channelId) !in dynamic &&
-            channelId !in recentMessages
+    /**
+     * 先読みしてよいか。`unreadSince` は未読があるときの既読位置（ミリ秒。未読がなければ null）。
+     * 保存済みのチャンネルは、未読があり、控えに他の利用者の未読投稿が 1 件も入っていないか、
+     * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
+     */
+    internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
+        if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
+        val cached = savedMessagePages[channelId] ?: return true
+        if (unreadSince == null) return false
+        val newest = cached.newestOtherMessageAt
+        if (newest == null || newest <= unreadSince) return true
+        return cached.savedAt.elapsedNow() >= PREFETCH_STALE_AFTER
+    }
 
-    suspend fun prefetchChannel(channelId: String, activeChannel: () -> String?) {
+    /**
+     * 最新ページを書き込んだら購読を閉じる。その間に画面がこのチャンネルを開いたら、閉じずに引き継ぐ。
+     */
+    suspend fun prefetchChannel(
+        channelId: String,
+        unreadSince: Long? = null,
+        keepInMemory: Boolean = true,
+        activeChannel: () -> String?,
+    ) {
         val key = "messages" to channelId
-        if (!canPrefetchChannel(channelId) || activeChannel() == channelId) return
+        if (!canPrefetchChannel(channelId, unreadSince) || activeChannel() == channelId) return
         val table = messages(channelId)
         try {
-            withTimeoutOrNull(12_000) { table.awaitCachedHistory() }
+            val loaded = withTimeoutOrNull(PREFETCH_PAGE_TIMEOUT_MILLIS) {
+                table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            } != null
+            if (loaded) withTimeoutOrNull(PREFETCH_PAGE_TIMEOUT_MILLIS) { table.awaitSavedMessagePage() }
         } finally {
-            if (activeChannel() != channelId && dynamic[key] === table) releaseChannel(channelId)
+            if (activeChannel() != channelId) {
+                if (dynamic[key] === table) releaseChannel(channelId, keepInMemory)
+                withContext(NonCancellable) { table.awaitClosed() }
+            }
         }
     }
 
@@ -1226,6 +1291,7 @@ class Repository(
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.close() }
         dynamic.clear()
         recentMessages.clear()
+        savedMessagePages.clear()
         http.close()
     }
 }

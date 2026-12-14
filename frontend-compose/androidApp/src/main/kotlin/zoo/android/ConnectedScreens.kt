@@ -428,14 +428,11 @@ internal fun ConnectedScreens(
     val memberChannelIds = remember(memberships, session) {
         memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
     }
-    val activeHistorySettled = channelId == null || mainPageReady
-    val prefetchReady = env.online && env.visible && activeHistorySettled && session.channelReadPositionsChecked
-    LaunchedEffect(session, channelId, prefetchReady, memberChannelIds) {
-        channelId?.let(session::noteConversationVisit)
-        if (prefetchReady) {
-            delay(1_000)
-            session.prefetchConversations(memberChannelIds)
-        }
+    val prefetchReady by rememberUpdatedState(channelId to ((channelId == null || mainPageReady) && session.channelReadPositionsChecked))
+    val prefetchMembers by rememberUpdatedState(memberChannelIds)
+    LaunchedEffect(session, channelId) { channelId?.let(session::noteConversationVisit) }
+    LaunchedEffect(session) {
+        session.prefetchConversations({ prefetchMembers }) { prefetchReady == (session.channelId to true) }
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
     val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
