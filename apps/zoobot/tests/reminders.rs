@@ -4348,3 +4348,66 @@ async fn maintenance_purges_expired_rows_beyond_one_batch() {
     stop.cancel();
     task.await.unwrap();
 }
+
+/// 完了・あきらめた発火・ブロックで未投稿の発火を取り消す文は、そのリマインダーの未投稿の発火だけを読む。
+/// 発火の履歴（主キーの範囲）も、ほかのリマインダーの pending の滞留（`reminder_fires_pending`）も読まない
+/// （準備済み文の個別の計画・汎用の計画の両方）。履歴の長いリマインダーと、停止明けの滞留を置いて確かめる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn cancelling_pending_fires_reads_neither_history_nor_backlog() {
+    let store = store().await;
+    sqlx::raw_sql(
+        "INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, content, time_zone, next_fire_at) \
+         SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'heavy', n, 'user', 'target', 'x', \
+         'Asia/Tokyo', now() + interval '1 hour' FROM generate_series(1, 20) n; \
+         INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, content, time_zone, next_fire_at) \
+         SELECT gen_random_uuid(), 'u' || n, 1, 'self', 'u' || n, 'x', 'Asia/Tokyo', now() + interval '1 hour' \
+         FROM generate_series(1, 5000) n; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content, state, finished_at) \
+         SELECT '00000000-0000-0000-0000-000000000001'::uuid, now() - n * interval '1 minute', gen_random_uuid(), 'x', \
+         'posted', now() FROM generate_series(1, 20000) n; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content) \
+         SELECT id, now(), gen_random_uuid(), 'x' FROM reminders; \
+         ANALYZE reminders; ANALYZE reminder_fires;",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut connection = store.pool().acquire().await.unwrap();
+    let statements = [
+        (
+            zoobot::reminders::store::CANCEL_PENDING_FIRES_SQL,
+            "'00000000-0000-0000-0000-000000000001'",
+        ),
+        (
+            zoobot::reminders::store::CANCEL_BLOCKED_FIRES_SQL,
+            "'target', 'heavy'",
+        ),
+    ];
+    for (n, (sql, args)) in statements.iter().enumerate() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PREPARE q{n} AS {sql}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        for mode in ["auto", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let plan: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (COSTS OFF) EXECUTE q{n}({args})"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .join("\n");
+            assert!(
+                plan.contains("reminder_fires_pending_reminder"),
+                "{mode}\n{plan}"
+            );
+            assert!(!plan.contains("reminder_fires_pkey"), "{mode}\n{plan}");
+            assert!(!plan.contains("reminder_fires_pending "), "{mode}\n{plan}");
+            assert!(!plan.contains("Seq Scan"), "{mode}\n{plan}");
+        }
+    }
+}

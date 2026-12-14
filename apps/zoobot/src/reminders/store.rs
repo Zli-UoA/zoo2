@@ -10,11 +10,25 @@ use uuid::Uuid;
 
 use super::model::{StoredRule, TargetKind, fire_message_id};
 
+/// 1 つのリマインダーの未投稿の発火を取り消す（完了・あきらめた発火）。部分索引 `reminder_fires_pending_reminder`
+/// で、そのリマインダーの未投稿の発火だけを読む（発火の履歴・pending の滞留によらない）。
+pub const CANCEL_PENDING_FIRES_SQL: &str = "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), \
+     last_error = 'completed' WHERE reminder_id = $1 AND (state = 'pending') IS TRUE";
+
+/// ブロックで、その作成者からその人宛ての未投稿の発火を取り消す。`reminders_target_user` で対象のリマインダーを引き、
+/// それぞれの未投稿の発火を `reminder_fires_pending_reminder` で引く（発火の履歴によらない）。
+pub const CANCEL_BLOCKED_FIRES_SQL: &str = "UPDATE reminder_fires f SET state = 'cancelled', finished_at = now(), \
+     last_error = 'blocked' FROM reminders r WHERE r.target_user_id = $1 AND r.creator_id = $2 \
+     AND r.target_kind = 'user' AND f.reminder_id = r.id AND (f.state = 'pending') IS TRUE";
+
 /// `$n`（マイクロ秒の整数）を timestamptz にする式。
 // 主キー（`reminder_id`・`fire_at`）で引く文の `state` の条件は `(state = 'pending') IS TRUE` と書く（NOT NULL の列なので
 // 意味は `state = 'pending'` と同じ）。`state = 'pending'` のままだと、統計によっては pending の部分索引
 // （`reminder_fires_pending`）を全部読んで主キーを絞る計画を選ぶ（準備済み文の汎用計画でも起きる）。この形は部分索引の
-// 条件に当たらないので、使える索引が主キーだけになり、pending の滞留の量によらず 1 行（またはその行の発火）を引く。
+// 条件に当たらないので、使える索引は主キーと、同じ形の条件の部分索引 `reminder_fires_pending_reminder (reminder_id)
+// WHERE (state = 'pending') IS TRUE` だけになる。1 つのリマインダーの未投稿の発火をまとめて引く文（完了・あきらめた
+// 発火・ブロック）は、後者で、そのリマインダーの未投稿の発火だけを読む（主キーの範囲だと、発火の履歴を全部読む）。
+// pending の滞留の量にも、発火の履歴の長さにもよらない。
 macro_rules! ts {
     ($p:literal) => {
         concat!(
@@ -595,13 +609,10 @@ impl ReminderStore {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(CANCEL_PENDING_FIRES_SQL)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
@@ -912,15 +923,11 @@ impl ReminderStore {
         .execute(&mut *tx)
         .await?;
         // 確定済みで未投稿の発火（再試行待ちを含む。1 回だけのものは確定で完了になっている）も取り消す。
-        sqlx::query(
-            "UPDATE reminder_fires f SET state = 'cancelled', finished_at = now(), last_error = 'blocked' \
-             FROM reminders r WHERE r.target_user_id = $1 AND r.creator_id = $2 AND r.target_kind = 'user' \
-             AND f.reminder_id = r.id AND f.state = 'pending'",
-        )
-        .bind(user)
-        .bind(blocked)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(CANCEL_BLOCKED_FIRES_SQL)
+            .bind(user)
+            .bind(blocked)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1344,13 +1351,10 @@ impl ReminderStore {
                 .bind(fire.reminder_id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
-                    "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-                     WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
-                )
-                .bind(fire.reminder_id)
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query(CANCEL_PENDING_FIRES_SQL)
+                    .bind(fire.reminder_id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             if let Some(content) = notice {
                 sqlx::query(

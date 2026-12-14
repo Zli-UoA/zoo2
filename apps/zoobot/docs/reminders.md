@@ -147,13 +147,14 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 - `A_u`: 1 人の有効なリマインダー。`≤ 100`。有効にする経路は作成と、完了済みのスヌーズでの復帰の 2 つで、どちらも同じトランザクションで advisory lock の下に上限を確かめます。同じく、1 人が作る有効なメンバー宛ては `≤ 20`、1 人が受け取る有効なメンバー宛ては `≤ 50` です（作成と復帰で確かめる）。
 - `R_u`: 1 人が作ったリマインダー（有効と完了済み）。**固定の上限なし**。行を増やすのは作成だけで、作成の頻度の上限（1 日 200 件。削除しても戻らない）により、増えるのは 1 日 200 行までです。減らすのは削除・保持期間の削除（完了から 30 日）・退会です。ただし、完了済みをスヌーズで戻すと `completed_at` が消え、もう一度完了するとその時から 30 日残るので、完了済みを順に戻して完了し直せば（作成の回数を使わず、有効な 100 件の上限の中で）、古い行を何日でも残せます。そのため `R_u` は「作成から残っている行」で、日数に比例して増えます。`D_u`: そのうちの完了済み（同じく上限なし）。
 - `T_u`: 1 人が受け取るメンバー宛て（有効と完了済み）。**固定の上限なし**。受け取る人も完了・スヌーズで戻す操作ができるので、`R_u` と同じ理由で、完了済みは保持期間で消えるとは限りません。
-- `F_r`: 1 つのリマインダーの発火の記録（`pending` と、終わってから 30 日以内のもの）。**固定の上限なし**。増える経路は、規則どおりの回（間隔は 15 分以上なので 1 日 96 回まで）と、スヌーズの回（スヌーズの操作ごとに最大 1 回。操作の回数の上限 1 人 1 分 10 回はプロセスのメモリで、再起動で数え直すので、固定の上限には使えません）です。スヌーズしない 15 分間隔の繰り返しなら 30 日分で `≤ 2,880` で、下の実測はこの形です。`F_r` を読む文（主キーの先頭 `reminder_id` の範囲）は `F_r` に比例します。
+- `F_r`: 1 つのリマインダーの発火の記録（`pending` と、終わってから 30 日以内のもの）。**固定の上限なし**。増える経路は、規則どおりの回（間隔は 15 分以上なので 1 日 96 回まで）と、スヌーズの回（スヌーズの操作ごとに最大 1 回。操作の回数の上限 1 人 1 分 10 回はプロセスのメモリで、再起動で数え直すので、固定の上限には使えません）です。スヌーズしない 15 分間隔の繰り返しなら 30 日分で `≤ 2,880` で、下の実測はこの形です。`F_r` を読むのは、そのリマインダーの行を消す文（削除・保持期間・退会の CASCADE。消す行そのもの）だけです。未投稿の発火を取り消す文（完了・あきらめた発火・ブロック）は、部分索引 `reminder_fires_pending_reminder` で `P_r` だけを読みます。
+- `P_r`: 1 つのリマインダーの未投稿の発火（`pending`）。**固定の上限なし**。確定（接続している間だけ）で 1 行増え、投稿・あきらめ・取り消しで減ります。一時的な失敗が続く間（最大 10 回、間隔は最大 1 時間）に、規則どおりの次の回が確定すると重なります。普段は 0〜1 行です。
 - `K_c = 100`（確定のバッチ）、`K_p = 20`（投稿のバッチ）、`K_n = 20`（未送信の通知のバッチ）、`K_g = 1000`（保持期間の削除の 1 回の SQL の行数。1 回の保守では、期限を過ぎた行が無くなるまで繰り返すので、合計は期限を過ぎた行の数 `E` で、各行を 1 回だけ消す）。
 - `U`: 未送信の通知（`reminder_notices`）。**固定の上限なし**。増える経路は 2 つです。
   - 失敗の通知: 発火をあきらめた回ごとに 1 行。送れるか、10 回であきらめると消え、リマインダーを消すと一緒に消えます。行数は、送れていない、あきらめた発火の数です。
   - 再承認待ちの知らせ: Zoo の答えが 403 `APP_PENDING_APPROVAL` で返事できなかった、異なるイベントごとに 1 行です（同じイベントは 1 行）。操作の回数の上限で断った返事も、返事が 403 になれば知らせを残します。Zoo は承認待ちの App との接続を閉じ、承認までは接続も配信もしません（`backend/src/apps/delivery.rs`）。ただし、SDK は受け取った配信ごとにタスクを起動し、同時に処理する数に上限を設けないので（`crates/zoo-app-sdk/src/events.rs`）、承認待ちになる前に受け取って処理中だった配信の数には上限がありません。承認の後に送るか、10 回であきらめると消え、退会でも消えます（保持期間の削除の対象ではない）。
   - 通知を読む文は、どれも `LIMIT K_n` か主キー・その人の知らせの索引の範囲で、`U` に比例しません。
-- `G`: 取り消し直す投稿許可（`reminder_grant_revocations` の `revoked_at IS NULL`）。行は、Zoo で有効なまま取り消しを終えていない許可です（取り消せた・既に無い 404 で印になる）。Zoo の有効な許可はインストールごとに 1,000 件までなので、`G` はおおむね 1,000 以下です（Zoo の側で期限切れになった許可は、取り消し直しが 404 を受けるまで残る）。`G_d`: 取り消し済みの印（`revoked_at` がある行）。**固定の上限なし**。直近 1 日に取り消した許可と、保守が止まっていた間に 1 日を過ぎた削除待ちの行です。取り消す許可は、未参加のチャンネルでの `/remind here` の操作ごとに 1 つ取るので、作成を断った操作（上限・頻度）でも増えます。操作の回数の上限（1 人 1 分 10 回）はプロセスのメモリで再起動で数え直すので、固定の上限には使えません。印は 1 日を過ぎたら、1 回の保守で残らず消します（1 回の SQL は `K_r` 行で、残っていれば繰り返す）。`K_r = 100`（取り消し直しのバッチ・印の削除の 1 回の SQL の行数）。
+- `G`: 取り消し直す投稿許可（`reminder_grant_revocations` の `revoked_at IS NULL`）。**固定の上限なし**。行に取り消し済みの印が付くのは、Zoo への取り消しが成功するか 404 が返った後です。App の無効化で Zoo の許可は失効しますが、zoobot の行は残り、取り消し直しが 404 を受けるまで数えられます。再承認の後は新しい許可を取れるので、前の行を処理し終える前に新しい行が足されます。そのため、無効化・再承認を繰り返すと `G` は増え続けえます。1,000 は Zoo の側の有効な許可の上限（インストールごと）で、`G` の上限ではありません。保守は 1 回に `K_r = 100` 行を取り出し、各文は `LIMIT`・索引の範囲で `G` に比例しません。`G_d`: 取り消し済みの印（`revoked_at` がある行）。**固定の上限なし**。直近 1 日に取り消した許可と、保守が止まっていた間に 1 日を過ぎた削除待ちの行です。取り消す許可は、未参加のチャンネルでの `/remind here` の操作ごとに 1 つ取るので、作成を断った操作（上限・頻度）でも増えます。操作の回数の上限（1 人 1 分 10 回）はプロセスのメモリで再起動で数え直すので、固定の上限には使えません。印は 1 日を過ぎたら、1 回の保守で残らず消します（1 回の SQL は `K_r` 行で、残っていれば繰り返す）。`K_r = 100`（取り消し直しのバッチ・印の削除の 1 回の SQL の行数）。
 - `C_u`: 1 人の作成の記録（`reminder_creations`）。作成ごとに 1 行（断った作成は記録しない）。作成の頻度の上限（直近 1 日に 200 件。作成のトランザクションで advisory lock の下に数える）と、31 日での削除により、`C_u ≤ 200 × 31 = 6,200` に、保守が止まっていた間の削除待ちを足した数です。リマインダーを削除しても残ります。
 - 操作の記録（`reminder_operations`）: 回数の上限を通った、状態を変える操作・作成ごとに 1 行（回数の上限で断った操作は記録しない）。31 日で消えます。**固定の上限なし**（回数の上限はプロセスのメモリ）。行に利用者の ID を持たず、主キー（イベント ID）と `created_at` の索引でしか読まないので、読む文の探索は行数によりません。
 
@@ -164,7 +165,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 取り出し | `state='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT K_p FOR UPDATE SKIP LOCKED` ＋主キーで結合してリースと `leases + 1` を書く（許可は `LEFT JOIN reminder_grants`） | `reminder_fires_pending (next_attempt_at) WHERE pending` | `K_p` 行 |
 | 次の時刻（発火のループ） | 2 つの `ORDER BY … LIMIT 1` | `reminders_due`・`reminder_fires_pending` | 2 行 |
 | 次の時刻（通知のループ） | `ORDER BY next_attempt_at LIMIT 1` | `reminder_notices_due` | 1 行 |
-| あきらめた発火（`failed`・チャンネル宛ての停止・未投稿の発火の取り消し・通知を残す、同じトランザクション） | 主キー・`reminder_fires` は `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires` の主キーの先頭 | 1 行＋1 行＋その行の発火 `F_r`＋1 行 |
+| あきらめた発火（`failed`・チャンネル宛ての停止・未投稿の発火の取り消し・通知を残す、同じトランザクション） | 発火・リマインダーは主キー、未投稿の発火の取り消しは `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires_pending_reminder (reminder_id) WHERE (state = 'pending') IS TRUE` | 1 行＋1 行＋そのリマインダーの未投稿の発火 `P_r`＋1 行（発火の履歴 `F_r` も、ほかのリマインダーの pending の滞留も読まない） |
 | 未送信の通知の取り出し | `next_attempt_at<=now() ORDER BY next_attempt_at LIMIT K_n FOR UPDATE SKIP LOCKED` ＋主キーで更新 | `reminder_notices_due`・主キー | `K_n` 行（`U` によらない） |
 | 通知を送れた・あきらめた・再試行 | `reminder_notices WHERE id` | 主キー | 1 行 |
 | 再承認待ちの知らせを残す・退会で消す | `INSERT … ON CONFLICT (id)`・`creator_id = $1 AND reminder_id IS NULL` | 主キー・`reminder_notices_deferred (creator_id) WHERE reminder_id IS NULL` | 1 行・その人の知らせだけ（`U` によらない） |
@@ -178,6 +179,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 投稿の結果・再試行の予約・投稿先の移動 | `UPDATE reminder_fires WHERE reminder_id AND fire_at AND (state = 'pending') IS TRUE`（再試行の予約は、本文が届いていれば `body_posted_at` を、本文の POST の答えを読めなかったなら `maybe_posted` も同じ更新で記録する） | 主キー | 1 行 |
 | 本文の投稿の記録 | `UPDATE reminder_fires SET body_posted_at WHERE reminder_id AND fire_at AND body_posted_at IS NULL`（`state` の条件は付けない） | 主キー | 1 行 |
 | DM を忘れる・覚える | `zoobot_users WHERE user_id` | 主キー | 1 行 |
+| 設定（タイムゾーン・クライアントのタイムゾーン）を読む・書く | `zoobot_users WHERE user_id` | 主キー | 1 行 |
 | 作成: 冪等 | `source_event_id = $1`（`reminders`、無ければ削除後も残る `reminder_creations`） | 一意索引・`reminder_creations_event` | 1 行ずつ |
 | 作成・スヌーズ: 有効な件数 | `creator_id AND active LIMIT 100` | `reminders_active_by_creator` | 100 行 |
 | 作成: 1 分・1 日 | `reminder_creations WHERE creator_id AND created_at > … LIMIT 5 / 200` | `reminder_creations_by_creator` | 5・200 行 |
@@ -185,14 +187,16 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 作成・スヌーズ: 受け取る件数 | `target_user_id AND active AND kind='user' LIMIT 50` | `reminders_received (target_user_id, creator_id) WHERE active AND user` | 50 行 |
 | 作成・スヌーズ: ブロック | `(user_id, blocked_user_id)` | 主キー | 1 行 |
 | 作成: 番号 | `zoobot_users` の `last_reminder_number` を `INSERT … ON CONFLICT DO UPDATE`（`max(number)` と比べる） | 主キー・`reminders_number_key` を逆順 | 1 行＋1 行 |
-| ブロック: 未投稿の発火の取り消し | `reminders (target_user_id, creator_id, kind='user')` と `reminder_fires` を主キーで結合、`state='pending'` | `reminders_target_user (target_user_id, creator_id)`・`reminder_fires` の主キー | その作成者からその人宛ての行（完了済みを含む。固定の上限なし。`reminders_target_user` の (受け取る人, 作成者) の範囲だけを読み、ほかの人の行は読まない）。プランナーが pending の索引から引く計画を選んだときは、そのときの pending の行数 |
+| ブロック: 未投稿の発火の取り消し | `reminders (target_user_id, creator_id, kind='user')` を引き、それぞれの未投稿の発火を `f.reminder_id = r.id AND (f.state = 'pending') IS TRUE` で結合して更新（入れ子のループ。外側がリマインダー） | `reminders_target_user (target_user_id, creator_id)`・`reminder_fires_pending_reminder` | その作成者からその人宛ての行 `M`（完了済みを含む。固定の上限なし）＋それぞれの未投稿の発火 `P_r` の合計。発火の履歴 `F_r` は読まない |
 | 投稿の直前の確認（発火がまだ `pending` か、メンバー宛てはブロック）・いまの許可 | 主キー | 主キー | 1 行 |
 | 一覧 | `creator_id AND active ORDER BY number LIMIT 100` | `reminders_active_by_creator` | 100 行 |
-| 完了（未投稿の発火の取り消しを含む） | 主キーで 1 行、`reminder_fires` は `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires` の主キーの先頭 | 1 行＋その行の発火 `F_r`（保持期間の中の数） |
+| 完了（未投稿の発火の取り消しを含む） | 主キーで 1 行、`reminder_fires` は `reminder_id = $1 AND (state = 'pending') IS TRUE` | 主キー・`reminder_fires_pending_reminder` | 1 行＋そのリマインダーの未投稿の発火 `P_r`（発火の履歴 `F_r` は読まない） |
 | 番号・ID で引く・完了・スヌーズ | `(creator_id, number)`・`id` | 一意索引・主キー | 1 行 |
+| 削除（1 件） | `DELETE reminders WHERE id = $1`（発火・失敗の通知は外部キーの CASCADE）＋許可の解放 | 主キー・`reminder_fires` の主キーの先頭・`reminder_notices_reminder` | 1 行＋そのリマインダーの発火 `F_r`（消す行そのもの）＋その通知＋許可の解放の 1 行 |
 | 投稿許可の差し替え | `reminder_grants WHERE (creator_id, channel_id) FOR UPDATE`・`INSERT … ON CONFLICT DO UPDATE` | 主キー | 1 行（リマインダーの数によらない） |
 | 投稿許可の解放 | `DELETE reminder_grants … AND NOT EXISTS(reminders WHERE creator_id AND target_channel_id AND kind='channel')` | 主キー・`reminders_channel_grant` | 1 行＋`EXISTS` の 1 行 |
 | ブロックで完了 | `target_user_id AND active AND kind='user' AND creator_id` | `reminders_received` | 該当行（`≤ 20`） |
+| ブロックの件数・解除 | `reminder_blocks WHERE user_id = $1 LIMIT 500`・`(user_id, blocked_user_id)` | 主キー（先頭の `user_id`） | 500 行・1 行 |
 | 保持期間（リマインダー） | `done AND completed_at < … ORDER BY completed_at LIMIT K_g` ＋主キーで削除（発火は外部キーの CASCADE で主キーの範囲） | `reminders_completed`・主キー | `K_g` 行＋その発火 `K_g × F_r`＋許可の解放（作成者×チャンネルごとに 1 回）。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
 | 保持期間（発火） | `state<>'pending' AND finished_at < … ORDER BY finished_at LIMIT K_g` | `reminder_fires_finished` | `K_g` 行。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
 | 保持期間（作成の記録） | `reminder_id = ANY(ARRAY(… created_at < now()-31 days ORDER BY created_at LIMIT K_g))` | `reminder_creations_created`・主キー | `K_g` 行。1 回の SQL の上限で、残っていれば同じ保守の中で繰り返す（合計は期限を過ぎた行の数） |
@@ -224,7 +228,7 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 取り出し（停止明け、期限の来た pending 20,000 行） | 同上（20 行で止まる） | 569 | 560 |
 | 番号の発行（`heavy`） | `zoobot_users` の主キー・`reminders_number_key` | 11 | 11 |
 | 削除後の再送の判定（作成の記録、1 行・0 行） | `reminder_creations_event` | 3・2 | 4・3 |
-| ブロック: 未投稿の発火の取り消し（`target` ← `heavy`） | 300k は `reminder_fires_pending` から、1M は `reminders_target_user`（1,525 行）から | 77 | 6,201 |
+| ブロック: 未投稿の発火の取り消し（`target` ← `heavy`） | 300k は `reminder_fires_pending` から、1M は `reminders_target_user`（1,525 行）から | 77 | 6,201 | ※ 下の「発火の履歴と pending の滞留」の計測で置き換えた（この行は索引を足す前の計画）。
 | 投稿の直前の確認（`pending` とブロック） | 主キー | 10 | 10 |
 | 次の時刻（発火と通知の 2 つの問い合わせの合計。分ける前の 1 つの問い合わせで測定） | 3 つの索引の先頭 | 9 | 10 |
 | あきらめた発火（4 文の合計） | 主キー | 60 | 59 |
@@ -233,14 +237,14 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 | 本文の投稿の記録 | 主キー | 21 | 22 |
 | スヌーズ（有効な行、`RETURNING next_fire_at`） | `reminders` の主キー | 33 | 36 |
 | 再試行の予約（本文の投稿の記録を含む） | 主キー | 21 | 21 |
-| 主キーで引く発火の更新 7 文（投稿の結果・再試行・あきらめ・取り消し・移動・本文の記録・直前の確認）の汎用計画。統計は pending が少ない時に取り、その後 pending が 20,000 行溜まった状態 | 主キー（部分索引を使わない） | 6〜71 | 6〜71 |
+| 主キーで引く発火の更新 7 文（投稿の結果・再試行・あきらめ・取り消し・移動・本文の記録・直前の確認）の汎用計画。統計は pending が少ない時に取り、その後 pending が 20,000 行溜まった状態 | 主キー（部分索引を使わない。`reminder_fires_pending_reminder` を足した後の汎用計画は、こちらでそのリマインダーの未投稿の発火 `P_r` だけを読むことがある） | 6〜71 | 6〜71 |
 | 冪等・番号・ID で引く | 一意索引 | 4 | 4 |
 | 有効な件数（`heavy`、100 行） | `reminders_active_by_creator`（Index Only） | 6 | 7 |
 | 1 日の件数（`heavy`、200 行） | `reminder_creations_by_creator`（Index Only） | 5 | 5 |
 | 送る側の件数（`heavy`、20 行） | `reminders_sent` | 4 | 4 |
 | 受け取る件数（`target`、50 行） | `reminders_received` | 4 | 4 |
 | 一覧（`heavy`、100 行） | `reminders_active_by_creator` | 4 | 6 |
-| 完了の発火の取り消し（発火の最も多い 1 行、2,881 件） | `reminder_fires` の主キー | 70 | 71 |
+| 完了の発火の取り消し（発火の最も多い 1 行、2,881 件） | `reminder_fires` の主キー | 70 | 71 | ※ 同上（索引を足す前。主キーの範囲で履歴を全部読んでいた）。
 | 投稿許可の差し替え（`heavy`・`c1`） | `reminder_grants` の主キー | 5 | 5 |
 | 投稿許可の解放（`heavy`・`c1`、509 行が残る） | `reminder_grants` の主キー・`reminders_channel_grant` | 4 | 3 |
 | ブロックで完了（25 行） | `reminders_received`（2 列が一致） | 439 | 449 |
@@ -255,11 +259,20 @@ Bot との DM は `zoobot_users.dm_channel_id` に覚えて使い回します。
 
 総行数を 3.25 倍にしても、どの処理の走査行数・バッファも、対象の行数（`LIMIT`・その人の行数）で決まり、ほぼ変わりません。更新を伴うもの（ブロック・保持期間・退会）のバッファは、更新した行と索引・外部キーの CASCADE の分です。
 
+発火の履歴と pending の滞留（`reminder_fires_pending_reminder` を足した後）: 別に作ったデータで測りました。リマインダー 300,100 行、発火 419,600 行で、そのうち pending の滞留 20,100 行です。1 つのリマインダーに履歴 50,000 件と pending 1 件、作成者 `heavy` から `target` 宛ての 100 件に、それぞれ履歴 500 件と pending 1 件を置きました。`VACUUM ANALYZE` の後、`EXPLAIN (ANALYZE, BUFFERS)` で、個別の計画（定数）と汎用の計画（`plan_cache_mode = force_generic_plan` の準備済み文）を測りました。
+
+| 処理 | 索引 | 個別の計画 | 汎用の計画 |
+| --- | --- | --- | --- |
+| 完了の発火の取り消し（履歴 50,000 件のリマインダー） | `reminder_fires_pending_reminder` | 3 バッファ（読んだ行 1） | 3 バッファ（読んだ行 1） |
+| ブロック: 未投稿の発火の取り消し（100 件、それぞれ履歴 500 件） | `reminders_target_user`→`reminder_fires_pending_reminder`（入れ子のループ） | 304 バッファ（読んだ発火 100） | 304 バッファ（読んだ発火 100） |
+
+索引を足す前は、同じデータで完了の取り消しが主キーの範囲で履歴 50,000 件を読み（1,215 バッファ）、条件を `state = 'pending'` にすると、個別の計画が `reminder_fires_pending` で滞留 20,099 行を読んで捨てました（308 バッファ）。部分索引の条件を `(state = 'pending') IS TRUE` にしたのはこのためです。条件が `state = 'pending'` の `reminder_fires_pending` は、この形の文には使えません。回帰テスト `cancelling_pending_fires_reads_neither_history_nor_backlog` が、両方の計画で、主キー・`reminder_fires_pending`・Seq Scan を使わないことを確かめます。
+
 索引と SQL を見直した点（計測で見つけたもの）:
 
 - 投稿許可は、はじめリマインダーの行ごとに持ち、作成のたびに作成者×チャンネルの全行（`heavy` の `c1` で 509 行、14,000 バッファ）を書き換えていました。作成者×チャンネルで 1 行の `reminder_grants` に分け、差し替えを 1 行の更新にしました。
 - ブロックで完了は、はじめ BitmapAnd で作成者の全行（6100）を読んでいました。また 300k では、送る側・受け取る側の件数で、プランナーが期限の索引（`reminders_due`）を選び、有効な行を 45,075 行読んで捨てる計画になりました。条件と同じ部分索引（`reminders_sent`・`reminders_received`）にして、どちらも `LIMIT` の行数だけにしました。
-- 主キーで発火を引く文に `state = 'pending'` を付けると、統計によっては pending の部分索引（`reminder_fires_pending`）を全部読んで主キーで絞る計画になりました（本文の投稿の記録の 300k の計画と、再試行の予約の汎用計画で見つけた）。pending の行は普段は少ないものの、停止明けには何万行も溜まるので、1 件の更新ごとに滞留の全部を読むことになります。条件を `(state = 'pending') IS TRUE`（`state` は NOT NULL なので意味は同じ）にすると部分索引の条件に当たらず、使える索引が主キーだけになります。完了の取り消しは BitmapAnd をやめたのでその行の発火 `F_r` を読みますが（2,881 件で 70 バッファ）、pending の滞留の量にはよりません。
+- 主キーで発火を引く文に `state = 'pending'` を付けると、統計によっては pending の部分索引（`reminder_fires_pending`）を全部読んで主キーで絞る計画になりました（本文の投稿の記録の 300k の計画と、再試行の予約の汎用計画で見つけた）。pending の行は普段は少ないものの、停止明けには何万行も溜まるので、1 件の更新ごとに滞留の全部を読むことになります。条件を `(state = 'pending') IS TRUE`（`state` は NOT NULL なので意味は同じ）にすると部分索引の条件に当たらず、使える索引が主キーだけになります。完了の取り消しは、はじめ主キーでその行の発火 `F_r` を読んでいました（2,881 件で 70 バッファ。履歴に比例する）。今は `reminder_fires_pending_reminder` でそのリマインダーの未投稿の発火だけを読みます（上の計測）。
 - 作成の記録の削除は、`IN (副問い合わせ)` だと Hash Semi Join で表を Seq Scan したので、`= ANY(ARRAY(…))` にして主キーで引くようにしました。
 
 死んだタプル: 確定のたびに `due_at` が変わる（HOT にならない）ので、`reminders_due` には死んだ索引の項目が残ります。停止明けの大量の確定をまとめて取り消した直後（`VACUUM` が索引の掃除を省いたとき）は、準備済み文の取り出しで、死んだ 20,000 件を 1 回だけ読みました（約 20,000 バッファ）。2 回目からは、死んだ項目に印が付き、約 100 バッファでした。読む量は、直近の更新の件数で決まり、総履歴には比例しません。autovacuum が既定のまま動いていることが前提です。
