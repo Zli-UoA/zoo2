@@ -83,7 +83,7 @@ export function ShellSkeleton({
         {sidebar ?? (
           <>
             {/* 同期後の節見出し・一覧と同じ位置と間隔にする。 */}
-            <div className="flex min-h-9 items-center px-3 pt-1">
+            <div className="mt-1 flex min-h-9 items-center px-3">
               <Skeleton className="h-4 w-24" />
             </div>
             <div className="flex flex-col gap-0.5 px-2 pb-2">

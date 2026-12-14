@@ -153,6 +153,17 @@ describe("StartupShell channel snapshot", () => {
     expect(random.querySelector("svg.lucide-lock-keyhole")).not.toBeNull();
   });
 
+  it("collapses the snapshot list from its section heading like the real sidebar", async () => {
+    render(view());
+    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
+
+    const heading = screen.getByRole("button", { name: "チャンネル" });
+    heading.click();
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: "general" })).toBeNull());
+    expect(heading).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("does not show another user's snapshot after verification switches the user", async () => {
     render(view());
     expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();

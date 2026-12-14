@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useLiveQuery } from "@tanstack/react-db";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { ChevronRightIcon, HashIcon, LockIcon, LockKeyholeIcon } from "lucide-react";
+import { HashIcon, LockIcon, LockKeyholeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { isUuid } from "../../lib/api/path";
@@ -16,6 +16,7 @@ import {
   type ChannelSnapshotRow,
 } from "../../lib/offline/channelSnapshot";
 import { markStartup } from "../../lib/pwa/startup-marks";
+import { CollapsibleSection } from "../ui/collapsible-section";
 import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 import { ShellSkeleton } from "./ShellSkeleton";
 
@@ -39,49 +40,37 @@ function ChannelSnapshotSidebar({
       aria-label={t("channels.title")}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto py-1"
     >
-      <div className="flex items-center gap-1 px-2">
-        <h2 className="min-w-0 flex-1">
-          <span className="flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-muted-foreground">
-            <ChevronRightIcon className="size-3 shrink-0 rotate-90" aria-hidden="true" />
-            <span
-              aria-hidden="true"
-              className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-4"
-            >
-              <HashIcon />
-            </span>
-            <span className="truncate">{t("channels.title")}</span>
-          </span>
-        </h2>
-      </div>
-      <ul className="flex flex-col gap-0.5 px-2 pb-2">
-        {rows.map((row) => {
-          const active = channelId === row.channel_id;
-          return (
-            <li key={row.channel_id}>
-              <Link
-                to="/channels/$channelId"
-                params={{ channelId: row.channel_id }}
-                aria-current={active ? "page" : undefined}
-                className={sidebarItemClassName(active, false)}
-              >
-                {row.encrypted ? (
-                  <span role="img" aria-label={t("e2ee.badge")} title={t("e2ee.badge")}>
-                    <LockKeyholeIcon className="size-4 shrink-0" aria-hidden="true" />
-                  </span>
-                ) : row.is_private ? (
-                  <LockIcon className="size-4 shrink-0" aria-hidden="true" />
-                ) : (
-                  <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
-                {row.is_nsfw ? (
-                  <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
-                ) : null}
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+      <CollapsibleSection title={t("channels.title")} icon={<HashIcon />}>
+        <ul className="flex flex-col gap-0.5 px-2 pb-2">
+          {rows.map((row) => {
+            const active = channelId === row.channel_id;
+            return (
+              <li key={row.channel_id}>
+                <Link
+                  to="/channels/$channelId"
+                  params={{ channelId: row.channel_id }}
+                  aria-current={active ? "page" : undefined}
+                  className={sidebarItemClassName(active, false)}
+                >
+                  {row.encrypted ? (
+                    <span role="img" aria-label={t("e2ee.badge")} title={t("e2ee.badge")}>
+                      <LockKeyholeIcon className="size-4 shrink-0" aria-hidden="true" />
+                    </span>
+                  ) : row.is_private ? (
+                    <LockIcon className="size-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <HashIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{row.channel_name}</span>
+                  {row.is_nsfw ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
+                  ) : null}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </CollapsibleSection>
     </nav>
   );
 }
