@@ -129,7 +129,9 @@ export const EncryptionCheckFailed: Story = {
   ],
   play: playForImplementation(async () => {
     const dialog = within(await screen.findByRole("dialog"));
-    await expect(await dialog.findByText("暗号化の状態を読み込めませんでした。")).toBeVisible();
+    await waitFor(() =>
+      expect(dialog.getByText("暗号化の状態を読み込めませんでした。")).toBeVisible(),
+    );
     await expect(dialog.getByRole("button", { name: "再試行" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "転送する" })).toBeDisabled();
   }),
