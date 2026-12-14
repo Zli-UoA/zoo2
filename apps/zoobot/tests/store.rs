@@ -174,6 +174,46 @@ async fn a_rejected_refresh_is_recorded_and_not_retried() {
     server.verify().await;
 }
 
+/// 再承認を待つ App の更新（403 `APP_PENDING_APPROVAL`）は拒否として記録しない（`rejected_at` を付けない）。
+/// 承認の後、同じ更新トークンで交換できる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_refresh_awaiting_approval_keeps_the_credentials_for_after_the_approval() {
+    let (store, _) = store().await;
+    store.seed(&bootstrap(1)).await.unwrap();
+    let server = MockServer::start().await;
+    let exchange = exchange_for(&server).await;
+    let pending = Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(
+            json!({"error": "The app is awaiting approval", "code": "APP_PENDING_APPROVAL"}),
+        ))
+        .expect(2)
+        .mount_as_scoped(&server)
+        .await;
+    let stale = Credentials::new("zoo_at_boot1", "zoo_rt_boot1");
+    for _ in 0..2 {
+        let error = store.refresh(&stale, &exchange).await.unwrap_err();
+        assert_eq!(error.status(), Some(403));
+        assert_eq!(
+            error.api().and_then(|api| api.code()),
+            Some("APP_PENDING_APPROVAL")
+        );
+        let stored = store.load().await.unwrap().unwrap();
+        assert!(!stored.rejected);
+        assert_eq!(stored.credentials.refresh_token, "zoo_rt_boot1");
+    }
+    drop(pending);
+    // 承認された。同じ更新トークンで交換でき、新しい資格情報を保存する。
+    mount_token(&server, "zoo_rt_boot1", Duration::ZERO, 1).await;
+    let (credentials, _) = store.refresh(&stale, &exchange).await.unwrap();
+    assert_eq!(credentials.refresh_token, "zoo_rt_new");
+    let stored = store.load().await.unwrap().unwrap();
+    assert!(!stored.rejected);
+    assert_eq!(stored.credentials.refresh_token, "zoo_rt_new");
+    server.verify().await;
+}
+
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn a_failed_exchange_leaves_the_row_unchanged() {

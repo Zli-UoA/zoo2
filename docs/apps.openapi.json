@@ -43,7 +43,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -96,7 +96,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -159,7 +159,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -230,7 +230,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -293,7 +293,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -364,7 +364,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -427,7 +427,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -490,7 +490,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -561,7 +561,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -624,7 +624,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -697,7 +697,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -770,7 +770,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -843,7 +843,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -916,7 +916,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -979,7 +979,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1063,7 +1063,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1189,7 +1189,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1252,7 +1252,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1325,7 +1325,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -1451,7 +1451,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -2645,7 +2645,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing permission. APP_PENDING_APPROVAL (code): the refresh token is valid and was not consumed, but the app awaits re-approval; keep it and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3237,7 +3237,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3373,7 +3373,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -3436,7 +3436,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -5034,7 +5034,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5060,7 +5060,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5088,7 +5088,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5126,7 +5126,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5164,7 +5164,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5192,7 +5192,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5228,7 +5228,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5266,7 +5266,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5304,7 +5304,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5342,7 +5342,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5378,7 +5378,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5416,7 +5416,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5470,7 +5470,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5496,7 +5496,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5524,7 +5524,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5570,7 +5570,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5596,7 +5596,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5624,7 +5624,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5660,7 +5660,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5698,7 +5698,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5724,7 +5724,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5752,7 +5752,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5778,7 +5778,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5806,7 +5806,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5844,7 +5844,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5880,7 +5880,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5918,7 +5918,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5944,7 +5944,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5972,7 +5972,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -5998,7 +5998,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6026,7 +6026,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6062,7 +6062,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6100,7 +6100,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6136,7 +6136,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6174,7 +6174,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6200,7 +6200,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6228,7 +6228,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6266,7 +6266,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6304,7 +6304,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6342,7 +6342,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6378,7 +6378,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6414,7 +6414,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6452,7 +6452,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6490,7 +6490,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6536,7 +6536,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6665,7 +6665,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6691,7 +6691,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6719,7 +6719,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6757,7 +6757,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6785,7 +6785,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6813,7 +6813,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6841,7 +6841,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6867,7 +6867,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6895,7 +6895,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6923,7 +6923,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6951,7 +6951,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -6979,7 +6979,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7005,7 +7005,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7033,7 +7033,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7273,7 +7273,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7299,7 +7299,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7325,7 +7325,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Insufficient scope or role"
+            "description": "Insufficient scope or role. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Resource not visible"
@@ -7370,7 +7370,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7444,7 +7444,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7588,7 +7588,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7733,7 +7733,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope or permission"
+            "description": "Missing scope or permission. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7817,7 +7817,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope, or a user token (only the app's bot token can list post grants)"
+            "description": "Missing scope, or a user token (only the app's bot token can list post grants). APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"
@@ -7893,7 +7893,7 @@
             "description": "Invalid or expired credentials"
           },
           "403": {
-            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants)"
+            "description": "Missing scope, or a user token (only the app's bot token can revoke post grants). APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval"
           },
           "404": {
             "description": "Missing or inaccessible resource"

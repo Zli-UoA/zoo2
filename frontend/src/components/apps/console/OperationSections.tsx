@@ -326,6 +326,10 @@ export function InstallSection(props: SectionProps) {
       refresh();
     });
   const stopped = detail.status === "draft" && detail.installation?.active;
+  const standard = Boolean(detail.system_key);
+  const rateLimit = detail.installation?.active
+    ? detail.installation.rate_limit_per_minute
+    : undefined;
   return (
     <>
       <SettingsSection
@@ -336,6 +340,14 @@ export function InstallSection(props: SectionProps) {
           {t(`apps.status.${detail.status}`)}
           {stopped ? ` · ${t("appConsole.install.stopped")}` : ""}
         </p>
+        {rateLimit ? (
+          <p className="text-xs text-muted-foreground">
+            {t("appConsole.install.rateLimit", { limit: rateLimit })}
+          </p>
+        ) : null}
+        {standard ? (
+          <p className="text-xs text-muted-foreground">{t("appConsole.standard.approvalHelp")}</p>
+        ) : null}
         <ApprovalWarnings manifest={detail.manifest} />
         <div className="flex flex-wrap gap-2">
           {detail.status === "draft" || detail.status === "disabled" ? (
@@ -387,24 +399,26 @@ export function InstallSection(props: SectionProps) {
           </Button>
         </div>
       </SettingsSection>
-      <SettingsSection
-        title={t("apps.ui.delete")}
-        description={t("apps.ui.deleteHelp")}
-        className="border-destructive/30"
-      >
-        <div>
-          <Button
-            variant="destructive"
-            disabled={busy}
-            onClick={() => {
-              setError("");
-              setConfirm("delete");
-            }}
-          >
-            {t("apps.ui.delete")}
-          </Button>
-        </div>
-      </SettingsSection>
+      {standard ? null : (
+        <SettingsSection
+          title={t("apps.ui.delete")}
+          description={t("apps.ui.deleteHelp")}
+          className="border-destructive/30"
+        >
+          <div>
+            <Button
+              variant="destructive"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setConfirm("delete");
+              }}
+            >
+              {t("apps.ui.delete")}
+            </Button>
+          </div>
+        </SettingsSection>
+      )}
       <ConfirmActionDialog
         open={confirm !== null}
         onOpenChange={(open) => {
@@ -413,7 +427,13 @@ export function InstallSection(props: SectionProps) {
         title={
           confirm === "delete" ? t("apps.ui.deleteTitle", { name: detail.name }) : t("apps.disable")
         }
-        description={confirm === "delete" ? t("apps.ui.deleteHelp") : t("apps.ui.disableHelp")}
+        description={
+          confirm === "delete"
+            ? t("apps.ui.deleteHelp")
+            : standard
+              ? t("appConsole.standard.disableHelp")
+              : t("apps.ui.disableHelp")
+        }
         confirmLabel={confirm === "delete" ? t("apps.ui.delete") : t("apps.disable")}
         pending={busy}
         error={error}

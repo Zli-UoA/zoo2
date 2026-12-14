@@ -190,6 +190,12 @@ ANALYZE;
     let unfurls_of = "(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=m.id)";
     let batch = BATCH as f64;
     let per_batch = batch * DENSITY as f64;
+    // A: App の数（履歴では増えない）。fixture の 2 件に、マイグレーションが入れる標準 App（zoobot など）が加わる。
+    // 小さな apps は、計画が主キーの索引ではなく全件読み（1 ループで A 行）を選ぶことがあるので、A×ループ数で見る。
+    let apps: f64 = db
+        .query_one("SELECT count(*)::float8 FROM apps", &[])
+        .await?
+        .get(0);
     let mut queries = vec![
         // invoke: 操作した画面・メッセージを読む（主キー 1 行、FOR UPDATE）
         q(
@@ -393,7 +399,7 @@ ANALYZE;
                 ("channels", 1.2 * batch),
                 ("app_link_unfurls", 1.2 * batch),
                 ("app_installations", 2.4 * batch),
-                ("apps", 2.4 * batch),
+                ("apps", 1.2 * apps * batch),
             ],
         ),
         q(

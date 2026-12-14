@@ -2,7 +2,7 @@ import PostalMime, { type Address } from "postal-mime";
 import MsgReader from "@kenjiuno/msgreader";
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
-import { resolveAttachmentContentType } from "../attachments";
+import { isBlockedAttachment, resolveAttachmentContentType } from "../attachments";
 import {
   MAX_EXPANDED_BYTES,
   MAX_PREVIEW_BYTES,
@@ -334,11 +334,15 @@ function base64(bytes: Uint8Array) {
  */
 function inlineCidImages(
   html: string,
-  files: { cid?: string; type: string; bytes: Uint8Array }[],
+  files: { name: string; cid?: string; type: string; bytes: Uint8Array }[],
 ): string | undefined {
   const images = new Map<string, string>();
   for (const file of files)
-    if (file.cid && INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()))
+    if (
+      file.cid &&
+      INLINE_IMAGE_TYPES.includes(file.type.toLowerCase()) &&
+      !isBlockedAttachment({ name: file.name, type: file.type })
+    )
       images.set(
         file.cid.replace(/^<|>$/g, "").toLowerCase(),
         `data:${file.type.toLowerCase()};base64,${base64(file.bytes)}`,

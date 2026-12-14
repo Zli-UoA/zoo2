@@ -62,6 +62,15 @@ pub fn created(
 /// Zoo の 1 つの文字の部品（一時メッセージ・ボタンを置き換える行）の上限（文字数）。
 pub const MAX_TEXT_CHARS: usize = 4000;
 
+/// 通知（`reminder_notices.content`）の上限（文字数）。
+pub const MAX_NOTICE_CHARS: usize = 1000;
+
+/// App の再承認待ちで返事を送れなかった操作の、承認の後の知らせの先頭（操作は済んでいる）。
+pub const DEFERRED_RESULT: &str = "ℹ️ zoobot が管理者の承認を待っていたため、操作の結果をすぐに返せませんでした。結果は次のとおりです（もう一度操作する必要はありません）。";
+
+/// App の再承認待ちで続けられなかった操作の、承認の後の知らせ（何もしていない）。
+pub const DEFERRED_RETRY: &str = "⚠️ zoobot が管理者の承認を待っていたため、さきほどの操作（`/remind`・ショートカット・ボタン）を処理できませんでした。リマインダーは作成・変更されていません。お手数ですが、もう一度操作してください。";
+
 /// 一覧の 1 ページの文字数の目安（見出しと続きの案内を足しても `MAX_TEXT_CHARS` に収める）。
 const LIST_PAGE_CHARS: usize = 3600;
 
