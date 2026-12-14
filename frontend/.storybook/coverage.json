@@ -488,6 +488,7 @@
         "Mobile",
         "FederatedReactions",
         "Encrypted",
+        "EncryptionCheckFailed",
         "EncryptionDowngraded",
         "PostingForbidden"
       ]
@@ -537,6 +538,7 @@
         "EncryptedWithAttachments",
         "EncryptedAttachmentDecryptFailed",
         "ForwardedMessage",
+        "ForwardedEncryptionCheckFailed",
         "ForwardedCommentless",
         "ForwardedDeleted",
         "ForwardedUnavailable",
@@ -557,6 +559,9 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "CiphertextDestination",
+        "EncryptionCheckFailed",
+        "ForwardReply",
         "SearchEmpty",
         "NoDestinations",
         "Submitting",
@@ -618,6 +623,7 @@
         "Error",
         "Mobile",
         "MobileDialog",
+        "MobileEncryptionCheckFailed",
         "Completions",
         "AppCard",
         "RootLoadError",
@@ -2118,6 +2124,12 @@
       "checks": ["src/lib/e2ee/sasController.test.ts"]
     },
     {
+      "file": "src/components/chat/messages/EncryptionCheckAlert.tsx",
+      "story": "src/components/chat/messages/MessagePane.stories.tsx",
+      "composed": true,
+      "reason": "暗号化確認の失敗と再試行は MessagePane と ForwardMessageDialog の EncryptionCheckFailed で確認する。"
+    },
+    {
       "file": "src/components/chat/messages/EncryptionRecipientsNotice.tsx",
       "story": "src/components/chat/messages/EncryptionRecipientsNotice.stories.tsx"
     },
@@ -2195,14 +2207,17 @@
       "file": "src/components/chat/messages/MessageBody.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageおよびForwardedMessageCardで実表示を確認する。"
+      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageで実表示を確認する。"
     },
     {
       "file": "src/components/chat/messages/ForwardedMessageCard.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで転送元カードの解決状態と表示を確認する。",
-      "checks": ["src/components/chat/messages/ForwardedMessageCard.browser.test.tsx"]
+      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardedEncryptionCheckFailedで暗号化確認の再試行、ForwardReplyで送信前のプレビューも確認する。",
+      "checks": [
+        "src/components/chat/messages/ForwardedMessageCard.browser.test.tsx",
+        "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
+      ]
     },
     {
       "file": "src/components/chat/messages/ForwardMessageDialog.tsx",

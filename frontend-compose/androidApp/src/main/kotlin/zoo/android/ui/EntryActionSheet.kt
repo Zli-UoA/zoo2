@@ -31,6 +31,11 @@ internal fun EntryActionSheet(
             if (openThread != null) {
                 SheetAction(UiIcon.Bubble, androidLabel("threads.open", "スレッドを開く"), colors, click = openThread)
             }
+            if (entry.canForward && entry.delivery == null) {
+                SheetAction(UiIcon.Forward, androidLabel("messages.forward", "メッセージを転送…"), colors) {
+                    action(EntryOperation.Forward, "")
+                }
+            }
             if (entry.editable) {
                 SheetAction(UiIcon.Format, androidLabel("messages.edit", "編集"), colors) { action(EntryOperation.Edit, "") }
                 SheetAction(UiIcon.Delete, androidLabel("messages.delete", "削除"), colors) { action(EntryOperation.Delete, "") }

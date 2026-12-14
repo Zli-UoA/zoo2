@@ -9,6 +9,7 @@ import { getAuthSessionGeneration } from "../auth";
 import { createConfiguredApiClient } from "../api/client";
 import { resolveConfig, type AppConfig } from "../config";
 import { getCurrentUserStore } from "../currentUser";
+import { rowsHaveCiphertext } from "../e2ee/encryptionGuard";
 import { OFFLINE_SCHEMA_VERSION } from "../offline/schema";
 import { createShapeFetch, type ShapeFetchSource } from "./headers";
 import { MESSAGE_INDEX_COMPARE_OPTIONS } from "./messageOrder";
@@ -466,6 +467,8 @@ export interface CollectionsBundle {
   discardChannel: (channelId: string, ownRefs?: number) => void;
   /** `channel_id` 単位で生成しキャッシュした messages コレクションを返す。 */
   messages: (channelId: string) => MessagesCollection;
+  /** 既存の行だけを見る。コレクションの作成、保持、同期の開始はしない。 */
+  hasLoadedCiphertext: (channelId: string) => boolean;
   /** `channel_id` 単位で生成しキャッシュした message_reactions コレクションを返す。 */
   reactions: (channelId: string) => ReactionsCollection;
   /** リアクションの追加・解除 (REST と `messages` の同期待ち)。 */
@@ -635,6 +638,7 @@ export function getCollections(
       }
       return collection;
     },
+    hasLoadedCiphertext: (channelId) => rowsHaveCiphertext(messageCache.get(channelId)?.values()),
     messages: (channelId) => {
       channelRetention.touch(channelId);
       let collection = messageCache.get(channelId);

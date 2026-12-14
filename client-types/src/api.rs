@@ -8,6 +8,8 @@ pub struct Me {
     pub id: String,
     pub user_name: String,
     pub display_name: String,
+    #[serde(default, skip_serializing)]
+    pub is_admin: bool,
 }
 
 /// チャンネルごとの通知レベル（`user_channel_notification_settings.notification_level`）。

@@ -26,6 +26,7 @@ import { useMediaQuery } from "../../layout/useMediaQuery";
 import type { TypingUser } from "../../../hooks/useTyping";
 import { TypingIndicator } from "./TypingIndicator";
 import { Composer } from "./Composer";
+import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
 import { JoinPrompt } from "./JoinPrompt";
 import {
   ThreadParticipantsDialog,
@@ -114,6 +115,7 @@ export interface ThreadPaneProps {
   isOffline?: boolean;
   /** 返信を送れない理由（暗号化チャンネルで暗号化の送信がまだ使えない、など）。指定すると入力欄を止める。 */
   composeDisabledReason?: string;
+  onRetryEncryptionCheck?: () => void;
   /**
    * 下書きの翻訳で使うチャンネル（{@link Composer} の `translationChannelId`）。平文と確かめられたチャンネルだけ
    * 渡す。未指定なら翻訳ボタンを出さない。
@@ -213,6 +215,7 @@ export function ThreadPane({
   isMember = true,
   isOffline = false,
   composeDisabledReason,
+  onRetryEncryptionCheck,
   translationChannelId,
   postingForbidden = false,
   typingUsers = [],
@@ -539,6 +542,8 @@ export function ThreadPane({
           <XIcon />
         </Button>
       </PaneHeader>
+
+      {onRetryEncryptionCheck ? <EncryptionCheckAlert onRetry={onRetryEncryptionCheck} /> : null}
 
       {showParticipants ? (
         <ThreadParticipantsDialog

@@ -44,10 +44,14 @@ unset DEVELOPER_DIR SDKROOT
 
 udid="$(/usr/bin/xcrun simctl list devices available -j | node "$ios/Scripts/pick-simulator.mjs" "${IOS_CAPTURE_DESTINATION:-}")"
 
-# 撮影のたびに時計や電池の表示が変わらないように、状態バーを固定する。終了時（失敗時を含む）に固定を解除する。
-# simctl は既存の固定を読み出して戻せないため、撮影前に別の固定をしていた場合も、その固定ごと解除する。
-/usr/bin/xcrun simctl boot "$udid" 2>/dev/null || true
-/usr/bin/xcrun simctl bootstatus "$udid" -b
+# bootstatus が成功しても、初回のデータ移行直後に端末が Shutdown に戻ることがある。
+# 時計や電池の表示を固定できるところまでを起動準備とし、失敗時は同じ端末で一度だけやり直す。
+prepare_simulator() {
+  /usr/bin/xcrun simctl bootstatus "$udid" -b || return $?
+  /usr/bin/xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
+    --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+}
+status_bar_set=0
 # 出力先の置き換えの段階（prepare: 画像を用意中、replace: 置き換え中、committed: 完了）と、その一時ディレクトリー。
 phase=""
 fresh=""
@@ -80,7 +84,10 @@ on_exit() {
     prepare) rm -rf "$fresh" "$backup" ;;
     replace) restore_output ;;
   esac
-  /usr/bin/xcrun simctl status_bar "$udid" clear || true
+  # simctl は既存の固定を読み出して戻せないため、撮影前に別の固定をしていた場合も、その固定ごと解除する。
+  if [[ "$status_bar_set" -eq 1 ]]; then
+    /usr/bin/xcrun simctl status_bar "$udid" clear || true
+  fi
   exit "$rc"
 }
 trap on_exit EXIT
@@ -88,8 +95,11 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-/usr/bin/xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
-  --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+if ! prepare_simulator; then
+  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（$udid）。" >&2
+  prepare_simulator
+fi
+status_bar_set=1
 
 rm -rf "$result"
 # 実行ごとの一時保存先。出力先や既存のファイルと重ならないように、作業先の下に新しく作る。

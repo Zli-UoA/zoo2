@@ -69,6 +69,7 @@ pub struct Context<'a> {
     pub reactions: &'a HashMap<String, Vec<ReactionGroup>>,
     /// 本文のアプリ内リンクの表示（docs/mfm.md の「チャンネル・メッセージのリンクの表示」）。
     pub links: Option<&'a dyn Fn(&str) -> BodyLinks>,
+    pub forward: Option<&'a dyn Fn(&str) -> LinkView>,
 }
 
 pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
@@ -263,13 +264,11 @@ fn message_lines(
                 )));
             }
             if !ctx.encrypted
-                && message
-                    .forwarded_message_ids
-                    .as_ref()
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|ids| !ids.is_empty())
+                && let Some(resolve) = ctx.forward
             {
-                lines.push(Line::from(Span::styled("メッセージを転送しました", DIM)));
+                links
+                    .embeds
+                    .extend(super::forwards::sources(message).map(resolve));
             }
             // 添付は、メッセージの行に同梱された `display_attachments` から出す（別の購読や取得はしない）。
             // TUI では開けないので、名前・大きさ・種類だけを示す。
@@ -358,7 +357,7 @@ fn message_lines(
 }
 
 /// リンクの埋め込みを、左の線を付けて幅に収めた行にする。本文は決まった行数で切って `…` を付ける。
-fn embed_lines(view: &LinkView, width: usize) -> Vec<Line<'static>> {
+pub(super) fn embed_lines(view: &LinkView, width: usize) -> Vec<Line<'static>> {
     let inner = width
         .saturating_sub(UnicodeWidthStr::width(EMBED_BAR))
         .max(2);
@@ -591,6 +590,7 @@ mod tests {
             reply_counts: Some(&counts),
             reactions: &HashMap::new(),
             links: None,
+            forward: None,
         };
         let timeline = build(&messages, &ctx, 40);
 
@@ -625,6 +625,7 @@ mod tests {
             reply_counts: None,
             reactions: &HashMap::new(),
             links: None,
+            forward: None,
         };
         for entry in [
             message("post", None, Some(name)),
@@ -671,6 +672,7 @@ mod tests {
             reply_counts: None,
             reactions: &HashMap::new(),
             links: None,
+            forward: None,
         };
         let timeline = build(&[&message], &ctx, 80);
         let lines: Vec<String> = timeline.lines.iter().map(ToString::to_string).collect();
@@ -720,6 +722,7 @@ mod tests {
             reply_counts: None,
             reactions: &HashMap::new(),
             links: None,
+            forward: None,
         };
         let timeline = build(&messages, &ctx, 60);
         // ボタンだけの部品は文字にならないので、Web 版で操作できることを示す
@@ -773,6 +776,7 @@ mod tests {
             reply_counts: None,
             reactions: &HashMap::new(),
             links: None,
+            forward: None,
         };
         let text: Vec<String> = build(&messages, &ctx, 80)
             .lines
@@ -832,6 +836,7 @@ mod tests {
                 reply_counts: None,
                 reactions: &HashMap::new(),
                 links: None,
+                forward: None,
             };
             build(&messages, &ctx, 80)
                 .lines

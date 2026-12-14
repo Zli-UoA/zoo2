@@ -1183,6 +1183,10 @@ class Repository(
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
 
+    /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
+    fun hasLoadedCiphertext(channelId: String): Boolean =
+        linkedMessages.hasCiphertext(channelId) || recentMessages[channelId]?.rows?.any { it.present("ciphertext") } == true
+
     fun table(name: String, channelId: String = ""): SyncedTable =
         when (name) {
             "channels" -> channels

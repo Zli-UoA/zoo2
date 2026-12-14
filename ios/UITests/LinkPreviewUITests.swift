@@ -8,9 +8,11 @@ final class LinkPreviewUITests: XCTestCase {
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
         let sourceID = "77777777-7777-4777-8777-777777777779"
         let body = app.staticTexts["message-content-" + sourceID]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
-        XCTAssertEqual(body.label, "転送元の本文です。")
-        app.buttons["forward-source-" + sourceID].tap()
+        let card = app.buttons["forward-source-" + sourceID]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.contains("転送元の本文です。"))
+        XCTAssertFalse(body.exists)
+        card.tap()
         let destination = app.buttons["channel-details"]
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "開発"), object: destination)
         XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 5), .completed)

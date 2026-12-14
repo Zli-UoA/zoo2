@@ -940,32 +940,29 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     view.unmount();
   });
 
-  it("shows a retry banner on the Chat screen when feed-cache ciphertext check fails and reveals the Notes tab after retry succeeds", async () => {
+  it("lets the Chat pane retry a failed feed-cache check and reveals the Notes tab on success", async () => {
     mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: true };
     const view = render(<ChannelScreen channelId="ch-1" />);
 
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("e2ee.errors.loadFailed");
-    });
+    const paneProps = () =>
+      mocks.messagePaneProps.mock.calls.at(-1)?.[0] as {
+        onRetryNotesEncryptionCheck?: () => void;
+        ciphertextCheckNonce: number;
+      };
+    await waitFor(() => expect(paneProps().onRetryNotesEncryptionCheck).toBeTypeOf("function"));
     expect(screen.getByText("messages:ch-1")).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
 
     mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
-    fireEvent.click(screen.getByRole("button", { name: "notes.retry" }));
+    act(() => paneProps().onRetryNotesEncryptionCheck?.());
 
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "notes.tab" })).toBeTruthy();
     });
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(paneProps().onRetryNotesEncryptionCheck).toBeUndefined();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
-    expect(
-      (
-        mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
-          | { ciphertextCheckNonce?: number }
-          | undefined
-      )?.ciphertextCheckNonce,
-    ).toBe(1);
+    expect(paneProps().ciphertextCheckNonce).toBe(1);
     view.unmount();
   });
 });
