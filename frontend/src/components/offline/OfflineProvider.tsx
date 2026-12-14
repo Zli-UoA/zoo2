@@ -27,6 +27,8 @@ import {
 import { useOnlineStatus } from "../../lib/offline/online";
 // 最新ページの控えをログアウト時に書き直さないよう、名前空間の有効・無効を伝える。
 import { blockFeedCache, enableFeedCache } from "../../lib/offline/feedCache";
+import { clearPersistedPinCaches } from "../../hooks/usePinnedChannels";
+import { clearChannelSnapshotCaches } from "../../lib/offline/channelSnapshot";
 import { clearChannelMeasurementCache } from "../chat/messages/messageScroll";
 import {
   OfflineContext,
@@ -40,8 +42,11 @@ import {
   retryPendingOfflineDeletion,
 } from "../../lib/offline/persistence";
 import { markStartup } from "../../lib/pwa/startup-marks";
+import { isShellOutdated } from "../../lib/pwa/shell-update";
+import { setAppUpdateAvailable } from "../../lib/pwa/update-available";
 import {
   canOpenCachedShell,
+  canStartWithoutWorker,
   currentShellKey,
   prepareOfflineWorker,
   reloadIfShellUpdated,
@@ -116,7 +121,9 @@ export function OfflineProvider({
   const pendingDeletion = useRef<Promise<void> | null>(null);
   /** 削除の再試行と添付画像のキャッシュの所有者の設定を済ませたアカウント（#945）。 */
   const startedNamespace = useRef<string | null>(null);
-  const startupShell = useRef<Promise<"cached" | "ready" | "reloading"> | null>(null);
+  const startupShell = useRef<Promise<"cached" | "first-visit" | "ready" | "reloading"> | null>(
+    null,
+  );
 
   // On a first visit, prepare the current worker in parallel with authentication.
   useEffect(() => {
@@ -124,6 +131,12 @@ export function OfflineProvider({
       if (cached) {
         markStartup("shellCheck");
         return "cached";
+      }
+      // 初回訪問だけ SW インストールを待たず OPFS の準備を先に始める。
+      // 登録済み・更新あり・working-shell 控えありは従来どおり待つ。
+      if (await canStartWithoutWorker()) {
+        markStartup("shellCheck");
+        return "first-visit";
       }
       return (await prepareUpdatedShell()) ? "reloading" : "ready";
     });
@@ -227,12 +240,29 @@ export function OfflineProvider({
         persistenceStatus =
           error instanceof OfflinePersistenceUnavailableError ? "unavailable" : "error";
       }
-      if (shell === "cached" && startupShell.current === initialShell) {
+      if (
+        (shell === "cached" || shell === "first-visit") &&
+        startupShell.current === initialShell
+      ) {
         // A compatible cached worker can open OPFS without waiting for the deployed HTML.
+        // 初回訪問も同様に、OPFS を開いた後に SW の準備をバックグラウンドで行う。
         startupShell.current = Promise.resolve("ready");
         void prepareOfflineWorker()
           .catch(() => {})
-          .then(() => markStartup("swReady"));
+          .then(async () => {
+            markStartup("swReady");
+            // 本画面はもう出ている。裏で新しい版が見つかっても自動では
+            // 再読み込みしない（入力中のフォームを消さない）。更新は
+            // `AppUpdateButton` で知らせ、再読み込みは利用者が決める。
+            // 自動再読み込みは、本画面を出す前の `prepareUpdatedShell` だけ。
+            if (await isShellOutdated()) {
+              setAppUpdateAvailable(true);
+              return;
+            }
+            // 初回訪問では制御がまだ無く OPFS を開いた時点では控えられなかったため、
+            // ここで作業シェルを控えて2回目以降の起動を cached 経路に入れる。
+            rememberWorkingShell(currentShellKey());
+          });
       }
       markStartup("dbOpen");
       const bundle = collectionFactory?.(config, { persistence, namespace }) ?? null;
@@ -253,6 +283,9 @@ export function OfflineProvider({
     const userId = config.devUserId || currentUserId || readLastOfflineUserId();
     if (userId) clearReadPositions(readPositionsNamespace(config, userId));
     clearLegacyFrontendStorage(userId);
+    clearPersistedPinCaches();
+    // 起動シェルの表示専用控えも、メモリ上のコレクションごと消す（全ユーザー分）。
+    clearChannelSnapshotCaches();
     forgetOfflineUserId(currentUserId);
     markOfflineDeletionPending(namespace);
     // ログアウトで添付画像のキャッシュは消えるので、次のログインでは同じアカウントでも置き直す。

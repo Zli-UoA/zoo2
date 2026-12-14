@@ -27,9 +27,12 @@ import {
 import { useAnyWritePending } from "./useWriteRunner";
 
 /** 投稿者名の解決に使うユーザーのうち、本人と共同チャンネルにいるものを購読する。 */
-export function useUsers() {
+export function useUsers(enabled = true) {
   const { users } = useCollections();
-  return useLiveQuery((q) => q.from({ users }));
+  return useLiveQuery({
+    query: (q) => (enabled ? q.from({ users }) : undefined),
+    queryKey: ["users", enabled, users.id],
+  });
 }
 
 /** 全ユーザーが必要な画面専用。起動時の全件購読を避けるため、ここだけが allUsers Shape を使う。 */
@@ -42,24 +45,29 @@ export function useAllUsers(enabled = true) {
 }
 
 /** 論理削除されていないチャンネル一覧をチャンネル名の昇順で購読する。 */
-export function useActiveChannels() {
+export function useActiveChannels(enabled = true) {
   const { channels, namespace } = useCollections();
-  const query = useLiveQuery((q) =>
-    q
-      .from({ channels })
-      .where(({ channels }) => isNull(channels.deleted_at))
-      .orderBy(({ channels }) => channels.channel_name, "asc"),
-  );
+  const query = useLiveQuery({
+    query: (q) =>
+      enabled
+        ? q
+            .from({ channels })
+            .where(({ channels }) => isNull(channels.deleted_at))
+            .orderBy(({ channels }) => channels.channel_name, "asc")
+        : undefined,
+    queryKey: ["channels", enabled, channels.id],
+  });
   // 保存済み行はそのまま表示するが、キャッシュに無い対象の不存在判定は初回ネットワーク
   // 同期まで保留する。isLoading は RC の initialRender の締め切りで落ちるため代用できない。
   // 取得失敗 (isLoadingError / isCrashed) は画面側で表示し、投稿先を消す判定には使わない。
-  const networkSynced = useInitialNetworkSync(
-    channels,
-    useMemo(() => collectionDemand(namespace, "channels"), [namespace]),
+  const demand = useMemo(
+    () => (enabled ? collectionDemand(namespace, "channels") : null),
+    [enabled, namespace],
   );
+  const networkSynced = useInitialNetworkSync(channels, demand);
   return {
     ...query,
-    isInitialSyncLoading: query.isLoading || !networkSynced,
+    isInitialSyncLoading: enabled && (query.isLoading || !networkSynced),
   };
 }
 
@@ -399,14 +407,18 @@ export interface MyChannelMemberships {
  * `user_id` の索引を持たないコレクションのため、絞り込みは live query の述語に
  * 押し込まず購読後に走査する。
  */
-export function useMyChannelMemberships(): MyChannelMemberships {
+export function useMyChannelMemberships(enabled = true): MyChannelMemberships {
   const { channelUsers, namespace } = useCollections();
   const { currentUserId } = useCurrentUser();
-  const membershipsQuery = useLiveQuery((q) => q.from({ channelUsers }));
-  const networkSynced = useInitialNetworkSync(
-    channelUsers,
-    useMemo(() => collectionDemand(namespace, "channelUsers"), [namespace]),
+  const membershipsQuery = useLiveQuery({
+    query: (q) => (enabled ? q.from({ channelUsers }) : undefined),
+    queryKey: ["channelUsers", enabled, channelUsers.id],
+  });
+  const demand = useMemo(
+    () => (enabled ? collectionDemand(namespace, "channelUsers") : null),
+    [enabled, namespace],
   );
+  const networkSynced = useInitialNetworkSync(channelUsers, demand);
   const allMemberships = useMemo(() => membershipsQuery.data ?? [], [membershipsQuery.data]);
   const memberships = useMemo(
     () => allMemberships.filter((row) => row.user_id === currentUserId),
@@ -423,8 +435,8 @@ export function useMyChannelMemberships(): MyChannelMemberships {
     hasCurrentUser: currentUserId !== null,
     // 保存済みの参加行だけでは「未参加」と断定しない。初回ネットワーク同期を待つ。
     // 取得失敗はエラー表示に回し、投稿先を消す判定には使わない。
-    isInitialSyncLoading: membershipsQuery.isLoading || !networkSynced,
-    isLoading: membershipsQuery.isLoading,
+    isInitialSyncLoading: enabled && (membershipsQuery.isLoading || !networkSynced),
+    isLoading: enabled && membershipsQuery.isLoading,
   };
 }
 

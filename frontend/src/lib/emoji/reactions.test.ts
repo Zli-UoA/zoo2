@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupReactions, reactionUserLabel } from "./reactions";
+import { displayReactionGroups, groupReactions, reactionUserLabel } from "./reactions";
 
 const row = {
   id: "r1",
@@ -37,6 +37,27 @@ describe("reaction groups", () => {
       { emoji: row.emoji, count: 1, ownId: null, userIds: ["u2"] },
     ]);
     expect(groupReactions([row], null).get("m1")?.[0].ownId).toBeNull();
+  });
+  it("groups display_data reactions per message and skips messages without them", () => {
+    const displayData = (reactions: (typeof row)[]) => ({
+      emojis: {},
+      attachments: [],
+      reactions,
+      reply_count: 0,
+    });
+    const result = displayReactionGroups(
+      [
+        { id: "m1", display_data: displayData([row]) },
+        { id: "m2", display_data: displayData([]) },
+        { id: "m3" },
+      ],
+      "u1",
+    );
+    expect(result.get("m1")).toEqual([
+      { emoji: row.emoji, count: 1, ownId: "r1", userIds: ["u1"] },
+    ]);
+    expect(result.has("m2")).toBe(false);
+    expect(result.has("m3")).toBe(false);
   });
 });
 

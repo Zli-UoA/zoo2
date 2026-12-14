@@ -542,6 +542,11 @@ export function ChannelScreen({
                     encrypted={channel.encrypted === true}
                     membershipEpoch={channel.membership_epoch ?? null}
                     channelName={channel.channel_name}
+                    users={usersQuery.data}
+                    usersLoading={usersQuery.isLoading}
+                    members={access.members}
+                    channels={channels}
+                    isChannelsInitialSyncLoading={channelsQuery.isInitialSyncLoading}
                     // 通話の画面でチャットを格納している間は、隠れたまま移動や入力をしない
                     isActive={!isChatHidden && callScreen.chatOpen}
                     ciphertextCheckNonce={paneCiphertextRetryNonce}

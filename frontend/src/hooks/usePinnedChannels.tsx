@@ -18,7 +18,51 @@ import { useCollections } from "../lib/electric/collections-context";
 import { createChannelPinWrites } from "../lib/electric/writes";
 import type { UserPinnedChannelRow } from "../lib/electric/types";
 import { localizeApiError } from "../lib/i18n/apiError";
+import { readStorageValue, writeStorageValue } from "../lib/storage";
 import { useCurrentUser } from "./useCurrentUser";
+
+/**
+ * 最後にサーバーで確定したピンの控え。起動時にセクションを即座に出すためだけに使い、
+ * 版の正しさは通常の取得・書き込みで確定する（控えだけでは書き込みを始めない）。
+ */
+const PIN_CACHE_PREFIX = "zoo.channel-pins.v1:";
+
+interface PersistedPins {
+  version: number;
+  pins: UserPinnedChannelResponse[];
+}
+
+function readPersistedPins(key: string): PersistedPins | null {
+  const raw = readStorageValue(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedPins>;
+    if (typeof parsed.version !== "number" || !Array.isArray(parsed.pins)) return null;
+    const pins = parsed.pins.filter(
+      (pin): pin is UserPinnedChannelResponse =>
+        typeof pin?.channel_id === "string" && typeof pin?.position === "number",
+    );
+    return pins.length === parsed.pins.length ? { version: parsed.version, pins } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedPins(key: string, pins: PersistedPins): void {
+  writeStorageValue(key, JSON.stringify(pins));
+}
+
+/** ログアウト時に控えを消す。名前空間ごとで分けてあるため、他ユーザーの表示には影響しない。 */
+export function clearPersistedPinCaches(): void {
+  try {
+    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(PIN_CACHE_PREFIX)) window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage can be disabled; the per-user keys simply go unused.
+  }
+}
 
 /** 並び替えの書き込みを表す保留キー。チャンネル ID と衝突しない値。 */
 const REORDER_KEY = "__order__";
@@ -237,6 +281,8 @@ function usePinnedChannelsState(): {
   const { currentUserId, isRestored } = useCurrentUser();
   const collections = useCollections();
   const config = collections.config;
+  const namespace = collections.namespace || "default";
+  const pinCacheKeyRef = useRef<string | null>(null);
   const collectionFactory = collections.userPinnedChannels;
   const api = useMemo(
     () => createChannelPinWrites({ client: createConfiguredApiClient(config) }),
@@ -316,6 +362,9 @@ function usePinnedChannelsState(): {
       adoptCount.current += 1;
       setVersion(nextVersion);
       setPins(sorted);
+      if (pinCacheKeyRef.current) {
+        writePersistedPins(pinCacheKeyRef.current, { version: nextVersion, pins: sorted });
+      }
     },
     [],
   );
@@ -387,12 +436,24 @@ function usePinnedChannelsState(): {
     setWriteError(null);
     setAnnouncement("");
     writeQueue.current = Promise.resolve();
+    pinCacheKeyRef.current =
+      currentUserId && collection ? `${PIN_CACHE_PREFIX}${namespace}:${currentUserId}` : null;
     if (!currentUserId || !collection) {
       setLoading(false);
       return;
     }
-    setLoading(true);
-  }, [collection, currentUserId]);
+    // 前回サーバーで確定した控えがあれば、取得を待たずにセクションを出す。
+    // 版は控えの値に合わせ、遅れて届く古い応答で巻き戻さない。
+    const cached = pinCacheKeyRef.current ? readPersistedPins(pinCacheKeyRef.current) : null;
+    if (cached) {
+      versionRef.current = cached.version;
+      setVersion(cached.version);
+      setPins(sortPins(cached.pins));
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+  }, [collection, currentUserId, namespace]);
 
   useEffect(() => {
     if (currentUserId && collection && !isRestored) void fetchAuthoritativeRef.current();

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { useRef, type ReactElement } from "react";
@@ -33,7 +34,7 @@ export type PinMoveActions = {
  * チャンネル・DM のピン留めメニュー。ピン中は解除と並び替えを出す。
  * 並び替えは手元の順序を受けて `reorderPins` に渡す。
  */
-export function ChannelPinMenu({
+export const ChannelPinMenu = memo(function ChannelPinMenu({
   channelId,
   itemLabel,
   isDm = false,
@@ -179,4 +180,4 @@ export function ChannelPinMenu({
       <DropdownMenuContent align="end">{items}</DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
