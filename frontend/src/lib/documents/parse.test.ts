@@ -22,6 +22,8 @@ it("reads Outlook MSG", async () => {
     "application/vnd.ms-outlook",
   );
   expect(mail.headers?.find((h) => h.label === "subject")?.value).toBe("A memo.");
+  // `.eml` と同じく Cc も取り出す（なければ空で、表示では省かれる）。
+  expect(mail.headers?.some((h) => h.label === "cc")).toBe(true);
   expect(mail.sections[0].text).toContain("A memo.");
 });
 it.each([
@@ -95,6 +97,184 @@ it("lists ordinary ZIP entries without parsing Office-shaped XML", async () => {
     expect(result.files.map((file) => file.name)).toEqual(Object.keys(entries));
     expect(result.sections).toHaveLength(0);
   }
+});
+
+const ODS_CONTENT = `<?xml version="1.0"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Sheet1">
+      <table:table-row>
+        <table:table-cell><text:p>Item</text:p></table:table-cell>
+        <table:table-cell table:number-columns-repeated="2"/>
+        <table:table-cell><text:p>金額</text:p></table:table-cell>
+      </table:table-row>
+      <table:table-row>
+        <table:table-cell><text:p>Example</text:p></table:table-cell>
+        <table:table-cell><text:p>a</text:p><text:p>b</text:p></table:table-cell>
+        <table:table-cell table:number-columns-repeated="1000000"/>
+      </table:table-row>
+      <table:table-row table:number-rows-repeated="1048000"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>`;
+
+it("reads ODS as rows and cells, and detects ODF from its mimetype without an extension", async () => {
+  const bytes = zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": strToU8(ODS_CONTENT),
+  });
+  for (const [name, mime] of [
+    ["sheet.ods", "application/octet-stream"],
+    ["sheet", "application/vnd.oasis.opendocument.spreadsheet"],
+  ]) {
+    const result = await parseDocument(bytes, name, mime);
+    expect(result.sections[0].text).toBe("Item\t\t\t金額\nExample\ta\nb");
+  }
+});
+
+it("reads ODT without an extension when the MIME type says OpenDocument", async () => {
+  const odt = zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.text"),
+    "content.xml": strToU8(
+      '<o xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><text:p>本文です</text:p></o>',
+    ),
+  });
+  const result = await parseDocument(odt, "document", "application/vnd.oasis.opendocument.text");
+  expect(result.sections[0].text).toBe("本文です");
+});
+
+const ODS_NS = `xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"`;
+const ods = (rows: string) =>
+  zipSync({
+    mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": strToU8(
+      `<office:document-content ${ODS_NS}><office:body><office:spreadsheet><table:table>${rows}</table:table></office:spreadsheet></office:body></office:document-content>`,
+    ),
+  });
+
+it("tells ODS apart by the MIME type when the archive has no mimetype entry or extension", async () => {
+  const bytes = zipSync({
+    "content.xml": strToU8(
+      `<office:document-content ${ODS_NS}><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+    ),
+  });
+  const result = await parseDocument(
+    bytes,
+    "sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+  );
+  expect(result.sections[0].text).toBe("A\tB");
+});
+
+it("keeps ODS cell text written as CDATA", async () => {
+  const bytes = ods(
+    "<table:table-row><table:table-cell><text:p><![CDATA[a < b]]></text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("a < b");
+});
+
+it("shows ODS values that have no paragraph, from the typed value attribute", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><text:p>Total</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="123"/><table:table-cell office:value-type="date" office:date-value="2026-12-14"/><table:table-cell office:value-type="boolean" office:boolean-value="true"/></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("Total\t123\t2026-12-14\ttrue");
+});
+
+it("respects an empty display paragraph instead of showing the raw ODS value", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("\tx");
+});
+
+it("keeps the outer ODS row when a cell contains a nested table", async () => {
+  const bytes = ods(
+    "<table:table-row><table:table-cell><text:p>outer</text:p><table:table><table:table-row><table:table-cell><text:p>inner</text:p></table:table-cell></table:table-row></table:table></table:table-cell><table:table-cell><text:p>next</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>second</text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("outer\ninner\tnext\nsecond");
+});
+
+it("keeps typed values of cells without a paragraph inside a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><text:p>合計</text:p><table:table><table:table-row><table:table-cell office:value-type="float" office:value="123"/></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("合計 123");
+});
+
+it("keeps both the outer and the inner typed values of a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="string" office:string-value="合計"><table:table><table:table-row><table:table-cell office:value-type="float" office:value="123"/></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("合計 123");
+});
+
+it("separates a typed value from the display paragraph that follows it in a nested ODS table", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell><table:table><table:table-row><table:table-cell office:value-type="float" office:value="12"/><table:table-cell><text:p>34</text:p></table:table-cell></table:table-row></table:table></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("12 34");
+});
+
+it("ignores paragraphs outside any ODS cell", async () => {
+  const bytes = ods(
+    "<text:p>stray</text:p><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row>",
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("a");
+});
+
+it("keeps ODS cell comments out of the cell value", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell office:value-type="float" office:value="123"><text:p>123</text:p><office:annotation><text:p>要確認</text:p></office:annotation></table:table-cell><table:table-cell><office:annotation><text:p>comment only</text:p></office:annotation></table:table-cell><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
+  );
+  const result = await parseDocument(bytes, "sheet.ods", "application/octet-stream");
+  expect(result.sections[0].text).toBe("123\t\tx");
+});
+
+it("refuses an ODS value beyond column 1024 instead of dropping it", async () => {
+  const bytes = ods(
+    '<table:table-row><table:table-cell table:number-columns-repeated="1024"/><table:table-cell><text:p>far</text:p></table:table-cell></table:table-row>',
+  );
+  await expect(
+    parseDocument(bytes, "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
+});
+
+it("checks the ODS output size before expanding repeated cells", async () => {
+  const note = "x".repeat(100_000);
+  const bytes = ods(
+    `<table:table-row><table:table-cell table:number-columns-repeated="1000"><text:p>${note}</text:p></table:table-cell></table:table-row>`,
+  );
+  await expect(
+    parseDocument(bytes, "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
+});
+
+it("counts ODS output by the characters actually produced", async () => {
+  // 49 文字のセルが 1 つだけの行を 10,000 行（本文 + 行間の改行で 499,999 文字）は、上限内で開ける。
+  const row = `<table:table-row><table:table-cell><text:p>${"x".repeat(49)}</text:p></table:table-cell></table:table-row>`;
+  const result = await parseDocument(
+    ods(row.repeat(10_000)),
+    "sheet.ods",
+    "application/octet-stream",
+  );
+  expect(result.sections[0].text.length).toBe(499_999);
+  // 空の列を挟んだタブも数える（各行 1,000 個のタブ + 1 文字の行を 500 行で、50 万文字を超える）。
+  const sparse = `<table:table-row><table:table-cell table:number-columns-repeated="1000"/><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row>`;
+  await expect(
+    parseDocument(ods(sparse.repeat(500)), "sheet.ods", "application/octet-stream"),
+  ).rejects.toBeInstanceOf(PreviewLimitError);
 });
 
 it("marks HTML attachments as HTML source without altering them", async () => {

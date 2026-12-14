@@ -7,10 +7,10 @@ React のチャット添付、暗号化添付、Home・ActivityPub の投稿は 
 | PNG・JPEG・WebP・GIF、通常添付のAVIF | 画像と拡大表示 |
 | PDF | PDF.jsのキャンバス描画、縦スクロールによる連続表示、前後ページボタンとページ番号入力によるジャンプ、拡大・縮小ボタン（50〜300%、見ているページを保つ）。日本語用CMap・JPEG 2000などのデコーダー・標準フォントをWeb版に同梱し、外部CDNやPDFプラグインに依存しない |
 | MP4・WebM・Ogg・QuickTime動画、MP3・MP4・WAV・Ogg・WebM・FLAC・AAC音声 | 標準プレイヤー。対応コーデックはブラウザーによる |
-| EML・MSG | 件名・差出人・宛先・日時、本文、メール内の添付ファイル。HTML本文は下のHTMLと同じ制限付きの枠で表示し、「テキスト」でテキスト版に切り替える。EMLの `cid:` 画像は、メール内のPNG・JPEG・GIF・WebPだけを `data:` に置き換えて表示する（MSGの `cid:` 画像は未対応） |
+| EML・MSG | 件名・差出人・宛先・Cc・日時、本文、メール内の添付ファイル。HTML本文は下のHTMLと同じ制限付きの枠で表示し、「テキスト」でテキスト版に切り替える。EMLの `cid:` 画像は、メール内のPNG・JPEG・GIF・WebPだけを `data:` に置き換えて表示する（MSGの `cid:` 画像は未対応） |
 | HTML（`text/html`・`.html`・`.htm`） | 「表示」と「ソース」を切り替える。表示は空の `sandbox` を付けた `iframe` で行い、スクリプト・フォーム・ポップアップ・ページ遷移を許可しない。さらにCSP（`default-src 'none'; img-src data:` など）で外部の画像・フォント・スタイルの取得を止める。リンクは開けない。既定は「表示」 |
 | TXT・Markdown・CSV・JSON・XML・ログ・コード・予定表・連絡先などのテキスト | テキスト表示。JSONは整形し、コードは実行しない |
-| DOCX・XLSX・PPTX、ODT・ODS・ODP | 本文・セルの簡易表示。原本の書式・レイアウト・図表を再現するものではない |
+| DOCX・XLSX・PPTX、ODT・ODS・ODP | 本文・セルの簡易表示（ODSも行とセルの単位）。ODFは拡張子がなければ、添付のMIMEタイプ（`application/vnd.oasis.opendocument.*`）でODFと認識し、種類（ODT・ODS・ODP）はファイル内の `mimetype` で判別する。拡張子もODFのMIMEタイプもない `application/zip` は、通常のZIPとして内部ファイルを一覧する。セルのコメントは値に含めず、段落を持たないセルは `office:value` などの値の属性を表示する。原本の書式・レイアウト・図表を再現するものではない |
 | ZIP | 内部ファイル一覧と個別プレビュー・保存。ディスクへ自動展開しない |
 
 旧形式のDOC・XLS・PPT、RAR・7z・tar・gzip、暗号化された文書やアーカイブなど、対応できない形式はダウンロードを維持する。

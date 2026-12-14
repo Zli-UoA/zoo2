@@ -11,6 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { AppFileLink } from "./AppFileLink";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
@@ -52,7 +53,7 @@ export interface ComponentTarget {
   submit?: boolean;
   onDone?: () => void;
   /** `attachment://名前` を、このメッセージのアプリのファイルに結び付ける */
-  attachments?: { id: string; name: string }[];
+  attachments?: { id: string; name: string; size?: number | null }[];
 }
 
 interface Ctx extends ComponentTarget {
@@ -63,7 +64,9 @@ interface Ctx extends ComponentTarget {
   set: (id: string, value: Value) => void;
   invoke: (kind: string, actionId?: string, value?: Value) => Promise<unknown>;
   media: string;
-  download: (id: string) => void;
+  download: (id: string) => Promise<void>;
+  /** ファイルの署名付き URL を取る（デスクトップ版の保存で使う）。 */
+  resolveFileUrl: (id: string) => Promise<string>;
 }
 const ComponentContext = createContext<Ctx | null>(null);
 const useCtx = () => useContext(ComponentContext)!;
@@ -160,11 +163,14 @@ export function ComponentTree({
       setBusy(false);
     }
   }
+  async function resolveFileUrl(id: string) {
+    const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
+    if (!result.url.startsWith("https://")) throw new Error("Unsupported file URL");
+    return result.url;
+  }
   async function download(id: string) {
     try {
-      const result = await client!.get<{ url: string }>(apiPath`/api/app-files/${id}/download`);
-      if (result.url.startsWith("https://"))
-        window.open(result.url, "_blank", "noopener,noreferrer");
+      window.open(await resolveFileUrl(id), "_blank", "noopener,noreferrer");
     } catch {
       setError(t("apps.actionError"));
     }
@@ -184,7 +190,8 @@ export function ComponentTree({
       ),
     invoke,
     media,
-    download: (id) => void download(id),
+    download,
+    resolveFileUrl,
   };
   const body = (
     <div className="my-2 flex min-w-0 flex-col gap-2 text-sm">
@@ -485,22 +492,18 @@ function Container({ c }: { c: Component }) {
   );
 }
 
+function CtxAppFileLink({ file }: { file: { id: string; name: string; size?: number | null } }) {
+  const { download, resolveFileUrl } = useCtx();
+  return <AppFileLink file={file} resolveUrl={resolveFileUrl} open={download} />;
+}
+
 function FileLink({ c }: { c: Component }) {
-  const { attachments, download } = useCtx();
+  const { attachments } = useCtx();
   const url = c.file?.url ?? "";
   const name = c.name ?? url.split("/").pop() ?? "file";
   if (url.startsWith("attachment://")) {
     const file = attachments?.find((a) => a.name === url.slice("attachment://".length));
-    return file ? (
-      <Button
-        type="button"
-        variant="link"
-        className="h-auto justify-start"
-        onClick={() => download(file.id)}
-      >
-        {file.name}
-      </Button>
-    ) : null;
+    return file ? <CtxAppFileLink key={file.id} file={file} /> : null;
   }
   const safe = safeUrl(url);
   return safe ? <ExternalLink href={safe}>{name}</ExternalLink> : <span>{name}</span>;
