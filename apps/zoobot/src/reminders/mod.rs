@@ -1,7 +1,7 @@
 //! リマインダー（`/remind`、メッセージショートカット `remind_me`、ボタン、退会の掃除）。
 //!
-//! 仕様は `apps/zoobot/docs/reminders.md`。データは zoobot の DB（[`store`]）に置き、発火は [`fire`] の
-//! ループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
+//! 仕様は `apps/zoobot/docs/reminders.md`。データは zoobot の DB（[`store`]）に置き、発火・通知・保守は
+//! [`fire`] のループが行う。イベントの処理は冪等にする（Zoo は ACK しなかった配信を再送する）。
 //!
 //! - 作成は `source_event_id`（イベント ID）で一意にし、再送では作り直さない。
 //! - 返事の投稿は、イベント ID・返事の種類・送るチャンネルから決めた ID（[`model::reply_message_id`]）で送る。
@@ -26,6 +26,7 @@ use zoo_app_sdk::{AppEvent, Document, Error as SdkError, PostMessage, ZooApp};
 
 use crate::metrics::Metrics;
 use crate::schedule::{self, Schedule, ScheduleError};
+use crate::zoo_error::awaiting_approval;
 use command::Command;
 use directory::Membership;
 use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
@@ -34,6 +35,12 @@ use store::{Created, Limits, NewReminder, ReminderStore, Snoozed};
 /// コマンド名とショートカット名（manifest の `commands`・`message_shortcuts`）。
 pub const COMMAND: &str = "remind";
 pub const SHORTCUT: &str = "remind_me";
+
+/// Zoo がイベントから投稿許可を取り直せる期間（イベントの初回の配信から。backend の `EVENT_CONTEXT_TTL` の 15 分）に、
+/// 余裕を足した秒数。これを過ぎても作られていない許可は、再送でも取り直せないので取り消しに回す。
+const EVENT_CONTEXT_SECONDS: u64 = 20 * 60;
+/// メモリに覚える、作成に使えなかった許可の数の上限（DB の長い障害でメモリを使い切らない）。
+const UNSAVED_GRANTS: usize = 10_000;
 
 /// 1 人が 1 分に実行できる `/remind`・ボタンの回数（作成の上限とは別。DB と Zoo への要求を抑える）。
 const COMMANDS_PER_MINUTE: usize = 10;
@@ -47,6 +54,17 @@ pub struct Settings {
     /// Zoo の公開 URL（メッセージへのリンクを絶対 URL にする。無ければ相対パス）。
     pub public_url: Option<String>,
     pub limits: Limits,
+}
+
+/// [`Reminders::reopen_dm`] の結果。どちらでも、呼び出し側は 1 回だけ送り直す（送り直しの失敗は、
+/// 最初の投稿の失敗と同じ規則で、恒久的な拒否か一時的な失敗かを分ける）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReopenedDm {
+    /// 同じ DM に Bot が戻った（App の無効化と再承認の後、Zoo は前の DM を返す）。同じチャンネルに、
+    /// 同じメッセージ ID で送り直す。
+    Restored,
+    /// 別の DM になった。そのチャンネルに、チャンネルから決め直したメッセージ ID で送り直す。
+    Moved(String),
 }
 
 /// イベントの処理の失敗。`Retry` は ACK せず、Zoo の再送で処理し直す。
@@ -64,6 +82,10 @@ pub struct Reminders {
     rates: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// 作成・スヌーズで、発火のループを起こす。
     wake: Arc<Notify>,
+    /// 通知のループを起こす。
+    notice_wake: Arc<Notify>,
+    /// 投稿許可を取った後に作成が DB の失敗で終わった許可（イベント ID → 許可・覚えた時刻）。
+    unsaved_grants: Mutex<HashMap<String, (String, Instant)>>,
     metrics: Metrics,
     /// zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）。参加済みのチャンネルかを確かめるのに使う。
     bot_user: Mutex<Option<String>>,
@@ -83,6 +105,8 @@ impl Reminders {
             settings,
             rates: Mutex::default(),
             wake: Arc::new(Notify::new()),
+            notice_wake: Arc::new(Notify::new()),
+            unsaved_grants: Mutex::default(),
             metrics,
             bot_user: Mutex::default(),
         }
@@ -107,6 +131,65 @@ impl Reminders {
         self.wake.clone()
     }
 
+    /// 通知のループを起こす（失敗の通知・再承認待ちの知らせを残したとき）。
+    pub fn notice_wake(&self) -> Arc<Notify> {
+        self.notice_wake.clone()
+    }
+
+    /// 投稿許可を取った後に、作成が zoobot の DB の失敗で終わった（許可がどこにも記録されていない）。
+    /// Zoo の再送が [`EVENT_CONTEXT_SECONDS`] のうちに届けば、同じイベントから同じ許可を取り直して作るので、
+    /// それを過ぎるまでメモリに覚え、保守（[`Self::settle_unsaved_grants`]）が、作られていなければ取り消しに回す。
+    fn remember_unsaved_grant(&self, event: &str, grant: &str) {
+        let mut grants = self
+            .unsaved_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if grants.len() < UNSAVED_GRANTS {
+            grants
+                .entry(event.to_owned())
+                .or_insert_with(|| (grant.to_owned(), Instant::now()));
+        }
+    }
+
+    /// 覚えた許可のうち、Zoo がそのイベントから許可を取り直せる期間（イベントの初回の配信から 15 分）を過ぎた
+    /// ものを片付ける。そのイベントで作られていれば（再送で作れた）忘れ、作られていなければ取り消しに回す
+    /// （`reminder_grant_revocations`）。DB が使えなければ、覚えたまま次の保守でやり直す。
+    pub async fn settle_unsaved_grants(&self) {
+        let due: Vec<(String, String)> = {
+            let grants = self
+                .unsaved_grants
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            grants
+                .iter()
+                .filter(|(_, (_, at))| at.elapsed() >= Duration::from_secs(EVENT_CONTEXT_SECONDS))
+                .map(|(event, (grant, _))| (event.clone(), grant.clone()))
+                .collect()
+        };
+        for (event, grant) in due {
+            let settled = match self.store.created_number(&event).await {
+                Ok(Some(_)) => true,
+                Ok(None) => match self.store.queue_grant_revocations(&[grant]).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "zoobot could not keep an unsaved post grant to revoke");
+                        false
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(error = %error, "zoobot could not check an unsaved post grant");
+                    false
+                }
+            };
+            if settled {
+                self.unsaved_grants
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&event);
+            }
+        }
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -116,7 +199,78 @@ impl Reminders {
     }
 
     /// 配信を処理する。リマインダーに関係しないイベントは何もしない。
+    ///
+    /// App の再承認待ち（403 `APP_PENDING_APPROVAL`）で続けられなかったときは、[`Self::defer`] で操作した人への
+    /// 知らせを残して ACK する。再承認は未 ACK の配信を期限切れにする（Zoo は再送しない）ので、ACK せずに
+    /// 再送を待つと、承認の後も操作が失われたまま、利用者に何も残らない。
     pub async fn handle(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
+        match self.dispatch(app, event).await {
+            Err(HandleError::Zoo(error)) if awaiting_approval(&error) => self.defer(event).await,
+            other => other,
+        }
+    }
+
+    /// 再承認待ちで続けられなかった操作を、承認の後に操作した人の Bot DM へ知らせる（通知の表に残し、通知の
+    /// ループが承認の後に送る。その間に送れなくても、試行の回数に数えない）。この間は Bot DM への投稿も
+    /// 一時メッセージ（`response_path`。Zoo は承認済みの App にだけ答えさせる）も使えないので、今は送らない。
+    ///
+    /// - 操作の結果を記録していれば（状態を変える操作・作成。記録は状態の更新と同じトランザクション）、その
+    ///   返事を送る（操作はやり直さない）。記録の前に止まっていたら「処理済み」と送る。
+    /// - 結果の記録が無くても、そのイベントの作成の記録があれば（作成をコミットした後、返事を記録する前に
+    ///   止まった）、作成済みの番号を送る。
+    /// - どちらも無ければ（作る前の確認で止まった・読み取りだけの操作）、何もしていないので、承認の後に
+    ///   もう一度操作するよう送る。
+    /// - 操作した人の無いイベント（退会の掃除など）は、ログだけ残して ACK する。
+    async fn defer(&self, event: &AppEvent) -> Result<(), HandleError> {
+        let Some(actor) = event.actor_id.as_deref() else {
+            tracing::info!(
+                event_id = %event.id,
+                event_type = %event.event_type,
+                "zoobot is awaiting approval in Zoo; acknowledging an event without an actor"
+            );
+            return Ok(());
+        };
+        let content = match self.store.operation_reply(&event.id).await? {
+            Some(Some(reply)) => format!(
+                "{}
+
+{reply}",
+                render::DEFERRED_RESULT
+            ),
+            Some(None) => format!(
+                "{}
+
+{REPLAYED_TEXT}",
+                render::DEFERRED_RESULT
+            ),
+            // 結果の記録が無くても、作成の記録があれば作成済み（作成をコミットした後、返事を記録する前に
+            // 止まった）。作り直しを案内しない。
+            None => match self.store.created_number(&event.id).await? {
+                Some(number) => format!(
+                    "{}
+
+{}",
+                    render::DEFERRED_RESULT,
+                    created_replay_text(number)
+                ),
+                None => render::DEFERRED_RETRY.to_owned(),
+            },
+        };
+        let content = render::fit(&content, render::MAX_NOTICE_CHARS);
+        self.store
+            .add_deferred_notice(&event.id, actor, &content)
+            .await?;
+        self.metrics.reminder_deferred.inc();
+        tracing::warn!(
+            event_id = %event.id,
+            event_type = %event.event_type,
+            "zoobot is awaiting approval in Zoo; it will tell the user after the approval"
+        );
+        self.notice_wake.notify_one();
+        Ok(())
+    }
+
+    async fn dispatch(&self, app: &ZooApp, event: &AppEvent) -> Result<(), HandleError> {
         match event.event_type.as_str() {
             "command.invoked" if event.data_str("name") == Some(COMMAND) => {
                 self.command(app, event).await
@@ -140,7 +294,7 @@ impl Reminders {
                     return Ok(());
                 };
                 let grants = self.store.purge_user(user).await?;
-                revoke_grants(app, &grants).await;
+                revoke_grants(app, &self.store, &grants).await;
                 tracing::info!(
                     user_id = user,
                     "zoobot removed the reminders of a deactivated user"
@@ -252,18 +406,22 @@ impl Reminders {
         }
     }
 
-    /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で DM が変わったなど）
-    /// ときに、保存値を捨てて開き直す。開き直したチャンネルが `stale` と同じなら `None`（試し直さない）。
+    /// 保存した Bot DM（`stale`）に投稿できなかった（403・404。App の無効化と再承認で Bot が DM から外れた、
+    /// DM が変わったなど）ときに、保存値を捨てて開き直す。どちらの結果でも、呼び出し側は 1 回だけ送り直す。
     pub async fn reopen_dm(
         &self,
         app: &ZooApp,
         user: &str,
         stale: &str,
-    ) -> Result<Option<String>, HandleError> {
+    ) -> Result<ReopenedDm, HandleError> {
         self.store.forget_dm_channel(user, stale).await?;
         let created = app.open_dm(user).await?;
         self.store.set_dm_channel(user, &created.id).await?;
-        Ok((created.id != stale).then_some(created.id))
+        Ok(if created.id == stale {
+            ReopenedDm::Restored
+        } else {
+            ReopenedDm::Moved(created.id)
+        })
     }
 
     /// 本人の Bot DM に、通知を出さずに返事をする（ID はイベントから決めるので、再送でも 1 回だけ）。
@@ -327,11 +485,13 @@ impl Reminders {
         };
         let mut posted = post(&dm, id).await;
         if let Err(error) = &posted
-            && matches!(error.status(), Some(403 | 404))
-            && let Some(reopened) = self.reopen_dm(app, user, &dm).await?
+            && dm_unusable(error)
         {
-            id = reply_message_id(&event.id, part, &reopened);
-            dm = reopened;
+            if let ReopenedDm::Moved(reopened) = self.reopen_dm(app, user, &dm).await? {
+                id = reply_message_id(&event.id, part, &reopened);
+                dm = reopened;
+            }
+            // 同じ DM に Bot が戻ったときも、同じチャンネル・同じ ID で 1 回だけ送り直す。
             posted = post(&dm, id).await;
         }
         match posted {
@@ -443,7 +603,7 @@ impl Reminders {
             Command::Delete(n) => match store.by_number(actor, n as i32).await? {
                 Some(r) => {
                     if let Some(grant) = store.delete(r.id).await? {
-                        revoke_grants(app, &[grant]).await;
+                        revoke_grants(app, store, &[grant]).await;
                     }
                     reply(format!("🗑️ #{n} を削除しました。")).await
                 }
@@ -580,10 +740,19 @@ impl Reminders {
                 // 未参加チャンネルへの投稿を止めていても使える）。確かめられなければ許可を取る。
                 let joined = match self.bot_user() {
                     Some(bot) => {
-                        directory::members(app, &channel, &[bot.as_str()]).await
+                        directory::members(app, &channel, &[bot.as_str()]).await?
                             == Membership::AllMembers
                     }
                     None => false,
+                };
+                // 名前は任意（引けなくても作る）。再承認待ちだけはエラーで返す（作らずに、`handle` が承認の後に知らせる）。
+                // Zoo への問い合わせは、すべて投稿許可を取る前に済ませる。許可を取った後は、作成（zoobot の DB）
+                // だけにする: 許可を取った後に Zoo の答えで抜けると、許可がリマインダーにも取り消しにも届かずに残り、
+                // インストールごとの上限（1,000 件・400 日）を使ってしまう。
+                new.creator_name = match directory::user_by_id(app, actor).await {
+                    Ok(user) => user.map(|u| u.user_name),
+                    Err(error) if awaiting_approval(&error) => return Err(error.into()),
+                    Err(_) => None,
                 };
                 // 許可は毎回このイベントから取り直す（取り消し・期限切れの許可を使い続けない）。作成できたら、
                 // 作成者×チャンネルの許可をこれに差し替え、古い許可を取り消す（下）。
@@ -591,6 +760,11 @@ impl Reminders {
                     None
                 } else {
                     match app.create_post_grant(&event.id).await {
+                        // 同じイベントには同じ許可が返る。取り消し済みなら（作れなかった作成の許可を片付けた
+                        // 後の再送など）使えないので作らない。
+                        Ok(grant) if grant.revoked_at.is_some() => {
+                            return Ok(GRANT_REVOKED_TEXT.into());
+                        }
                         Ok(grant) => {
                             new_grant = Some(grant.id.clone());
                             Some(grant.id)
@@ -607,7 +781,10 @@ impl Reminders {
                             Some("APP_GRANT_LIMIT") => {
                                 return Ok("⚠️ チャンネル宛てのリマインダーの数が、ワークスペース全体の上限に達しています。管理者に連絡してください。".into());
                             }
-                            code if matches!(error.status(), Some(400 | 403 | 404)) => {
+                            // 再承認待ちは断らずにエラーで返す（`handle` が ACK し、承認の後にもう一度操作するよう知らせる）。
+                            code if matches!(error.status(), Some(400 | 403 | 404))
+                                && !awaiting_approval(&error) =>
+                            {
                                 tracing::info!(
                                     status = error.status().unwrap_or(0),
                                     code = code.unwrap_or(""),
@@ -626,11 +803,6 @@ impl Reminders {
                 new.target_user_id = None;
                 new.target_channel_id = Some(channel.clone());
                 new.post_grant_id = grant;
-                new.creator_name = directory::user_by_id(app, actor)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|u| u.user_name);
                 label = render::target_label(TargetKind::Channel, None);
             }
             Target::User(name) => {
@@ -644,7 +816,7 @@ impl Reminders {
                     if channel.is_empty() || in_dm {
                         return Ok("⚠️ 他の人宛てのリマインダーは、その人と一緒にいるチャンネルで実行してください。".into());
                     }
-                    match directory::members(app, &channel, &[actor, &user.id]).await {
+                    match directory::members(app, &channel, &[actor, &user.id]).await? {
                         Membership::AllMembers => {}
                         Membership::NotAllMembers => {
                             return Ok(format!(
@@ -671,18 +843,31 @@ impl Reminders {
         }
         // 作成と、作成者×チャンネルの許可の差し替えは同じトランザクションで確定する。古い許可はコミット後に
         // 取り消す（取り消す前に止まると古い許可は Zoo に残るが、使われはしない）。
-        let (outcome, replaced) = self
+        let (outcome, replaced) = match self
             .store
             .create_with_grant(&new, &self.settings.limits)
-            .await?;
+            .await
+        {
+            Ok(created) => created,
+            Err(error) => {
+                // ACK しないので Zoo が再送し、15 分のうちなら同じ許可で作れる。それを過ぎても作られなければ、
+                // 保守が許可を取り消しに回す（プロセスが止まると忘れる。そのときは 400 日で失効する）。
+                if let Some(grant) = &new_grant {
+                    self.remember_unsaved_grant(&event.id, grant);
+                }
+                return Err(error.into());
+            }
+        };
         if let Some(old) = replaced {
-            revoke_grants(app, &[old]).await;
+            revoke_grants(app, &self.store, &[old]).await;
         }
         match (&outcome, &new_grant) {
             // 作成済み（差し替え済み）。再送は、同じ許可を使う作成済みの行がある。
             (Created::Created { .. } | Created::Existing { .. }, _) | (_, None) => {}
+            // 取り消しが始まっている許可（取り消しは保守が続ける）。
+            (Created::GrantRevoked, _) => {}
             // 上限で断った: 取った許可を残さない（インストールごとの上限 1000 件を使い切らないため）。
-            (_, Some(grant)) => revoke_grants(app, std::slice::from_ref(grant)).await,
+            (_, Some(grant)) => revoke_grants(app, &self.store, std::slice::from_ref(grant)).await,
         }
         let limits = &self.settings.limits;
         let number = match outcome {
@@ -708,6 +893,7 @@ impl Reminders {
             Created::ReceivedLimit | Created::Blocked => {
                 return Ok("⚠️ この人にはリマインダーを作れません。".into());
             }
+            Created::GrantRevoked => return Ok(GRANT_REVOKED_TEXT.into()),
         };
         self.wake.notify_one();
         let mut notes = Vec::new();
@@ -1027,6 +1213,9 @@ fn zoo_id(s: &str) -> Option<&str> {
     (s.len() <= 45 && Uuid::parse_str(s).is_ok()).then_some(s)
 }
 
+/// このイベントで取った投稿許可が取り消されていた（取り消しが始まっていた）ときの返事。
+const GRANT_REVOKED_TEXT: &str = "⚠️ このチャンネルへの投稿の許可を使えなくなったため、作成していません。もう一度実行してください。";
+
 /// 作成のイベントの再送で、返事を記録する前に止まっていたときの返事（作成済みの番号だけを答える）。
 fn created_replay_text(number: i32) -> String {
     format!(
@@ -1043,8 +1232,15 @@ const DM_REFUSED_TEXT: &str = "⚠️ zoobot との DM を開けないため、�
 
 /// 再送しても直らない Zoo の拒否（権限・相手の状態・入力・投稿の削除・チャンネルのアーカイブ・ID の衝突）。
 /// 一時的な失敗（通信・5xx・429）と分ける唯一の判定で、返事・ボタンの表示・発火・失敗の通知で使う。
+/// App の再承認待ち（403 `APP_PENDING_APPROVAL`。[`awaiting_approval`]）は、承認の後に通るので含めない。
 pub(crate) fn is_permanent(error: &SdkError) -> bool {
-    matches!(error.status(), Some(400 | 403 | 404 | 409 | 410 | 422))
+    matches!(error.status(), Some(400 | 403 | 404 | 409 | 410 | 422)) && !awaiting_approval(error)
+}
+
+/// 保存した Bot DM が使えない（403・404。App の無効化と再承認で DM が変わったなど）ので、開き直すべきか。
+/// 再承認待ちの 403 は DM の問題ではないので開き直さない（承認の後に同じ DM へ送る）。
+pub(crate) fn dm_unusable(error: &SdkError) -> bool {
+    matches!(error.status(), Some(403 | 404)) && !awaiting_approval(error)
 }
 
 /// 記録した結果を、投稿の部品（ボタン）に出す。投稿が消された・見えなくなったなど、永続的に拒まれたら
@@ -1097,18 +1293,89 @@ pub fn event_time(event: &AppEvent) -> Timestamp {
     }
 }
 
-/// 使われなくなった投稿許可を取り消す（失敗してもよい。許可は投稿のたびに Zoo が確かめ、400 日で切れる）。
-pub async fn revoke_grants(app: &ZooApp, grants: &[String]) {
+/// 使われなくなった投稿許可を取り消す。どの経路（差し替え・上限で断った作成・削除・退会・保持期間切れ・
+/// 取り消し直し）も、Zoo に送る前に [`ReminderStore::begin_grant_revocation`] で、採用されていないことを確かめて
+/// `reminder_grant_revocations` に記録する（採用と同じ lock の下。採用されていれば取り消さない）。取り消せなかった
+/// もの（404 以外の失敗。通信・5xx・App の再承認待ち）は行が残り、保守（[`retry_grant_revocations`]）が取り消し
+/// 直す（Zoo の許可はインストールごとに 1,000 件・400 日なので、取り消せなかった許可で枠を使い切らない）。
+pub async fn revoke_grants(app: &ZooApp, store: &ReminderStore, grants: &[String]) {
+    if let Err(error) = revoke_recorded(app, store, grants, || false).await {
+        tracing::warn!(error = %error, "zoobot could not record post grants to revoke");
+    }
+}
+
+/// 採用されていないことを確かめて記録してから取り消し、取り消せた・既に無い（404）ものに印を付ける。
+/// 記録できなかった（DB の失敗）許可は取り消さない（採用と順序を付けられないため。残った許可は 400 日で失効）。
+async fn revoke_recorded(
+    app: &ZooApp,
+    store: &ReminderStore,
+    grants: &[String],
+    halted: impl Fn() -> bool,
+) -> Result<(), sqlx::Error> {
+    let mut begun = Vec::new();
     for grant in grants {
-        if let Err(error) = app.revoke_post_grant(grant).await
-            && error.status() != Some(404)
-        {
-            tracing::warn!(
-                status = error.status().unwrap_or(0),
-                "zoobot could not revoke a post grant"
-            );
+        if halted() {
+            break;
+        }
+        if store.begin_grant_revocation(grant).await? {
+            begun.push(grant.clone());
         }
     }
+    let (done, _) = revoke_until(app, &begun, halted).await;
+    store.grant_revocations_done(&done).await
+}
+
+/// 残した取り消しをやり直す（保守のループから呼ぶ。発火とは別のタスクなので、遅くても発火を待たせない）。
+/// 取り消せた・既に無い（404）ものを表から消す。`halted` が真になったら（停止・切断）、残りは次の保守に回す。
+pub async fn retry_grant_revocations(
+    app: &ZooApp,
+    store: &ReminderStore,
+    halted: impl Fn() -> bool,
+) -> Result<(), sqlx::Error> {
+    // 1 日を過ぎた取り消し済みの印は、残りが無くなるまで `REVOCATION_BATCH` 行ずつ消す（1 回の SQL は
+    // `REVOCATION_BATCH` 行まで。印は作成を断った操作などで 1 日に `REVOCATION_BATCH` 件を超えて増えうるので、
+    // 1 回だけでは前日の分が残り続ける）。止まったら、残りは次の保守に回す。
+    while !halted()
+        && store
+            .purge_revoked_grant_marks(store::REVOCATION_BATCH)
+            .await?
+            == store::REVOCATION_BATCH as u64
+    {}
+    let grants = store
+        .claim_grant_revocations(store::REVOCATION_BATCH)
+        .await?;
+    if grants.is_empty() {
+        return Ok(());
+    }
+    revoke_recorded(app, store, &grants, halted).await
+}
+
+/// 取り消す。`halted` が真になったら、残りは試さずに「取り消せなかった」に入れる。
+async fn revoke_until(
+    app: &ZooApp,
+    grants: &[String],
+    halted: impl Fn() -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for grant in grants {
+        if halted() {
+            failed.push(grant.clone());
+            continue;
+        }
+        match app.revoke_post_grant(grant).await {
+            Ok(_) => done.push(grant.clone()),
+            Err(error) if error.status() == Some(404) => done.push(grant.clone()),
+            Err(error) => {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    code = error.api().and_then(|e| e.code()).unwrap_or(""),
+                    "zoobot could not revoke a post grant; it will retry"
+                );
+                failed.push(grant.clone());
+            }
+        }
+    }
+    (done, failed)
 }
 
 fn command_label(command: &Command) -> &'static str {

@@ -50,6 +50,7 @@ import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
 import { seenAsEncrypted } from "../../../lib/e2ee/encryptionGuard";
+import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../../lib/electric/writes";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
@@ -149,6 +150,11 @@ export function MessagePane({
   membershipEpoch,
   channelName,
   targetMessageId,
+  users: usersProp,
+  usersLoading: usersLoadingProp,
+  members: membersProp,
+  channels: channelsProp,
+  isChannelsInitialSyncLoading: channelsInitialSyncLoadingProp,
   isActive = true,
   ciphertextCheckNonce = 0,
   onCiphertextStateChange,
@@ -167,6 +173,15 @@ export function MessagePane({
   /** チャンネル名（`edm:` の暗号化 DM を、`encrypted` の値にかかわらず暗号化として扱うため）。 */
   channelName?: string;
   targetMessageId?: string;
+  /**
+   * 呼び出し元（`ChannelScreen`）がすでに購読している一覧を渡す。未指定なら
+   * このペインが購読する。チャンネル切替のたびに同じ購読を作り直さないため。
+   */
+  users?: UserRow[];
+  usersLoading?: boolean;
+  members?: ChannelUserRow[];
+  channels?: ChannelRow[];
+  isChannelsInitialSyncLoading?: boolean;
   /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
   isActive?: boolean;
   /** 保存済みページ（IndexedDB）の暗号文確認を再試行するための世代番号。 */
@@ -179,15 +194,16 @@ export function MessagePane({
   const { t } = useTranslation();
   const { messages, channelUsers, config, namespace, hasLoadedCiphertext } = useCollections();
   const appClient = useMemo(() => createConfiguredApiClient(config), [config]);
-  const usersQuery = useUsers();
-  const mentionUsers = (usersQuery.data ?? []).filter(
-    (user) => !user.is_bot || user.bot_mentionable,
-  );
-  const members = useChannelMembers(channelId).data;
+  const usersQuery = useUsers(usersProp === undefined);
+  const usersData = usersProp ?? usersQuery.data;
+  const usersLoading = usersProp === undefined ? usersQuery.isLoading : (usersLoadingProp ?? false);
+  const mentionUsers = (usersData ?? []).filter((user) => !user.is_bot || user.bot_mentionable);
+  const channelMembersQuery = useChannelMembers(membersProp === undefined ? channelId : null);
+  const members = membersProp ?? channelMembersQuery.data;
   // 復号した `mentions.user_ids` を本文の `@name` と突き合わせるための、ユーザー ID からユーザー名への表。
   const mentionUserNames = useMemo(
-    () => new Map((usersQuery.data ?? []).map((user) => [user.id, user.user_name])),
-    [usersQuery.data],
+    () => new Map((usersData ?? []).map((user) => [user.id, user.user_name])),
+    [usersData],
   );
   const mentionMemberIds = useMemo(
     () => new Set((members ?? []).map((member) => member.user_id)),
@@ -250,7 +266,7 @@ export function MessagePane({
     readState.window,
     latest,
     currentUserId,
-    usersQuery.data ?? [],
+    usersData ?? [],
     isActive,
   );
   const showingHistory = Boolean(historyAnchor && history.ready && history.rows.length);
@@ -388,8 +404,12 @@ export function MessagePane({
       : undefined
     : channelUpload;
   const { locale } = useLocale();
-  const channelsQuery = useActiveChannels();
-  const myMemberships = useMyChannelMemberships();
+  const channelsQuery = useActiveChannels(channelsProp === undefined);
+  const channelsData = channelsProp ?? channelsQuery.data;
+  const channelsInitialSyncLoading =
+    channelsProp === undefined
+      ? channelsQuery.isInitialSyncLoading
+      : (channelsInitialSyncLoadingProp ?? false);
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
   const canWrite = isOnline && !sessionSync;
   const syncStatus =
@@ -578,8 +598,8 @@ export function MessagePane({
   const channelReactions = useChannelReactions({
     channelId,
     currentUserId,
-    users: usersQuery.data,
-    usersLoading: usersQuery.isLoading,
+    users: usersData,
+    usersLoading: usersLoading,
     readOnly: readOnly || !canWrite,
     syncStopped: messagesQuery.isSyncError,
     rows: displayRows,
@@ -780,7 +800,7 @@ export function MessagePane({
             messageId: crypto.randomUUID(),
             parentId: null,
             body: content,
-            mentions: encryptedMentions(content, usersQuery.data ?? []),
+            mentions: encryptedMentions(content, usersData ?? []),
             attachments: takeEncryptedAttachments(attachmentIds, sensitiveAttachmentIds),
           });
           forgetEncryptedAttachments(attachmentIds);
@@ -832,7 +852,7 @@ export function MessagePane({
       sendBlocked,
       cryptoDeps,
       membershipEpoch,
-      usersQuery.data,
+      usersData,
       reportEncryptedFailure,
       takeEncryptedAttachments,
       forgetEncryptedAttachments,
@@ -860,7 +880,7 @@ export function MessagePane({
             messageId: crypto.randomUUID(),
             parentId: threadRootId,
             body: content,
-            mentions: encryptedMentions(content, usersQuery.data ?? []),
+            mentions: encryptedMentions(content, usersData ?? []),
             attachments: takeEncryptedAttachments(attachmentIds, sensitiveAttachmentIds),
           });
           window.dispatchEvent(new Event(THREADS_CHANGED));
@@ -919,7 +939,7 @@ export function MessagePane({
       sendBlocked,
       cryptoDeps,
       membershipEpoch,
-      usersQuery.data,
+      usersData,
       reportEncryptedFailure,
       takeEncryptedAttachments,
       forgetEncryptedAttachments,
@@ -986,7 +1006,7 @@ export function MessagePane({
             revision: editingRevision + 1,
             body: content,
             kind: decrypted.kind,
-            mentions: encryptedMentions(content, usersQuery.data ?? []),
+            mentions: encryptedMentions(content, usersData ?? []),
             // 編集では添付を変えられないので、元の版の添付をそのまま入れる（#364）。
             attachments: decrypted.attachments,
           });
@@ -1045,7 +1065,7 @@ export function MessagePane({
       decryptions,
       channelId,
       membershipEpoch,
-      usersQuery.data,
+      usersData,
       reportEncryptedFailure,
       config?.apiBaseUrl,
       currentUserId,
@@ -1090,30 +1110,8 @@ export function MessagePane({
   const forwardedMessages = useForwardedMessages(forwardedIds, !treatAsEncrypted);
 
   const currentChannel = useMemo(
-    () => (channelsQuery.data ?? []).find((channel) => channel.id === channelId) ?? null,
-    [channelsQuery.data, channelId],
-  );
-  const forwardDestinations = useMemo(
-    () =>
-      buildForwardDestinations({
-        channels: channelsQuery.data ?? [],
-        memberships: myMemberships.allMemberships ?? myMemberships.memberships,
-        users: usersQuery.data ?? [],
-        currentUserId,
-        isAdmin,
-        locale,
-        t,
-      }),
-    [
-      channelsQuery.data,
-      myMemberships.allMemberships,
-      myMemberships.memberships,
-      usersQuery.data,
-      currentUserId,
-      isAdmin,
-      locale,
-      t,
-    ],
+    () => (channelsData ?? []).find((channel) => channel.id === channelId) ?? null,
+    [channelsData, channelId],
   );
   const [forwardSelection, setForwardSelection] = useState<{
     id: string;
@@ -1181,6 +1179,31 @@ export function MessagePane({
     attachmentsByMessage,
   ]);
 
+  // 転送先の一覧はダイアログを開いたときだけ要る。全チャンネルの参加行の購読を
+  // チャンネル切替のたびに作らないよう、開いているあいだだけ購読する。
+  const myMemberships = useMyChannelMemberships(forwardingSource !== null);
+  const forwardDestinations = useMemo(
+    () =>
+      buildForwardDestinations({
+        channels: channelsData ?? [],
+        memberships: myMemberships.allMemberships ?? myMemberships.memberships,
+        users: usersData ?? [],
+        currentUserId,
+        isAdmin,
+        locale,
+        t,
+      }),
+    [
+      channelsData,
+      myMemberships.allMemberships,
+      myMemberships.memberships,
+      usersData,
+      currentUserId,
+      isAdmin,
+      locale,
+      t,
+    ],
+  );
   useEffect(() => {
     if (forwardSelection && !forwardingSource) setForwardSelection(null);
   }, [forwardSelection, forwardingSource]);
@@ -1355,7 +1378,7 @@ export function MessagePane({
                 isOnline &&
                 persistenceStatus === "ready" &&
                 !sessionSync &&
-                !channelsQuery.isInitialSyncLoading &&
+                !channelsInitialSyncLoading &&
                 messagesQuery.isInitialSyncLoading &&
                 !messagesQuery.isSyncError
               }
@@ -1408,10 +1431,7 @@ export function MessagePane({
                   よう、live region は常に置いておく。 */}
                 <div role="status" aria-live="polite" data-testid="encryption-recipients-status">
                   {encrypted && recipients ? (
-                    <EncryptionRecipientsNotice
-                      summary={recipients}
-                      users={usersQuery.data ?? []}
-                    />
+                    <EncryptionRecipientsNotice summary={recipients} users={usersData ?? []} />
                   ) : null}
                 </div>
                 <Composer

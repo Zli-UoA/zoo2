@@ -256,7 +256,16 @@
     },
     {
       "file": "src/components/chat/CreateDmDialog.stories.tsx",
-      "states": ["Default", "Selected", "SearchEmpty", "Empty", "Mobile", "UserAvatar", "Encrypted"]
+      "states": [
+        "Default",
+        "Selected",
+        "SearchEmpty",
+        "Empty",
+        "Mobile",
+        "UserAvatar",
+        "Encrypted",
+        "BotCandidate"
+      ]
     },
     {
       "file": "src/components/chat/DmListItem.stories.tsx",
@@ -671,6 +680,8 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "StartupSnapshot",
+        "MobileStartupSnapshot",
         "EnglishStartup",
         "Welcome",
         "Channel",
@@ -1155,7 +1166,14 @@
     },
     {
       "file": "src/components/chat/components/ComponentTree.stories.tsx",
-      "states": ["AllDisplay", "InteractiveWithoutApp", "Interactive", "ModalInputs", "Narrow"]
+      "states": [
+        "AllDisplay",
+        "InteractiveWithoutApp",
+        "Interactive",
+        "ModalInputs",
+        "Narrow",
+        "AppAttachment"
+      ]
     },
     {
       "file": "src/components/ui/media-preview.stories.tsx",
@@ -1177,7 +1195,9 @@
         "Spreadsheet",
         "Slides",
         "OpenDocument",
+        "OpenDocumentSpreadsheet",
         "Archive",
+        "ArchiveWithExecutable",
         "Text",
         "JapanesePDF",
         "JPEG2000PDF",
@@ -1710,12 +1730,13 @@
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup・MobileStartup・EnglishStartup で使用可能なナビゲーション、バッジのない通知・キャッチアップのアイコン、無効なツアーボタンとアバターのフォールバックを確認する。"
+      "reason": "Startup・MobileStartup・EnglishStartup でデータの準備中に使えるナビゲーションを確認する。StartupSnapshot と MobileStartupSnapshot で、前回の参加チャンネルの控えが現在のチャンネルを aria-current にして出ることと、狭幅のインデックスで表示されることを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
       "story": "src/components/layout/ShellSkeleton.stories.tsx",
-      "reason": "Default と Mobile で認証確認中のレール、Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定を確認する。"
+      "composed": true,
+      "reason": "Default と Mobile でスケルトンの形を確認し、sidebar を差し込む（aria-hidden にしない）状態は AppShell.stories の StartupSnapshot と MobileStartupSnapshot で確認する。Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定も確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",
@@ -2113,6 +2134,12 @@
         "src/components/chat/components/parse.test.ts",
         "src/components/chat/components/ComponentTree.browser.test.tsx"
       ]
+    },
+    {
+      "file": "src/components/chat/components/AppFileLink.tsx",
+      "story": "src/components/chat/components/ComponentTree.stories.tsx",
+      "composed": true,
+      "reason": "ComponentTree の File 部品（attachment://）と、AppBlocks の投稿末尾の添付ボタンが共有する保存の操作。進捗・中止の表示は DownloadProgressButton.stories.tsx で確認する。"
     },
     {
       "file": "src/components/ui/document-preview.tsx",

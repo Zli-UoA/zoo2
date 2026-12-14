@@ -48,6 +48,7 @@ const fixture = vi.hoisted(() => {
     empty: [],
     channels: [] as Record<string, unknown>[],
     memberships: [] as { user_id: string; channel_id: string; joined_at: string }[],
+    membershipDemand: vi.fn(),
     users: [] as { id: string; display_name: string; user_name: string }[],
     // サーバー確定済みで display_data を持たない旧キャッシュ行の id。
     legacyIds: [] as string[],
@@ -156,11 +157,11 @@ vi.mock("../../../hooks/useRealtime", () => ({
     isLoading: false,
     isInitialSyncLoading: false,
   }),
-  useMyChannelMemberships: () => ({
-    memberships: fixture.memberships,
-    allMemberships: fixture.memberships,
-    isLoading: false,
-  }),
+  useMyChannelMemberships: (enabled = true) => {
+    fixture.membershipDemand(enabled);
+    const memberships = enabled ? fixture.memberships : fixture.empty;
+    return { memberships, allMemberships: memberships, isLoading: false };
+  },
   useChannelMembers: () => ({ data: fixture.empty }),
   useMessageReactions: () => ({
     data: fixture.reactions,
@@ -366,6 +367,7 @@ beforeEach(() => {
   fixture.isLoadingOlder = false;
   fixture.channels = [];
   fixture.memberships = [];
+  fixture.membershipDemand.mockClear();
   fixture.users = [];
   fixture.reactions = [];
   fixture.legacyIds = [];
@@ -983,7 +985,9 @@ describe("forwarding retry idempotency", () => {
         </LocaleProvider>,
       );
 
+      expect(fixture.membershipDemand).toHaveBeenLastCalledWith(false);
       await userEvent.click(screen.getByRole("button", { name: "Forward src-1" }));
+      expect(fixture.membershipDemand).toHaveBeenLastCalledWith(true);
       await userEvent.click(screen.getByRole("option", { name: "random" }));
       const commentBox = screen.getByRole("textbox", { name: "コメント" });
       await userEvent.type(commentBox, "first comment");
@@ -1016,6 +1020,7 @@ describe("forwarding retry idempotency", () => {
       await userEvent.type(commentBox, " edited");
       await userEvent.click(submitBtn);
       await waitFor(() => expect(fixture.api.post).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(fixture.membershipDemand).toHaveBeenLastCalledWith(false));
 
       const thirdBody = fixture.api.post.mock.calls[2]?.[1] as { id: string; content: string };
       expect(thirdBody.id).toMatch(uuidPattern);

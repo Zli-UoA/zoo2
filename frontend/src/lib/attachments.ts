@@ -180,12 +180,35 @@ export function mediaPreviewKind(
     return "document";
   if (
     ["application/octet-stream", "binary/octet-stream", ""].includes(mime) &&
-    /\.(?:eml|msg|docx|xlsx|pptx|odt|ods|odp|zip|txt|md|csv|json|xml|html?|log|ya?ml|toml|ini|ics|vcf|sql|js|ts|py|rs|kt|css)$/i.test(
+    /\.(?:eml|msg|docx|xlsx|pptx|odt|ods|odp|zip|txt|md|csv|json|xml|html?|log|ya?ml|toml|ini|ics|vcf|sql|js|ts|py|rs|kt|css|go|java|swift|c|h|cc|cpp|hpp|cs|rb|php|lua|scala|dart|zig|kts|gradle|tsx|jsx|mjs|cjs|nix|ipynb|tex|conf|cfg|properties)$/i.test(
       name,
     )
   )
     return "document";
   return null;
+}
+
+/** 表示や保存の向きを変える双方向の制御文字（U+202E などで拡張子を偽装させない）。 */
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** 双方向の制御文字を `_` に置き換える。 */
+export function replaceBidiControls(name: string): string {
+  return name.replace(BIDI_CONTROLS, "_");
+}
+
+/**
+ * アップロードでは拒否する種類（実行ファイルなど。`resolveAttachmentContentType` が null を返すもの）か。
+ * ZIP・メールの中のファイルなど、サーバーを通らない経路で、保存させないために使う。名前の末尾の空白とピリオド
+ * （Windows が無視する）と、双方向の制御文字は無視して拡張子を調べる。
+ */
+export function isBlockedAttachment(file: Pick<File, "type" | "name">): boolean {
+  // 判定には制御文字を除いた名前を使う（`.ex\u202Ee` のように挟まれても、実際の拡張子で判定する）。
+  const stripped = file.name.replace(BIDI_CONTROLS, "");
+  let end = stripped.length;
+  // 末尾の空白とピリオドは、後ろから 1 回だけ走査して切り詰める（正規表現の再走査を避ける）。
+  while (end > 0 && /[\s.]/.test(stripped[end - 1])) end -= 1;
+  const name = stripped.slice(0, end);
+  return resolveAttachmentContentType({ name, type: file.type }) === null;
 }
 
 export function resolveAttachmentContentType(file: Pick<File, "type" | "name">): string | null {

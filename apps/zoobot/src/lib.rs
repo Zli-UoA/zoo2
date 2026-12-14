@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod schedule;
 pub mod state;
 pub mod store;
+pub mod zoo_error;
 
 pub use config::Config;
 pub use runtime::{Running, start};

@@ -16,12 +16,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 private class FakePlatform : Platform {
     var token = "first-token"
     val readKeys = mutableListOf<String>()
     val cache = mutableMapOf<String, String>()
     val saved = CompletableDeferred<Unit>()
+    /** 設定すると、控えの書き込みはこれが完了するまで終わらない。 */
+    var writeGate: CompletableDeferred<Unit>? = null
 
     override suspend fun headers() = mapOf("Authorization" to "Bearer $token")
 
@@ -31,6 +35,7 @@ private class FakePlatform : Platform {
     }
 
     override suspend fun writeCache(key: String, value: String) {
+        writeGate?.await()
         cache[key] = value
         saved.complete(Unit)
     }
@@ -276,6 +281,69 @@ class RepositoryTest {
             assertEquals(3, reads)
             assertTrue("c1" in app.channelReadPositions)
         } finally {
+            app.close()
+        }
+    }
+
+    @Test
+    fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
+        val members = (1..40).map { "channel-$it" }.toSet()
+        val expected = (1..30).map { "channel-$it" }.toSet()
+        val readStates = members.joinToString(prefix = "[", postfix = "]") { """{"channel_id":"$it","has_unread":true}""" }
+        var readPolls = 0
+        val firstPages = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            readPolls++
+                            respond(readStates)
+                        }
+                        "/api/shapes/messages" -> {
+                            if (request.url.parameters["subset__where"] == null) awaitCancellation()
+                            firstPages += request.url.parameters["channel_id"]!!
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val clock = TestTimeSource()
+        val repo = Repository(config, FakePlatform(), http, backgroundScope)
+        repo.clock = clock
+        val app = Session(repo, backgroundScope, Environment(path = "/channels/active"))
+        val prefetch = launch { app.prefetchConversations({ members }) { app.channelReadPositionsChecked } }
+        try {
+            app.start()
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(1, readPolls)
+            assertEquals(expected, firstPages.toSet())
+            assertEquals(expected.size, firstPages.size)
+
+            repeat(5) {
+                clock += 10.seconds
+                advanceTimeBy(10_000)
+                runCurrent()
+                Snapshot.sendApplyNotifications()
+                runCurrent()
+                assertEquals(expected.size, firstPages.size)
+            }
+            assertEquals(6, readPolls)
+
+            clock += 10.seconds
+            advanceTimeBy(10_000)
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(7, readPolls)
+            assertEquals(expected.associateWith { 2 }, firstPages.groupingBy { it }.eachCount())
+        } finally {
+            prefetch.cancelAndJoin()
             app.close()
         }
     }
@@ -953,7 +1021,7 @@ class RepositoryTest {
     // ---- on-demand（Android の messages）----
 
     private val onDemandSchema =
-        """{"id":{"type":"text"},"content":{"type":"text"},"created_at":{"type":"text"},"parent_id":{"type":"text"}}"""
+        """{"id":{"type":"text"},"content":{"type":"text"},"created_at":{"type":"text"},"parent_id":{"type":"text"},"user_id":{"type":"text"}}"""
 
     private fun protocolHeaders(handle: String = "h", offset: String = "1_0", cursor: String = "1") =
         headersOf(
@@ -964,8 +1032,8 @@ class RepositoryTest {
             "content-type" to listOf("application/json"),
         )
 
-    private fun message(index: Int) =
-        """{"key":"m$index","value":{"id":"m${index.toString().padStart(3, '0')}","content":"c$index","created_at":"2026-11-01T${(index / 3600).toString().padStart(2, '0')}:${(index / 60 % 60).toString().padStart(2, '0')}:${(index % 60).toString().padStart(2, '0')}Z","parent_id":null},"headers":{"operation":"insert"}}"""
+    private fun message(index: Int, content: String = "c$index", author: String = "bob") =
+        """{"key":"m$index","value":{"id":"m${index.toString().padStart(3, '0')}","content":"$content","created_at":"2026-11-01T${(index / 3600).toString().padStart(2, '0')}:${(index / 60 % 60).toString().padStart(2, '0')}:${(index % 60).toString().padStart(2, '0')}Z","parent_id":null,"user_id":"$author"},"headers":{"operation":"insert"}}"""
 
     private fun snapshot(messages: List<String>) =
         """{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[${messages.joinToString(",")}]}"""
@@ -1104,14 +1172,14 @@ class RepositoryTest {
 
     @Test
     fun focusedHistoryPagesBothWaysWithAnIndependentCursor() = runTest {
-        val requests = mutableListOf<Map<String, String>>()
+        val requests = Channel<Map<String, String>>(Channel.UNLIMITED)
         val timestamp = "2026-11-01T00:01:40Z"
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
             val where = params["subset__where"]
             when {
                 where != null && where.startsWith("parent_id =") -> {
-                    requests += params.entries().associate { it.key to it.value.first() }
+                    requests.trySend(params.entries().associate { it.key to it.value.first() })
                     val cursor = json.parseToJsonElement(params["subset__params"]!!).jsonObject
                         .text("3").removePrefix("m").toInt()
                     val indices = (23..126).filter { index ->
@@ -1159,12 +1227,18 @@ class RepositoryTest {
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
-            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), requests.map { it["subset__limit"] })
-            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), requests.map {
+            requests.close()
+            val captured = buildList { for (request in requests) add(request) }
+            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), captured.map {
                 json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
             })
-            assertTrue("id >= " in requests[1].getValue("subset__where"))
-            assertTrue("id > " in requests.last().getValue("subset__where"))
+            captured.take(4).chunked(2).forEach { pair ->
+                val clauses = pair.map { it.getValue("subset__where") }
+                assertEquals(1, clauses.count { "id < " in it })
+                assertEquals(1, clauses.count { "id >= " in it })
+            }
+            assertTrue("id > " in captured.last().getValue("subset__where"))
         } finally {
             table.close()
             http.close()
@@ -1526,6 +1600,165 @@ class RepositoryTest {
     }
 
     @Test
+    fun firstPageIsRequestedWithoutWaitingForTheInitialUpToDateAndLiveChangesContinue() = runTest(timeout = 10.seconds) {
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    val params = request.url.parameters
+                    when {
+                        params["subset__where"] != null -> {
+                            requests += "subset:${params["offset"]}"
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        // 最初の changes_only の要求には答えない（最新ページは、これを待たずに取る）。
+                        params["offset"] == "now" -> {
+                            requests += "initial"
+                            awaitCancellation()
+                        }
+                        params["offset"] == "1_0" && params["live"] != "true" -> {
+                            requests += "follow:${params["handle"]}"
+                            respond("""[
+                                {"key":"m1","value":{"content":"edited"},"headers":{"operation":"update","txids":[5]}},
+                                {"headers":{"control":"up-to-date"}}
+                            ]""", headers = protocolHeaders(offset = "2_0", cursor = "2"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            assertEquals(listOf("m001"), table.rows.first { it.isNotEmpty() }.map { it.text("id") })
+            // スナップショットの応答の handle・offset から live が続き、取得済みの行の編集が届く。
+            table.rows.first { rows -> rows.any { it.text("content") == "edited" } }
+            assertTrue(table.initialSyncReady.first { it })
+            assertEquals("follow:h", requests.last())
+            assertEquals(1, requests.count { it.startsWith("subset") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun historyRequestsBothSidesOfTheTargetConcurrently() = runTest(timeout = 10.seconds) {
+        val newerRequested = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    val where = request.url.parameters["subset__where"] ?: awaitCancellation()
+                    when {
+                        "created_at <" in where -> {
+                            // 新しい側の要求が届くまで答えない（直列に取ると、ここで止まる）。
+                            newerRequested.await()
+                            respond(snapshot(listOf(message(499), message(498))), headers = protocolHeaders())
+                        }
+                        "created_at >" in where -> {
+                            newerRequested.complete(Unit)
+                            respond(snapshot(listOf(message(500), message(501))), headers = protocolHeaders())
+                        }
+                        else -> respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            val target = json.parseToJsonElement(message(500)).jsonObject.getValue("value").jsonObject
+            val window = assertNotNull(table.openMessageHistory(target))
+            assertEquals(listOf("m498", "m499", "m500", "m501"), window.rows.map { it.text("id") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun prefetchReleasesAfterSavingEvenWhenThePageDoesNotFitInMemory() = runTest(timeout = 10.seconds) {
+        val platform = FakePlatform()
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["subset__where"] != null) {
+                        val channel = request.url.parameters["channel_id"]!!
+                        requests += channel
+                        val rows = when (channel) {
+                            "large" -> listOf(message(1, content = "x".repeat(2 * 1024 * 1024)))
+                            "own" -> listOf(message(1, author = "alice"))
+                            else -> listOf(message(1))
+                        }
+                        respond(snapshot(rows), headers = protocolHeaders())
+                    } else awaitCancellation()
+                }
+            }
+        }
+        val clock = TestTimeSource()
+        val repo = Repository(config.copy(apiBaseUrl = "https://prefetch.zoo.test"), platform, http, backgroundScope)
+        repo.clock = clock
+        try {
+            val gate = CompletableDeferred<Unit>()
+            platform.writeGate = gate
+            val prefetch = launch { repo.prefetchChannel("c1") { null } }
+            runCurrent()
+            assertEquals(listOf("c1"), requests)
+            assertTrue(prefetch.isActive)
+            assertFalse(repo.canPrefetchChannel("c1", Long.MAX_VALUE))
+            gate.complete(Unit)
+            prefetch.join()
+
+            val newest = assertNotNull(timestampMillis("2026-11-01T00:00:01Z"))
+            assertFalse(repo.canPrefetchChannel("c1"), "既読のチャンネルは、メモリの控えがあれば取らない")
+            assertTrue(repo.canPrefetchChannel("c1", newest), "控えに未読が 1 件もなければ取り直す")
+            assertFalse(repo.canPrefetchChannel("c1", newest - 1), "控えに未読が入っていて新しければ取らない")
+            clock += PREFETCH_STALE_AFTER
+            assertTrue(repo.canPrefetchChannel("c1", newest - 1), "控えが古ければ、未読のチャンネルは取り直す")
+
+            repo.prefetchChannel("c2", keepInMemory = false) { null }
+            repo.prefetchChannel("c2", unreadSince = newest - 1, keepInMemory = false) { null }
+            assertEquals(1, requests.count { it == "c2" })
+            assertFalse(repo.canPrefetchChannel("c2", newest - 1))
+            assertNotNull(platform.cache[shapeCacheKey(repo.config, "messages", mapOf("channel_id" to "c2"), onDemand = true)])
+
+            val beforeLargePage = currentTime
+            repo.prefetchChannel("large") { null }
+            assertEquals(beforeLargePage, currentTime, "大きいページも書き込み後すぐに購読を閉じる")
+            assertTrue(repo.canPrefetchChannel("large", newest), "保存済みの購読は閉じている")
+            assertFalse(repo.canPrefetchChannel("large", newest - 1))
+
+            repo.prefetchChannel("own") { null }
+            assertTrue(repo.canPrefetchChannel("own", newest - 1), "自分の投稿を未読に含めない")
+
+            platform.writeGate = CompletableDeferred()
+            var activeChannel: String? = null
+            val opening = launch { repo.prefetchChannel("opening") { activeChannel } }
+            val hidden = launch { repo.prefetchChannel("hidden") { activeChannel } }
+            runCurrent()
+            val openedTable = repo.messages("opening")
+            assertTrue(openedTable.pageStates.value[PageScope.Main]?.loaded == true)
+            activeChannel = "opening"
+            opening.cancelAndJoin()
+            hidden.cancelAndJoin()
+            assertSame(openedTable, repo.messages("opening"))
+            assertEquals(1, requests.count { it == "opening" })
+            assertTrue(repo.canPrefetchChannel("hidden"), "保存前に中止したときは先読みし直せる")
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryKeepsPartialNotificationCatchUpPrivate() = runTest {
         val finishCatchUp = CompletableDeferred<Unit>()
         var waitingForReadUpdate = false
@@ -1672,9 +1905,10 @@ class RepositoryTest {
                         parameters["subset__where"] != null -> {
                             subsetCalls++
                             assertEquals("50", parameters["subset__limit"])
-                            assertEquals(if (subsetCalls == 1) "old" else "new", handle)
+                            // 最初のページは初回の up-to-date を待たずに送るので、handle はまだない。
+                            assertEquals(if (subsetCalls == 1) null else "new", handle)
                             val index = if (subsetCalls == 1) 1 else 2
-                            respond(snapshot(listOf(message(index))), headers = protocolHeaders(handle!!, "${index}_0"))
+                            respond(snapshot(listOf(message(index))), headers = protocolHeaders(handle ?: "old", "${index}_0"))
                         }
                         live -> {
                             if (handle != "new") awaitCancellation()
@@ -1725,18 +1959,20 @@ class RepositoryTest {
     @Test
     fun onDemandConsecutiveMustRefetchCancelsTheOldRefetchAndPagingResumes() = runTest {
         val platform = FakePlatform()
+        val replacementPage = (10 until 10 + MESSAGE_PAGE_SIZE).reversed().map { message(it) }
         var subsetCalls = 0
+        var olderCursor: String? = null
         var offsetCounter = 1
         val requestLog = mutableListOf<String>()
         // 409 のたびに、サーバーは新しい handle を返す。古い handle のままだと、取り直しが「期限切れの handle」として扱われる。
         var handle = "h0"
         var handleCounter = 0
-        val secondSubsetStarted = CompletableDeferred<Unit>()
         // live の要求が来たら、この数だけ 409（must-refetch）で返す。待っている間に取り消された要求は数えない。
         val invalidations = kotlinx.coroutines.flow.MutableStateFlow(0)
-        val http =
-            HttpClient(
-                MockEngine { request ->
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
                     val p = request.url.parameters
                     requestLog += listOf("offset", "handle", "live", "live_sse", "cursor", "subset__where", "log")
                         .mapNotNull { k -> p[k]?.let { "$k=${it.take(24)}" } }.joinToString(",")
@@ -1746,15 +1982,12 @@ class RepositoryTest {
                             when (subsetCalls) {
                                 1 -> respond(snapshot(listOf(message(1))), headers = protocolHeaders(handle))
                                 // 1 回目の取り直し: 失敗させて、ジョブを再試行の待機に入れる。
-                                2 -> {
-                                    secondSubsetStarted.complete(Unit)
-                                    respond("{}", HttpStatusCode.BadRequest)
-                                }
+                                2 -> respond("{}", HttpStatusCode.BadRequest)
+                                3 -> if (p["handle"] == "h2") respond(snapshot(replacementPage), headers = protocolHeaders(handle))
+                                    else respond("{}", HttpStatusCode.BadRequest)
                                 else -> {
-                                    // The replacement page belongs to the second generation. A timer retry
-                                    // from the first generation must not serve the second snapshot early.
-                                    if (p["handle"] != "h2") respond("{}", HttpStatusCode.BadRequest)
-                                    else respond(snapshot(listOf(message(10))), headers = protocolHeaders(handle))
+                                    olderCursor = p["subset__params"]?.let { json.parseToJsonElement(it).jsonObject.text("2") }
+                                    respond(snapshot(listOf(message(9))), headers = protocolHeaders(handle))
                                 }
                             }
                         }
@@ -1774,33 +2007,38 @@ class RepositoryTest {
                             )
                     }
                 }
-            )
+            }
+        }
         val table =
             SyncedTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
-        // どこで止まったか分かるよう、段階ごとに待ち時間を区切る。
-        suspend fun <T> step(name: String, block: suspend () -> T): T =
-            try {
-                // 実時間で区切る。仮想時間で区切ると、別スレッドの応答を待つ間に、時計だけが進んで打ち切ってしまう。
-                withContext(Dispatchers.Default) { withTimeout(20_000) { block() } }
-            } catch (e: TimeoutCancellationException) {
-                fail("did not finish: $name (subsetCalls=$subsetCalls, invalidations=${invalidations.value}) requests=${requestLog.takeLast(25)} error=${table.error.value} pages=${table.pageStates.value} loading=${table.loading.value} rows=${table.rows.value.map { it.text("id") }}")
-            }
         try {
-            step("first page") { table.rows.first { rows -> rows.any { it.text("id") == "m001" } } }
+            runCurrent()
+            assertEquals(listOf("m001"), table.rows.value.map { it.text("id") })
             val initialGeneration = table.pageGeneration.value
             // must-refetch その 1: 取り直しの最初の取得が失敗して、再試行を待つ。
             invalidations.value = 1
-            step("second subset request") { secondSubsetStarted.await() }
+            runCurrent()
+            assertEquals(2, subsetCalls, requestLog.toString())
+            val firstRefetchGeneration = table.pageGeneration.value
+            assertTrue(firstRefetchGeneration > initialGeneration)
             // must-refetch その 2: 再試行を待つ古いジョブは取り消され、新しい取り直しが範囲を取り直す。
             invalidations.value = 1
-            step("rows after the second refetch") { table.rows.first { rows -> rows.any { it.text("id") == "m010" } } }
-            assertEquals(listOf("m010"), table.rows.value.map { it.text("id") })
-            assertTrue(table.pageGeneration.value > initialGeneration)
-            assertTrue(table.pageStates.value.getValue(PageScope.Main).loaded)
-            // 取り直しが済んでいれば、loadOlder は待たずに終わる（古いジョブが解除できなくても、新しいジョブが解除する）。
-            val result = step("loadOlder after the refetch") { table.loadOlder(PageScope.Main) }
-            assertFalse(result) // 50 件に満たないので、これより古いページはない。
+            runCurrent()
+            assertEquals(MESSAGE_PAGE_SIZE, table.rows.value.size, requestLog.toString())
+            assertTrue(table.pageGeneration.value > firstRefetchGeneration)
+            val page = table.pageStates.value.getValue(PageScope.Main)
+            assertTrue(page.loaded && page.hasOlder)
+            assertEquals("m010", page.oldest?.second)
+            // 古い再試行が残っていれば、ここで次のページを取得してしまう。
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(3, subsetCalls, requestLog.toString())
+            assertTrue(withTimeout(1_000) { table.loadOlder(PageScope.Main) })
+            assertEquals(4, subsetCalls, requestLog.toString())
+            assertEquals("m010", olderCursor)
+            assertTrue(table.rows.value.any { it.text("id") == "m009" })
+            assertFalse(table.pageStates.value.getValue(PageScope.Main).hasOlder)
         } finally {
             table.close()
             http.close()

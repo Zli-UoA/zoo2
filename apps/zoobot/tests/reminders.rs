@@ -59,7 +59,7 @@ fn future(seconds: i64) -> Timestamp {
         .unwrap()
 }
 
-/// 未送信の失敗の通知を送る（停止・切断されていない状態で、発火のループの 1 回分）。
+/// 未送信の失敗の通知を送る（停止・切断されていない状態で、通知のループの 1 回分）。
 async fn send_notices(bot: &Reminders, app: &ZooApp) {
     fire::send_notices(
         bot,
@@ -2650,7 +2650,7 @@ async fn unsent_notices(store: &ReminderStore) -> i64 {
         .unwrap()
 }
 
-/// 発火のループを、未送信の通知が無くなるまで動かす（`hurry` なら、再試行の待ちを縮めて起こす）。
+/// リマインダーのループを、未送信の通知が無くなるまで動かす（`hurry` なら、再試行の待ちを縮めて起こす）。
 async fn run_until_notices_are_sent(bot: &Arc<Reminders>, app: &ZooApp, store: &ReminderStore) {
     let stop = zoo_app_sdk::CancellationToken::new();
     let task = tokio::spawn(fire::run(
@@ -2668,14 +2668,14 @@ async fn run_until_notices_are_sent(bot: &Arc<Reminders>, app: &ZooApp, store: &
             .execute(store.pool())
             .await
             .unwrap();
-        bot.wake().notify_one();
+        bot.notice_wake().notify_one();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     stop.cancel();
     task.await.unwrap();
 }
 
-/// 失敗の通知が一時的な障害で送れなくても、発火のループが同じ ID で送り直す（元の発火は投稿し直さない）。
+/// 失敗の通知が一時的な障害で送れなくても、通知のループが同じ ID で送り直す（元の発火は投稿し直さない）。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn failure_notices_are_retried_after_a_transient_error() {
@@ -2713,7 +2713,7 @@ async fn failure_notices_are_retried_after_a_transient_error() {
     );
 }
 
-/// 発火を failed にした後、通知を送る前に止まった（再起動）。起動した発火のループが通知だけを送る。
+/// 発火を failed にした後、通知を送る前に止まった（再起動）。起動した通知のループが通知だけを送る。
 #[tokio::test]
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn failure_notices_are_sent_after_a_restart() {
@@ -2807,7 +2807,15 @@ async fn notices_stop_when_disconnected_or_stopped_mid_batch() {
             let (bot, app, stop, rx) = (bot.clone(), app.clone(), stop.clone(), rx.clone());
             tokio::spawn(async move { fire::send_notices(&bot, &app, &stop, &rx).await })
         };
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // 1 件目が Zoo に届いてから（応答を待つ間に）止める（時間で待つと、遅い環境では送る前に止まる）。
+        let started = std::time::Instant::now();
+        while posts(&server).await.is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no notice was sent"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         if stopping {
             stop.cancel();
         } else {
@@ -2885,7 +2893,20 @@ async fn fires_interrupted_by_a_stop_do_not_count_or_send_notices() {
             stop.clone(),
             connected(),
         ));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // 投稿が Zoo に届いてから（応答を待つ間に）止める。時間で待つと、ループの起動が遅い環境では投稿の前に
+        // 止めてしまう（発火は取られずに `pending` のまま）。
+        let started = std::time::Instant::now();
+        while !posts(&server)
+            .await
+            .iter()
+            .any(|p| p["channel_id"] == "general")
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the fire was not posted"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         stop.cancel();
         task.await.unwrap();
         let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM reminder_fires")
@@ -2972,8 +2993,9 @@ async fn disconnects_while_waiting_do_not_lease_fires() {
         assert_eq!(leased, 0, "maintenance={waiting_in_maintenance}");
         assert!(posts(&server).await.is_empty());
         if waiting_in_maintenance {
-            // 保守の後、切断中は期限の確定も始めない。
-            assert_eq!(state(&store, r.id).await, None);
+            // 保守は別のタスクなので、ロックの間に始めていた確定は、ロックが外れると進むことがある（DB の中だけ）。
+            // 切断中なので、確定してもリースは付けず、投稿もしない（上の `leased`・`posts`）。
+            assert_ne!(state(&store, r.id).await.as_deref(), Some("posted"));
         }
         // 再接続したら、すぐに投稿する。
         tx.send(true).unwrap();
@@ -3618,4 +3640,825 @@ async fn snooze_replies_mention_the_original_schedule_only_when_it_stays() {
         store.get(id).await.unwrap().unwrap().next_fire_at.is_none(),
         "完了済みを戻したら、規則どおりの次回は無い"
     );
+}
+
+/// 403 `APP_PENDING_APPROVAL`（App の再承認待ち）の答え。
+fn awaiting_approval() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_json(json!({
+        "error": "The app is awaiting approval", "code": "APP_PENDING_APPROVAL"
+    }))
+}
+
+/// App の再承認待ちで投稿が 403 `APP_PENDING_APPROVAL` になっても、発火を `failed` にせず、試行の回数に
+/// 数えず、作成者に通知しない。承認の後（リースの後に取り直す）に、同じ ID で投稿できる。
+/// ふつうの 403（`POSTING_RESTRICTED`）は、これまでどおり `failed` にして通知する。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn fires_awaiting_approval_are_kept_without_counting_or_notices() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "general" })))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let (id, first) = failing_channel_fire(&store).await;
+    for _ in 0..2 {
+        let fire = match sqlx::query_scalar::<_, i32>("SELECT attempts FROM reminder_fires")
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        {
+            0 => first.clone(),
+            attempts => panic!("the fire was counted: {attempts}"),
+        };
+        assert_eq!(
+            fire::post(&bot, &app, &fire).await.unwrap(),
+            fire::Posted::Paused
+        );
+        assert_eq!(fire_state(&store, id).await, "pending");
+        assert_eq!(unsent_notices(&store).await, 0);
+    }
+    send_notices(&bot, &app).await;
+    let dms = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] != "general")
+        .count();
+    assert_eq!(dms, 0, "no failure notice and no reopened DM");
+    // 承認された。リースが切れた後に取り直し、同じ ID で投稿する。
+    sqlx::query("UPDATE reminder_fires SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let fires = store.claim_fires(10).await.unwrap();
+    assert_eq!(fires.len(), 1);
+    assert_eq!(
+        fire::post(&bot, &app, &fires[0]).await.unwrap(),
+        fire::Posted::Done
+    );
+    assert_eq!(fire_state(&store, id).await, "posted");
+    let general: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "general")
+        .collect();
+    assert_eq!(general.len(), 3);
+    assert!(general.iter().all(|p| p["id"] == general[0]["id"]));
+    assert!(store.get(id).await.unwrap().unwrap().active);
+}
+
+/// 失敗の通知も、送る先の DM が 403 `APP_PENDING_APPROVAL` なら、試行の回数に数えず、DM を開き直さず、
+/// 行を残す。承認の後に同じ ID で送る。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn notices_awaiting_approval_are_kept_without_counting() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "general" })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": "restricted", "code": "POSTING_RESTRICTED"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .and(body_partial_json(json!({ "channel_id": "dm-alice" })))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let (id, fire) = failing_channel_fire(&store).await;
+    // ふつうの 403 は恒久的な拒否: failed にして通知を残す。
+    assert_eq!(
+        fire::post(&bot, &app, &fire).await.unwrap(),
+        fire::Posted::Done
+    );
+    assert_eq!(fire_state(&store, id).await, "failed");
+    assert_eq!(notice_attempts(&store).await, [0]);
+    send_notices(&bot, &app).await;
+    assert_eq!(notice_attempts(&store).await, [0]);
+    assert_eq!(unsent_notices(&store).await, 1);
+    let opens = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/dms")
+        .count();
+    // 承認された。リースが切れた後に送る。
+    sqlx::query("UPDATE reminder_notices SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let dm_posts: Vec<Value> = posts(&server)
+        .await
+        .into_iter()
+        .filter(|p| p["channel_id"] == "dm-alice")
+        .collect();
+    assert_eq!(dm_posts.len(), 2);
+    assert_eq!(dm_posts[0]["id"], dm_posts[1]["id"]);
+    // 再承認待ちでは DM を開き直さない（開いたのは、覚えた DM が無かった最初の 1 回だけ）。
+    let total_opens = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/dms")
+        .count();
+    assert!(opens <= 1 && total_opens == opens, "{opens} {total_opens}");
+}
+
+async fn notice_rows(store: &ReminderStore) -> Vec<(Option<Uuid>, String, String)> {
+    sqlx::query_as(
+        "SELECT reminder_id, creator_id, content FROM reminder_notices ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+}
+
+/// 再承認待ちで、作る前の確認（投稿許可の取得）が 403 `APP_PENDING_APPROVAL` になった `/remind here`:
+/// 再承認は未 ACK の配信を期限切れにする（Zoo は再送しない）ので、イベントは ACK し（`handle` が Ok）、
+/// 何も作らず、承認の後に「もう一度操作してください」を操作した人の Bot DM に送る。承認を待つ間の送信は
+/// 回数に数えない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn operations_stopped_by_pending_approval_are_acked_and_told_after_the_approval() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(awaiting_approval())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let event = command("here 水やり 明日 9時", "general", Some("Asia/Tokyo"));
+    bot.handle(&app, &event).await.unwrap();
+    // Zoo が（ACK の前に）再送しても、知らせは 1 つ。
+    bot.handle(&app, &event).await.unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    assert!(posts(&server).await.is_empty());
+    let notices = notice_rows(&store).await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, None);
+    assert_eq!(notices[0].1, "alice");
+    assert_eq!(notices[0].2, zoobot::reminders::render::DEFERRED_RETRY);
+    // まだ承認待ち: 送れず、回数に数えずに残す。
+    send_notices(&bot, &app).await;
+    assert_eq!(notice_attempts(&store).await, [0]);
+    // 承認された（リースの後に取り直す）。
+    sqlx::query("UPDATE reminder_notices SET next_attempt_at = now()")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let sent = posts(&server).await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["channel_id"], "dm-alice");
+    assert_eq!(
+        sent[1]["content"],
+        zoobot::reminders::render::DEFERRED_RETRY
+    );
+    assert_eq!(sent[0]["id"], sent[1]["id"]);
+}
+
+/// 作成は済んだが、返事が 403 `APP_PENDING_APPROVAL` で送れなかった: ACK し、承認の後に記録した返事を送る
+/// （もう一度操作するようには言わない。作り直すと二重になる）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn recorded_results_stopped_by_pending_approval_are_sent_after_the_approval() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command("me 資料を送る 明日 9時", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
+    let notices = notice_rows(&store).await;
+    assert_eq!(notices.len(), 1);
+    let content = &notices[0].2;
+    assert!(
+        content.starts_with(zoobot::reminders::render::DEFERRED_RESULT),
+        "{content}"
+    );
+    assert!(content.contains("#1"), "{content}");
+    send_notices(&bot, &app).await;
+    assert_eq!(unsent_notices(&store).await, 0);
+    let sent = posts(&server).await;
+    assert_eq!(sent.last().unwrap()["content"], content.as_str());
+}
+
+/// `/remind here` は、Zoo への問い合わせ（作成者の名前など）をすべて投稿許可を取る前に済ませる。名前の検索が
+/// 403 `APP_PENDING_APPROVAL` でも、許可を取らない（取った許可がリマインダーにも取り消しにも届かずに残り、
+/// インストールごとの 1,000 件の枠を使うのを防ぐ）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn channel_reminders_ask_zoo_everything_before_taking_a_post_grant() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/users"))
+        .respond_with(awaiting_approval())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-1", "channel_id": "general", "granted_by": "alice"
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command("here 水やり 明日 9時", "general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    assert!(store.list_active("alice", 10).await.unwrap().is_empty());
+    assert_eq!(
+        notice_rows(&store).await[0].2,
+        zoobot::reminders::render::DEFERRED_RETRY
+    );
+    server.verify().await;
+}
+
+/// 取り消せなかった投稿許可（503・再承認待ち）は残し、保守が取り消し直す。取り消せた・既に無い（404）ものは、
+/// 取り消し済みの印（`revoked_at`）を付けて取り出さない。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn post_grants_that_could_not_be_revoked_are_retried() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-1"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "error": "down" })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-2"))
+        .respond_with(awaiting_approval())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/apps/v1/post-grants/g-2"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let queued = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT grant_id FROM reminder_grant_revocations WHERE revoked_at IS NULL ORDER BY grant_id",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    };
+    zoobot::reminders::revoke_grants(&app, &store, &["g-1".into(), "g-2".into(), "g-3".into()])
+        .await;
+    assert_eq!(queued().await, ["g-1", "g-2"]);
+    // 同じ許可をもう一度残しても 1 行。
+    store
+        .queue_grant_revocations(&["g-1".into()])
+        .await
+        .unwrap();
+    assert_eq!(queued().await, ["g-1", "g-2"]);
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
+        .await
+        .unwrap();
+    assert!(queued().await.is_empty());
+}
+
+/// 保守（投稿許可の取り消し直し）は発火と別のタスクで動く。取り消しが遅く（1 件 1 秒）たくさん残っていても、
+/// 期限の来たリマインダーはすぐに投稿する（前は保守の後に発火を始めたので、取り消しの分だけ遅れた）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn slow_grant_revocations_do_not_delay_fires() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(r"^/api/apps/v1/post-grants/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "ok": true }))
+                .set_delay(Duration::from_secs(1)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let grants: Vec<String> = (0..20).map(|n| format!("g-{n}")).collect();
+    store.queue_grant_revocations(&grants).await.unwrap();
+    let r = new("alice", past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let started = std::time::Instant::now();
+    let task = tokio::spawn(fire::run(
+        bot.clone(),
+        app.clone(),
+        stop.clone(),
+        connected(),
+    ));
+    while state(&store, r.id).await.as_deref() != Some("posted") {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the fire waited for the grant revocations"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // 取り消しはまだ続いている（20 件 × 1 秒）。止めると、残りは次の保守に回し、すぐに終わる。
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM reminder_grant_revocations WHERE revoked_at IS NULL",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(left > 0);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .expect("the loops stop without waiting for every revocation")
+        .unwrap();
+}
+
+/// App の無効化と再承認の後、Bot は DM から外れ、保存した DM への最初の投稿は 404 になる。`open_dm` は Bot を
+/// 同じ DM に戻して同じチャンネル ID を返す（backend の `standard_apps_test`）。このときも 1 回だけ送り直し、
+/// 自分宛ての発火は元のメッセージ ID で、承認待ちの間に残した知らせ・返事も同じ ID で届ける。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn posts_to_a_restored_bot_dm_are_sent_again_with_the_same_id() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // 保存した DM（`dm-alice`）への次の 1 回だけ 404（Bot が外れている）。開き直すと同じ `dm-alice` が返る。
+    let lose_bot = || async {
+        Mock::given(method("POST"))
+            .and(path("/api/apps/v1/messages"))
+            .and(body_partial_json(json!({ "channel_id": "dm-alice" })))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    };
+    let sent = || async {
+        posts(&server)
+            .await
+            .into_iter()
+            .filter(|p| p["channel_id"] == "dm-alice")
+            .map(|p| p["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    store.set_dm_channel("alice", "dm-alice").await.unwrap();
+
+    // 自分宛ての発火。
+    let r = new("alice", past(5));
+    store.create(&r, &Limits::default()).await.unwrap();
+    store
+        .confirm_due(Timestamp::now(), 10, plain_confirm)
+        .await
+        .unwrap();
+    let message_id: Uuid =
+        sqlx::query_scalar("SELECT message_id FROM reminder_fires WHERE reminder_id = $1")
+            .bind(r.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    lose_bot().await;
+    let fires = store.claim_fires(10).await.unwrap();
+    fire::post(&bot, &app, &fires[0]).await.unwrap();
+    assert_eq!(fire_state(&store, r.id).await, "posted");
+    let ids = sent().await;
+    assert_eq!(ids, vec![message_id.to_string(); 2], "{ids:?}");
+
+    // 承認待ちの間に残した知らせ。
+    store
+        .add_deferred_notice("e-deferred", "alice", "承認されました")
+        .await
+        .unwrap();
+    lose_bot().await;
+    let before = sent().await.len();
+    send_notices(&bot, &app).await;
+    let ids = sent().await;
+    assert_eq!(ids.len(), before + 2, "{ids:?}");
+    assert_eq!(ids[before], ids[before + 1]);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reminder_notices")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the notice was sent, not given up");
+
+    // コマンドの返事。
+    lose_bot().await;
+    let before = sent().await.len();
+    bot.handle(&app, &command("list", "general", Some("Asia/Tokyo")))
+        .await
+        .unwrap();
+    let ids = sent().await;
+    assert_eq!(ids.len(), before + 2, "{ids:?}");
+    assert_eq!(ids[before], ids[before + 1]);
+}
+
+/// チャンネル宛ての作成（投稿許可 `grant`）。
+fn channel_reminder(grant: &str, event: &str) -> zoobot::reminders::store::NewReminder {
+    let mut r = new("alice", future(3600));
+    r.kind = TargetKind::Channel;
+    r.target_user_id = None;
+    r.target_channel_id = Some("general".into());
+    r.post_grant_id = Some(grant.into());
+    r.source_event_id = Some(event.into());
+    r
+}
+
+/// 作れなかった作成の許可の片付け（取り消しに回す）と、遅れてコミットした同じ許可の作成が競合しても、
+/// 採用された許可は取り消さない。どの順でも決定的に確かめる。
+/// - 作成のコミット → 片付けが（コミット前に見た結果で）取り消しに回す → 取り消し直し: 採用済みなので取り消さず、行を消す。
+/// - 片付けが取り消しに回す → 作成のコミット（まだ始めていない取り消しを取りやめる）→ 取り消し直し: 何もしない。
+/// - 取り消しを始めた（`started_at`）→ 作成: 採用しない（作らずに断る）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn adopted_post_grants_are_never_revoked() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(r"^/api/apps/v1/post-grants/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let deletes = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.method.as_str() == "DELETE")
+            .map(|r| r.url.path().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rows = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT grant_id FROM reminder_grant_revocations WHERE revoked_at IS NULL",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    };
+    let limits = Limits::default();
+    let pool = store.pool().clone();
+    let force_queue = |grant: &'static str| {
+        let pool = pool.clone();
+        async move {
+            // 片付けが作成のコミット前に「作られていない」と見た後、そのまま取り消しに回した場面（確認を
+            // 通さずに入れる）。
+            sqlx::query("INSERT INTO reminder_grant_revocations (grant_id) VALUES ($1)")
+                .bind(grant)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1) コミット → 取り消しに回す → 取り消し直し。
+    let (created, _) = store
+        .create_with_grant(&channel_reminder("g-1", "e-1"), &limits)
+        .await
+        .unwrap();
+    assert!(matches!(created, Created::Created { .. }));
+    force_queue("g-1").await;
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
+        .await
+        .unwrap();
+    assert!(deletes().await.is_empty(), "the adopted grant was revoked");
+    assert!(rows().await.is_empty());
+
+    // 2) 取り消しに回す → コミット → 取り消し直し。
+    force_queue("g-2").await;
+    let mut second = channel_reminder("g-2", "e-2");
+    second.target_channel_id = Some("random".into());
+    let (created, _) = store.create_with_grant(&second, &limits).await.unwrap();
+    assert!(matches!(created, Created::Created { .. }));
+    assert!(
+        rows().await.is_empty(),
+        "the adoption cancels the queued revocation"
+    );
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
+        .await
+        .unwrap();
+    assert!(deletes().await.is_empty(), "the adopted grant was revoked");
+
+    // 3) 取り消しを始めた（Zoo に送る直前）→ 作成: 採用しない。
+    assert!(store.begin_grant_revocation("g-3").await.unwrap());
+    let mut third = channel_reminder("g-3", "e-3");
+    third.target_channel_id = Some("other".into());
+    let (created, replaced) = store.create_with_grant(&third, &limits).await.unwrap();
+    assert!(matches!(created, Created::GrantRevoked), "{created:?}");
+    assert_eq!(replaced, None);
+    let adopted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM reminder_grants WHERE grant_id = 'g-3'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(adopted, 0);
+    // 採用されている許可は、取り消しを始めない（削除・退会などの経路も、この確認を通る）。
+    assert!(!store.begin_grant_revocation("g-1").await.unwrap());
+}
+
+/// 作成をコミットした後、返事を記録する前に止まった作成の再送が、App の再承認待ちで止まった。結果の記録は
+/// 無いが作成の記録があるので、承認の後の知らせは作成済みの番号にする（作り直しを案内しない）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn deferred_notices_report_creations_without_a_recorded_reply() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(awaiting_approval())
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    let event = command("me 水やり 明日9時", "dm-alice", Some("Asia/Tokyo"));
+    let mut r = new("alice", future(3600));
+    r.source_event_id = Some(event.id.clone());
+    store.create(&r, &Limits::default()).await.unwrap();
+    bot.handle(&app, &event).await.unwrap();
+    let content: String = sqlx::query_scalar("SELECT content FROM reminder_notices")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(content.contains("#1 は作成済み"), "{content}");
+    assert!(
+        !content.contains(zoobot::reminders::render::DEFERRED_RETRY),
+        "{content}"
+    );
+}
+
+/// 1 日を過ぎた取り消し済みの印は、1 回の保守で残らず消す（1 回の SQL の `REVOCATION_BATCH` 行を超えて
+/// 溜まっていても、前日の分を残さない）。1 日のうちの印は残す（採用を断るため）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn expired_revocation_marks_are_purged_beyond_one_batch() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO reminder_grant_revocations (grant_id, started_at, revoked_at) \
+         SELECT 'old-' || n, now() - interval '2 days', now() - interval '2 days' \
+         FROM generate_series(1, 250) n; \
+         INSERT INTO reminder_grant_revocations (grant_id, started_at, revoked_at) \
+         SELECT 'new-' || n, now(), now() FROM generate_series(1, 3) n",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    zoobot::reminders::retry_grant_revocations(&app, &store, || false)
+        .await
+        .unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT grant_id FROM reminder_grant_revocations ORDER BY grant_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, ["new-1", "new-2", "new-3"]);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
+/// 保守は、保持期間を過ぎた行を 1 回の SQL の上限（`PURGE_BATCH` = 1000 行）を超えて溜まっていても、残りが
+/// 無くなるまで消す（1 回だけでは、10 分に 1000 行を超えて期限が来ると残り続ける）。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn maintenance_purges_expired_rows_beyond_one_batch() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO reminder_operations (event_id, created_at) \
+         SELECT 'old-' || n, now() - interval '40 days' FROM generate_series(1, 2500) n; \
+         INSERT INTO reminder_operations (event_id) VALUES ('recent')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let bot = reminders(store.clone());
+    let stop = zoo_app_sdk::CancellationToken::new();
+    let task = tokio::spawn(fire::run(bot, app, stop.clone(), connected()));
+    let left = || async {
+        sqlx::query_scalar::<_, String>("SELECT event_id FROM reminder_operations")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+    };
+    let started = std::time::Instant::now();
+    while left().await.len() > 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "expired rows were left after the first maintenance: {}",
+            left().await.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(left().await, ["recent"]);
+    stop.cancel();
+    task.await.unwrap();
+}
+
+/// 完了・あきらめた発火・ブロックで未投稿の発火を取り消す文は、そのリマインダーの未投稿の発火だけを読み、
+/// 発火 1 件を引く文（投稿の結果・再試行の予約・あきらめ・投稿先の移動・投稿の直前の確認）は主キーで 1 行だけを読む。
+/// 発火の履歴（主キーの範囲）も、ほかのリマインダーの pending の滞留（`reminder_fires_pending`）も読まない
+/// （準備済み文の個別の計画・汎用の計画の両方）。履歴の長いリマインダーと、停止明けの滞留を置いて確かめる。
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn fire_statements_read_only_what_they_change() {
+    let store = store().await;
+    sqlx::raw_sql(
+        "INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, content, time_zone, next_fire_at) \
+         SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'heavy', n, 'user', 'target', 'x', \
+         'Asia/Tokyo', now() + interval '1 hour' FROM generate_series(1, 20) n; \
+         INSERT INTO reminders (id, creator_id, number, target_kind, target_user_id, content, time_zone, next_fire_at) \
+         SELECT gen_random_uuid(), 'u' || n, 1, 'self', 'u' || n, 'x', 'Asia/Tokyo', now() + interval '1 hour' \
+         FROM generate_series(1, 5000) n; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content, state, finished_at) \
+         SELECT '00000000-0000-0000-0000-000000000001'::uuid, now() - n * interval '1 minute', gen_random_uuid(), 'x', \
+         'posted', now() FROM generate_series(1, 20000) n; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content) \
+         SELECT id, now(), gen_random_uuid(), 'x' FROM reminders; \
+         INSERT INTO reminder_fires (reminder_id, fire_at, message_id, rendered_content) \
+         SELECT '00000000-0000-0000-0000-000000000001'::uuid, now() + n * interval '1 minute', gen_random_uuid(), 'x' \
+         FROM generate_series(1, 3) n; \
+         ANALYZE reminders; ANALYZE reminder_fires;",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut connection = store.pool().acquire().await.unwrap();
+    let statements = [
+        (
+            zoobot::reminders::store::CANCEL_PENDING_FIRES_SQL,
+            "'00000000-0000-0000-0000-000000000001'",
+        ),
+        (
+            zoobot::reminders::store::CANCEL_BLOCKED_FIRES_SQL,
+            "'target', 'heavy'",
+        ),
+    ];
+    for (n, (sql, args)) in statements.iter().enumerate() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PREPARE q{n} AS {sql}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        for mode in ["auto", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let plan: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (COSTS OFF) EXECUTE q{n}({args})"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .join("\n");
+            assert!(
+                plan.contains("reminder_fires_pending_reminder"),
+                "{mode}\n{plan}"
+            );
+            assert!(!plan.contains("reminder_fires_pkey"), "{mode}\n{plan}");
+            assert!(!plan.contains("reminder_fires_pending "), "{mode}\n{plan}");
+            assert!(!plan.contains("Seq Scan"), "{mode}\n{plan}");
+        }
+    }
+    // 発火 1 件を主キーで引く文は、どちらの部分索引も使わず、主キーで 1 行だけを読む（同じリマインダーに未投稿の
+    // 発火が重なっていても、それを全部読まない）。
+    let fire = "'00000000-0000-0000-0000-000000000001', 0";
+    let single = [
+        (zoobot::reminders::store::FIRE_POSTED_SQL, fire.to_owned()),
+        (
+            zoobot::reminders::store::FIRE_RETRY_SQL,
+            format!("{fire}, 'x', 30, false, false"),
+        ),
+        (
+            zoobot::reminders::store::FIRE_FAILED_SQL,
+            format!("{fire}, 'x'"),
+        ),
+        (
+            zoobot::reminders::store::MOVE_FIRE_SQL,
+            format!("{fire}, 'c', '00000000-0000-0000-0000-0000000000ff'"),
+        ),
+        (
+            zoobot::reminders::store::SKIP_BEFORE_POST_SQL,
+            format!("{fire}, 'target', 'heavy'"),
+        ),
+    ];
+    for (n, (sql, args)) in single.iter().enumerate() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PREPARE s{n} AS {sql}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        for mode in ["auto", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let plan: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (COSTS OFF) EXECUTE s{n}({args})"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .join("\n");
+            assert!(plan.contains("reminder_fires_pkey"), "{mode}\n{plan}");
+            assert!(!plan.contains("reminder_fires_pending"), "{mode}\n{plan}");
+            assert!(
+                !plan.contains("Seq Scan on reminder_fires"),
+                "{mode}\n{plan}"
+            );
+        }
+    }
 }

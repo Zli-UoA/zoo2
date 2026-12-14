@@ -2,7 +2,7 @@
 
 zoobot は、Zoo の標準 App として動く外部 App です。Zoo 本体（backend）には組み込まず、[App・Bot 基盤](../../docs/apps.md) の WebSocket 配信と App API を、Rust の SDK（[`crates/zoo-app-sdk`](../../crates/zoo-app-sdk/README.md)）で使います。
 
-Zoo に接続してイベントを受け、ログとメトリクスに記録して ACK します。機能は [リマインダー（`/remind`）](docs/reminders.md) です。ヘルプなどの機能は、後続の PR で足します。標準 App としての登録（seed・`system_key`）も後続の PR で行うので、いまは管理者が通常の App として作って承認し、トークンを発行します。
+Zoo に接続してイベントを受け、ログとメトリクスに記録して ACK します。機能は [リマインダー（`/remind`）](docs/reminders.md) です。ヘルプ（`/zoobot`）などの機能は、後続の PR（PR9）で足します。manifest の `commands` には、実装したコマンド（今は `remind` だけ）を載せます。実装していないコマンドを載せると、`/` の補完に出て、実行しても何も返らないためです。コマンドを足すときは、zoobot の実装と同じ PR で manifest を変えるマイグレーションを足します（再承認が要ります）。標準 App としての登録は、マイグレーション `20261213020000_zoobot_standard_app` が行います（`system_key = zoobot`、Bot のユーザー名 `zoobot`、承認待ち。[App・Bot 基盤の「標準 App」](../../docs/apps.md#標準-app)）。管理者が承認し、トークンを発行します。
 
 ## 構成
 
@@ -73,8 +73,8 @@ zoobot のイメージは `ghcr.io/zli-uoa/zoo2-zoobot` です。Publish images�
 
 App の準備（Zoo の管理画面で行う）:
 
-1. 管理者が App を作る。manifest は `{"scopes": ["messages:read"], "events": ["message.created"], "transport": "websocket"}` から始め、機能を足す PR で広げる（manifest の変更は再承認が要り、再承認で資格情報は失効する。下の「資格情報が失効したとき」）。
-2. 審査に出して承認し、「トークンを発行」で access と refresh を受け取る（この画面でしか見られない）。
+1. App はマイグレーションが承認待ちで作る（manifest も同じマイグレーションが決め、管理画面からは変えられない。変えるときはマイグレーションで行い、再承認する）。
+2. 管理者が App 管理画面で承認し、「トークンを発行」で access と refresh を受け取る（この画面でしか見られない）。
 3. zoo2-infra の Secret に入れ、Flux で反映する。`/healthz` が `connected` になれば、Zoo への接続は完了。
 4. zoobot に投稿を受けさせるチャンネルで、App 詳細を開いて「このチャンネルに追加」する（[App・Bot 基盤](../../docs/apps.md)。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が要る）。Bot が参加していないチャンネルの `message.created` は配信されないので、接続できていても何も届かない。
 5. そのチャンネルに人が投稿し、zoobot のログに `zoobot received an event` が出て、`zoobot_events_total{result="acked"}` が増えることを確かめたら完了。
@@ -97,8 +97,9 @@ App の準備（Zoo の管理画面で行う）:
 | `no_credentials` | DB にも bootstrap にも資格情報が無い | トークンを発行して Secret に入れ、起動し直す |
 | `connected` | 接続してイベントを受けている | — |
 | `reconnecting` | 切断され、接続し直している（1 秒から倍にして最大 60 秒） | 長く続くなら Zoo の backend と NetworkPolicy を確かめる |
-| `credentials_invalid` | Zoo が資格情報を拒んだ | 下の「資格情報が失効したとき」 |
-| `app_disabled` | App が無効化されている（403） | 管理者が有効にする。5 分ごとに確かめ直す |
+| `credentials_invalid` | Zoo が資格情報を拒んだ（401。App の無効化も資格情報を失効させるので、ここになる） | 下の「資格情報が失効したとき」 |
+| `awaiting_approval` | App が再承認を待っている（403 `APP_PENDING_APPROVAL`）。資格情報は有効なまま残す | 管理者が承認する。5 分ごとに確かめ直し、承認の後は同じ資格情報で接続し直す（bootstrap の差し替えは要らない） |
+| `app_disabled` | Zoo が 403 で断った（承認待ち以外。scope が足りないなど） | ログを確かめ、管理者が直す。5 分ごとに確かめ直す |
 | `storage_error` | zoobot の DB に、待っても直らない問題がある（適用済みのマイグレーションの checksum の不一致、`ZOOBOT_TOKEN_ENCRYPTION_KEY` の変更で資格情報を復号できない） | ログを確かめる。checksum の不一致は、編集した適用済みのマイグレーションを元に戻す（直すときは新しいファイルを足す）。復号の失敗は下の「鍵を変えるとき」。直るまで、状態を変えずに最大 60 秒の間隔で試し直す |
 | `stopping` | 停止中 | — |
 
@@ -123,14 +124,15 @@ App の準備（Zoo の管理画面で行う）:
 | `zoobot_credential_checks_total{result}` | 定期確認（`ok`・`unauthorized`・`forbidden`・`error`） |
 | `zoobot_reminder_commands_total{command}` | `/remind` の実行（`help`・`list`・`done`・`snooze`・`delete`・`tz`・`block`・`unblock`・`create_self`・`create_channel`・`create_user`） |
 | `zoobot_reminder_confirmed_total` | 期限を確定して発火の記録を作った回数 |
-| `zoobot_reminder_fires_total{result}` | 発火の投稿（`posted`・`retry`・`failed`） |
+| `zoobot_reminder_fires_total{result}` | 発火の投稿（`posted`・`retry`・`failed`・`paused`（App の再承認待ち。試行の回数に数えず、承認の後に送る）・`cancelled`） |
+| `zoobot_reminder_deferred_total` | App の再承認待ちで続けられなかった操作（イベントを ACK し、承認の後に操作した人へ Bot DM で知らせる。[リマインダー](docs/reminders.md)） |
 | `zoobot_reminder_fire_delay_seconds` | 発火の予定の時刻から投稿できるまでの時間（ヒストグラム） |
 | `zoobot_build_info{version}` | 版 |
 
 アラートの例（zoo2-infra の PrometheusRule に置く）:
 
 - 停止: `zoobot_socket_connected == 0 and on() zoobot_state{state="disabled"} == 0` が 10 分続く、または `up{job="zoobot"} == 0`（接続の設定が無い `disabled` は、意図して接続していないので除く）。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
-- 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
+- 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|awaiting_approval|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
 - 更新トークンの残り: `(zoobot_credential_refresh_expires_timestamp_seconds > 0) - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。資格情報が無いとき（`disabled`・`no_credentials`）は値が 0 なので、`> 0` で判定から外す（資格情報が無いことは上の「資格情報・保存先」で検知する）。
 - ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。
 
@@ -140,7 +142,7 @@ App の準備（Zoo の管理画面で行う）:
 
 ### 資格情報が失効したとき
 
-App の無効化・再承認（manifest の変更）、更新トークンの期限（30 日）切れ、zoobot の外での更新トークンの使用では、Zoo が資格情報を拒みます。zoobot は DB に「拒否」を記録し（`rejected_at`）、`credentials_invalid` で待ちます（以後、同じ更新トークンを Zoo に送りません）。
+App の無効化、scope を狭める再承認、更新トークンの期限（30 日）切れ、zoobot の外での更新トークンの使用では、Zoo が資格情報を拒みます（401）。zoobot は DB に「拒否」を記録し（`rejected_at`）、`credentials_invalid` で待ちます（以後、同じ更新トークンを Zoo に送りません）。
 
 1. 管理者が App の「トークンを発行」で新しいトークンを作る。
 2. zoo2-infra の `zoobot` Secret の bootstrap の 2 つを差し替え、Flux で反映し、Pod を起動し直す（Secret の変更だけでは Pod は起動し直さないので、Deployment の注釈を変えるなど、zoo2-infra の手順に従う）。
@@ -148,7 +150,7 @@ App の無効化・再承認（manifest の変更）、更新トークンの期�
 
 更新トークンを Zoo で交換した直後に DB への保存が失敗した場合（DB の障害）は、別の接続で数回やり直し、それでも保存できなければ、新しい資格情報をメモリで使い続けます（`zoobot_credentials_unsaved` が 1）。保存は 30 秒ごと・次の更新の前・次の接続の前にやり直し、DB の行が交換に使った資格情報のままなら上書きします（その間に別のプロセスが使用済みの更新トークンを送って `rejected_at` を記録していても上書きします）。DB に保存できないまま Zoo がメモリの更新トークンを拒んだ（App の無効化など）ときは、以後その更新トークンを送らずに `credentials_invalid` で待ち、DB が直ったら拒否（`rejected_at`）を記録します。保存できないまま zoobot のプロセスが止まると、メモリの資格情報は失われ、上の手順が要ります。停止（SIGTERM）を受けると、以後は Zoo での交換を始めません（行ロックを待っていた更新も、ロックが外れた後に交換せずに終わります）。停止の前に交換が始まっていれば、停止の期限（`ZOOBOT_SHUTDOWN_GRACE_SECONDS`。ACK の待ちと共有）のうちは、新しい資格情報を保存し終えるまで待ちます。保存できていない資格情報が残っていれば、止まる前にもう一度保存を試します。DB に保存済みの更新トークンを Zoo が拒み、拒否の記録だけが失敗したときも、拒否をメモリに残して同じ更新トークンを送り直さず、DB が直ったら記録します。
 
-**標準 App の再承認（後続の PR）との関係**: 後続の PR で、`system_key` の標準 App は、scope を狭めない再承認では資格情報を失効させないようにします。ただし再承認の待ち（`pending`）の間は、更新（`POST /api/apps/oauth/token`）が 401 になります（`backend/src/apps/oauth.rs` の更新は `a.status='installed'` の App だけを対象にする）。この 401 では更新トークンは使用済みにならず、承認の後なら使えるままですが、zoobot は 401 を「拒否」として `rejected_at` を記録し、以後その更新トークンを送らずに `credentials_invalid` で待ちます。manifest を変えるときは、`pending` の間にアクセストークンの期限（1 時間）が切れて更新が起きると、承認の後に新しいトークンを発行して bootstrap を差し替える手順が要ります（承認が期限より前に終われば、更新は起きず影響しません）。
+**標準 App の再承認との関係**: `system_key` の標準 App は、scope を狭めない再承認では資格情報を失効させません（[標準 App](../../docs/apps.md#標準-app)）。再承認の待ち（`pending`）の間、Zoo は期限内のアクセストークンと使用済みでない更新トークンに 403 `APP_PENDING_APPROVAL` を返し、更新トークンを使用済みにしません。zoobot はこれを拒否として扱わず（`rejected_at` を記録しない）、`awaiting_approval` で 5 分ごとに確かめ直します。期限の切れたアクセストークンは 401 になりますが、続く更新が 403 `APP_PENDING_APPROVAL` になるので同じ扱いです。承認の後は、同じ資格情報（必要なら同じ更新トークンで更新）で接続し直し、bootstrap の差し替えは要りません。scope を狭める再承認と無効化は資格情報を失効させるので、401 になり、上の手順が要ります。
 
 ### 鍵を変えるとき
 

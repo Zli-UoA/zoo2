@@ -35,6 +35,8 @@ export type AppInstallation = {
   transport: string | null;
   event_url: string | null;
   endpoint_verified_at: string | null;
+  /** App API requests allowed per minute for this installation, set at approval. */
+  rate_limit_per_minute?: number;
 };
 
 export type AppDetail = {
@@ -49,6 +51,11 @@ export type AppDetail = {
   updated_at: string;
   /** The bot user's current username, read with the rest of the detail. */
   bot_username?: string | null;
+  /**
+   * Set for standard apps that ship with Zoo (for example `zoobot`). Zoo manages their configuration, so they
+   * cannot be edited or deleted here; administrators approve and disable them (docs/apps.md).
+   */
+  system_key?: string | null;
   manifest: Partial<AppManifest>;
   installation?: AppInstallation | null;
 };

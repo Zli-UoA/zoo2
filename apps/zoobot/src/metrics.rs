@@ -28,6 +28,7 @@ pub struct Metrics {
     pub reminder_confirmed: IntCounter,
     pub reminder_fires: IntCounterVec,
     pub reminder_fire_delay: Histogram,
+    pub reminder_deferred: IntCounter,
 }
 
 impl Default for Metrics {
@@ -55,7 +56,7 @@ impl Metrics {
         let state = IntGaugeVec::new(
             Opts::new(
                 "zoobot_state",
-                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・app_disabled・storage_error は人の対応が要る",
+                "いまの状態（該当する state だけ 1）。disabled・no_credentials・credentials_invalid・awaiting_approval・app_disabled・storage_error は人の対応が要る",
             ),
             &["state"],
         )
@@ -169,7 +170,7 @@ impl Metrics {
         let reminder_fires = IntCounterVec::new(
             Opts::new(
                 "zoobot_reminder_fires_total",
-                "発火の投稿（result=posted は投稿した、retry は時間をおいて試し直す、failed はあきらめた）",
+                "発火の投稿（result=posted は投稿した、retry は時間をおいて試し直す、failed はあきらめた、paused は App の再承認待ちで数えずに持ち越した、cancelled は投稿の前に止めた）",
             ),
             &["result"],
         )
@@ -186,6 +187,12 @@ impl Metrics {
         )
         .unwrap();
         register(Box::new(reminder_fire_delay.clone()));
+        let reminder_deferred = IntCounter::new(
+            "zoobot_reminder_deferred_total",
+            "App の再承認待ちで続けられなかった操作（ACK して、承認の後に操作した人へ Bot DM で知らせる）",
+        )
+        .unwrap();
+        register(Box::new(reminder_deferred.clone()));
 
         Self {
             registry,
@@ -207,6 +214,7 @@ impl Metrics {
             reminder_confirmed,
             reminder_fires,
             reminder_fire_delay,
+            reminder_deferred,
         }
     }
 

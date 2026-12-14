@@ -16,7 +16,7 @@ import type { CommandSuggestion } from "./composerSuggestions";
 import type { UploadedAttachment } from "../../../lib/api/attachments";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import type { AttachmentRow } from "../../../lib/electric/types";
-import { groupReactions, type ReactionGroup } from "../../../lib/emoji/reactions";
+import { displayReactionGroups, type ReactionGroup } from "../../../lib/emoji/reactions";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { Button } from "../../ui/button";
 import type { ThreadParticipant } from "../../../hooks/useThreadMembership";
@@ -276,6 +276,10 @@ export function ThreadPane({
   // 親と同じ投稿者でも、最初の返信から新しいまとまりを始める。
   const firstReplyId = replies[0]?.id;
   const items = useMessageItems(messages, firstReplyId);
+  const displayReactions = useMemo(
+    () => displayReactionGroups([root, ...replies], currentUserId),
+    [root, replies, currentUserId],
+  );
   const paneRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // チャンネルと同様、参加してから返信する。返信がまだないメッセージも同じで、最初の返信の前に参加する
@@ -657,9 +661,7 @@ export function ThreadPane({
                   }
                   reactions={
                     message.display_data
-                      ? (groupReactions(message.display_data.reactions, currentUserId).get(
-                          message.id,
-                        ) ?? [])
+                      ? (displayReactions.get(message.id) ?? [])
                       : (reactions.get(message.id) ?? [])
                   }
                   attachments={files}

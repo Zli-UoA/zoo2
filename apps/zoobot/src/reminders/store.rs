@@ -10,11 +10,28 @@ use uuid::Uuid;
 
 use super::model::{StoredRule, TargetKind, fire_message_id};
 
+/// 1 つのリマインダーの未投稿の発火を取り消す（完了・あきらめた発火）。部分索引 `reminder_fires_pending_reminder`
+/// で、そのリマインダーの未投稿の発火だけを読む（発火の履歴・pending の滞留によらない）。
+pub const CANCEL_PENDING_FIRES_SQL: &str = "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), \
+     last_error = 'completed' WHERE reminder_id = $1 AND (state = 'pending') IS TRUE";
+
+/// ブロックで、その作成者からその人宛ての未投稿の発火を取り消す。`reminders_target_user` で対象のリマインダーを引き、
+/// それぞれの未投稿の発火を `reminder_fires_pending_reminder` で引く（発火の履歴によらない）。
+pub const CANCEL_BLOCKED_FIRES_SQL: &str = "UPDATE reminder_fires f SET state = 'cancelled', finished_at = now(), \
+     last_error = 'blocked' FROM reminders r WHERE r.target_user_id = $1 AND r.creator_id = $2 \
+     AND r.target_kind = 'user' AND f.reminder_id = r.id AND (f.state = 'pending') IS TRUE";
+
 /// `$n`（マイクロ秒の整数）を timestamptz にする式。
-// 主キー（`reminder_id`・`fire_at`）で引く文の `state` の条件は `(state = 'pending') IS TRUE` と書く（NOT NULL の列なので
-// 意味は `state = 'pending'` と同じ）。`state = 'pending'` のままだと、統計によっては pending の部分索引
-// （`reminder_fires_pending`）を全部読んで主キーを絞る計画を選ぶ（準備済み文の汎用計画でも起きる）。この形は部分索引の
-// 条件に当たらないので、使える索引が主キーだけになり、pending の滞留の量によらず 1 行（またはその行の発火）を引く。
+// `reminder_fires` の `state` の条件は、使わせたい索引に合わせて書き分ける（`state` は NOT NULL なので、どれも意味は
+// `state = 'pending'` と同じ）。プランナーは、文の条件が部分索引の条件を暗示するときだけ、その部分索引を使う。
+// - `state = 'pending'`: 部分索引 `reminder_fires_pending (next_attempt_at)` を暗示する。取り出し・次の時刻だけで使う。
+//   主キーで引く文に付けると、統計によっては滞留の全部を読んで主キーを絞る計画になる（準備済み文の汎用計画でも起きる）。
+// - `(state = 'pending') IS TRUE`: 部分索引 `reminder_fires_pending_reminder (reminder_id)` だけを暗示する。1 つの
+//   リマインダーの未投稿の発火をまとめて引く文（完了・あきらめた発火・ブロック）で使い、そのリマインダーの未投稿の
+//   発火だけを読む（主キーの範囲だと発火の履歴を全部読み、`state = 'pending'` だと滞留を読む計画を選びうる）。
+// - `(state = 'pending') IS NOT FALSE`: どちらの部分索引も暗示しないので、使える索引が主キーだけになる。発火 1 件を
+//   `(reminder_id, fire_at)` で引く文（[`one_pending!`]）で使い、1 行だけを読む（`IS TRUE` だと汎用計画が
+//   `reminder_fires_pending_reminder` を選び、そのリマインダーの未投稿の発火を全部読んでいた）。
 macro_rules! ts {
     ($p:literal) => {
         concat!(
@@ -30,6 +47,53 @@ macro_rules! us {
         concat!("(extract(epoch FROM ", $c, ") * 1000000)::int8")
     };
 }
+
+/// 発火 1 件（主キー `(reminder_id, fire_at)`）を引く文の `state` の条件。[`CANCEL_PENDING_FIRES_SQL`] の上のコメント。
+macro_rules! one_pending {
+    () => {
+        "reminder_id = $1 AND (state = 'pending') IS NOT FALSE AND fire_at = "
+    };
+}
+
+/// 投稿できた発火を `posted` にする。
+pub const FIRE_POSTED_SQL: &str = concat!(
+    "UPDATE reminder_fires SET state = 'posted', attempts = attempts + 1, finished_at = now(), last_error = NULL WHERE ",
+    one_pending!(),
+    ts!("$2")
+);
+/// 再試行を予約する（本文が届いていれば `body_posted_at`、答えを読めなかったなら `maybe_posted` も記録する）。
+pub const FIRE_RETRY_SQL: &str = concat!(
+    "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), ",
+    "last_error = $3, body_posted_at = coalesce(body_posted_at, CASE WHEN $5 THEN now() END), ",
+    "maybe_posted = maybe_posted OR $6 WHERE ",
+    one_pending!(),
+    ts!("$2")
+);
+/// 発火をあきらめて `failed` にする。
+pub const FIRE_FAILED_SQL: &str = concat!(
+    "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 WHERE ",
+    one_pending!(),
+    ts!("$2")
+);
+/// 開き直した DM に、発火の投稿先とメッセージ ID を移す。
+pub const MOVE_FIRE_SQL: &str = concat!(
+    "UPDATE reminder_fires SET channel_id = $3, message_id = $4 WHERE ",
+    one_pending!(),
+    ts!("$2")
+);
+/// 投稿の直前に、ブロックされていれば取り消し、まだ `pending` かを答える。同じ文の中では、外側の SELECT は更新の
+/// 前の行を見る（取り消したものは c で分かる）。
+pub const SKIP_BEFORE_POST_SQL: &str = concat!(
+    "WITH c AS (UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'blocked' ",
+    "WHERE $3::text IS NOT NULL AND ",
+    one_pending!(),
+    ts!("$2"),
+    " AND EXISTS (SELECT 1 FROM reminder_blocks WHERE user_id = $3 AND blocked_user_id = $4) RETURNING 1) ",
+    "SELECT EXISTS (SELECT 1 FROM c) OR NOT EXISTS (SELECT 1 FROM reminder_fires WHERE ",
+    one_pending!(),
+    ts!("$2"),
+    ")"
+);
 
 /// 上限（スパム防止）。既定値は docs/reminders.md の「上限」。
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +133,8 @@ pub const PURGE_BATCH: i64 = 1000;
 pub const MAX_ATTEMPTS: i32 = 10;
 /// 投稿中の発火のリース（この間は別の処理が取らない。プロセスが止まったら、過ぎた後に再試行する）。
 pub const LEASE_SECONDS: i64 = 120;
+/// 保守の 1 回で取り消し直す投稿許可の数（10 分ごと）。
+pub const REVOCATION_BATCH: i64 = 100;
 
 #[derive(Debug, Clone)]
 pub struct NewReminder {
@@ -105,6 +171,9 @@ pub enum Created {
     UserTargetLimit,
     ReceivedLimit,
     Blocked,
+    /// このイベントで取った投稿許可の取り消しが始まっていた（作れなかった作成の許可を片付けた後に、遅れて
+    /// 作成が届いたなど）。取り消した許可は使えないので作らない。
+    GrantRevoked,
 }
 
 /// スヌーズの結果。
@@ -230,6 +299,11 @@ pub struct Notice {
     pub attempts: i32,
 }
 
+/// 再承認待ちで続けられなかった操作の知らせの ID の元（イベント ID から決める。再送でも 1 つ）。
+pub fn deferred_notice_id(event_id: &str) -> Uuid {
+    super::model::deferred_notice_id(event_id)
+}
+
 /// 発火の失敗の通知の ID の元（発火のメッセージ ID から決める）。
 pub fn notice_id(fire_message_id: Uuid) -> Uuid {
     Uuid::new_v5(&fire_message_id, b"failure")
@@ -248,6 +322,8 @@ pub struct Purged {
     pub fires: u64,
     /// 使われなくなった投稿許可（取り消す）。
     pub orphan_grants: Vec<String>,
+    /// どれかの表で `batch` 行を消した（まだ残っているかもしれない）。
+    pub more: bool,
 }
 
 #[derive(Clone)]
@@ -444,6 +520,28 @@ impl ReminderStore {
                 Some(_) => return Ok((Created::ReceivedLimit, None)),
             }
         }
+        // 採用する許可の取り消しが始まっていないか（許可ごとの lock の下で、取り消しの開始と直列にする）。
+        // 始まっていれば採用しない。まだ始めていない取り消し（作れなかった作成の許可の片付け）は取りやめる。
+        if let (TargetKind::Channel, Some(grant)) = (new.kind, &new.post_grant_id) {
+            Self::lock_grant(&mut tx, grant).await?;
+            let revoking: Option<bool> = sqlx::query_scalar(
+                "SELECT started_at IS NOT NULL OR revoked_at IS NOT NULL \
+                 FROM reminder_grant_revocations WHERE grant_id = $1",
+            )
+            .bind(grant)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match revoking {
+                Some(true) => return Ok((Created::GrantRevoked, None)),
+                Some(false) => {
+                    sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = $1")
+                        .bind(grant)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                None => {}
+            }
+        }
         // 番号は作成者ごとに最後に発行したものの次（削除した番号を使い回さない）。記録が無い・古い
         // ときのために、残っている行の最大とも比べる（どちらも 1 行の索引検索）。
         let number: i32 = sqlx::query_scalar(
@@ -561,13 +659,10 @@ impl ReminderStore {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(CANCEL_PENDING_FIRES_SQL)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
@@ -878,15 +973,11 @@ impl ReminderStore {
         .execute(&mut *tx)
         .await?;
         // 確定済みで未投稿の発火（再試行待ちを含む。1 回だけのものは確定で完了になっている）も取り消す。
-        sqlx::query(
-            "UPDATE reminder_fires f SET state = 'cancelled', finished_at = now(), last_error = 'blocked' \
-             FROM reminders r WHERE r.target_user_id = $1 AND r.creator_id = $2 AND r.target_kind = 'user' \
-             AND f.reminder_id = r.id AND f.state = 'pending'",
-        )
-        .bind(user)
-        .bind(blocked)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(CANCEL_BLOCKED_FIRES_SQL)
+            .bind(user)
+            .bind(blocked)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -943,11 +1034,17 @@ impl ReminderStore {
             .bind(user)
             .execute(&mut *tx)
             .await?;
+        // 再承認待ちで残した知らせ（リマインダーに結び付かない）。索引 reminder_notices_deferred。
+        sqlx::query("DELETE FROM reminder_notices WHERE creator_id = $1 AND reminder_id IS NULL")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(grants)
     }
 
-    /// 保持期間（30 日）を過ぎた完了済みのリマインダーと、終わった発火の記録を、それぞれ最大 `batch` 行消す。
+    /// 保持期間を過ぎた完了済みのリマインダー・終わった発火の記録・作成の記録・操作の記録を、それぞれ最大
+    /// `batch` 行消す（1 回の SQL の上限。残っていれば `more`。呼び出し側が繰り返す）。
     pub async fn purge_expired(&self, batch: i64) -> Result<Purged, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(
@@ -990,28 +1087,32 @@ impl ReminderStore {
         .rows_affected();
         // 作成の記録は、作成の頻度（直近 1 日）と、作成イベントの再送の判定に使う。Zoo は未 ACK の配信を
         // 作成から 30 日残し、管理者の手動の再送はその時点から 24 時間有効にするので、その間（31 日）は残す。
-        sqlx::query(
+        let creations = sqlx::query(
             "DELETE FROM reminder_creations WHERE reminder_id = ANY(ARRAY(SELECT reminder_id FROM reminder_creations \
              WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)
         .bind(CREATION_RECORD_DAYS)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         // 処理済みの操作も、作成の記録と同じ期間（手動の再送が届きうる 31 日）残す。
-        sqlx::query(
+        let operations = sqlx::query(
             "DELETE FROM reminder_operations WHERE event_id = ANY(ARRAY(SELECT event_id FROM reminder_operations \
              WHERE created_at < now() - make_interval(days => $2) ORDER BY created_at LIMIT $1))",
         )
         .bind(batch)
         .bind(CREATION_RECORD_DAYS)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         tx.commit().await?;
+        let full = batch as u64;
         Ok(Purged {
             reminders: rows.len() as u64,
             fires,
             orphan_grants,
+            more: [rows.len() as u64, fires, creations, operations].contains(&full),
         })
     }
 
@@ -1163,16 +1264,13 @@ impl ReminderStore {
         channel: &str,
         message_id: Uuid,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(concat!(
-            "UPDATE reminder_fires SET channel_id = $3, message_id = $4 WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
-            ts!("$2")
-        ))
-        .bind(fire.reminder_id)
-        .bind(fire.fire_at_us)
-        .bind(channel)
-        .bind(message_id)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(MOVE_FIRE_SQL)
+            .bind(fire.reminder_id)
+            .bind(fire.fire_at_us)
+            .bind(channel)
+            .bind(message_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -1198,23 +1296,13 @@ impl ReminderStore {
             TargetKind::User => fire.target_user_id.as_deref(),
             _ => None,
         };
-        sqlx::query_scalar(concat!(
-            "WITH c AS (UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'blocked' ",
-            "WHERE $3::text IS NOT NULL AND reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
-            ts!("$2"),
-            " AND EXISTS (SELECT 1 FROM reminder_blocks WHERE user_id = $3 AND blocked_user_id = $4) RETURNING 1) ",
-            // 同じ文の中では、外側の SELECT は更新の前の行を見る（取り消したものは c で分かる）。
-            "SELECT EXISTS (SELECT 1 FROM c) OR NOT EXISTS (SELECT 1 FROM reminder_fires WHERE reminder_id = $1 ",
-            "AND (state = 'pending') IS TRUE AND fire_at = ",
-            ts!("$2"),
-            ")"
-        ))
-        .bind(fire.reminder_id)
-        .bind(fire.fire_at_us)
-        .bind(target)
-        .bind(&fire.creator_id)
-        .fetch_one(&self.pool)
-        .await
+        sqlx::query_scalar(SKIP_BEFORE_POST_SQL)
+            .bind(fire.reminder_id)
+            .bind(fire.fire_at_us)
+            .bind(target)
+            .bind(&fire.creator_id)
+            .fetch_one(&self.pool)
+            .await
     }
 
     /// 作成者×チャンネルの、いまの投稿許可（取り出した後に差し替わったかを確かめる）。
@@ -1233,15 +1321,11 @@ impl ReminderStore {
     }
 
     pub async fn fire_posted(&self, fire: &Fire) -> Result<(), sqlx::Error> {
-        sqlx::query(concat!(
-            "UPDATE reminder_fires SET state = 'posted', attempts = attempts + 1, finished_at = now(), last_error = NULL \
-             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
-            ts!("$2")
-        ))
-        .bind(fire.reminder_id)
-        .bind(fire.fire_at_us)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(FIRE_POSTED_SQL)
+            .bind(fire.reminder_id)
+            .bind(fire.fire_at_us)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -1262,35 +1346,26 @@ impl ReminderStore {
         let error: String = error.chars().take(200).collect();
         let give_up = retry_in.is_none() || fire.attempts + 1 >= MAX_ATTEMPTS;
         if !give_up {
-            sqlx::query(concat!(
-                "UPDATE reminder_fires SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $4::int), last_error = $3, \
-                 body_posted_at = coalesce(body_posted_at, CASE WHEN $5 THEN now() END), maybe_posted = maybe_posted OR $6 \
-                 WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
-                ts!("$2")
-            ))
-            .bind(fire.reminder_id)
-            .bind(fire.fire_at_us)
-            .bind(&error)
-            .bind(retry_in.unwrap_or(60) as i32)
-            .bind(body_posted)
-            .bind(maybe_posted)
-            .execute(&self.pool)
-            .await?;
+            sqlx::query(FIRE_RETRY_SQL)
+                .bind(fire.reminder_id)
+                .bind(fire.fire_at_us)
+                .bind(&error)
+                .bind(retry_in.unwrap_or(60) as i32)
+                .bind(body_posted)
+                .bind(maybe_posted)
+                .execute(&self.pool)
+                .await?;
             return Ok(false);
         }
         // あきらめる: 発火を failed にし、チャンネル宛てはリマインダーを止め、作成者への通知を未送信として
         // 残す。すべて同じトランザクションで確定する（通知の前に止まっても、通知を取りこぼさない）。
         let mut tx = self.pool.begin().await?;
-        let failed = sqlx::query(concat!(
-            "UPDATE reminder_fires SET state = 'failed', attempts = attempts + 1, finished_at = now(), last_error = $3 \
-             WHERE reminder_id = $1 AND (state = 'pending') IS TRUE AND fire_at = ",
-            ts!("$2")
-        ))
-        .bind(fire.reminder_id)
-        .bind(fire.fire_at_us)
-        .bind(&error)
-        .execute(&mut *tx)
-        .await?;
+        let failed = sqlx::query(FIRE_FAILED_SQL)
+            .bind(fire.reminder_id)
+            .bind(fire.fire_at_us)
+            .bind(&error)
+            .execute(&mut *tx)
+            .await?;
         if failed.rows_affected() == 1 {
             if fire.kind == TargetKind::Channel {
                 sqlx::query(
@@ -1300,13 +1375,10 @@ impl ReminderStore {
                 .bind(fire.reminder_id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
-                    "UPDATE reminder_fires SET state = 'cancelled', finished_at = now(), last_error = 'completed' \
-                     WHERE reminder_id = $1 AND (state = 'pending') IS TRUE",
-                )
-                .bind(fire.reminder_id)
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query(CANCEL_PENDING_FIRES_SQL)
+                    .bind(fire.reminder_id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             if let Some(content) = notice {
                 sqlx::query(
@@ -1323,6 +1395,134 @@ impl ReminderStore {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// 後で取り消すために残す（まだ始めない。同じ許可は 1 行）。作れなかった作成の許可の片付けで使う。
+    /// 採用されている（作成者×チャンネルの許可になっている）許可は残さない。この後に採用されたら、採用する
+    /// 作成が行を消す（[`Self::create_with_grant`]）。
+    pub async fn queue_grant_revocations(&self, grants: &[String]) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO reminder_grant_revocations (grant_id) SELECT g FROM unnest($1::text[]) g \
+             WHERE NOT EXISTS (SELECT 1 FROM reminder_grants WHERE grant_id = g) \
+             ON CONFLICT (grant_id) DO NOTHING",
+        )
+        .bind(grants)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 許可の取り消しを始める（Zoo に DELETE を送る直前に呼ぶ）。許可ごとの advisory lock の下で、採用されて
+    /// いない（`reminder_grants` に無い）ことを確かめ、`started_at` を書く。この後に同じ許可を採用しようとした
+    /// 作成は、行を見て断る（取り消した許可を採用しない）。採用されていれば、残した行を消して false（取り消さない）。
+    /// 取り消し済みの行があっても false。
+    pub async fn begin_grant_revocation(&self, grant: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        Self::lock_grant(&mut tx, grant).await?;
+        let adopted: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM reminder_grants WHERE grant_id = $1)")
+                .bind(grant)
+                .fetch_one(&mut *tx)
+                .await?;
+        let begun = if adopted {
+            sqlx::query("DELETE FROM reminder_grant_revocations WHERE grant_id = $1")
+                .bind(grant)
+                .execute(&mut *tx)
+                .await?;
+            false
+        } else {
+            sqlx::query(
+                "INSERT INTO reminder_grant_revocations (grant_id, started_at) VALUES ($1, now()) \
+                 ON CONFLICT (grant_id) DO UPDATE SET started_at = now() \
+                 WHERE reminder_grant_revocations.revoked_at IS NULL RETURNING 1",
+            )
+            .bind(grant)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some()
+        };
+        tx.commit().await?;
+        Ok(begun)
+    }
+
+    /// 許可ごとの advisory lock（取り消しの開始と、作成での採用を直列にする）。
+    async fn lock_grant(
+        tx: &mut Transaction<'_, Postgres>,
+        grant: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('zoobot:grant:' || $1, 0))")
+            .bind(grant)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    /// 1 日（採用を断る印の期間）を過ぎた取り消し済みの行を、古い順に `batch` 行まで消す（索引
+    /// reminder_grant_revocations_revoked の範囲）。消した行数を返す（`batch` なら、まだ残っている）。
+    pub async fn purge_revoked_grant_marks(&self, batch: i64) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query(
+            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
+             FROM reminder_grant_revocations WHERE revoked_at < now() - interval '1 day' \
+             ORDER BY revoked_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
+
+    /// 取り消し直す許可（取り消し済みを除く）を古い順に `batch` 件。許可の期限（400 日）を過ぎた行は Zoo が
+    /// 失効させるので、先に消す（索引 reminder_grant_revocations_created の範囲。取り出しは _pending）。
+    pub async fn claim_grant_revocations(&self, batch: i64) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query(
+            "DELETE FROM reminder_grant_revocations WHERE grant_id = ANY(ARRAY(SELECT grant_id \
+             FROM reminder_grant_revocations WHERE created_at < now() - interval '400 days' \
+             ORDER BY created_at LIMIT $1))",
+        )
+        .bind(batch)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query_scalar(
+            "SELECT grant_id FROM reminder_grant_revocations WHERE revoked_at IS NULL \
+             ORDER BY created_at LIMIT $1",
+        )
+        .bind(batch)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// 取り消せた（既に無い）許可に印を付ける（1 日残し、その間は採用を断る）。
+    pub async fn grant_revocations_done(&self, grants: &[String]) -> Result<(), sqlx::Error> {
+        if grants.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE reminder_grant_revocations SET revoked_at = now() WHERE grant_id = ANY($1)",
+        )
+        .bind(grants)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// App の再承認待ちで続けられなかった操作の知らせを、操作した人（`user`）の Bot DM へ送る通知として残す
+    /// （[`deferred_notice_id`] で、同じイベントからは 1 つだけ）。承認の後に、失敗の通知と同じ流れで送る。
+    pub async fn add_deferred_notice(
+        &self,
+        event_id: &str,
+        user: &str,
+        content: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO reminder_notices (id, reminder_id, creator_id, content) VALUES ($1, NULL, $2, $3) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(deferred_notice_id(event_id))
+        .bind(user)
+        .bind(content)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// 送る時刻の来た、未送信の通知を取り出す（送る間のリースを付ける。止まったらリースの後に取り直す）。
@@ -1381,16 +1581,26 @@ impl ReminderStore {
         Ok(give_up)
     }
 
-    /// 次に処理する時刻（期限か、発火の再試行）。無ければ `None`。どちらも索引の先頭 1 行。
+    /// 発火のループが次に処理する時刻（期限か、発火の再試行）。無ければ `None`。どちらも索引の先頭 1 行。
     pub async fn next_wake(&self) -> Result<Option<Timestamp>, sqlx::Error> {
         let us: Option<i64> = sqlx::query_scalar(concat!(
             "SELECT LEAST((SELECT ",
             us!("due_at"),
             " FROM reminders WHERE status = 'active' ORDER BY due_at LIMIT 1), (SELECT ",
             us!("next_attempt_at"),
-            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1), (SELECT ",
+            " FROM reminder_fires WHERE state = 'pending' ORDER BY next_attempt_at LIMIT 1))"
+        ))
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(timestamp(us))
+    }
+
+    /// 通知のループが次に送る時刻（未送信の通知の `next_attempt_at`）。索引 reminder_notices_due の先頭 1 行。
+    pub async fn next_notice_wake(&self) -> Result<Option<Timestamp>, sqlx::Error> {
+        let us: Option<i64> = sqlx::query_scalar(concat!(
+            "SELECT (SELECT ",
             us!("next_attempt_at"),
-            " FROM reminder_notices ORDER BY next_attempt_at LIMIT 1))"
+            " FROM reminder_notices ORDER BY next_attempt_at LIMIT 1)"
         ))
         .fetch_one(&self.pool)
         .await?;

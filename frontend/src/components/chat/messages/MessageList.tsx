@@ -18,7 +18,7 @@ import {
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import type { AttachmentRow } from "../../../lib/electric/types";
 import type { ReactionGroup } from "../../../lib/emoji/reactions";
-import { groupReactions } from "../../../lib/emoji/reactions";
+import { displayReactionGroups } from "../../../lib/emoji/reactions";
 import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
 import { newMessageAnnouncement, type FeedMessage } from "./messageFormat";
@@ -58,6 +58,8 @@ import { useLoadingTimeout } from "./useLoadingTimeout";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 
 const ESTIMATED_ROW_HEIGHT = 64;
+const EMPTY_REACTIONS: ReactionGroup[] = [];
+const EMPTY_ATTACHMENTS: AttachmentRow[] = [];
 const DEFAULT_VIEWPORT_HEIGHT = 600;
 const SKELETON_ROWS = [0, 1, 2, 3, 4, 5];
 /** 上端からこの距離まで来たら、過去のメッセージを読み足す。 */
@@ -765,6 +767,12 @@ function MessageScrollViewport({
   );
 
   const totalSize = virtualizer.getTotalSize();
+
+  // `display_data` のリアクション集計はスクロールのたびに走らせない。
+  const displayReactions = useMemo(
+    () => displayReactionGroups(messages, reactionUserId),
+    [messages, reactionUserId],
+  );
 
   const pendingUnreadJumpRef = useRef(false);
   const unreadJumpFrameRef = useRef<number | null>(null);
@@ -1645,10 +1653,8 @@ function MessageScrollViewport({
                   mentionUserId={viewerId === undefined ? currentUserId : viewerId}
                   reactions={
                     item.message.display_data
-                      ? (groupReactions(item.message.display_data.reactions, reactionUserId).get(
-                          item.message.id,
-                        ) ?? [])
-                      : (reactions.get(item.message.id) ?? [])
+                      ? (displayReactions.get(item.message.id) ?? EMPTY_REACTIONS)
+                      : (reactions.get(item.message.id) ?? EMPTY_REACTIONS)
                   }
                   kitchenCatalog={kitchenCatalog}
                   canReact={canReact && !item.message.thread_archive_at}
@@ -1670,7 +1676,7 @@ function MessageScrollViewport({
                   attachments={
                     item.message.display_data?.attachments ??
                     attachments?.get(item.message.id) ??
-                    []
+                    EMPTY_ATTACHMENTS
                   }
                   onForward={
                     onForward
