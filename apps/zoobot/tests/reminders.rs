@@ -1731,6 +1731,50 @@ async fn a_stale_token_without_the_new_scope_is_refreshed_once() {
     assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
 }
 
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn the_bot_dm_is_opened_once_per_channel_creation() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    mount_creator(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "scope" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-1", "channel_id": "c-general", "granted_by": "alice"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    // 保存した DM が無い初回。
+    bot.handle(
+        &app,
+        &command("here 水やり 明日 9時", "c-general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let opens = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/api/apps/v1/dms")
+            .count()
+    };
+    assert_eq!(opens().await, 1);
+}
+
 async fn wait_posted(store: &ReminderStore, n: i64) {
     for _ in 0..100 {
         let posted: i64 =
