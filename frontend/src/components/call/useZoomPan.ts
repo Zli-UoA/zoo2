@@ -90,6 +90,12 @@ export function wheelZoomFactor(deltaY: number, deltaMode: number): number {
   return Math.exp(-px * 0.01);
 }
 
+/** `target` が `selector` に当たる要素の中か。別ウィンドウの要素でも使えるよう、`instanceof` は使わない。 */
+export function isInside(target: EventTarget | null, selector: string): boolean {
+  const el = target as Element | null;
+  return typeof el?.closest === "function" && el.closest(selector) !== null;
+}
+
 export interface ZoomPan {
   state: ZoomState;
   zoomed: boolean;
@@ -97,6 +103,8 @@ export interface ZoomPan {
   zoomOut: () => void;
   setScale: (scale: number) => void;
   reset: () => void;
+  /** 見る位置を動かす（キーボード用。`dx`・`dy` は画面上の px。右・下が正）。 */
+  panBy: (dx: number, dy: number) => void;
   /** ドラッグの直後か。直後のクリックでタイルの操作（大きく出す）をしない。 */
   consumeDrag: () => boolean;
 }
@@ -166,6 +174,16 @@ export function useZoomPan(
     [apply],
   );
   const reset = useCallback(() => setState(INITIAL_ZOOM), []);
+  // キーボードでのパン。動かした分だけ映像が動く向きではなく、見る位置を動かす向き（矢印の向きに見える）
+  const panBy = useCallback(
+    (dx: number, dy: number) =>
+      apply((prev, { box, content }) =>
+        prev.scale <= MIN_ZOOM
+          ? prev
+          : clampPan({ ...prev, x: prev.x - dx, y: prev.y - dy }, box, content),
+      ),
+    [apply],
+  );
   const consumeDrag = useCallback(() => {
     const was = dragged.current;
     dragged.current = false;
@@ -187,8 +205,17 @@ export function useZoomPan(
       apply((prev, { box, content }) => clampPan(prev, box, content)),
     );
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [enabled, boxRef, apply]);
+    // 共有元のウィンドウの縦横比が変わったときは、タイルの大きさが同じでも映像の大きさが変わる
+    const video = videoRef.current;
+    const onVideoResize = () => apply((prev, { box, content }) => clampPan(prev, box, content));
+    video?.addEventListener("resize", onVideoResize);
+    video?.addEventListener("loadedmetadata", onVideoResize);
+    return () => {
+      observer.disconnect();
+      video?.removeEventListener("resize", onVideoResize);
+      video?.removeEventListener("loadedmetadata", onVideoResize);
+    };
+  }, [enabled, boxRef, videoRef, apply]);
 
   // ホイール。React の onWheel は passive で preventDefault できないので、直接登録する。
   // 修飾キーなしのホイールは、通常はページ（タイルの一覧）のスクロールに残す。タイルの上を通るたびに
@@ -221,8 +248,10 @@ export function useZoomPan(
     let start: { id: number; px: number; py: number; x: number; y: number } | null = null;
     let moving = false;
     const onDown = (event: PointerEvent) => {
+      // ドラッグの直後だけ抑える。次の操作には持ち越さない（100% に戻したあとのクリックなど）
+      dragged.current = false;
       if (event.button !== 0 || stateRef.current.scale <= MIN_ZOOM) return;
-      if (event.target instanceof Element && event.target.closest(controlsSelector)) return;
+      if (isInside(event.target, controlsSelector)) return;
       start = {
         id: event.pointerId,
         px: event.clientX,
@@ -254,6 +283,9 @@ export function useZoomPan(
       if (!start || event.pointerId !== start.id) return;
       start = null;
       moving = false;
+      // 離したあとに届くクリックの判定が終わったら消す（ポインターを捕まえていると、クリックが
+      // 中のボタンに届かず、consumeDrag で消えないため）
+      if (dragged.current) setTimeout(() => (dragged.current = false), 0);
     };
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointermove", onMove);
@@ -274,6 +306,7 @@ export function useZoomPan(
     zoomOut,
     setScale,
     reset,
+    panBy,
     consumeDrag,
   };
 }

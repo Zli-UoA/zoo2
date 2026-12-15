@@ -19,7 +19,14 @@ import { Slider } from "../ui/slider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { useCallPortalContainer } from "./call-portal";
 import { useFullscreen } from "./useFullscreen";
-import { MAX_ZOOM, MIN_ZOOM, scaleToSlider, sliderToScale, useZoomPan } from "./useZoomPan";
+import {
+  isInside,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  scaleToSlider,
+  sliderToScale,
+  useZoomPan,
+} from "./useZoomPan";
 
 /** 倍率の操作の上では、ドラッグでのパンを始めない。 */
 const ZOOM_CONTROLS = "[data-zoom-controls]";
@@ -196,8 +203,28 @@ export function VideoTile({
       onDoubleClick={
         showZoom
           ? (event) => {
-              if (event.target instanceof Element && event.target.closest(ZOOM_CONTROLS)) return;
+              if (isInside(event.target, ZOOM_CONTROLS)) return;
               zoom.reset();
+            }
+          : undefined
+      }
+      // 矢印キーでパン（拡大中。倍率の操作の中では、スライダーなどの矢印キーに任せる）
+      tabIndex={showZoom && zoom.zoomed && !onActivate ? 0 : undefined}
+      onKeyDown={
+        showZoom && zoom.zoomed
+          ? (event) => {
+              if (isInside(event.target, ZOOM_CONTROLS)) return;
+              const step = (event.shiftKey ? 0.5 : 0.1) * (event.currentTarget.clientWidth || 100);
+              const move: Record<string, [number, number] | undefined> = {
+                ArrowLeft: [-step, 0],
+                ArrowRight: [step, 0],
+                ArrowUp: [0, -step],
+                ArrowDown: [0, step],
+              };
+              const delta = move[event.key];
+              if (!delta) return;
+              event.preventDefault();
+              zoom.panBy(delta[0], delta[1]);
             }
           : undefined
       }
@@ -309,7 +336,8 @@ export function VideoTile({
         <span
           data-zoom-controls=""
           className={cn(
-            "absolute right-1.5 bottom-1.5 flex items-center opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 [@media(hover:none)]:opacity-100",
+            // 狭いタイルでは、名前とミュートの表示の上に置いて、隠さない
+            "absolute right-1.5 bottom-7 flex items-center opacity-0 @[24rem]/tile:bottom-1.5 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 [@media(hover:none)]:opacity-100",
             showZoom
               ? "cursor-default gap-0.5 rounded-lg bg-background/80 p-0.5 backdrop-blur"
               : "",

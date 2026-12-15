@@ -157,3 +157,39 @@ it("zoomable を渡さないタイルには倍率の操作を出さない", asyn
   await screen.findByRole("button", { name: "全画面で表示" });
   expect(screen.queryByRole("button", { name: "拡大" })).toBeNull();
 });
+
+it("拡大中は矢印キーで見る位置を動かせ、倍率の操作の中では動かさない", async () => {
+  const onActivate = vi.fn();
+  renderTile({ onActivate, activateLabel: "大きく出す" });
+  const activate = await screen.findByRole("button", { name: "大きく出す" });
+  const zoomIn = screen.getByRole("button", { name: "拡大" });
+  await userEvent.click(zoomIn);
+  await userEvent.click(zoomIn);
+  const before = zoomLayer().style.getPropertyValue("--zoom-x");
+  activate.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  const after = zoomLayer().style.getPropertyValue("--zoom-x");
+  expect(after).not.toBe(before);
+  // スライダーの矢印キーはスライダーのもの（倍率が変わる）。パンの操作にはしない
+  const level = Number(slider().getAttribute("aria-valuenow"));
+  slider().focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(Number(slider().getAttribute("aria-valuenow"))).toBeLessThan(level);
+});
+
+it("パンしたあとに 100% へ戻して押したクリックは、注目の切り替えを無視しない", async () => {
+  const onActivate = vi.fn();
+  renderTile({ onActivate, activateLabel: "大きく出す" });
+  const activate = await screen.findByRole("button", { name: "大きく出す" });
+  const zoomIn = screen.getByRole("button", { name: "拡大" });
+  await userEvent.click(zoomIn);
+  await userEvent.click(zoomIn);
+  const figure = screen.getByRole("figure");
+  fireEvent.pointerDown(figure, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+  fireEvent.pointerMove(figure, { pointerId: 1, clientX: 140, clientY: 100 });
+  fireEvent.pointerUp(figure, { pointerId: 1, clientX: 140, clientY: 100 });
+  const zoomOut = screen.getByRole("button", { name: "縮小" });
+  for (let i = 0; i < 4; i++) await userEvent.click(zoomOut);
+  await userEvent.click(activate);
+  expect(onActivate).toHaveBeenCalledTimes(1);
+});
