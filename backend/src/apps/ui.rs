@@ -463,6 +463,12 @@ async fn invoke(
             return Err(AppError::NotFound("Channel not found".into()));
         }
     }
+    // App が `#チャンネル名` を、実行したチャンネルと突き合わせるための名前（DM・削除済みは出さない）。
+    // 主キーで 1 行を引くだけで、履歴の件数に依存しない。
+    let channel_name = match &b.channel_id {
+        Some(channel) => one(&mut tx,"SELECT json_build_object('name',(SELECT channel_name FROM channels WHERE id=$1 AND NOT is_dm AND deleted_at IS NULL))::text",&[channel]).await?["name"].as_str().map(str::to_owned),
+        None => None,
+    };
     let manifest: Manifest = serde_json::from_value(app["manifest"].clone())
         .map_err(|e| AppError::Internal(e.into()))?;
     // action_id（custom_id）ごとの部品の番号（イベントの component_type）
@@ -657,7 +663,7 @@ async fn invoke(
     let is_admin =
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
             .await?;
-    let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale}});
+    let mut payload = json!({"id":event_id,"version":1,"type":event_type,"actor_id":actor.id,"channel_id":b.channel_id,"occurred_at":jiff::Timestamp::now().to_string(),"data":{"name":b.name,"surface_id":b.surface_id,"message_id":b.message_id,"action_id":b.action_id,"custom_id":b.action_id,"component_type":component_type,"values":b.values,"request_id":request_id,"trigger_id":trigger,"response_path":format!("/api/app-responses/{response_token}"),"actor":{"id":actor.id,"is_admin":is_admin},"client_timezone":client_timezone,"client_locale":client_locale,"channel_name":channel_name}});
     // 受け付けたときに求めた scope を配信行に保存する。app_delivery_allowed が再送のときも今の承認の scope と
     // 照らし合わせる（再承認で外れたら渡さない）。コマンドは commands:read、ホーム・操作・送信・選択肢は ui:write、
     // メッセージのショートカットは対象メッセージ（投稿者・時刻・リンク）を渡すので messages:read。

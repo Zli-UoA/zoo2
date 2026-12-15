@@ -326,6 +326,13 @@ impl ZooApp {
         }
     }
 
+    /// 資格情報を更新する（更新トークンを交換し、保存する）。承認済みの scope が増えたあと、期限内のアクセス
+    /// トークンの scope が古いままのときに使う。同時に呼ばれても、更新は 1 回だけ行う。
+    pub async fn refresh_credentials(&self) -> Result<()> {
+        let access = self.inner.current().access_token;
+        self.refresh(access).await
+    }
+
     /// 接続の確認（`GET /auth`）。
     pub async fn auth(&self) -> Result<AuthInfo> {
         self.request(Method::GET, "/auth", None).await
