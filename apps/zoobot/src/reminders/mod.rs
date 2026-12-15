@@ -565,6 +565,8 @@ impl Reminders {
             }
             _ => false,
         };
+        // 返信先の判定で Bot DM を開けなかったときは、DM にコピーを送らない（返信でもう一度開こうとしない）。
+        let dm_unavailable = matches!(opened_dm, Some(None));
         // 状態を変える操作（作成を含む）は、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した返事を
         // 送り直す）。再送は操作の回数に数えない（済んだ結果を、待つようにという案内で隠さない）。
         let mutating = matches!(
@@ -579,7 +581,9 @@ impl Reminders {
         );
         if mutating && let Some(previous) = self.store.operation_reply(&event.id).await? {
             let text = previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned());
-            return self.answer(app, event, actor, &text, to_channel).await;
+            return self
+                .answer(app, event, actor, &text, to_channel, dm_unavailable)
+                .await;
         }
         // 作成した後、返事を記録する前に止まった再送。投稿許可を取り直す前に作成の記録を見る（最初の配信から
         // 15 分を過ぎた再送では、イベントから許可を取れず、作成済みなのに失敗と案内してしまう）。
@@ -587,7 +591,9 @@ impl Reminders {
             && let Some(number) = self.store.created_number(&event.id).await?
         {
             let text = created_replay_text(number);
-            return self.answer(app, event, actor, &text, to_channel).await;
+            return self
+                .answer(app, event, actor, &text, to_channel, dm_unavailable)
+                .await;
         }
         if !self.allow(actor) {
             return self
@@ -708,7 +714,7 @@ impl Reminders {
                     None => text.clone(),
                 };
                 store.set_operation_reply(&event.id, &record).await?;
-                self.answer(app, event, actor, &text, to_channel).await
+                self.answer(app, event, actor, &text, to_channel, dm_unavailable).await
             }
         }
     }
@@ -1071,6 +1077,7 @@ impl Reminders {
         event: &AppEvent,
         user: &str,
         text: &str,
+        dm_unavailable: bool,
     ) -> Result<(), HandleError> {
         if let Some(path) = event.data_str("response_path") {
             match app
@@ -1086,6 +1093,9 @@ impl Reminders {
                     "zoobot could not send an ephemeral reply"
                 ),
             }
+        }
+        if dm_unavailable {
+            return Ok(());
         }
         match self
             .post_reply(app, event, user, "reply", text, None, false)
@@ -1112,9 +1122,11 @@ impl Reminders {
         user: &str,
         text: &str,
         to_channel: bool,
+        dm_unavailable: bool,
     ) -> Result<(), HandleError> {
         if to_channel {
-            self.reply_in_channel(app, event, user, text).await
+            self.reply_in_channel(app, event, user, text, dm_unavailable)
+                .await
         } else {
             self.reply(app, event, user, "reply", text, None).await
         }

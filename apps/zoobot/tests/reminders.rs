@@ -1775,6 +1775,52 @@ async fn the_bot_dm_is_opened_once_per_channel_creation() {
     assert_eq!(opens().await, 1);
 }
 
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn an_unopenable_bot_dm_is_asked_for_once_and_the_result_stays_in_the_channel() {
+    let store = store().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/dms"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "no" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/app-responses/tok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    mount_creator(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channel_users"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "scope" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/post-grants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "g-1", "channel_id": "c-general", "granted_by": "alice"
+        })))
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command("here 水やり 明日 9時", "c-general", Some("Asia/Tokyo")),
+    )
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let opens = requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/apps/v1/dms")
+        .count();
+    assert_eq!(opens, 1);
+    assert!(posts(&server).await.is_empty());
+    assert_eq!(ephemeral(&server).await.len(), 1);
+}
+
 async fn wait_posted(store: &ReminderStore, n: i64) {
     for _ in 0..100 {
         let posted: i64 =
