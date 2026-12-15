@@ -43,6 +43,7 @@ pub fn target_label(kind: TargetKind, target_name: Option<&str>) -> String {
 
 /// 作成の確認。
 pub fn created(
+    channel: bool,
     number: i32,
     label: &str,
     content: &str,
@@ -50,11 +51,30 @@ pub fn created(
     tz_name: &str,
     notes: &[String],
 ) -> String {
-    let mut lines = vec![
-        format!("⏰ リマインダー #{number} を作りました（宛先: {label}）"),
-        format!("内容: {}", plain(&summary(content, 200))),
-    ];
-    lines.extend(schedule_lines.iter().cloned());
+    let first = schedule_lines
+        .first()
+        .and_then(|line| line.strip_prefix("日時: "));
+    let mut lines = match first {
+        // チャンネル宛ては、Slack の `/remind #channel …` と同じ 1 文で知らせる（実行したチャンネルの一時メッセージ
+        // と、Bot DM に同じ内容を出す）。
+        Some(when) if channel => vec![
+            format!(
+                "👍 {when} に {label} でこれをリマインドします : “{}”",
+                plain(&summary(content, 200))
+            ),
+            format!("リマインダー #{number}"),
+        ],
+        _ => vec![
+            format!("⏰ リマインダー #{number} を作りました（宛先: {label}）"),
+            format!("内容: {}", plain(&summary(content, 200))),
+        ],
+    };
+    lines.extend(
+        schedule_lines
+            .iter()
+            .skip(usize::from(channel && first.is_some()))
+            .cloned(),
+    );
     lines.push(format!("タイムゾーン: {tz_name}"));
     lines.extend(notes.iter().cloned());
     lines.push(format!(
@@ -161,9 +181,9 @@ fn list_line(r: &Reminder, tz: &TimeZone, now: &Zoned) -> String {
 /// 発火の本文（確定時に決めて保存する）。
 pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String {
     let mut text = match r.kind {
-        TargetKind::SelfDm => format!("⏰ リマインダー: {}", r.content),
+        TargetKind::SelfDm => r.content.clone(),
         TargetKind::User => format!(
-            "⏰ {} さんからのリマインダー: {}",
+            "{} さんからのリマインダー: {}",
             r.creator_name
                 .as_deref()
                 .map(|n| format!("@{n}"))
@@ -172,13 +192,7 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
         ),
         // チャンネル宛ての @channel・@here はメンバー全員への通知になる（参加していない人でも作れる）ので、
         // 効かないようにする。
-        TargetKind::Channel => match &r.creator_name {
-            Some(name) => format!(
-                "⏰ リマインダー（{name} さんから）: {}",
-                quiet_broadcasts(&r.content)
-            ),
-            None => format!("⏰ リマインダー: {}", quiet_broadcasts(&r.content)),
-        },
+        TargetKind::Channel => quiet_broadcasts(&r.content),
     };
     if now.as_second() - fire_at.as_second() > LATE_NOTICE_SECONDS {
         let tz = TimeZone::get(&r.time_zone).unwrap_or(TimeZone::UTC);
@@ -718,7 +732,7 @@ mod tests {
         let r = reminder(TargetKind::User);
         assert_eq!(
             fire_content(&r, at, at),
-            "⏰ @alice さんからのリマインダー: 資料を送る"
+            "@alice さんからのリマインダー: 資料を送る"
         );
         let late = at.checked_add(jiff::SignedDuration::from_hours(2)).unwrap();
         assert!(
