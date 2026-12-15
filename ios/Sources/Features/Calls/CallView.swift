@@ -123,6 +123,8 @@ struct CallView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var sheet: CallSheet?
+    /// 横向きの全画面で拡大して見ている映像タイルの ID。
+    @State private var fullScreenTileID: String?
 
     /// 招待・通信状況・参加者は、Android と同じくメニューから開くシートにする。
     private enum CallSheet: Identifiable {
@@ -154,7 +156,8 @@ struct CallView: View {
                         } else {
                             // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
                             CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront, changingCamera: store.changingCamera,
-                                           switchCamera: store.cameraSwitchable ? { store.switchCamera() } : nil)
+                                           switchCamera: store.cameraSwitchable ? { store.switchCamera() } : nil,
+                                           expand: { fullScreenTileID = $0 })
                                 .containerRelativeFrame(.vertical) { length, _ in length * 0.45 }
                                 .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
                         }
@@ -202,7 +205,17 @@ struct CallView: View {
                 if !ready { sheet = nil }
             }
             .onChange(of: store.channel == nil) { _, ended in
-                if ended { sheet = nil }
+                if ended { sheet = nil; fullScreenTileID = nil }
+            }
+            // 着信が届いたら全画面を閉じ、縦向きへ戻して応答の操作を見えるようにする。
+            .onChange(of: store.invitations.count) { old, new in
+                if new > old { fullScreenTileID = nil }
+            }
+            .fullScreenCover(isPresented: Binding(get: { fullScreenTileID != nil }, set: { if !$0 { fullScreenTileID = nil } })) {
+                if let id = fullScreenTileID {
+                    CallVideoFullScreen(store: store, tileID: id) { fullScreenTileID = nil }
+                        .id(id)
+                }
             }
         }
     }
@@ -404,6 +417,8 @@ private struct CallVideoStage: View {
     let changingCamera: Bool
     /// 自分の映像の右上に出す、前面と背面の切り替え。nil なら出さない（カメラが 1 台だけ・切り替えに失敗した）。
     let switchCamera: (() -> Void)?
+    /// タイルを横向きの全画面で開く。
+    let expand: (String) -> Void
 
     var body: some View {
         GeometryReader { proxy in
@@ -415,7 +430,8 @@ private struct CallVideoStage: View {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columns), spacing: spacing) {
                 ForEach(tiles) { tile in
                     CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn, changingCamera: changingCamera,
-                                      switchCamera: tile.kind == .own ? switchCamera : nil)
+                                      switchCamera: tile.kind == .own ? switchCamera : nil,
+                                      expand: { expand(tile.id) })
                         .frame(width: width, height: height)
                 }
             }
@@ -432,6 +448,7 @@ private struct CallVideoTileView: View {
     let mirrored: Bool
     let changingCamera: Bool
     let switchCamera: (() -> Void)?
+    let expand: () -> Void
 
     var body: some View {
         CallVideoRenderer(track: tile.track, fit: tile.kind == .screen)
@@ -470,6 +487,147 @@ private struct CallVideoTileView: View {
                     .accessibilityIdentifier("call-camera-switch")
                 }
             }
+            .overlay(alignment: .topLeading) {
+                Button(action: expand) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(tile.name)の映像を全画面で拡大して見る")
+                .accessibilityIdentifier("call-video-expand-\(tile.id)")
+            }
+    }
+}
+
+/// 映像タイルを横向きの全画面で出し、拡大・移動できるようにする。
+/// 向きは AppOrientation で、この画面がある間だけ横向きに固定する（iPhone。iPad は制限しない）。
+/// 閉じる・通話が終わる・着信で親が閉じると、viewDidDisappear／dismantle で元の縦向きへ戻る。
+private struct CallVideoFullScreen: View {
+    let store: CallStore
+    let tileID: String
+    let close: () -> Void
+    @State private var zoom = CallVideoZoom()
+    /// ピンチ・ドラッグの開始時の値。ジェスチャーの値は開始からの相対値なので、ここに掛け合わせる。
+    @State private var pinchBase: Double?
+    @State private var dragBase: CGSize?
+
+    private var tile: CallVideoTile? { store.videoTiles.first { $0.id == tileID } }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack {
+                Color.black
+                if let tile {
+                    // 鏡像は内側でかけ、拡大・移動は外側でかける（指の動きと映像の動きをそろえる）。
+                    // 全画面では切り抜かずに全体を見せるため、カメラも scaleAspectFit にする。
+                    CallVideoRenderer(track: tile.track, fit: true)
+                        .scaleEffect(x: tile.kind == .own && store.cameraFront ? -1 : 1, y: 1)
+                        .scaleEffect(zoom.scale)
+                        .offset(zoom.offset)
+                        .accessibilityLabel("\(tile.name)の映像")
+                        .accessibilityValue("\(zoom.percent)%")
+                        .accessibilityIdentifier("call-video-fullscreen-\(tile.id)")
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        let base = pinchBase ?? zoom.scale
+                        pinchBase = base
+                        zoom.setScale(base * value.magnification, in: size)
+                    }
+                    .onEnded { _ in pinchBase = nil }
+                    .simultaneously(with: DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            let base = dragBase ?? zoom.offset
+                            dragBase = base
+                            zoom.setOffset(CGSize(width: base.width + value.translation.width,
+                                                  height: base.height + value.translation.height), in: size)
+                        }
+                        .onEnded { _ in dragBase = nil })
+            )
+            .onTapGesture(count: 2) { withAnimation(.snappy) { zoom.reset() } }
+            .accessibilityAction(named: "100%に戻す") { zoom.reset() }
+            .overlay(alignment: .topLeading) {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("全画面を閉じる")
+                .accessibilityIdentifier("call-video-fullscreen-close")
+                .padding(8)
+            }
+            .overlay(alignment: .bottom) {
+                CallVideoZoomControls(zoom: $zoom, size: size)
+                    .padding(.bottom, 8)
+            }
+        }
+        // 映像は画面いっぱいに出し、閉じる・拡大の操作は安全領域（ノッチ・ホームインジケーター）の内側に置く。
+        .background(Color.black.ignoresSafeArea())
+        .statusBarHidden()
+        // ホームインジケーターは薄くするだけにする（隠し切ると下端のスワイプが 2 回になり、操作の邪魔になる）。
+        .persistentSystemOverlays(.hidden)
+        .background { AttachmentOrientation(landscapeOnly: true).frame(width: 0, height: 0) }
+        .onChange(of: tile == nil) { _, missing in
+            // 相手が映像を止めた・退出したら閉じる。
+            if missing { close() }
+        }
+        .onAppear { if tile == nil { close() } }
+        .accessibilityIdentifier("call-video-fullscreen")
+    }
+}
+
+/// 「− ・スライダー・＋」と倍率。スライダーは対数で、100%〜800% を動かす。
+private struct CallVideoZoomControls: View {
+    @Binding var zoom: CallVideoZoom
+    let size: CGSize
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { withAnimation(.snappy) { zoom.zoomOut(in: size) } } label: {
+                Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(!zoom.canZoomOut)
+            .accessibilityLabel("縮小")
+            .accessibilityIdentifier("call-video-zoom-out")
+            Slider(value: Binding(get: { CallVideoZoom.sliderPosition(for: zoom.scale) },
+                                  set: { zoom.setSliderPosition($0, in: size) }),
+                   in: 0...1)
+                .frame(width: 200)
+                .accessibilityLabel("拡大率")
+                .accessibilityValue("\(zoom.percent)%")
+                .accessibilityIdentifier("call-video-zoom-slider")
+            Button { withAnimation(.snappy) { zoom.zoomIn(in: size) } } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(!zoom.canZoomIn)
+            .accessibilityLabel("拡大")
+            .accessibilityIdentifier("call-video-zoom-in")
+            Text("\(zoom.percent)%")
+                .font(.callout.monospacedDigit())
+                .frame(minWidth: 52, alignment: .trailing)
+                .accessibilityHidden(true) // 倍率はスライダーの値として読み上げる
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .tint(.white)
+        .padding(.horizontal, 12)
+        .background(.black.opacity(0.55), in: Capsule())
     }
 }
 

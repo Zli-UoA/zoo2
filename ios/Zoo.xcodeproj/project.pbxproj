@@ -146,6 +146,7 @@
 		8233E4B98E02817074984BD9 /* ComponentTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4270C8E2E4F1950520321BCA /* ComponentTreeView.swift */; };
 		82D8CFA4773575EC1C78B385 /* Reauth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38F9FD9EA5349E25978E7C49 /* Reauth.swift */; };
 		83A1A6B4D0F8BC1E104DFAC6 /* CallVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9BDA91CE5488506E966350F /* CallVideo.swift */; };
+		DE9CCDE61A96EF9A41A356CC /* CallVideoZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C58AC8516CAD0B3EAEE02C7 /* CallVideoZoom.swift */; };
 		85E6D5F0F8C6965E41C1EB52 /* CallClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F3E57223E471CA7ADD4C698 /* CallClient.swift */; };
 		8838C2693D6E37CC008AB3FA /* ElectricPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659DEA088FB41035E2DEAF39 /* ElectricPersistenceTests.swift */; };
 		8861B36B04FB92368D1B61E7 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = D729B26BF386425D0CA70618 /* SwiftMath */; };
@@ -271,6 +272,7 @@
 		A1C0F0A100000000000000D1 /* ComposerHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0F0A100000000000000D2 /* ComposerHighlightTests.swift */; };
 		E1CFE97D42A51730DC62F9C0 /* WatchSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27E0AB62DCE96156089FAD00 /* WatchSession.swift */; };
 		E444B6C05A09215288019BEF /* CallVideoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0008063C3AC6136ED7882EB4 /* CallVideoTests.swift */; };
+		228A5FDC834D3A230B2A94FA /* CallVideoZoomTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D1BC018C1179CA290B2EEF /* CallVideoZoomTests.swift */; };
 		E5B5B0DFDD68711DA3AEADAE /* PreviewE2eeServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10588A844FE4AFE05F6789D /* PreviewE2eeServer.swift */; };
 		E5E0B976BBCD0F6C546E78DE /* PDFPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62B45093AC11E5E04625E6C0 /* PDFPreviewView.swift */; };
 		E72E8CA5438987EC21E011E4 /* ComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06C33CC342CE1E346C9A61B0 /* ComposerView.swift */; };
@@ -369,6 +371,7 @@
 
 /* Begin PBXFileReference section */
 		0008063C3AC6136ED7882EB4 /* CallVideoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallVideoTests.swift; sourceTree = "<group>"; };
+		E1D1BC018C1179CA290B2EEF /* CallVideoZoomTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallVideoZoomTests.swift; sourceTree = "<group>"; };
 		00DAD03EF7A4F4E6D8A3EB3C /* AppDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDesign.swift; sourceTree = "<group>"; };
 		019F8963EB44F005705FC8AF /* Person.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Person.swift; sourceTree = "<group>"; };
 		01F4605EEE99FB8A46EE593A /* IncomingCall.caf */ = {isa = PBXFileReference; path = IncomingCall.caf; sourceTree = "<group>"; };
@@ -584,6 +587,7 @@
 		C6BEC97D3AE34D98ED3B5376 /* Zoo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Zoo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C8C8EF926E9B5EC28CCC7620 /* ChannelReadUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelReadUITests.swift; sourceTree = "<group>"; };
 		C9BDA91CE5488506E966350F /* CallVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallVideo.swift; sourceTree = "<group>"; };
+		8C58AC8516CAD0B3EAEE02C7 /* CallVideoZoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallVideoZoom.swift; sourceTree = "<group>"; };
 		CA78686A20D1C23336E5059B /* AttachmentDiskCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentDiskCache.swift; sourceTree = "<group>"; };
 		CD2555E76421440BBC09003A /* CachedRemoteImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedRemoteImage.swift; sourceTree = "<group>"; };
 		CD36BC6B6799B345364F4C84 /* LinkPreviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPreviewStore.swift; sourceTree = "<group>"; };
@@ -761,6 +765,7 @@
 				C6A9A3127AF80FE4B7F07EEC /* CallRecoveryTests.swift */,
 				B5DD821D3B8BF904D7F0157B /* CallTests.swift */,
 				0008063C3AC6136ED7882EB4 /* CallVideoTests.swift */,
+				E1D1BC018C1179CA290B2EEF /* CallVideoZoomTests.swift */,
 				EA60D7EE6FE8038A5F10D9A0 /* ChannelManagementTests.swift */,
 				AB56ADB4C0D023261AE64F16 /* ChannelNotificationTests.swift */,
 				0C2E3B4AA1C01D77DFA4B456 /* ChannelOperationsTests.swift */,
@@ -1064,6 +1069,7 @@
 				15394EC238B72BE70D20E77B /* CallConnection.swift */,
 				F310CB97AC5CA30038C138D1 /* CallConnectTiming.swift */,
 				C9BDA91CE5488506E966350F /* CallVideo.swift */,
+				8C58AC8516CAD0B3EAEE02C7 /* CallVideoZoom.swift */,
 				984E216091B094C68ED1D671 /* Channel.swift */,
 				AD4A4F2245C9503DD85D9B0A /* ChannelNotification.swift */,
 				288C868343D5CF6B3975C4BF /* ChatPresentation.swift */,
@@ -1493,6 +1499,7 @@
 				DF6C0A6C562160CE0999C74D /* CallRecoveryTests.swift in Sources */,
 				A74D571581DA830C6D2CDBBE /* CallTests.swift in Sources */,
 				E444B6C05A09215288019BEF /* CallVideoTests.swift in Sources */,
+				228A5FDC834D3A230B2A94FA /* CallVideoZoomTests.swift in Sources */,
 				3433B75975D40B3A19FC5392 /* ChannelManagementTests.swift in Sources */,
 				AA6E29726EA71C0CBF8AD1F2 /* ChannelNotificationTests.swift in Sources */,
 				ED7319C513EC2676C8DC42F1 /* ChannelOperationsTests.swift in Sources */,
@@ -1630,6 +1637,7 @@
 				BEEF1A1A714CBB47266B98B4 /* CallSessionJournal.swift in Sources */,
 				5DB7DFA19CDDFFDE5AFE7D4E /* CallStore.swift in Sources */,
 				83A1A6B4D0F8BC1E104DFAC6 /* CallVideo.swift in Sources */,
+				DE9CCDE61A96EF9A41A356CC /* CallVideoZoom.swift in Sources */,
 				1B7F6BCAE4C67B7914263744 /* CallView.swift in Sources */,
 				C45C537309681A0964E5077E /* Channel.swift in Sources */,
 				C1CAE5CD6841B0267CEAEC4F /* ChannelBrowser.swift in Sources */,
