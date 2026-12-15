@@ -783,8 +783,8 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].kind, TargetKind::Channel);
     assert_eq!(list[0].post_grant_id.as_deref(), Some("g-1"));
-    // チャンネル宛ての結果は、実行したチャンネルの一時メッセージ（本人だけに見える）で返し、DM には送らない。
-    assert!(posts(&server).await.is_empty());
+    // チャンネル宛ての結果は、実行したチャンネルの一時メッセージ（本人だけに見える）で返し、表示できないクライアント向けに DM にも残す。
+    assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
     assert!(text.contains("宛先: このチャンネル"), "{text}");
     assert!(text.contains("繰り返し: 毎週月曜 10:00"), "{text}");
@@ -1399,8 +1399,8 @@ async fn a_channel_target_posts_to_that_channel_and_answers_in_an_ephemeral_mess
     assert_eq!(list[0].target_channel_id.as_deref(), Some("c-random"));
     assert_eq!(list[0].post_grant_id, None);
     assert_eq!(list[0].content, "@bob 資料");
-    // 結果は実行したチャンネルの一時メッセージで、DM には送らない。
-    assert!(posts(&server).await.is_empty());
+    // 結果は実行したチャンネルの一時メッセージと、DM（表示できないクライアント向け）に出す。
+    assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
     assert!(text.contains("宛先: #random"), "{text}");
     assert!(
@@ -1448,7 +1448,7 @@ async fn a_channel_named_like_the_current_one_is_here() {
     assert_eq!(list[0].target_channel_id.as_deref(), Some("c-general"));
     assert_eq!(list[0].post_grant_id.as_deref(), Some("g-1"));
     assert_eq!(list[0].content, "@alice test");
-    assert!(posts(&server).await.is_empty());
+    assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
     assert!(text.contains("宛先: #general"), "{text}");
 }
@@ -1496,7 +1496,7 @@ async fn an_unknown_or_foreign_channel_is_refused_in_the_channel() {
     .await
     .unwrap();
     assert!(store.list_active("alice", 10).await.unwrap().is_empty());
-    assert!(posts(&server).await.is_empty());
+    assert_eq!(posts(&server).await.len(), 2);
     let replies = ephemeral(&server).await;
     assert!(
         replies
@@ -1516,7 +1516,6 @@ async fn an_unknown_or_foreign_channel_is_refused_in_the_channel() {
 #[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
 async fn a_channel_target_run_in_the_bot_dm_answers_in_the_dm() {
     let store = store().await;
-    store.set_dm_channel("alice", "dm-alice").await.unwrap();
     let server = mock_zoo().await;
     mount_creator(&server).await;
     mount_subset(
@@ -1614,6 +1613,122 @@ async fn a_user_target_still_answers_in_the_dm() {
             .unwrap()
             .contains("リマインダー #1")
     );
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_private_channel_is_not_revealed_to_non_members() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    mount_creator(&server).await;
+    mount_subset(
+        &server,
+        "channels",
+        r#"{"1":"hidden"}"#,
+        json!([{ "value": {
+            "id": "c-hidden", "channel_name": "hidden", "is_private": "true", "is_dm": "false", "archive_at": "2026-01-01T00:00:00Z"
+        } }]),
+    )
+    .await;
+    mount_subset(&server, "channel_users", r#"{"1":"alice"}"#, json!([])).await;
+    mount_subset(&server, "channels", r#"{"1":"nowhere"}"#, json!([])).await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command_in("#hidden x 明日 9時", "c-general", "general"),
+    )
+    .await
+    .unwrap();
+    bot.handle(
+        &app,
+        &command_in("#nowhere x 明日 9時", "c-general", "general"),
+    )
+    .await
+    .unwrap();
+    let replies = ephemeral(&server).await;
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    // 非メンバーには、存在しない名前と同じ返事（名前以外が同じ）。アーカイブ済みかも伝えない。
+    assert_eq!(
+        replies[0].replace("#hidden", "#nowhere"),
+        replies[1],
+        "{replies:?}"
+    );
+    assert!(replies[0].contains("見つかりません"), "{replies:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs ZOOBOT_TEST_DATABASE_URL"]
+async fn a_stale_token_without_the_new_scope_is_refreshed_once() {
+    let store = store().await;
+    let server = mock_zoo().await;
+    mount_creator(&server).await;
+    // 古いアクセストークン（"a"）は 403。更新後のトークン（"a2"）なら引ける。
+    Mock::given(method("GET"))
+        .and(path("/api/apps/v1/shapes/channels"))
+        .and(wiremock::matchers::header("authorization", "Bearer a"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "scope" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/apps/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "a2", "refresh_token": "r2", "expires_in": 3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (shape, params, rows) in [
+        (
+            "channels",
+            r#"{"1":"random"}"#,
+            joined_channel("c-random", "random"),
+        ),
+        (
+            "channel_users",
+            r#"{"1":"alice"}"#,
+            json!([{ "value": { "user_id": "alice", "channel_id": "c-random" } }]),
+        ),
+    ] {
+        let shape_path = format!("/api/apps/v1/shapes/{shape}");
+        Mock::given(method("GET"))
+            .and(path(shape_path.clone()))
+            .and(query_param("offset", "now"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("electric-handle", "h")
+                    .insert_header("electric-offset", "0_0")
+                    .set_body_json(json!([])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(shape_path))
+            .and(query_param("subset__params", params))
+            .and(wiremock::matchers::header("authorization", "Bearer a2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": rows })))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/apps/v1/messages"))
+        .respond_with(echo)
+        .mount(&server)
+        .await;
+    let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+    let bot = reminders(store.clone());
+    bot.handle(
+        &app,
+        &command_in("#random x 明日 9時", "c-general", "general"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.list_active("alice", 10).await.unwrap().len(), 1);
 }
 
 async fn wait_posted(store: &ReminderStore, n: i64) {

@@ -40,8 +40,11 @@ pub enum ChannelLookup {
     Found(Channel),
     /// 無い。Shape は Bot が参加しているチャンネルだけを返すので、Bot が参加していないチャンネルもここに入る。
     NotFound,
-    /// 確かめられない（`channels:read` が無い・Shape が使えない）。
+    /// 確かめられない（Shape が使えない）。
     Unknown,
+    /// Zoo が 403 で断った（`channels:read` が資格情報に無い。再承認の後でも、期限内の古いアクセストークンは scope が
+    /// 古いままなので、資格情報を更新すると使えるようになる）。
+    Denied,
 }
 
 /// チャンネルのメンバーの確認の結果。
@@ -226,7 +229,11 @@ pub async fn channel_by_name(app: &ZooApp, name: &str) -> Result<ChannelLookup, 
             .find_map(channel)
             .map_or(ChannelLookup::NotFound, ChannelLookup::Found)),
         Err(error) if crate::zoo_error::awaiting_approval(&error) => Err(error),
-        Err(error) if matches!(error.status(), Some(400 | 403 | 404)) => {
+        Err(error) if error.status() == Some(403) => {
+            tracing::info!("zoobot was denied the channel lookup");
+            Ok(ChannelLookup::Denied)
+        }
+        Err(error) if matches!(error.status(), Some(400 | 404)) => {
             tracing::info!(
                 status = error.status().unwrap_or(0),
                 "zoobot could not look up the channel"
@@ -444,7 +451,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_channel_lookup_is_unknown_without_the_scope() {
+    async fn the_channel_lookup_is_denied_without_the_scope() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/apps/v1/shapes/channels"))
@@ -454,7 +461,7 @@ mod tests {
         let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
         assert_eq!(
             channel_by_name(&app, "general").await.unwrap(),
-            ChannelLookup::Unknown
+            ChannelLookup::Denied
         );
     }
 

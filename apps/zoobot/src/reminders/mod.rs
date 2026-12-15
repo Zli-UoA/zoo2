@@ -89,6 +89,8 @@ pub struct Reminders {
     metrics: Metrics,
     /// zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）。参加済みのチャンネルかを確かめるのに使う。
     bot_user: Mutex<Option<String>>,
+    /// 最後に、`channels:read` の不足で資格情報を更新した時刻（更新のしすぎを防ぐ）。
+    scope_refresh: Mutex<Option<Instant>>,
 }
 
 /// 利用者のタイムゾーンと、その出どころ。
@@ -109,6 +111,7 @@ impl Reminders {
             unsaved_grants: Mutex::default(),
             metrics,
             bot_user: Mutex::default(),
+            scope_refresh: Mutex::default(),
         }
     }
 
@@ -436,7 +439,7 @@ impl Reminders {
         components: Option<&Document>,
     ) -> Result<(), HandleError> {
         match self
-            .post_reply(app, event, user, part, text, components)
+            .post_reply(app, event, user, part, text, components, true)
             .await
         {
             // DM を開けない・送れない（App の権限・相手の状態）。再送しても直らないので、記録して終える
@@ -467,6 +470,7 @@ impl Reminders {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn post_reply(
         &self,
         app: &ZooApp,
@@ -475,6 +479,7 @@ impl Reminders {
         part: &str,
         text: &str,
         components: Option<&Document>,
+        note: bool,
     ) -> Result<(), HandleError> {
         let mut dm = self.dm(app, user).await?;
         // ID は送るチャンネルからも決める（開き直した DM に送った後の再送は、最初から開き直した DM を選ぶので、
@@ -504,7 +509,8 @@ impl Reminders {
         if let Some(document) = components {
             app.set_components(&id, document).await?;
         }
-        if event.channel_id.as_deref() != Some(dm.as_str())
+        if note
+            && event.channel_id.as_deref() != Some(dm.as_str())
             && let Some(path) = event.data_str("response_path")
         {
             let note = render::status("📩 結果を zoobot との DM に送りました。");
@@ -541,8 +547,15 @@ impl Reminders {
                 target: Target::Here | Target::Channel(_),
                 ..
             } => {
-                let dm = self.store.user(actor).await?.dm_channel_id;
-                event.channel_id.is_some() && event.channel_id != dm
+                let stored = self.store.user(actor).await?.dm_channel_id;
+                match &event.channel_id {
+                    None => false,
+                    Some(channel) if stored.as_deref() == Some(channel.as_str()) => false,
+                    // 保存した DM が無い・違うときは、いまの Bot DM を確かめる（初めて DM で実行したとき）。
+                    Some(channel) => {
+                        self.dm_if_open(app, actor).await?.as_deref() != Some(channel.as_str())
+                    }
+                }
             }
             _ => false,
         };
@@ -971,38 +984,75 @@ impl Reminders {
         name: &str,
     ) -> Result<Result<directory::Channel, String>, HandleError> {
         let shown = zoo_app_sdk::plain(name);
-        let found = match directory::channel_by_name(app, name).await? {
+        let not_found = format!(
+            "⚠️ #{shown} が見つかりません。zoobot が参加していて、あなたもメンバーのチャンネルだけ指定できます（いま実行しているチャンネルは `here`、または `#` を付けた名前で指せます）。"
+        );
+        let mut lookup = directory::channel_by_name(app, name).await?;
+        if lookup == ChannelLookup::Denied && self.refresh_for_scope(app).await {
+            // 再承認で足された scope は、更新した資格情報から使える。
+            lookup = directory::channel_by_name(app, name).await?;
+        }
+        let found = match lookup {
             ChannelLookup::Found(found) => found,
-            ChannelLookup::NotFound => {
-                return Ok(Err(format!(
-                    "⚠️ #{shown} が見つかりません。zoobot が参加しているチャンネルだけ指定できます（いま実行しているチャンネルは `here`、または `#` を付けた名前で指せます）。"
-                )));
-            }
-            ChannelLookup::Unknown => {
+            ChannelLookup::NotFound => return Ok(Err(not_found)),
+            ChannelLookup::Unknown | ChannelLookup::Denied => {
                 return Ok(Err(format!(
                     "⚠️ zoobot がチャンネルを確かめられないため、#{shown} は指定できません（zoobot の権限が足りません。管理者に相談してください）。いま実行しているチャンネルは `here` で指定できます。"
                 )));
             }
         };
+        // 作成者が閲覧できないチャンネルの存在は伝えない。先にメンバーかを確かめ、非公開チャンネルのメンバー
+        // 以外には、見つからないときと同じ返事にする（アーカイブ済み・DM かどうかも、メンバーにだけ伝える）。
+        match directory::members(app, &found.id, &[actor]).await? {
+            Membership::AllMembers => {}
+            Membership::NotAllMembers | Membership::Unknown if found.is_private || found.is_dm => {
+                return Ok(Err(not_found));
+            }
+            Membership::NotAllMembers => {
+                return Ok(Err(format!(
+                    "⚠️ あなたは #{shown} のメンバーではないため、作れません。"
+                )));
+            }
+            Membership::Unknown => {
+                return Ok(Err(format!(
+                    "⚠️ zoobot が #{shown} のメンバーを確かめられないため、作れません（管理者に相談してください）。"
+                )));
+            }
+        }
         if found.is_dm || found.archived {
             return Ok(Err(format!(
                 "⚠️ #{shown} には作れません（DM、またはアーカイブ済みのチャンネルです）。"
             )));
         }
-        match directory::members(app, &found.id, &[actor]).await? {
-            Membership::AllMembers => Ok(Ok(found)),
-            Membership::NotAllMembers => Ok(Err(format!(
-                "⚠️ あなたは #{shown} のメンバーではないため、作れません。"
-            ))),
-            Membership::Unknown => Ok(Err(format!(
-                "⚠️ zoobot が #{shown} のメンバーを確かめられないため、作れません（管理者に相談してください）。"
-            ))),
+        Ok(Ok(found))
+    }
+
+    /// `channels:read` が資格情報に無いとき（再承認の前に発行した、期限内のアクセストークン）、資格情報を更新して
+    /// 新しい scope を取り込む。更新は 10 分に 1 回まで（scope が本当に足りないときに、更新を繰り返さない）。
+    /// 更新できたら `true`。
+    async fn refresh_for_scope(&self, app: &ZooApp) -> bool {
+        {
+            let mut last = self
+                .scope_refresh
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if last.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+                return false;
+            }
+            *last = Some(Instant::now());
+        }
+        match app.refresh_credentials().await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::info!(%error, "zoobot could not refresh its credentials for a new scope");
+                false
+            }
         }
     }
 
     /// チャンネル宛ての作成の結果を、実行したチャンネルの一時メッセージ（実行した本人だけに見える）で返す。
-    /// 送れなければ（期限切れ・再送で使用済み・Zoo の拒否）、Bot DM に送る（ID はイベントから決めるので、
-    /// 再送でも 1 回だけ）。
+    /// 一時メッセージを表示できないクライアント（TUI・Android）でも結果が分かるように、Bot DM にも同じ内容を
+    /// 通知なし（`silent`）で残す（ID はイベントから決めるので、再送でも 1 回だけ）。
     async fn reply_in_channel(
         &self,
         app: &ZooApp,
@@ -1018,14 +1068,27 @@ impl Reminders {
                 )
                 .await
             {
-                Ok(_) => return Ok(()),
+                Ok(_) => {}
                 Err(error) => tracing::info!(
                     status = error.status().unwrap_or(0),
-                    "zoobot could not send an ephemeral reply; falling back to the bot DM"
+                    "zoobot could not send an ephemeral reply"
                 ),
             }
         }
-        self.reply(app, event, user, "reply", text, None).await
+        match self
+            .post_reply(app, event, user, "reply", text, None, false)
+            .await
+        {
+            // DM に送れなくても、一時メッセージで結果は出している（再送しても直らないので、記録して終える）。
+            Err(HandleError::Zoo(error)) if is_permanent(&error) => {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    "zoobot could not copy the result to the bot DM"
+                );
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// `/remind` の返事。チャンネル宛ての作成（`to_channel`）は実行したチャンネルの一時メッセージ、それ以外は
