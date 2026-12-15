@@ -548,11 +548,12 @@ impl Reminders {
                 ..
             } => {
                 let stored = self.store.user(actor).await?.dm_channel_id;
-                match &event.channel_id {
-                    None => false,
-                    Some(channel) if stored.as_deref() == Some(channel.as_str()) => false,
-                    // 保存した DM が無い・違うときは、いまの Bot DM を確かめる（初めて DM で実行したとき）。
-                    Some(channel) => {
+                match (&event.channel_id, stored) {
+                    (None, _) => false,
+                    // 保存した Bot DM があれば、それと比べるだけ（毎回 DM を開き直さない）。
+                    (Some(channel), Some(dm)) => *channel != dm,
+                    // 保存した DM が無いとき（初めて DM で実行したとき）だけ、いまの Bot DM を開いて確かめる。
+                    (Some(channel), None) => {
                         self.dm_if_open(app, actor).await?.as_deref() != Some(channel.as_str())
                     }
                 }
