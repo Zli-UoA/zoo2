@@ -17,7 +17,8 @@ pub const HELP: &str = "\
 **/remind の使い方**
 日時は本文の後ろ（末尾）に書きます。
 - `/remind me 資料を送る 明日 9時` … 自分に（Bot との DM に届きます。`me` は省けます）
-- `/remind here 水やり 毎日 9時` … このチャンネルに
+- `/remind here 水やり 毎日 9時` … このチャンネルに（結果はこのチャンネルの、あなただけに見えるメッセージで返します）
+- `/remind #general 朝会 平日 9時` … `#チャンネル` に（zoobot が参加していて、あなたもメンバーのチャンネル、または今いるチャンネル。本文の `@alice` などはそのまま本文になります）
 - `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
 - `/remind list` … 一覧（番号付き。長いときは `/remind list 2` で続き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
@@ -29,7 +30,10 @@ pub const HELP: &str = "\
 pub fn target_label(kind: TargetKind, target_name: Option<&str>) -> String {
     match kind {
         TargetKind::SelfDm => "自分".into(),
-        TargetKind::Channel => "このチャンネル".into(),
+        TargetKind::Channel => match target_name {
+            Some(name) => format!("#{}", plain(name)),
+            None => "このチャンネル".into(),
+        },
         TargetKind::User => match target_name {
             Some(name) => format!("@{name}"),
             None => "メンバー".into(),
@@ -409,7 +413,7 @@ fn button(custom_id: &str, label: &str, style: u8) -> Component {
 }
 
 /// 作成の例（日時は末尾）。
-pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind @alice 資料を送る 30分後`";
+pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind #general 朝会 平日 9時`、`/remind @alice 資料を送る 30分後`";
 
 /// 作成で、本文と日時を読めなかったときの説明。
 pub fn schedule_error(error: &ScheduleError, tz: &TimeZone) -> String {

@@ -1766,6 +1766,9 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     assert_eq!(data["actor"], json!({"id":owner,"is_admin":false}));
     assert_eq!(data["client_timezone"], "Asia/Tokyo");
     assert_eq!(data["client_locale"], "ja");
+    // The event names the channel it ran in, so an App can match `#name` without joining.
+    let named = sql(&state,"SELECT json_build_object('name',channel_name)::text FROM channels WHERE id=$1",&[&public]).await.unwrap();
+    assert_eq!(data["channel_name"], named[0]["name"]);
     // The bot is not a member, yet the queued event is claimable.
     let claimed = backend::apps::delivery::claim(&state.db, &installation)
         .await?
