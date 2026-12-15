@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { noteEncryptedChannel, resetSeenEncryptedChannels } from "../lib/e2ee/encryptionGuard";
+import {
+  encryptedChannelsVersion,
+  noteEncryptedChannel,
+  resetSeenEncryptedChannels,
+} from "../lib/e2ee/encryptionGuard";
 import { useEncryptedDisplay } from "./useEncryptedDisplay";
 
 const mocks = vi.hoisted(() => {
@@ -98,12 +102,14 @@ it("keeps checking and exposes failure + retry when the crypto store query fails
 
 it("does nothing while there is no channel to judge", async () => {
   mocks.request.mockResolvedValue(true);
+  const version = encryptedChannelsVersion();
   const { result } = renderHook(() =>
     useEncryptedDisplay({ channelId: null, encrypted: true, hasCiphertext: true }),
   );
   await act(async () => {});
   expect(mocks.request).not.toHaveBeenCalled();
   expect(result.current).toEqual({
+    encryptionVersion: version,
     downgraded: false,
     checkingEncryption: false,
     encryptionCheckFailed: false,
@@ -112,6 +118,18 @@ it("does nothing while there is no channel to judge", async () => {
   });
   // 対象のないまま、暗号化チャンネルを覚えることもない。
   expect(Object.keys(window.localStorage)).toEqual([]);
+});
+
+it("reflects a newly encrypted destination even before a channel is selected", async () => {
+  const { result } = renderHook(() =>
+    useEncryptedDisplay({ channelId: null, hasCiphertext: false }),
+  );
+  const initial = result.current.encryptionVersion;
+  await act(async () => {
+    noteEncryptedChannel("destination");
+  });
+  expect(result.current.encryptionVersion).toBeGreaterThan(initial);
+  expect(mocks.request).not.toHaveBeenCalled();
 });
 
 const notReady = (kind: string) => ({ worker: null, notReadyReason: { kind } });

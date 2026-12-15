@@ -1,4 +1,5 @@
 import { isAndroidReleaseInput } from './android-release-paths.mjs';
+import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
@@ -150,7 +151,7 @@ function selectPullRequest(changes, full) {
         if (/^frontend\/(public\/sw(?:-push)?\.js$|src\/(sw\/|lib\/pwa\/))/.test(path)) {
           selected.push('pwa', 'offline', 'container');
         }
-        if (/^frontend\/(public\/(sw(?:-push)?\.js|icons\/(favicon-32|badge-96)\.png)$|src\/lib\/pwa\/avatar-cache\.ts$)/.test(path)) {
+        if (/^frontend\/(public\/(sw(?:-push)?\.js|icons\/(favicon-32|badge-96)\.png)$|src\/lib\/pwa\/(avatar|attachment-image)-cache\.ts$)/.test(path)) {
           selected.push('avatar');
         }
         if (path === 'frontend/public/manifest.webmanifest' || path.startsWith('frontend/public/icons/')) selected.push('pwa');
@@ -185,6 +186,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     ? { clients: { tui: false }, bots: { bot: false, sdk: false, image: false }, storybookPreview: false }
     : selectOtherJobs(eventName, otherChanges);
   let selection = { ...selectSuites(eventName, relevant), ...otherJobs };
+  selection.ios = selectIos(eventName, relevant);
   if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });
     if (jobs) console.log(`Changed workflow job closure (${workflow}): ${[...jobs].join(', ') || 'no application jobs'}`);
@@ -273,7 +275,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   appendFileSync(output, `plan=${JSON.stringify(Object.fromEntries(Object.entries(selection).filter(([key]) => key !== 'affected')))}\nverify=${verify}\n`);
   console.log(JSON.stringify(selection, null, 2));
   if (!sharedPlan) {
-    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'storybookPreview', 'desktopTauri', 'androidMedia']) {
+    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'storybookPreview', 'desktopTauri', 'androidMedia', 'ios']) {
       appendFileSync(output, `${key}=${JSON.stringify(selection[key])}\n`);
     }
   }

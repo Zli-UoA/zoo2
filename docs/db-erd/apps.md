@@ -15,6 +15,11 @@ erDiagram
     }
     app_audit_log }o--o| users : app_audit_log_actor_id_fkey
     app_audit_log }o--o| apps : app_audit_log_app_id_fkey
+    app_context_uses {
+      text delivery_id PK,FK
+      smallint uses
+    }
+    app_context_uses |o--o| app_deliveries : app_context_uses_delivery_id_fkey
     app_credentials {
       text id PK
       text installation_id FK
@@ -47,6 +52,8 @@ erDiagram
       text subject_user_id FK
       text access_user_id
       boolean allow_departed
+      text actor_id
+      boolean mention_addressed
       timestamptz first_delivered_at
     }
     app_deliveries }o--o| channels : app_deliveries_channel_id_fkey
@@ -122,6 +129,8 @@ erDiagram
       text signing_secret
       timestamptz endpoint_verified_at
       timestamptz last_http_dispatch_at
+      timestamptz authorized_at
+      integer rate_limit_per_minute
     }
     app_installations |o--o| apps : app_installations_app_id_fkey
     app_installations }o--o| users : app_installations_approved_by_fkey
@@ -146,6 +155,19 @@ erDiagram
     }
     app_oauth_codes }o--o| app_installations : app_oauth_codes_installation_id_fkey
     app_oauth_codes }o--o| users : app_oauth_codes_user_id_fkey
+    app_post_grants {
+      text id PK
+      text installation_id FK
+      text channel_id FK
+      text granted_by FK
+      text source_event_id
+      timestamptz created_at
+      timestamptz expires_at
+      timestamptz revoked_at
+    }
+    app_post_grants }o--o| channels : app_post_grants_channel_id_fkey
+    app_post_grants }o--o| users : app_post_grants_granted_by_fkey
+    app_post_grants }o--o| app_installations : app_post_grants_installation_id_fkey
     app_rate_limits {
       text installation_id PK,FK
       timestamptz window_start PK
@@ -238,6 +260,7 @@ erDiagram
       timestamp(3) created_at
       timestamp(3) updated_at
       timestamptz deleted_at
+      text system_key
     }
     apps |o--o| users : apps_bot_user_id_fkey
     apps }o--o| users : apps_owner_id_fkey

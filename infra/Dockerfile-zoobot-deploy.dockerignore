@@ -1,0 +1,16 @@
+**
+!apps/
+!apps/zoobot/
+!apps/zoobot/**
+apps/zoobot/target
+apps/zoobot/tests
+apps/zoobot/compose.test.yaml
+
+!crates/
+!crates/zoo-app-sdk/
+!crates/zoo-app-sdk/**
+crates/zoo-app-sdk/target
+crates/zoo-app-sdk/tests
+!crates/zoo-components/
+!crates/zoo-components/**
+crates/zoo-components/target

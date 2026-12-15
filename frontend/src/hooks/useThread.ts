@@ -8,6 +8,7 @@ import {
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { useRetainChannel } from "./useRetainChannel";
+import { rowsHaveCiphertext } from "../lib/e2ee/encryptionGuard";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -160,11 +161,7 @@ export function useChannelHasCiphertext(channelId: string | null): boolean {
   );
   return useSyncExternalStore(
     subscribe,
-    () => {
-      if (!collection) return false;
-      for (const row of collection.values()) if (row.ciphertext != null) return true;
-      return false;
-    },
+    () => rowsHaveCiphertext(collection?.values()),
     () => false,
   );
 }

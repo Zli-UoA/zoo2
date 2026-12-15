@@ -12,6 +12,10 @@ crates/zoo-crypto/target
 !crates/zoo-components/**
 crates/zoo-components/target
 
+!client-types/
+!client-types/**
+client-types/target
+
 !docs/
 !docs/slack-event-coverage.json
 

@@ -76,6 +76,27 @@ function list() {
 }
 
 describe("App console list", () => {
+  it("marks standard apps", async () => {
+    api.get.mockResolvedValue([
+      ...apps,
+      {
+        id: "zoobot",
+        name: "Zoo Bot",
+        description: "",
+        icon_url: null,
+        owner_id: "bot",
+        status: "pending",
+        can_manage: true,
+        system_key: "zoobot",
+        manifest: {},
+      },
+    ]);
+    list();
+    const zoobot = await screen.findByText("Zoo Bot");
+    expect(zoobot.parentElement!.textContent).toContain("標準 App");
+    expect(screen.getByText("Review").parentElement!.textContent).not.toContain("標準 App");
+  });
+
   it("groups apps and only shows the approval queue to administrators", async () => {
     list();
     const pending = (await screen.findByRole("heading", { name: "承認待ち" })).closest("section")!;

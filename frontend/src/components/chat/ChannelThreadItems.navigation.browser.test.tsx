@@ -101,6 +101,7 @@ function Channel() {
           channel={{ id: "general", channel_name: "general" } as ChannelRow}
           threads={index.threads}
           onObserveThread={index.observeThread}
+          selectedThreadId={id}
         />
       </aside>
       <button onClick={() => openThread("old")}>Reply to parent</button>

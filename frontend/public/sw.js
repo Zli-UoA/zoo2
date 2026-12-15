@@ -535,6 +535,318 @@ async function handleAvatar(request, keepAlive) {
   }
 }
 
+// 平文のチャンネル添付の画像（#945）。署名付き URL はクエリ（X-Amz-Date・X-Amz-Signature）が
+// 発行のたびに変わり、ブラウザの HTTP キャッシュが効かない。そこで、ストレージ上のパス
+// （attachments/{channel}/{attachment} とそのサムネイル）を鍵にして本体を覚える。
+//
+// 覚えた本体を返すのは、署名がまだ有効な URL の要求だけにする（X-Amz-Date + X-Amz-Expires）。
+// 有効な署名付き URL はそれ自体でストレージから本体を取れるので、キャッシュから返しても見られる範囲は
+// 広がらない。期限切れの URL はストレージへそのまま送り、拒否させる。署名付き URL は、ページが
+// `GET /api/attachments/{id}/url` で閲覧権限を確かめてから得る。
+// ページはログアウト・アカウント切替でキャッシュを消し、`/url` が 403/404 を返した添付の分も消す
+// （src/lib/pwa/attachment-image-cache.ts）。取得を始める前にキャッシュを開いておくので、取得中に
+// 消されたら、書き込み先は消したキャッシュ（名前のない古いもの）になり、残らない。
+// 暗号化した添付はここを通らない（本文は暗号文で、画像として読み込まない）。
+//
+// キャッシュには、本体のほかに印を2種類置く（どちらもページが書く。src/lib/pwa/attachment-image-cache.ts）。
+// - 所有者の印: ログイン中のページが置く。印のないキャッシュ（ログアウトで消えた後に作られたもの）には
+//   保存も配信もしない。ログアウト後も開いたままの別タブが、旧セッションの URL で保存し直さないようにする。
+// - 削除の印: `/url` が 403/404 を返した添付に置く。印のある添付は、取得中だったものも含めて保存も配信もしない。
+// - 発行の印: `/url` が今のセッションに返した署名付き URL（完全な URL）と期限。印があり期限内の URL の
+//   要求にだけ、覚えた本体を返し、取得した本体を覚える。偽の URL や、ログアウト前に得た URL には使わない。
+const ATTACHMENT_IMAGE_CACHE = "zoo-attachment-images-v1";
+const ATTACHMENT_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+const ATTACHMENT_IMAGE_MAX_ENTRIES = 256;
+const ATTACHMENT_IMAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ATTACHMENT_IMAGE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const ATTACHMENT_IMAGE_PATH = /\/attachments\/[0-9a-f-]{36}\/[0-9a-f-]{36}(\.thumbnail\.webp)?$/i;
+const ATTACHMENT_IMAGE_META = "https://zoo-attachment-images.invalid/";
+const ATTACHMENT_IMAGE_OWNER = `${ATTACHMENT_IMAGE_META}owner`;
+const ATTACHMENT_IMAGE_FORGOTTEN = `${ATTACHMENT_IMAGE_META}forgotten/`;
+const ATTACHMENT_IMAGE_ISSUED = `${ATTACHMENT_IMAGE_META}issued?url=`;
+const ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS = 60 * 60 * 1000;
+let attachmentImagesPrunedAt = 0;
+/**
+ * CORS で読めなかった配信元（オリジンと先頭のパス = パス形式のバケット）。1 時間は CORS での取得を
+ * 試さず、元の画像要求だけを送る（失敗する GET を画像ごとに重ねない）。SW が終了しても残るよう、
+ * キャッシュにも印（`no-cors?source=`）を置く（メモリはその写し）。
+ */
+const ATTACHMENT_IMAGE_NO_CORS = `${ATTACHMENT_IMAGE_META}no-cors?source=`;
+const ATTACHMENT_IMAGE_NO_CORS_TTL_MS = 60 * 60 * 1000;
+const attachmentImageNoCorsSources = new Map();
+/** この SW で CORS の取得に成功した配信元（以降は判定を待たせない）。 */
+const attachmentImageCorsSources = new Set();
+/** 未判定の配信元への最初の CORS の取得（並行する要求は、この結果を待つ。true なら CORS 不可）。 */
+const attachmentImageCorsProbes = new Map();
+/**
+ * 共有する判定を待つ上限。最初の取得の応答が遅くても、後続の画像はこれを過ぎたら待たずに、
+ * 元の画像要求を送る（CORS の取得は重ねない）。
+ */
+const ATTACHMENT_IMAGE_CORS_PROBE_WAIT_MS = 2000;
+
+/** 共有する判定を待つ。上限を過ぎたら true（CORS を試さず元の要求を送る）。 */
+function awaitAttachmentImageCorsProbe(probe) {
+  let timer;
+  return Promise.race([
+    probe,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), ATTACHMENT_IMAGE_CORS_PROBE_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function isNoCorsAttachmentImageSource(cache, source) {
+  const now = Date.now();
+  const known = attachmentImageNoCorsSources.get(source);
+  if (known !== undefined && now - known < ATTACHMENT_IMAGE_NO_CORS_TTL_MS) return true;
+  const mark = await cache
+    .match(`${ATTACHMENT_IMAGE_NO_CORS}${encodeURIComponent(source)}`)
+    .catch(() => null);
+  const savedAt = Number(mark?.headers.get("x-zoo-cached-at"));
+  if (!mark || !(now - savedAt < ATTACHMENT_IMAGE_NO_CORS_TTL_MS)) return false;
+  attachmentImageNoCorsSources.set(source, savedAt);
+  return true;
+}
+
+function attachmentImageSource(url) {
+  const parsed = new URL(url);
+  return `${parsed.origin}/${parsed.pathname.split("/")[1] ?? ""}`;
+}
+
+function attachmentImageId(key) {
+  return new URL(key).pathname
+    .split("/")
+    .pop()
+    .replace(/\.thumbnail\.webp$/i, "")
+    .toLowerCase();
+}
+
+/** `/url` が今のセッションに発行し、まだ期限内の URL か（attachment-image-cache.ts の issuedKey）。 */
+async function isIssuedAttachmentUrl(cache, url) {
+  const issued = await cache.match(`${ATTACHMENT_IMAGE_ISSUED}${encodeURIComponent(url)}`);
+  return !!issued && Number(issued.headers.get("x-zoo-expires-at")) > Date.now();
+}
+
+async function isForgottenAttachmentImage(cache, key) {
+  return !!(await cache.match(`${ATTACHMENT_IMAGE_FORGOTTEN}${attachmentImageId(key)}`));
+}
+
+function attachmentImageKey(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost")
+      return null;
+    if (url.username || url.password || !url.searchParams.has("X-Amz-Signature")) return null;
+    if (!ATTACHMENT_IMAGE_PATH.test(url.pathname)) return null;
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function isFreshAttachmentImage(response, now) {
+  return now - Number(response.headers.get("x-zoo-cached-at")) < ATTACHMENT_IMAGE_MAX_AGE_MS;
+}
+
+/** 件数の上限を超えた本体を、古いものから消す（印は数えない）。 */
+async function capAttachmentImages(cache) {
+  const keys = (await cache.keys()).filter(
+    (request) => !request.url.startsWith(ATTACHMENT_IMAGE_META),
+  );
+  for (const old of keys.slice(0, Math.max(0, keys.length - ATTACHMENT_IMAGE_MAX_ENTRIES)))
+    await cache.delete(old);
+}
+
+/**
+ * 7 日を過ぎた本体と、1 時間を過ぎた削除の印・CORS 不可の印、期限の切れた発行の印を消す。保存の有無にかかわらず、要求のたびに呼び、
+ * 1 時間に 1 回まで実行する（SW の起動直後の最初の要求では必ず実行する）。
+ */
+async function pruneExpiredAttachmentImages(cache) {
+  const now = Date.now();
+  if (now - attachmentImagesPrunedAt < ATTACHMENT_IMAGE_PRUNE_INTERVAL_MS) return;
+  attachmentImagesPrunedAt = now;
+  for (const key of await cache.keys()) {
+    if (key.url === ATTACHMENT_IMAGE_OWNER) continue;
+    const response = await cache.match(key);
+    if (!response) continue;
+    const expired = key.url.startsWith(ATTACHMENT_IMAGE_ISSUED)
+      ? !(Number(response.headers.get("x-zoo-expires-at")) > now)
+      : key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)
+        ? now - Number(response.headers.get("x-zoo-cached-at")) >= ATTACHMENT_IMAGE_FORGOTTEN_TTL_MS
+        : key.url.startsWith(ATTACHMENT_IMAGE_NO_CORS)
+          ? !(
+              now - Number(response.headers.get("x-zoo-cached-at")) <
+              ATTACHMENT_IMAGE_NO_CORS_TTL_MS
+            )
+          : !isFreshAttachmentImage(response, now);
+    if (!expired) continue;
+    // 読んでから消すまでに、削除の印が書き直されていたら（同じ添付がまた 403/404）、消さない。
+    if (key.url.startsWith(ATTACHMENT_IMAGE_FORGOTTEN)) {
+      const latest = await cache.match(key);
+      if (latest?.headers.get("x-zoo-cached-at") !== response.headers.get("x-zoo-cached-at"))
+        continue;
+    }
+    await cache.delete(key);
+  }
+}
+
+/** 上限まで読めたら本体を返す。上限を超えたら読むのをやめて null。 */
+async function boundedAttachmentBytes(response) {
+  if (Number(response.headers.get("content-length")) > ATTACHMENT_IMAGE_MAX_BYTES) {
+    // 読まない複製は、表示側が読み進めるあいだ本体を溜め続けるので、すぐに止める。
+    void response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > ATTACHMENT_IMAGE_MAX_BYTES) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+async function rememberAttachmentImage(cache, key, url, response) {
+  const bytes = await boundedAttachmentBytes(response).catch(() => null);
+  if (!bytes?.byteLength) return;
+  // 確かめてから書くまでを、ページの個別削除・所有者の更新・掃除に割り込ませない。
+  await withAttachmentImageLock(async () => {
+    // 取得中に削除の印が付いた添付、発行の印が消えた URL、所有者の印が消えたキャッシュには書かない。
+    if (
+      !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
+      !(await isIssuedAttachmentUrl(cache, url)) ||
+      (await isForgottenAttachmentImage(cache, key))
+    )
+      return;
+    await cache.put(
+      key,
+      new Response(bytes, {
+        headers: {
+          "content-type": response.headers.get("content-type"),
+          "cache-control": "no-store",
+          "x-zoo-cached-at": String(Date.now()),
+        },
+      }),
+    );
+    await capAttachmentImages(cache);
+  });
+}
+
+/**
+ * キャッシュの印を読んでから書くまでを、ページ（src/lib/pwa/attachment-image-cache.ts）と直列にする
+ * Web Lock。使えない環境では直列にできないので、添付画像のキャッシュを使わない（handleAttachmentImage）。
+ */
+const ATTACHMENT_IMAGE_LOCK = "zoo-attachment-images";
+function withAttachmentImageLock(work) {
+  return self.navigator.locks.request(ATTACHMENT_IMAGE_LOCK, work);
+}
+
+async function handleAttachmentImage(request, key, keepAlive) {
+  // ストレージへ元の要求を送る。送った要求の失敗は、そのまま失敗の応答として返す（外側の catch で
+  // 同じ要求を送り直さない。送り直すのは、キャッシュの読み取りなど、送る前の失敗だけ）。
+  const forward = () => fetch(request).catch(() => Response.error());
+  // Web Locks がなければ、ページとの直列ができないので、覚えも返しもしない。
+  if (!self.navigator?.locks) return forward();
+  // 取得を始める前に開いておく（取得中にログアウトで消されたら、消したキャッシュに書いて残さない）。
+  const cache = await caches.open(ATTACHMENT_IMAGE_CACHE);
+  keepAlive(withAttachmentImageLock(() => pruneExpiredAttachmentImages(cache)).catch(() => {}));
+  // 次の要求は、覚えも返しもせず、ストレージへそのまま送る。
+  // - 今のセッションの `/url` が発行していない URL（偽の URL・ログアウト前の URL）と、期限の切れた URL
+  // - ログイン中のページが所有者の印を置いていないキャッシュ（ログアウト後）
+  // - 削除の印のある添付
+  if (
+    !(await isIssuedAttachmentUrl(cache, request.url)) ||
+    !(await cache.match(ATTACHMENT_IMAGE_OWNER)) ||
+    (await isForgottenAttachmentImage(cache, key))
+  )
+    return forward();
+  const previous = await cache.match(key);
+  if (previous && isFreshAttachmentImage(previous, Date.now())) return previous;
+  const source = attachmentImageSource(request.url);
+  // 同じ配信元の最初の CORS の取得が進行中なら、その結果を待つ（画像ごとに失敗する GET を重ねない）。
+  const pending = attachmentImageCorsProbes.get(source);
+  if (
+    pending
+      ? await awaitAttachmentImageCorsProbe(pending)
+      : await isNoCorsAttachmentImageSource(cache, source)
+  )
+    return forward();
+  // 印を読む間に、別の要求が判定を始めていたら、それを待つ。
+  const started = attachmentImageCorsProbes.get(source);
+  if (started && (await awaitAttachmentImageCorsProbe(started))) return forward();
+  let settleProbe = null;
+  if (!attachmentImageCorsSources.has(source) && !attachmentImageCorsProbes.has(source))
+    attachmentImageCorsProbes.set(
+      source,
+      new Promise((resolve) => {
+        settleProbe = resolve;
+      }),
+    );
+  const response = await fetch(request.url, {
+    mode: "cors",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    redirect: "error",
+  }).catch(() => null);
+  // 判定を共有しなくする（CORS 不可のときは、元の要求が応答して記録を置いてから）。
+  const release = () => {
+    if (settleProbe) attachmentImageCorsProbes.delete(source);
+  };
+  if (!response) {
+    // CORS で読めないときは、覚えずにそのまま取る。待っている要求には、すぐに CORS 不可と伝え、
+    // それぞれ元の要求へ進ませる（最初の画像の応答を待たせない）。解決した判定は、元の要求が
+    // 応答するまで残し、その間に届いた要求にも CORS の取得を重ねさせない。元の要求が届いた
+    // （通信の失敗ではない）なら、その配信元は CORS を許可していないとみなし、しばらく CORS での
+    // 取得を試さない。元の要求も失敗したら（通信の失敗）、記録せずに判定を外し、回復後に試し直す。
+    settleProbe?.(true);
+    let fallback;
+    try {
+      fallback = await fetch(request);
+    } catch {
+      release();
+      return Response.error();
+    }
+    const now = Date.now();
+    attachmentImageNoCorsSources.set(source, now);
+    release();
+    keepAlive(
+      cache
+        .put(
+          `${ATTACHMENT_IMAGE_NO_CORS}${encodeURIComponent(source)}`,
+          new Response("", { headers: { "x-zoo-cached-at": String(now) } }),
+        )
+        .catch(() => {}),
+    );
+    return fallback;
+  }
+  attachmentImageCorsSources.add(source);
+  attachmentImageNoCorsSources.delete(source);
+  settleProbe?.(false);
+  release();
+  if (
+    response.ok &&
+    /^image\/(png|jpeg|webp|gif|avif)(;|$)/i.test(response.headers.get("content-type") || "")
+  ) {
+    // 表示には取得した応答をそのまま使い、複製だけを上限付きで覚える（大きな原本を取り直さない）。
+    keepAlive(rememberAttachmentImage(cache, key, request.url, response.clone()).catch(() => {}));
+  }
+  return response;
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(precacheShell().then(() => self.skipWaiting()));
 });
@@ -647,6 +959,15 @@ async function handleOfflinePage(request) {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return;
+  const attachmentKey = event.request.destination === "image" ? attachmentImageKey(url.href) : null;
+  if (attachmentKey) {
+    event.respondWith(
+      handleAttachmentImage(event.request, attachmentKey, (work) => event.waitUntil(work)).catch(
+        () => fetch(event.request).catch(() => Response.error()),
+      ),
+    );
+    return;
+  }
   if (event.request.destination === "image" && avatarURL(url.href)) {
     let updating = Promise.resolve();
     const response = handleAvatar(event.request, (work) => {
