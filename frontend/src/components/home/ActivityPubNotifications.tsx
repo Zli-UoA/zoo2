@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { ActivityPubEmoji, ActivityPubText, ActivityPubContent } from "./ActivityPubEmoji";
 import { ActivityPubAvatar } from "./ActivityPubAvatar";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { memo, useEffect, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActivityPubNotification } from "../../hooks/useActivityPubNotifications";
 import { useReadVisibleNotification } from "../chat/notifications/useReadVisibleNotification";
@@ -20,7 +20,7 @@ import {
 } from "../chat/notifications/NotificationCard";
 import { Button } from "../ui/button";
 
-export function ActivityPubNotificationCard({
+export const ActivityPubNotificationCard = memo(function ActivityPubNotificationCard({
   item,
   onRead,
   scrollRoot,
@@ -177,4 +177,4 @@ export function ActivityPubNotificationCard({
       </div>
     </NotificationCardFrame>
   );
-}
+});

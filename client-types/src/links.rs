@@ -70,8 +70,14 @@ pub fn parse_channel_link(value: &str, app_base_url: &str) -> Option<LinkTarget>
     let parameter = |name: &str| {
         link.query_pairs()
             .find(|(key, _)| key == name)
-            .map(|(_, value)| value.into_owned())
-            .filter(|value| !value.is_empty())
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(_, value)| {
+                // Web のルーターが数値に見える ID を JSON 文字列として保存したリンクも読み取る。
+                match value.strip_prefix('"').and_then(|id| id.strip_suffix('"')) {
+                    Some(id) => id.to_owned(),
+                    None => value.into_owned(),
+                }
+            })
     };
     Some(LinkTarget {
         channel_id,
@@ -486,6 +492,20 @@ mod tests {
             "/channels/c1",
         ] {
             assert_eq!(target(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn numeric_ids_keep_all_digits_with_or_without_web_quotes() {
+        let message = "12345678901234567890123456789012";
+        let thread = "01234567890123456789012345678901";
+        for quote in ["", "%22"] {
+            let url = format!(
+                "{APP}/channels/c?thread={quote}{thread}{quote}&message={quote}{message}{quote}"
+            );
+            let reply = target(&url).unwrap();
+            assert_eq!(reply.message_id.as_deref(), Some(message));
+            assert_eq!(reply.thread_id.as_deref(), Some(thread));
         }
     }
 

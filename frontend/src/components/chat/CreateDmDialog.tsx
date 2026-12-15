@@ -33,7 +33,13 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { ScrollArea } from "../ui/scroll-area";
-import { DM_MAX_MEMBERS, DM_MAX_TARGETS, filterDmCandidates, waitForDmAvailability } from "./dm";
+import {
+  DM_MAX_MEMBERS,
+  DM_MAX_TARGETS,
+  canStartDmWith,
+  filterDmCandidates,
+  waitForDmAvailability,
+} from "./dm";
 import { sortUsersByLabel, userLabel } from "./memberCandidates";
 
 /** 暗号化 DM を求めたのに、サーバーが `encrypted: true` でない DM を返した。 */
@@ -75,8 +81,8 @@ export function CreateDmDialog({
   const usersById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
   const sortedUsers = useMemo(() => sortUsersByLabel(users, locale), [users, locale]);
   const candidates = useMemo(
-    () => filterDmCandidates({ users: sortedUsers, currentUserId, selectedIds, query }),
-    [currentUserId, query, selectedIds, sortedUsers],
+    () => filterDmCandidates({ users: sortedUsers, currentUserId, selectedIds, query, encrypted }),
+    [currentUserId, encrypted, query, selectedIds, sortedUsers],
   );
   const selectedUsers = selectedIds.map((id) => ({
     id,
@@ -385,7 +391,18 @@ export function CreateDmDialog({
                 disabled={inputBusy}
                 aria-describedby={`${listId}-encrypted-help`}
                 onChange={(event) => {
-                  setEncrypted(event.target.checked);
+                  const next = event.target.checked;
+                  setEncrypted(next);
+                  // 暗号化 DM には Bot を入れないので、選んであった Bot を宛先から外す。
+                  if (next) {
+                    setSelectedIds((ids) =>
+                      ids.filter((id) => {
+                        const user = usersById.get(id);
+                        return !user || canStartDmWith(user, true);
+                      }),
+                    );
+                    setLimitReached(false);
+                  }
                   setErrorCause(null);
                 }}
               />

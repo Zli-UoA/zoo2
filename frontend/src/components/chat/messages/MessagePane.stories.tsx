@@ -1,5 +1,6 @@
 import { http, HttpResponse } from "msw";
 import { storyCollections } from "../../../../.storybook/fixtures";
+import { EncryptionCheckProvider } from "../../../../.storybook/encryption-check";
 import { federatedReactionFixture } from "../../../../.storybook/message-fixtures";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
@@ -143,6 +144,24 @@ export const Encrypted: Story = {
     await expect(recipientsRegion).toHaveAttribute("role", "status");
     await expect(recipientsRegion).toHaveAttribute("aria-live", "polite");
     await expect(recipientsRegion).toBeEmptyDOMElement();
+  }),
+};
+
+export const EncryptionCheckFailed: Story = {
+  parameters: { a11y: { test: "error" } },
+  decorators: [
+    (Story) => (
+      <EncryptionCheckProvider>
+        <Story />
+      </EncryptionCheckProvider>
+    ),
+  ],
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText("暗号化の状態を読み込めませんでした。")).toBeVisible();
+    await expect(screen.getByRole("button", { name: "再試行" })).toBeVisible();
+    await expect(
+      screen.getByPlaceholderText("暗号化の状態を読み込めませんでした。"),
+    ).toBeDisabled();
   }),
 };
 

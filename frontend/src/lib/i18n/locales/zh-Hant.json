@@ -337,6 +337,8 @@
     "joinToPost": "加入並發言",
     "joinToPostDescription": "加入頻道後即可傳送訊息。",
     "new": "新訊息",
+    "loadNewer": "載入較新的訊息",
+    "returnToLatest": "跳至最新訊息",
     "title": "訊息",
     "fetchError": "無法載入訊息",
     "deleteTitle": "要刪除此訊息嗎？",
@@ -365,25 +367,13 @@
     "forwardSubmit": "轉寄",
     "forwarding": "轉寄中…",
     "forwarded": "已轉寄訊息",
-    "forwardedTo": "已轉寄至 {{channel}}",
-    "forwardSourceUnavailable": "原訊息不存在，或您沒有權限轉寄",
-    "forwardLoading": "正在載入轉寄的訊息",
-    "forwardDeleted": "此訊息已被刪除",
-    "forwardUnavailable": "您沒有權限檢視此訊息",
-    "forwardLoadError": "無法載入轉寄的訊息",
-    "forwardSourceChannel": "發佈於 {{channel}}",
-    "forwardSourceThread": "{{channel}} 子討論中的回覆",
-    "forwardQuoteLabel": "來自 {{author}} 的轉寄訊息",
-    "forwardAttachmentCount_one": "{{count}} 個附件",
-    "forwardAttachmentCount_other": "{{count}} 個附件",
-    "forwardNestedCompact": "此訊息中亦包含轉寄內容",
-    "forwardNestedNote": "此訊息還包含轉寄內容 · 檢視原訊息"
+    "forwardedTo": "已轉寄至 {{channel}}"
   },
   "channelLink": {
     "inlineMessage": "{{name}}：{{channel}}",
     "thread": "{{channel}} 中的子討論",
     "encrypted": "此訊息已加密",
-    "messageUnavailable": "無法顯示此訊息",
+    "messageUnavailable": "找不到訊息",
     "channelUnavailable": "無法顯示此頻道",
     "loading": "正在載入連結內容",
     "loadFailed": "無法載入連結內容",
@@ -429,6 +419,7 @@
     "sensitive": "敏感圖片",
     "markSensitive": "將圖片標記為敏感內容",
     "showSensitive": "顯示圖片",
+    "showSensitiveFile": "顯示敏感附件",
     "hideSensitive": "隱藏圖片",
     "showSensitiveVideo": "顯示影片",
     "hideSensitiveVideo": "隱藏影片",
@@ -439,11 +430,18 @@
     "documentSummary": "正文與儲存格的簡易預覽，格式及版面可能與原檔不同。",
     "previewLimit": "預覽超出大小、檔案數量或處理時間限制，請下載檔案查看。",
     "emptyPreview": "沒有內容",
+    "htmlRendered": "渲染",
+    "htmlSource": "原始碼",
+    "htmlText": "文字",
+    "htmlFrameTitle": "HTML 渲染結果",
+    "htmlNotice": "指令碼、表單、連結以及外部圖片、字型和樣式均已停用。",
     "containedFiles": "包含的檔案",
     "previousPage": "上一頁",
     "nextPage": "下一頁",
     "pageNumber": "頁碼",
     "pdfPages": "PDF 頁面列表",
+    "zoomIn": "放大",
+    "zoomOut": "縮小",
     "pdfPage": "PDF 第{{page}}頁",
     "mail": {
       "subject": "主旨",
@@ -828,6 +826,7 @@
     "diagSendNormal": "未降低",
     "diagSendAudioCapped": "限制為 {{kbps}} kbps（優先音訊）",
     "diagSendMedium": "已降低畫質",
+    "diagSendTrimmed": "已略微降低位元率",
     "diagSendLow": "已大幅降低畫質",
     "diagSendPaused": "已停止",
     "diagSendScreenPaused": "已大幅降低影格率",
@@ -838,6 +837,7 @@
     "diagReasonJoin": "、",
     "diagReasonLink": "線路",
     "diagReasonCrowd": "人數",
+    "diagReasonBudget": "上行壅塞",
     "diagReasonCpu": "CPU 負載",
     "diagReasonBandwidth": "頻寬",
     "diagReasonOther": "其他",
@@ -1504,7 +1504,12 @@
       "link_domains": "展開連結的網域",
       "link_domainsHelp": "每行輸入一個接收 link.shared 的網域。",
       "functions": "函式",
-      "functionsHelp": "每行輸入一個函式名稱，需要 functions:execute。"
+      "functionsHelp": "每行輸入一個函式名稱，需要 functions:execute。",
+      "availability": "可使用指令的頻道",
+      "availability_joined": "Bot 已加入的頻道",
+      "availability_joinedHelp": "只能在 Bot 與使用者都已加入的頻道中使用。",
+      "availability_workspace": "使用者可見的所有公開頻道",
+      "availability_workspaceHelp": "在 Bot 未加入的公開頻道中也能使用（訪客僅限其為成員的頻道）。私人頻道需要邀請 Bot，加密頻道以及使用者之間的 DM、群組 DM 中無法使用（與 Bot 的 DM 中可以使用）。需要 messages:read.addressed。管理員的核准畫面會顯示警告。"
     },
     "home": {
       "title": "App 首頁",
@@ -1520,7 +1525,12 @@
       "stopped": "設定已變更，在重新核准前停止運作",
       "waiting": "正在等待管理員核准。",
       "consent": "我的存取權限",
-      "consentHelp": "撤銷你授權此 App 代表你執行的權限。"
+      "consentHelp": "撤銷你授權此 App 代表你執行的權限。",
+      "warnings": "此設定下，即使在 Bot 未加入的頻道，App 也會運作",
+      "warning_addressed": "messages:read.addressed：即使 Bot 未加入，也會收到公開頻道中對 Bot 的提及（包含訊息內文）。",
+      "warning_workspaceCommands": "可使用指令的頻道為「使用者可見的所有公開頻道」：即使 Bot 未加入，也會收到指令、捷徑與按鈕操作（包含輸入的文字）。私人頻道需要邀請 Bot。加密頻道以及使用者之間的 DM、群組 DM 中無法使用（與 Bot 的 DM 中可以使用）。",
+      "warning_unjoined": "messages:write.unjoined：回應使用者的指令、按鈕操作或提及，在 Bot 未加入的公開頻道中也會發文（也可以傳送 @channel、@here 通知）。回覆提及時，限該提及首次傳送給 App 後 15 分鐘內、每次提及最多 3 則。透過一次指令、捷徑、按鈕或表單操作建立發文授權後，可在 400 天內不限次數地在該頻道發文（如提醒）。管理員可以為所有 App 停用此類發文。",
+      "rateLimit": "App API 上限：每分鐘 {{limit}} 次請求"
     },
     "deliveries": {
       "help": "最近 100 筆事件傳遞。未送達的項目可以重新傳遞。",
@@ -1532,7 +1542,10 @@
       "versions": "設定修訂版",
       "versionsHelp": "App 設定的變更紀錄，並顯示與前一個修訂版不同的項目。",
       "approved": "已核准",
-      "audit": "稽核紀錄"
+      "audit": "稽核紀錄",
+      "posts": "在 Bot 未加入的頻道中發文的紀錄",
+      "postsHelp": "在 Bot 未加入的頻道中發文、編輯、刪除，以及建立、撤銷發文授權的紀錄。90 天後刪除。",
+      "loadMore": "載入更多"
     },
     "manifest": {
       "help": "以 JSON 編輯與各項目相同的設定。按「套用」反映到表單，再按下方的「儲存」。",
@@ -1548,6 +1561,12 @@
       "list": "此 App 的 Webhook",
       "hidden_one": "另有 {{count}} 個（不顯示你無法管理之頻道的 Webhook）。",
       "hidden_other": "另有 {{count}} 個（不顯示你無法管理之頻道的 Webhook）。"
+    },
+    "standard": {
+      "label": "標準 App",
+      "notice": "這是 Zoo 內建的標準 App。名稱、說明、權限等設定由 Zoo 管理，無法在此變更。",
+      "approvalHelp": "標準 App 無法刪除，但可以停用。若設定更新沒有縮小權限，重新核准後已核發的權杖仍可繼續使用。",
+      "disableHelp": "停用後，此 App 的功能（如提醒）將停止，Bot 會離開所有頻道和私訊。已核發的憑證將失效，再次使用需要核准並重新核發權杖。"
     }
   },
   "e2ee": {
@@ -1675,7 +1694,7 @@
     "encryptChannelHelp": "只有成員已驗證的裝置才能讀取訊息。加密之後無法取消。",
     "encryptChannelPrivateOnly": "只有私人頻道可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。",
+    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。無法加入機器人（App）。",
     "undecryptable": {
       "keyMissing": "解密此訊息的金鑰尚未送達。",
       "locked": "在此裝置上解鎖加密後即可讀取此訊息。",
@@ -2052,6 +2071,12 @@
     "title": "新帳號的預設頻道",
     "description": "選擇建立帳號時自動加入的公開頻道。不會影響現有帳號。",
     "empty": "沒有可用的公開頻道。",
+    "saved": "已儲存。"
+  },
+  "appPostingSettings": {
+    "title": "App 在 Bot 未加入的頻道中發文",
+    "description": "已批准 messages:write.unjoined 的 App，可以回應使用者的操作與提及，在 Bot 未加入的公開頻道中發文。關閉後，所有 App 的此類發文都會停止。在 Bot 已加入的頻道中發文，以及刪除已送出的訊息，仍可繼續。",
+    "toggle": "允許 App 發文",
     "saved": "已儲存。"
   },
   "androidUpdate": {

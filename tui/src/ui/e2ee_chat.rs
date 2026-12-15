@@ -595,6 +595,8 @@ mod tests {
         let channel = |name: &str, encrypted: bool| Channel {
             id: "c1".into(),
             channel_name: name.into(),
+            posting_policy: None,
+            created_user_id: None,
             description: None,
             is_private: true,
             is_nsfw: false,

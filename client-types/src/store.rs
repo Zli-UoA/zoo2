@@ -24,8 +24,8 @@ pub struct Store {
     channel_keys: HashMap<String, String>,
     user_keys: HashMap<String, String>,
     channel_users: HashMap<String, ChannelUser>,
-    /// (channel_id, user_id) から Shape のキーへの索引。
-    channel_user_keys: HashMap<(String, String), String>,
+    /// チャンネルごとに参加者の user_id から Shape のキーを引く。DM 名もその参加者だけで組み立てる。
+    channel_user_keys: HashMap<String, HashMap<String, String>>,
     /// 自分の通知設定だけを配る Shape。他人の設定は届かない。
     notification_settings: HashMap<String, ChannelNotificationSettingRow>,
     /// (channel_id, user_id) から Shape のキーへの索引。
@@ -134,11 +134,13 @@ impl Store {
             ShapeId::Channels => self.channel_keys = index(&self.channels, |c| &c.id),
             ShapeId::Users => self.user_keys = index(&self.users, |u| &u.id),
             ShapeId::ChannelUsers => {
-                self.channel_user_keys = self
-                    .channel_users
-                    .iter()
-                    .map(|(key, row)| ((row.channel_id.clone(), row.user_id.clone()), key.clone()))
-                    .collect();
+                self.channel_user_keys.clear();
+                for (key, row) in &self.channel_users {
+                    self.channel_user_keys
+                        .entry(row.channel_id.clone())
+                        .or_default()
+                        .insert(row.user_id.clone(), key.clone());
+                }
             }
             ShapeId::ChannelNotificationSettings => {
                 self.notification_setting_keys = self
@@ -258,17 +260,20 @@ impl Store {
     }
 
     pub fn is_member(&self, channel_id: &str, user_id: &str) -> bool {
-        self.channel_users
-            .values()
-            .any(|member| member.channel_id == channel_id && member.user_id == user_id)
+        self.channel_user(channel_id, user_id).is_some()
     }
 
     /// あるユーザーのチャンネル参加行。
     pub fn channel_user(&self, channel_id: &str, user_id: &str) -> Option<&ChannelUser> {
-        self.channel_users.get(
-            self.channel_user_keys
-                .get(&(channel_id.into(), user_id.into()))?,
-        )
+        self.channel_users
+            .get(self.channel_user_keys.get(channel_id)?.get(user_id)?)
+    }
+
+    fn member_ids(&self, channel_id: &str) -> impl Iterator<Item = &String> {
+        self.channel_user_keys
+            .get(channel_id)
+            .into_iter()
+            .flat_map(HashMap::keys)
     }
 
     /// 通知設定の行。メンバー一覧には設定列を配らないので、ここだけから設定を読む。
@@ -292,16 +297,8 @@ impl Store {
 
     /// チャンネルに参加しているユーザー一覧。
     pub fn channel_members(&self, channel_id: &str) -> Vec<&User> {
-        let member_ids: HashSet<&str> = self
-            .channel_users
-            .values()
-            .filter(|cu| cu.channel_id == channel_id)
-            .map(|cu| cu.user_id.as_str())
-            .collect();
-
-        self.users
-            .values()
-            .filter(|u| member_ids.contains(u.id.as_str()))
+        self.member_ids(channel_id)
+            .filter_map(|id| self.user(id))
             .collect()
     }
 
@@ -369,10 +366,9 @@ impl Store {
             return format!("#{}", crate::text::sanitize_display(&channel.channel_name));
         }
         let mut names: Vec<String> = self
-            .channel_users
-            .values()
-            .filter(|member| member.channel_id == channel.id && member.user_id != me)
-            .map(|member| self.display_name(&member.user_id))
+            .member_ids(&channel.id)
+            .filter(|id| *id != me)
+            .map(|id| self.display_name(id))
             .collect();
         names.sort();
         if names.is_empty() {
@@ -694,6 +690,39 @@ mod tests {
             batch(vec![Change::Delete { key: key.into() }]),
         );
         assert_eq!(store.display_name("u1"), "u1");
+    }
+
+    #[test]
+    fn member_index_is_scoped_to_the_channel_and_rebuilt_on_deletes_and_resets() {
+        let mut store = Store::default();
+        let rows = (0..200)
+            .flat_map(|channel| {
+                (0..50).map(move |user| {
+                    upsert(
+                        &format!("{channel}/{user}"),
+                        json!({"channel_id": channel.to_string(), "user_id": user.to_string()}),
+                    )
+                })
+            })
+            .collect();
+        store.apply(&ShapeId::ChannelUsers, batch(rows));
+        assert_eq!(store.member_ids("42").count(), 50);
+        store.apply(
+            &ShapeId::ChannelUsers,
+            batch(vec![Change::Delete { key: "42/1".into() }]),
+        );
+        assert_eq!(store.member_ids("42").count(), 49);
+        assert!(!store.is_member("42", "1"));
+        assert!(store.is_member("43", "1"));
+        store.apply(
+            &ShapeId::ChannelUsers,
+            Batch {
+                reset: true,
+                ..batch(vec![])
+            },
+        );
+        assert_eq!(store.member_ids("43").count(), 0);
+        assert!(!store.is_member("43", "1"));
     }
 
     #[test]

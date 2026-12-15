@@ -1,7 +1,7 @@
 import "../../styles.css";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { toast } from "sonner";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
@@ -41,6 +41,17 @@ const fixture = vi.hoisted(() => ({
   pinError: null as string | null,
   pinsLoading: false,
   membershipsLoading: false,
+  membershipsSynced: false,
+  snapshotRows: [] as Array<{
+    channel_id: string;
+    channel_name: string;
+    is_nsfw?: boolean;
+    is_private?: boolean;
+    encrypted?: boolean;
+  }>,
+  snapshotTopics: [] as Array<{ prefix: string; name: string }>,
+  writeTopics: vi.fn(),
+  mirror: vi.fn(async (..._args: unknown[]) => true),
   syncError: false,
   activeCalls: new Map<string, number>(),
   unreadChannelIds: new Set<string>(),
@@ -107,8 +118,35 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({
     channelUsers: {},
     config: fixture.config,
+    namespace: "user-me",
     userPinnedChannels: fixture.userPinnedChannels,
   }),
+}));
+vi.mock("../../hooks/useInitialNetworkSync", () => ({
+  collectionDemand: (namespace: string, name: string) => ({ key: `${name}:${namespace}` }),
+  useInitialNetworkSync: () => fixture.membershipsSynced,
+}));
+vi.mock("../../lib/offline/channelSnapshot", () => ({
+  buildChannelSnapshotRows: (channels: ChannelRow[], joinedChannelIds: ReadonlySet<string>) =>
+    channels
+      .filter(
+        (channel) =>
+          !channel.is_dm &&
+          !channel.deleted_at &&
+          !channel.archive_at &&
+          joinedChannelIds.has(channel.id),
+      )
+      .map((channel) => ({
+        channel_id: channel.id,
+        channel_name: channel.channel_name,
+        ...(channel.is_nsfw ? { is_nsfw: true } : {}),
+        ...(channel.is_private ? { is_private: true } : {}),
+        ...(channel.encrypted ? { encrypted: true } : {}),
+      })),
+  mirrorChannelSnapshot: (userId: string, rows: unknown) => fixture.mirror(userId, rows),
+  readChannelSnapshotRows: () => fixture.snapshotRows,
+  readChannelSnapshotTopics: () => fixture.snapshotTopics,
+  writeChannelSnapshotTopics: (...args: unknown[]) => fixture.writeTopics(...args),
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/api/client")>();
@@ -171,6 +209,11 @@ function mockedPinnedChannels() {
 beforeEach(() => {
   fixture.userId = "me";
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.membershipsSynced = false;
+  fixture.snapshotRows = [];
+  fixture.snapshotTopics = [];
+  fixture.writeTopics.mockClear();
+  fixture.mirror.mockReset().mockResolvedValue(true);
   fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
@@ -398,7 +441,7 @@ it("設定画面を開き直しても進行中のテーマトピック保存を�
   expect(fixture.patch).toHaveBeenCalledTimes(1);
 });
 
-it.each([true, false])("ピン留めと通常の一覧を同時に表示する（ピンあり: %s）", (hasPins) => {
+it.each([true, false])("ピン取得中でも通常の一覧を先に表示する（ピンあり: %s）", (hasPins) => {
   fixture.memberships = [{ user_id: "me", channel_id: "general" }];
   fixture.pinsLoading = true;
   const view = () => (
@@ -406,9 +449,10 @@ it.each([true, false])("ピン留めと通常の一覧を同時に表示する�
       <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
     </LocaleProvider>
   );
-  const { container, rerender } = render(view());
-  expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
-  expect(screen.queryByRole("link", { name: /general/ })).toBeNull();
+  const { rerender } = render(view());
+  // ピン節だけが読み込み中でも、通常の一覧は止めずに表示する。
+  expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: /ピン留め/ })).toBeNull();
   expect(screen.getByRole("button", { name: "チャンネルを探す" }).hasAttribute("disabled")).toBe(
     false,
   );
@@ -416,7 +460,6 @@ it.each([true, false])("ピン留めと通常の一覧を同時に表示する�
   fixture.pins = hasPins ? [pinRow("general", 0)] : [];
   fixture.pinsLoading = false;
   rerender(view());
-  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
   expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(hasPins ? 2 : 1);
   expect(screen.queryByRole("button", { name: /ピン留め/ }) !== null).toBe(hasPins);
 });
@@ -433,6 +476,120 @@ it("通常の一覧が読み込み中なら保存済みのピンも先に表示�
   expect(screen.queryByRole("link", { name: /general/ })).toBeNull();
   rerender(view(false));
   expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(2);
+});
+
+it("読み込み中は前回のチャンネル一覧をスケルトンの代わりに表示し、読み込み後は実一覧に切り替える", () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル" }];
+  const view = (loading: boolean, channels: ChannelRow[]) => (
+    <LocaleProvider>
+      <ChannelSidebar channels={channels} loading={loading} error={false} />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true, []));
+  const saved = screen.getByRole("link", { name: "前回のチャンネル" });
+  expect(saved.getAttribute("href")).toBe("/channels/saved");
+  expect(screen.queryByText("参加中のチャンネルはありません")).toBeNull();
+
+  rerender(view(false, [generalChannel]));
+  expect(screen.queryByRole("link", { name: "前回のチャンネル" })).toBeNull();
+  expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
+});
+
+it("初回同期が終わるまで参加行が空でも前回の控えを維持し、同期後に空表示を確定する", async () => {
+  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.threads = [
+    {
+      id: "saved-thread",
+      channel_id: "saved",
+      content: "前回のスレッド",
+      thread_archive_at: null,
+      reply_count: 3,
+    },
+  ];
+  fixture.snapshotRows = [
+    { channel_id: "saved", channel_name: "前回のチャンネル", is_nsfw: true, is_private: true },
+  ];
+  fixture.snapshotTopics = [{ prefix: "前回", name: "前回フォルダ" }];
+  const view = (initialSyncLoading: boolean) => (
+    <LocaleProvider>
+      <ChannelSidebar
+        channels={[generalChannel]}
+        loading={false}
+        error={false}
+        initialSyncLoading={initialSyncLoading}
+      />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true));
+
+  // channels の初回同期中は控えを維持する。
+  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
+  expect(screen.getByText("NSFW")).toBeTruthy();
+  // 非公開チャンネルの控え行は、実一覧と同じ鍵アイコンで出す。
+  const savedLink = screen.getByRole("link", { name: /前回のチャンネル/ });
+  expect(savedLink.querySelector("svg.lucide-lock")).not.toBeNull();
+  expect(savedLink.querySelector("svg.lucide-hash")).toBeNull();
+  // 控え行の下にも、実一覧と同じスレッドツリーを出す。
+  expect(await screen.findByRole("link", { name: /前回のスレッド/ })).toBeTruthy();
+  // テーマ一覧がまだ届かない間も、前回の控えで同じフォルダに分ける。
+  expect(screen.getByRole("button", { name: "前回フォルダ" })).toBeTruthy();
+  expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
+  // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
+  expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();
+
+  // channels が終わっても memberships の同期が終わるまでは維持する。
+  rerender(view(false));
+  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
+  expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
+
+  // 両方の同期が終わったら、参加行が無いことを確定する。
+  fixture.membershipsSynced = true;
+  rerender(view(false));
+  expect(screen.queryByRole("link", { name: /前回のチャンネル/ })).toBeNull();
+  expect(screen.getByText(/参加中のチャンネルはありません/)).toBeTruthy();
+});
+
+it("読み込み中の控えでも、閉じたフォルダには未読行を残す", () => {
+  const apiBaseUrl = "https://snapshot-folders.example.test";
+  fixture.config = { apiBaseUrl };
+  localStorage.setItem(themeTopicFolderStorageKey(apiBaseUrl, "me", "前回"), "collapsed");
+  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル" }];
+  fixture.snapshotTopics = [{ prefix: "前回", name: "前回フォルダ" }];
+  fixture.unreadChannelIds = new Set(["saved"]);
+  render(
+    <LocaleProvider>
+      <ChannelSidebar
+        channels={[generalChannel]}
+        loading={false}
+        error={false}
+        initialSyncLoading={true}
+      />
+    </LocaleProvider>,
+  );
+
+  const folder = screen.getByRole("button", { name: "前回フォルダ · 未読" });
+  expect(folder).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
+});
+
+it("テーマ一覧が届く前は控えのテーマで実一覧もフォルダに分ける", () => {
+  fixture.config = { apiBaseUrl: "https://snapshot-folders.example.test" };
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.snapshotTopics = [{ prefix: "dev-", name: "開発" }];
+  render(
+    <LocaleProvider>
+      <ChannelSidebar
+        channels={[{ ...generalChannel, channel_name: "dev-api" }]}
+        loading={false}
+        error={false}
+      />
+    </LocaleProvider>,
+  );
+
+  expect(screen.getByRole("button", { name: "開発" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /dev-api/ })).toBeTruthy();
 });
 
 it("waits for the current user's membership even when other users are cached", () => {
@@ -455,7 +612,6 @@ it("waits for the current user's membership even when other users are cached", (
   fixture.membershipsLoading = false;
   rerender(view());
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
-  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
 });
 
 it("通信が切れても保存済みのチャンネル一覧をエラー表示に置き換えない", () => {
@@ -1476,4 +1632,62 @@ it("shows a dismissible alert when pinning fails", async () => {
   fixture.pinError = null;
   rerender(view());
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+describe("channel snapshot mirror", () => {
+  beforeEach(() => {
+    fixture.memberships = [
+      { user_id: "me", channel_id: "general" },
+      { user_id: "me", channel_id: "old-announcements" },
+      { user_id: "me", channel_id: "dm-sidebar" },
+    ];
+  });
+
+  it("mirrors joined non-DM channels only after both initial syncs finish", async () => {
+    fixture.membershipsSynced = true;
+    const view = () => (
+      <LocaleProvider>
+        <ChannelSidebar
+          channels={[generalChannel, designChannel, archivedChannel, dmChannel]}
+          loading={false}
+          error={false}
+          initialSyncLoading={false}
+        />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view());
+
+    await waitFor(() =>
+      expect(fixture.mirror).toHaveBeenCalledWith("me", [
+        { channel_id: "general", channel_name: "general" },
+      ]),
+    );
+
+    // 内容が同じ再描画では、控えのミラーを繰り返さない。
+    rerender(view());
+    expect(fixture.mirror).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { channelsSyncing: true, membershipsSynced: true },
+    { channelsSyncing: false, membershipsSynced: false },
+  ])(
+    "does not mirror while an initial sync is pending (channels: $channelsSyncing, memberships: $membershipsSynced)",
+    ({ channelsSyncing, membershipsSynced }) => {
+      fixture.membershipsSynced = membershipsSynced;
+      render(
+        <LocaleProvider>
+          <ChannelSidebar
+            channels={[generalChannel]}
+            loading={false}
+            error={false}
+            initialSyncLoading={channelsSyncing}
+          />
+        </LocaleProvider>,
+      );
+
+      expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
+      expect(fixture.mirror).not.toHaveBeenCalled();
+    },
+  );
 });

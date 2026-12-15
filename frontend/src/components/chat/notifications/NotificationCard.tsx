@@ -1,6 +1,7 @@
 import { PostTimestamp } from "../messages/PostTimestamp";
 import { Link } from "@tanstack/react-router";
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -51,7 +52,7 @@ export interface NotificationPreviewState {
   channelId: string | undefined;
 }
 
-export function NotificationCard({
+export const NotificationCard = memo(function NotificationCard({
   group,
   channel: providedChannel,
   members = [],
@@ -323,7 +324,7 @@ export function NotificationCard({
       </div>
     </NotificationCardFrame>
   );
-}
+});
 
 /** Shared bordered surface for channel and federated notification cards. */
 export function NotificationCardFrame({ className = "", ...props }: ComponentProps<"li">) {

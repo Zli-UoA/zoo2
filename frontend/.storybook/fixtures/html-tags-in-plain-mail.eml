@@ -1,0 +1,5 @@
+From: docs@example.com
+Subject: HTML tags
+Content-Type: text/plain; charset=utf-8
+
+<!DOCTYPE html><body> Use <br> to break a line. End the document with </html>

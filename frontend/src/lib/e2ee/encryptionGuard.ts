@@ -52,12 +52,25 @@ export function noteEncryptedChannel(channelId: string): void {
   });
 }
 
-function seenAsEncrypted(channelId: string): boolean {
+/** 転送先のように同期を開始できない場合は、既存のコレクションにある暗号文も確認する。 */
+export function seenAsEncrypted(
+  channelId: string,
+  hasLoadedCiphertext?: (channelId: string) => boolean,
+): boolean {
   if (seenEncrypted.has(channelId)) return true;
+  if (hasLoadedCiphertext?.(channelId)) {
+    noteEncryptedChannel(channelId);
+    return true;
+  }
   // ほかのタブや、開き直す前に覚えたもの。
   if (readStorageValue(storageKey(channelId)) !== "1") return false;
   seenEncrypted.add(channelId);
   return true;
+}
+
+export function rowsHaveCiphertext(rows: Iterable<{ ciphertext?: unknown }> | undefined): boolean {
+  if (rows) for (const row of rows) if (row.ciphertext != null) return true;
+  return false;
 }
 
 /** テスト用：メモリーに覚えたチャンネルを忘れる（開き直しに当たる。`localStorage` は消さない）。 */

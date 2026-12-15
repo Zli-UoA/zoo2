@@ -4,7 +4,11 @@ import { abortable } from "../abortable";
 import { AttachmentUploadError } from "../api/attachments";
 import type { ApiClient } from "../api/client";
 import type { AttachmentUrlResponse, PresignAttachmentResponse } from "../api/types";
-import { attachmentFileName, resolveAttachmentContentType } from "../attachments";
+import {
+  attachmentFileName,
+  replaceBidiControls,
+  resolveAttachmentContentType,
+} from "../attachments";
 import type { CryptoWorker } from "./cryptoWorker";
 
 /**
@@ -216,9 +220,6 @@ async function readCiphertext(
   return bytes;
 }
 
-/** 表示や保存の向きを変える双方向の制御文字（U+202E などで拡張子を偽装させない）。 */
-const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
 /**
  * 受け取った添付を表示と保存に使う形にする。
  *
@@ -231,7 +232,7 @@ export function receivedAttachmentView(info: Pick<AttachmentInfo, "name" | "mime
   mimetype: string;
   blocked: boolean;
 } {
-  const name = info.name.replace(BIDI_CONTROLS, "_");
+  const name = replaceBidiControls(info.name);
   const mimetype = resolveAttachmentContentType({ name, type: info.mimetype });
   return mimetype
     ? { name, mimetype, blocked: false }

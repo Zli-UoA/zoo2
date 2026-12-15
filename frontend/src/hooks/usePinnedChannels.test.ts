@@ -7,6 +7,7 @@ import { ApiError, createApiClient, createChannelPinsApi } from "../lib/api/clie
 import {
   PinnedChannelsProvider,
   channelPinsConflict,
+  clearPersistedPinCaches,
   isChannelPinsLimit,
   isStalePinWrite,
   moveWithin,
@@ -101,6 +102,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 beforeEach(() => {
+  clearPersistedPinCaches();
   fixture.live = undefined;
   fixture.liveLoading = false;
   fixture.isReady = false;
@@ -241,6 +243,19 @@ describe("usePinnedChannels", () => {
     expect(result.current.loading).toBe(false);
     expect(result.current.isPinned("a")).toBe(true);
     expect(fixture.api.getChannelPins).toHaveBeenCalledTimes(1);
+  });
+
+  it("前回確定した控えがあれば、取得完了前にその場で表示する", async () => {
+    fixture.api.getChannelPins.mockResolvedValue({ pins: [pin("a", 0)], version: 2 });
+    const first = renderHook(() => usePinnedChannels(), { wrapper });
+    await waitFor(() => expect(first.result.current.version).toBe(2));
+    first.unmount();
+
+    fixture.api.getChannelPins.mockImplementationOnce(() => new Promise(() => {}));
+    const { result } = renderHook(() => usePinnedChannels(), { wrapper });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.version).toBe(2);
+    expect(result.current.isPinned("a")).toBe(true);
   });
 
   it("loads the authoritative version and tracks the version returned by writes", async () => {

@@ -1,5 +1,4 @@
 import type { ThemeTopic } from "../../hooks/useThemeTopics";
-import type { ChannelRow } from "../../lib/electric/types";
 
 export function themeTopicFolderStorageKey(
   apiBaseUrl: string,
@@ -9,10 +8,13 @@ export function themeTopicFolderStorageKey(
   return `zoo-theme-topic-folder:v1:${JSON.stringify([apiBaseUrl, userId, prefix])}`;
 }
 
-export function themeTopicFolders(channels: ChannelRow[], topics: readonly ThemeTopic[]) {
+export function themeTopicFolders<T extends { channel_name: string }>(
+  channels: readonly T[],
+  topics: readonly ThemeTopic[],
+) {
   const longestFirst = [...topics].sort((a, b) => b.prefix.length - a.prefix.length);
-  const folders = new Map<string, ChannelRow[]>();
-  const entries: ({ channel: ChannelRow } | { topic: ThemeTopic; channels: ChannelRow[] })[] = [];
+  const folders = new Map<string, T[]>();
+  const entries: ({ channel: T } | { topic: ThemeTopic; channels: T[] })[] = [];
   for (const channel of channels) {
     const topic = longestFirst.find(({ prefix }) => channel.channel_name.startsWith(prefix));
     if (!topic) {

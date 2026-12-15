@@ -1,7 +1,8 @@
-import { defaultParseSearch } from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 
+import { getRouter } from "../../../router";
 import { Route } from "../../../routes/_shell.channels.$channelId";
+import { parseAppSearch } from "../notes/channelSearch";
 import {
   linkedMessageId,
   messageLinkTarget,
@@ -17,7 +18,7 @@ function searchOf(url: string) {
     message?: string;
     thread?: string;
   };
-  return validateSearch(defaultParseSearch(new URL(url).search));
+  return validateSearch(getRouter().options.parseSearch!(new URL(url).search));
 }
 
 describe("messageLinkTarget", () => {
@@ -73,10 +74,33 @@ describe("messageLinkUrl", () => {
   });
 
   it("数字だけの ID も文字列のまま読める", () => {
-    // 引用符なしだと、ルーターが数値として読んで、メッセージを開けなくなる。
     expect(searchOf(messageLinkUrl(origin, "c", "12345", "67890"))).toEqual({
       message: "12345",
       thread: "67890",
+    });
+  });
+
+  it("32桁の投稿IDと親IDを引用符なしで共有し、既存のWebリンクも同じ移動先に戻す", () => {
+    const message = "12345678901234567890123456789012";
+    const thread = "01234567890123456789012345678901";
+    const base = `${origin}/channels/c`;
+    const url = `${base}?thread=${thread}&message=${message}`;
+    expect(messageLinkUrl(origin, "c", message, thread)).toBe(url);
+    for (const link of [url, `${base}?thread=%22${thread}%22&message=%22${message}%22`]) {
+      expect(searchOf(link)).toEqual({ message, thread });
+      expect(parseChannelLink(link, origin)?.search).toEqual({ message, thread });
+    }
+  });
+
+  it("数値に見える親IDだけのリンクも保持し、他のパラメーターや重複キーの扱いは変えない", () => {
+    const thread = "12345678901234567890123456789012";
+    expect(parseAppSearch(`?thread=${thread}&page=42&message=1&message=2`)).toEqual({
+      thread,
+      page: 42,
+      message: [1, 2],
+    });
+    expect(parseChannelLink(`${origin}/channels/c?thread=${thread}`, origin)?.search).toEqual({
+      thread,
     });
   });
 });

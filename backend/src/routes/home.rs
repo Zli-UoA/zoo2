@@ -370,6 +370,7 @@ async fn edit(
             user,
             Path(id),
             Json(crate::routes::messages::UpdateMessageRequest {
+                app_unjoined: None,
                 content: body.content,
                 ciphertext: None,
                 epoch: None,

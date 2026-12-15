@@ -26,41 +26,51 @@ import zoo.parseChannelLink
 import zoo.resolveChannelLink
 import zoo.text
 
-/** 本文のアプリ内リンクを、行き先の状態を購読して表示する [ChannelLinkProvider]。 */
 @Composable
-internal fun rememberChannelLinks(
-    session: Session, platform: AndroidPlatform, workspaceEmojis: () -> Map<String, String>,
-    onEmojiDemand: (Boolean) -> Unit, open: (ChannelLinkTarget, String?) -> Unit,
-): ChannelLinkProvider {
+internal fun rememberChannelLinkLists(
+    session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
+): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
     val channels = session.repo.channels.rows.collectAsState()
     val synchronized = session.repo.channels.synchronizedRows.collectAsState()
     val users = session.repo.users.rows.collectAsState()
-    return remember(session, platform, workspaceEmojis, onEmojiDemand, open, channels, synchronized, users) {
-        val lists = ChannelLinkLists(
+    return remember(channels, synchronized, users, workspaceEmojis, onEmojiDemand) {
+        ChannelLinkLists(
             channels = derivedStateOf { channels.value.associateBy { it.text("id") } },
             synchronized = derivedStateOf { synchronized.value != null },
             users = derivedStateOf { users.value.associateBy { it.text("id") } },
+            workspaceEmojis = workspaceEmojis,
+            onEmojiDemand = onEmojiDemand,
         )
+    }
+}
+
+/** 本文のアプリ内リンクを、行き先の状態を購読して表示する [ChannelLinkProvider]。 */
+@Composable
+internal fun rememberChannelLinks(
+    session: Session, lists: ChannelLinkLists, open: (ChannelLinkTarget, String?) -> Unit,
+): ChannelLinkProvider {
+    return remember(session, lists, open) {
         ChannelLinkProvider(
             target = { url -> parseChannelLink(url, session.config.apiBaseUrl) },
-            view = { target -> channelLinkState(session, platform, lists, target, workspaceEmojis, onEmojiDemand) },
+            view = { target -> channelLinkState(session, lists, target) },
             open = open,
         )
     }
 }
 
-private class ChannelLinkLists(
+internal class ChannelLinkLists(
     val channels: State<Map<String, Row>>,
     /** 一覧の初回同期（保存した控えではなく、サーバーから）が終わったか。終わるまで「見られない」と決めない。 */
     val synchronized: State<Boolean>,
     val users: State<Map<String, Row>>,
+    val workspaceEmojis: () -> Map<String, String>,
+    val onEmojiDemand: (Boolean) -> Unit,
 )
 
 @Composable
 private fun channelLinkState(
-    session: Session, platform: AndroidPlatform, lists: ChannelLinkLists, target: ChannelLinkTarget,
-    workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
+    session: Session, lists: ChannelLinkLists, target: ChannelLinkTarget,
 ): ChannelLinkView {
     val row = lists.channels.value[target.channelId]
     val channel = remember(row, target.channelId) { linkedChannel(listOfNotNull(row), target.channelId) }
@@ -74,6 +84,18 @@ private fun channelLinkState(
         if (messageId == null) LinkedMessageState() else session.repo.linkedMessages.peek(target.channelId, messageId)
     }
     val message by updates.collectAsState(initial)
+    return resolvedChannelLinkView(session, lists, target, channel, message)
+}
+
+/** 通常の行は display_data.emojis、一括解決した転送は行直下の emojis を使う。 */
+internal fun linkEmojiCodes(base: String, row: Row, workspace: Map<String, String>): Set<String> =
+    timelineBodyEmojis(base, row, row, row.text("content"), isPost = false, workspace = workspace).keys
+
+@Composable
+internal fun resolvedChannelLinkView(
+    session: Session, lists: ChannelLinkLists, target: ChannelLinkTarget,
+    channel: LinkedChannel?, message: LinkedMessageState,
+): ChannelLinkView {
     val records by remember(session) { session.encryptionRecords() }
         .collectAsState(remember(session) { session.currentEncryptionRecords })
     var needsWorkspaceEmoji = false
@@ -82,29 +104,33 @@ private fun channelLinkState(
         recorded = channel != null && session.isEncryptedChannel(channel.id), records = records,
         users = lists.users.value,
         customEmojis = { linked ->
-            val body = linked.text("content")
-            val workspace = workspaceEmojis()
-            val codes = timelineBodyEmojis(session.config.apiBaseUrl, linked, linked, body,
-                isPost = false, workspace = workspace).keys
+            val workspace = lists.workspaceEmojis()
+            val codes = linkEmojiCodes(session.config.apiBaseUrl, linked, workspace)
             if (!session.workspaceEmojiCatalogIsFresh()) {
                 val attachedCodes = if (workspace.isEmpty()) codes else
-                    timelineBodyEmojis(session.config.apiBaseUrl, linked, linked, body,
-                        isPost = false, workspace = emptyMap()).keys
-                needsWorkspaceEmoji = messageExcerptNeedsWorkspaceEmoji(body, attachedCodes)
+                    linkEmojiCodes(session.config.apiBaseUrl, linked, emptyMap())
+                needsWorkspaceEmoji = messageExcerptNeedsWorkspaceEmoji(linked.text("content"), attachedCodes)
             }
             codes
         },
         hidesContent = ::isAppMessage,
     )
     if (info is ChannelLinkInfo.Message && needsWorkspaceEmoji) {
-        DisposableEffect(onEmojiDemand, target) {
-            onEmojiDemand(true)
-            onDispose { onEmojiDemand(false) }
+        DisposableEffect(lists.onEmojiDemand, target) {
+            lists.onEmojiDemand(true)
+            onDispose { lists.onEmojiDemand(false) }
         }
     }
-    val view = channelLinkView(info, { key, args -> session.t(key, *args) }) { createdAt ->
-        channelLinkTime(createdAt, platform.now(), platform::day, platform::time)
-    }
+    return channelLinkView(session, info)
+}
+
+internal fun channelLinkView(session: Session, info: ChannelLinkInfo): ChannelLinkView {
+    val platform = session.platform
+    val view = channelLinkView(
+        info, { key, args -> session.t(key, *args) },
+        { createdAt -> channelLinkTime(createdAt, platform.now(), platform::day, platform::time) },
+        session::retryEncryptionRecords,
+    )
     return if (view is ChannelLinkView.Message && info is ChannelLinkInfo.Message) {
         view.copy(avatar = timelineAvatarUrl(session.config.apiBaseUrl, zoo.obj("avatar_url" to info.message.avatar)))
     } else view
@@ -124,6 +150,7 @@ internal fun channelLinkView(
     info: ChannelLinkInfo,
     t: (String, Array<out Pair<String, String>>) -> String,
     time: (String) -> String,
+    retryEncryptionRecords: () -> Unit,
 ): ChannelLinkView {
     fun text(key: String, vararg args: Pair<String, String>) = t(key, args)
     // DM の名前は内部の識別子なので、一覧と同じ総称を出す。
@@ -131,6 +158,8 @@ internal fun channelLinkView(
     return when (info) {
         ChannelLinkInfo.Loading -> ChannelLinkView.Loading(text("channelLink.loading"))
         ChannelLinkInfo.Failed -> ChannelLinkView.Notice(UiIcon.CloudOff, text("channelLink.loadFailed"))
+        ChannelLinkInfo.EncryptionCheckFailed ->
+            ChannelLinkView.Notice(UiIcon.CloudOff, text("e2ee.errors.loadFailed"), retryEncryptionRecords)
         is ChannelLinkInfo.Unavailable -> ChannelLinkView.Notice(
             UiIcon.VisibilityOff,
             text(if (info.message) "channelLink.messageUnavailable" else "channelLink.channelUnavailable"),

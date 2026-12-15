@@ -7,6 +7,8 @@ import {
   LockKeyholeIcon,
   PaperclipIcon,
 } from "lucide-react";
+import { useRouter } from "@tanstack/react-router";
+import { Button } from "../../ui/button";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
@@ -14,7 +16,7 @@ import { AppAvatar } from "../AppIdentity";
 import { useChannelLinkInfo, type LinkedMessage } from "./channelLinkInfo";
 import { useChannelLabel } from "./channelLinkLabel";
 import { ChannelLink } from "./ContentLink";
-import type { ChannelLinkTarget } from "./messageLink";
+import { messageLinkUrl, type ChannelLinkTarget } from "./messageLink";
 import type { ChannelDirectory, LinkedChannel } from "./MfmChannels";
 
 const cardClassName =
@@ -24,19 +26,20 @@ const linkCardClassName = cn(
   "transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring outline-none",
 );
 
-function MessageEmbed({
+export function MessageEmbed({
   target,
   channel,
   message,
 }: {
-  target: ChannelLinkTarget;
-  channel: LinkedChannel;
+  target?: ChannelLinkTarget;
+  channel: Pick<LinkedChannel, "name" | "isDm">;
   message: LinkedMessage;
 }) {
   const { t } = useTranslation();
   const channelLabel = useChannelLabel()(channel);
-  return (
-    <ChannelLink target={target} className={linkCardClassName}>
+  const router = useRouter({ warn: false });
+  const contents = (
+    <>
       <AppAvatar
         label={message.authorName}
         isBot={message.isBot}
@@ -58,6 +61,27 @@ function MessageEmbed({
         </span>
         <MessageEmbedBody message={message} />
       </span>
+    </>
+  );
+  if (!target) return <div className={cardClassName}>{contents}</div>;
+  if (!router) {
+    return (
+      <a
+        href={messageLinkUrl(
+          window.location.origin,
+          target.channelId,
+          message.id,
+          message.parentId,
+        )}
+        className={linkCardClassName}
+      >
+        {contents}
+      </a>
+    );
+  }
+  return (
+    <ChannelLink target={target} className={linkCardClassName}>
+      {contents}
     </ChannelLink>
   );
 }
@@ -137,13 +161,43 @@ function ChannelEmbed({ target, channel }: { target: ChannelLinkTarget; channel:
   );
 }
 
-/** 見られない場合とは区別する。行き先が見られるかは、分からない。 */
-function LoadFailed() {
+export function LinkNotice({
+  status,
+  subject = "message",
+  onRetry,
+}: {
+  status: "loading" | "failed" | "unavailable";
+  subject?: "message" | "channel";
+  onRetry?: () => void;
+}) {
   const { t } = useTranslation();
+  if (status === "loading") {
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        className={cn(cardClassName, "h-[5.25rem] animate-pulse bg-muted/40")}
+      >
+        <span className="sr-only">{t("channelLink.loading")}</span>
+      </div>
+    );
+  }
+  const Icon = status === "failed" ? CloudOffIcon : EyeOffIcon;
   return (
     <div className={cn(cardClassName, "items-center text-muted-foreground")}>
-      <CloudOffIcon className="size-4 shrink-0" aria-hidden="true" />
-      <span>{t("channelLink.loadFailed")}</span>
+      <Icon className="size-4 shrink-0" aria-hidden="true" />
+      <span>
+        {status === "failed"
+          ? t("channelLink.loadFailed")
+          : subject === "message"
+            ? t("channelLink.messageUnavailable")
+            : t("channelLink.channelUnavailable")}
+      </span>
+      {onRetry ? (
+        <Button type="button" variant="ghost" size="xs" onClick={onRetry}>
+          {t("offline.retry")}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -175,7 +229,7 @@ function useStalled(pending: boolean, ms: number): boolean {
  * そのメッセージ・チャンネルへ移動する。
  *
  * 行き先を取得して表示するので、Summaly には送らない。見られない行き先（存在しない・削除済み、
- * 非公開で未参加）は理由を区別せず、「表示できません」とだけ出し、移動もしない。
+ * 非公開で未参加）は理由を区別せず、案内だけを出し、移動もしない。
  * 暗号化チャンネルのメッセージ（格下げされたチャンネルや、暗号文のある行を含む）は本文を出さず、暗号化されて
  * いることだけを伝える。連携カード・部品の投稿は `content` を出さず、種類だけを伝える。
  *
@@ -193,7 +247,6 @@ export function ChannelLinkEmbed({
   active?: boolean;
   showFallback?: boolean;
 }) {
-  const { t } = useTranslation();
   const { info, started } = useChannelLinkInfo(target, directory, active);
   // 数えるのは、取得を始めたリンク先のメッセージ（と、暗号化かどうかの確認）を待っている間。始めた取得は、
   // 画面から離れても、タブを隠しても続くので、`active` では区切らない（区切ると、戻るたびに枠へ戻って
@@ -204,31 +257,13 @@ export function ChannelLinkEmbed({
   const stalled = useStalled(fetchingMessage, LINK_LOAD_TIMEOUT_MS);
   switch (info.status) {
     case "loading":
-      if (!showFallback) return null;
-      return stalled ? (
-        <LoadFailed />
-      ) : (
-        // 読み込み中は、行の高さが後から大きく動かないよう、カードの形だけを置く。
-        <div
-          role="status"
-          aria-busy="true"
-          className={cn(cardClassName, "h-[5.25rem] animate-pulse bg-muted/40")}
-        >
-          <span className="sr-only">{t("channelLink.loading")}</span>
-        </div>
-      );
     case "failed":
-      return showFallback ? <LoadFailed /> : null;
     case "unavailable":
       return showFallback ? (
-        <div className={cn(cardClassName, "items-center text-muted-foreground")}>
-          <EyeOffIcon className="size-4 shrink-0" aria-hidden="true" />
-          <span>
-            {info.subject === "message"
-              ? t("channelLink.messageUnavailable")
-              : t("channelLink.channelUnavailable")}
-          </span>
-        </div>
+        <LinkNotice
+          status={stalled ? "failed" : info.status}
+          subject={info.status === "unavailable" ? info.subject : undefined}
+        />
       ) : null;
     case "channel":
       return <ChannelEmbed target={target} channel={info.channel} />;

@@ -13,7 +13,10 @@ use ratatui::{
 
 use super::compose_format::Format;
 use super::{
-    app::{App, Focus, Mode, SidebarItem, Target},
+    app::{
+        App, Focus, Mode, SidebarItem, Target,
+        commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
+    },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
     global_search,
@@ -35,6 +38,7 @@ const HIGHLIGHT: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
     app.links.visible.clear();
+    app.forwards.visible.clear();
     app.parsed_links.next_frame();
     // 書式バーは、狭い端末では折り返して、全項目が見えるだけの行数を取る。
     let bar_lines = if app.mode == Mode::Insert && app.format_bar {
@@ -60,12 +64,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .min(frame.area().height / 2);
     let notice = encryption_notice(app, usize::from(frame.area().width), usize::from(room));
     let notice_height = notice.len() as u16;
+    // 状態欄の通知（数秒で消える）は、タイムラインを 3 行まで縮めて、入るだけ折り返して出す。
+    let main_min = if !bar_lines.is_empty() {
+        1
+    } else if app.notice.is_some() {
+        3
+    } else {
+        5
+    };
+    let status_room = frame
+        .area()
+        .height
+        .saturating_sub(main_min + notice_height + composer_height)
+        .max(1);
+    let status_lines = status_notice(
+        app,
+        usize::from(frame.area().width),
+        usize::from(status_room),
+    );
+    let status_height = status_lines.as_ref().map_or(1, |lines| lines.len() as u16);
     let [main, notice_area, composer, status] = Layout::vertical([
         // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（1 行）まで縮める。
-        Constraint::Min(if bar_lines.is_empty() { 5 } else { 1 }),
+        Constraint::Min(main_min),
         Constraint::Length(notice_height),
         Constraint::Length(composer_height),
-        Constraint::Length(1),
+        Constraint::Length(status_height),
     ])
     .areas(frame.area());
     if !notice.is_empty() {
@@ -86,7 +109,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_messages(frame, app, rest);
     }
     draw_composer(frame, app, composer);
-    draw_status(frame, app, status);
+    match status_lines {
+        Some(lines) => frame.render_widget(Paragraph::new(lines), status),
+        None => draw_status(frame, app, status),
+    }
+    if app.mode == Mode::Insert
+        && let Some(menu) = app
+            .command_menu
+            .as_ref()
+            .filter(|menu| !menu.dismissed && app.current.as_ref() == Some(&menu.channel_id))
+    {
+        let complete = draw_command_menu(frame, menu, composer);
+        // 暗号化チャンネルで書き始めたコマンドは、本文として暗号化して送る案内を最後まで見せたら、
+        // 1 回の Enter で送る。平文のときに書き始めたコマンドは、案内を見せても最初の送信を止める。
+        // 平文のときに書き始めた下書きは、補完を閉じて開き直しても、ここでは確認済みにしない。
+        if complete
+            && menu.listing == Listing::Unavailable(super::app::commands::ENCRYPTED_COMMANDS)
+            && !menu.began_plain
+            && app.encrypted_command.typed.as_deref() == Some(menu.channel_id.as_str())
+        {
+            app.encrypted_command.confirmed = super::app::commands::EncryptedCommandWarning::new(
+                &menu.channel_id,
+                &app.composer.lines().join("\n"),
+            );
+        }
+    }
 
     match &app.mode {
         Mode::Help => draw_help(frame),
@@ -107,6 +154,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_recipients(frame, app, scroll);
         }
         Mode::GlobalSearch => draw_global_search(frame, app),
+        Mode::Forward(form) => draw_forward(frame, app, form),
+        Mode::ConfirmCommandPost(_) => {
+            if let Mode::ConfirmCommandPost(confirm) = &mut app.mode {
+                draw_command_post(frame, confirm);
+            }
+        }
+        Mode::Shortcuts(_) => {
+            if let Mode::Shortcuts(picker) = &mut app.mode {
+                draw_shortcuts(frame, picker);
+            }
+        }
         Mode::Links { targets, index } => {
             // 一覧に出した行き先は取得する（本文ごとの取得の上限を超えたリンクも分かるように）。
             let shown = draw_links(frame, app, targets, *index);
@@ -821,6 +879,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         reply_counts: Some(&counts),
         reactions: &reactions,
         links: Some(&body_links),
+        forward: Some(&|id| app.forward_view(id, now, &cache)),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -831,13 +890,22 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let near = near_links(app, &built, scroll, height);
     app.links.visible.extend(near);
+    if !encrypted {
+        app.forwards.visible.extend(near_forwards(
+            &app.store,
+            &channel_id,
+            &built,
+            scroll,
+            height,
+        ));
+    }
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
-        && !matches!(app.mode, Mode::Links { .. })
+        && !matches!(app.mode, Mode::Links { .. } | Mode::Forward(_))
         && !app.devices.has_open_verification()
     {
         app.newest_shown = built
@@ -871,6 +939,452 @@ fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<
         .collect()
 }
 
+fn near_forwards(
+    store: &crate::store::Store,
+    channel: &str,
+    built: &Timeline,
+    scroll: usize,
+    height: usize,
+) -> Vec<String> {
+    let near = scroll.saturating_sub(height / 2)..scroll + height + height / 2;
+    built
+        .ranges
+        .iter()
+        .filter(|(_, range)| range.start < near.end && range.end > near.start)
+        .filter_map(|(id, _)| store.message(channel, id))
+        .flat_map(super::forwards::sources)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn draw_forward(frame: &mut Frame, app: &App, form: &super::forwards::Form) {
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let mut lines = Vec::new();
+    if let Some(id) = &form.destination {
+        let label = form
+            .selected()
+            .filter(|dest| &dest.id == id)
+            .map_or("転送できません", |dest| dest.label.as_str());
+        lines.push(Line::from(format!("転送先  {}", sanitize_display(label))));
+        let view = app.link_view(&form.source, Instant::now(), &DrawCache::default());
+        lines.extend(timeline::embed_lines(&view, width));
+        lines.push(Line::from("コメント（任意）"));
+        let comment = format!("{}▏", form.comment);
+        let wrapped: Vec<_> = comment
+            .split('\n')
+            .flat_map(|line| timeline::wrap(Line::from(sanitize_display(line).into_owned()), width))
+            .collect();
+        let room = usize::from(frame.area().height)
+            .saturating_sub(lines.len() + 4)
+            .max(1);
+        let skip = wrapped.len().saturating_sub(room);
+        lines.extend(wrapped.into_iter().skip(skip));
+        lines.push(Line::styled(
+            if form.sending {
+                "転送中…"
+            } else {
+                "Enter: 転送する / Esc: 転送先に戻る"
+            },
+            DIM,
+        ));
+    } else {
+        lines.push(Line::from(format!(
+            "転送先を検索  {}▏",
+            sanitize_display(&form.query)
+        )));
+        let room = usize::from(frame.area().height).saturating_sub(5).max(1);
+        if form.results().len() == 0 {
+            lines.push(Line::from("転送先がありません"));
+        }
+        for (i, dest) in form
+            .results()
+            .enumerate()
+            .skip(form.index.saturating_sub(room - 1))
+            .take(room)
+        {
+            let marker = if form.index == i { "▶ " } else { "  " };
+            lines.push(Line::from(format!(
+                "{marker}{}",
+                sanitize_display(&dest.label)
+            )));
+        }
+        lines.push(Line::styled("↑ ↓: 選ぶ / Enter: 次へ / Esc: 閉じる", DIM));
+    }
+    draw_popup(frame, "メッセージを転送", lines);
+}
+
+/// 入力欄の先頭の `/` で出す、App のコマンドの補完。入力欄のすぐ上に重ねる。
+/// 補完を描く。返すのは、中身を最後まで出せたか。
+fn draw_command_menu(frame: &mut Frame, menu: &CommandMenu, composer: Rect) -> bool {
+    let candidates = menu.candidates();
+    let width = composer.width.min(POPUP_WIDTH);
+    // 入力欄の上に出せる、枠の内側の行数。
+    let room = usize::from(composer.y.saturating_sub(2));
+    if room == 0 {
+        return false;
+    }
+    let mut lines: Vec<Line<'static>> = match &menu.listing {
+        Listing::Loading => vec![Line::styled("コマンドを読み込んでいます…", DIM)],
+        Listing::Failed(err) => vec![Line::styled(
+            format!("コマンドを読み込めませんでした: {}", sanitize_display(err)),
+            Style::new().fg(Color::Red),
+        )],
+        Listing::Unavailable(reason) => {
+            vec![Line::styled(*reason, Style::new().fg(Color::Yellow))]
+        }
+        Listing::Loaded(commands) if commands.is_empty() => vec![Line::styled(
+            "このチャンネルで使える App のコマンドはありません",
+            DIM,
+        )],
+        Listing::Loaded(_) if candidates.is_empty() => vec![Line::styled(
+            format!("/{} で始まるコマンドはありません", menu.query),
+            DIM,
+        )],
+        Listing::Loaded(_) => {
+            // 狭い端末でも、確定する候補（選択中）が枠の中に残るように、実際の高さから出す行数を決める。
+            // 候補は 1 行に切り詰め、操作の案内は候補を 1 行以上出せるときだけ出す。
+            let hint = Line::styled("Tab / Enter: 入れる  ↑↓: 選ぶ  Esc: 閉じる", DIM);
+            let hint_rows = popup_rows(std::slice::from_ref(&hint), width);
+            let inner = usize::from(width.saturating_sub(2)).max(1);
+            let index = menu.index.min(candidates.len() - 1);
+            // 選択中の候補は、名前と App 名を別の行にして最後まで折り返す（同じ名前のコマンドを持つ
+            // App を、確定する前に見分けられるように）。入らなければ、操作の案内、名前（入力欄にも
+            // 見えている）の順に縮め、App 名の末尾（違いが出やすい）を必ず残す。
+            // 名前と App の表示名がほかの候補と同じなら、送り先を見分けられるように App の ID も出す。
+            let ambiguous = candidates
+                .iter()
+                .filter(|c| {
+                    c.name == candidates[index].name && c.app_name == candidates[index].app_name
+                })
+                .count()
+                > 1;
+            let mut selected = selected_command_lines(candidates[index], ambiguous, inner, room);
+            let hint = (room >= selected.len() + hint_rows).then_some(hint);
+            let budget = (room - hint.as_ref().map_or(0, |_| hint_rows)).max(1);
+            if selected.len() > budget {
+                selected = selected_command_lines(candidates[index], ambiguous, inner, budget);
+            }
+            // ほかの候補は 1 行に切り詰め、選択中の候補の行を引いた残りに入る数だけ出す。
+            let others = (MENU_ROWS - 1)
+                .min(budget.saturating_sub(selected.len()))
+                .min(candidates.len() - 1);
+            let first = index
+                .saturating_sub(others)
+                .min(candidates.len() - 1 - others);
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            for (i, command) in candidates.iter().enumerate().skip(first).take(others + 1) {
+                if i == index {
+                    lines.append(&mut selected);
+                    continue;
+                }
+                let line = Line::from(vec![
+                    Span::raw(format!("  /{}", sanitize_display(&command.name))),
+                    Span::styled(format!("  {}", sanitize_display(&command.app_name)), DIM),
+                ]);
+                lines.push(timeline::wrap(line, inner).swap_remove(0));
+            }
+            lines.extend(hint);
+            lines
+        }
+    };
+    let rows = popup_rows(&lines, width) as u16;
+    let height = (rows + 2).min(composer.y);
+    if height < 3 {
+        return false;
+    }
+    let complete = rows + 2 <= height;
+    lines.truncate(usize::from(height - 2).max(1));
+    let area = Rect {
+        x: composer.x,
+        y: composer.y - height,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(pane(Line::from(" App のコマンド "), true)),
+        area,
+    );
+    complete
+}
+
+/// 補完の選択中の候補の行（名前の行と、App 名の行）。`rows` に入らなければ、名前を 1 行に切り詰め、
+/// それでも入らなければ App 名の先頭を省き、App の ID を添えて末尾を残す。1 行しかなければ App 名だけを
+/// 出す。
+fn selected_command_lines(
+    command: &zoo2_client_core::api::AppCommand,
+    ambiguous: bool,
+    inner: usize,
+    rows: usize,
+) -> Vec<Line<'static>> {
+    let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let name = format!("▶ /{}", sanitize_display(&command.name));
+    // 末尾を残して縮めるので、ID は後ろに置く（違いが必ず見える）。
+    let app_name = if ambiguous {
+        format!(
+            "{} (ID: {})",
+            sanitize_display(&command.app_name),
+            sanitize_display(&command.app_id)
+        )
+    } else {
+        sanitize_display(&command.app_name).into_owned()
+    };
+    let name_lines = timeline::wrap(Line::styled(name.clone(), style), inner);
+    let app_line = |text: String| Line::styled(text, Style::new().fg(ACCENT));
+    let app_lines = timeline::wrap(app_line(format!("    {app_name}")), inner);
+    if name_lines.len() + app_lines.len() <= rows {
+        return name_lines.into_iter().chain(app_lines).collect();
+    }
+    let app_rows = rows.saturating_sub(1).max(1);
+    let mut lines = Vec::new();
+    if rows >= 2 {
+        lines.push(Line::styled(truncate_width(&name, inner), style));
+    }
+    if app_lines.len() <= app_rows {
+        lines.extend(app_lines);
+    } else {
+        // 先頭を「…」で省き、入る分だけ末尾を残す。省くと、先頭だけが違う App 名は同じ表示になり
+        // うるので、App の ID を末尾に添える（ID の末尾で見分けられる）。
+        let app_name = format!(
+            "{} (ID: {})",
+            sanitize_display(&command.app_name),
+            sanitize_display(&command.app_id)
+        );
+        let tail = tail_width(&app_name, (app_rows * inner).saturating_sub(2 + app_rows));
+        let mut wrapped = timeline::wrap(app_line(format!("  {tail}")), inner);
+        wrapped.truncate(app_rows);
+        lines.extend(wrapped);
+    }
+    lines
+}
+
+/// メッセージのショートカットで App に渡すもの（`backend/src/apps/ui.rs` の `invoke` の `shortcut` と、
+/// docs/apps.md の「対話イベントの共通の値」）。
+const SHORTCUT_SHARES: &str = "App に本文は渡しません。渡すのは、メッセージの ID・チャンネル・投稿者の ID・投稿日時・リンクと、あなたの ID・管理者か・タイムゾーン・言語です";
+
+/// 選択中のメッセージに使う、App のメッセージのショートカットを選ぶ。選択中の項目の操作名と App を
+/// 最後まで出せたら、`picker.fully_shown` に書く（出せなければ、`Enter` で全文を確かめる画面に移る）。
+fn draw_shortcuts(frame: &mut Frame, picker: &mut ShortcutPicker) {
+    // App に渡すものと操作の案内は、狭い端末でも最後まで出す（空行は、高さに余裕があるときだけ）。
+    // 語ごとの折り返しは行を余らせるので、表示幅で折り返しておく。
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+    picker.fully_shown = None;
+    if let (Some(scroll), Listing::Loaded(shortcuts)) = (picker.confirming, &picker.listing)
+        && !shortcuts.is_empty()
+    {
+        let index = picker.index.min(shortcuts.len() - 1);
+        let (lines, scroll, end_shown) = shortcut_confirm_lines(
+            shortcuts,
+            index,
+            scroll,
+            inner,
+            usize::from(frame.area().height),
+        );
+        picker.confirming = Some(scroll);
+        // 文書の最後の行が見えているときだけ、Enter で実行できる（上に戻ったら、Enter は続き）。
+        picker.confirm_read = end_shown;
+        draw_popup(frame, "このショートカットを実行しますか", lines);
+        return;
+    }
+    let mut footer: Vec<Line<'static>> = timeline::wrap(Line::styled(SHORTCUT_SHARES, DIM), inner);
+    if frame.area().height >= 16 {
+        footer.insert(0, Line::from(""));
+    }
+    // 操作の案内は 1 行に収める（狭ければ、↑↓ でも動かせる選び方を省く）。選択中の項目を最後まで
+    // 出せないときの Enter は、全文を確かめる画面を開く。
+    let keys = |cut: bool| {
+        let enter = if cut {
+            "Enter: 全文"
+        } else {
+            "Enter: 実行"
+        };
+        let full = format!("j k: 選ぶ / {enter} / Esc: 閉じる");
+        let keys = if unicode_width::UnicodeWidthStr::width(full.as_str()) <= inner {
+            full
+        } else {
+            format!("{enter} / Esc: 閉じる")
+        };
+        Line::styled(truncate_width(&keys, inner), DIM)
+    };
+    let mut lines: Vec<Line<'static>> = match &picker.listing {
+        Listing::Loading => vec![Line::styled("読み込んでいます…", DIM)],
+        Listing::Failed(err) => vec![Line::styled(
+            format!("読み込めませんでした: {}", sanitize_display(err)),
+            Style::new().fg(Color::Red),
+        )],
+        Listing::Unavailable(reason) => {
+            vec![Line::styled(*reason, Style::new().fg(Color::Yellow))]
+        }
+        Listing::Loaded(shortcuts) if shortcuts.is_empty() => vec![Line::styled(
+            "メッセージのショートカットを持つ App はありません",
+            DIM,
+        )],
+        Listing::Loaded(shortcuts) => {
+            // 選択中の項目が枠の中に残るように、案内が折り返す行も数えて出す行数を決める。選択中の
+            // 項目は、操作名を折り返して最後まで出し（末尾だけが違う操作を見分けられるように）、次の
+            // 行に App 名を出す。ほかの項目は 1 行に切り詰める。
+            let room = usize::from(frame.area().height)
+                .saturating_sub(3 + footer.len())
+                .max(1);
+            let index = picker.index.min(shortcuts.len() - 1);
+            let mut selected = shortcut_selected_lines(shortcuts, index, inner);
+            if selected.len() <= room {
+                picker.fully_shown = Some(index);
+            } else {
+                // 入らない分は省き、Enter で全文を確かめる画面に移る。
+                selected.truncate(room);
+                if let Some(last) = selected.last_mut() {
+                    *last = Line::styled(truncate_width(&format!("{last}…"), inner), style);
+                }
+            }
+            let others = room.saturating_sub(selected.len()).min(shortcuts.len() - 1);
+            let first = index
+                .saturating_sub(others)
+                .min(shortcuts.len() - 1 - others);
+            let mut lines = Vec::new();
+            for (i, shortcut) in shortcuts.iter().enumerate().skip(first).take(others + 1) {
+                if i == index {
+                    lines.append(&mut selected);
+                    continue;
+                }
+                lines.push(Line::raw(truncate_width(
+                    &format!(
+                        "  {}: {}",
+                        sanitize_display(&shortcut.app_name),
+                        sanitize_display(&shortcut.name)
+                    ),
+                    inner,
+                )));
+            }
+            lines
+        }
+    };
+    let cut = matches!(&picker.listing, Listing::Loaded(shortcuts) if !shortcuts.is_empty())
+        && picker.fully_shown.is_none();
+    lines.extend(footer);
+    lines.push(keys(cut));
+    draw_popup(frame, "App のショートカット", lines);
+}
+
+/// 選択中のショートカットの行。操作名と App 名を別の行にして、どちらも折り返して最後まで出す（末尾
+/// だけが違う操作や App を見分けられるように）。App の表示名と操作名がほかの項目と同じなら、送り先を
+/// 見分けられるように App の ID も添える。
+fn shortcut_selected_lines(
+    shortcuts: &[zoo2_client_core::api::MessageShortcut],
+    index: usize,
+    inner: usize,
+) -> Vec<Line<'static>> {
+    let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let current = &shortcuts[index];
+    let app_name = sanitize_display(&current.app_name);
+    let ambiguous = shortcuts
+        .iter()
+        .filter(|s| s.app_name == current.app_name && s.name == current.name)
+        .count()
+        > 1;
+    let app_text = if ambiguous {
+        format!("    {app_name} (ID: {})", sanitize_display(&current.app_id))
+    } else {
+        format!("    {app_name}")
+    };
+    let mut lines = timeline::wrap(
+        Line::styled(format!("▶ {}", sanitize_display(&current.name)), style),
+        inner,
+    );
+    lines.extend(timeline::wrap(Line::styled(app_text, style), inner));
+    lines
+}
+
+/// 確かめてから実行する画面（投稿の確認・ショートカットの確認）の行。本文と、最後の確定のキーの案内
+/// （`Enter: …`）を 1 つの文書にして、枠の内側に入る分だけ `scroll` 行目から出す。返すのは、行と、
+/// 画面に合わせて詰めたスクロール位置と、確定できる状態か。
+///
+/// | 状態 | 条件 | 表示 | Enter | `j` `k` |
+/// |---|---|---|---|---|
+/// | 読んでいる | 文書の最後の行が見えていない | 文書の一部。余裕があれば下に `j: 続き` | 1 行送る（確定しない） | 送る・戻す |
+/// | 確定できる | 文書の最後の行（確定のキーの案内の最後）が見えていて、枠の内側に 1 行以上ある | 文書の末尾。`j: 続き` は出さない | 確定する | 戻すと「読んでいる」 |
+/// | 読めない | 枠の内側が 1 行もない（高さ 2 行以下） | 枠だけ | 1 行送る（確定しない） | 送る・戻す |
+///
+/// 文書は先頭から順に送らないと末尾が出ないので、確定できるときには本文と確定のキーの案内を読み終えて
+/// いる。`j: 続き` を出しているときは必ず「読んでいる」（Enter で確定しない）。状態は描画のたびに決め
+/// 直し、キーで送ったら次の描画までは確定させない（呼び出し側）。
+fn confirm_page(
+    mut doc: Vec<Line<'static>>,
+    keys: &'static str,
+    short_keys: &'static str,
+    scroll: usize,
+    inner: usize,
+    height: usize,
+) -> (Vec<Line<'static>>, usize, bool) {
+    // 確定のキーの案内は、なるべく 1 行に収める（狭ければ、Enter だけの短い案内にする。それでも
+    // 折り返すなら、その最後の行まで送る）。
+    let mut keys_lines = timeline::wrap(Line::styled(keys, DIM), inner);
+    if keys_lines.len() > 1 {
+        keys_lines = timeline::wrap(Line::styled(short_keys, DIM), inner);
+    }
+    doc.extend(keys_lines);
+    let hint = timeline::wrap(Line::styled("j: 続き", DIM), inner);
+    let rows = height.saturating_sub(2).max(1);
+    let sticky = doc.len() > rows && rows >= hint.len() + 2;
+    let page = if sticky { rows - hint.len() } else { rows };
+    let scroll = scroll.min(doc.len().saturating_sub(page));
+    let at_end = scroll + page >= doc.len();
+    let mut lines: Vec<Line<'static>> = doc.into_iter().skip(scroll).take(page).collect();
+    if sticky && !at_end {
+        lines.extend(hint);
+    }
+    (lines, scroll, height >= 3 && at_end)
+}
+
+/// 実行する前に、選択中のショートカットの操作名と App を全文で見せる画面の行（[`confirm_page`]）。
+fn shortcut_confirm_lines(
+    shortcuts: &[zoo2_client_core::api::MessageShortcut],
+    index: usize,
+    scroll: usize,
+    inner: usize,
+    height: usize,
+) -> (Vec<Line<'static>>, usize, bool) {
+    confirm_page(
+        shortcut_selected_lines(shortcuts, index, inner),
+        "Enter: 実行 / Esc: 戻る",
+        "Enter: 実行",
+        scroll,
+        inner,
+        height,
+    )
+}
+
+/// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる（[`confirm_page`]）。入り
+/// きらなければ `j` `k`（と、確定できるまでの Enter）で送る。確定できる状態（文書の最後の行が見えて
+/// いる）かを `confirm.read` に書く（でなければ Enter で投稿しない）。
+fn draw_command_post(frame: &mut Frame, confirm: &mut CommandPostConfirm) {
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let doc = timeline::wrap(
+        Line::styled(
+            super::app::commands::ENCRYPTED_COMMAND_POST,
+            Style::new().fg(Color::Yellow),
+        ),
+        inner,
+    );
+    let (lines, scroll, at_end) = confirm_page(
+        doc,
+        "Enter: 投稿 / Esc: やめる",
+        "Enter: 投稿",
+        confirm.scroll,
+        inner,
+        usize::from(frame.area().height),
+    );
+    confirm.scroll = scroll;
+    // 文書の最後の行が見えているときだけ、Enter で投稿できる（上に戻ったら、Enter は続き）。
+    confirm.read = at_end;
+    draw_popup(frame, "本文として投稿しますか", lines);
+}
+
 /// 選択中のメッセージにリンクがいくつもあるとき、開くものを選ぶ。返すのは、出した候補の取得が要る
 /// リンク先。
 fn draw_links(
@@ -886,13 +1400,27 @@ fn draw_links(
     let room = usize::from(frame.area().height).saturating_sub(4).max(1);
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2));
     let first = index.saturating_sub(room - 1);
+    let mut requests = Vec::new();
     let mut lines: Vec<Line<'static>> = targets
         .iter()
         .enumerate()
         .skip(first)
         .take(room)
         .map(|(i, target)| {
-            let view = app.link_view(target, now, &cache);
+            // 転送元は一括解決済みなので、リンク選択のためだけに Shape を開かない。
+            let view = if let Some(id) = target.linked_message_id()
+                && app
+                    .forwards
+                    .get(id, now)
+                    .and_then(super::forwards::Source::target)
+                    .as_ref()
+                    == Some(target)
+            {
+                app.forward_view(id, now, &cache)
+            } else {
+                requests.extend(app.link_key(target));
+                app.link_view(target, now, &cache)
+            };
             let label = view
                 .inline
                 .or_else(|| view.header.first().map(|line| line.to_string()))
@@ -910,12 +1438,7 @@ fn draw_links(
     lines.push(Line::from(""));
     lines.push(Line::styled("j k: 選ぶ / Enter: 開く / Esc: 閉じる", DIM));
     draw_popup(frame, "リンクを開く", lines);
-    targets
-        .iter()
-        .skip(first)
-        .take(room)
-        .filter_map(|target| app.link_key(target))
-        .collect()
+    requests
 }
 
 fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -999,6 +1522,7 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         reply_counts: Some(&reply_counts),
         reactions: &reactions,
         links: Some(&body_links),
+        forward: Some(&|id| app.forward_view(id, now, &cache)),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -1009,6 +1533,15 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let near = near_links(app, &built, scroll, height);
     app.links.visible.extend(near);
+    if !encrypted {
+        app.forwards.visible.extend(near_forwards(
+            &app.store,
+            &channel_id,
+            &built,
+            scroll,
+            height,
+        ));
+    }
     if let Some(thread) = app.thread.as_mut() {
         thread.scroll = scroll;
         thread.inner_scroll = inner_scroll;
@@ -1039,7 +1572,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Target::Edit(_) => " メッセージを編集 ".to_string(),
     };
     let hint = if insert {
-        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / Esc: 戻る "
+        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / 先頭の /: コマンド / Esc: 戻る "
     } else {
         " i: 書く "
     };
@@ -1362,6 +1895,22 @@ fn typing_line(app: &App) -> Option<String> {
     })
 }
 
+/// 状態欄に出す通知の行（なければ `None`）。長い通知（実行されたかもしれない警告と、下書きの戻し方
+/// など）は、端末の幅で折り返して、`max_rows`（タイムラインと入力欄を残した高さ）まで出す。
+fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'static>>> {
+    if matches!(app.mode, Mode::React { .. } | Mode::Search(_)) {
+        return None;
+    }
+    let (notice, _) = app.notice.as_ref()?;
+    let line = Line::styled(
+        format!(" {}", sanitize_display(notice)),
+        Style::new().fg(Color::Yellow),
+    );
+    let mut lines = timeline::wrap(line, width);
+    lines.truncate(max_rows.max(1));
+    Some(lines)
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Mode::React { input, .. } = &app.mode {
         Line::from(vec![
@@ -1380,11 +1929,6 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("▏", Style::new().fg(ACCENT)),
             Span::styled("  Enter: 開く / Esc: やめる", DIM),
         ])
-    } else if let Some((notice, _)) = &app.notice {
-        Line::styled(
-            format!(" {}", sanitize_display(notice)),
-            Style::new().fg(Color::Yellow),
-        )
     } else {
         let mut spans = vec![Span::styled(
             format!(
@@ -1431,8 +1975,14 @@ const HELP: &[(&str, &str)] = &[
     ("Enter", "チャンネルを開く / スレッドを開く"),
     ("Esc", "選択を外す / スレッドを閉じる"),
     ("o", "選択中のメッセージのリンクを開く"),
+    ("f", "選択中のメッセージを転送する"),
+    ("a", "選択中のメッセージに App のショートカットを使う"),
     ("i", "書く (スレッドでは返信)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
+    (
+        "/ (入力欄の先頭)",
+        "App のコマンドを補完 (Tab / Enter で入れる)",
+    ),
     ("e", "自分のメッセージを編集"),
     ("d", "自分のメッセージを削除"),
     ("r", "リアクションを付ける / 外す"),
@@ -1751,6 +2301,7 @@ mod tests {
         let credentials = Credentials::Dev("u1".into());
         let api = ApiClient::new(http.clone(), &base, credentials.clone());
         let me = Me {
+            is_admin: false,
             id: "u1".into(),
             user_name: "alice".into(),
             display_name: "Alice".into(),
@@ -1831,9 +2382,10 @@ mod tests {
 
     /// 画面を文字列にする。全角文字の後ろのセルは空白で埋まっているので読み飛ばす。
     fn render(app: &mut App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
-        let buffer = terminal.backend().buffer();
+        render_sized(app, 100, 20)
+    }
+
+    fn screen_text(buffer: &ratatui::buffer::Buffer) -> String {
         let mut screen = String::new();
         for y in 0..buffer.area.height {
             let mut x = 0;
@@ -2034,6 +2586,666 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slash_shows_the_command_menu_above_the_composer() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/re");
+        let command = |app_name: &str, name: &str| AppCommand {
+            app_id: app_name.into(),
+            app_name: app_name.into(),
+            name: name.into(),
+        };
+        app.current = Some("c1".into());
+        app.command_menu = Some(CommandMenu::loaded(
+            "c1",
+            "re",
+            vec![
+                command("Zoo Bot", "remind"),
+                command("Zoo Bot", "zoobot"),
+                command("Alpha", "report"),
+            ],
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("App のコマンド"), "{screen}");
+        // 選択中の候補は、App 名を次の行に出す。
+        assert!(screen.contains("▶ /remind"), "{screen}");
+        assert!(screen.contains("    Zoo Bot"), "{screen}");
+        assert!(screen.contains("/report  Alpha"), "{screen}");
+        assert!(!screen.contains("/zoobot"), "前方一致しないものは出さない");
+        // 閉じたら出さない。
+        app.command_menu.as_mut().unwrap().dismissed = true;
+        assert!(!render(&mut app).contains("App のコマンド"));
+    }
+
+    #[tokio::test]
+    async fn narrow_screens_keep_the_selected_command_in_view() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/c");
+        app.current = Some("c1".into());
+        let commands = (1..=6)
+            .map(|i| AppCommand {
+                app_id: format!("a{i}"),
+                app_name: "とても長い名前の App".repeat(3),
+                name: format!("c{i}"),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", "c", commands));
+        for index in 0..6 {
+            app.command_menu.as_mut().unwrap().index = index;
+            for (width, height) in [(30, 10), (40, 12), (100, 20)] {
+                let screen = render_sized(&mut app, width, height);
+                if screen.contains("App のコマンド") {
+                    assert!(
+                        screen.contains(&format!("▶ /c{}", index + 1)),
+                        "{width}x{height} で {index} が見えない:\n{screen}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_command_shows_the_whole_app_name() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        let name = "x".repeat(48);
+        app.composer.insert_str(format!("/{name}"));
+        app.current = Some("c1".into());
+        let commands = ["Reminder Team A", "Reminder Team B"]
+            .into_iter()
+            .map(|app_name| AppCommand {
+                app_id: app_name.into(),
+                app_name: app_name.into(),
+                name: name.clone(),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", &name, commands));
+        for index in 0..2 {
+            app.command_menu.as_mut().unwrap().index = index;
+            let screen = render_sized(&mut app, 100, 20);
+            let expected = ["Reminder Team A", "Reminder Team B"][index];
+            assert!(
+                screen.contains(expected),
+                "{expected} が見えない:\n{screen}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn same_named_apps_show_their_ids() {
+        use zoo2_client_core::api::{AppCommand, MessageShortcut};
+        let ids = [
+            "0190a5f0-0000-7000-8000-00000000aaaa",
+            "0190a5f0-0000-7000-8000-00000000bbbb",
+        ];
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("/remind");
+        app.current = Some("c1".into());
+        let commands = ids
+            .iter()
+            .map(|id| AppCommand {
+                app_id: (*id).into(),
+                app_name: "Reminder".into(),
+                name: "remind".into(),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", "remind", commands));
+        for (index, id) in ids.iter().enumerate() {
+            app.command_menu.as_mut().unwrap().index = index;
+            for (width, height) in [(30, 10), (100, 20)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&id[id.len() - 4..]),
+                    "{width}x{height} で {id} が見えない:\n{screen}"
+                );
+            }
+        }
+        // 表示名が違えば ID は出さない。
+        app.command_menu = Some(CommandMenu::loaded(
+            "c1",
+            "remind",
+            vec![AppCommand {
+                app_id: ids[0].into(),
+                app_name: "Reminder".into(),
+                name: "remind".into(),
+            }],
+        ));
+        assert!(!render(&mut app).contains("ID:"));
+        // メッセージのショートカットも同じ。
+        let shortcuts: Vec<_> = ids
+            .iter()
+            .map(|id| MessageShortcut {
+                app_id: (*id).into(),
+                app_name: "Reminder".into(),
+                name: "保存".into(),
+            })
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 10), (40, 24)] {
+                let screen = shown_before_running(&mut app, width, height);
+                assert!(
+                    screen.contains(&id[id.len() - 4..]),
+                    "{width}x{height} で {id} が見えない:\n{screen}"
+                );
+            }
+        }
+    }
+
+    /// ショートカットの `Enter` で実行する前に見える画面。一覧で選択中の項目を最後まで出せなければ、
+    /// `Enter` で開く全文を確かめる画面。
+    fn shown_before_running(app: &mut App, width: u16, height: u16) -> String {
+        let screen = render_sized(app, width, height);
+        let Mode::Shortcuts(picker) = &mut app.mode else {
+            panic!("ショートカットの画面");
+        };
+        if picker.fully_shown == Some(picker.index) {
+            return screen;
+        }
+        picker.confirming = Some(0);
+        let screen = render_sized(app, width, height);
+        if let Mode::Shortcuts(picker) = &mut app.mode {
+            picker.confirming = None;
+        }
+        screen
+    }
+
+    /// 確かめてから実行する画面（[`confirm_page`]）を 1 回描いて、状態ごとの不変条件を確かめる。
+    /// `state` は描画後の（スクロール位置, 確定できるか）。見えた本文の行を、文書の行番号に置く。
+    fn check_confirm_frame(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &str,
+        ends: &[&str],
+        state: fn(&App) -> Option<(usize, bool)>,
+        doc: &mut Vec<Option<String>>,
+    ) -> (usize, bool) {
+        let screen = render_sized(app, width, height);
+        let (scroll, read) = state(app).unwrap_or_else(|| panic!("{width}x{height}: 閉じない"));
+        // 枠の内側の行（題の行から下の枠まで）。
+        let rows: Vec<String> = screen
+            .lines()
+            .skip_while(|row| !row.starts_with(&format!("╭ {title}")))
+            .skip(1)
+            .take_while(|row| !row.starts_with('╰'))
+            .filter_map(|row| row.strip_prefix('│').and_then(|r| r.strip_suffix('│')))
+            .map(|row| row.trim_end().to_owned())
+            .collect();
+        let hint = rows.iter().position(|row| row.starts_with("j:"));
+        // 読めない: 枠の内側が 1 行もなければ、確定できない。
+        if height <= 2 {
+            assert!(!read, "{width}x{height}: 枠だけなら確定しない\n{screen}");
+        }
+        // 読んでいる: `j: 続き` を出しているときは、確定できない。
+        if hint.is_some() {
+            assert!(
+                !read,
+                "{width}x{height}: 続きがあるのに確定できる\n{screen}"
+            );
+        }
+        // 確定できる: 文書の最後の行（確定のキーの案内の最後）が、枠の内側の最後に見えている。
+        if read {
+            let last = rows.iter().rev().find(|row| !row.trim().is_empty());
+            assert!(
+                last.is_some_and(|row| ends.iter().any(|end| row.replace(' ', "").ends_with(end))),
+                "{width}x{height}: 末尾が見えていないのに確定できる\n{screen}"
+            );
+        }
+        for (i, row) in rows[..hint.unwrap_or(rows.len())].iter().enumerate() {
+            if doc.len() <= scroll + i {
+                doc.resize(scroll + i + 1, None);
+            }
+            doc[scroll + i] = Some(row.clone());
+        }
+        (scroll, read)
+    }
+
+    /// 確かめてから実行する画面を、確定せずに読み進め、戻り、最後に確定する（全状態を通る）。
+    /// 返すのは、読めた文書（空白を除いてつなげたもの）。
+    fn walk_confirm(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &str,
+        ends: &[&str],
+        state: fn(&App) -> Option<(usize, bool)>,
+    ) -> String {
+        let mut doc = Vec::new();
+        // 読んでいる → 確定できる: Enter は、確定できるまで 1 行ずつ送る（確定しない）。
+        let mut last = (0, false);
+        for _ in 0..200 {
+            last = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+            if last.1 {
+                break;
+            }
+            press(app, KeyCode::Enter);
+        }
+        assert!(last.1, "{width}x{height}: 末尾まで送れる");
+        // 確定できる → 読んでいる: 1 画面に入らず送ったときは、上に戻ると、Enter・y で確定しない。
+        if last.0 > 0 {
+            press(app, KeyCode::Char('k'));
+            // 次の描画の前でも、送ったら確定しない。
+            press(app, KeyCode::Char('y'));
+            assert!(state(app).is_some(), "{width}x{height}");
+            let (_, read) = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+            assert!(!read, "{width}x{height}: 上に戻ったら確定できない");
+            press(app, KeyCode::Char('y'));
+            assert!(
+                state(app).is_some(),
+                "{width}x{height}: 上に戻ったら y で確定しない"
+            );
+            // `j` で末尾に戻ると、また確定できる。
+            for _ in 0..200 {
+                press(app, KeyCode::Char('j'));
+                if check_confirm_frame(app, width, height, title, ends, state, &mut doc).1 {
+                    break;
+                }
+            }
+        }
+        let (_, read) = check_confirm_frame(app, width, height, title, ends, state, &mut doc);
+        assert!(read, "{width}x{height}");
+        // 確定できる: Enter で確定して閉じる。
+        press(app, KeyCode::Enter);
+        assert!(state(app).is_none(), "{width}x{height}: 末尾で確定する");
+        assert!(
+            doc.iter().all(Option::is_some),
+            "{width}x{height}: 飛ばした行がある {doc:?}"
+        );
+        doc.into_iter()
+            .flatten()
+            .collect::<String>()
+            .replace(' ', "")
+    }
+
+    /// 枠だけの高さ（読めない）では、何を押しても確定しない。
+    fn never_confirm_without_room(
+        app: &mut App,
+        title: &str,
+        state: fn(&App) -> Option<(usize, bool)>,
+    ) {
+        let mut doc = Vec::new();
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('j'),
+            KeyCode::Char('y'),
+            KeyCode::Enter,
+        ]
+        .into_iter()
+        .cycle()
+        .take(40)
+        {
+            check_confirm_frame(app, 20, 2, title, &[], state, &mut doc);
+            press(app, code);
+            assert!(state(app).is_some(), "20x2: {code:?} で確定しない");
+        }
+    }
+
+    /// 確かめる画面の大きさ。画面の幅いっぱいに出る大きさで、確定のキーの案内が折り返す幅（8・10）と、
+    /// 1 行だけ出る高さ（3）、`j: 続き` を残す高さ（5 以上）を含める。
+    const CONFIRM_SIZES: [(u16, u16); 12] = [
+        (8, 4),
+        (8, 7),
+        (10, 3),
+        (10, 5),
+        (10, 7),
+        (20, 3),
+        (20, 4),
+        (20, 5),
+        (20, 7),
+        (30, 10),
+        (56, 24),
+        (56, 40),
+    ];
+
+    #[tokio::test]
+    async fn the_post_confirmation_follows_its_states_at_any_size() {
+        use crate::ui::app::commands::{CommandPostConfirm, EncryptedCommandWarning};
+        fn state(app: &App) -> Option<(usize, bool)> {
+            match &app.mode {
+                Mode::ConfirmCommandPost(confirm) => Some((confirm.scroll, confirm.read)),
+                _ => None,
+            }
+        }
+        let open = |app: &mut App| {
+            app.mode = Mode::ConfirmCommandPost(CommandPostConfirm {
+                warning: EncryptedCommandWarning::new("c1", "/remind 秘密の引数").unwrap(),
+                scroll: 0,
+                read: false,
+            });
+        };
+        for (width, height) in CONFIRM_SIZES {
+            let mut app = app();
+            open(&mut app);
+            let joined = walk_confirm(&mut app, width, height, "本文", &["投稿", "やめる"], state);
+            assert!(matches!(app.mode, Mode::Insert), "{width}x{height}");
+            // 送り先（チャンネルの参加者）、App に送らないこと、確定のキーを、すべて読める。
+            for expected in [
+                "App",
+                "送りません",
+                "引数を含む",
+                "参加者に投稿します",
+                "Enter:投稿",
+            ] {
+                assert!(
+                    joined.contains(expected),
+                    "{width}x{height}: {expected}\n{joined}"
+                );
+            }
+        }
+        let mut app = app();
+        open(&mut app);
+        never_confirm_without_room(&mut app, "本文", state);
+    }
+
+    #[tokio::test]
+    async fn the_shortcut_confirmation_follows_its_states_at_any_size() {
+        use zoo2_client_core::api::MessageShortcut;
+        fn state(app: &App) -> Option<(usize, bool)> {
+            match &app.mode {
+                Mode::Shortcuts(picker) => picker
+                    .confirming
+                    .map(|scroll| (scroll, picker.confirm_read)),
+                _ => None,
+            }
+        }
+        let long = vec![MessageShortcut {
+            app_id: "a1".into(),
+            app_name: "Team".into(),
+            name: format!("{}末尾", "長い操作名".repeat(10)),
+        }];
+        let open = |app: &mut App| {
+            let mut picker = ShortcutPicker::loaded(long.clone(), 0);
+            picker.confirming = Some(0);
+            app.mode = Mode::Shortcuts(picker);
+        };
+        for (width, height) in CONFIRM_SIZES {
+            let mut app = app();
+            open(&mut app);
+            let joined = walk_confirm(&mut app, width, height, "この", &["実行", "戻る"], state);
+            for expected in ["末尾", "Team", "Enter:実行"] {
+                assert!(
+                    joined.contains(expected),
+                    "{width}x{height}: {expected}\n{joined}"
+                );
+            }
+        }
+        let mut app = app();
+        open(&mut app);
+        never_confirm_without_room(&mut app, "この", state);
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_command_notice_counts_only_when_fully_shown() {
+        use crate::ui::app::commands::ENCRYPTED_COMMANDS;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.current = Some("c1".into());
+        app.composer.insert_str("/re");
+        let mut menu = CommandMenu::loaded("c1", "re", vec![]);
+        menu.listing = Listing::Unavailable(ENCRYPTED_COMMANDS);
+        menu.began_plain = false;
+        app.command_menu = Some(menu);
+        // 暗号化チャンネルで `/` から書き始めた下書き。
+        app.encrypted_command.typed = Some("c1".into());
+        // 案内を最後まで出せたら、本文として暗号化して送ることを見せたとみなす。
+        render_sized(&mut app, 100, 20);
+        assert_eq!(
+            app.encrypted_command.confirmed,
+            crate::ui::app::commands::EncryptedCommandWarning::new("c1", "/re")
+        );
+        // 入力欄の上に案内が入らなければ、見せたとみなさない（最初の送信を止める）。
+        app.encrypted_command.confirmed = None;
+        let screen = render_sized(&mut app, 30, 8);
+        assert!(
+            !screen
+                .replace([' ', '│'], "")
+                .contains("本文として暗号化して送ります"),
+            "{screen}"
+        );
+        assert!(app.encrypted_command.confirmed.is_none(), "{screen}");
+        // 平文のときに開いた補完なら、案内を出せても最初の送信は止める。
+        app.command_menu.as_mut().unwrap().began_plain = true;
+        render_sized(&mut app, 100, 20);
+        assert!(app.encrypted_command.confirmed.is_none());
+    }
+
+    #[tokio::test]
+    async fn shortcut_app_names_are_shown_in_full_before_running() {
+        use zoo2_client_core::api::MessageShortcut;
+        let mut app = app();
+        // 末尾だけが違う App 名（表示名が違うので ID は出さない）。
+        let shortcuts: Vec<_> = ["A", "B"]
+            .into_iter()
+            .map(|tail| MessageShortcut {
+                app_id: format!("id-{tail}"),
+                app_name: format!("abcdefghijklmnopqrstuvwx{tail}"),
+                name: "保存".into(),
+            })
+            .collect();
+        for (index, tail) in ["A", "B"].into_iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 24), (30, 10), (20, 8)] {
+                let screen = shown_before_running(&mut app, width, height);
+                let joined: String = screen.lines().collect::<String>().replace([' ', '│'], "");
+                assert!(
+                    joined.contains(&format!("vwx{tail}")),
+                    "{width}x{height}:\n{screen}"
+                );
+            }
+            // 高さに余裕があれば、一覧のまま App 名を折り返して最後まで出す。
+            render_sized(&mut app, 30, 24);
+            assert!(matches!(&app.mode, Mode::Shortcuts(p) if p.fully_shown == Some(index)));
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_shortcut_names_are_shown_in_full_before_running() {
+        use zoo2_client_core::api::MessageShortcut;
+        let mut app = app();
+        // 末尾だけが違う操作。
+        let shortcuts: Vec<_> = ["共有", "転送"]
+            .into_iter()
+            .map(|tail| MessageShortcut {
+                app_id: "a1".into(),
+                app_name: "Team".into(),
+                name: format!("選択したメッセージをチームに{tail}"),
+            })
+            .collect();
+        for (index, tail) in ["共有", "転送"].into_iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            // 高さに余裕があれば、一覧のまま折り返して最後まで出す。
+            let screen = render_sized(&mut app, 30, 24);
+            let joined: String = screen.lines().collect::<String>().replace([' ', '│'], "");
+            assert!(joined.contains(&format!("チームに{tail}")), "{screen}");
+            assert!(
+                matches!(&app.mode, Mode::Shortcuts(p) if p.fully_shown == Some(index)),
+                "{screen}"
+            );
+            // 狭くて入らなければ、Enter で全文を確かめてから実行する。
+            for (width, height) in [(30, 10), (20, 8)] {
+                let screen = shown_before_running(&mut app, width, height);
+                let joined: String = screen.lines().collect::<String>().replace([' ', '│'], "");
+                assert!(
+                    joined.contains(&format!("チームに{tail}")),
+                    "{width}x{height}:\n{screen}"
+                );
+            }
+        }
+        // とても長い操作名は、全文を確かめる画面で j k で送って読める。
+        let long = vec![MessageShortcut {
+            app_id: "a1".into(),
+            app_name: "Team".into(),
+            name: format!("{}末尾", "長い操作名".repeat(30)),
+        }];
+        app.mode = Mode::Shortcuts(ShortcutPicker::loaded(long, 0));
+        let screen = shown_before_running(&mut app, 30, 10);
+        assert!(!screen.contains("末尾"), "{screen}");
+        // 末尾を見るまでは、Enter で実行しない（続きを出す）。
+        assert!(screen.contains("j: 続き"), "{screen}");
+        assert!(!screen.contains("Enter: 実行"), "{screen}");
+        if let Mode::Shortcuts(picker) = &mut app.mode {
+            picker.confirming = Some(0);
+        }
+        render_sized(&mut app, 30, 10);
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        assert!(
+            matches!(&app.mode, Mode::Shortcuts(p) if p.confirming == Some(1) && !p.confirm_read),
+            "{:?}",
+            app.mode
+        );
+        if let Mode::Shortcuts(picker) = &mut app.mode {
+            picker.confirming = Some(usize::MAX);
+        }
+        let screen = render_sized(&mut app, 30, 10);
+        assert!(screen.contains("末尾"), "{screen}");
+        assert!(screen.contains("Enter: 実行"), "{screen}");
+        // 描画で、送り過ぎたスクロール位置を詰め、末尾まで読んだと記録する。
+        assert!(matches!(&app.mode, Mode::Shortcuts(p)
+            if p.confirming < Some(usize::MAX) && p.confirm_read));
+    }
+
+    #[tokio::test]
+    async fn long_notices_wrap_in_the_status_line() {
+        // タイムアウトのあと、次の本文を書いていたので下書きを保存した（実際の通知を組み立てる）。
+        // コマンド名は 48 文字まである（長い名前でも、戻し方の案内を押し出さない）。
+        let long = "x".repeat(48);
+        for (name, (width, height)) in ["remind", long.as_str()]
+            .into_iter()
+            .flat_map(|name| [(80, 24), (40, 24), (30, 10)].map(|size| (name, size)))
+        {
+            let mut app = app();
+            app.current = Some("c1".into());
+            app.mode = Mode::Insert;
+            app.composer.insert_str("次の本文");
+            app.on_app_event(AppEvent::RestoreDraft {
+                channel_id: "c1".into(),
+                target: crate::ui::app::Target::Channel,
+                content: format!("/{name} 明日"),
+                edit_base: None,
+                command: None,
+                reason: Some(crate::ui::app::commands::uncertain_reason(name)),
+            });
+            let screen = render_sized(&mut app, width, height);
+            // 行の境目に残る空白（全角の折り返し）を除いて読む。
+            let joined: String = screen.lines().collect::<String>().replace(' ', "");
+            for expected in ["実行されたかもしれません", "Rで入力欄に戻せます"]
+            {
+                assert!(joined.contains(expected), "{width}x{height}:\n{screen}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn narrow_screens_show_the_end_of_the_selected_app_name() {
+        use zoo2_client_core::api::AppCommand;
+        let mut app = app();
+        app.mode = Mode::Insert;
+        let name = "x".repeat(48);
+        app.composer.insert_str(format!("/{name}"));
+        app.current = Some("c1".into());
+        let common = "あいうえおかきくけこ".repeat(3);
+        let commands = ["A", "B"]
+            .into_iter()
+            .map(|suffix| AppCommand {
+                app_id: suffix.into(),
+                app_name: format!("{common}{suffix}"),
+                name: name.clone(),
+            })
+            .collect();
+        app.command_menu = Some(CommandMenu::loaded("c1", &name, commands));
+        for index in 0..2 {
+            app.command_menu.as_mut().unwrap().index = index;
+            let suffix = ["A", "B"][index];
+            for (width, height) in [(30, 10), (40, 24), (100, 20)] {
+                let screen = render_sized(&mut app, width, height);
+                // 収まれば App 名の末尾を、省いたら App の ID を出す。
+                let expected = if screen.contains("ID:") {
+                    format!("ID: {suffix})")
+                } else {
+                    format!("けこ{suffix}")
+                };
+                assert!(
+                    screen.contains(&expected),
+                    "{width}x{height} で {expected} が見えない:\n{screen}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn narrow_screens_keep_the_selected_shortcut_in_view() {
+        use zoo2_client_core::api::MessageShortcut;
+        let mut app = app();
+        let shortcuts: Vec<_> = (1..=8)
+            .map(|i| MessageShortcut {
+                app_id: format!("a{i}"),
+                app_name: format!("App{i}"),
+                name: format!("s{i}_{}", "長い名前".repeat(10)),
+            })
+            .collect();
+        for index in 0..shortcuts.len() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 12), (40, 16)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&format!("▶ s{}_", index + 1)),
+                    "{width}x{height} で {index} が見えない:\n{screen}"
+                );
+            }
+        }
+        // 狭い端末でも、選択中の項目と、App に渡すもの・操作の案内を最後まで出す。
+        for index in [0, shortcuts.len() - 1] {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts.clone(), index));
+            for (width, height) in [(30, 10), (40, 24)] {
+                let screen = render_sized(&mut app, width, height);
+                // 最後の行（操作の案内）が見えれば、その前の App に渡すものの案内も最後まで出ている。
+                // 選択中の項目は操作名から出す。
+                let selected = format!("▶ s{}_", index + 1);
+                for expected in [selected, "本文は渡しません".into(), "Esc: 閉じる".into()]
+                {
+                    assert!(
+                        screen.contains(&expected),
+                        "{width}x{height} で {expected} が見えない:\n{screen}"
+                    );
+                }
+            }
+        }
+        // 長い App 名でも、選択中の操作名は別の行に出す。
+        let long: Vec<_> = ["保存", "削除"]
+            .into_iter()
+            .map(|name| MessageShortcut {
+                app_id: "a".into(),
+                app_name: "とても長い名前のアプリですよ本当に".into(),
+                name: name.into(),
+            })
+            .collect();
+        for (index, expected) in ["保存", "削除"].into_iter().enumerate() {
+            app.mode = Mode::Shortcuts(ShortcutPicker::loaded(long.clone(), index));
+            for (width, height) in [(32, 24), (30, 10)] {
+                let screen = render_sized(&mut app, width, height);
+                assert!(
+                    screen.contains(&format!("    {expected}"))
+                        || screen.contains(&format!("▶ {expected}")),
+                    "{width}x{height} で {expected} が見えない:\n{screen}"
+                );
+            }
+        }
+        // App に渡すものを案内する。
+        app.mode = Mode::Shortcuts(ShortcutPicker::loaded(shortcuts, 0));
+        let screen = render(&mut app);
+        assert!(screen.contains("本文は渡しません"), "{screen}");
+    }
+
+    #[tokio::test]
     async fn format_bar_shows_every_key_on_a_small_screen() {
         let mut app = app();
         app.mode = Mode::Insert;
@@ -2095,6 +3307,183 @@ mod tests {
         app.focus = Focus::Messages;
         app.selected = Some("l1".into());
         app
+    }
+
+    #[tokio::test]
+    async fn forwarding_sends_one_post_and_keeps_the_draft() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut app = app_with_link("転送元の本文");
+        app.api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Dev("u1".into()),
+        );
+        app.composer.insert_str("下書き");
+        press(&mut app, KeyCode::Char('f'));
+        assert!(render(&mut app).contains("転送先を検索"));
+        assert!(matches!(&app.mode, Mode::Forward(form) if form.results().len() == 1));
+        app.on_terminal_event(Event::Paste("gene".into()));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app).contains("コメント（任意）"));
+        app.on_terminal_event(Event::Paste("  確認".into()));
+        for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, modifier)));
+            assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
+        }
+        app.on_terminal_event(Event::Paste("お願いします ".into()));
+        let Mode::Forward(form) = &app.mode else {
+            panic!("転送画面")
+        };
+        let id = form.request_id.clone();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests[0].body_json::<Value>().unwrap(),
+            json!({
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\n\nお願いします"
+            })
+        );
+        app.on_app_event(AppEvent::ForwardSent(id, true));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.composer.lines(), ["下書き"]);
+    }
+
+    #[tokio::test]
+    async fn forwarding_reuses_dm_candidates_until_members_or_access_change() {
+        let mut app = app_with_link("");
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![(
+                "dm",
+                json!({
+                    "id":"dm", "channel_name":"dm:u1:u2", "is_dm":"t", "is_private":"t"
+                }),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(vec![
+                ("me", json!({"user_id":"u1", "channel_id":"dm"})),
+                ("peer", json!({"user_id":"u2", "channel_id":"dm"})),
+            ]),
+        ));
+        press(&mut app, KeyCode::Char('f'));
+        let Mode::Forward(initial) = app.mode.clone() else {
+            panic!("転送画面")
+        };
+        let bob = initial.results().find(|d| d.id == "dm").unwrap();
+        assert_eq!(bob.label, "@Bob");
+        app.on_terminal_event(Event::Paste("bo".into()));
+        assert!(render(&mut app).contains("▶ @Bob"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('x'));
+        let Mode::Forward(editing) = &app.mode else {
+            panic!("コメント入力")
+        };
+        assert!(std::ptr::eq(editing.selected().unwrap(), bob));
+        assert_eq!(editing.comment, "x");
+
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![(
+                "u2",
+                json!({"id":"u2","user_name":"bob","display_name":"Bobby"}),
+            )]),
+        ));
+        assert!(render(&mut app).contains("@Bobby"));
+        app.on_app_event(AppEvent::Linked(
+            0,
+            LinkedEvent::Ciphertext {
+                channel_id: "dm".into(),
+            },
+        ));
+        assert!(render(&mut app).contains("転送できません"));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
+        press(&mut app, KeyCode::Esc);
+        assert!(render(&mut app).contains("転送先がありません"));
+    }
+
+    #[tokio::test]
+    async fn forwarding_a_reply_preserves_its_thread_and_checks_the_destination_again() {
+        let mut app = app_with_link("");
+        let reply = app.store.message("c1", "r1").unwrap();
+        let form = crate::ui::forwards::Form::new(reply, vec![]);
+        assert_eq!(
+            form.content("https://zoo.test/").unwrap(),
+            "https://zoo.test/channels/c1?thread=m1&message=r1"
+        );
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        app.on_shape(ShapeEvent::Batch(ShapeId::Channels,batch(vec![("c1",json!({"id":"c1","channel_name":"general","is_private":"f","posting_policy":"managers","created_user_id":"u2"}))])));
+        assert!(matches!(&app.mode, Mode::Forward(form) if form.results().len() == 0));
+        assert!(render(&mut app).contains("転送できません"));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode,Mode::Forward(form) if !form.sending));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[tokio::test]
+    async fn legacy_forwards_share_link_cards_and_ignore_late_results_after_focus_loss() {
+        use crate::ui::forwards::Source;
+        let mut app = app_with_link("");
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let missing = "12345678-1234-1234-1234-123456789def";
+        app.on_shape(ShapeEvent::Batch(ShapeId::Messages("c1".into()),batch(vec![
+            ("l1",json!({"id":"l1","user_id":"u1","channel_id":"c1","created_at":"2026-11-01 03:05:00","forwarded_message_ids":[id,missing]}))
+        ])));
+        assert!(render(&mut app).contains("リンク先を読み込み中"));
+        assert_eq!(app.forwards.visible.len(), 2);
+        let found = || {
+            Source::decode(
+                &json!({"id":id,"status":"ok","user_id":"u2","channel_id":"c2","created_at":"2026-11-01 02:00:00","content":"**転送された本文**"}),
+            )
+        };
+        app.on_app_event(AppEvent::Forwards(
+            0,
+            vec![
+                (id.into(), found()),
+                (
+                    missing.into(),
+                    Source::decode(&json!({"status":"unavailable"})),
+                ),
+            ],
+        ));
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("┃ #secret") && screen.contains("┃ 転送された本文"),
+            "{screen}"
+        );
+        assert!(screen.contains("メッセージが見つかりません"), "{screen}");
+        assert!(app.links.visible.is_empty());
+        app.on_terminal_event(Event::FocusLost);
+        render(&mut app);
+        app.on_app_event(AppEvent::Forwards(0, vec![(id.into(), found())]));
+        assert!(!render(&mut app).contains("転送された本文"));
+        app.on_terminal_event(Event::FocusGained);
+        app.on_app_event(AppEvent::Forwards(1, vec![(id.into(), found())]));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.selected.as_deref(), Some(id));
     }
 
     fn linked_row(app: &mut App, content: &str, extra: Value) {
@@ -2191,7 +3580,7 @@ mod tests {
         let link = "http://127.0.0.1:9/channels/hidden?message=s1";
         let mut app = app_with_link(link);
         let screen = render(&mut app);
-        assert!(screen.contains("┃ メッセージを表示できません"), "{screen}");
+        assert!(screen.contains("┃ メッセージが見つかりません"), "{screen}");
         assert!(screen.contains(link), "{screen}");
         assert!(app.links.visible.is_empty());
         press(&mut app, KeyCode::Char('o'));
@@ -2199,7 +3588,7 @@ mod tests {
         assert!(screen.contains(link));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2248,7 +3637,7 @@ mod tests {
         assert_eq!(app.selected.as_deref(), Some("l1"));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2322,12 +3711,12 @@ mod tests {
         for _ in 0..4 {
             press(&mut app, KeyCode::Char('j'));
         }
-        assert!(render(&mut app).contains("5. メッセージを表示できません"));
+        assert!(render(&mut app).contains("5. メッセージが見つかりません"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c1"));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2362,7 +3751,7 @@ mod tests {
         assert_eq!(app.thread.as_ref().unwrap().selected, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -2498,7 +3887,7 @@ mod tests {
             batch(Vec::new()),
         ));
         assert_eq!(app.selected, None);
-        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+        assert_eq!(notice(&app), Some("メッセージが見つかりません"));
     }
 
     #[tokio::test]
@@ -2519,7 +3908,7 @@ mod tests {
             batch(Vec::new()),
         ));
         assert_eq!(app.selected, None);
-        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+        assert_eq!(notice(&app), Some("メッセージが見つかりません"));
     }
 
     #[tokio::test]
@@ -2550,7 +3939,7 @@ mod tests {
         assert_eq!(app.selected, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
-            Some("メッセージを表示できません")
+            Some("メッセージが見つかりません")
         );
     }
 
@@ -3401,6 +4790,8 @@ mod tests {
             target: Target::Channel,
             content: "戻す本文".into(),
             edit_base: None,
+            command: None,
+            reason: None,
         });
         press(&mut app, KeyCode::Char('R'));
 
@@ -4433,6 +5824,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thread_scrolls_the_parent_out_of_view_with_the_replies() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        // チャンネル側にも同じ親があるため、スレッドだけを描く。
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        let mut thread_text = |app: &mut App| {
+            terminal
+                .draw(|frame| draw_thread(frame, app, frame.area()))
+                .unwrap();
+            screen_text(terminal.backend().buffer())
+        };
+        press(&mut app, KeyCode::Home);
+        assert!(thread_text(&mut app).contains("hello @alice"));
+        press(&mut app, KeyCode::End);
+        let bottom = thread_text(&mut app);
+        assert!(bottom.contains("返信です"));
+        assert!(!bottom.contains("hello @alice"));
+        press(&mut app, KeyCode::Home);
+        assert!(thread_text(&mut app).contains("hello @alice"));
+    }
+
+    #[tokio::test]
     async fn thread_with_deleted_root_still_shows_its_replies() {
         let mut app = app();
         app.on_shape(ShapeEvent::Batch(
@@ -4936,6 +6351,8 @@ mod tests {
             target: Target::Edit("r1".into()),
             content: "直した返信".into(),
             edit_base: None,
+            command: None,
+            reason: None,
         };
 
         // 別のチャンネルの失敗は入力欄に入れず、保存しておく。
@@ -4965,6 +6382,8 @@ mod tests {
             target: Target::Channel,
             content: "先の本文".into(),
             edit_base: None,
+            command: None,
+            reason: None,
         });
         assert_eq!(app.composer.lines(), ["次の本文"]);
         assert_eq!(app.failed_drafts.len(), 1);
@@ -5023,18 +6442,7 @@ mod tests {
     fn render_sized(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let mut screen = String::new();
-        for y in 0..buffer.area.height {
-            let mut x = 0;
-            while x < buffer.area.width {
-                let symbol = buffer[(x, y)].symbol();
-                screen.push_str(symbol);
-                x += symbol.width().max(1) as u16;
-            }
-            screen.push('\n');
-        }
-        screen
+        screen_text(terminal.backend().buffer())
     }
 
     fn encryption_event(app: &mut App, event: impl FnOnce(u64) -> EncryptionEvent) {
@@ -5487,6 +6895,8 @@ mod tests {
             target: Target::Edit("e1".into()),
             content: "版 0 から直した本文".into(),
             edit_base: Some(0),
+            command: None,
+            reason: None,
         });
         assert_eq!(app.failed_drafts.len(), 1);
         app.composer = tui_textarea::TextArea::default();

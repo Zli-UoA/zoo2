@@ -1,8 +1,9 @@
 import { isAndroidFrontendOnly } from './frontend-test-selection-paths.mjs';
 
 // Publish images（cd-images.yaml）の plan ジョブから呼ぶ。ビルドするコンポーネントと、付けるイメージタグを決める。
-// sfu-bridge は通話の SFU の中継（docs/calls-sfu.md）。ほかと同じリリースタグで Flux が配る。
-export const components = ['frontend', 'backend', 'migrate', 'sfu-bridge'];
+// sfu-bridge は通話の SFU の中継（docs/calls-sfu.md）、zoobot はワークスペース標準 App（apps/zoobot/README.md）。
+// どちらもほかと同じリリースタグで Flux が配る。
+export const components = ['frontend', 'backend', 'migrate', 'sfu-bridge', 'zoobot'];
 
 // main の昇格ですべてのイメージに共通して付けるリリースタグ。zoo2-infra の Flux Operator が semver で最新を選ぶので、
 // ワークフローの実行番号を patch に入れる。実行番号は実行ごとに増え、同じ実行の再実行では変わらない。
@@ -40,6 +41,9 @@ export function changedComponents(files) {
 // infra/Dockerfile-frontend-deploy が frontend/ のほかに COPY するファイル。
 const frontendInfraFiles = ['infra/frontend-nginx.conf', 'infra/csp-hashes.mjs', 'infra/frontend-entrypoint.sh'];
 
+// infra/Dockerfile-zoobot-deploy が apps/zoobot/ のほかに COPY する crate（パス依存）。
+const zoobotCrates = ['crates/zoo-app-sdk/', 'crates/zoo-components/'];
+
 // Migration image COPY inputs from infra/Dockerfile-migrate-deploy.
 const migrationFiles = ['infra/db/atlas.hcl', 'infra/db/schema.sql', 'infra/db/migrate.sh'];
 
@@ -49,8 +53,11 @@ function componentFile(c, f) {
       /^frontend\/playwright\..+\.config\.ts$/.test(f) ||
       /^frontend\/(?:src|scripts)\/.+\.test\.(?:ts|tsx|mjs)$/.test(f))) return false;
   if (c === 'backend' && f.startsWith('backend/tests/')) return false;
+  // zoobot のテストと統合テスト用の compose はイメージに入らない（Dockerfile-zoobot-deploy.dockerignore）。
+  if (c === 'zoobot' && (f.startsWith('apps/zoobot/tests/') || f === 'apps/zoobot/compose.test.yaml' || f.startsWith('crates/zoo-app-sdk/tests/'))) return false;
   return f.startsWith(`infra/Dockerfile-${c}-deploy`) ||
-    (c === 'migrate' ? (f.startsWith('infra/db/migrations/') || migrationFiles.includes(f)) : f.startsWith(`${c}/`)) ||
+    (c === 'migrate' ? (f.startsWith('infra/db/migrations/') || migrationFiles.includes(f)) : c === 'zoobot' ? f.startsWith('apps/zoobot/') : f.startsWith(`${c}/`)) ||
+    (c === 'zoobot' && zoobotCrates.some(prefix => f.startsWith(prefix))) ||
     (c === 'frontend' && frontendInfraFiles.includes(f)) ||
     (c === 'frontend' && (f.startsWith('crates/zoo-crypto/') || f.startsWith('crates/zoo-crypto-wasm/') || f.startsWith('crates/zoo-deepfilter-wasm/') || f === 'rust-toolchain.toml')) ||
     (c === 'backend' && (f === 'docs/slack-event-coverage.json' || f === 'frontend/src/lib/emoji/emoji-kitchen.json' || f.startsWith('crates/zoo-crypto/') || f.startsWith('crates/zoo-components/')));

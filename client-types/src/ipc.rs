@@ -382,6 +382,7 @@ mod tests {
             api_base_url: "https://zli.chat".into(),
             state: SessionState::Ready {
                 me: Me {
+                    is_admin: false,
                     id: "u1".into(),
                     user_name: "alice".into(),
                     display_name: "Alice".into(),
