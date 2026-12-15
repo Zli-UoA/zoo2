@@ -664,14 +664,17 @@ final class WorkspaceStore {
     }
 
     private func reconcileChannelCore(_ incoming: Channel, confirmsWrite: Bool = false) -> Channel {
+        let current = channels.first(where: { $0.id == incoming.id })
+        let incoming = incoming.retainingPostingPolicy(from: current)
         // 書き込みの同期確認後も、先に始まった単件取得で表示を巻き戻さない。
-        if let current = channels.first(where: { $0.id == incoming.id }),
+        if let current,
            let currentDate = current.updated_at.flatMap(ZooDate.parse),
            currentDate > (incoming.updated_at.flatMap(ZooDate.parse) ?? .distantPast) {
             var merged = incoming
             merged.channel_name = current.channel_name
             merged.description = current.description
             merged.archive_at = current.archive_at
+            merged.posting_policy = current.posting_policy
             merged.updated_at = current.updated_at
             return merged
         }
@@ -957,8 +960,15 @@ final class WorkspaceStore {
         guard active else { return }
         destinationGeneration = UUID()
         channelGeneration = UUID()
-        if let index = channels.firstIndex(where: { $0.id == channel.id }) { channels[index] = channel }
-        else { channels.append(channel) }
+        let index = channels.firstIndex(where: { $0.id == channel.id })
+        var channel = channel.retainingPostingPolicy(from: index.map { channels[$0] })
+        // POST /api/dms は投稿ポリシーを返さない。DM では既定の members から変更できない。
+        if joined, channel.is_dm, channel.posting_policy == nil { channel.posting_policy = "members" }
+        if let index {
+            channels[index] = channel
+        } else {
+            channels.append(channel)
+        }
         if joined { joinedChannelIDs.insert(channel.id) }
         if let members { groupMembers[channel.id] = members }
         selectedTab = channel.is_dm ? .directMessages : .channels
@@ -1075,7 +1085,7 @@ final class WorkspaceStore {
            let responseDate = written.updated_at.flatMap(ZooDate.parse), currentDate > responseDate { return }
         channelGeneration = UUID()
         // 更新の応答も、一覧と同じく格下げの判定を通す（暗号化チャンネルを平文として返しても、暗号化の状態を保つ）。
-        let updated = applyingDowngradeCheck(written)
+        let updated = applyingDowngradeCheck(written.retainingPostingPolicy(from: channels[index]))
         channelWrites[channel.id] = updated
         channels[index] = updated
         conversations[channel.id]?.update(updated)

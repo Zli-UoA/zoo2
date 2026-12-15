@@ -124,7 +124,7 @@ it("取得が終わらないまま一定時間たつと、枠をやめて、読�
   expect(screen.getByText("リンク先を読み込めませんでした")).toBeInTheDocument();
   // 点滅する枠は残さない。見られないという表示とも区別する。
   expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+  expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
 });
 
 it("読み込めなかったあとでも、取得できたら、そのまま内容に切り替わる", async () => {
@@ -191,7 +191,7 @@ it("チャンネルの一覧の同期を待っている間は、時間がたっ�
   await advance(LINK_LOAD_TIMEOUT_MS * 3);
   expect(screen.getByRole("status")).toBeInTheDocument();
   expect(screen.queryByText("リンク先を読み込めませんでした")).toBeNull();
-  expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+  expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
 });
 
 it("取得が終われば、時間がたっても、読み込めなかったとは書かない", async () => {

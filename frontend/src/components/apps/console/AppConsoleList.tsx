@@ -29,6 +29,8 @@ type AppSummary = {
   owner_id: string;
   status: AppStatus;
   can_manage?: boolean;
+  /** Standard apps ship with Zoo (docs/apps.md). */
+  system_key?: string | null;
   manifest: { notification_only?: boolean };
 };
 
@@ -157,6 +159,7 @@ function UserAppConsoleList() {
                         <span className="block truncate font-medium">{app.name}</span>
                         <span className="block truncate text-xs text-muted-foreground">
                           {t(`apps.status.${app.status}`)}
+                          {app.system_key ? ` · ${t("appConsole.standard.label")}` : ""}
                           {app.manifest?.notification_only
                             ? ` · ${t("appConsole.list.notificationOnly")}`
                             : ""}

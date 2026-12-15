@@ -1,3 +1,17 @@
+import { defaultParseSearch } from "@tanstack/react-router";
+
+/** モバイル・TUI のリンクでは数字だけの ID も引用符なし。数値からは元の桁を復元できないため URL の値を使う。 */
+export function parseAppSearch(search: string): Record<string, unknown> {
+  const parsed: Record<string, unknown> = defaultParseSearch(search);
+  if (typeof parsed.message === "number" || typeof parsed.thread === "number") {
+    const raw = new URLSearchParams(search);
+    for (const key of ["message", "thread"]) {
+      if (typeof parsed[key] === "number") parsed[key] = raw.get(key);
+    }
+  }
+  return parsed;
+}
+
 export type ChannelNotesTab = "active" | "deleted";
 
 export interface ChannelSearch {

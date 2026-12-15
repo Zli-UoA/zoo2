@@ -138,7 +138,7 @@ pub fn view(state: &LinkState<'_>, store: &Store) -> LinkView {
         // 理由は区別せず、チャンネル名と本文を出さない。
         LinkState::Unavailable { message } => LinkView {
             header: vec![note(if *message {
-                "メッセージを表示できません".into()
+                "メッセージが見つかりません".into()
             } else {
                 "チャンネルを表示できません".into()
             })],
@@ -254,7 +254,7 @@ mod tests {
         let store = Store::default();
         let view = view(&LinkState::Unavailable { message: true }, &store);
         assert_eq!(view.inline, None);
-        assert_eq!(view.header[0].to_string(), "メッセージを表示できません");
+        assert_eq!(view.header[0].to_string(), "メッセージが見つかりません");
         assert!(view.body.is_none());
     }
 }

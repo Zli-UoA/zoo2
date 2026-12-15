@@ -1,0 +1,75 @@
+# zoobot の統合テスト用の環境（実際の backend と、zoobot 専用の Postgres）。
+# 使い方は apps/zoobot/README.md の「検証」を参照。リポジトリのルートを context にする。
+#
+#   docker compose -f apps/zoobot/compose.test.yaml up -d --build --wait
+#   ZOOBOT_IT_ZOO_URL=http://127.0.0.1:18000 \
+#   ZOOBOT_TEST_DATABASE_URL=postgres://zoobot:zoobot@127.0.0.1:15433/zoobot \
+#     cargo test --manifest-path apps/zoobot/Cargo.toml --locked -- --include-ignored
+#
+# backend は開発用の認証（X-Dev-User）で動かす。テストが App の作成・承認・トークンの発行を API で行うため。
+# 本番の設定（OIDC・S3）は使わない。Electric も起動しない（zoobot の骨組みは Shape を読まない）。
+name: zoobot-it
+
+services:
+  zoo-postgres:
+    build: ../../infra/db/postgres
+    image: zoo2-postgres-bigm:16
+    environment:
+      POSTGRES_USER: zoo
+      POSTGRES_PASSWORD: zoo
+      POSTGRES_DB: zoo
+    command: ["postgres", "-c", "wal_level=logical"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zoo -d zoo"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    image: ${MIGRATE_IMAGE:-zoo-migrate:zoobot-it}
+    build:
+      context: ../..
+      dockerfile: infra/Dockerfile-migrate-deploy
+    environment:
+      DATABASE_URL: postgresql://zoo:zoo@zoo-postgres:5432/zoo?sslmode=disable
+    command: ["migrate", "apply", "--config", "file:///db/atlas.hcl", "--env", "local"]
+    depends_on:
+      zoo-postgres:
+        condition: service_healthy
+
+  backend:
+    image: ${BACKEND_IMAGE:-zoo-backend:zoobot-it}
+    build:
+      context: ../..
+      dockerfile: infra/Dockerfile-backend-deploy
+    environment:
+      DATABASE_URL: postgresql://zoo:zoo@zoo-postgres:5432/zoo?sslmode=disable
+      ENVIRONMENT: development
+      DEV_AUTH_ENABLED: "true"
+      PORT: "8000"
+      ELECTRIC_URL: http://127.0.0.1:9
+    ports:
+      - "127.0.0.1:${ZOOBOT_IT_ZOO_PORT:-18000}:8000"
+    depends_on:
+      zoo-postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # zoobot 専用の DB（本番では CNPG の別 DB・別ロール）。テストはここに DB を作って使う。
+  zoobot-postgres:
+    image: zoo2-postgres-bigm:16
+    environment:
+      POSTGRES_USER: zoobot
+      POSTGRES_PASSWORD: zoobot
+      POSTGRES_DB: zoobot
+    ports:
+      - "127.0.0.1:${ZOOBOT_IT_DB_PORT:-15433}:5432"
+    depends_on:
+      zoo-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zoobot -d zoobot"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

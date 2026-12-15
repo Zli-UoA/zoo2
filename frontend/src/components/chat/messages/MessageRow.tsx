@@ -378,7 +378,13 @@ export function MessageRow({
   const afterEncryptedFromTime = useUnencryptedAfterEncrypted(message);
   const warnUnencrypted = beforeEncryption && (unencryptedAfterEncrypted ?? afterEncryptedFromTime);
   const resolvedDecryption = resolveMessageDecryption(message, decryption ?? decryptionFromPane);
-  const canForward = !!onForward && !isEncryptedChannel && !resolvedDecryption;
+  const canForward =
+    !!onForward &&
+    !isEncryptedChannel &&
+    !resolvedDecryption &&
+    !message.deleted_at &&
+    !message.ciphertext &&
+    message.epoch == null;
   // 翻訳は Labs でオンにした人だけ。暗号化チャンネルでは本文をサーバーに送らないので出さない（docs/translation.md）。
   const translationLab = useLabFeature("messageTranslation");
   const canTranslate =
@@ -665,12 +671,13 @@ export function MessageRow({
               {resolvedDecryption ? null : <MessageAppContent message={message} />}
               {!isEncryptedChannel &&
               !resolvedDecryption &&
+              !message.deleted_at &&
               message.forwarded_message_ids?.length ? (
-                <div className="mt-1 flex flex-col gap-1.5">
+                <>
                   {message.forwarded_message_ids.map((forwardedId) => (
                     <ForwardedMessageCard key={forwardedId} messageId={forwardedId} />
                   ))}
-                </div>
+                </>
               ) : null}
               {!resolvedDecryption &&
               message.updated_at &&

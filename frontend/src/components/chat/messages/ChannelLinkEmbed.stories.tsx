@@ -274,7 +274,7 @@ export const AppMessage: Story = {
 export const NotJoined: Story = {
   args: { content: url("c-hidden?message=m-hidden") },
   play: settled(async (canvas, root) => {
-    await expect(canvas.getByText("メッセージを表示できません")).toBeVisible();
+    await expect(canvas.getByText("メッセージが見つかりません")).toBeVisible();
     await expect(root.textContent).not.toContain("秘密の計画");
     await expect(root.textContent).not.toContain("見えてはいけない");
     // 埋め込みは押せない。本文中の URL だけがリンクとして残る。
@@ -285,7 +285,7 @@ export const NotJoined: Story = {
 export const MessageDeleted: Story = {
   args: { content: url("c-general?message=m-deleted") },
   play: settled(async (canvas, root) => {
-    await expect(canvas.getByText("メッセージを表示できません")).toBeVisible();
+    await expect(canvas.getByText("メッセージが見つかりません")).toBeVisible();
     await expect(root.textContent).not.toContain("消えた");
   }),
 };
@@ -293,7 +293,7 @@ export const MessageDeleted: Story = {
 export const MessageNotFound: Story = {
   args: { content: url("c-general?message=m-nothing") },
   play: settled(async (canvas) => {
-    await expect(canvas.getByText("メッセージを表示できません")).toBeVisible();
+    await expect(canvas.getByText("メッセージが見つかりません")).toBeVisible();
   }),
 };
 
@@ -417,7 +417,7 @@ export const LoadingDirectory: Story = {
   play: settled(async (canvas) => {
     // 枠は、読み上げに「読み込み中」と伝える。「表示できません」とは決めない。
     await expect(canvas.getByRole("status")).toHaveTextContent("リンク先を読み込み中");
-    await expect(canvas.queryByText("メッセージを表示できません")).toBeNull();
+    await expect(canvas.queryByText("メッセージが見つかりません")).toBeNull();
   }),
 };
 

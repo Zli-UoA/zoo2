@@ -199,6 +199,8 @@ function evalPredicate(expr, row, values) {
   if (m) return row[m[1]] === null || row[m[1]] === undefined;
   m = /^"?(\w+)"?\s+IS\s+NOT\s+NULL$/i.exec(e);
   if (m) return row[m[1]] !== null && row[m[1]] !== undefined;
+  m = /^"?(\w+)"?\s*=\s*ANY\(\$(\d+)\)$/i.exec(e);
+  if (m) return JSON.parse(`[${values[m[2]].slice(1, -1)}]`).includes(row[m[1]]);
   m = /^"?(\w+)"?\s*(=|<=|>=|<>|<|>)\s*\$(\d+)$/.exec(e);
   if (m) {
     const left = row[m[1]];
@@ -217,12 +219,22 @@ function subsetRows(rows, params) {
   const values = JSON.parse(params.get("subset__params") ?? "{}");
   const test = (row) => evalPredicate(where, row, values);
   let out = rows.filter(test);
-  const order = /^"?(\w+)"?\s+(ASC|DESC)/i.exec(params.get("subset__order_by") ?? "");
-  if (order) {
-    const sign = order[2].toUpperCase() === "DESC" ? -1 : 1;
-    out = [...out].sort((a, b) =>
-      a[order[1]] < b[order[1]] ? -sign : a[order[1]] > b[order[1]] ? sign : 0,
-    );
+  const order = (params.get("subset__order_by") ?? "")
+    .split(",")
+    .filter(Boolean)
+    .map((term) => {
+      const match = /^"?([a-z_]+)"?(?:\s+(ASC|DESC))?/i.exec(term.trim());
+      if (!match) throw new Error(`unsupported subset order in the e2e mock: ${term}`);
+      return { column: match[1], direction: match[2]?.toUpperCase() === "DESC" ? -1 : 1 };
+    });
+  if (order.length) {
+    out = [...out].sort((a, b) => {
+      for (const { column, direction } of order) {
+        if (a[column] < b[column]) return -direction;
+        if (a[column] > b[column]) return direction;
+      }
+      return 0;
+    });
   }
   const limit = params.get("subset__limit");
   return limit ? out.slice(0, Number(limit)) : out;

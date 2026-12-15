@@ -2,6 +2,7 @@ import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db
 
 import { DEFAULT_CONFIG, type AppConfig } from "../src/lib/config";
 import type { CollectionsBundle } from "../src/lib/electric/collections";
+import { rowsHaveCiphertext } from "../src/lib/e2ee/encryptionGuard";
 import type {
   AttachmentRow,
   ChannelRow,
@@ -214,6 +215,8 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
       }
       return collection as unknown as ReturnType<CollectionsBundle["notifications"]>;
     },
+    hasLoadedCiphertext: (channelId: string) =>
+      rowsHaveCiphertext(messageCache.get(channelId)?.values()),
     messages: (channelId: string) => {
       let collection = messageCache.get(channelId);
       if (!collection) {

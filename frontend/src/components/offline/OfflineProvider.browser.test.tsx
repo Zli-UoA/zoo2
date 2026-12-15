@@ -33,13 +33,17 @@ const mocks = vi.hoisted(() => ({
   online: true,
   ensureLoaded: vi.fn(async () => {}),
   canOpenCachedShell: vi.fn(async () => false),
+  canStartWithoutWorker: vi.fn(async () => false),
   prepare: vi.fn(async () => {}),
   reload: vi.fn(async () => false),
   open: vi.fn(async () => ({ persistence: {} })),
   remove: vi.fn(async () => {}),
+  retryDeletion: vi.fn(async () => {}),
+  claimAttachmentImages: vi.fn(async (_namespace: string) => {}),
 }));
 vi.mock("../../lib/pwa/worker-registration", () => ({
   canOpenCachedShell: mocks.canOpenCachedShell,
+  canStartWithoutWorker: mocks.canStartWithoutWorker,
   currentShellKey: () => null,
   rememberWorkingShell: () => {},
   prepareOfflineWorker: mocks.prepare,
@@ -61,9 +65,12 @@ vi.mock("../../lib/currentUser", () => ({
 vi.mock("../../lib/electric/collections", () => ({ getCollections: () => ({}) }));
 vi.mock("../../lib/offline/persistence", () => ({
   openOfflinePersistence: mocks.open,
-  retryPendingOfflineDeletion: async () => {},
+  retryPendingOfflineDeletion: mocks.retryDeletion,
   removeOfflineDatabase: mocks.remove,
   OfflinePersistenceUnavailableError: class extends Error {},
+}));
+vi.mock("../../lib/pwa/attachment-image-cache", () => ({
+  forgetAttachmentImagesOfOtherAccount: mocks.claimAttachmentImages,
 }));
 vi.mock("../layout/ShellSkeleton", () => ({ ShellSkeleton: () => <p>Loading</p> }));
 
@@ -81,10 +88,16 @@ beforeEach(() => {
   mocks.remove.mockResolvedValue(undefined);
   mocks.canOpenCachedShell.mockReset();
   mocks.canOpenCachedShell.mockResolvedValue(false);
+  mocks.canStartWithoutWorker.mockReset();
+  mocks.canStartWithoutWorker.mockResolvedValue(false);
   mocks.prepare.mockReset();
   mocks.prepare.mockResolvedValue(undefined);
   mocks.reload.mockReset();
   mocks.reload.mockResolvedValue(false);
+  mocks.retryDeletion.mockReset();
+  mocks.retryDeletion.mockResolvedValue(undefined);
+  mocks.claimAttachmentImages.mockReset();
+  mocks.claimAttachmentImages.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -102,6 +115,39 @@ it("waits for the updated document instead of opening SQLite from a stale shell"
   expect(mocks.reload).toHaveBeenCalled();
   expect(mocks.open).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "App" })).toBeNull();
+});
+
+it("opens OPFS without waiting for the Service Worker on a first visit", async () => {
+  mocks.canStartWithoutWorker.mockResolvedValue(true);
+  // SW の準備が完了しない間も、OPFS を開いて子要素を出す。
+  mocks.prepare.mockImplementation(() => new Promise(() => {}));
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "App" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("dev-dev");
+  // 準備はバックグラウンドで始まり、完了を待たずに reload 確認へは進まない。
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
+});
+
+it("does not reload after showing the app when the background worker update finishes", async () => {
+  mocks.canStartWithoutWorker.mockResolvedValue(true);
+  // 裏で新しい版が用意されても、表示済みの画面は再読み込みしない
+  // （更新は AppUpdateButton で知らせる）。
+  mocks.reload.mockResolvedValue(true);
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "App" })).toBeTruthy();
+  await act(async () => {});
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "App" })).toBeTruthy();
 });
 
 it("does not reload after a background deployment when retrying or changing namespace", async () => {
@@ -171,6 +217,56 @@ it("resolves the current user again after reconnecting from an offline startup",
   await screen.findByRole("button", { name: "Cached channel" });
   expect(mocks.ensureLoaded).toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("claims the attachment image cache for the account only after the pending logout deletion", async () => {
+  let finishDeletion = () => {};
+  mocks.retryDeletion.mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishDeletion = resolve;
+    }),
+  );
+  mocks.state = {
+    currentUserId: "user-a",
+    isLoading: false,
+    isAdmin: false,
+    me: null,
+    error: null,
+  };
+  render(
+    <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  await act(async () => {});
+  // 前回のログアウトの削除を再試行している間は、今のアカウントの印を置かない（再試行が消すため）。
+  expect(mocks.retryDeletion).toHaveBeenCalled();
+  expect(mocks.claimAttachmentImages).not.toHaveBeenCalled();
+  await act(async () => finishDeletion());
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledWith("user-user-a");
+});
+
+it("only reopens storage when retrying it, without the pending deletion or the image cache owner", async () => {
+  function Retry() {
+    const { retryPersistence } = useOfflineStatus();
+    return <button onClick={retryPersistence}>Retry storage</button>;
+  }
+  const config = { devUserId: "dev", oidc: null } as AppConfig;
+  render(
+    <OfflineProvider config={config}>
+      <Retry />
+    </OfflineProvider>,
+  );
+  const retry = await screen.findByRole("button", { name: "Retry storage" });
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledOnce();
+  const owner = mocks.claimAttachmentImages.mock.calls[0][0];
+  // 保存の再試行では、別のタブが別のアカウントで置いた所有者を奪わない。
+  await act(async () => retry.click());
+  await screen.findByRole("button", { name: "Retry storage" });
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(mocks.claimAttachmentImages).toHaveBeenCalledExactlyOnceWith(owner);
+  // 削除の再試行もしない（別のタブのアカウントの画像キャッシュを消さない）。
+  expect(mocks.retryDeletion).toHaveBeenCalledOnce();
 });
 
 it("waits for user resolution before opening storage and mounting interactive children", async () => {
@@ -348,7 +444,7 @@ it("switches channel subscriptions after storage is restored without losing the 
     const channels = useActiveChannels();
     return (
       <>
-        {channels.data.map((channel) => (
+        {(channels.data ?? []).map((channel) => (
           <p key={channel.id}>{channel.channel_name}</p>
         ))}
         <input aria-label="Draft" defaultValue="initial" />
@@ -397,6 +493,8 @@ it.each([false, true])(
     };
     localStorage.setItem("zoo-compose:user-a:draft:private:", "private draft");
     localStorage.setItem("zoo-compose:user-ab:draft:private:", "other user's draft");
+    localStorage.setItem("zoo.channel-snapshot.v1:user-a", "own snapshot");
+    localStorage.setItem("zoo.channel-snapshot.v1:user-b", "other user's snapshot");
     const config = { apiBaseUrl: location.origin, devUserId: null, oidc: {} } as AppConfig;
     const readPositionScope = readPositionsNamespace(config, "user-a");
     const otherScope = readPositionsNamespace(config, "user-ab");
@@ -423,6 +521,9 @@ it.each([false, true])(
     await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("user-user-a"));
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
+    // 起動シェルの控えは全ユーザー分が消える（OPFS の削除に失敗しても先に消す）。
+    expect(localStorage.getItem("zoo.channel-snapshot.v1:user-a")).toBeNull();
+    expect(localStorage.getItem("zoo.channel-snapshot.v1:user-b")).toBeNull();
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();
     expect(loadReadPosition(readPositionScope, "ch-logout")).toBeNull();
     expect(loadReadPosition(otherScope, "ch-logout")?.lastReadAt).toBe(2);

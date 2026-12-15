@@ -15,13 +15,21 @@ data class ChannelLinkTarget(val channelId: String, val messageId: String? = nul
 
 private val channelLinkPath = Regex("^/channels/([^/]+)/?$")
 
-private val messageIdPattern = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}")
+private const val hyphenatedUuid = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+private val messageIdPattern = Regex(
+    "[0-9a-fA-F]{32}|$hyphenatedUuid|[{]$hyphenatedUuid[}]|urn:uuid:$hyphenatedUuid",
+    RegexOption.IGNORE_CASE,
+)
 
 /**
  * メッセージの ID（UUID）の形か。ほかの値は、どのメッセージも指さない。大文字などにそろえ直さず、書いてあるまま
  * 照合する（サーバーは、投稿者が指定した ID をそのまま保存する）。
  */
 fun isMessageId(value: String): Boolean = messageIdPattern.matches(value)
+
+// Web のルーターが数値に見える ID を JSON 文字列として保存したリンクも読み取る。
+private fun Url.messageParameter(name: String): String? =
+    parameters[name]?.takeIf { it.isNotEmpty() }?.removeSurrounding("\"")
 
 /**
  * [url] が、接続先（[appBaseUrl]）と同じ origin の `/channels/<ID>` なら行き先を返す（Web の `parseChannelLink`）。
@@ -33,8 +41,8 @@ fun parseChannelLink(url: String, appBaseUrl: String): ChannelLinkTarget? {
     return try {
         ChannelLinkTarget(
             channelId = match.groupValues[1].decodeURLPart(),
-            messageId = link.parameters["message"]?.takeIf { it.isNotEmpty() },
-            threadId = link.parameters["thread"]?.takeIf { it.isNotEmpty() },
+            messageId = link.messageParameter("message"),
+            threadId = link.messageParameter("thread"),
         )
     } catch (_: Exception) {
         null
@@ -77,7 +85,7 @@ fun channelLinkDestination(target: ChannelLinkTarget, thread: String?, open: Lon
 /** パスの `?thread=`（アプリ内のリンクで開くスレッド）。なければ `null`。 */
 fun linkedThread(path: String): String? =
     if (!path.startsWith("/channels/")) null
-    else Url("https://zoo.invalid$path").parameters["thread"]?.takeIf { it.isNotEmpty() }
+    else Url("https://zoo.invalid$path").messageParameter("thread")
 
 /** 1 つの本文から取得するリンク先のメッセージの数。他の人が書いた 1 件の投稿で、購読や要求が増え続けないようにする。 */
 const val LINK_FETCH_LIMIT = 3
@@ -185,6 +193,9 @@ sealed interface ChannelLinkInfo {
     /** 取得できなかった。見られるかは分からない。 */
     data object Failed : ChannelLinkInfo
 
+    /** 端末の暗号化記録を読めなかった。メッセージの取得はやり直さない。 */
+    data object EncryptionCheckFailed : ChannelLinkInfo
+
     data class Channel(val channel: LinkedChannel) : ChannelLinkInfo
 
     data class Message(val channel: LinkedChannel, val message: LinkedMessage) : ChannelLinkInfo
@@ -232,7 +243,7 @@ fun resolveChannelLink(
     val linked = linkedMessage(row, shown, users, customEmojis, hidesContent)
     // 暗号化かどうかが決まるまで、本文は出さない。本文を出さない種類（暗号化・App）は待たない。
     if (linked.kind == LinkedMessageKind.Text && records != EncryptionRecords.Loaded) {
-        return if (records == EncryptionRecords.Unreadable) ChannelLinkInfo.Failed else ChannelLinkInfo.Loading
+        return if (records == EncryptionRecords.Unreadable) ChannelLinkInfo.EncryptionCheckFailed else ChannelLinkInfo.Loading
     }
     return ChannelLinkInfo.Message(shown, linked)
 }
@@ -266,6 +277,6 @@ internal fun linkedMessage(
         avatar = row.nested("display_data").nested("author").text("avatar_url")
             .ifBlank { row.text("avatar_url") }.ifBlank { users[userId]?.text("avatar_url").orEmpty() }
             .ifBlank { null },
-        forwarded = kind != LinkedMessageKind.Encrypted && row.array("forwarded_message_ids").isNotEmpty(),
+        forwarded = kind != LinkedMessageKind.Encrypted && (row.flag("has_forwards") || row.array("forwarded_message_ids").isNotEmpty()),
     )
 }

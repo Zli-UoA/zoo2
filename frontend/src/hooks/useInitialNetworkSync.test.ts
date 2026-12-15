@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import {
   collectionDemand,
   messageFeedDemand,
+  networkSyncProgress,
   useInitialNetworkSync,
 } from "./useInitialNetworkSync";
 
@@ -164,4 +165,79 @@ it("スレッドの返信要求は parent_id と pageSize の両方で照合す�
   expect(root.result.current).toBe(false);
   thread.unmount();
   root.unmount();
+});
+
+it("初回同期の後も同じコレクションで新しい snapshot とライブの位置を記録する", async () => {
+  const collection = makeCollection();
+  const demand = messageFeedDemand("feed", "c1", null, 50);
+  const { result, unmount } = renderHook(() => useInitialNetworkSync(collection, demand, true));
+  const snapshot = (position: string) => ({
+    headers: { control: "snapshot-end", database_lsn: position },
+  });
+  const subset = { headers: { control: "subset-end", where: '"parent_id" IS NULL', limit: 51 } };
+  expect(mocks.calls[0]!(snapshot("9007199254740992"))).toBe(false);
+  expect(mocks.calls[0]!(subset)).toBe(true);
+  await act(async () => {
+    mocks.pending[0]!.resolve(true);
+  });
+  expect(result.current).toBe(true);
+  expect(networkSyncProgress(collection, demand.key)?.position).toBe(9007199254740992n);
+  unmount();
+
+  const reopened = renderHook(() => useInitialNetworkSync(collection, demand, true));
+  expect(reopened.result.current).toBe(true);
+  expect(mocks.calls[2]!(snapshot("9007199254740993"))).toBe(false);
+  expect(mocks.calls[2]!(subset)).toBe(true);
+  await act(async () => {
+    mocks.pending[2]!.resolve(true);
+  });
+  expect(networkSyncProgress(collection, demand.key)?.position).toBe(9007199254740993n);
+  expect(
+    mocks.calls[3]!({
+      headers: { control: "up-to-date", global_last_seen_lsn: "9007199254740994" },
+    }),
+  ).toBe(false);
+  expect(mocks.calls[3]!({ headers: { operation: "insert" } })).toBe(false);
+  expect(
+    mocks.calls[3]!({
+      headers: { control: "up-to-date", global_last_seen_lsn: "9007199254740994" },
+    }),
+  ).toBe(true);
+  await act(async () => {
+    mocks.pending[3]!.resolve(true);
+  });
+  expect(networkSyncProgress(collection, demand.key)?.position).toBe(9007199254740994n);
+});
+
+it("WAL 位置がない最新ページでは、応答を待ち始めた時刻より実際の要求開始時刻を使う", async () => {
+  let requestStart = 10;
+  const collection = makeCollection();
+  Object.assign(collection.utils, { messageSnapshotStartedAt: () => requestStart });
+  const demand = messageFeedDemand("feed", "c1", null, 50);
+  const { result } = renderHook(() => useInitialNetworkSync(collection, demand, true));
+  const subset = { headers: { control: "subset-end", where: '"parent_id" IS NULL', limit: 51 } };
+
+  expect(mocks.calls[0]!(subset)).toBe(true);
+  await act(async () => {
+    mocks.pending[0]!.resolve(true);
+  });
+  expect(networkSyncProgress(collection, demand.key)?.startedAt).toBe(10);
+
+  requestStart = 20;
+  expect(
+    mocks.calls[1]!({
+      headers: { ...subset.headers, where: '"parent_id" IS NULL AND "created_at" < $1' },
+    }),
+  ).toBe(false);
+  expect(networkSyncProgress(collection, demand.key)?.startedAt).toBe(10);
+
+  expect(mocks.calls[1]!(subset)).toBe(true);
+  await act(async () => {
+    mocks.pending[1]!.resolve(true);
+  });
+  expect(result.current).toBe(true);
+  expect(networkSyncProgress(collection, demand.key)).toMatchObject({
+    startedAt: 20,
+    position: undefined,
+  });
 });

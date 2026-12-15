@@ -3,7 +3,7 @@ import { playForImplementation } from "../../../.storybook/play-for-implementati
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
 import { StoryShell } from "../../../.storybook/shell";
-import { storyCollections } from "../../../.storybook/fixtures";
+import { storyCollections, storyUsers } from "../../../.storybook/fixtures";
 import { CreateDmDialog } from "./CreateDmDialog";
 const meta = {
   title: "Features/DMs/Create",
@@ -65,5 +65,55 @@ export const Encrypted: Story = {
     const checkbox = await screen.findByRole("checkbox", { name: "エンドツーエンドで暗号化する" });
     await userEvent.click(checkbox);
     await expect(checkbox).toBeChecked();
+  }),
+};
+
+/** 承認済みで DM を受け付ける App の Bot は宛先にでき、暗号化すると宛先から外れる。DM を受け付けない Bot は出ない。 */
+export const BotCandidate: Story = {
+  parameters: {
+    collections: {
+      ...storyCollections,
+      users: [
+        ...storyUsers,
+        {
+          id: "user-zoobot",
+          user_name: "zoobot",
+          display_name: "Zoo Bot",
+          is_bot: true,
+          bot_dm_enabled: true,
+          created_at: "2026-12-01T00:00:00",
+          updated_at: null,
+        },
+        {
+          id: "user-zoo-webhook",
+          user_name: "zoo_webhook",
+          display_name: "Zoo Webhook",
+          is_bot: true,
+          bot_dm_enabled: false,
+          created_at: "2026-12-01T00:00:00",
+          updated_at: null,
+        },
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    const search = await screen.findByRole("combobox");
+    await userEvent.type(search, "zoo");
+    const option = await screen.findByRole("option", { name: /Zoo Bot/ });
+    await expect(screen.queryByRole("option", { name: /Zoo Webhook/ })).not.toBeInTheDocument();
+    await userEvent.click(option);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Zoo Bot.*削除|Zoo Bot.*外す/ })).toBeVisible(),
+    );
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "エンドツーエンドで暗号化する" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: /Zoo Bot.*削除|Zoo Bot.*外す/ }),
+      ).not.toBeInTheDocument(),
+    );
+    await userEvent.type(search, "zoo");
+    await expect(screen.queryByRole("option", { name: /Zoo Bot/ })).not.toBeInTheDocument();
   }),
 };

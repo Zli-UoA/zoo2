@@ -15,6 +15,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -47,8 +48,9 @@ class QuoteNavigationTest {
         val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
-            // The phone host loads its configuration independently of post navigation.
+            // The phone host loads its configuration and waits for calls independently of post navigation.
             if (path == "/api/sip/lines") return@MockEngine respond("""{"enabled":false,"lines":[]}""", headers = headers)
+            if (path == "/api/shapes/call_invites") awaitCancellation()
             requests += path
             when (path) {
                 "/api/home/${originalId.encodeURLParameter()}/thread" ->

@@ -7,7 +7,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import zoo.json
+import zoo.isMessageId
 import zoo.obj
+import zoo.parseChannelLink
 import zoo.text
 import kotlin.test.*
 
@@ -105,12 +107,89 @@ class ForwardedMessagesTest {
     }
 
     @Test
-    fun dmNameUsesOtherParticipantsWithUserNameFallback() {
-        val dm = obj("dm_participants" to json.parseToJsonElement("""
-            [{"id":"me","display_name":"Me"},{"id":"a","display_name":"Alice"},{"id":"b","user_name":"bob"}]
-        """))
-        assertEquals("Alice, bob", forwardDmName(dm, "me"))
-        assertEquals("", forwardDmName(obj(), "me"))
+    fun resolvesTheAuthorAttachmentsAndNestedFlagLikeAnOrdinaryLink() {
+        val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!
+        val row = forwardRow(obj("id" to "source", "channel_id" to "room", "user_id" to "u",
+            "author" to obj("display_name" to "Alice", "avatar_url" to "https://zoo.example/avatar"),
+            "parent_id" to "root", "has_forwards" to true,
+            "attachments" to json.parseToJsonElement("""[{"id":"a"}]""")))
+        val info = zoo.resolveChannelLink(zoo.ChannelLinkTarget("room", "source"), channel, true,
+            zoo.LinkedMessageState(zoo.LinkedRow.Found(row)), false, zoo.EncryptionRecords.Loaded, emptyMap(),
+            hidesContent = { false })
+        val message = assertIs<zoo.ChannelLinkInfo.Message>(info).message
+        assertEquals("Alice", message.authorName)
+        assertEquals("https://zoo.example/avatar", message.avatar)
+        assertEquals("root", message.parentId)
+        assertEquals(1, message.attachmentCount)
+        assertTrue(message.forwarded)
+    }
+
+    @Test
+    fun hidesPlaintextWhenOnlyThePrefetchedChannelContainsCiphertext() {
+        val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!
+        val row = forwardRow(obj("id" to "source", "channel_id" to "room", "content" to "private"))
+        fun message(cached: String): zoo.LinkedMessage {
+            val state = forwardMessageState(row, channel.id, emptySet()) { it == cached }
+            val info = zoo.resolveChannelLink(zoo.ChannelLinkTarget(channel.id, "source"), channel, true,
+                state, false, zoo.EncryptionRecords.Loaded, emptyMap(), hidesContent = { false })
+            return assertIs<zoo.ChannelLinkInfo.Message>(info).message
+        }
+        assertEquals("private", message("other").excerpt)
+        val hidden = message("room")
+        assertEquals(zoo.LinkedMessageKind.Encrypted, hidden.kind)
+        assertEquals("", hidden.excerpt)
+    }
+
+    @Test
+    fun keepsRegisteredEmojiInForwardPreviewsAndResolvedCards() {
+        val base = "https://zoo.example"
+        val channel = zoo.linkedChannel(listOf(obj("id" to "room", "channel_name" to "general")), "room")!!
+        val emojis = obj("猫" to obj("url" to "/api/emoji-images/cat"))
+        val content = "\$[ruby **星**:猫:ねこ]"
+        fun excerpt(row: zoo.Row, workspace: Map<String, String> = emptyMap()): String {
+            val info = zoo.resolveChannelLink(zoo.ChannelLinkTarget("room", "source"), channel, true,
+                zoo.LinkedMessageState(zoo.LinkedRow.Found(row)), false, zoo.EncryptionRecords.Loaded, emptyMap(),
+                customEmojis = { linkEmojiCodes(base, it, workspace) }, hidesContent = { false })
+            return assertIs<zoo.ChannelLinkInfo.Message>(info).message.excerpt
+        }
+        val source = obj("id" to "source", "content" to content, "display_data" to obj("emojis" to emojis))
+        val resolved = forwardRow(obj("id" to "source", "content" to content, "emojis" to emojis))
+        val withoutEmojis = forwardRow(obj("id" to "source", "content" to content))
+        assertEquals("星:猫:", excerpt(source))
+        assertEquals("星:猫:", excerpt(resolved))
+        assertEquals("星:猫:", excerpt(withoutEmojis, mapOf(":猫:" to "$base/api/emoji-images/cat")))
+        assertEquals("星", excerpt(withoutEmojis))
+    }
+
+    @Test
+    fun forwardsOnlyTheLinkAndOptionalComment() {
+        val url = "https://zoo.example/channels/room?thread=root&message=reply"
+        val reply = obj("id" to "reply", "parent_id" to "root", "content" to "original")
+        assertEquals(url, forwardContent("https://zoo.example/", "room", reply, "  "))
+        assertEquals("$url\ncomment", forwardContent("https://zoo.example", "room", reply, " comment "))
+        assertEquals("https://zoo.example/channels/room?message=root",
+            forwardContent("https://zoo.example", "room", obj("id" to "root"), ""))
+    }
+
+    @Test
+    fun forwardLinkPreservesTheStoredUuidSpelling() {
+        val base = "https://zoo.example"
+        val uuid = "12345678-1234-1234-1234-123456789aBc"
+        for (id in listOf("{$uuid}", "URN:UUID:$uuid")) {
+            val link = forwardContent(base, "room", obj("id" to id), "")
+            val target = assertNotNull(parseChannelLink(link, base))
+            assertEquals(id, target.messageId)
+            assertTrue(isMessageId(assertNotNull(target.messageId)))
+        }
+    }
+
+    @Test
+    fun excludesEncryptedAndRestrictedDestinations() {
+        val channel = obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "owner")
+        assertFalse(forwardDestination(channel, emptySet(), "other", false))
+        assertTrue(forwardDestination(channel, emptySet(), "owner", false))
+        assertFalse(forwardDestination(channel, setOf("room"), "owner", true))
+        assertFalse(forwardDestination(obj("channel_name" to "edm:a:b"), emptySet(), "owner", true))
     }
 
     @Test

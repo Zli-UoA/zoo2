@@ -99,6 +99,10 @@ try {
     await page.goto(origin + "/media-preview.html");
     await page.waitForFunction(() => !!window.openMediaPreview);
     await page.evaluate(([name, type]) => window.openMediaPreview(name, type, "ja"), [name, type]);
+    if (name === "sample.eml") {
+      // The mail's HTML body opens in a sandboxed frame; read its text form.
+      await page.getByRole("button", { name: "テキスト" }).click();
+    }
     await page.getByText(expected, { exact: false }).first().waitFor();
     assert.equal(
       await page.getByRole("dialog").count(),

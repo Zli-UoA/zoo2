@@ -24,6 +24,8 @@ export type UserRow = {
   app_id?: string | null;
   avatar_url?: string | null;
   bot_mentionable?: boolean;
+  /** 利用者から DM を始められる Bot（承認済み・dm_enabled・通知専用でない）。暗号化 DM には入れない。 */
+  bot_dm_enabled?: boolean;
   created_at: TimestampString;
   updated_at: TimestampString | null;
 };

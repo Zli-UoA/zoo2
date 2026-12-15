@@ -33,3 +33,16 @@ it("groups channels by the longest case-sensitive literal prefix and keeps their
   ]);
   expect(themeTopicFolders(channels, [])).toEqual(channels.map((channel) => ({ channel })));
 });
+
+it("also groups snapshot rows that only carry an id and a name", () => {
+  const rows = [
+    { channel_id: "1", channel_name: "dev-api" },
+    { channel_id: "2", channel_name: "general" },
+    { channel_id: "3", channel_name: "dev-web" },
+  ];
+  const topic = { prefix: "dev-", name: "開発" };
+  expect(themeTopicFolders(rows, [topic])).toEqual([
+    { topic, channels: [rows[0], rows[2]] },
+    { channel: rows[1] },
+  ]);
+});

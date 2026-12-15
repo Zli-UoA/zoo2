@@ -17,9 +17,20 @@ class ChannelLinkViewsTest {
         "m", null, "はる", "2026-11-23 07:30:00", LinkedMessageKind.Text, "こんにちは", 0, forwarded = false,
     )
 
-    private fun view(info: ChannelLinkInfo) = channelLinkView(
+    private fun view(info: ChannelLinkInfo, retry: () -> Unit = {}) = channelLinkView(
         info, { key, args -> (listOf(key) + args.map { "${it.first}=${it.second}" }).joinToString("|") }, { "11/23 16:30" },
+        retry,
     )
+
+    @Test
+    fun onlyAnEncryptionFailureRetriesTheLocalRecords() {
+        var retries = 0
+        val notice = view(ChannelLinkInfo.EncryptionCheckFailed) { retries++ } as ChannelLinkView.Notice
+        assertEquals("e2ee.errors.loadFailed", notice.text)
+        notice.retry?.invoke()
+        assertEquals(1, retries)
+        assertNull((view(ChannelLinkInfo.Failed) as ChannelLinkView.Notice).retry)
+    }
 
     private fun body(message: LinkedMessage) =
         (view(ChannelLinkInfo.Message(channel, message)) as ChannelLinkView.Message).body
