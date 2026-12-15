@@ -627,6 +627,7 @@ internal fun ConnectedScreens(
             video = callVideoView().takeIf { phone.videoVisible && call.kind != "sip" && call.status == "active" }?.let { view ->
                 { CallVideoSurface(view) }
             },
+            videoFullscreen = phone.videoFullscreen,
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)

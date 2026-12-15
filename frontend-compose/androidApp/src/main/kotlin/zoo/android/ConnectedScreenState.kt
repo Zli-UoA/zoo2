@@ -2081,6 +2081,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.SpeakerCall -> phone.speaker()
             AndroidUiAction.ToggleCamera -> phone.toggleCamera()
             AndroidUiAction.SwitchCamera -> phone.switchCamera()
+            AndroidUiAction.ExitVideoFullscreen -> phone.exitVideoFullscreen()
             AndroidUiAction.DismissCameraError -> phone.clearCameraError()
             is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)

@@ -139,6 +139,11 @@ class PhoneController(
     var remoteVideoTiles by mutableStateOf(0); private set
     /** 映像の面（エンジンの WebView）を通話画面に出すか。 */
     val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
+    /**
+     * 映像タイルを横向きの全画面で出している（エンジンの WebView のタイルのボタンで開き、`video_fullscreen` で届く）。
+     * 通話画面はこの間だけ横向きにして映像だけを出す。閉じるのは WebView のボタン・[exitVideoFullscreen]・通話の終了。
+     */
+    var videoFullscreen by mutableStateOf(false); private set
     private val cameraLock = Mutex()
     private var cameraPending = 0
     /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
@@ -442,6 +447,7 @@ class PhoneController(
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
                                 "video_available" -> videoAvailable = payload.flag("available")
+                                "video_fullscreen" -> videoFullscreen = payload.flag("on")
                                 "video_tiles" -> remoteVideoTiles = (payload["remote"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
                                 // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
                                 "camera_ended" -> cameraStopped(next.target, session, epoch)
@@ -793,6 +799,17 @@ class PhoneController(
     }
     /** アプリがバックグラウンドに移った。Android がカメラを止めるのを待たず、こちらから止める。 */
     fun stopCameraInBackground() { if (cameraOn || cameraBusy) stopCamera() }
+    /** 全画面の映像を閉じる（戻る操作・通話画面を離れたとき）。拡大はエンジンが 100% に戻す。 */
+    fun exitVideoFullscreen() {
+        if (!videoFullscreen) return
+        videoFullscreen = false
+        val engine = dm ?: return
+        scope.launch {
+            try { engine.command("video.fullscreen", obj("on" to false)) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
+    }
     fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
     fun clearCameraError() { cameraError = false }
     private fun cameraStopped(channel: String, session: String, epoch: Int) {
@@ -916,6 +933,7 @@ class PhoneController(
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
+        videoFullscreen = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }

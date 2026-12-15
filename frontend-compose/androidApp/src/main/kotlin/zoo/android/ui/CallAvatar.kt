@@ -31,6 +31,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.Layout
@@ -237,7 +249,8 @@ internal fun CallPage(
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
     } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
     val video = call.video.takeIf { !call.incoming && call.active }
-    if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
+    if (video != null && call.videoFullscreen) FullscreenVideoPage(video, dispatch)
+    else if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
     else BoxWithConstraints(Modifier.fillMaxSize()) {
         val detail = if (call.incomingChannel.isBlank()) call.caller else {
             val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
@@ -421,6 +434,49 @@ private fun VideoCallPage(
             }
         }
     }
+}
+
+/**
+ * 映像タイルを横向きの全画面で出す（docs/calls.md「Android」）。タイルの全画面ボタンはエンジンの WebView が描き、
+ * 押されると `video_fullscreen` が届く。拡大の操作（− ・スライダー・＋、ピンチ、パン、ダブルタップ）も WebView が描く。
+ *
+ * WebView の Fullscreen API（`WebChromeClient.onShowCustomView`）ではなく、Kotlin 側で向きを横に固定して映像の WebView だけを
+ * 全面のダイアログに移す。理由: 向きとシステムバーをこの Composable の寿命に結びつけられ、閉じる・戻る・通話の終了・
+ * 着信への切り替え・通話画面をしまう、のどれで画面を離れても onDispose で必ず元に戻せる。Fullscreen API では
+ * WebView が別のビューを差し出し、その解除を WebView のコールバックに頼ることになり、音声も動かしている同じ WebView を
+ * 通話画面から外す経路が増える。MainActivity は向きの変更で作り直さない（configChanges）ので、横向きにしても通話は続く。
+ */
+@Composable
+private fun FullscreenVideoPage(video: @Composable () -> Unit, dispatch: (AndroidUiAction) -> Unit) {
+    val activity = LocalContext.current.findActivity()
+    val exit by rememberUpdatedState { dispatch(AndroidUiAction.ExitVideoFullscreen) }
+    DisposableEffect(activity) {
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            if (activity != null && previous != null) activity.requestedOrientation = previous
+            // 通話画面をしまった・着信に切り替わったなど、閉じる操作以外で離れたときも全画面を閉じる（拡大は 100% に戻る）
+            exit()
+        }
+    }
+    Dialog(onDismissRequest = { exit() }, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+    )) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(window) {
+            val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).testTag("call-video-fullscreen")) { video() }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

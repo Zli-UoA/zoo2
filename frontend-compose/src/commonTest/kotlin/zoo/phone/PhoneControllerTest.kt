@@ -467,6 +467,13 @@ class PhoneControllerTest {
         assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
         f.events.getValue("channel")("video_tiles", obj("remote" to 1, "local" to true))
         assertEquals(1, f.controller.remoteVideoTiles)
+        // タイルの全画面はエンジンが知らせ、戻る操作ではエンジンに閉じるよう頼む
+        f.events.getValue("channel")("video_fullscreen", obj("on" to true))
+        assertTrue(f.controller.videoFullscreen)
+        f.controller.exitVideoFullscreen(); runCurrent()
+        assertFalse(f.controller.videoFullscreen)
+        assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("video.fullscreen")])
+        f.events.getValue("channel")("video_fullscreen", obj("on" to true))
         // SFU の部屋では映像を送らない
         f.streamEvent!!("mode_changed", obj("mode" to "sfu", "max_participants" to 50)); runCurrent()
         assertFalse(f.controller.cameraOn)

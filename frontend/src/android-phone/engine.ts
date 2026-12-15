@@ -393,6 +393,9 @@ window.ZooPhone = {
           const facing: CameraFacing = value.facing === "environment" ? "environment" : "user";
           await video.setCamera(on, facing);
         }
+      } else if (method === "video.fullscreen") {
+        // Kotlin の戻る操作・画面を離れたときに、全画面を閉じる（開くのはタイルのボタンだけ）
+        if (value.on !== true) video?.setFullscreen(null);
       } else if (method === "diag.watch") {
         watchDiagnostics(value.on === true);
       } else if (method === "close") {
