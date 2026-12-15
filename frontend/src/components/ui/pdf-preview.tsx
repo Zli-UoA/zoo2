@@ -10,6 +10,7 @@ import {
   type CSSProperties,
 } from "react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { MinusIcon, PlusIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { fetchPreviewBytes } from "../../lib/documents/fetch";
 import { Button } from "./button";
@@ -22,6 +23,12 @@ const RENDER_BUFFER_PAGES = 2;
 const PAGE_TIMEOUT_MS = 15_000;
 // 全ページ分の枠を並べるため、ページ数に上限を設ける。
 const MAX_PDF_PREVIEW_PAGES = 1_000;
+const PDF_ZOOM_MIN = 0.5;
+const PDF_ZOOM_MAX = 3;
+const PDF_ZOOM_STEP = 0.25;
+/** 拡大時にキャンバスへ描く辺・面積の上限（ぼやけを避けつつ、メモリを使いすぎない）。 */
+const PDF_MAX_CANVAS_SIDE = 4096;
+const PDF_MAX_CANVAS_PIXELS = 16_000_000;
 
 export function parsePdfPageNumber(raw: string, total: number): number | null {
   if (total < 1) return null;
@@ -85,7 +92,7 @@ const PdfPageSlot = memo(function PdfPageSlot({
       style={slotStyle}
       className={
         size
-          ? "relative mx-auto aspect-(--pdf-aspect) w-full max-w-(--pdf-width) overflow-hidden rounded-xs bg-white shadow-xs"
+          ? "relative mx-auto aspect-(--pdf-aspect) w-[calc(min(100cqw,var(--pdf-width))*var(--pdf-zoom,1))] shrink-0 overflow-hidden rounded-xs bg-white shadow-xs"
           : "relative mx-auto w-full max-w-full min-h-48 overflow-hidden rounded-xs bg-white shadow-xs"
       }
     >
@@ -152,6 +159,9 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
   const [primaryReady, setPrimaryReady] = useState(false);
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
+  const [zoom, setZoom] = useState(1);
+  // 縮小で最終ページが短くなっても上端にそろえられるように、末尾に足す余白（px）。
+  const [tailPad, setTailPad] = useState(0);
   const [defaultSize, setDefaultSize] = useState<PageSize | null>(null);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
   const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
@@ -160,6 +170,7 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
   });
 
   const pageRef = useRef(page);
+  const zoomRef = useRef(1);
   pageRef.current = page;
 
   const totalPages = document?.numPages ?? 1;
@@ -323,6 +334,35 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
       inputRef.current?.select();
     }
   }, [pageInput]);
+
+  // 拡大・縮小しても、いま見ているページを画面の上端に保つ（枠の高さが変わるので、整列し直して測り直す）。
+  const changeZoom = useCallback((next: number) => {
+    const clamped = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, next));
+    if (clamped === zoomRef.current) return;
+    zoomRef.current = clamped;
+    pendingAnchorRef.current = pageRef.current;
+    // 描画済みのキャンバスは、新しい倍率の解像度で描き直す。
+    renderedCanvasesRef.current.clear();
+    setTailPad(0);
+    setZoom(clamped);
+    kickRenderRef.current?.();
+  }, []);
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (anchor === null || !document) return;
+    const container = scrollRef.current;
+    if (container) container.scrollLeft = (container.scrollWidth - container.clientWidth) / 2;
+    alignScrollToPage(anchor);
+    // 末尾のページが短く、上端にそろえられないときは、足りない分を余白にして整列し直す。
+    const target = pageRefs.current.get(anchor);
+    if (container && target) {
+      const paddingTop = Number.parseFloat(getComputedStyle(container).paddingTop) || 0;
+      const deficit =
+        target.getBoundingClientRect().top - container.getBoundingClientRect().top - paddingTop;
+      if (deficit > 1) setTailPad((current) => current + Math.ceil(deficit));
+    }
+    measureViewport(false);
+  }, [zoom, tailPad, alignScrollToPage, document, measureViewport]);
 
   const commitPageInput = useCallback(() => {
     dirtyInputRef.current = false;
@@ -521,13 +561,24 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           }
           pageProxiesRef.current.set(targetPage, pdfPage);
           const natural = pdfPage.getViewport({ scale: 1 });
-          const viewport = pdfPage.getViewport({
-            scale: Math.min(2, 1600 / natural.width, 2400 / natural.height),
-          });
+          const baseScale = Math.min(2, 1600 / natural.width, 2400 / natural.height);
+          const baseViewport = pdfPage.getViewport({ scale: baseScale });
+          // 表示の大きさ（`size`）は倍率に依らず、拡大したときだけ描画の画素数を増やす（上限あり）。
           const size: PageSize = {
-            width: Math.max(1, Math.ceil(viewport.width)),
-            height: Math.max(1, Math.ceil(viewport.height)),
+            width: Math.max(1, Math.ceil(baseViewport.width)),
+            height: Math.max(1, Math.ceil(baseViewport.height)),
           };
+          const usedZoom = zoomRef.current;
+          const outputScale = Math.max(
+            1,
+            Math.min(
+              usedZoom,
+              PDF_MAX_CANVAS_SIDE / size.width,
+              PDF_MAX_CANVAS_SIDE / size.height,
+              Math.sqrt(PDF_MAX_CANVAS_PIXELS / (size.width * size.height)),
+            ),
+          );
+          const viewport = pdfPage.getViewport({ scale: baseScale * outputScale });
           setPageSizes((prev) =>
             prev[targetPage]?.width === size.width && prev[targetPage]?.height === size.height
               ? prev
@@ -541,8 +592,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
             releasePageProxy(targetPage);
             continue;
           }
-          element.width = size.width;
-          element.height = size.height;
+          element.width = Math.max(1, Math.ceil(viewport.width));
+          element.height = Math.max(1, Math.ceil(viewport.height));
 
           const render = pdfPage.render({ canvas: element, viewport });
           renderCancel = () => render.cancel();
@@ -556,7 +607,9 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           clearTimeout(timeout);
           if (cancelled || taskAborted) continue;
 
-          renderedCanvasesRef.current.set(targetPage, element);
+          // 描いている間に倍率が変わったときは、描き直しの対象に残す。
+          if (usedZoom === zoomRef.current) renderedCanvasesRef.current.set(targetPage, element);
+          else kick();
           setPrimaryReady(true);
         } catch (error) {
           clearTimeout(timeout);
@@ -849,6 +902,33 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
         >
           {t("attachments.nextPage")}
         </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={t("attachments.zoomOut")}
+            title={t("attachments.zoomOut")}
+            disabled={!document || failed || zoom <= PDF_ZOOM_MIN}
+            onClick={() => changeZoom(zoom - PDF_ZOOM_STEP)}
+          >
+            <MinusIcon aria-hidden="true" />
+          </Button>
+          <span className="w-10 text-center text-sm tabular-nums" aria-live="polite">
+            {Math.round(zoom * 100)}%
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={t("attachments.zoomIn")}
+            title={t("attachments.zoomIn")}
+            disabled={!document || failed || zoom >= PDF_ZOOM_MAX}
+            onClick={() => changeZoom(zoom + PDF_ZOOM_STEP)}
+          >
+            <PlusIcon aria-hidden="true" />
+          </Button>
+        </div>
         <span className="sr-only" aria-live="polite">
           {document ? t("attachments.pdfPage", { page }) : ""}
         </span>
@@ -870,8 +950,8 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
           onKeyDown={clearProgrammaticAnchor}
           className={
             embedded
-              ? "relative min-h-0 flex-1 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              : "relative max-h-[min(65dvh,calc(100dvh-10rem))] min-h-32 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              ? "@container relative min-h-0 flex-1 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              : "@container relative max-h-[min(65dvh,calc(100dvh-10rem))] min-h-32 overflow-auto rounded bg-muted/50 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           }
         >
           {loading ? (
@@ -879,7 +959,12 @@ export function PdfPreview({ src, embedded = false }: { src: string; embedded?: 
               <Spinner label={t("attachments.loading")} />
             </div>
           ) : null}
-          <div className="flex flex-col items-center gap-3">{pageSlots}</div>
+          <div
+            className="flex w-max min-w-full flex-col items-center gap-3 pb-(--pdf-tail)"
+            style={{ "--pdf-zoom": zoom, "--pdf-tail": `${tailPad}px` } as CSSProperties}
+          >
+            {pageSlots}
+          </div>
         </div>
       )}
     </div>

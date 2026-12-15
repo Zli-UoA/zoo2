@@ -20,7 +20,8 @@ import { useE2ee } from "../lib/e2ee/e2ee-context";
 import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 
-type AttachmentUrlStatus = "loading" | "ready" | "error";
+/** `idle` は、まだ URL を取得していない状態（`load: "on-demand"` の初期状態）。 */
+type AttachmentUrlStatus = "idle" | "loading" | "ready" | "error";
 
 export interface AttachmentUrlState {
   url: string | null;
@@ -72,11 +73,23 @@ export function useEncryptedAttachmentUpload(channelId: string) {
   );
 }
 
-export function useAttachmentUrl(attachmentId: string): AttachmentUrlState {
+/**
+ * 添付の署名付き URL。`load: "mount"`（既定）はマウント時に取得する（画像・動画などのプレビュー）。
+ * `load: "on-demand"` はマウント時に取得せず、`getFreshUrl`（ダウンロードの操作）で初めて取得する
+ * （プレビューしないファイル。開いただけで `/api/attachments/{id}/url` を発行しない。#945）。
+ * どちらも、取得済みの URL は同じ接続の設定・添付 ID で共有する。
+ */
+export function useAttachmentUrl(
+  attachmentId: string,
+  options: { load?: "mount" | "on-demand" } = {},
+): AttachmentUrlState {
+  const eager = options.load !== "on-demand";
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const cached = cachedAttachmentUrl(config, attachmentId);
-  const [status, setStatus] = useState<AttachmentUrlStatus>(cached ? "ready" : "loading");
+  const [status, setStatus] = useState<AttachmentUrlStatus>(
+    cached ? "ready" : eager ? "loading" : "idle",
+  );
   const [url, setUrl] = useState<string | null>(cached?.url ?? null);
   const [thumbnailUrl, setThumbnailUrl] = useState(cached?.thumbnailUrl);
   const [expiresAt, setExpiresAt] = useState<number | null>(cached?.expiresAt ?? null);
@@ -130,11 +143,11 @@ export function useAttachmentUrl(attachmentId: string): AttachmentUrlState {
   );
 
   useEffect(() => {
-    void load(true);
+    if (eager) void load(true);
     return () => {
       requestId.current += 1;
     };
-  }, [load]);
+  }, [eager, load]);
 
   const reload = useCallback(() => {
     forgetAttachmentUrl(config, attachmentId);

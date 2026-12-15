@@ -123,6 +123,44 @@ export const WithReplies: Story = {
   },
 };
 
+export const ScrollWithParent: Story = {
+  parameters: { a11y: { test: "error" } },
+  args: {
+    root: {
+      ...root,
+      content: [
+        root.content,
+        ...Array.from({ length: 12 }, (_, i) => `変更点 ${i + 1} の確認`),
+      ].join("\n"),
+    },
+    replies: Array.from({ length: 15 }, (_, i) => ({
+      ...replies[i % replies.length]!,
+      id: `reply-${i + 1}`,
+      created_at: `2026-01-02 09:${i + 10}:00.000`,
+    })),
+  },
+  play: playForImplementation(async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement);
+    const list = await canvas.findByRole("list");
+    const scroll = list.parentElement!;
+    const rows = within(list).getAllByRole("listitem");
+    await expect(rows).toHaveLength(1 + args.replies.length);
+    const parent = rows[0]!;
+    await expect(parent).toHaveTextContent(root.content);
+    scroll.scrollTop = 0;
+    await expect(parent.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      scroll.getBoundingClientRect().top,
+    );
+    scroll.scrollTop = scroll.scrollHeight;
+    await expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      scroll.getBoundingClientRect().top,
+    );
+    await expect(rows.at(-1)!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      scroll.getBoundingClientRect().bottom,
+    );
+  }),
+};
+
 export const Archived: Story = {
   parameters: { a11y: { test: "error" } },
   args: { replies, isArchived: true, currentUserId: null, canReact: false },
@@ -199,6 +237,22 @@ export const MobileDialog: Story = {
     await expect(dialog).toHaveAttribute("aria-modal", "true");
     await userEvent.keyboard("{Escape}");
     await expect(args.onClose).toHaveBeenCalled();
+  }),
+};
+
+export const MobileEncryptionCheckFailed: Story = {
+  globals: { viewport: { value: "mobile" } },
+  parameters: { a11y: { test: "error" } },
+  args: {
+    replies,
+    composeDisabledReason: "暗号化の状態を読み込めませんでした。",
+    onRetryEncryptionCheck: fn(),
+  },
+  play: playForImplementation(async ({ args }) => {
+    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
+    await expect(dialog.getByRole("textbox")).toBeDisabled();
+    await userEvent.click(dialog.getByRole("button", { name: "再試行" }));
+    await expect(args.onRetryEncryptionCheck).toHaveBeenCalledOnce();
   }),
 };
 

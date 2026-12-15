@@ -139,6 +139,7 @@ internal class TimelineEntryMapper(
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
+            sensitiveAttachments = fileRows.filter { it.flag("is_sensitive") }.mapTo(mutableSetOf()) { it.text("id") },
             attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             forwardedIds = if (!isPost && allowPreview && !data.present("ciphertext") && !data.present("deleted_at"))

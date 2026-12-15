@@ -203,6 +203,8 @@ function trackParticipants(event: string, data: Record<string, unknown>) {
       participants.set(p.session_id, { session_id: p.session_id });
   } else if (event === "participant_left" && typeof data.session_id === "string") {
     participants.delete(data.session_id);
+    if (participants.size === 0 || (participants.size === 1 && participants.has(session)))
+      video?.resetUplinkBudget();
     localSfuReady.delete(data.session_id);
     remoteSfuReady.delete(data.session_id);
   }

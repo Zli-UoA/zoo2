@@ -26,7 +26,6 @@ import zoo.android.ui.ChannelLinkCardContent
 import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.ForwardNotice
 import zoo.android.ui.LocalForwardedMessage
-import zoo.android.ui.entryTextSize
 import zoo.android.ui.InputState
 import zoo.android.ui.TimelineItem
 
@@ -56,13 +55,13 @@ class ForwardedMessageCaptureTest {
                         inlineLabel = "",
                         author = "Bob",
                         time = "09:30",
-                        channel = "#お知らせ への投稿",
+                        channel = "#お知らせ",
                         body = ChannelLinkBody("リリースの準備ができました。"),
                         parentId = null,
                     )
-                    ChannelLinkCardContent(view, colors, menu = menu, textSize = entryTextSize, open = {})
+                    ChannelLinkCardContent(view, colors, menu = menu, open = {})
                 } else {
-                    ForwardNotice("このメッセージは閲覧権限がないため表示できません", colors)
+                    ForwardNotice("メッセージが見つかりません", colors)
                 }
             }) {
                 AndroidScreens(screen, dark = dark, foreground = true, dispatch = {}, photo = { _, _ -> })

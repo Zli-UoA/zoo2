@@ -24,23 +24,52 @@ API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app
 }
 ```
 
-ユーザー名はApp登録時の `bot_username` で指定でき、省略すると名前から一意なハンドルを生成します。名前、説明、アイコンはAppプロフィールです。人の一覧・招待候補にはBotを出しません。参加者パネルではAppを別グループにし、会話対応Botだけをメンション・DM候補に出します。Appアイコンは任意のHTTPS URLを指定でき、本番では画像配信元のオリジンを `CSP_APP_IMAGE_SRC` に追加します。未設定や取得失敗時はBotアイコンを表示します。
+ユーザー名はApp登録時の `bot_username` で指定でき、省略すると名前から一意なハンドルを生成します。名前、説明、アイコンはAppプロフィールです。人の一覧・招待候補にはBotを出しません。参加者パネルではAppを別グループにし、会話対応Botだけをメンション・DM候補に出します。新規 DM の宛先候補には、承認済みで `dm_enabled` の（通知専用でない）App の Bot を出します（`users.bot_dm_enabled`。`apps` の更新でトリガー `sync_app_profile` が入れ、`POST /api/dms` の判定と同じ条件です）。暗号化 DM の宛先には Bot を出しません。Appアイコンは任意のHTTPS URLを指定でき、本番では画像配信元のオリジンを `CSP_APP_IMAGE_SRC` に追加します。未設定や取得失敗時はBotアイコンを表示します。
 
 ## 権限・認証
 
 App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に列挙しています。各イベントの必要な scope は [対応表](slack-event-coverage.md) で確認できます。
 
-管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエストに制限し、超過時は429と `Retry-After: 60` を返します。
+管理者の承認、トークンのscope、操作主体の権限、対象への現在のアクセスをすべて満たす必要があります。Botは参加しているチャンネルだけを読み書きできます（自分宛てのイベントの例外は[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。ユーザー代理操作も本人の権限を超えません。scopeのないAPI呼び出しは403、閲覧できないチャンネルは404です。インストール単位で毎分120リクエスト（[標準 App](#標準-app) は App ごとの値。承認時にトリガーがインストールの `rate_limit_per_minute` へ入れます）に制限し、超過時は429と `Retry-After: 60` を返します。
 
 アクセストークンは1時間、更新トークンは発行から30日間です。更新は単回使用で、旧アクセストークンも失効します。外部プログラムは更新後の認証情報を安全な永続ストアへ保存してください。SDKの `saveCredentials` で更新を受け取れます。
 
-設定の変更は新しいリビジョンを作り、再承認までAppを停止します。名前・説明・アイコンだけの変更では再承認しません。再承認時は古いトークンを失効させます。「無効化」はトークンを失効させ、Botをチャンネルから外します。投稿履歴とプロフィールは保持します。API・継続中のShape・WebSocketも停止します。チャンネル退出時にも配信とShapeのアクセスを再確認します。
+設定の変更は新しいリビジョンを作り、再承認までAppを停止します。名前・説明・アイコンだけの変更では再承認しません。再承認時は古いトークンを失効させます（例外は[標準 App](#標準-app) の、scope を狭めない再承認）。「無効化」はトークンを失効させ、Botをチャンネルから外します。投稿履歴とプロフィールは保持します。API・継続中のShape・WebSocketも停止します。チャンネル退出時にも配信とShapeのアクセスを再確認します。
 
 開発者・管理者は `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
 
 設定の保存（`PATCH /api/apps/{id}`）は名前・説明・アイコン・`bot_username`・manifest の全体を置き換えます。一部の項目だけを送ると、残りは既定値になります。管理画面などで同時編集を防ぐには、`GET /api/apps/{id}` の `updated_at` を `expected_updated_at` として送ります。その後に別の保存があると 409 を返し、上書きしません。応答の `updated_at` を次の保存に使えます。
 
-`GET /api/apps/{id}` は開発者・管理者に `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+`GET /api/apps/{id}` は開発者・管理者に `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+
+### 標準 App
+
+Zoo に同梱する App です。`apps.system_key` に固定の名前が入り（一般の App は `null`）、`GET /api/apps` と `GET /api/apps/{id}` の `system_key` で区別できます。今は `zoobot`（Zoo Bot。リマインダー `/remind`。本体は外部 App として別プロセスで動きます）だけです。ヘルプのコマンドは、zoobot が実装してから manifest に足します（後続の PR。実装していないコマンドを候補に出さないため）。
+
+- **登録**: マイグレーション `20261213020000_zoobot_standard_app` が、Bot ユーザー（ユーザー名 `zoobot`、表示名 `Zoo Bot`）と App を**承認待ち（`pending`）**で作ります。強い scope（`messages:read.addressed`・`messages:write.unjoined` など）をマイグレーションが勝手に承認済みにしないため、管理者が App 管理画面で承認してインストールします。ユーザー名 `zoobot` は予約語で、利用者も一般の App の Bot も使えません。**既に `zoobot` という名前の利用者がいると、マイグレーションは明確なエラーで止まります**（黙って名前を奪いません）。その利用者の名前を変えてから適用し直してください。Bot は承認されるまでメンションできません（承認でトリガー `sync_app_profile` が `bot_mentionable` を立てます）。
+- **設定**: 名前・説明・アイコン・manifest は Zoo のマイグレーションが管理し、`PATCH /api/apps/{id}` は 403 です。DB のトリガー `apps_keep_system` も、`system_key` のある行の名前・説明・アイコン・manifest・`revision`・`system_key`・所有者・Bot の変更を拒否し（旧 backend の `PATCH` も止まります）、`users_keep_system_bot` が Bot のユーザー名の変更を拒否します。状態（`status`。承認・無効化）は変えられます。manifest を変えるマイグレーションは、同じトランザクションの先頭で `SET LOCAL zoo.system_app_migration = 'on';` としてから、`manifest` を書き換え、`revision` を 1 つ上げ、`status` を `pending` にします（管理者の再承認までは止まります。Atlas はマイグレーションのファイルを 1 トランザクションで流すので、`SET LOCAL` はそのファイルの中だけで効きます）。
+- **削除と無効化**: 削除（`actions/delete`）は 403 です（DB のトリガー `apps_keep_system` も、`deleted_at` を入れる更新を、`zoo.system_app_migration` の指定があっても拒否します）。無効化はできます。無効化すると、一般の App と同じく、トークンが失効し、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。再び使うには、`submit` → 承認 → トークンの発行（`actions/token`）が要ります。
+- **再承認で資格情報を保つ**: 有効なインストールの scope を**狭めない**（承認済みの scope をすべて含む）manifest を再承認したときは、発行済みの資格情報（と OAuth の code）を失効させません（監査履歴に `install.credentials_kept`）。外部プロセスの Secret を差し替えずに manifest を更新するためです。承認待ちの間は、トークンは使えません。App のトークンで呼ぶ App API（`/api/apps/v1`。OpenAPI の `appBearer`）に期限内のアクセストークンを送ったときと、更新トークンの交換（`POST /api/apps/oauth/token` の `grant_type=refresh_token`）に使用済みでない更新トークンを送ったときだけ、恒久的な拒否（401）と分けて **403 `APP_PENDING_APPROVAL`** を返します（更新トークンは使用済みにしません）。利用者・管理者のトークンで呼ぶ API（App の管理・承認など）の 403 は権限不足で、承認を待っても変わりません。App は資格情報を捨てずに待ち、承認の後に同じ資格情報で使い直せます（期限の切れたアクセストークンは 401 なので、SDK は更新を試み、更新が 403 `APP_PENDING_APPROVAL` になります）。失効・無効化・期限切れの資格情報は、承認待ちでも 401 です。再承認のあと、Bot の資格情報を更新（`grant_type=refresh_token`）すると、足された scope を含む承認済みの scope のトークンになります（一般の App と利用者の委任の資格情報は、元の scope のままです）。scope を狭める再承認では、一般の App と同じく失効させます。投稿グラントは、どの App でも、無効化と `messages:write.unjoined` を外す再承認でだけ失効します。再承認の前に配信したイベントは、これまでどおり未 ACK のものを期限切れにし、イベント文脈にも使えません。
+- **資格情報の漏えい**: 標準 App の資格情報を一括で差し替える操作はありません。漏れたときは、`DELETE /api/apps/{id}/credentials/{credential}` で 1 つずつ失効させるか、App を無効化します（無効化すると、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。戻すには上の再承認とトークンの発行が要ります）。
+- **レート上限**: インストールの `rate_limit_per_minute` へ、DB の関数 `app_system_rate_limit` が返す `system_key` ごとの値を、トリガー `app_installations_rate_limit` が承認・無効化のたびに入れます（`zoobot` は 600/分。リマインダーが朝にまとまるため。旧 backend の承認でも同じ値になります）。一般の App は列の既定値の 120/分です。管理画面からは変えられません。標準 App を足すときは、マイグレーションで `app_system_rate_limit` を置き換えます。1 時間 30,000 件のイベント上限は一般の App と同じです。
+- **無効化から戻したあとの Bot DM**: 無効化で Bot は DM の `channel_user` からも外れるので、前の DM へそのまま投稿すると 404 です。投稿の前に `POST /api/apps/v1/dms` で DM を開き直すと、同じ DM に Bot が戻ります（利用者が `POST /api/dms` で開いた場合も同じ DM になります）。
+- **ほかのクライアント**: 承認・無効化・トークンの発行は管理者向けの操作なので、Web の App 管理画面だけにあります。
+
+`zoobot` の manifest:
+
+```json
+{
+  "scopes": ["messages:read", "messages:write", "messages:read.addressed", "messages:write.unjoined",
+             "dm:write", "commands:read", "ui:write", "users:read"],
+  "events": ["message.created", "app.mentioned", "command.invoked", "shortcut.invoked",
+             "action.invoked", "view.submitted", "home.opened", "user.changed"],
+  "dm_enabled": true,
+  "transport": "websocket",
+  "commands": ["remind"],
+  "message_shortcuts": ["remind_me"],
+  "command_availability": "workspace"
+}
+```
 
 ### ユーザー代理操作
 
@@ -54,7 +83,7 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 
 ## API・イベント
 
-外部App用の操作APIは `/api/apps/v1` です。メッセージ、リアクション、チャンネル操作、DMは人向けAPIと共通の処理を使います。書き込みは既存の `{data,txid}` を返し、プラットフォーム設定・対話APIはJSONを直接返します。メッセージ作成のUUID `id` は冪等キーです。同じ投稿内容の再送は既存メッセージを返し、別の内容・別の投稿者への再利用は409です。なお `POST /api/apps/v1/messages` は `forwarded_message_ids`（メッセージ転送）に未対応で、指定された場合は `400 Bad Request` を返します。
+外部App用の操作APIは `/api/apps/v1` です。読めない要求（必須項目の欠落、型の誤り、壊れた JSON、Content-Type の誤り、読めないクエリ、未知の項目を拒否する入力の型での未知の項目）は、ハンドラーに届く前でも 400 と JSON の `{"error": …}` を返します（422・415 や本文が文字列の応答にはしません。応答には他の App API と同じく `Cache-Control: private, no-store` が付きます）。未知の項目をどう扱うかは入力ごとに決まっていて、メッセージの作成（`POST /api/apps/v1/messages`）などは、これまでどおり未知の項目を無視します。メッセージ、リアクション、チャンネル操作、DMは人向けAPIと共通の処理を使います。書き込みは既存の `{data,txid}` を返し、プラットフォーム設定・対話APIはJSONを直接返します。メッセージ作成のUUID `id` は冪等キーです。同じ投稿内容の再送は既存メッセージを返し、別の内容・別の投稿者への再利用は409です。なお `POST /api/apps/v1/messages` は `forwarded_message_ids`（メッセージ転送）に未対応で、指定された場合は `400 Bad Request` を返します。
 
 読み取りは `/api/apps/v1/shapes/{shape}` に統一します。対応するshapeは `messages`、`message_reactions`、`channels`、`channel_users`、`users` です。会話データには `channel_id` を指定します。Electricの `offset`、`live`、`subset__*` を使用でき、SDKの `shape()` は認証付きResponseを返します。これはチャットイベント配信とは別の、状態の読み取り・同期APIです。
 
@@ -76,13 +105,82 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 
 ## 対話画面・ファイル・リンク
 
-`GET /api/apps/commands?channel_id=...` は、そのチャンネルで実行可能な承認済みコマンドを `app_id`・`app_name`・`name` の配列で返します。通常投稿・スレッド返信で `/` を入力すると補完候補を表示し、同名コマンドはApp名で選択できます。スレッドからも現在のチャンネルでコマンドを実行します。
+`GET /api/apps/commands?channel_id=...` は、そのチャンネルで実行可能な承認済みコマンドを `app_id`・`app_name`・`name` の配列で返します。Bot と本人が参加しているチャンネルのコマンドに加えて、`command_availability: "workspace"` の App のコマンドを、本人が見られるチャンネルで返します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。通常投稿・スレッド返信で `/` を入力すると補完候補を表示し、同名コマンドはApp名で選択できます。スレッドからも現在のチャンネルでコマンドを実行します。
 
-`commands` に登録したコマンドはチャンネルで `/コマンド 引数` として実行できます。同名コマンドが複数のAppにある場合はApp詳細から選択します。`shortcuts` はApp詳細から実行します。`message_shortcuts` はメッセージのApp操作ボタンから実行でき、対象メッセージのIDをイベントへ渡します。メッセージ用ショートカットには `messages:read` が必要です。
+`commands` に登録したコマンドはチャンネルで `/コマンド 引数` として実行できます。同名コマンドが複数のAppにある場合はApp詳細から選択します。`shortcuts` はApp詳細から実行します。`message_shortcuts` はメッセージのApp操作ボタンから実行でき、対象メッセージのIDをイベントへ渡します。メッセージ用ショートカットには `messages:read` が必要です。`shortcut.invoked` の `data.message` には、対象メッセージの `id`・`channel_id`・`user_id`（投稿者）・`created_at` と、`link`（Zoo の origin からの相対パス。例 `/channels/{channel}?message={id}`）だけが入り、本文は入りません。
 
 対話画面は宣言型の[メッセージ部品](#メッセージ部品)で構成し、任意HTML・JavaScriptを実行しません。メッセージの `components` API（旧名 `blocks`）と、Appホーム・モーダル・本人だけに表示する一時メッセージの `surfaces` APIで共用します。操作はApp・本人・元の画面／メッセージ・チャンネルに紐づきます。
 
-モーダルの起動には対話イベントで受け取る `trigger_id` が必要です。3秒・単回使用で、対象ユーザーとチャンネルを変更できません。イベントの `response_path` は15分・単回使用の非同期応答用で、元のユーザー・チャンネルへの一時メッセージだけを作成できます。これらの値は秘密情報として扱ってください。個人向けの画面は共有Shape・オフラインキャッシュへ保存しません。
+モーダルの起動には対話イベントで受け取る `trigger_id` が必要です。3秒・単回使用で、対象ユーザーとチャンネルを変更できません。イベントの `response_path` は15分・単回使用の非同期応答用で、元のユーザー・チャンネルへの一時メッセージだけを作成できます。どちらの期限も、使った時点に加えて、画面を保存した後・コミットの直前にも今の時刻で確かめます。保存がチャンネルの行などを待つ間に期限を過ぎたときは、期限切れで使ったときと同じ 404 にし、画面を保存せず、`trigger_id`・`response_path` も使っていない状態のまま残します。これらの値は秘密情報として扱ってください。個人向けの画面は共有Shape・オフラインキャッシュへ保存しません。
+
+### 対話イベントの共通の値
+
+`invoke`（コマンド・ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）で起きるイベントの `data` には、次の値も入ります。
+
+| キー | 内容 |
+| --- | --- |
+| `actor` | 操作した利用者 `{"id": "...", "is_admin": true}`。`is_admin` はワークスペースの管理者か。App が管理者向けの操作を、Zoo の API で調べ直さずに判断できます（実行時の権限は App 側でも確かめてください） |
+| `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（Android・iOS・古い Web・0.24.0 より前の TUI）からは `null` です。TUI は 0.24.0 から OS のタイムゾーン（`TZ` かシステムの設定）を送ります。分からないときは送りません。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
+| `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です。TUI は表示言語の `ja` を送ります |
+| `channel_name` | コマンド・ショートカット・ボタンなどを実行したチャンネルの名前（DM・削除済みは `null`）。`/remind #名前 …` のように、利用者が書いたチャンネル名を、Bot が参加していないチャンネルでも実行したチャンネルと突き合わせるために使います。チャンネルを持たない操作（ホームなど）は `null` です |
+
+クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。Web は、コマンドの実行と、すべての種類の `invoke`（ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）に添えます（端末のタイムゾーンが分からないときは `client_timezone` を省きます）。省略・`null`・空の文字列は「送らなかった」として扱います。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
+
+### 参加していないチャンネルでのコマンド
+
+scope `messages:read.addressed` を持つ App は、Bot が参加していない**公開チャンネル**でも、**自分宛てのイベント**だけを受け取れます。非公開チャンネルでは、メンションもコマンドも、Bot を招待（参加）したときだけ動きます。管理者の承認画面には、この scope と下の `command_availability` の警告が出ます。
+
+- **メンション**: 公開チャンネルで Bot がメンションされると、Bot が参加していなくても `app.mentioned` が届きます（`app.mentioned` の購読と `messages:read` も必要です）。メンションは `@ユーザー名` の形だけで、アカウント絵文字の `:@ユーザー名:`（[account-emojis.md](account-emojis.md)）はメンションとみなしません。`@ユーザー名@ホスト` はリモートアカウント宛てで、同じ名前のローカルの Bot には届きません（表示のメンションと同じく、末尾の `.` と `@` は除いて比べます。Bot が参加しているチャンネルでも同じです）。Bot が参加していないチャンネルでは、本文を渡すので、さらに保守的に判定します（`is_addressed_mention`）。**MFM の記法を含む投稿は、参加していない App には届きません**。具体的には、Bot 自身の `@ユーザー名` を除いた本文に、記法を始めうる ASCII の記号（`` ` ``・`<`・`>`・`[`・`]`・`\`・`$`・`*`・`~`・`#`・`:`・`/`・`|`・`{`・`}`・`^`・`=`・`+`・`&`・`%`・`;`・`_`）のどれかを含む投稿（コード、URL、リンク、`<plain>`・`<center>` などのタグ、`$[...]` の関数、引用、数式、ハッシュタグ、絵文字、太字・斜体・取り消し線など）と、行末が「検索」「Search」の投稿（検索の記法）です。この判定は、表示の MFM パーサー（`client-types/src/mfm.rs`）でメンションにならない投稿に一致しないことを、記法の組み合わせのコーパスで突き合わせてテストしています。そのほかの投稿でも、`@` の直前が行頭・空白・`(`・`（`・`「`・`『`・`、`・`。` のときだけ、表示と同じくメンションの文字列（英数字と `._-@` の続く限り）を取り出し、末尾の `.` と `@` を除いたものが Bot のユーザー名全体と一致するときだけメンションとみなします（末尾が `.` のユーザー名は、表示でもメンションにならないので届きません。Web の表示（mfm-js）は末尾の `-` も除き、先頭が `-`・`.` の名前をメンションにしません。表示によって宛先が変わる、末尾が `-` のユーザー名と先頭が `-`・`.` のユーザー名にも、参加していないチャンネルでは届きません）（`**@ユーザー名**` のような装飾の中は、表示ではメンションでも届きません）。届かなかったときは、記法を使わずにメンションし直すか、Bot をチャンネルに追加してください。Bot が参加している間に積まれたメンションも、配信までに Bot がチャンネルを抜けていれば、積んだときにこの判定を満たしたもの（`app_deliveries.mention_addressed`）だけを配信します。投稿した利用者が無効化されたら配信しません。投稿したのがゲストなら、ゲストが今もそのチャンネルのメンバーである間だけ配信します。非公開チャンネルでは、これまでどおり Bot が参加しているときだけ届きます。
+- **コマンド・ショートカット・部品の操作**: manifest に `"command_availability": "workspace"`（既定は `"joined"`）を書くと、利用者が見られる公開チャンネル（ゲストは、メンバーである公開チャンネルだけ）で、Bot が参加していなくても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けます。`workspace` には `messages:read.addressed` が必要です（無いと設定の保存が 400）。`joined` では、これまでどおり Bot と利用者の両方が参加しているチャンネルだけです。コマンドの一覧と名前での実行（`/api/apps/commands`）は、`command.invoked` を購読していない App を候補に入れません（同じ名前のコマンドを持つ別の App を妨げません）。購読していない App だけがその名前のコマンドを持つときは、名前での実行は `invoke` と同じく 403 を返します（404 だとクライアントはコマンドではないとみなし、入力をメッセージとして投稿するため）。
+
+次のチャンネルでは、Bot が参加していない限り、サーバーが常に拒否します（一覧に出さず、実行・`invoke` は 404、配信もしません）。
+
+- 非公開チャンネル（Bot を招待すれば、これまでどおり Bot と利用者の両方が参加しているチャンネルとして使えます）
+- 暗号化チャンネル（本文やコマンドの文字を App に渡さないため。Web もコマンドを実行しません）。暗号化チャンネルでは、Bot を招待（`e2ee:device` の許可）していても、コマンドの一覧・実行、ショートカット、`invoke` を受け付けず、待っている操作のイベントも配信しません
+- 人間同士の DM・グループ DM（Bot との DM は、Bot が当事者なので、これまでどおり使えます）
+- アーカイブ済み・削除済みのチャンネル
+
+配信（claim）のときにも、同じ条件を確かめ直します（`app_addressed_access`）。たとえば、操作したゲストがチャンネルを抜けた、メンションを投稿した利用者が無効化された、チャンネルが非公開・暗号化に変わった、App の承認から scope が外れた、といった場合は、未配信のイベントは届きません。対話イベントの配信行には、`invoke` が受け付けたときに求めた scope（コマンドは `commands:read`、ホーム・部品の操作・モーダルの送信・選択肢の要求は `ui:write`、メッセージのショートカットは `messages:read`）を保存し、管理画面からの再送でも今の承認と照らし合わせます。判定には配信の行の `actor_id`（操作した利用者）を使います。Bot が参加しているチャンネルでも、チャンネル内の操作（コマンド・ショートカット・部品の操作・モーダルの送信・選択肢の要求）は、`invoke` と同じく操作した利用者も確かめ直します（無効化されておらず今もメンバーであるか、`app_addressed_access` の条件で見られる公開チャンネルであること）。暗号化チャンネルでは、チャンネルを指定した `home.opened` も配信しません。
+
+この scope は**受け取り**を広げます。あわせて、自分宛てのコマンドへの応答として、次の操作は Bot が参加していなくてもできます。
+
+- `response_path`（`/api/app-responses/{token}`）での一時メッセージと、`/api/app-surfaces` への表示
+- チャンネルを指定したモーダル・一時メッセージ（`POST /api/apps/v1/surfaces`）。次の 2 つを満たすときだけです。
+  - **今のアクセス条件**（`app_addressed_access`。要求のたびに確かめます）: App が `messages:read.addressed` を持ち、`command_availability` が今も `"workspace"` であること。チャンネルが今も公開で、暗号化・アーカイブ・削除されておらず、DM でないこと。対象の利用者（`user_id`）が停止中でない人間で、ゲストならそのチャンネルのメンバーであること。過去にイベントを配信したかどうかは、この条件に含みません。
+  - **根拠になる配信済みのイベント**: 一時メッセージは、`context` に `{"event_id":"…"}` を付けます。その利用者がそのチャンネルで起こし、このインストールに初めて配信してから 15 分以内の `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` のイベントです（投稿許可の `grant_id` は表示の根拠にならず 400）。モーダルは、これまでどおり `trigger_id`（その利用者とチャンネルに結び付き、3 秒・単回使用）で確かめます。ホームはチャンネルを持たないので、Bot が参加していないチャンネルの `channel_id` を付けると 404 です。
+  - 根拠をアクセス条件より先に確かめ、根拠が無い要求と条件を満たさない要求は、チャンネルが公開・非公開・暗号化のどれでも、存在しなくても、同じ 404 にします。
+
+参加していないチャンネルへの通常の投稿には、下の `messages:write.unjoined` が要ります。メッセージの読み取りは、引き続き Bot の参加が必要です。
+
+### 参加していないチャンネルへの投稿
+
+scope `messages:write.unjoined`（`messages:write` も必要。無いと manifest の保存が 400）を持つ App は、Bot が参加していない**公開チャンネル**に、Bot のトークンで投稿できます。承認画面には、この scope の警告が出ます。ユーザー代理トークンでは使えません。本人が参加していないチャンネルへの `context` 付きの要求は 403 です（本人が参加しているチャンネルでは、これまでどおり本人として投稿し、`context` は使いません）。
+
+投稿・編集・部品の差し替えには、毎回、本文に `context` を付け、次のどちらか一方だけを指定します。`context` を省いた要求は、これまでどおり Bot が参加していないチャンネルとして 404 です。`context` に両方を指定したとき、`{}` のとき、ID が UUID でないときは 400、別のチャンネルや別の App のものは 404 です。UUID は大文字などの表記でも、小文字のハイフン区切りにそろえて照合します。
+
+| `context` | 根拠 | 期限・回数 | 投稿制限の対象 |
+| --- | --- | --- | --- |
+| `{"event_id":"…"}` | 同じチャンネルで配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` | 最初の配信（claim）から 15 分、1 イベントにつき投稿・編集・部品の差し替えの合計 3 回 | イベントを起こした利用者 |
+| `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
+
+- **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、初めて配信してから 15 分以内の `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、既定 100 件・最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。作成・一覧・取り消しは Bot のトークンだけで、ユーザー代理トークンは 403 です（許可はインストール単位なので、代理トークンに他の利用者の許可を見せない）。作成は App の承認・無効化と直列にし、作成の時点で App が有効で scope があることを確かめ直します。
+- **「15 分・3 回」が効く範囲**: 利用者の操作（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`）は、1 回で投稿許可を作れます。許可は 400 日、回数の上限なく使えるので、操作を根拠にした投稿では、15 分・3 回の制限は実質的に App の自主的な選択です。この制限が必ず効くのは、投稿許可を作れない `app.mentioned` だけです。投稿許可は利用者の 1 回の操作で成立する設計で、承認画面の警告にもこの点を書いています。
+- **件数の上限**: 取り消していない投稿許可は、1 インストールにつき 1,000 件までです（期限切れで、まだ失効の処理をしていないものを含む）。超えると 409 `APP_GRANT_LIMIT`（`limit` に上限）で、要らなくなった許可を `DELETE` で取り消すと作れます。同じイベントからの要求は、上限に達していても既存の許可を返します。上限は、App を無効にしたときや scope を外したときに一括で取り消す行数の上限にもなります。
+- **期限切れと削除**: 期限（400 日）を過ぎた許可は、毎分の保守処理が取り消し済みにします（1 回 1,000 件まで。上限の枠もここで空きます）。取り消しから 30 日を過ぎた許可は削除し、その `grant_id` は 403 `APP_GRANT_REVOKED` ではなく 404 になります。
+- **投稿制限**: Bot ではなく、上の表の利用者で `posting_policy` などの投稿制限を確かめます（403 `POSTING_RESTRICTED`）。その利用者が Bot・停止中のときや、ゲストがチャンネルのメンバーでなくなったときは 403 `APP_CONTEXT_USER_FORBIDDEN` です。
+- **通知**: 本文の `@channel`・`@here` は、Bot が参加しているチャンネルへの投稿と同じように、チャンネルのメンバーへの通知になります。`@channel`・`@here` だけを制限する設定は無く、投稿できるかどうか（上の投稿制限）だけで決まります。通知を出したくない App は、本文に書かないでください。
+- **対象のチャンネル**: 公開チャンネルだけです。非公開チャンネル・DM・グループ DM は 403 `UNJOINED_CHANNEL_UNSUPPORTED`、暗号化チャンネルは 403 `E2EE_APPS_FORBIDDEN`、アーカイブ済みは 400、削除済みは 404 です。判定は書き込みのたびに、チャンネルの行をロックしてから行います。期限は、そのロックを待った後の時刻で判定します。トークン（失効・期限・App とインストールの状態・scope・トークンの利用者や Bot の停止）、文脈（期限・投稿許可の取り消し）、チャンネル、文脈の利用者（停止・ゲストの所属）も、受け付けと同じ判定で、書き込みのトランザクションの中の最後の書き込みの文の後、コミットの直前に今の時刻で確かめ直します（行のロックのほか、投稿の更新でトリガーがスレッドの親の行をロックするなど、書き込みの文の中でも待つことがあるため）。投稿（スレッドへの返信を含む）・編集・部品の差し替え・削除・再送・投稿許可の作成と取り消しのどれも、ロックを待つ間に失効したトークンでは書き込まず 401 に、待つ間にイベント文脈が 15 分を過ぎたら 403 `APP_CONTEXT_EXPIRED`（投稿許可の期限切れは 403 `APP_GRANT_REVOKED`）にして、投稿・監査・使用回数を変えません（再承認・失効の処理とは直列にしません）。誤りが重なったときは、資格情報の失効（401）、チャンネルの削除（404）、文脈・チャンネルの種類（403）の順に返します（Bot 自身の投稿の削除でも、削除済みのチャンネルは非公開でも 404 です）。イベントの使用回数の行を待つ間に期限が過ぎたときは、上限（403 `APP_CONTEXT_LIMIT`）ではなく、待たずに送ったときと同じ 403 `APP_CONTEXT_EXPIRED` です。イベントの 15 分は、そのインストールへの配信の順番待ちを終えて初めて配信した時刻から数えます。再承認は古いトークンを失効させると同時に承認より前のイベントを使えなくするので、そのときは 401 で、資格情報を更新すべきことが分かります。チャンネルが暗号化されると（暗号化は戻せません）、そのチャンネルの投稿許可は使えなくなります。非公開にしたチャンネルを公開に戻すと、取り消していない投稿許可は再び使えます。
+- **編集・部品**: `PATCH /api/apps/v1/messages/{id}` と `POST /api/apps/v1/messages/{id}/components`（`/blocks`）でも、本文に同じ `context` を付けます。自分の投稿だけが対象です。投稿先が非公開・暗号化に変わった後の編集も、投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。削除はチャンネルと投稿の行をロックしてから確かめ直すので、非公開化・暗号化と重なっても同じ 403 になり、同じ投稿の同時の削除は 1 件だけが成功します（もう一方は 404。監査も 1 件）。部品の差し替えを待つ間に投稿が削除されたときは 404 で、使用回数も監査も残りません。
+- **再送**: `id` を指定した再送でも、保存済みの投稿を返す前に、チャンネルの状態と `context` を、保存済みの投稿の照合と同じトランザクションで確かめ直します（使用回数は数えません）。同時に送った同じ ID の投稿が一意制約で競合したあとの読み直しも同じです。同じ ID の要求が重なり、先にコミットした要求がイベントの最後の 1 回を使ったときも、後続の要求は `APP_CONTEXT_LIMIT` にせず、同じ照合で保存済みの投稿を返します（別の ID の新しい投稿は、これまでどおり 403 `APP_CONTEXT_LIMIT`）。そのため、チャンネルが暗号化された後や、イベント文脈の期限（15 分）を過ぎた後の再送は、投稿済みでも 403 になります。削除（`DELETE /api/apps/v1/messages/{id}`）には `context` は不要で、この scope があれば自分の投稿を消せます。投稿先が非公開・暗号化に変わった後は、削除も投稿と同じ 403（`UNJOINED_CHANNEL_UNSUPPORTED`・`E2EE_APPS_FORBIDDEN`）です。
+- **存在を隠す**: Bot が参加していないチャンネルの他人の投稿、削除済みの投稿、存在しない投稿、Bot が見られないチャンネルの投稿への編集・部品の差し替え・削除は、`context` の有無や形（`{}`・UUID でない ID などの 400 になる形を含む）、トークンの scope（`messages:write.unjoined` の有無）に関わらず、どれも同じ 404（同じ文言）です。投稿者と削除の状態を、`context` と scope より先に確かめます。投稿でも、`context` が投稿先を指さない要求は、チャンネルが存在しない・削除済み・非公開・暗号化・別の公開チャンネルのどれでも同じ 404 です。チャンネルの状態に応じた理由（403）を返すのは、Bot 自身の投稿と、`context` がそのチャンネルを指すときだけです。Bot 自身の投稿の削除も、アーカイブ済みのチャンネルでは、投稿・編集と同じ 400 です（Bot がチャンネルの作成者で、参加したままでも消せません。投稿も監査も変えません）。
+- **期限切れ・取り消し**: イベントの期限切れや、App を承認し直す前のイベント（承認が App の行を書き換えた時刻 `authorized_at` より前に配信したもの。時刻はトランザクションの開始ではなく書き換えた時点の `clock_timestamp()`）は 403 `APP_CONTEXT_EXPIRED`、3 回を超えると 403 `APP_CONTEXT_LIMIT`、取り消し・期限切れの許可は 403 `APP_GRANT_REVOKED` です。承認から `messages:write.unjoined` を外す、App を無効にする、のどちらでも、その App の投稿許可はすべて取り消されます。scope を残したまま承認し直したときは、許可は残り、承認前のイベントだけが使えなくなります。
+- **ワークスペースの設定**: 管理者は設定の「App」で、参加していないチャンネルへの投稿を止められます（`GET`/`PATCH /api/workspace/app-settings` の `unjoined_posts_enabled`、既定は許可）。止めている間は 403 `UNJOINED_POSTS_DISABLED` です。投稿済みのメッセージの削除はできます。設定を変えると、変えた管理者と時刻を `workspace_audit_log`（`app_settings.unjoined_posts enabled:true|false`）に残します。今と同じ値を送ったときは記録しません。この記録は消しません。設定の行のロックを待つ間に、変えようとした管理者が停止されたり管理者でなくなったりしたときは、コミットの前に 403 にして、設定も記録も変えません。
+- **監査**: 投稿・編集・部品の差し替え・削除と、投稿許可の作成・取り消しを、App の監査ログ（`app_audit_log`）に `unjoined.` で始まる action で残します（`unjoined.posted`・`unjoined.edited`・`unjoined.components`・`unjoined.deleted`・`unjoined.grant_created`・`unjoined.grant_revoked`）。操作主体は上の表の利用者（削除と取り消しは Bot）で、`unjoined.posted event:… channel:…` のように根拠とチャンネルを記録します（取り消しも `unjoined.grant_revoked grant:… channel:…`）。削除の記録は削除と同じトランザクションで書きます。取り消しの記録は、取り消していなかった許可を取り消したときだけ書き、期限切れの失効は記録しません。
+- **監査の表示と保持**: AppConsole の「監査履歴」（`GET /api/apps/{id}/records/audit`）は管理操作だけを新しい順に 100 件表示し、投稿の記録は別の一覧「参加していないチャンネルへの投稿の記録」（`?category=posts`、新しい順に 100 件、続きは最後の行の `created_at`・`id` を `before_at`・`before_id` に渡す keyset）に出します。投稿の記録がどれだけ増えても、管理操作の履歴は押し出されません。投稿の記録は、利用者の操作の回数に比例して増えるので、作成から 90 日で消します（毎分の保守処理、1 回 1,000 件まで）。管理操作の記録は消しません。
+
+**通知を出さない投稿**: `POST /api/apps/v1/messages` に `"silent": true` を付けると、通知を送りません。Bot と人間 1 人だけの DM に限ります（Bot 同士の DM などそれ以外は 403 `SILENT_TARGET_UNSUPPORTED`）。
+
+メンションやコマンドに答える方法は、`messages:write.unjoined` を使う、Bot との DM（`dm:write`）を使う、Bot をチャンネルに追加する、のいずれかです。
 
 ファイルはS3互換ストレージを使用します。`APP_S3_ENDPOINT`（HTTPS origin）、`APP_S3_BUCKET`、`APP_S3_REGION`、`APP_S3_ACCESS_KEY_ID`、`APP_S3_SECRET_ACCESS_KEY` を設定します。バケットを非公開にし、ブラウザからPUTする場合はZoo origin・PUT・Content-Type・If-None-MatchをCORSで許可します。アップロードは5分、ダウンロードは60秒の署名付きURLです。25 MiBまでで、サイズ・Content-Type・上書き禁止条件を署名します。アップロード後にcomplete APIが実サイズを確認します。未完了オブジェクトはバケットのライフサイクルルールで削除してください。
 
@@ -244,7 +342,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 公式一覧との全件対応・例外理由は [Slack イベント対応表](slack-event-coverage.md)、機械可読の一覧は [slack-event-coverage.json](slack-event-coverage.json) です。`GET /api/apps/events` でも取得できます。Slack のイベント名も購読名として指定でき、対応する Zoo のイベント名で届きます。公開／非公開／DM／グループ DM の区別を保ちます。既存 Slack SDK のペイロードとは互換ではありません。
 
-新しい scope は `users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
+新しい scope は `messages:read.addressed`（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）、`messages:write.unjoined`（[参加していないチャンネルへの投稿](#参加していないチャンネルへの投稿)）、`users:write`、`preferences:read/write`、`pins:read/write`、`stars:read/write`、`emoji:read/write`、`usergroups:read/write`、`workspace:read/write`、`apps:read`、`invites:read/write`、`reminders:read/write`、`files:share`、`metadata:read/write`、`assistant:write`、`functions:execute`、`e2ee:device` です。`e2ee:device` は、Bot が E2EE の端末として、メンバーの明示的な許可のある暗号化チャンネルに参加するための scope です（`/api/apps/v1/e2ee/...`。仕様は [e2ee.md の「Bot の端末」](e2ee.md#bot-の端末)、Bot 側は `sdk/src/e2ee.ts` とサンプルの `examples/e2ee-echo-bot`）。管理操作には scope に加えて操作主体の管理者権限が必要です。Bot に管理者権限を自動付与しません。
 
 ### 状態を変更する API
 
@@ -301,17 +399,17 @@ HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"ty
 
 ### DB ロール
 
-`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
+`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
 
 **dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、そのマイグレーションのファイルを `psql -f` で流せば権限が戻ります。
 
 通常イベントの配信はインストールごと毎時30,000件までとし、再送は同じイベントとして扱います。`app.uninstalled`・`tokens.revoked`・`app.deleted` と上限通知は、記録・初回配信の両方でこの上限の対象外です。超過すると `app.rate_limited` を1時間に1件配信します。発火側でも不要なキューの増大を抑止し、並行トランザクションの境界で作られた余剰分は配信側で上限を適用します。イベント ID はトランザクションと内容から決定し、同一操作による重複通知を避けます。
 
-契約更新時は `python3 scripts/sync-app-contracts.py` で対応表・JSON Schema・OpenAPI・SDK のイベント型を再生成します。
+契約更新時は `python3 scripts/sync-app-contracts.py` で対応表・JSON Schema・OpenAPI・SDK（TypeScript の `sdk/src/events.ts` と Rust の `crates/zoo-app-sdk/src/event_types.rs`）のイベント型を再生成します。
 
 ## 認可・配信の境界
 
-チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
+チャンネル本文・ファイル・リンク通知は、ユーザー代理トークンの同意だけでは配信しません。App の Bot 自体が参加している会話だけを対象にし、配信時にも Bot の参加状態を再確認します。例外は `messages:read.addressed` の自分宛てのイベント（公開チャンネルの `app.mentioned` と、`command_availability: "workspace"` の対話イベント）で、配信時に同じ条件と、操作した利用者のアクセスを確かめ直します（[参加していないチャンネルでのコマンド](#参加していないチャンネルでのコマンド)）。書き込みの例外は `messages:write.unjoined` で、公開チャンネルに限り、配信済みのイベントか投稿許可を根拠に、その利用者の投稿制限で書き込みます（[参加していないチャンネルへの投稿](#参加していないチャンネルへの投稿)）。公開チャンネルのメタデータ発見（`channels:read`）は例外ですが、本文と DM の内容は含みません。本人向けの既読・設定などは、Bot の参加が必要な場合に加えて、その本人の有効な同意が必要です。
 
 `link.shared` は投稿 ID と登録ドメインに一致する `links` 配列だけを渡します。本文は `messages:read`、metadata は `metadata:read` が必要です。metadata のない資格情報には、通常の投稿イベント・変更前の値・返信・Shape のいずれからも metadata を返しません。
 
@@ -330,3 +428,7 @@ HTTP の候補は、未 ACK・送信可能時刻・リース・現在の閲覧�
 ## 基盤を使ったアプリ
 
 [GitHub 通知 Bot](../apps/github-bot/README.md) は、この基盤の HTTP 配信・投稿 API・汎用リンクカード・SDK を使う独立したアプリです。GitHub の変更を Zoo の返信・メッセージ編集へ反映します。Zoo 本体の GitHub 専用 Webhook は復活させません。
+
+[zoobot](../apps/zoobot/README.md) は、ワークスペース標準 App として作っている Rust の外部 App です（いまは骨組み）。WebSocket で接続し、資格情報を専用の Postgres に置いて、更新を行ロックで直列化します。1 台・`Recreate` で動かします。
+
+Rust で書く App には [`crates/zoo-app-sdk`](../crates/zoo-app-sdk/README.md) があります。TypeScript の SDK（`sdk/`）と同じく、401 での資格情報の更新（同時に 1 回だけ）と `saveCredentials` 相当の保存、WebSocket での受信とハンドラー成功後の ACK・再接続、イベント ID での重複排除、`verifySignature` 相当の署名検証を持ち、メッセージ部品は `zoo-components` をそのまま使います。資格情報を複数のプロセスで共有するときは、更新を `refresh_with` で置き換えて外部のロックで直列化でき、`socket_observer` で接続・切断・ACK を監視に使えます。

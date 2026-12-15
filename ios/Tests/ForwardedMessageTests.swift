@@ -4,6 +4,74 @@ import Testing
 
 @MainActor @Suite("転送元メッセージ", .timeLimit(.minutes(1)))
 struct ForwardedMessageTests {
+    @Test("DM作成直後は一覧を再取得せずに平文のDMだけを転送先に選べる", arguments: [false, true])
+    func newlyCreatedDM(encrypted: Bool) async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let peer = UUID().uuidString.lowercased()
+        let dm = try await client.directMessage(userIDs: [peer], encrypted: encrypted)
+        #expect(dm.posting_policy == nil)
+        workspace.addAndOpen(dm, members: [peer, client.currentUser.id])
+        let added = try #require(workspace.channels.first { $0.id == dm.id })
+        #expect(added.posting_policy == "members")
+        #expect(workspace.canForward(to: added) == !encrypted)
+
+        var restricted = dm
+        restricted.posting_policy = "managers"
+        workspace.addAndOpen(restricted)
+        workspace.addAndOpen(dm)
+        let reopened = try #require(workspace.channels.first { $0.id == dm.id })
+        #expect(reopened.posting_policy == "managers")
+        #expect(!workspace.canForward(to: reopened))
+    }
+
+    @Test("単件取得で投稿ポリシーが省略されても、一覧の転送権限を保つ", arguments: ["managers", "members"])
+    func forwardingPolicyAfterOpeningMessage(policy: String) async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        var channel = try await client.channel(id: "55555555-5555-4555-8555-555555555555")
+        workspace.addAndOpen(channel)
+        #expect(channel.posting_policy == nil)
+        #expect(!workspace.canForward(to: channel))
+        channel.posting_policy = policy
+        workspace.addAndOpen(channel)
+        #expect(await workspace.openMessage(channelID: channel.id, messageID: nil))
+        let opened = try #require(workspace.channels.first { $0.id == channel.id })
+        #expect(opened.posting_policy == policy)
+        #expect(workspace.conversation(for: opened).channel.posting_policy == policy)
+        #expect(workspace.canForward(to: opened) == (policy == "members"))
+    }
+
+    @Test("転送はリンクとコメントを含む通常投稿を1件送り、参加していないチャンネルと暗号化会話を除外する")
+    func forwardAsLink() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        await workspace.refresh()
+        let channel = try #require(workspace.channels.first { $0.id == PreviewChatClient.channelID })
+        let conversation = workspace.conversation(for: channel)
+        workspace.channelPath = [.channel(channel.id)]
+        let work = Task { await conversation.run() }
+        defer { work.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while conversation.loading, .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let id = UUID()
+        let sent = try await workspace.forward(in: conversation, messageID: PreviewChatClient.messageID,
+                                               to: channel.id, comment: "  共有します  ", requestID: id)
+        #expect(sent.id == id.uuidString.lowercased())
+        #expect(sent.channel_id == channel.id)
+        #expect(sent.parent_id == nil)
+        #expect(sent.forwarded_message_ids == nil)
+        #expect(sent.content == client.serverURL + "/channels/" + channel.id + "?message=" + PreviewChatClient.messageID + "\n共有します")
+        let unjoined = Channel(id: "unjoined", channel_name: "公開", is_private: false, is_dm: false)
+        #expect(!workspace.canForward(to: unjoined))
+        var encrypted = channel
+        encrypted.encrypted = true
+        #expect(!workspace.canForward(to: encrypted))
+    }
+
     @Test("元投稿の本文・投稿者・添付と、削除済み・閲覧不可の状態を読み分ける")
     func resolveResponse() async throws {
         let harness = try ChatHarness()

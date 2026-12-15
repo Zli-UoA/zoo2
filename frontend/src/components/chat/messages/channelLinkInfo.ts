@@ -69,7 +69,12 @@ type LinkedMessageRow = Pick<
   | "forwarded_message_ids"
 > & { deleted_at?: string | null };
 
-export function toLinkedMessage(row: LinkedMessageRow, channel: LinkedChannel): LinkedMessage {
+export function toLinkedMessage(
+  row: LinkedMessageRow,
+  channel: Pick<LinkedChannel, "encrypted">,
+  attachmentCount = row.display_data?.attachments?.length ?? 0,
+  forwarded = !!row.forwarded_message_ids?.length,
+): LinkedMessage {
   // 暗号文のある行は、チャンネルの `encrypted` がどうあっても暗号化されたメッセージとして扱う
   // （格下げされたチャンネルに、平文の `content` を差し込まれても、本文として出さない）。
   const kind: LinkedMessageKind =
@@ -91,8 +96,8 @@ export function toLinkedMessage(row: LinkedMessageRow, channel: LinkedChannel): 
     createdAt: row.created_at,
     kind,
     excerpt: kind === "text" ? messageExcerpt(row.content) : "",
-    attachmentCount: row.display_data?.attachments?.length ?? 0,
-    forwarded: kind !== "encrypted" && !!row.forwarded_message_ids?.length,
+    attachmentCount,
+    forwarded: kind !== "encrypted" && forwarded,
   };
 }
 
