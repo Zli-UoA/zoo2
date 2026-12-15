@@ -134,13 +134,41 @@ class LinkedMessagesTest {
             backgroundScope, openRows = { open[it] }, openSource = { FakeSource().also(sources::add) },
             clock = testScheduler.timeSource,
         )
-        for (id in listOf("zzz", "m1", "0000", "12345678-1234-1234-1234-123456789012x")) {
+        val uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        val compact = uuid.replace("-", "")
+        for (id in listOf("zzz", "m1", "0000", "${uuid}x", "{$compact}", "urn:uuid:$compact", "{$uuid")) {
             assertEquals(LinkedRow.Missing, observe(loader, id = id).last.row, id)
             assertEquals(LinkedRow.Missing, loader.peek("c1", id).row, id)
         }
         assertTrue(sources.isEmpty())
-        observe(loader, id = "0f8fad5b-d9cb-469f-a165-70867728950e")
-        assertEquals(listOf("0f8fad5b-d9cb-469f-a165-70867728950e"), sources.single().requests)
+        val ids = listOf(uuid, compact, "{$uuid}", "urn:uuid:$uuid", "URN:UUID:${uuid.uppercase()}")
+        for (id in ids) {
+            val observer = observe(loader, id = id)
+            val row = obj("id" to id, "content" to "本文")
+            sources.single().deliver(row)
+            runCurrent()
+            assertEquals(LinkedRow.Found(row), observer.last.row)
+        }
+        assertEquals(ids, sources.single().requests)
+    }
+
+    @Test
+    fun forwardingChecksLoadedCiphertextWithoutOpeningAnotherSubscription() = runTest {
+        val loader = loader()
+        open["open"] = MutableStateFlow(listOf(obj("id" to "other", "ciphertext" to "{}")))
+        assertFalse(loader.hasCiphertext("unopened"))
+        assertTrue(loader.hasCiphertext("open"))
+        assertTrue(sources.isEmpty())
+
+        observe(loader, channel = "linked")
+        assertFalse(loader.hasCiphertext("linked"))
+        sources.single().state.update { it.copy(hasCiphertext = true) }
+        // リンクの表示が切り替わる前に、送信側で検出する。
+        assertTrue(loader.hasCiphertext("linked"))
+        assertEquals(setOf("open", "linked"), loader.channelsWithCiphertext.value)
+        assertEquals(listOf("m1"), sources.single().requests)
+        loader.close()
+        assertTrue(loader.channelsWithCiphertext.value.isEmpty())
     }
 
     @Test
@@ -290,6 +318,59 @@ class LinkedMessagesTest {
         assertEquals(EncryptionRecords.Loaded, again.last())
         assertEquals(EncryptionRecords.Loaded, records.current())
         assertEquals(1, loads)
+    }
+
+    @Test
+    fun explicitRetryReplacesATimedOutReadWithoutOverlap() = runTest {
+        var attempts = 0
+        var active = false
+        val records = EncryptionRecordsLoader(backgroundScope, { false }, {
+            assertFalse(active)
+            active = true
+            try {
+                if (++attempts == 1) awaitCancellation()
+                true
+            } finally {
+                active = false
+            }
+        }, 10.seconds)
+        backgroundScope.launch { records.states().collect {} }
+        advanceTimeBy(10_001.milliseconds)
+        assertEquals(EncryptionRecords.Unreadable, records.current())
+        records.retry()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(EncryptionRecords.Loaded, records.current())
+    }
+
+    @Test
+    fun cardsRetryTheSameEncryptionRecordsWithoutResubscribing() = runTest {
+        val result = CompletableDeferred<Boolean>()
+        var loads = 0
+        var loaded = false
+        val records = EncryptionRecordsLoader(backgroundScope, { loaded }, {
+            if (++loads == 1) false else result.await().also { loaded = it }
+        })
+        val preview = mutableListOf<EncryptionRecords>()
+        val card = mutableListOf<EncryptionRecords>()
+        backgroundScope.launch { records.states().collect { preview += it } }
+        backgroundScope.launch { records.states().collect { card += it } }
+        runCurrent()
+        assertEquals(EncryptionRecords.Unreadable, preview.last())
+        assertEquals(EncryptionRecords.Unreadable, card.last())
+        records.retry()
+        records.retry()
+        runCurrent()
+        assertEquals(2, loads)
+        assertEquals(EncryptionRecords.Loading, preview.last())
+        assertEquals(EncryptionRecords.Loading, card.last())
+        result.complete(true)
+        runCurrent()
+        assertEquals(EncryptionRecords.Loaded, preview.last())
+        assertEquals(EncryptionRecords.Loaded, card.last())
+        records.retry()
+        runCurrent()
+        assertEquals(2, loads)
     }
 
     @Test

@@ -11,6 +11,71 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
+/** 先読みする未読チャンネルの上限。 */
+internal const val PREFETCH_UNREAD_LIMIT = 30
+/** 先読みする、最近開いた既読チャンネルの上限。 */
+internal const val PREFETCH_RECENT_LIMIT = 3
+/** 先読みで同時に開く購読の数。 */
+internal const val PREFETCH_CONCURRENCY = 2
+
+/** 先読みの対象と、未読があるときの既読位置（ミリ秒）。 */
+internal data class PrefetchTarget(val channelId: String, val unreadSince: Long?)
+
+internal data class PrefetchPlan(
+    val targets: List<PrefetchTarget>,
+    val memberIds: Set<String>,
+    val activeChannelId: String?,
+    val inMemory: Int,
+)
+
+/**
+ * 先読みの順: 未読（最近開いたものを先に、残りは既読状態の順）を [PREFETCH_UNREAD_LIMIT] 件まで、
+ * 次に最近開いた既読のチャンネルを [PREFETCH_RECENT_LIMIT] 件まで。`recent` は新しい順。
+ */
+internal fun prefetchTargets(
+    recent: List<String>,
+    positions: Map<String, ChannelReadPosition>,
+    isCandidate: (String) -> Boolean,
+): List<PrefetchTarget> {
+    val unread = (recent.filter { positions[it]?.hasUnread == true } + positions.filterValues { it.hasUnread }.keys).distinct()
+    val unreadSet = unread.toSet()
+    return unread.filter(isCandidate).take(PREFETCH_UNREAD_LIMIT).map { PrefetchTarget(it, positions.getValue(it).timestamp) } +
+        recent.filter { it !in unreadSet && isCandidate(it) }.take(PREFETCH_RECENT_LIMIT).map { PrefetchTarget(it, null) }
+}
+
+/**
+ * 未読状態の更新時は待機中の順序だけを変え、進行中の取得は続ける。
+ * チャンネルを開いたら画面に引き継ぎ、参加しなくなったチャンネルの取得は中止する。
+ */
+internal suspend fun runPrefetches(
+    plans: Flow<PrefetchPlan>,
+    needsPrefetch: (PrefetchTarget) -> Boolean,
+    prefetch: suspend (channelId: String, unreadSince: Long?, keepInMemory: Boolean) -> Unit,
+) = coroutineScope {
+    val finished = MutableStateFlow(0)
+    val running = mutableMapOf<String, Job>()
+    var currentPlan: PrefetchPlan? = null
+    var pending = emptyList<IndexedValue<PrefetchTarget>>()
+    combine(plans, finished) { plan, _ -> plan }.collect { plan ->
+        running.values.removeAll { it.isCompleted }
+        if (currentPlan !== plan) {
+            currentPlan = plan
+            // 鮮度や取得中の状態で見送っても、件数の上限とメモリに残す順位は変えない。
+            pending = plan.targets.withIndex().filter { it.value.channelId !in running && needsPrefetch(it.value) }
+            running.forEach { (id, job) ->
+                if (id == plan.activeChannelId || id !in plan.memberIds) job.cancel()
+            }
+        }
+        val next = pending.take(PREFETCH_CONCURRENCY - running.size)
+        pending = pending.drop(next.size)
+        next.forEach { (index, target) ->
+            running[target.channelId] = launch {
+                prefetch(target.channelId, target.unreadSince, index < plan.inMemory)
+            }.also { job -> job.invokeOnCompletion { finished.update { it + 1 } } }
+        }
+    }
+}
+
 data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
 private fun Row.channelReadPosition() = ChannelReadPosition(
@@ -312,22 +377,27 @@ class Session(
 
     var pending by mutableStateOf<Set<String>>(emptySet())
     private val readPositionsCacheKey = "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
-    private val recentConversationIds = linkedSetOf<String>()
+    private var recentConversationIds by mutableStateOf<List<String>>(emptyList())
 
     fun noteConversationVisit(id: String) {
-        recentConversationIds.remove(id)
-        recentConversationIds.add(id)
-        if (recentConversationIds.size > 8) recentConversationIds.remove(recentConversationIds.first())
+        recentConversationIds = (listOf(id) + recentConversationIds.filterNot { it == id }).take(8)
     }
 
-    suspend fun prefetchConversations(memberIds: Set<String>) {
-        val candidates = recentConversationIds.toList().asReversed() +
-            channelReadPositions.filterValues { it.hasUnread }.keys
-        candidates.asSequence().distinct()
-            .filter { it != channelId && it in memberIds && repo.canPrefetchChannel(it) }
-            .take(3).forEach {
-                repo.prefetchChannel(it) { channelId }
-            }
+    /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */
+    suspend fun prefetchConversations(memberIds: () -> Set<String>, ready: () -> Boolean) {
+        val plans = snapshotFlow {
+            val members = if (env.online && env.visible) memberIds() else emptySet()
+            val active = channelId
+            val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
+            val targets = if (members.isNotEmpty() && ready()) {
+                prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
+            } else emptyList()
+            // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
+            channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
+        }.map { (_, plan) -> plan }
+        runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
+            repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
+        }
     }
 
     private suspend fun persistChannelReadPositions() {
@@ -349,6 +419,7 @@ class Session(
         private set
     var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
         private set
+    private var channelReadPollRevision by mutableIntStateOf(0)
     private val channelReadMutex = Mutex()
     var hasVerifiedReadPositions by mutableStateOf(false)
         private set
@@ -606,6 +677,8 @@ class Session(
     /** 端末の暗号化チャンネルの記録を読み込みながら、状態を返す（本文を出す前の確認に使う）。 */
     fun encryptionRecords(): Flow<EncryptionRecords> = encryptionRecordsLoader.states()
 
+    fun retryEncryptionRecords() = encryptionRecordsLoader.retry()
+
     private suspend fun loadEncryptionRecords(): Boolean =
         try {
             encryptedChannels.remember()
@@ -708,6 +781,7 @@ class Session(
                         val changed = positions != channelReadPositions
                         channelReadPositions = positions
                         hasVerifiedReadPositions = true
+                        channelReadPollRevision++
                         if (changed) persistChannelReadPositions()
                     }
                 } catch (e: CancellationException) {

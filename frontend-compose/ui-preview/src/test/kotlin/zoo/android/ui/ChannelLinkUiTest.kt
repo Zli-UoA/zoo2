@@ -101,7 +101,7 @@ class ChannelLinkCardTest {
         ),
         "locked" to reply.copy(channel = "#秘密", body = ChannelLinkBody("このメッセージは暗号化されています", UiIcon.Lock, true),
             parentId = null),
-        "gone" to ChannelLinkView.Notice(UiIcon.VisibilityOff, "メッセージを表示できません"),
+        "gone" to ChannelLinkView.Notice(UiIcon.VisibilityOff, "メッセージが見つかりません"),
         "wait" to ChannelLinkView.Loading("リンク先を読み込み中"),
         "channel" to ChannelLinkView.Channel("#お知らせ", "非公開チャンネル", "全体への連絡"),
     )
@@ -142,11 +142,26 @@ class ChannelLinkCardTest {
     }
 
     @Test
+    fun retryingAnEncryptionFailureDoesNotOpenTheOriginalMessage() {
+        var retries = 0
+        var opened = 0
+        ui.setContent {
+            val failure = ChannelLinkView.Notice(UiIcon.CloudOff, "暗号化の状態を読み込めませんでした。") { retries++ }
+            ChannelLinkCardContent(failure, AndroidColors(false)) { opened++ }
+        }
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            assertEquals(0, opened)
+        }
+    }
+
+    @Test
     fun unavailableAndLoadingCardsDoNotNavigate() {
         show(listOf(entry("e1", "${url("gone")} ${url("wait")}", listOf(url("gone"), url("wait")))))
         // 見られない行き先と読み込み中は、URL のまま。
         ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()
-        ui.onNodeWithText("メッセージを表示できません").assertDoesNotExist()
+        ui.onNodeWithText("メッセージが見つかりません").assertIsDisplayed().assertHasNoClickAction()
         ui.onNodeWithContentDescription("リンク先を読み込み中").assertHasNoClickAction()
     }
 

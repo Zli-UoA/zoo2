@@ -224,7 +224,12 @@ enum MessageLink {
         guard path.count == 3, path[1] == "channels", MessageLinks.validID(path[2]) else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func id(_ key: String) -> String? {
-            query.first(where: { $0.name == key })?.value.flatMap { MessageLinks.validID($0) ? $0 : nil }
+            guard var value = query.first(where: { $0.name == key })?.value else { return nil }
+            // Web のルーターが数値に見える ID を JSON 文字列として保存したリンクにも対応する。
+            if value.hasPrefix("\""), value.hasSuffix("\"") {
+                value = String(value.dropFirst().dropLast())
+            }
+            return MessageLinks.validID(value) ? value : nil
         }
         let invalid = ["message", "thread"].contains { key in query.contains { $0.name == key } && id(key) == nil }
         return Target(channelID: path[2], messageID: id("message"), threadID: id("thread"), invalid: invalid)

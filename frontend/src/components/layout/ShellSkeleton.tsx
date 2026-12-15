@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { useRouterState } from "@tanstack/react-router";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 
 import { isUuid } from "../../lib/api/path";
@@ -30,9 +30,12 @@ export function InitialShell() {
 
 /** シェルのデータ購読が始まるまでのプレースホルダ。3ペインの形だけをなぞる。 */
 export function ShellSkeleton({
+  sidebar,
   startup = false,
   prerendered = false,
 }: {
+  /** 差し込む場合、その中身はスケルトンではなく実要素として出す。 */
+  sidebar?: ReactNode;
   startup?: boolean;
   prerendered?: boolean;
 }) {
@@ -71,16 +74,25 @@ export function ShellSkeleton({
         />
       )}
       <div
-        aria-hidden="true"
+        aria-hidden={sidebar ? undefined : "true"}
         className={cn(
-          "w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
+          "w-72 max-w-full shrink-0 flex-col border-r",
           isIndex ? "flex max-md:min-w-0 max-md:flex-1" : channelId ? "hidden md:flex" : "hidden",
         )}
       >
-        <Skeleton className="h-6 w-24" />
-        {SIDEBAR_ROWS.map((row) => (
-          <Skeleton key={row} className="h-9 w-full rounded-lg" />
-        ))}
+        {sidebar ?? (
+          <>
+            {/* 同期後の節見出し・一覧と同じ位置と間隔にする。 */}
+            <div className="mt-1 flex min-h-9 items-center px-3">
+              <Skeleton className="h-4 w-24" />
+            </div>
+            <div className="flex flex-col gap-0.5 px-2 pb-2">
+              {SIDEBAR_ROWS.map((row) => (
+                <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
+              ))}
+            </div>
+          </>
+        )}
       </div>
       <div
         aria-hidden="true"

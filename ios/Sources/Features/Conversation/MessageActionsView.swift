@@ -41,7 +41,7 @@ struct MessageActionsView: View {
     @State private var confirmingDelete = false
     @ScaledMetric(relativeTo: .body) private var stampSize: CGFloat = 44
 
-    private enum Page { case actions, reactions, edit }
+    private enum Page { case actions, reactions, edit, forward }
     private var currentMessage: Message? { store.message(id: message.id) }
     private var canRetainEditor: Bool { store.active && !store.blocked && currentMessage?.user_id == store.userID }
     /// 暗号化に切り替える前の平文のメッセージは、編集させない（サーバーも拒否する）。
@@ -49,6 +49,9 @@ struct MessageActionsView: View {
     /// 削除は、旧平文の自分のメッセージでもできる（制限は編集だけ）。
     private var canDelete: Bool { store.canPost && canRetainEditor }
     private var canCopyLinks: Bool { store.active && !store.blocked && currentMessage != nil }
+    private var forwardURL: URL? {
+        workspace.forwardURL(in: store, messageID: message.id)
+    }
     private func copyLink(thread: Bool) {
         guard canCopyLinks, let current = currentMessage,
               let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: store.channel.id,
@@ -57,9 +60,10 @@ struct MessageActionsView: View {
         dismiss()
     }
     private var detents: Set<PresentationDetent> {
-        if dynamicTypeSize.isAccessibilitySize || page == .edit { return [.large] }
+        if dynamicTypeSize.isAccessibilitySize || page == .edit || page == .forward { return [.large] }
         if page == .reactions { return [.medium, .large] }
-        let height = 56 + (canCopyLinks ? 96 : 0) + (store.canPost ? stampSize + 12 : 0) + (canOpenThread ? 96 : 0)
+        let actionsHeight: CGFloat = 56 + (forwardURL == nil ? 0 : 48) + (canCopyLinks ? 96 : 0)
+        let height = actionsHeight + (store.canPost ? stampSize + 12 : 0) + (canOpenThread ? 96 : 0)
         return [.height(height + (currentMessage?.content.isEmpty == false ? 48 : 0) + (canDelete ? 98 : 0)), .large]
     }
 
@@ -68,6 +72,11 @@ struct MessageActionsView: View {
             switch page {
             case .actions: actions
             case .reactions: ReactionPicker(workspace: workspace, select: react)
+            case .forward:
+                if let forwardURL, let currentMessage {
+                    ForwardForm(workspace: workspace, store: store, message: currentMessage, url: forwardURL,
+                                back: { page = .actions }, done: { dismiss() })
+                }
             case .edit:
                 if let editingMessage { EditMessageView(store: store, message: editingMessage) }
             }
@@ -90,8 +99,11 @@ struct MessageActionsView: View {
                 confirmingDelete = false
             }
         }
+        .onChange(of: forwardURL) { _, url in
+            if url == nil && page == .forward { page = .actions }
+        }
         .onChange(of: store.accessGeneration) { _, _ in
-            if page == .edit { page = .actions }
+            if page == .edit || page == .forward { page = .actions }
             confirmingDelete = false
         }
     }
@@ -134,6 +146,10 @@ struct MessageActionsView: View {
                             dismiss()
                         } label: { actionLabel("メッセージをコピー", icon: "document.on.document") }
                             .accessibilityIdentifier("message-action-copy")
+                    }
+                    if forwardURL != nil {
+                        Button { page = .forward } label: { actionLabel("メッセージを転送…", icon: "arrowshape.turn.up.right") }
+                            .accessibilityIdentifier("message-action-forward")
                     }
                     if canCopyLinks {
                         Button { copyLink(thread: false) } label: { actionLabel("メッセージリンクをコピー", icon: "link") }
@@ -231,5 +247,80 @@ struct MessageActionsView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+private struct ForwardForm: View {
+    let workspace: WorkspaceStore
+    let store: ConversationStore
+    let message: Message
+    let url: URL
+    let back: () -> Void
+    let done: () -> Void
+    @State private var search = ""
+    @State private var selectedID: String?
+    @State private var comment = ""
+    @State private var sending = false
+    @State private var failed = false
+    @State private var requestID = UUID()
+
+    private var content: String { MessageLinks.forwardContent(url: url, comment: comment) }
+    private var destinations: [Channel] { workspace.channels.filter { workspace.canForward(to: $0) } }
+
+    var body: some View {
+        NavigationStack {
+            if let channel = destinations.first(where: { $0.id == selectedID }) {
+                Form {
+                    Section("転送先") {
+                        Label(workspace.name(for: channel), systemImage: channel.symbol)
+                    }
+                    Section {
+                        MessageEmbedContent(workspace: workspace, channel: store.channel, linked: message)
+                        TextField("コメントを追加（任意）", text: $comment, axis: .vertical).lineLimit(3...8)
+                            .accessibilityIdentifier("forward-comment")
+                        if !store.validContent(content) { Text("リンクを含めて40,000文字以内で入力してください。").foregroundStyle(.red) }
+                        if failed { Text("転送できませんでした。もう一度お試しください。").foregroundStyle(.red) }
+                        Button {
+                            guard !sending else { return }
+                            sending = true
+                            Task { await send(to: channel) }
+                        } label: {
+                            Label(sending ? "転送中…" : "転送する", systemImage: "arrowshape.turn.up.right")
+                        }
+                        .disabled(!store.validContent(content))
+                        .accessibilityIdentifier("forward-send")
+                    }
+                }
+                .disabled(sending)
+                .navigationTitle("メッセージを転送")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("転送先を変更") { selectedID = nil }.disabled(sending) } }
+            } else {
+                List(destinations.filter { search.isEmpty || workspace.name(for: $0).localizedCaseInsensitiveContains(search) }) { channel in
+                    Button { selectedID = channel.id } label: {
+                        Label(workspace.name(for: channel), systemImage: channel.symbol)
+                    }.accessibilityIdentifier("forward-destination-" + channel.id)
+                }
+                .overlay { if destinations.isEmpty { Text("転送できるチャンネルまたはDMがありません") } }
+                .navigationTitle("転送先")
+                .searchable(text: $search, prompt: "チャンネルまたはメンバーを検索")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("戻る", action: back) } }
+            }
+        }
+        .interactiveDismissDisabled(sending)
+        .onChange(of: selectedID) { _, _ in requestID = UUID(); failed = false }
+        .onChange(of: content) { _, _ in requestID = UUID(); failed = false }
+    }
+
+    private func send(to channel: Channel) async {
+        defer { sending = false }
+        do {
+            _ = try await workspace.forward(in: store, messageID: message.id, to: channel.id,
+                                            comment: comment, requestID: requestID)
+            if workspace.active { done() }
+        } catch ZooError.expiredSession {
+            workspace.onExpiredSession?()
+        } catch {
+            failed = true
+        }
     }
 }

@@ -32,8 +32,8 @@ internal sealed interface ChannelLinkView {
     /** 取得中。カードの形だけを置く。 */
     data class Loading(val label: String) : ChannelLinkView
 
-    /** 見られない・読み込めない。押せない。 */
-    data class Notice(val icon: UiIcon, val text: String) : ChannelLinkView
+    /** 見られない・読み込めない。やり直せる場合だけ再試行を表示する。 */
+    data class Notice(val icon: UiIcon, val text: String, val retry: (() -> Unit)? = null) : ChannelLinkView
 
     data class Channel(
         /** `#名前`（DM は総称）。 */
@@ -91,17 +91,18 @@ internal fun ChannelLinkCard(url: String, colors: AndroidColors, menu: (() -> Un
 @Composable
 internal fun ChannelLinkCardContent(
     view: ChannelLinkView, colors: AndroidColors, menu: (() -> Unit)? = null,
-    textSize: TextUnit = 14.sp, open: () -> Unit,
+    textSize: TextUnit = 14.sp, open: (() -> Unit)?,
 ) {
     val surface = Modifier.padding(vertical = 4.dp).fillMaxWidth().entryCardSurface(colors)
-    val pressable = surface.combinedClickable(role = Role.Button, onClick = open, onLongClick = menu)
+    val pressable = (if (open == null) surface else surface.combinedClickable(role = Role.Button, onClick = open, onLongClick = menu))
         .heightIn(min = AndroidControlSize.target).padding(12.dp)
     when (view) {
         is ChannelLinkView.Loading -> Box(
             // 読み込み中は、行の高さが後から大きく動かないよう、カードの形だけを置く。
             surface.height(84.dp).semantics { contentDescription = view.label },
         )
-        is ChannelLinkView.Notice, is ChannelLinkView.Channel -> Unit
+        is ChannelLinkView.Notice -> ForwardNotice(view.text, colors, androidLabel("offline.retry", "再試行"), view.retry)
+        is ChannelLinkView.Channel -> Unit
         is ChannelLinkView.Message -> Row(pressable, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TimelineAvatar(view.author, view.avatar, colors, size = 24.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

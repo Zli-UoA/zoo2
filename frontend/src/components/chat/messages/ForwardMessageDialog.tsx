@@ -14,8 +14,10 @@ import {
 } from "lucide-react";
 
 import { canPostInChannel } from "../../../hooks/channelPermissions";
+import { useEncryptedDisplay } from "../../../hooks/useEncryptedDisplay";
 import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
+import { seenAsEncrypted } from "../../../lib/e2ee/encryptionGuard";
 import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
 import type { Locale } from "../../../lib/i18n/locale";
 import { Button } from "../../ui/button";
@@ -24,7 +26,8 @@ import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { buildDmLabels } from "../dm";
 import { detectComposerPlatform, shouldSendFromKey } from "./Composer";
-import { ForwardedMessageCard } from "./ForwardedMessageCard";
+import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
+import { ForwardPreview } from "./ForwardedMessageCard";
 import { messageLinkUrl } from "./messageLink";
 
 export interface ForwardDestination {
@@ -97,22 +100,24 @@ export interface ForwardMessageDialogProps {
   onOpenChange: (open: boolean) => void;
   source: ResolvedForwardMessage | null;
   destinations: readonly ForwardDestination[];
+  hasLoadedCiphertext?: (channelId: string) => boolean;
   isSubmitting?: boolean;
   error?: string | null;
   defaultSelectedId?: string | null;
   defaultComment?: string;
-  onSubmit: (destinationChannelId: string, comment: string) => void;
+  onSubmit: (destinationChannelId: string, content: string) => void;
 }
 
 /**
- * メッセージを他の参加中平文チャンネル・DM へ転送（引用投稿）するモーダルダイアログ。
+ * メッセージを他の参加中平文チャンネル・DM へリンクで転送するモーダルダイアログ。
  * 転送先 1 件選択＋任意コメント（空可）＋元投稿プレビュー＋リンクコピーを提供する。
  */
 export function ForwardMessageDialog({
   open,
   onOpenChange,
   source,
-  destinations,
+  destinations: candidates,
+  hasLoadedCiphertext,
   isSubmitting = false,
   error = null,
   defaultSelectedId = null,
@@ -128,8 +133,36 @@ export function ForwardMessageDialog({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const sourceLink =
+    source && origin
+      ? messageLinkUrl(origin, source.channel_id, source.id, source.parent_id)
+      : null;
+
+  const commentLimit = 40_000 - (sourceLink?.length ?? 0) - 1;
+  const commentLength = Array.from(comment.trim()).length;
+  const destination = useEncryptedDisplay({
+    channelId: open ? selectedId : null,
+    hasCiphertext: !!(open && selectedId && hasLoadedCiphertext?.(selectedId)),
+    holdWhileOpening: true,
+  });
+  const destinations = useMemo(
+    () => (open ? candidates.filter(({ id }) => !seenAsEncrypted(id, hasLoadedCiphertext)) : []),
+    [open, candidates, hasLoadedCiphertext, destination.encryptionVersion],
+  );
+  const issue = destination.treatAsEncrypted
+    ? t("e2ee.downgraded")
+    : destination.checkingEncryption
+      ? t("e2ee.checking")
+      : error;
+  const canSubmit =
+    !!sourceLink &&
+    !isSubmitting &&
+    !destination.treatAsEncrypted &&
+    !destination.checkingEncryption &&
+    commentLength <= commentLimit;
   const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(commentInputRef, {
-    maxLength: 40000,
+    maxLength: commentLimit,
     onRestore: setComment,
   });
   const listboxId = useId();
@@ -162,12 +195,6 @@ export function ForwardMessageDialog({
   useEffect(() => {
     setActiveIndex(0);
   }, [search, destinations.length]);
-
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const sourceLink =
-    source && origin
-      ? messageLinkUrl(origin, source.channel_id, source.id, source.parent_id)
-      : null;
 
   async function handleCopyLink() {
     if (!sourceLink) return;
@@ -205,12 +232,16 @@ export function ForwardMessageDialog({
   }
 
   function handleSubmit() {
-    if (!selectedDestination || isSubmitting) return;
+    if (!selectedDestination || !canSubmit) return;
+    if (seenAsEncrypted(selectedDestination.id, hasLoadedCiphertext)) return;
     const finalizedRaw = finalizeText(comment);
     if (finalizedRaw !== comment) {
       setComment(finalizedRaw);
     }
-    onSubmit(selectedDestination.id, finalizedRaw.trim());
+    const extra = finalizedRaw.trim();
+    if (sourceLink && Array.from(extra).length <= commentLimit) {
+      onSubmit(selectedDestination.id, extra ? sourceLink + "\n" + extra : sourceLink);
+    }
   }
 
   return (
@@ -354,6 +385,11 @@ export function ForwardMessageDialog({
             )}
           </div>
 
+          {source ? (
+            <div aria-label={t("messages.forwardPreviewLabel")}>
+              <ForwardPreview source={source} />
+            </div>
+          ) : null}
           <Textarea
             ref={commentInputRef}
             value={comment}
@@ -397,19 +433,17 @@ export function ForwardMessageDialog({
             }}
           />
 
-          {source ? (
-            <div aria-label={t("messages.forwardPreviewLabel")}>
-              <ForwardedMessageCard
-                messageId={source.id}
-                entry={{ status: "ok", ...source }}
-                compact
-              />
-            </div>
+          {commentLength > commentLimit ? (
+            <p role="alert" className="text-xs text-destructive">
+              {t("notes.contentCounter", { length: commentLength, max: commentLimit })}
+            </p>
           ) : null}
 
-          {error ? (
+          {destination.encryptionCheckFailed ? (
+            <EncryptionCheckAlert compact onRetry={destination.retryEncryptionCheck} />
+          ) : issue ? (
             <p role="alert" className="text-xs text-destructive">
-              {error}
+              {issue}
             </p>
           ) : null}
         </div>
@@ -426,7 +460,7 @@ export function ForwardMessageDialog({
           </Button>
           <Button
             type="button"
-            disabled={!selectedDestination || isSubmitting}
+            disabled={!selectedDestination || !canSubmit}
             aria-busy={isSubmitting}
             onClick={handleSubmit}
           >

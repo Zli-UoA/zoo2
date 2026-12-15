@@ -31,6 +31,7 @@ import { ChannelHeader } from "./ChannelHeader";
 import { formatDmDisplayName, isGroupDm, resolveDmDisplayName } from "./dm";
 import { withoutDeactivatedMembers } from "./memberCandidates";
 import { MessagePane, type PaneCiphertextState } from "./messages/MessagePane";
+import { rowsHaveCiphertext } from "../../lib/e2ee/encryptionGuard";
 import { ChannelNotesScreen } from "./notes/ChannelNotesScreen";
 import { stripNotesSearch, type ChannelNotesTab } from "./notes/channelSearch";
 import { deriveNotesCapabilities, isNotesSupportedChannel } from "./notes/noteAccess";
@@ -64,11 +65,7 @@ function useOptionalChannelHasCiphertext(channelId: string | null): boolean {
   );
   return useSyncExternalStore(
     subscribe,
-    () => {
-      if (!collection) return false;
-      for (const row of collection.values()) if (row.ciphertext != null) return true;
-      return false;
-    },
+    () => rowsHaveCiphertext(collection?.values()),
     () => false,
   );
 }
@@ -490,26 +487,6 @@ export function ChannelScreen({
                 </Button>
               </div>
             ) : null}
-            {showMainBody &&
-            isChannelEligibleIgnoringCheck &&
-            !isNotesActive &&
-            !isWaitingNotesEncryptionCheck &&
-            notesEncryptionCheckFailed ? (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
-              >
-                <span>{t("e2ee.errors.loadFailed")}</span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleRetryNotesEncryptionCheck}
-                >
-                  {t("notes.retry")}
-                </Button>
-              </div>
-            ) : null}
             {/* タブを切り替えてもスクロール位置と入力中の文面を保つため、外さずに隠す。 */}
             <div
               id={chatPanelId}
@@ -542,10 +519,20 @@ export function ChannelScreen({
                     encrypted={channel.encrypted === true}
                     membershipEpoch={channel.membership_epoch ?? null}
                     channelName={channel.channel_name}
+                    users={usersQuery.data}
+                    usersLoading={usersQuery.isLoading}
+                    members={access.members}
+                    channels={channels}
+                    isChannelsInitialSyncLoading={channelsQuery.isInitialSyncLoading}
                     // 通話の画面でチャットを格納している間は、隠れたまま移動や入力をしない
                     isActive={!isChatHidden && callScreen.chatOpen}
                     ciphertextCheckNonce={paneCiphertextRetryNonce}
                     onCiphertextStateChange={channel.is_dm ? undefined : handlePaneCiphertextChange}
+                    onRetryNotesEncryptionCheck={
+                      !isChatHidden && isChannelEligibleIgnoringCheck && notesEncryptionCheckFailed
+                        ? handleRetryNotesEncryptionCheck
+                        : undefined
+                    }
                   />
                 </div>
               ) : (

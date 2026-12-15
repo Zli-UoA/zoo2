@@ -22,7 +22,9 @@ struct CallConnectTimingTests {
         clock.advance(ms: 220)
         timer.roomState(peers: 2, mode: "mesh")
         clock.advance(ms: 1820)
-        let report = try #require(timer.connected())
+        // #require に mutating のメソッド呼び出しを渡すと、Xcode 27.2 ではマクロの展開先でコンパイルできない。
+        let finished = timer.connected()
+        let report = try #require(finished)
         #expect(report == CallConnectReport(outcome: .connected, mediaMs: 120, roomStateMs: 340, connectedMs: 1820, peers: 2))
         // 1 入室で 1 回だけ。
         #expect(timer.connected() == nil)
@@ -37,7 +39,9 @@ struct CallConnectTimingTests {
         timer.start()
         clock.advance(ms: 50)
         timer.roomState(peers: 1, mode: nil)
-        let report = try #require(timer.failed())
+        // #require に mutating のメソッド呼び出しを渡すと、Xcode 27.2 ではマクロの展開先でコンパイルできない。
+        let finished = timer.failed()
+        let report = try #require(finished)
         #expect(report.outcome == .failed)
         #expect(report.mediaMs == nil)
         #expect(report.roomStateMs == 50)
@@ -70,7 +74,9 @@ struct CallConnectTimingTests {
         timer.start()
         clock.advance(ms: 10)
         timer.roomState(peers: 1, mode: "mesh")
-        let report = try #require(timer.abandon())
+        // #require に mutating のメソッド呼び出しを渡すと、Xcode 27.2 ではマクロの展開先でコンパイルできない。
+        let finished = timer.abandon()
+        let report = try #require(finished)
         #expect(report.outcome == .abandoned)
         #expect(report.roomStateMs == 10)
     }
@@ -97,7 +103,9 @@ struct CallConnectTimingTests {
         timer.start()
         clock.advance(ms: 30)
         timer.roomState(peers: 1, mode: "mesh")
-        let report = try #require(timer.connected())
+        // #require に mutating のメソッド呼び出しを渡すと、Xcode 27.2 ではマクロの展開先でコンパイルできない。
+        let finished = timer.connected()
+        let report = try #require(finished)
         #expect(report.mediaMs == nil)
         #expect(report.roomStateMs == 30)
         #expect(report.connectedMs == 0)

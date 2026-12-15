@@ -1,4 +1,4 @@
-import type { MessageReactionRow } from "../electric/types";
+import type { MessageDisplayData, MessageReactionRow } from "../electric/types";
 import { reactionKey } from "./kitchen";
 
 export function reactionUserLabel(user: { display_name: string; user_name: string }): string {
@@ -55,4 +55,22 @@ export function groupReactions(
       })),
     ]),
   );
+}
+
+/**
+ * サーバーが `display_data.reactions` に同梱したリアクションをメッセージごとに集計する。
+ * 行の再描画のたびに集計し直さないよう、呼び出し側は結果をメモ化する。
+ * `display_data` の無いメッセージは含めない（ネイティブのリアクション購読の結果を使う）。
+ */
+export function displayReactionGroups(
+  messages: readonly { id: string; display_data?: MessageDisplayData }[],
+  currentUserId: string | null,
+): Map<string, ReactionGroup[]> {
+  const byId = new Map<string, ReactionGroup[]>();
+  for (const message of messages) {
+    if (!message.display_data?.reactions?.length) continue;
+    const groups = groupReactions(message.display_data.reactions, currentUserId).get(message.id);
+    if (groups) byId.set(message.id, groups);
+  }
+  return byId;
 }

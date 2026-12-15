@@ -10,7 +10,18 @@ import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
-import { storyCollections, storyNotifications } from "../../../.storybook/fixtures";
+import {
+  createStoryConfig,
+  DEFAULT_CURRENT_USER_ID,
+  storyChannels,
+  storyCollections,
+  storyNotifications,
+} from "../../../.storybook/fixtures";
+import {
+  clearChannelSnapshotCaches,
+  mirrorChannelSnapshot,
+  writeChannelSnapshotTopics,
+} from "../../lib/offline/channelSnapshot";
 import { ChannelScreen } from "../chat/ChannelScreen";
 import { NotificationsScreen } from "../chat/NotificationsScreen";
 import { WelcomePanel } from "../chat/WelcomePanel";
@@ -21,6 +32,8 @@ const meta = {
   title: "Pages/Shell",
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    // 前の Story が残した起動シェルの控えを引き継がない。
+    clearChannelSnapshotCaches();
   },
   component: AppShell,
   tags: ["autodocs"],
@@ -72,6 +85,49 @@ export const Startup: Story = {
 export const MobileStartup: Story = {
   ...Startup,
   globals: { viewport: { value: "mobile" } },
+};
+
+export const StartupSnapshot: Story = {
+  ...Startup,
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: [`/channels/${storyChannels[0]!.id}`] },
+  },
+  beforeEach: async () => {
+    clearChannelSnapshotCaches();
+    await mirrorChannelSnapshot(DEFAULT_CURRENT_USER_ID, [
+      { channel_id: storyChannels[0]!.id, channel_name: storyChannels[0]!.channel_name },
+      { channel_id: storyChannels[1]!.id, channel_name: storyChannels[1]!.channel_name },
+    ]);
+    writeChannelSnapshotTopics(createStoryConfig().apiBaseUrl, DEFAULT_CURRENT_USER_ID, [
+      { prefix: "des", name: "デザイン" },
+    ]);
+    return () => {
+      clearChannelSnapshotCaches();
+    };
+  },
+  play: playForImplementation(async () => {
+    const nav = await screen.findByRole("navigation", { name: "チャンネル" });
+    const general = await within(nav).findByRole("link", { name: "general" });
+    await expect(general).toBeVisible();
+    await expect(general).toHaveAttribute("href", `/channels/${storyChannels[0]!.id}`);
+    await expect(general).toHaveAttribute("aria-current", "page");
+    await expect(within(nav).getByRole("link", { name: "design" })).toBeVisible();
+    await expect(within(nav).getByRole("button", { name: "デザイン" })).toBeVisible();
+  }),
+};
+
+export const MobileStartupSnapshot: Story = {
+  ...StartupSnapshot,
+  globals: { viewport: { value: "mobile" } },
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: ["/"] },
+  },
+  play: playForImplementation(async () => {
+    const nav = await screen.findByRole("navigation", { name: "チャンネル" });
+    await expect(await within(nav).findByRole("link", { name: "general" })).toBeVisible();
+  }),
 };
 
 export const EnglishStartup: Story = {

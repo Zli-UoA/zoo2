@@ -42,8 +42,13 @@ export function useEncryptedDisplay({
   holdWhileOpening?: boolean;
 }) {
   const e2ee = useE2ee();
-  if (encrypted && channelId) noteEncryptedChannel(channelId);
-  useSyncExternalStore(subscribeEncryptedChannels, encryptedChannelsVersion, () => 0);
+  // リンクで見つかった暗号文も、転送先の判定など同じチャンネルを扱う画面に知らせる。
+  if ((encrypted || hasCiphertext) && channelId) noteEncryptedChannel(channelId);
+  const encryptionVersion = useSyncExternalStore(
+    subscribeEncryptedChannels,
+    encryptedChannelsVersion,
+    () => 0,
+  );
   const [retryNonce, setRetryNonce] = useState(0);
   const retryEncryptionCheck = useCallback(() => {
     setRetryNonce((prev) => prev + 1);
@@ -104,6 +109,7 @@ export function useEncryptedDisplay({
   const encryptionCheckFailed =
     !!channelId && !encrypted && !downgraded && checking && known === "failed";
   return {
+    encryptionVersion,
     downgraded,
     checkingEncryption: checking,
     encryptionCheckFailed,
