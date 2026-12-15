@@ -10,6 +10,7 @@ import { reactionUserLabel } from "../../../lib/emoji/reactions";
 import { createI18n } from "../../../lib/i18n";
 import { isLocale } from "../../../lib/i18n/locale";
 import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
+import { EncryptionCheckProvider } from "../../../../.storybook/encryption-check";
 import {
   EncryptedChannelContext,
   MentionUserNamesContext,
@@ -140,6 +141,25 @@ export const McpAttributionDark: Story = {
 
 export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },
+};
+
+export const GroupedPastDay: Story = {
+  args: {
+    item: {
+      ...item,
+      isGroupStart: false,
+      message: { ...item.message, created_at: "2025-01-02T00:04:00.000Z" },
+    },
+  },
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    const time = await canvas.findByText(/^\d{2}:\d{2}$/);
+    // 日付は付けず、ホバー・フォーカスのときだけ出す。
+    await expect(getComputedStyle(time).opacity).toBe("0");
+    canvas.getByRole("button", { name: i18n.t("messages.more") }).focus();
+    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
+  }),
 };
 
 export const GroupedToday: Story = {
@@ -469,6 +489,14 @@ export const ActivityPubGrouped: Story = {
       message: { ...item.message, apub: true, apub_visibility: "public" },
     },
   },
+  // 連投の続きでは、連合の印だけを行の上に残し、時刻はアバターの列にホバーで出す。
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("img", { name: "ActivityPub" })).toBeVisible();
+    const time = canvasElement.querySelector("time")!;
+    await expect(canvasElement.querySelectorAll("time")).toHaveLength(1);
+    await expect(getComputedStyle(time).opacity).toBe("0");
+  }),
 };
 
 export const SensitiveAttachments: Story = {
@@ -1007,7 +1035,7 @@ const forwardEntries = new Map<string, ForwardEntryState>([
   ["fwd-unavailable", { status: "unavailable" }],
 ]);
 
-export const ForwardedMessage: Story = {
+export const ForwardedMessage = {
   parameters: { a11y: { test: "error" } },
   args: {
     item: {
@@ -1034,7 +1062,28 @@ export const ForwardedMessage: Story = {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText("てんそうしたよ")).toBeVisible();
     await expect(canvas.getByText("あああてすと")).toBeVisible();
-    await expect(canvas.getByRole("link", { name: "#z_yuip への投稿" })).toBeVisible();
+    await expect(
+      canvas.getByRole("link", { name: /ゆいぴー.*#z_yuip.*あああてすと/ }),
+    ).toBeVisible();
+  }),
+} satisfies Story;
+
+export const ForwardedEncryptionCheckFailed: Story = {
+  parameters: { a11y: { test: "error" } },
+  args: ForwardedMessage.args,
+  decorators: [
+    ...ForwardedMessage.decorators,
+    (Story) => (
+      <EncryptionCheckProvider>
+        <Story />
+      </EncryptionCheckProvider>
+    ),
+  ],
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("リンク先を読み込めませんでした")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "再試行" })).toBeVisible();
+    await expect(canvas.queryByText("あああてすと")).not.toBeInTheDocument();
   }),
 };
 
@@ -1071,7 +1120,7 @@ export const ForwardedDeleted: Story = {
   decorators: ForwardedMessage.decorators,
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
-      await within(canvasElement).findByText("このメッセージは削除されました"),
+      await within(canvasElement).findByText("メッセージが見つかりません"),
     ).toBeVisible();
   }),
 };
@@ -1091,7 +1140,7 @@ export const ForwardedUnavailable: Story = {
   decorators: ForwardedMessage.decorators,
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
-      await within(canvasElement).findByText("このメッセージは閲覧権限がないため表示できません"),
+      await within(canvasElement).findByText("メッセージが見つかりません"),
     ).toBeVisible();
   }),
 };
@@ -1112,7 +1161,7 @@ export const ForwardedNested: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     await expect(
       await within(canvasElement).findByRole("link", {
-        name: "この投稿にも転送（引用）があります · 元の投稿を見る",
+        name: /Bob.*#general 内のスレッド.*さらに元のメッセージ/,
       }),
     ).toBeVisible();
   }),

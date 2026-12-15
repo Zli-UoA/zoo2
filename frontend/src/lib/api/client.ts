@@ -129,6 +129,8 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   keepalive?: boolean;
+  /** 認証待ちの間に送信条件が変わった場合、fetch の直前に例外で中止する。 */
+  beforeSend?: () => void;
   /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `undefined` で返す。 */
   ifNoneMatch?: string;
   /** 応答のステータスと ETag を受け取る（`get` が本文だけを返すため）。 */
@@ -259,6 +261,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const { res: response, rawText } = await runWithHttpSpan(
       { enabled: telemetry, method, url, apiBaseUrl: baseUrl, headers },
       async (traceIds, spanControl) => {
+        requestOptions.beforeSend?.();
         try {
           const res = await doFetch(url, {
             method,

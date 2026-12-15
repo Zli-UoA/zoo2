@@ -1,6 +1,7 @@
 import { createRouter as createTanStackRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
 import { createAppHistory } from "./lib/pwa/history";
+import { parseAppSearch } from "./components/chat/notes/channelSearch";
 import { NotFoundScreen } from "./components/layout/NotFoundScreen";
 
 const RELOAD_GUARD_KEY = "zoo2:preload-error-reload-at";
@@ -37,6 +38,7 @@ export function getRouter() {
 
   const router = createTanStackRouter({
     routeTree,
+    parseSearch: parseAppSearch,
     history: typeof window !== "undefined" ? createAppHistory() : undefined,
     scrollRestoration: shouldRestoreScroll,
     defaultPreload: "intent",

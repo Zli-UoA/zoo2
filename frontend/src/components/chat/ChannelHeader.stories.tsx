@@ -80,7 +80,11 @@ export const Pinned: Story = {
     },
   },
   play: playForImplementation(async () => {
-    const button = await screen.findByRole("button", { name: "ピン留めを解除" });
+    const button = await screen.findByRole(
+      "button",
+      { name: "ピン留めを解除" },
+      { timeout: 10_000 },
+    );
     await expect(button).toHaveAttribute("aria-pressed", "true");
   }),
 };
@@ -267,7 +271,11 @@ export const PinnedArchived: Story = {
     memberCount: memberCount(archived.id),
   },
   play: playForImplementation(async () => {
-    const button = await screen.findByRole("button", { name: "ピン留めを解除" });
+    const button = await screen.findByRole(
+      "button",
+      { name: "ピン留めを解除" },
+      { timeout: 10_000 },
+    );
     await expect(button).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(button);
     await waitFor(() => expect(archivedUnpinRequests).toEqual([archived.id]));

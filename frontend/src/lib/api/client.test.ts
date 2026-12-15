@@ -75,6 +75,20 @@ describe("unwrapEnvelope", () => {
 });
 
 describe("createApiClient", () => {
+  it("checks the send conditions after resolving credentials and stops before fetch", async () => {
+    const fetchMock = vi.fn<FetchLike>();
+    const getToken = vi.fn(async () => "token");
+    const client = createApiClient({ getToken, fetch: fetchMock });
+    const beforeSend = vi.fn(() => {
+      throw new Error("encrypted");
+    });
+    const pending = client.post("/api/messages", { content: "link" }, { beforeSend });
+    expect(beforeSend).not.toHaveBeenCalled();
+    await expect(pending).rejects.toThrow("encrypted");
+    expect(getToken).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("injects Bearer, X-Dev-User, and JSON headers on writes", async () => {
     const fetchMock = vi.fn<FetchLike>(async () =>
       jsonResponse({ data: { id: "m1" }, txid: "100" }),

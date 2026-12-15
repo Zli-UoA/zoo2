@@ -2,6 +2,7 @@ import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db
 
 import { DEFAULT_CONFIG, type AppConfig } from "../src/lib/config";
 import type { CollectionsBundle } from "../src/lib/electric/collections";
+import { rowsHaveCiphertext } from "../src/lib/e2ee/encryptionGuard";
 import type {
   AttachmentRow,
   ChannelRow,
@@ -25,6 +26,7 @@ export interface StoryCollectionsInput {
   channelLeaves?: ChannelLeaveRow[];
   callInvites?: CallInviteRow[];
   messages?: MessageRow[];
+  messageSyncPending?: boolean;
   reactions?: MessageReactionRow[];
   notifications?: NotificationRow[];
   attachments?: AttachmentRow[];
@@ -114,7 +116,10 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
     if (!messageCache.has(channel.id)) {
       messageCache.set(
         channel.id,
-        createStoryMessageCollection(messagesByChannel.get(channel.id) ?? []),
+        createStoryMessageCollection(
+          messagesByChannel.get(channel.id) ?? [],
+          input.messageSyncPending,
+        ),
       );
     }
   }
@@ -210,10 +215,12 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
       }
       return collection as unknown as ReturnType<CollectionsBundle["notifications"]>;
     },
+    hasLoadedCiphertext: (channelId: string) =>
+      rowsHaveCiphertext(messageCache.get(channelId)?.values()),
     messages: (channelId: string) => {
       let collection = messageCache.get(channelId);
       if (!collection) {
-        collection = createStoryMessageCollection([]);
+        collection = createStoryMessageCollection([], input.messageSyncPending);
         messageCache.set(channelId, collection);
       }
       return collection as unknown as ReturnType<CollectionsBundle["messages"]>;
@@ -269,8 +276,12 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
   return bundle as unknown as CollectionsBundle;
 }
 
-function createStoryMessageCollection(rows: MessageRow[]) {
-  return rowsCollection<MessageRow>("messages", (row) => row.id, rows);
+function createStoryMessageCollection(rows: MessageRow[], syncPending = false) {
+  const collection = rowsCollection<MessageRow>("messages", (row) => row.id, rows);
+  if (syncPending) {
+    Object.assign(collection.utils, { awaitMatch: () => new Promise<boolean>(() => {}) });
+  }
+  return collection;
 }
 
 function createStoryReactionCollection(rows: MessageReactionRow[]) {

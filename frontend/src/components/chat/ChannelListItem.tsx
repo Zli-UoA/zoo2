@@ -6,7 +6,7 @@ import {
   LockIcon,
   LockKeyholeIcon,
 } from "lucide-react";
-import type { DragEvent, FocusEventHandler, KeyboardEventHandler } from "react";
+import { memo, type DragEvent, type FocusEventHandler, type KeyboardEventHandler } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
@@ -20,7 +20,7 @@ import { ChannelPinMenu, type PinMoveActions } from "./ChannelPinMenu";
  * サイドバーの通常チャンネル行。チャンネル一覧とピン留めの両方で使い、
  * NSFW の印、通話中のアイコン、未読の書式、行のコンテキストメニューをそろえる。
  */
-export function ChannelListItem({
+export const ChannelListItem = memo(function ChannelListItem({
   channel,
   active,
   unread = false,
@@ -144,4 +144,4 @@ export function ChannelListItem({
       />
     </div>
   );
-}
+});

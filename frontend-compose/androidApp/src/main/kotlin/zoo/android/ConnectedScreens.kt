@@ -112,12 +112,13 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
-    val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
+    val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
+    val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
     LaunchedEffect(state, reconnects, env.online, env.visible) {
         if (env.online && env.visible) state.observeThemeTopics(reconnects)
     }
-    val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, env.visible && env.online, openChannelLink)
+    val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
     val memberships by session.repo.members.rows.collectAsState()
@@ -262,6 +263,8 @@ internal fun ConnectedScreens(
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
         val entry = encryptedEntry(item, row, decrypted, encrypted, session::t)
         return entry.copy(
+            canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
+                !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
             allowedMentions = allowlist,
             mentionsCurrentUser = (decrypted != null || zoo.isPlaintextBeforeEncryption(row)) &&
                 bodyMentionsUser(entry.body, usersById[session.config.userId]?.text("user_name").orEmpty(),
@@ -319,7 +322,7 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, usersById, encrypted, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
+    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
         displayedOrder.map { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
@@ -428,14 +431,11 @@ internal fun ConnectedScreens(
     val memberChannelIds = remember(memberships, session) {
         memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
     }
-    val activeHistorySettled = channelId == null || mainPageReady
-    val prefetchReady = env.online && env.visible && activeHistorySettled && session.channelReadPositionsChecked
-    LaunchedEffect(session, channelId, prefetchReady, memberChannelIds) {
-        channelId?.let(session::noteConversationVisit)
-        if (prefetchReady) {
-            delay(1_000)
-            session.prefetchConversations(memberChannelIds)
-        }
+    val prefetchReady by rememberUpdatedState(channelId to ((channelId == null || mainPageReady) && session.channelReadPositionsChecked))
+    val prefetchMembers by rememberUpdatedState(memberChannelIds)
+    LaunchedEffect(session, channelId) { channelId?.let(session::noteConversationVisit) }
+    LaunchedEffect(session) {
+        session.prefetchConversations({ prefetchMembers }) { prefetchReady == (session.channelId to true) }
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
     val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
@@ -1275,6 +1275,15 @@ internal fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
+                    state.forwardingId?.let { id ->
+                        val source = rowsById[id]
+                        if (channel == null || source == null || messages.none { it.id == id && it.canForward }) {
+                            LaunchedEffect(id) { state.forwardingId = null }
+                        } else key(session, channelId, id) {
+                            ForwardSheet(session, source, channel, channels, linkLists, memberships,
+                                dismiss = { state.forwardingId = null })
+                        }
+                    }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering, channelListState = channelListState,
                         dispatch = dispatch,

@@ -89,3 +89,17 @@ export const Narrow: Story = {
     ),
   ],
 };
+
+/** アプリの添付（`attachment://`）は、同じ名前のファイルに結び付けた保存ボタンとして表示する。 */
+export const AppAttachment: Story = {
+  args: {
+    document: parseComponents({
+      flags: 32768,
+      components: [{ type: 13, file: { url: "attachment://report.pdf" }, name: "report.pdf" }],
+    })!,
+    attachments: [{ id: "f1", name: "report.pdf", size: 2048 }],
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole("button", { name: "report.pdf" })).toBeEnabled();
+  },
+};

@@ -2,16 +2,24 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { useCallback, useId, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { useThreadIndex } from "../../hooks/useThreadIndex";
+import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
 import { useChannelLeaveDates } from "../../hooks/useChannelLeaveDates";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { useThemeTopics } from "../../hooks/useThemeTopics";
 import { useUsers } from "../../hooks/useRealtime";
+import { collectionDemand, useInitialNetworkSync } from "../../hooks/useInitialNetworkSync";
 import { useCollections } from "../../lib/electric/collections-context";
+import {
+  buildChannelSnapshotRows,
+  mirrorChannelSnapshot,
+  readChannelSnapshotRows,
+  readChannelSnapshotTopics,
+  writeChannelSnapshotTopics,
+} from "../../lib/offline/channelSnapshot";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
 import { readStorageValue, writeStorageValue } from "../../lib/storage";
@@ -31,9 +39,46 @@ import { DmSection } from "./DmSection";
 import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { PinnedSection } from "./PinnedSection";
+import { SnapshotChannelList } from "./SnapshotChannelList";
 import { themeTopicFolders, themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
+
+/**
+ * 通常チャンネルの 1 行と、そのスレッド一覧。`active` / `unread` だけを
+ * 行ごとの変化として受け取るため、チャンネル切替時も前後の 2 行以外は
+ * 再描画しない（全行のメニュー・スレッド判定を繰り返さない）。
+ */
+const SidebarChannelRow = memo(function SidebarChannelRow({
+  channel,
+  active,
+  unread,
+  threads,
+  onObserveThread,
+  onOpen,
+  threadRootId,
+}: {
+  channel: ChannelRow;
+  active: boolean;
+  unread: boolean;
+  threads: ThreadSummary[];
+  onObserveThread?: (thread: ThreadSummary) => void;
+  onOpen: () => void;
+  threadRootId: string | null;
+}) {
+  return (
+    <div>
+      <ChannelListItem channel={channel} active={active} unread={unread} onOpen={onOpen} />
+      <ChannelThreadItems
+        channel={channel}
+        threads={threads}
+        onObserveThread={onObserveThread}
+        selectedThreadId={active ? threadRootId : null}
+        onOpen={onOpen}
+      />
+    </div>
+  );
+});
 
 /** 左サイドバー。参加中のチャンネル一覧・作成・検索の入口を出す。 */
 export function ChannelSidebar({
@@ -41,15 +86,18 @@ export function ChannelSidebar({
   loading,
   error,
   className,
+  initialSyncLoading = false,
 }: {
   channels: ChannelRow[];
   loading: boolean;
   error: boolean;
   className?: string;
+  /** `channels` の初回ネットワーク同期中か。控えのミラーは同期が両方終わってから行う。 */
+  initialSyncLoading?: boolean;
 }) {
   const { t } = useTranslation();
   const shell = useShell();
-  const { channelUsers, config } = useCollections();
+  const { channelUsers, config, namespace } = useCollections();
   const usersQuery = useUsers();
   const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   const pins = usePinnedChannels();
@@ -59,6 +107,10 @@ export function ChannelSidebar({
   const [browserOpen, setBrowserOpen] = useState(false);
   const [dmOpen, setDmOpen] = useState(false);
   const threadIndex = useThreadIndex(currentUserId);
+  // 行コンポーネントの memo が効くよう、最新の `showChat` を参照する安定した関数にする。
+  const showChatRef = useRef(shell.showChat);
+  showChatRef.current = shell.showChat;
+  const handleOpen = useCallback(() => showChatRef.current(), []);
 
   // 一覧の各チャンネルについて現在ユーザーの参加状態を出す。`channel_user` の
   // 購読は `getCollections()` が 1 本だけ持つため、ここで直接 live query を張っても
@@ -84,8 +136,6 @@ export function ChannelSidebar({
   const leaveDates = useChannelLeaveDates(currentUserId, joinedChannelIds);
   const channelsLoading =
     loading || membershipsQuery.isLoading || (currentUserLoading && !currentUserId);
-  // 参加状態とピン留めがそろってから一覧を出し、ピン留めの後挿入で行が動くのを防ぐ。
-  const sidebarLoading = channelsLoading || pins.loading;
   // 通信断 (isSyncError) は同期の補助表示に留め、保存済みの一覧は隠さない。
   // 一覧をエラーに置き換えるのは取得失敗 (isLoadingError / isCrashed) だけ。
   const sidebarError = error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed;
@@ -94,9 +144,84 @@ export function ChannelSidebar({
     () => filterJoinedChannels(regularChannels, joinedChannelIds),
     [regularChannels, joinedChannelIds],
   );
+  // 読み込み中は前回の控えをそのまま出し、起動シェルから一覧が消えないようにする。
+  // 表示専用で、未読・権限・書き込みには使わない。
+  const placeholderRows = useMemo(
+    () => (currentUserId ? readChannelSnapshotRows(currentUserId) : []),
+    [currentUserId],
+  );
+  // 同期前の控え一覧も同期後と同じフォルダに分ける。テーマ一覧がまだ
+  // 届いていない間は、前回控えたテーマ一覧を使う（空配列の応答はそちらを優先する）。
+  const effectiveTopics = useMemo(
+    () =>
+      topics ??
+      (currentUserId ? readChannelSnapshotTopics(config.apiBaseUrl, currentUserId) : null),
+    [topics, currentUserId, config.apiBaseUrl],
+  );
+  useEffect(() => {
+    if (currentUserId && topics)
+      writeChannelSnapshotTopics(config.apiBaseUrl, currentUserId, topics);
+  }, [config.apiBaseUrl, currentUserId, topics]);
+  // 起動シェルの控えは、channels と channel_user の初回ネットワーク同期が
+  // 両方終わってからだけ差分を反映する。保存済みの不完全な行で控えを消さない。
+  const membershipsDemand = useMemo(
+    () => collectionDemand(namespace || "default", "channelUsers"),
+    [namespace],
+  );
+  const membershipsNetworkSynced = useInitialNetworkSync(channelUsers, membershipsDemand);
+  // 一覧は参加状態がそろえば出す。ピン留めは前回の確定状態を控えから先に出し、
+  // 取得中はピン節だけを隠すため、通常の一覧表示を遅らせない。
+  // ただし参加行がまだ無く初回同期が終わっていない間は、空表示を確定せず
+  // 前回の控えを維持する（`networkTimeoutMs: 0` で `isLoading` が先に落ちるため）。
+  // この条件は通常チャンネルの表示だけに使う。DM 節には従来の `channelsLoading` を渡す。
+  const sidebarLoading =
+    channelsLoading ||
+    (!sidebarError &&
+      sidebarChannels.length === 0 &&
+      placeholderRows.length > 0 &&
+      (initialSyncLoading || !membershipsNetworkSynced));
+  const snapshotRows = useMemo(
+    () => buildChannelSnapshotRows(channels, joinedChannelIds),
+    [channels, joinedChannelIds],
+  );
+  const snapshotSignature = useMemo(
+    () =>
+      `${currentUserId ?? ""}|${snapshotRows
+        .map(
+          (row) =>
+            `${row.channel_id}:${row.channel_name}:${row.is_nsfw ? "1" : "0"}:${
+              row.is_private ? "1" : "0"
+            }:${row.encrypted ? "1" : "0"}`,
+        )
+        .join("|")}`,
+    [currentUserId, snapshotRows],
+  );
+  const mirroredSnapshotRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      initialSyncLoading ||
+      membershipsQuery.isLoading ||
+      !membershipsNetworkSynced ||
+      sidebarError ||
+      !currentUserId ||
+      mirroredSnapshotRef.current === snapshotSignature
+    ) {
+      return;
+    }
+    mirroredSnapshotRef.current = snapshotSignature;
+    void mirrorChannelSnapshot(currentUserId, snapshotRows);
+  }, [
+    currentUserId,
+    initialSyncLoading,
+    membershipsNetworkSynced,
+    membershipsQuery.isLoading,
+    sidebarError,
+    snapshotRows,
+    snapshotSignature,
+  ]);
   const entries = useMemo(
-    () => themeTopicFolders(sidebarChannels, topics ?? []),
-    [sidebarChannels, topics],
+    () => themeTopicFolders(sidebarChannels, effectiveTopics ?? []),
+    [sidebarChannels, effectiveTopics],
   );
   const folderIdPrefix = useId();
   const getChannelFolder = (channelId: string) => {
@@ -152,16 +277,14 @@ export function ChannelSidebar({
       ref={folderPosition ? restoreFolderFocus : undefined}
       className={folderPosition ? "relative pl-6" : undefined}
     >
-      <ChannelListItem
+      <SidebarChannelRow
         channel={channel}
         active={shell.selectedChannelId === channel.id}
         unread={unreadChannelIds.has(channel.id)}
-        onOpen={() => shell.showChat()}
-      />
-      <ChannelThreadItems
-        channel={channel}
         threads={threadIndex.threads}
         onObserveThread={threadIndex.observeThread}
+        onOpen={handleOpen}
+        threadRootId={shell.threadRootId}
       />
       {folderPosition && (
         <div
@@ -206,9 +329,10 @@ export function ChannelSidebar({
           unreadChannelIds={unreadChannelIds}
           threads={threadIndex.threads}
           onObserveThread={threadIndex.observeThread}
+          threadRootId={shell.threadRootId}
           getChannelFolder={getChannelFolder}
-          onOpen={() => shell.showChat()}
-          loading={sidebarLoading}
+          onOpen={handleOpen}
+          loading={channelsLoading || pins.loading}
         />
         <CollapsibleSection
           title={t("channels.title")}
@@ -238,9 +362,32 @@ export function ChannelSidebar({
         >
           <div className="flex flex-col gap-0.5 px-2 pb-2">
             {sidebarLoading ? (
-              SKELETON_ROWS.map((row) => (
-                <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
-              ))
+              placeholderRows.length > 0 ? (
+                <SnapshotChannelList
+                  rows={placeholderRows}
+                  topics={effectiveTopics}
+                  activeChannelId={shell.selectedChannelId}
+                  unreadChannelIds={unreadChannelIds}
+                  userId={currentUserId}
+                  apiBaseUrl={config.apiBaseUrl}
+                  onOpen={handleOpen}
+                  renderThreads={(row) => (
+                    <ChannelThreadItems
+                      channel={{ id: row.channel_id } as ChannelRow}
+                      threads={threadIndex.threads}
+                      onObserveThread={threadIndex.observeThread}
+                      selectedThreadId={
+                        shell.selectedChannelId === row.channel_id ? shell.threadRootId : null
+                      }
+                      onOpen={handleOpen}
+                    />
+                  )}
+                />
+              ) : (
+                SKELETON_ROWS.map((row) => (
+                  <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
+                ))
+              )
             ) : sidebarError ? (
               <p className="px-2 py-1 text-xs text-destructive">{t("channels.loadError")}</p>
             ) : regularChannels.length === 0 ? (
@@ -332,13 +479,13 @@ export function ChannelSidebar({
           memberships={membershipsQuery.data ?? []}
           users={usersQuery.data ?? []}
           currentUserId={currentUserId}
-          loading={sidebarLoading || usersQuery.isLoading}
+          loading={channelsLoading || usersQuery.isLoading}
           error={error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed}
           usersError={usersQuery.isLoadingError || usersQuery.isCrashed}
           activeChannelId={shell.selectedChannelId}
           unreadChannelIds={unreadChannelIds}
           onCreate={() => setDmOpen(true)}
-          onOpen={() => shell.showChat()}
+          onOpen={handleOpen}
           onReload={() => window.location.reload()}
         />
       </ScrollArea>

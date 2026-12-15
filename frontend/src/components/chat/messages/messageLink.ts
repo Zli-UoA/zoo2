@@ -1,5 +1,4 @@
-import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-router";
-import { validateChannelSearch, type ChannelSearch } from "../notes/channelSearch";
+import { parseAppSearch, validateChannelSearch, type ChannelSearch } from "../notes/channelSearch";
 
 /** チャンネル画面（`/channels/$channelId`）が受け取る、メッセージへの移動先。 */
 export interface MessageLinkTarget {
@@ -29,8 +28,7 @@ export function messageLinkTarget(
 }
 
 /**
- * 共有用のメッセージリンク（絶対 URL）。ルーターが `navigate` で作る URL と同じ形式で、
- * 開くとチャンネル画面がそのメッセージへ移動する。ID だけを含み、本文は含まない。
+ * 共有用のメッセージリンク（絶対 URL）。モバイル・TUI と同じく、ID を引用符なしで渡す。
  */
 export function messageLinkUrl(
   origin: string,
@@ -39,7 +37,7 @@ export function messageLinkUrl(
   parentId: string | null,
 ): string {
   const target = messageLinkTarget(channelId, messageId, parentId);
-  return `${origin}/channels/${encodeURIComponent(target.channelId)}${defaultStringifySearch(target.search)}`;
+  return `${origin}/channels/${encodeURIComponent(target.channelId)}?${new URLSearchParams(target.search)}`;
 }
 
 /**
@@ -67,8 +65,7 @@ export function parseChannelLink(href: string, origin: string): ChannelLinkTarge
   } catch {
     return null;
   }
-  const params = defaultParseSearch(url.search) as Record<string, unknown>;
-  const validated = validateChannelSearch(params);
+  const validated = validateChannelSearch(parseAppSearch(url.search));
   const message = validated.message && validated.message.length > 0 ? validated.message : null;
   const thread = validated.thread && validated.thread.length > 0 ? validated.thread : null;
   return {

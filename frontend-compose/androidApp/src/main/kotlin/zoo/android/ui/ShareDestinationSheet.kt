@@ -29,7 +29,7 @@ internal class ShareDestinationListState(val list: LazyListState = LazyListState
 }
 
 /**
- * 他のアプリから共有したときの共有先のシート。[AndroidShell] の外で描くので、表示言語 [language] の文字スタイルを
+ * 他のアプリからの共有先とメッセージの転送先を選ぶシート。[AndroidShell] の外で描くので、表示言語 [language] の文字スタイルを
  * ここで渡す（共通する漢字の字形を表示言語に合わせる。null なら端末の言語）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,6 +39,7 @@ internal fun ShareDestinationSheet(
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
+    forwarding: Boolean = false,
     select: (String?) -> Unit,
 ) {
     val query = state.query
@@ -48,7 +49,7 @@ internal fun ShareDestinationSheet(
         sections.any { section -> section.channels.any { !it.direct } }
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
-    val showHome = allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
+    val showHome = !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
@@ -63,13 +64,13 @@ internal fun ShareDestinationSheet(
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
+                        Text(if (forwarding) androidLabel("messages.forwardDestinationLabel", "転送先") else androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
                         UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (imageCount > 0) preview()
+                        if (imageCount > 0 || forwarding) preview()
                         if (text.isNotBlank()) Text(text, color = colors.foreground, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         if (imageCount > 0) Text(androidLabel("android.share.imageCount", "画像 $imageCount 件", "count" to imageCount.toString()), color = colors.secondary, fontSize = 12.sp)
                     }
@@ -84,7 +85,7 @@ internal fun ShareDestinationSheet(
                     SearchInput(query, {
                         state.query = it
                         list.requestScrollToItem(1)
-                    }, androidLabel("android.share.search", "共有先を検索"), colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
+                    }, if (forwarding) androidLabel("messages.forwardSearchPlaceholder", "チャンネルまたはメンバーを検索する") else androidLabel("android.share.search", "共有先を検索"), colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
                     if (hasBothTypes) Row(Modifier.selectableGroup().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ShareScope.entries.forEach { option ->
@@ -107,7 +108,10 @@ internal fun ShareDestinationSheet(
                     ShareTarget(it.title, if (it.direct) UiIcon.Person else UiIcon.Channels, colors, busy, it.handle) { select(it.id) }
                 }
             }
-            if (term.isNotEmpty() && matches.isEmpty() && !showHome)
+            if (forwarding && sections.all { it.channels.isEmpty() }) {
+                item { Text(androidLabel("messages.forwardNoDestinations", "転送できるチャンネルまたは DM がありません"),
+                    Modifier.padding(AndroidControlSize.textInset), color = colors.secondary) }
+            } else if (term.isNotEmpty() && matches.isEmpty() && !showHome)
                 item { Text(androidLabel("android.share.noMatches", "共有先が見つかりません"), Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.secondary) }
         }
     } }

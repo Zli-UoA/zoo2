@@ -31,6 +31,7 @@ export function PinnedSection({
   unreadChannelIds,
   threads,
   onObserveThread,
+  threadRootId,
   getChannelFolder,
   onOpen,
   loading,
@@ -46,6 +47,9 @@ export function PinnedSection({
   /** サイドバー全体で共有するスレッド一覧（`useThreadIndex`）。ピン留めのために取り直さない。 */
   threads: ThreadSummary[];
   onObserveThread?: (thread: ThreadSummary) => void;
+  /** 表示中チャンネルで開いているスレッド（行のツリーの選択に使う）。 */
+  threadRootId: string | null;
+  /** フォーカス復旧先のフォルダを探す。 */
   getChannelFolder: (channelId: string) => HTMLElement | null;
   onOpen: () => void;
   loading: boolean;
@@ -387,6 +391,8 @@ export function PinnedSection({
                   channel={channel}
                   threads={threads}
                   onObserveThread={onObserveThread}
+                  selectedThreadId={active ? threadRootId : null}
+                  onOpen={onOpen}
                 />
               </div>
             );

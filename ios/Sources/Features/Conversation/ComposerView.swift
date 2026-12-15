@@ -16,9 +16,11 @@ struct ComposerView: View {
     @State private var mfmSelectedIndex = 0
     @State private var dismissedMfmText: String?
     @State private var submission: UUID?
+    @State private var linkPlaceholder: (text: [UInt16], start: Int, separator: Bool, linkOpen: Int?)?
     @State private var showingEmoji = false
     @State private var emojiInsertionRange: Range<String.Index>?
     @State private var emojiInsertionText = ""
+    @AppStorage("zoo.composer.formatting") private var showingFormatting = false
     @ScaledMetric(relativeTo: .body) private var candidateHeight: CGFloat = 48
 
     private var key: String { store.draftKey(parentID) }
@@ -28,7 +30,8 @@ struct ComposerView: View {
             store.typing.activity(store.canPost && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parentID: parentID)
         })
     }
-    private var expanded: Bool { focused }
+    // 書式行を開いている間は、フォーカスがなくても操作行を入力欄の下に出す。
+    private var expanded: Bool { focused || showingFormatting }
     private var placeholder: String {
         if parentID != nil { return "スレッドに返信" }
         let name = workspace.name(for: store.channel)
@@ -86,7 +89,7 @@ struct ComposerView: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
-                        if !expanded { additionSpace }
+                        if !expanded { additionSpace; formatToggle }
                         MfmComposerTextField(placeholder: placeholder, text: draft, selection: $selection, focused: $focused, composing: $inputIsComposing,
                             completionEnabled: mfmQuery != nil && !MfmInput.options(mfmQuery?.text ?? "").isEmpty,
                             inputID: parentID == nil ? "message-input" : "reply-input",
@@ -99,15 +102,20 @@ struct ComposerView: View {
                     }
                     .padding(.horizontal, expanded ? 12 : 0)
                     if expanded {
-                        HStack(spacing: 4) {
-                            additionSpace
-                            Spacer(minLength: 0)
-                            sendButton
-                        }.foregroundStyle(.secondary).padding(.top, 4)
+                        if showingFormatting {
+                            formatRow.padding(.top, 4)
+                        } else {
+                            HStack(spacing: 4) {
+                                additionSpace
+                                formatToggle
+                                Spacer(minLength: 0)
+                                sendButton
+                            }.foregroundStyle(.secondary).padding(.top, 4)
+                        }
                     }
                 }
                 // フォーカスが外れても同じボタンを保ち、表示中のメニューを閉じない。
-                .overlay(alignment: expanded ? .bottomLeading : .leading) { additions }
+                .overlay(alignment: expanded ? .bottomLeading : .leading) { if !showingFormatting { additions } }
                 .padding(expanded ? 8 : CompactComposerInsets.border)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
                 .overlay(alignment: .top) {
@@ -149,6 +157,81 @@ struct ComposerView: View {
 
     private var additionSpace: some View {
         Color.clear.frame(width: 44, height: 44).accessibilityHidden(true).allowsHitTesting(false)
+    }
+
+    private var formatDisabled: Bool { !store.canPost || submission != nil || inputIsComposing }
+
+    private var formatToggle: some View {
+        Button { showingFormatting.toggle() } label: {
+            Text("Aa").font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(showingFormatting ? AppDesign.link : Color.primary)
+                .frame(width: 32, height: 32)
+                .background(showingFormatting ? AppDesign.accentBackground : Color(.tertiarySystemFill), in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showingFormatting ? "書式設定を閉じる" : "書式設定を表示する")
+        .accessibilityAddTraits(showingFormatting ? .isSelected : [])
+        .accessibilityIdentifier("composer-format-toggle")
+    }
+
+    /// 操作行（＋ / Aa）を置き換える書式行。左端の閉じるボタン、書式ボタン、右端の送信ボタンの順。
+    private var formatRow: some View {
+        let items: [(ComposerFormat, String, String)] = [
+            (.bold, "bold", "太字"), (.italic, "italic", "斜体"), (.strike, "strikethrough", "取り消し線"),
+            (.link, "link", "リンク"), (.quote, "text.quote", "引用"),
+            (.inlineCode, "chevron.left.forwardslash.chevron.right", "コード"), (.codeBlock, "curlybraces", "コードブロック"),
+        ]
+        return HStack(spacing: 4) {
+            Button { showingFormatting = false } label: {
+                Image(systemName: "xmark").font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(AppDesign.link)
+                    .frame(width: 32, height: 32)
+                    .background(AppDesign.accentBackground, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("書式設定を閉じる").accessibilityIdentifier("composer-format-toggle")
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.0) { format, symbol, label in
+                        Button { applyFormat(format) } label: {
+                            Image(systemName: symbol).font(.system(size: 17))
+                                .foregroundStyle(formatDisabled ? Color.secondary : Color.primary)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).disabled(formatDisabled)
+                        .accessibilityLabel(label).accessibilityIdentifier("composer-format-\(label)")
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("書式設定").accessibilityIdentifier("composer-format-toolbar")
+            sendButton
+        }
+    }
+
+    private func applyFormat(_ format: ComposerFormat) {
+        guard !formatDisabled else { return }
+        let text = draft.wrappedValue
+        let range = selectedRange ?? text.endIndex..<text.endIndex
+        // 直前に入れたリンクの雛形が、そのまま残っているときだけ取り消せるようにする。
+        // 本文は UTF-16 で照合し（正規化形式だけが違う文字を同一視しない）、選択が雛形の位置から動いていれば解除する。
+        let selectionStart = text[..<range.lowerBound].utf16.count
+        let units = Array(text.utf16)
+        let placeholder = linkPlaceholder.flatMap {
+            $0.text == units && $0.start == selectionStart ? ComposerFormat.Placeholder(separator: $0.separator, linkOpen: $0.linkOpen) : nil
+        }
+        let result = ComposerFormat.apply(format, to: text, selectionStart: selectionStart,
+                                          selectionEnd: text[..<range.upperBound].utf16.count, placeholder: placeholder)
+        linkPlaceholder = result.insertedPlaceholder || result.createdLinkOpen != nil
+            ? (Array(result.value.utf16), result.selectionStart, result.addedSeparator, result.createdLinkOpen) : nil
+        draft.wrappedValue = result.value
+        let start = String.Index(utf16Offset: result.selectionStart, in: result.value)
+        let end = String.Index(utf16Offset: result.selectionEnd, in: result.value)
+        selection = start == end ? TextSelection(insertionPoint: start) : TextSelection(range: start..<end)
+        focused = true
     }
 
     private var additions: some View {
@@ -461,6 +544,7 @@ private struct MfmComposerTextField: UIViewRepresentable {
             }
         }
         view.refreshPlaceholder()
+        view.applyHighlight()
         if !focused && view.isFirstResponder { view.resignFirstResponder() }
         else if focused && !view.isFirstResponder { view.requestFocus() }
     }
@@ -490,6 +574,7 @@ private struct MfmComposerTextField: UIViewRepresentable {
             guard !updating else { return }
             parent.text.wrappedValue = textView.text
             (textView as? MfmInputTextView)?.refreshPlaceholder()
+            (textView as? MfmInputTextView)?.applyHighlight()
             textViewDidChangeSelection(textView)
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -525,6 +610,60 @@ final class MfmInputTextView: UITextView {
             self.becomeFirstResponder()
         }
     }
+    private var hasHighlight = false
+    private var highlightCache: (text: [UInt16], spans: [ComposerHighlight.Span])?
+
+    /// 基本の書式を表示だけ装飾する。本文・選択範囲は変えず、IME変換中（未確定文字列がある間）は触らない。
+    /// 変換が確定したあとの `textViewDidChange` で改めて適用する。
+    func applyHighlight() {
+        guard markedTextRange == nil, let base = font else { return }
+        let current = text ?? ""
+        let units = Array(current.utf16)
+        // 下書きが同じなら再解析しない。照合は装飾範囲と同じ UTF-16 で行う（正規化形式だけが違う本文を同一視しない）。
+        let spans: [ComposerHighlight.Span]
+        if let cached = highlightCache, cached.text == units { spans = cached.spans }
+        else { spans = ComposerHighlight.spans(in: current); highlightCache = (units, spans) }
+        // 装飾が要らず、直前にも装飾していないときは何もしない（ちらつきと再レイアウトを避ける）。
+        if spans.isEmpty, !hasHighlight { return }
+        hasHighlight = !spans.isEmpty
+        let selected = selectedRange
+        let color = textColor ?? .label
+        textStorage.beginEditing()
+        let whole = NSRange(location: 0, length: textStorage.length)
+        textStorage.setAttributes([.font: base, .foregroundColor: color], range: whole)
+        for span in spans where NSMaxRange(span.range) <= textStorage.length {
+            textStorage.addAttributes(attributes(for: span.style, base: base, color: color), range: span.range)
+        }
+        textStorage.endEditing()
+        if selectedRange != selected { selectedRange = selected }
+        typingAttributes = [.font: base, .foregroundColor: color]
+    }
+
+    private func attributes(for style: ComposerHighlight.Style, base: UIFont, color: UIColor) -> [NSAttributedString.Key: Any] {
+        var result: [NSAttributedString.Key: Any] = [:]
+        if style.contains(.marker) {
+            result[.foregroundColor] = UIColor.tertiaryLabel
+            if style.contains(.code) || style.contains(.codeBlock) { result[.backgroundColor] = UIColor.tertiarySystemFill }
+            return result
+        }
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if style.contains(.bold) { traits.insert(.traitBold) }
+        if style.contains(.italic) { traits.insert(.traitItalic) }
+        if style.contains(.code) || style.contains(.codeBlock) {
+            // Web版に合わせ、コードは背景だけで示し、等幅にはしない。
+            result[.backgroundColor] = UIColor.tertiarySystemFill
+        } else if !traits.isEmpty, let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+            result[.font] = UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        if style.contains(.strike) { result[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if style.contains(.link) {
+            result[.foregroundColor] = tintColor ?? color
+            result[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if style.contains(.quote) { result[.foregroundColor] = UIColor.secondaryLabel }
+        return result
+    }
+
     func refreshPlaceholder() { placeholder.isHidden = !text.isEmpty; setNeedsLayout() }
     override func layoutSubviews() {
         super.layoutSubviews()

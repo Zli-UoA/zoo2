@@ -1,44 +1,103 @@
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
+import { I18nextProvider } from "react-i18next";
 
+import { isUuid } from "../../lib/api/path";
+import { createI18n } from "../../lib/i18n";
+import { DEFAULT_LOCALE } from "../../lib/i18n/locale";
+import { AppAvatar } from "../chat/AppIdentity";
 import { Skeleton } from "../ui/skeleton";
 import { PaneHeader } from "./PaneHeader";
+import {
+  CatchUpRailLink,
+  NotificationsRailLink,
+  OnboardingRailButton,
+  RailNavigation,
+} from "./RailNavigation";
 
 const SIDEBAR_ROWS = [0, 1, 2, 3, 4, 5];
 
+/** 事前生成した HTML はすべてのロケールで共有する。 */
+export function InitialShell() {
+  const [i18n] = useState(() => createI18n(DEFAULT_LOCALE));
+  return (
+    <I18nextProvider i18n={i18n}>
+      <ShellSkeleton prerendered />
+    </I18nextProvider>
+  );
+}
+
 /** シェルのデータ購読が始まるまでのプレースホルダ。3ペインの形だけをなぞる。 */
 export function ShellSkeleton({
-  rail = <div className="w-14 shrink-0 border-r bg-sidebar md:w-16" />,
-  sidebarClassName = "hidden md:flex",
-  mainClassName = "flex",
+  sidebar,
   startup = false,
+  prerendered = false,
 }: {
-  rail?: ReactNode;
-  sidebarClassName?: string;
-  mainClassName?: string;
+  /** 差し込む場合、その中身はスケルトンではなく実要素として出す。 */
+  sidebar?: ReactNode;
   startup?: boolean;
+  prerendered?: boolean;
 }) {
+  // すべての URL が同じ事前生成 HTML を読むため、初回の構成を hydration まで揃える。
+  const pathname = useRouterState({
+    select: (state) => (prerendered ? "/" : state.location.pathname),
+  });
+  const channelId = useRouterState({
+    select: (state) => {
+      if (prerendered) return null;
+      for (const match of state.matches) {
+        if ("channelId" in match.params && isUuid(match.params.channelId)) {
+          return match.params.channelId;
+        }
+      }
+      return null;
+    },
+  });
+  const isIndex = pathname === "/";
+
   return (
     <div
       data-app-shell
       data-startup-shell={startup ? "" : undefined}
+      lang={prerendered ? DEFAULT_LOCALE : undefined}
       className="flex h-dvh w-full overflow-hidden bg-background text-foreground"
     >
-      {rail}
+      {pathname === "/settings" ? null : (
+        <RailNavigation
+          channelId={channelId}
+          disabled={!startup}
+          notifications={<NotificationsRailLink />}
+          catchUp={<CatchUpRailLink />}
+          onboarding={<OnboardingRailButton />}
+          account={<AppAvatar size="sm" aria-hidden />}
+        />
+      )}
       <div
-        aria-hidden="true"
+        aria-hidden={sidebar ? undefined : "true"}
         className={cn(
-          "w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
-          sidebarClassName,
-          startup && "max-md:min-w-0 max-md:flex-1",
+          "w-72 max-w-full shrink-0 flex-col border-r",
+          isIndex ? "flex max-md:min-w-0 max-md:flex-1" : channelId ? "hidden md:flex" : "hidden",
         )}
       >
-        <Skeleton className="h-6 w-24" />
-        {SIDEBAR_ROWS.map((row) => (
-          <Skeleton key={row} className="h-9 w-full rounded-lg" />
-        ))}
+        {sidebar ?? (
+          <>
+            {/* 同期後の節見出し・一覧と同じ位置と間隔にする。 */}
+            <div className="mt-1 flex min-h-9 items-center px-3">
+              <Skeleton className="h-4 w-24" />
+            </div>
+            <div className="flex flex-col gap-0.5 px-2 pb-2">
+              {SIDEBAR_ROWS.map((row) => (
+                <Skeleton key={row} className="h-9 w-full rounded-md md:h-8" />
+              ))}
+            </div>
+          </>
+        )}
       </div>
-      <div aria-hidden="true" className={cn("min-w-0 flex-1 flex-col", mainClassName)}>
+      <div
+        aria-hidden="true"
+        className={cn("min-w-0 flex-1 flex-col", isIndex ? "hidden md:flex" : "flex")}
+      >
         <PaneHeader>
           <Skeleton className="size-8 rounded-lg" />
           <div className="flex flex-1 flex-col gap-1.5">

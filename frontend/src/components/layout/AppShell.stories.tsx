@@ -3,12 +3,25 @@ import { http, HttpResponse } from "msw";
 import { HomeScreen } from "../home/HomeScreen";
 import { homeHandlers } from "../../../.storybook/home-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
+import { createI18n } from "../../lib/i18n";
+import { isLocale } from "../../lib/i18n/locale";
 import { BubbleChatScreen } from "../chat/BubbleChatScreen";
 import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
-import { storyCollections, storyNotifications } from "../../../.storybook/fixtures";
+import {
+  createStoryConfig,
+  DEFAULT_CURRENT_USER_ID,
+  storyChannels,
+  storyCollections,
+  storyNotifications,
+} from "../../../.storybook/fixtures";
+import {
+  clearChannelSnapshotCaches,
+  mirrorChannelSnapshot,
+  writeChannelSnapshotTopics,
+} from "../../lib/offline/channelSnapshot";
 import { ChannelScreen } from "../chat/ChannelScreen";
 import { NotificationsScreen } from "../chat/NotificationsScreen";
 import { WelcomePanel } from "../chat/WelcomePanel";
@@ -19,6 +32,8 @@ const meta = {
   title: "Pages/Shell",
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    // 前の Story が残した起動シェルの控えを引き継がない。
+    clearChannelSnapshotCaches();
   },
   component: AppShell,
   tags: ["autodocs"],
@@ -43,17 +58,81 @@ async function expectAlignedHeaders() {
 export const Startup: Story = {
   render: () => <StartupShell />,
   parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async () => {
+  play: playForImplementation(async ({ globals }) => {
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
     const nav = screen.getByRole("navigation");
     await expect(nav.querySelector('a[href="/home"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/"][aria-current="page"]')).toBeVisible();
     await expect(nav.querySelector('a[href="/search"]')).toBeVisible();
+    await expect(nav.querySelector('[data-slot="skeleton"]')).not.toBeInTheDocument();
+    for (const name of [i18n.t("notifications.title"), i18n.t("catchUp.title")]) {
+      const link = within(nav).getByRole("link", { name });
+      await expect(link).toHaveAttribute("aria-disabled", "true");
+      await expect(link).not.toHaveAttribute("href");
+      await expect(link.querySelector("svg")).toBeVisible();
+      await expect(link).toHaveTextContent(/^$/);
+    }
+    const tour = within(nav).getByRole("button", { name: i18n.t("onboarding.replay") });
+    await expect(tour).toBeDisabled();
+    await expect(tour.querySelector("svg")).toBeVisible();
+    const avatar = nav.querySelector('[data-slot="avatar"]');
+    await expect(avatar).toBeVisible();
+    await expect(avatar).toHaveAttribute("aria-hidden", "true");
+    await expect(avatar?.querySelector('[data-slot="avatar-fallback"] svg')).toBeVisible();
   }),
 };
 
 export const MobileStartup: Story = {
   ...Startup,
   globals: { viewport: { value: "mobile" } },
+};
+
+export const StartupSnapshot: Story = {
+  ...Startup,
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: [`/channels/${storyChannels[0]!.id}`] },
+  },
+  beforeEach: async () => {
+    clearChannelSnapshotCaches();
+    await mirrorChannelSnapshot(DEFAULT_CURRENT_USER_ID, [
+      { channel_id: storyChannels[0]!.id, channel_name: storyChannels[0]!.channel_name },
+      { channel_id: storyChannels[1]!.id, channel_name: storyChannels[1]!.channel_name },
+    ]);
+    writeChannelSnapshotTopics(createStoryConfig().apiBaseUrl, DEFAULT_CURRENT_USER_ID, [
+      { prefix: "des", name: "デザイン" },
+    ]);
+    return () => {
+      clearChannelSnapshotCaches();
+    };
+  },
+  play: playForImplementation(async () => {
+    const nav = await screen.findByRole("navigation", { name: "チャンネル" });
+    const general = await within(nav).findByRole("link", { name: "general" });
+    await expect(general).toBeVisible();
+    await expect(general).toHaveAttribute("href", `/channels/${storyChannels[0]!.id}`);
+    await expect(general).toHaveAttribute("aria-current", "page");
+    await expect(within(nav).getByRole("link", { name: "design" })).toBeVisible();
+    await expect(within(nav).getByRole("button", { name: "デザイン" })).toBeVisible();
+  }),
+};
+
+export const MobileStartupSnapshot: Story = {
+  ...StartupSnapshot,
+  globals: { viewport: { value: "mobile" } },
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: ["/"] },
+  },
+  play: playForImplementation(async () => {
+    const nav = await screen.findByRole("navigation", { name: "チャンネル" });
+    await expect(await within(nav).findByRole("link", { name: "general" })).toBeVisible();
+  }),
+};
+
+export const EnglishStartup: Story = {
+  ...Startup,
+  globals: { locale: "en" },
 };
 
 export const Welcome: Story = {

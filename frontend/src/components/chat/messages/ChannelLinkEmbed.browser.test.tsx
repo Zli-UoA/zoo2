@@ -24,8 +24,8 @@ import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import { CollectionsProvider } from "../../../lib/electric/collections-context";
 import type { ChannelRow, MessageRow, UserRow } from "../../../lib/electric/types";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
-import type { ForwardEntryState } from "../../../hooks/useForwardedMessages";
-import { ForwardedMessageCard } from "./ForwardedMessageCard";
+import type { ResolvedForwardMessage } from "../../../lib/api/types";
+import { ForwardPreview } from "./ForwardedMessageCard";
 import { MessageBody } from "./MessageRow";
 import { MfmChannelsProvider } from "./MfmChannels";
 import { MfmContent } from "./MfmContent";
@@ -643,7 +643,7 @@ describe("暗号ストアの記録による格下げ対策", () => {
   it("一覧にない（見られない）チャンネルは、暗号ストアに問い合わせない", async () => {
     const worker = workerKnowing(async () => true);
     setup({ content: link("c-hidden", "?message=m-hidden"), worker });
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(worker).not.toHaveBeenCalledWith(expect.objectContaining({ channelId: "c-hidden" }));
   });
@@ -737,7 +737,7 @@ describe("見られないリンク先", () => {
         message({ id: "m-hidden", channel_id: "c-hidden", content: "見えてはいけない" }),
       ],
     });
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
     // 埋め込みは、押して移動するリンクではない。
     expect(screen.getAllByRole("link")).toHaveLength(1);
     // 短くせず、URL のまま。名前も本文も出さない。
@@ -750,18 +750,18 @@ describe("見られないリンク先", () => {
 
   it("存在しないチャンネルも、非公開のものと同じ表示にする", async () => {
     setup({ content: link("c-nowhere", "?message=m-1") });
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
   });
 
   it("チャンネルのリンクは「チャンネルを表示できません」にする", async () => {
     setup({ content: link("c-hidden") });
     expect(await screen.findByText("チャンネルを表示できません")).toBeInTheDocument();
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
   });
 
   it("削除済みのメッセージは「表示できません」にし、本文は出さない", async () => {
     setup({ content: link("c-general", "?message=m-deleted") });
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("消えた本文");
     // チャンネルは見られるが、消えたメッセージの短い表示は作らない。
     expect(screen.getAllByRole("link")).toHaveLength(1);
@@ -770,7 +770,7 @@ describe("見られないリンク先", () => {
 
   it("チャンネルは見られても、メッセージが見つからなければ「表示できません」にする", async () => {
     setup({ content: link("c-general", "?message=m-nothing") });
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
   });
 });
 
@@ -779,7 +779,7 @@ describe("一覧の同期を待つ間", () => {
     setup({ content: link("c-hidden", "?message=m-hidden"), ready: false });
     // 読み込み中の枠だけが出て、見られないという表示は出さない。
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
   });
 
   it("同期が終わって一覧に現れたチャンネルは、取得を始めて、表示に切り替わる", async () => {
@@ -791,7 +791,7 @@ describe("一覧の同期を待つ間", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     // 同期前は、取得せず、「表示できません」とも決めない。
     expect(messagesFor).not.toHaveBeenCalled();
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
     expect(screen.queryByText("テスト")).toBeNull();
 
     await updateDirectory({ visible: [general], ready: true });
@@ -800,7 +800,7 @@ describe("一覧の同期を待つ間", () => {
     expect(await screen.findByRole("link", { name: /アメシュ.*テスト/ })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "アメシュさん: #general" })).toBeInTheDocument();
     expect(messagesFor).toHaveBeenCalledWith("c-general");
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
   });
 
   it("同期が終わっても一覧になかったチャンネルは、「表示できません」に切り替わる", async () => {
@@ -810,11 +810,11 @@ describe("一覧の同期を待つ間", () => {
       ready: false,
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
 
     await updateDirectory({ visible: [general], ready: true });
 
-    expect(await screen.findByText("メッセージを表示できません")).toBeInTheDocument();
+    expect(await screen.findByText("メッセージが見つかりません")).toBeInTheDocument();
     expect(messagesFor).not.toHaveBeenCalledWith("c-hidden");
   });
 });
@@ -867,7 +867,7 @@ describe("短くする範囲", () => {
     const anchors = await screen.findAllByRole("link");
     expect(anchors.length).toBeGreaterThan(0);
     for (const anchor of anchors) expect(anchor.textContent).not.toContain("アメシュさん");
-    expect(screen.queryByText("メッセージを表示できません")).toBeNull();
+    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
   });
 });
 
@@ -912,8 +912,7 @@ describe("外部へ送らない", () => {
 });
 
 describe("転送（引用）のカードの中のリンク", () => {
-  const entry = (content: string): ForwardEntryState => ({
-    status: "ok",
+  const entry = (content: string): ResolvedForwardMessage => ({
     id: "m-forwarded",
     channel_id: "c-general",
     channel_name: "general",
@@ -932,33 +931,63 @@ describe("転送（引用）のカードの中のリンク", () => {
     attachments: [],
     has_forwards: false,
   });
-  const forwardCard = (compact: boolean) => (
-    <ForwardedMessageCard
-      messageId="m-forwarded"
-      entry={entry(`転送元の本文 ${link("c-general", "?message=m-general")}`)}
-      compact={compact}
-    />
-  );
-
-  it("引用の中のメッセージリンクは、短くして埋め込み、リンクを入れ子にしない", async () => {
-    setup({ content: "", node: forwardCard(false) });
-    const quote = await screen.findByRole("blockquote");
-    expect(
-      await within(quote).findByRole("link", { name: "アメシュさん: #general" }),
-    ).toBeInTheDocument();
-    expect(
-      await within(quote).findByRole("link", { name: /アメシュ.*#general.*テスト/ }),
-    ).toBeInTheDocument();
-    expect(quote.querySelector("a a")).toBeNull();
+  it("転送元のリンクは抜粋の文字にとどめ、カード全体で転送元を開く", async () => {
+    const source = entry(`転送元の本文 ${link("c-general", "?message=m-general")}`);
+    setup({ content: "", node: <ForwardPreview source={source} interactive /> });
+    const card = await screen.findByRole("link", { name: /転送元の本文/ });
+    expect(card.querySelector("a")).toBeNull();
+    expect(summaly.get).not.toHaveBeenCalled();
+    await userEvent.click(card);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-forwarded|"),
+    );
   });
 
-  it("転送ダイアログの簡潔なプレビューは、埋め込みを出さない", async () => {
-    setup({ content: "", node: forwardCard(true) });
-    const quote = await screen.findByRole("blockquote");
-    // 本文中の短い表示は出る。埋め込み（本文を含むカード）は出さない。
-    await within(quote).findByRole("link", { name: "アメシュさん: #general" });
-    expect(within(quote).queryByRole("link", { name: /アメシュ.*#general.*テスト/ })).toBeNull();
-    expect(within(quote).queryByRole("status")).toBeNull();
+  it("転送元の別の投稿に暗号文があれば、購読を増やさずに旧形式の本文を伏せる", async () => {
+    const source = { ...entry("転送元の本文"), channel_id: "c-downgraded" };
+    const { messagesFor } = setup({
+      content: "",
+      node: <ForwardPreview source={source} interactive />,
+    });
+    const card = await screen.findByRole("link");
+    expect(within(card).getByText("このメッセージは暗号化されています")).toBeVisible();
+    expect(card.textContent).not.toContain("転送元の本文");
+    expect(messagesFor).not.toHaveBeenCalledWith(source.channel_id);
+  });
+
+  it.each([false, true])(
+    "転送元の暗号化確認だけを再試行し、結果に応じて本文を表示する（暗号化済み %s）",
+    async (encrypted) => {
+      const known = vi
+        .fn<() => Promise<boolean>>()
+        .mockRejectedValueOnce(new Error("store unavailable"))
+        .mockResolvedValue(encrypted);
+      const { messagesFor } = setup({
+        content: "",
+        node: <ForwardPreview source={entry("転送元の本文")} interactive />,
+        worker: workerKnowing(known),
+      });
+      expect(await screen.findByText("リンク先を読み込めませんでした")).toBeVisible();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByText("転送元の本文")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+      const card = await screen.findByRole("link");
+      const expected = encrypted ? "このメッセージは暗号化されています" : "転送元の本文";
+      expect(within(card).getByText(expected)).toBeVisible();
+      if (encrypted) expect(card.textContent).not.toContain("転送元の本文");
+      expect(known).toHaveBeenCalledTimes(2);
+      expect(messagesFor).not.toHaveBeenCalledWith("c-general");
+    },
+  );
+
+  it("転送ダイアログのプレビューでは移動も入れ子の取得もしない", async () => {
+    setup({
+      content: "",
+      node: <ForwardPreview source={entry("**転送元** [資料](https://example.com)")} />,
+    });
+    expect(await screen.findByText("転送元 資料")).toBeVisible();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(summaly.get).not.toHaveBeenCalled();
   });
 });
 

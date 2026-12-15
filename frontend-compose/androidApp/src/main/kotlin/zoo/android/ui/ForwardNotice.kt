@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -25,7 +24,7 @@ internal fun ForwardNotice(
         .entryCardSurface(colors).padding(AndroidControlSize.compactTextInset)) {
         Text(label, color = colors.secondary, fontSize = 14.sp)
         if (retry != null && retryLabel != null) {
-            TextButton(onClick = retry) { Text(retryLabel) }
+            TextAction(retryLabel, colors, style = TextActionStyle.Plain, icon = UiIcon.Refresh, click = retry)
         }
     }
 }

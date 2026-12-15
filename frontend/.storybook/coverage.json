@@ -10,6 +10,10 @@
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
     {
+      "file": "src/components/layout/AppPostingSettings.stories.tsx",
+      "states": ["TurnOff", "Stopped", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/DefaultChannelsSettings.stories.tsx",
       "states": [
         "Default",
@@ -252,7 +256,16 @@
     },
     {
       "file": "src/components/chat/CreateDmDialog.stories.tsx",
-      "states": ["Default", "Selected", "SearchEmpty", "Empty", "Mobile", "UserAvatar", "Encrypted"]
+      "states": [
+        "Default",
+        "Selected",
+        "SearchEmpty",
+        "Empty",
+        "Mobile",
+        "UserAvatar",
+        "Encrypted",
+        "BotCandidate"
+      ]
     },
     {
       "file": "src/components/chat/DmListItem.stories.tsx",
@@ -299,6 +312,7 @@
       "file": "src/components/chat/CatchUpScreen.stories.tsx",
       "states": [
         "Default",
+        "SyncingWithSavedMessages",
         "AuthorWithoutUserRow",
         "LongUnread",
         "Empty",
@@ -458,6 +472,8 @@
         "SyncingSavedMessages",
         "Error",
         "UnreadSeparator",
+        "UnreadHistory",
+        "UnreadHistoryFetchError",
         "LongMessages",
         "DelayedLinkPreview",
         "Mobile"
@@ -472,6 +488,7 @@
         "Mobile",
         "FederatedReactions",
         "Encrypted",
+        "EncryptionCheckFailed",
         "EncryptionDowngraded",
         "PostingForbidden"
       ]
@@ -507,6 +524,7 @@
         "ActivityPubUnlisted",
         "ActivityPubGrouped",
         "Grouped",
+        "GroupedPastDay",
         "GroupedToday",
         "SensitiveAttachments",
         "EncryptedDecrypted",
@@ -520,6 +538,7 @@
         "EncryptedWithAttachments",
         "EncryptedAttachmentDecryptFailed",
         "ForwardedMessage",
+        "ForwardedEncryptionCheckFailed",
         "ForwardedCommentless",
         "ForwardedDeleted",
         "ForwardedUnavailable",
@@ -540,6 +559,9 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "CiphertextDestination",
+        "EncryptionCheckFailed",
+        "ForwardReply",
         "SearchEmpty",
         "NoDestinations",
         "Submitting",
@@ -590,6 +612,7 @@
       "states": [
         "Empty",
         "WithReplies",
+        "ScrollWithParent",
         "EncryptedRepliesAfterEncryption",
         "EncryptedRootAfterEncryption",
         "Archived",
@@ -600,6 +623,7 @@
         "Error",
         "Mobile",
         "MobileDialog",
+        "MobileEncryptionCheckFailed",
         "Completions",
         "AppCard",
         "RootLoadError",
@@ -656,6 +680,9 @@
       "states": [
         "Startup",
         "MobileStartup",
+        "StartupSnapshot",
+        "MobileStartupSnapshot",
+        "EnglishStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -683,13 +710,16 @@
         "Mobile",
         "UserAvatar",
         "ProfileWithoutUserRow",
+        "ProfileUnavailable",
         "AboutZoo",
-        "AboutZooUnknownVersion"
+        "AboutZooUnknownVersion",
+        "UpdateAvailable",
+        "UpdateAvailableMobile"
       ]
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default", "Mobile", "Settings", "PrerenderedInEnglish"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
@@ -807,7 +837,7 @@
     },
     {
       "file": "src/components/pwa/AppUpdateNotice.stories.tsx",
-      "states": ["Available", "Mobile"]
+      "states": ["Available", "NotAvailable"]
     },
     {
       "file": "src/components/pwa/PwaControls.stories.tsx",
@@ -1136,7 +1166,14 @@
     },
     {
       "file": "src/components/chat/components/ComponentTree.stories.tsx",
-      "states": ["AllDisplay", "InteractiveWithoutApp", "Interactive", "ModalInputs", "Narrow"]
+      "states": [
+        "AllDisplay",
+        "InteractiveWithoutApp",
+        "Interactive",
+        "ModalInputs",
+        "Narrow",
+        "AppAttachment"
+      ]
     },
     {
       "file": "src/components/ui/media-preview.stories.tsx",
@@ -1146,17 +1183,21 @@
         "Thumbnail",
         "PDF",
         "MultiPagePDF",
+        "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
         "Narrow",
         "Email",
+        "AmbiguousEmail",
         "Outlook",
         "Word",
         "Spreadsheet",
         "Slides",
         "OpenDocument",
+        "OpenDocumentSpreadsheet",
         "Archive",
+        "ArchiveWithExecutable",
         "Text",
         "JapanesePDF",
         "JPEG2000PDF",
@@ -1195,6 +1236,10 @@
     {
       "file": "src/components/layout/OnboardingTour.tsx",
       "story": "src/components/layout/OnboardingTour.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/AppPostingSettings.tsx",
+      "story": "src/components/layout/AppPostingSettings.stories.tsx"
     },
     {
       "file": "src/components/layout/DefaultChannelsSettings.tsx",
@@ -1247,7 +1292,7 @@
       "file": "src/components/chat/AppIdentity.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "AppMessageでBotアバター・著者名・APP表示を組み合わせて確認する。"
+      "reason": "AppMessage で Bot アバター・著者名・APP 表示、Pages/Shell の Startup と MobileStartup でアカウント情報の読込中に表示する人物アイコンを確認する。"
     },
     {
       "file": "src/components/chat/messages/RecentReactions.tsx",
@@ -1402,6 +1447,12 @@
       ]
     },
     {
+      "file": "src/components/chat/SnapshotChannelList.tsx",
+      "story": "src/components/layout/AppShell.stories.tsx",
+      "composed": true,
+      "reason": "StartupSnapshot・MobileStartupSnapshot Story で控え行がテーマ別フォルダに入ることを確認する。読み込み中の表示とスレッドツリーは ChannelSidebar.browser.test.tsx、起動シェルでのフォルダ表示は StartupShell.browser.test.tsx で検証する。"
+    },
+    {
       "file": "src/components/chat/PinnedSection.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
@@ -1452,7 +1503,7 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示を確認する。"
+      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。上部バナーから本文への同期中表示の切り替えは CatchUpMessagePage.test.ts で確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
@@ -1667,7 +1718,7 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバターを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバター、ProfileUnavailable でプロフィールが取得できない場合の人物アイコンを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
@@ -1679,17 +1730,19 @@
       "file": "src/components/layout/RailNavigation.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
       "composed": true,
-      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+      "reason": "通常のレールは LeftRail、認証確認中は Pages/Skeleton、認証後のデータ準備中は Pages/Shell の Startup・MobileStartup・EnglishStartup で確認する。"
     },
     {
       "file": "src/components/layout/StartupShell.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
-      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
+      "reason": "Startup・MobileStartup・EnglishStartup でデータの準備中に使えるナビゲーションを確認する。StartupSnapshot と MobileStartupSnapshot で、前回の参加チャンネルの控えが現在のチャンネルを aria-current にして出ることと、狭幅のインデックスで表示されることを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
-      "story": "src/components/layout/ShellSkeleton.stories.tsx"
+      "story": "src/components/layout/ShellSkeleton.stories.tsx",
+      "composed": true,
+      "reason": "Default と Mobile でスケルトンの形を確認し、sidebar を差し込む（aria-hidden にしない）状態は AppShell.stories の StartupSnapshot と MobileStartupSnapshot で確認する。Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定も確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",
@@ -2071,6 +2124,12 @@
       "checks": ["src/lib/e2ee/sasController.test.ts"]
     },
     {
+      "file": "src/components/chat/messages/EncryptionCheckAlert.tsx",
+      "story": "src/components/chat/messages/MessagePane.stories.tsx",
+      "composed": true,
+      "reason": "暗号化確認の失敗と再試行は MessagePane と ForwardMessageDialog の EncryptionCheckFailed で確認する。"
+    },
+    {
       "file": "src/components/chat/messages/EncryptionRecipientsNotice.tsx",
       "story": "src/components/chat/messages/EncryptionRecipientsNotice.stories.tsx"
     },
@@ -2083,17 +2142,23 @@
       ]
     },
     {
+      "file": "src/components/chat/components/AppFileLink.tsx",
+      "story": "src/components/chat/components/ComponentTree.stories.tsx",
+      "composed": true,
+      "reason": "ComponentTree の File 部品（attachment://）と、AppBlocks の投稿末尾の添付ボタンが共有する保存の操作。進捗・中止の表示は DownloadProgressButton.stories.tsx で確認する。"
+    },
+    {
       "file": "src/components/ui/document-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "Email、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと取得・解析・表示を確認する。",
+      "reason": "Email、AmbiguousEmail、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと表示を確認する。HTML添付とメール本文は、sandbox付きの表示とテキスト・ソースの切り替えをブラウザーテストで確認する。",
       "checks": ["src/components/ui/document-preview.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプを確認する。",
+      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
       "checks": [
         "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",
@@ -2142,14 +2207,17 @@
       "file": "src/components/chat/messages/MessageBody.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageおよびForwardedMessageCardで実表示を確認する。"
+      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageで実表示を確認する。"
     },
     {
       "file": "src/components/chat/messages/ForwardedMessageCard.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで転送元カードの解決状態と表示を確認する。",
-      "checks": ["src/components/chat/messages/ForwardedMessageCard.browser.test.tsx"]
+      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardedEncryptionCheckFailedで暗号化確認の再試行、ForwardReplyで送信前のプレビューも確認する。",
+      "checks": [
+        "src/components/chat/messages/ForwardedMessageCard.browser.test.tsx",
+        "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
+      ]
     },
     {
       "file": "src/components/chat/messages/ForwardMessageDialog.tsx",

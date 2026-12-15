@@ -9,7 +9,7 @@ import { themeInitScript } from "@/components/theme/theme";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { ShellSkeleton } from "../components/layout/ShellSkeleton";
+import { InitialShell } from "../components/layout/ShellSkeleton";
 import { resolvePublicConfig } from "../lib/config";
 import { localeInitScript } from "../lib/i18n/locale";
 import { LocaleProvider } from "../components/i18n/LocaleProvider";
@@ -70,7 +70,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body>
-        <ClientOnly fallback={<ShellSkeleton />}>
+        <ClientOnly fallback={<InitialShell />}>
           <LocaleProvider>
             <ThemeProvider>
               <TooltipProvider>

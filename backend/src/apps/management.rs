@@ -62,7 +62,7 @@ async fn list(State(state): State<AppState>, actor: AuthUser) -> Result<Json<Val
     let admin =
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, state.config.dev_auth_enabled)
             .await?;
-    let values=query(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'revision',revision,'manifest',CASE WHEN owner_id=$1 OR $2::boolean THEN manifest::jsonb ELSE manifest::jsonb - 'event_url' END,'can_manage',owner_id=$1 OR $2::boolean)::text FROM apps WHERE status='installed' OR owner_id=$1 OR $2::boolean ORDER BY name,id",&[&actor.id,if admin {"true"}else{"false"}]).await?;
+    let values=query(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'revision',revision,'manifest',CASE WHEN owner_id=$1 OR $2::boolean THEN manifest::jsonb ELSE manifest::jsonb - 'event_url' END,'can_manage',owner_id=$1 OR $2::boolean,'system_key',system_key)::text FROM apps WHERE status='installed' OR owner_id=$1 OR $2::boolean ORDER BY name,id",&[&actor.id,if admin {"true"}else{"false"}]).await?;
     Ok(Json(json!(values)))
 }
 async fn detail(
@@ -72,7 +72,7 @@ async fn detail(
 ) -> Result<Json<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let mut app=one(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'manifest',manifest::jsonb,'revision',revision,'updated_at',updated_at,'bot_username',(SELECT user_name FROM users WHERE id=apps.bot_user_id))::text FROM apps WHERE id=$1",&[&id]).await?;
+    let mut app=one(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'manifest',manifest::jsonb,'revision',revision,'updated_at',updated_at,'bot_username',(SELECT user_name FROM users WHERE id=apps.bot_user_id),'system_key',system_key)::text FROM apps WHERE id=$1",&[&id]).await?;
     if app["status"] != "installed" && app["status"] != "disabled" {
         can_manage(&mut tx, &state, &actor, &id).await?;
     }
@@ -84,7 +84,7 @@ async fn detail(
     }
     if manager {
         // The approved installation is what deliveries and endpoint checks use; it can differ from the draft.
-        app["installation"]=one(&mut tx,"SELECT COALESCE((SELECT json_build_object('revision',revision,'active',active,'transport',manifest::jsonb->>'transport','event_url',manifest::jsonb->>'event_url','endpoint_verified_at',endpoint_verified_at) FROM app_installations WHERE app_id=$1),'null'::json)::text",&[&id]).await?;
+        app["installation"]=one(&mut tx,"SELECT COALESCE((SELECT json_build_object('revision',revision,'active',active,'transport',manifest::jsonb->>'transport','event_url',manifest::jsonb->>'event_url','endpoint_verified_at',endpoint_verified_at,'rate_limit_per_minute',rate_limit_per_minute) FROM app_installations WHERE app_id=$1),'null'::json)::text",&[&id]).await?;
     }
     Ok(Json(app))
 }
@@ -165,10 +165,13 @@ async fn update(
     Path(id): Path<String>,
     Json(input): Json<AppInput>,
 ) -> Result<Json<Value>, AppError> {
-    input.validate()?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let app = can_manage(&mut tx, &state, &actor, &id).await?;
+    // 管理権限と標準 App（読み取り専用）の判定を、入力の検証より先にする。標準 App の Bot のユーザー名（zoobot）は
+    // 予約語なので、先に検証すると、そのままの設定を送った編集が 403 ではなく 400 になる。
+    standard_app_is_read_only(&app)?;
+    input.validate()?;
     if let Some(expected) = &input.expected_updated_at {
         let current = one(&mut tx,"SELECT json_build_object('same',updated_at=$2::text::timestamp)::text FROM apps WHERE id=$1",&[&id,expected]).await
             .map_err(|_| AppError::BadRequest("Invalid expected_updated_at".into()))?;
@@ -214,16 +217,27 @@ async fn action(
   if app["status"]!="pending" {return Err(AppError::BadRequest("Submit the app for approval first".into()));}
   let manifest:Manifest=serde_json::from_str(app["manifest"].as_str().unwrap()).map_err(|e|AppError::Internal(e.into()))?;manifest.validate()?;
   invalidate_ui(&mut tx,&id).await?;
+  let system_key=app["system_key"].as_str();
+  // 標準 App は、有効なインストールの scope を狭めない再承認なら、資格情報（と OAuth の code）を失効させない
+  // （docs/apps.md の「標準 App」）。Secret の差し替えなしに manifest を更新できるようにするため。投稿グラントは、
+  // scope から messages:write.unjoined が外れたときだけトリガー（app_post_grants_revoke）が失効させる。
+  let keep_credentials=system_key.is_some() && keeps_scopes(&mut tx,&id,&manifest).await?;
   let installation=uuid::Uuid::new_v4().to_string();
+  // レート上限（rate_limit_per_minute）は、標準 App ならトリガー（app_installations_rate_limit）が入れる。
   toasty::sql::statement("INSERT INTO app_installations(id,app_id,approved_by,scopes,manifest,revision) SELECT $2,id,$3,(manifest::jsonb->'scopes')::text,manifest,revision FROM apps WHERE id=$1 ON CONFLICT(app_id) DO UPDATE SET active=true,approved_by=EXCLUDED.approved_by,scopes=EXCLUDED.scopes,manifest=EXCLUDED.manifest,revision=EXCLUDED.revision")
   .bind(id.as_str()).bind(installation).bind(actor.id.as_str()).exec(&mut tx).await?;
-  toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
-  toasty::sql::statement("UPDATE app_oauth_codes SET used_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+  if keep_credentials {
+   audit(&mut tx,&id,&actor.id,"install.credentials_kept").await?;
+  } else {
+   toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+   toasty::sql::statement("UPDATE app_oauth_codes SET used_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
+  }
   toasty::sql::statement("UPDATE app_deliveries SET expires_at=now(),lease_token=NULL,last_error='App authorization changed' WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1) AND acked_at IS NULL").bind(id.as_str()).exec(&mut tx).await?;
   toasty::sql::statement("UPDATE apps SET status='installed' WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;
   json!({"status":"installed"})
  },
  "delete" | "disable"=>{
+  if action=="delete" && app["system_key"].as_str().is_some() {return Err(AppError::Forbidden("Standard apps cannot be deleted; disable them instead".into()));}
   // The bot leaves every channel below. In encrypted channels it may have joined as an E2EE device
   // (#366): bump their membership_epoch first, so members stop using sessions it holds. The bulk bump
   // takes the bot's member lock and then the channel rows (the lock order in routes/e2ee.rs).
@@ -481,21 +495,68 @@ async fn retry(
     Ok(Json(row))
 }
 
+/// 監査履歴の絞り込みと keyset（`records/audit` だけが使う）。
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RecordsQuery {
+    /// `posts`: 参加していないチャンネルへの投稿の記録（action が `unjoined.`）。省略時は管理操作だけ。
+    #[serde(default)]
+    category: Option<String>,
+    /// 前のページの最後の行の `created_at` と `id`（`posts` だけ。新しい順の keyset）。
+    #[serde(default)]
+    before_at: Option<String>,
+    #[serde(default)]
+    before_id: Option<String>,
+}
+
+/// 管理操作と投稿の記録は、別の部分索引（app_audit_log_admin・app_audit_log_posts）を新しい順に最大 100 件読む。
+/// 投稿の記録がどれだけ増えても、管理操作の履歴が読む行は 100 行まで。
 async fn records(
     State(s): State<AppState>,
     actor: AuthUser,
     Path((id, kind)): Path<(String, String)>,
+    Query(q): Query<RecordsQuery>,
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_manage(&mut tx, &s, &actor, &id).await?;
+    super::can_view(&mut tx, &s, &actor, &id).await?;
+    if kind == "audit" && q.category.as_deref() == Some("posts") {
+        let rows = match (&q.before_at, &q.before_id) {
+            (Some(at), Some(before)) => {
+                // 解析した時刻を UTC（`Z`）の表記で渡す。jiff は PostgreSQL が受け付けない ±16:00 以上の
+                // オフセットも読めるので、元の文字列のままだと 500 になる。
+                // PostgreSQL の timestamptz は 0001 年より前（UTC）を受け付けないので、その前は 400 にする。
+                let invalid = || AppError::BadRequest("before_at must be a timestamp".into());
+                let at = at.parse::<jiff::Timestamp>().map_err(|_| invalid())?;
+                if at < jiff::Timestamp::from_second(-62135596800).map_err(|_| invalid())? {
+                    return Err(invalid());
+                }
+                let at = at.to_string();
+                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' AND (created_at,id)<($2::timestamptz,$3) ORDER BY created_at DESC,id DESC LIMIT 100",&[&id,&at,before]).await?
+            }
+            (None, None) => {
+                query(&mut tx,"SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action LIKE 'unjoined.%' ORDER BY created_at DESC,id DESC LIMIT 100",&[&id]).await?
+            }
+            _ => {
+                return Err(AppError::BadRequest(
+                    "before_at and before_id go together".into(),
+                ));
+            }
+        };
+        return Ok(Json(json!(rows)));
+    }
+    if q.category.is_some() || q.before_at.is_some() || q.before_id.is_some() {
+        return Err(AppError::BadRequest(
+            "Only category=posts of the audit records takes these parameters".into(),
+        ));
+    }
     let credentials;
     let sql = match kind.as_str() {
         "versions" => {
             "SELECT json_build_object('revision',revision,'manifest',manifest::jsonb,'created_at',created_at)::text FROM app_versions WHERE app_id=$1 ORDER BY revision DESC LIMIT 100"
         }
         "audit" => {
-            "SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 ORDER BY created_at DESC LIMIT 100"
+            "SELECT row_to_json(l)::text FROM app_audit_log l WHERE app_id=$1 AND action NOT LIKE 'unjoined.%' ORDER BY created_at DESC LIMIT 100"
         }
         "credentials" => {
             credentials = format!(
@@ -672,4 +733,32 @@ async fn invalidate_ui(tx: &mut toasty::Transaction<'_>, app: &str) -> Result<()
         toasty::sql::statement(format!("DELETE FROM {table} WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)")).bind(app).exec(tx).await?;
     }
     Ok(())
+}
+
+/// 標準 App（`system_key`）の名前・説明・アイコン・manifest は、Zoo のマイグレーションが管理する。
+fn standard_app_is_read_only(app: &Value) -> Result<(), AppError> {
+    if app["system_key"].as_str().is_some() {
+        return Err(AppError::Forbidden(
+            "Standard apps are configured by Zoo and cannot be edited".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 有効なインストールがあり、承認する manifest の scope がその scope をすべて含むか（狭めない再承認か）。
+/// インストールの行は `can_manage` がロックしている。
+async fn keeps_scopes(
+    tx: &mut toasty::Transaction<'_>,
+    app: &str,
+    manifest: &Manifest,
+) -> Result<bool, AppError> {
+    let scopes =
+        serde_json::to_string(&manifest.scopes).map_err(|e| AppError::Internal(e.into()))?;
+    let rows = query(
+        tx,
+        "SELECT json_build_object('keep',active AND scopes::jsonb <@ $2::jsonb)::text FROM app_installations WHERE app_id=$1",
+        &[app, &scopes],
+    )
+    .await?;
+    Ok(rows.first().is_some_and(|row| row["keep"] == true))
 }

@@ -12,29 +12,35 @@ struct ForwardedMessageCard: View {
     var body: some View {
         let active = isVisible && onScreen && scenePhase == .active
         let canRecord = canReadNotice && active && workspace.forwardedMessages.isResolved(sourceID)
-        VStack(alignment: .leading, spacing: AppDesign.spacing) {
-            switch workspace.forwardedMessages.state(for: sourceID) {
+        let state = workspace.forwardedMessages.state(for: sourceID)
+        Group {
+            switch state {
             case .loading:
-                Label("転送元を読み込み中", systemImage: "clock")
+                Label("リンク先を読み込み中", systemImage: "clock")
             case .failed:
                 Button("転送元を再読み込み", systemImage: "arrow.clockwise") { workspace.forwardedMessages.retry(sourceID) }
-            case .resolved(.deleted):
-                Label("転送元のメッセージは削除されました", systemImage: "trash")
-            case .resolved(.unavailable):
+            case .resolved(.deleted), .resolved(.unavailable):
                 unavailable
             case .resolved(.message(let source)):
-                if let channel = workspace.channels.first(where: { $0.id == source.message.channel_id }),
-                   workspace.linkChannelEncrypted(channel) || channel.deleted_at != nil {
-                    unavailable
+                let message = source.message
+                if let channel = workspace.channels.first(where: { $0.id == message.channel_id && $0.deleted_at == nil }),
+                   !workspace.linkChannelEncrypted(channel) {
+                    Button {
+                        Task { _ = await workspace.openMessage(channelID: channel.id, messageID: message.id, threadID: message.parent_id) }
+                    } label: {
+                        MessageEmbedContent(workspace: workspace, channel: channel, linked: message, hasForwards: source.hasForwards)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("forward-source-" + message.id)
                 } else {
-                    ForwardSourceView(source: source, workspace: workspace, active: active)
+                    unavailable
                 }
             }
         }
         .font(.subheadline)
-        .padding(AppDesign.spacing)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 8))
+        .modifier(LinkCardStyle(target: .forward(sourceID), measurements: workspace.linkPreviewMeasurements,
+                                loading: !workspace.forwardedMessages.isResolved(sourceID)))
         .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
         .onGeometryChange(for: Bool.self) { geometry in
             canRecord && isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
@@ -45,55 +51,33 @@ struct ForwardedMessageCard: View {
     }
 
     private var unavailable: some View {
-        Label("転送元のメッセージを表示できません", systemImage: "lock")
+        Label("メッセージが見つかりません", systemImage: "eye.slash").foregroundStyle(.secondary)
     }
 }
 
-private struct ForwardSourceView: View {
-    let source: ForwardSource
-    let workspace: WorkspaceStore
-    let active: Bool
-    @State private var renderState = MessageRenderState()
+extension WorkspaceStore {
+    func canForward(to channel: Channel) -> Bool {
+        active && joinedChannelIDs.contains(channel.id) && channel.canPost &&
+        (channel.posting_policy == "members" || channel.canManage(by: user)) && !linkChannelEncrypted(channel)
+    }
 
-    var body: some View {
-        let message = source.message
-        let author = message.display_data?.author ?? workspace.people[message.user_id]
-        Button {
-            Task { _ = await workspace.openMessage(channelID: message.channel_id, messageID: message.id, threadID: message.parent_id) }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Label(author?.name ?? "不明なユーザー", systemImage: "arrowshape.turn.up.right").fontWeight(.semibold)
-                    if let date = message.date {
-                        Text(date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Text(source.channelLabel(for: workspace.user.id) + (message.parent_id == nil ? " への投稿" : " のスレッドへの投稿"))
-                    .font(.caption).foregroundStyle(AppDesign.link)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("forward-source-" + message.id)
-        if case .cards(let cards) = MessageLinks.bodySource(message) {
-            MessageCardsView(cards: cards, messageID: message.id)
-        } else if !MessageLinks.isEncryptedRow(message), let document = MessageComponents.parse(message.components) {
-            // 転送元の応答（`ResolvedForwardMessage`）にアプリの添付（`app_attachments`）はなく、Web も同じなので、`attachment://` のファイルは出さない。
-            // 本文を隠すフラグがなければ、本文の後ろに部品を出す。部品の操作は転送元では出さない（アプリの ID を渡さない）。
-            if !document.hidesContent, !message.content.isEmpty {
-                MessageContentView(message: message, workspace: workspace, renderState: renderState,
-                                   isVisible: active, showsLinkPreviews: false)
-            }
-            ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: active,
-                              identifier: "forward-components-" + message.id)
-        } else if MessageLinks.hidesBody(message) {
-            Text("アプリのメッセージ")
-        } else if !message.content.isEmpty {
-            MessageContentView(message: message, workspace: workspace, renderState: renderState,
-                               isVisible: active, showsLinkPreviews: false)
-        }
-        ForEach(message.display_data?.attachments ?? []) { attachment in
-            Label(attachment.file_name, systemImage: "paperclip")
-        }
-        if source.hasForwards { Text("元の投稿に転送メッセージがあります").foregroundStyle(.secondary) }
+    func forwardURL(in store: ConversationStore, messageID: String) -> URL? {
+        guard active, store.active, store.userID == user.id, !store.blocked, !store.showingCachedMessages,
+              let current = store.message(id: messageID), current.deleted_at == nil,
+              !current.e2eeLegacy, !MessageLinks.isEncryptedRow(current),
+              !linkChannelEncrypted(store.channel) else { return nil }
+        return MessageLink.url(serverURL: client.serverURL, channelID: store.channel.id,
+                               messageID: current.id, threadID: current.parent_id)
+    }
+
+    func forward(in store: ConversationStore, messageID: String, to destination: String,
+                 comment: String, requestID: UUID) async throws -> Message {
+        guard let url = forwardURL(in: store, messageID: messageID),
+              let channel = channels.first(where: { $0.id == destination }), canForward(to: channel)
+        else { throw ZooError.invalidConfiguration }
+        let content = MessageLinks.forwardContent(url: url, comment: comment)
+        guard store.validContent(content) else { throw ZooError.invalidConfiguration }
+        return try await client.send(id: requestID.uuidString.lowercased(), channelID: channel.id,
+                                     content: content, parentID: nil, attachmentIDs: [], sensitiveAttachmentIDs: [])
     }
 }

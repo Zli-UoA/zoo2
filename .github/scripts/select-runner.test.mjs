@@ -216,16 +216,16 @@ for (const [name, input, expected, hostedExpected] of cases) {
 }
 
 const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["cleanup"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-storybook.yaml": ["deploy"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
-const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", "publish"], "ci-mcp.yaml": ["test", "publish"], "ci-backend.yaml": ["deploy-image", "e2e", "shared-emoji-projection"], "ci-frontend.yaml": ["container", "proxy"], "ci-frontend-auth-e2e.yaml": ["oidc-e2e"], "ci-frontend-e2ee-e2e.yaml": ["e2ee-e2e"], "cd-images.yaml": ["build"], "ci-db-erd.yaml": ["check"], "ci-sfu-bridge.yaml": ["test"]};
+const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", "publish"], "ci-mcp.yaml": ["test", "publish"], "ci-backend.yaml": ["deploy-image", "e2e", "shared-emoji-projection"], "ci-frontend.yaml": ["container", "proxy"], "ci-frontend-auth-e2e.yaml": ["oidc-e2e"], "ci-frontend-e2ee-e2e.yaml": ["e2ee-e2e"], "cd-images.yaml": ["build"], "ci-db-erd.yaml": ["check"], "ci-sfu-bridge.yaml": ["test"], "ci-zoobot.yaml": ["integration"]};
 // Kotlin builds use hosted runners for memory and the preinstalled Android SDK.
-const hostedJobs = {"cd-images.yaml": ["plan"], "automerge-gate.yaml": ["resolve", "gate"], "pr-review-relay.yaml": ["relay"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook.yaml": ["build"],
+const hostedJobs = {"cd-images.yaml": ["plan"], "automerge-gate.yaml": ["resolve", "gate"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook.yaml": ["build"],
   "ci-desktop-tauri.yaml": ["check"],
   "ci-frontend.yaml": ["browser-test"],
   // merge_group には fork の情報がなく、キューに入った PR のコードを self-hosted で動かさない。
   "merge-queue.yaml": ["changes", "all-passed"]};
 // macOS 向けのビルドがあるため、GitHub ホストの実行先だけを使うジョブ。PR では動かないワークフローに限る。
 // macOS・Windows でビルドを確かめるジョブ。GitHub ホストの実行先を使う (公開リポジトリなので無料)。
-const macJobs = {"ci-desktop-tauri.yaml": ["macos"], "ci-ios.yaml": ["check"]};
+const macJobs = {"ci-desktop-tauri.yaml": ["macos"], "ci-ios.yaml": ["check", "capture"]};
 const windowsJobs = {"ci-desktop-tauri.yaml": ["windows"]};
 // Keep timing comparisons on a fixed hosted OS, independent of shared runners.
 const benchmarkJobs = {"ci-home-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-read-state-worker-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-phone-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-search-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-components-query-budget.yaml": {"query-budget": "ubuntu-24.04"}};
@@ -376,7 +376,7 @@ test('every workload uses the right output and protects fork PRs', () => {
       const mac = (macJobs[file] || []).includes(id);
       if (mac) {
         // macOS は GitHub ホストにしかないので、fork の PR でも同じ実行先にする。
-        assert.match(block, /^    runs-on: macos-\d+$/m, `${file}/${id}: hosted macOS`);
+        assert.match(block, /^    runs-on: (?:macos|xcode)-\d+$/m, `${file}/${id}: hosted macOS`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
         checked++;
         continue;

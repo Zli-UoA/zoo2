@@ -50,6 +50,94 @@ function paneProps(overrides: Partial<ThreadPaneProps> = {}): ThreadPaneProps {
   };
 }
 
+it.each([390, 1280])("幅 %ipx で親と返信を一緒にスクロールできる", async (width) => {
+  await page.viewport(width, 640);
+  const onLoadOlder = vi.fn();
+  const root = message({ content: "親メッセージ\n".repeat(30) });
+  const replies = Array.from({ length: 24 }, (_, i) =>
+    message({ id: String(i), parent_id: root.id, content: `返信 ${i}` }),
+  );
+  const pane = (items: FeedMessage[]) => (
+    <LocaleProvider>
+      <div style={{ display: "flex", height: 640 }}>
+        <ThreadPane {...paneProps({ root, replies: items, onLoadOlder })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(pane([]));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  const parent = within(scroll).getByRole("listitem");
+  expect(scroll.scrollTop).toBe(0);
+  expect(parent.getBoundingClientRect().height).toBeGreaterThan(scroll.clientHeight);
+
+  view.rerender(pane(replies));
+  const top = scroll.getBoundingClientRect().top;
+  expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(top);
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+  const firstReply = scroll.querySelector<HTMLElement>('[data-message-id="0"]')!;
+  scroll.scrollTop += firstReply.getBoundingClientRect().top - top + 24;
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).toHaveBeenCalledOnce();
+  const before = firstReply.getBoundingClientRect().top;
+  const older = message({ id: "older", parent_id: root.id });
+  view.rerender(pane([older, ...replies]));
+  expect(firstReply.getBoundingClientRect().top).toBeCloseTo(before, 0);
+
+  scroll.scrollTop = 0;
+  fireEvent.scroll(scroll);
+  expect(parent.getBoundingClientRect().top).toBeGreaterThanOrEqual(top);
+  view.rerender(pane([message({ id: "oldest", parent_id: root.id }), older, ...replies]));
+  expect(scroll.scrollTop).toBe(0);
+  scroll.scrollTop = scroll.scrollHeight;
+  expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(top);
+  expect(within(scroll).getByText("返信 23").getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    scroll.getBoundingClientRect().bottom,
+  );
+});
+
+it.each(["返信リンク", "末尾"])(
+  "%sから上にスクロールすると古い返信を一度だけ読み込み、親の末尾が見えていても返信の位置を保つ",
+  async (start) => {
+    await page.viewport(1280, 640);
+    const root = message({ content: "親メッセージ\n".repeat(8) });
+    const replies = Array.from({ length: 80 }, (_, i) =>
+      message({ id: String(i), parent_id: root.id, content: `返信 ${i}` }),
+    );
+    const onLoadOlder = vi.fn();
+    const targetMessageId = start === "返信リンク" ? "40" : undefined;
+    const pane = (items: FeedMessage[]) => (
+      <LocaleProvider>
+        <div style={{ display: "flex", height: 640 }}>
+          <ThreadPane {...paneProps({ root, replies: items, targetMessageId, onLoadOlder })} />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(pane(replies.slice(40)));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    const first = scroll.querySelector<HTMLElement>('[data-message-id="40"]')!;
+    const offset = () => first.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    // リンク先への位置合わせが終わるまで待つ。
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    fireEvent.scroll(scroll);
+    if (targetMessageId) expect(Math.abs(offset())).toBeLessThanOrEqual(1);
+    else expect(offset()).toBeLessThan(-48);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    scroll.scrollTop += offset() - 8;
+    fireEvent.scroll(scroll);
+    scroll.scrollTop -= 4;
+    fireEvent.scroll(scroll);
+    expect(onLoadOlder).toHaveBeenCalledOnce();
+    const before = offset();
+    expect(before).toBeGreaterThan(0);
+    view.rerender(pane(replies));
+    expect(Math.abs(offset() - before)).toBeLessThanOrEqual(0.5);
+    fireEvent.scroll(scroll);
+    expect(onLoadOlder).toHaveBeenCalledOnce();
+  },
+);
+
 it("regroups replies when a time zone change puts midnight between them", async () => {
   const replies = [
     message({ id: "r1", created_at: "2026-10-19T14:59:00Z" }),
@@ -59,7 +147,9 @@ it("regroups replies when a time zone change puts midnight between them", async 
     await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
     const view = render(
       <LocaleProvider>
-        <ThreadPane {...paneProps({ replies })} />
+        <ThreadPane
+          {...paneProps({ root: message({ created_at: "2026-10-19T14:58:00Z" }), replies })}
+        />
       </LocaleProvider>,
     );
     const separators = () => view.container.querySelectorAll('[role="separator"][aria-label]');
@@ -74,7 +164,7 @@ it("regroups replies when a time zone change puts midnight between them", async 
 });
 
 it.each(["bottom", "middle", "top", "top-near-bottom", "exact-fit", "middle-with-older"])(
-  "preserves the %s scroll position when grouped replies grow at midnight",
+  "preserves the %s scroll position when replies grow at midnight",
   async (position) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const now = new Date(2026, 9, 19, 23, 59, 59);
@@ -89,8 +179,13 @@ it.each(["bottom", "middle", "top", "top-near-bottom", "exact-fit", "middle-with
       ];
       function CalendarPane({ newReply = false }: { newReply?: boolean }) {
         const { midnight } = useLocalCalendar();
-        const loaded = position === "middle-with-older" && midnight > now.getTime();
-        const history = loaded ? withOlder : replies;
+        const afterMidnight = midnight > now.getTime();
+        const loaded = position === "middle-with-older" && afterMidnight;
+        // 連投の続きの日時は常時出さないので、日付の変わり目で行が伸びる代わりに本文を長くする。
+        const grown = afterMidnight
+          ? replies.map((reply) => ({ ...reply, content: `${reply.content}\n\nmore\nlines` }))
+          : replies;
+        const history = loaded ? [withOlder[0]!, ...grown] : grown;
         const updated = newReply
           ? [...history, message({ id: "new", created_at: new Date().toISOString() })]
           : history;
@@ -151,9 +246,18 @@ it("keeps bottom-follow off when a calendar change shrinks the remaining distanc
     const replies = Array.from({ length: 20 }, (_, i) =>
       message({ id: String(i), created_at: today.toISOString() }),
     );
+    // 日付の変わり目で行が伸びる状況は、本文の長さで再現する（連投の続きの日時は常時出さない）。
+    function CalendarPane({ items }: { items: FeedMessage[] }) {
+      const { midnight } = useLocalCalendar();
+      const grown =
+        midnight > today.getTime()
+          ? items.map((item) => ({ ...item, content: `${item.content}\n\nmore\nlines` }))
+          : items;
+      return <ThreadPane {...paneProps({ replies: grown })} />;
+    }
     const pane = (items: FeedMessage[]) => (
       <LocaleProvider>
-        <ThreadPane {...paneProps({ replies: items })} />
+        <CalendarPane items={items} />
       </LocaleProvider>
     );
     const view = render(pane(replies));

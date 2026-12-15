@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+# ワークスペース標準 App の zoobot（apps/zoobot/README.md）。Rust は rust-toolchain.toml、glibc は
+# 実行用の distroless（Debian 12）とそろえる。SDK と部品の crate はパス依存なので、同じ配置でコピーする。
+FROM rust:1.99-bookworm AS build
+WORKDIR /src
+COPY crates/zoo-components/ /src/crates/zoo-components/
+COPY crates/zoo-app-sdk/ /src/crates/zoo-app-sdk/
+COPY apps/zoobot/ /src/apps/zoobot/
+WORKDIR /src/apps/zoobot
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/apps/zoobot/target \
+    cargo build --locked --release --bin zoobot && \
+    cp target/release/zoobot /zoobot
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=build /zoobot /zoobot
+USER nonroot:nonroot
+# /healthz と /metrics（ZOOBOT_HTTP_ADDR、既定 0.0.0.0:8080）。
+EXPOSE 8080
+ENTRYPOINT ["/zoobot"]

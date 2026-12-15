@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 
 use crate::http::{Credentials, TokenPersistenceReport, error_for_status};
 
+mod apps;
 mod e2ee;
+pub use apps::{
+    AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, is_web_whitespace,
+    parse_app_command, trim_like_web,
+};
 pub use e2ee::{
     DeviceTarget, KEYS_CLAIM_BATCH, REAUTH_HEADER, TO_DEVICE_BATCH, json_u64, stale_epoch,
     stale_revision,
@@ -679,6 +684,32 @@ impl ApiClient {
             .await
     }
 
+    /// Slack と旧クライアントの転送元を、閲覧権限を確認して一括取得する。
+    pub async fn resolve_forwards(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Value>> {
+        #[derive(Deserialize)]
+        struct Response {
+            data: Items,
+        }
+        #[derive(Deserialize)]
+        struct Items {
+            items: std::collections::HashMap<String, Value>,
+        }
+        let response: Response = self
+            .send_with_timeout(
+                Method::POST,
+                "/api/messages/forwards/resolve",
+                Some(json!({"ids": ids})),
+                Some(std::time::Duration::from_secs(10)),
+            )
+            .await?
+            .json()
+            .await?;
+        Ok(response.data.items)
+    }
+
     /// 返信を送り、サーバーが確定した親 ID も返す。移行中は子スレッドへの返信が
     /// 最上位の親へ正規化されるため、呼び出し側は表示先をこの親へ移す。
     pub async fn send_reply(
@@ -889,30 +920,6 @@ impl ApiClient {
     pub async fn delete_message(&self, id: &str) -> Result<Option<String>> {
         let path = format!("/api/messages/{}", segment(id));
         self.write(Method::DELETE, &path, None).await
-    }
-
-    /// メッセージ部品のボタン・選択肢を押したことをアプリへ送る（`/api/apps/{id}/invoke` の `action`）。
-    pub async fn invoke_app_action(
-        &self,
-        app_id: &str,
-        channel_id: &str,
-        message_id: &str,
-        custom_id: &str,
-        value: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/apps/{}/invoke", segment(app_id));
-        let body = json!({
-            "kind": "action",
-            "channel_id": channel_id,
-            "message_id": message_id,
-            "action_id": custom_id,
-            "values": { custom_id: value },
-        });
-        Ok(self
-            .send(Method::POST, &path, Some(body))
-            .await?
-            .json()
-            .await?)
     }
 
     pub async fn add_reaction(
@@ -1191,6 +1198,29 @@ mod tests {
             .unwrap();
         assert_eq!(txid.as_deref(), Some("7"));
         assert_eq!(parent.as_deref(), Some("root"));
+    }
+
+    #[tokio::test]
+    async fn resolves_forward_sources_in_one_authenticated_batch() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/messages/forwards/resolve"))
+            .and(header("X-Dev-User", "u1"))
+            .and(body_json(json!({"ids":["a","b"]})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data":{"items":{
+                    "a":{"status":"unavailable"},"b":{"status":"deleted"}
+                }}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let items = client(&server)
+            .resolve_forwards(&["a".into(), "b".into()])
+            .await
+            .unwrap();
+        assert_eq!(items["a"]["status"], "unavailable");
+        assert_eq!(items["b"]["status"], "deleted");
     }
 
     #[tokio::test]
