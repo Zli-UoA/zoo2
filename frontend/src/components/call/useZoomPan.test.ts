@@ -5,7 +5,6 @@ import {
   clampScale,
   contentSize,
   INITIAL_ZOOM,
-  isInside,
   MAX_ZOOM,
   scaleToSlider,
   sliderToScale,
@@ -81,16 +80,5 @@ describe("パン", () => {
     // 指した点は、拡大前は映像の (100, 50)、拡大後は (point - offset) / scale
     expect((point.x - next.x) / next.scale).toBeCloseTo(100);
     expect((point.y - next.y) / next.scale).toBeCloseTo(50);
-  });
-});
-
-describe("isInside", () => {
-  it("別ウィンドウ（別の Document）の要素でも、selector に当たるかを判定できる", () => {
-    const other = document.implementation.createHTMLDocument("other");
-    other.body.innerHTML =
-      '<span data-zoom-controls=""><button id="b"></button></span><i id="i"></i>';
-    expect(isInside(other.getElementById("b"), "[data-zoom-controls]")).toBe(true);
-    expect(isInside(other.getElementById("i"), "[data-zoom-controls]")).toBe(false);
-    expect(isInside(null, "[data-zoom-controls]")).toBe(false);
   });
 });

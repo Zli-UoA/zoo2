@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { VideoTile } from "./VideoTile";
+import { isInside } from "./useZoomPan";
 
 const stops: (() => void)[] = [];
 afterEach(() => {
@@ -192,4 +193,13 @@ it("パンしたあとに 100% へ戻して押したクリックは、注目の�
   for (let i = 0; i < 4; i++) await userEvent.click(zoomOut);
   await userEvent.click(activate);
   expect(onActivate).toHaveBeenCalledTimes(1);
+});
+
+it("別の Document の要素でも、倍率の操作の中かを判定できる", () => {
+  const other = document.implementation.createHTMLDocument("other");
+  other.body.innerHTML =
+    '<span data-zoom-controls=""><button id="b"></button></span><i id="i"></i>';
+  expect(isInside(other.getElementById("b"), "[data-zoom-controls]")).toBe(true);
+  expect(isInside(other.getElementById("i"), "[data-zoom-controls]")).toBe(false);
+  expect(isInside(null, "[data-zoom-controls]")).toBe(false);
 });
