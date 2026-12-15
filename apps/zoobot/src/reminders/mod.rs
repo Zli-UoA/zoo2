@@ -542,6 +542,8 @@ impl Reminders {
             .inc();
         // チャンネル宛ての作成（`here`・`#name`）の結果は、実行したチャンネルに、実行した本人だけに見える一時
         // メッセージで返す（Slack の `/remind #channel …` と同じ）。Bot DM で実行したときは、DM に返す。
+        // 返信先の判定で開いた Bot DM（開けなかった結果も含む）は、作成でも使い回す（同じイベントで 2 回開かない）。
+        let mut opened_dm: Option<Option<String>> = None;
         let to_channel = match &command {
             Command::Create {
                 target: Target::Here | Target::Channel(_),
@@ -554,7 +556,10 @@ impl Reminders {
                     (Some(channel), Some(dm)) => *channel != dm,
                     // 保存した DM が無いとき（初めて DM で実行したとき）だけ、いまの Bot DM を開いて確かめる。
                     (Some(channel), None) => {
-                        self.dm_if_open(app, actor).await?.as_deref() != Some(channel.as_str())
+                        let dm = self.dm_if_open(app, actor).await?;
+                        let other = dm.as_deref() != Some(channel.as_str());
+                        opened_dm = Some(dm);
+                        other
                     }
                 }
             }
@@ -693,7 +698,9 @@ impl Reminders {
                 None => reply(format!("⚠️ @{name} が見つかりません。")).await,
             },
             Command::Create { target, rest } => {
-                let text = self.create(app, event, actor, target, &rest, &zone, now).await?;
+                let text = self
+                    .create(app, event, actor, target, &rest, &zone, now, opened_dm)
+                    .await?;
                 // 再送用に記録する返事には本文を入れない（作成の確認は本文の先頭を含む。削除・退会の後も
                 // 記録は 31 日残る）。作れたなら番号だけの文面を、断ったなら理由（本文を含まない）を記録する。
                 let record = match self.store.created_number(&event.id).await? {
@@ -717,6 +724,7 @@ impl Reminders {
         rest: &str,
         zone: &Zone,
         now: Timestamp,
+        opened_dm: Option<Option<String>>,
     ) -> Result<String, HandleError> {
         let parsed = match schedule::parse(rest, now, &zone.tz) {
             Ok(parsed) => parsed,
@@ -731,7 +739,10 @@ impl Reminders {
         // Bot DM。自分宛ては届け先なので、開けない（4xx）なら作らずに理由を返す（発火の時も届かない）。
         // チャンネル・メンバー宛てでは、実行したチャンネルが Bot DM かを見分けるのに使うだけなので、開けなく
         // ても作成を続ける（返事を DM に送れなければ、`reply` が実行したチャンネルの一時メッセージで返す）。
-        let dm = self.dm_if_open(app, actor).await?;
+        let dm = match opened_dm {
+            Some(dm) => dm,
+            None => self.dm_if_open(app, actor).await?,
+        };
         let in_dm = !channel.is_empty() && dm.as_deref() == Some(channel.as_str());
         // 実行したチャンネルの名前（Zoo がイベントに添える。DM は無い）。`#name` がこの名前なら `here` と同じ
         // （Bot が参加していないチャンネルでも、名前だけで実行したチャンネルだと分かる）。
