@@ -604,8 +604,9 @@ jobs:
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['storybook']
         run: node ../.github/scripts/frontend-test-selection.mjs storybook
 
+      # 画面の実装だけを変えた PR（catalog なし）でも、PR に貼る画像のために Storybook をビルドする。
       - name: build storybook
-        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.storybook
         run: pnpm build-storybook
 
       - name: Upload Storybook static catalog
@@ -614,6 +615,20 @@ jobs:
         with:
           name: storybook-static
           path: frontend/storybook-static
+          retention-days: 7
+          if-no-files-found: error
+
+      # 主要画面を固定データの Story から撮り、PR のコメントに貼る成果物にする（docs/pr-images.md）。画像の差分判定はしない。
+      - name: Capture Storybook screens
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.storybook
+        run: node scripts/capture-storybook-screens.mjs storybook-static storybook-screenshots
+
+      - name: Upload Storybook screenshots
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.storybook
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zoo-web-screenshots
+          path: frontend/storybook-screenshots/*.png
           retention-days: 7
           if-no-files-found: error
 
