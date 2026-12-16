@@ -43,6 +43,16 @@ class ZapWebBundleTest {
     }
 
     @Test
+    fun launchLinkMatchesWorkspaceHostAndEffectiveHttpsPort() {
+        val app = "96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        val address = "https://api.zoo.test/zap/$app"
+        val link = Uri.parse("zoo2-zap://open?url=${Uri.encode(address)}")
+        assertEquals(app, ZapLaunchLink.parse(link, Uri.parse("https://api.zoo.test:443"))?.appId)
+        assertNull(ZapLaunchLink.parse(link, Uri.parse("https://web.zoo.test")))
+        assertNull(ZapLaunchLink.parse(link, Uri.parse("https://api.zoo.test:8443")))
+    }
+
+    @Test
     fun changingAnAssetWithoutUpdatingTheDigestRejectsTheWholeBundle() {
         assertNull(ZapWebBundle.parse(bundle(css = "aDF7Y29sb3I6d2hpdGV9")))
         assertNull(ZapWebBundle.parse(bundle(api = 1)))

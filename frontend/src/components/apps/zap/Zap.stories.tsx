@@ -3,6 +3,7 @@ import { http, HttpResponse } from "msw";
 import { expect, screen, userEvent } from "storybook/test";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../../.storybook/shell";
+import { CollectionsProvider, useCollections } from "../../../lib/electric/collections-context";
 import { ZapRoute } from "./Zap";
 const app = {
   id: "96f706ae-daa2-41b9-b35d-14eaf3c8c340",
@@ -37,6 +38,17 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+function SeparateApiOrigin({ children }: { children: React.ReactNode }) {
+  const bundle = useCollections();
+  return (
+    <CollectionsProvider
+      value={{ ...bundle, config: { ...bundle.config, apiBaseUrl: "https://api.zoo.test:8443" } }}
+    >
+      {children}
+    </CollectionsProvider>
+  );
+}
+
 export const Catalog: Story = {};
 export const Empty: Story = {
   parameters: {
@@ -62,11 +74,22 @@ export const OpenAndClose: Story = {
 export const Mobile: Story = { ...OpenAndClose, globals: { viewport: { value: "mobile" } } };
 
 export const MobileLaunch: Story = {
-  parameters: { router: { initialEntries: [`/zap/${app.id}`] } },
+  decorators: [
+    (Story) => (
+      <SeparateApiOrigin>
+        <Story />
+      </SeparateApiOrigin>
+    ),
+  ],
+  parameters: { router: { initialEntries: [`/zap/${app.id}?page=probe.html%3Fa%3D1`] } },
   play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("link", { name: "Android / iOS アプリで開く" }),
-    ).toBeVisible();
+    const link = await screen.findByRole<HTMLAnchorElement>("link", {
+      name: "Android / iOS アプリで開く",
+    });
+    const destination = new URL(link.href).searchParams.get("url");
+    await expect(destination).toBe(
+      `https://api.zoo.test:8443/zap/${app.id}?page=probe.html%3Fa%3D1`,
+    );
     await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
   }),
 };

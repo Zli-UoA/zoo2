@@ -116,7 +116,8 @@ internal data class ZapLaunchLink(val appId: String, val page: String?, val prev
             val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
                 Uri.parse(incoming.getQueryParameter("url") ?: return null)
             } else incoming
-            if (link.scheme != "https" || link.host != workspace.host || link.port != workspace.port ||
+            if (link.scheme != "https" || link.host != workspace.host ||
+                (if (link.port == -1) 443 else link.port) != (if (workspace.port == -1) 443 else workspace.port) ||
                 link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
             val app = link.pathSegments[1]
             if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
