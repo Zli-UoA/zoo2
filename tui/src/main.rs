@@ -25,6 +25,7 @@ const USAGE: &str = "\
   run      チャット画面を開く (省略時の既定)
   login    ブラウザでコードを承認してログインする
   logout   この端末の暗号の鍵と、保存したトークンを消す
+  lime [APP_ID]  LIME のカタログまたはモバイル起動案内をブラウザーで開く
   default-channels [--set [ID ...]]  新規アカウントの参加チャンネルを表示・設定 (管理者)
   help     このヘルプを表示する
 
@@ -37,6 +38,7 @@ async fn main() -> Result<()> {
         "run" => run().await,
         "login" => login().await,
         "logout" => logout().await,
+        "lime" => open_lime(),
         "default-channels" => default_channels().await,
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
@@ -47,6 +49,24 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+fn open_lime() -> Result<()> {
+    let mut args = std::env::args().skip(2);
+    let app = args.next();
+    if args.next().is_some() {
+        bail!("使い方: zoo2-tui lime [APP_ID]");
+    }
+    let config = Config::load()?;
+    let mut url = reqwest::Url::parse(&config.api_base_url)?.join("/lime")?;
+    if let Some(app) = app {
+        let id =
+            uuid::Uuid::parse_str(&app).context("LIME の App ID は UUID で指定してください")?;
+        url.set_path(&format!("/lime/{id}"));
+    }
+    println!("{url}");
+    open_browser(url.as_str());
+    Ok(())
 }
 
 fn oidc_config(config: &Config) -> Result<&OidcConfig> {
