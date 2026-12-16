@@ -16,10 +16,11 @@ export function isGroupDm(channelName: string): boolean {
 }
 
 /**
- * 指定した相手（自分自身を含む）との既存の平文 1 対 1 DM があり、暗号化 DM がまだないか。
- * 新規 DM 画面で暗号化を選んだとき、既存 DM の暗号化切替を確認する判定に使う。
+ * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
+ * 新規 DM 画面で暗号化を選んだとき、すでに暗号化済みと確定できる場合だけ確認を省略するために使う。
+ * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できないときは確認を挟む。
  */
-export function hasExistingPlainOneToOneDm(
+export function hasExistingEncryptedOneToOneDm(
   channels: readonly Pick<ChannelRow, "channel_name" | "is_dm" | "encrypted" | "deleted_at">[],
   currentUserId: string | null,
   targetUserId: string,
@@ -29,24 +30,16 @@ export function hasExistingPlainOneToOneDm(
   }
   const [userA, userB] =
     currentUserId < targetUserId ? [currentUserId, targetUserId] : [targetUserId, currentUserId];
-  const plainName = `dm:${userA}:${userB}`;
   const encName = `edm:${userA}:${userB}`;
-  let hasPlain = false;
   for (const channel of channels) {
     if (!channel.is_dm || channel.deleted_at != null) {
       continue;
     }
-    if (
-      channel.channel_name === encName ||
-      (channel.channel_name === plainName && channel.encrypted === true)
-    ) {
-      return false;
-    }
-    if (channel.channel_name === plainName && !channel.encrypted) {
-      hasPlain = true;
+    if (channel.channel_name === encName && channel.encrypted === true) {
+      return true;
     }
   }
-  return hasPlain;
+  return false;
 }
 
 /** 自分自身との DM（メモ用）。名前は `dm:<自分>:<自分>`（暗号化は `edm:`）。docs/self-dm.md */

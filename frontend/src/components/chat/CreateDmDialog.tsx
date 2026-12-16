@@ -41,7 +41,7 @@ import {
   DM_MAX_TARGETS,
   canStartDmWith,
   filterDmCandidates,
-  hasExistingPlainOneToOneDm,
+  hasExistingEncryptedOneToOneDm,
   waitForDmAvailability,
 } from "./dm";
 import { sortUsersByLabel, userLabel } from "./memberCandidates";
@@ -88,10 +88,12 @@ export function CreateDmDialog({
 
   const users = usersQuery.data ?? [];
   const activeChannels = channelsQuery.data ?? [];
-  const willConvertExistingDm =
+  // 退出済みの平文 DM や初回同期前は channels Shape に現れないため、
+  // すでに暗号化済みの 1 対 1 DM があると確認できた場合以外は確認ダイアログを挟む。
+  const needsEncryptConfirm =
     encrypted &&
     selectedIds.length === 1 &&
-    hasExistingPlainOneToOneDm(activeChannels, currentUserId, selectedIds[0]!);
+    !hasExistingEncryptedOneToOneDm(activeChannels, currentUserId, selectedIds[0]!);
   const usersById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
   const sortedUsers = useMemo(() => sortUsersByLabel(users, locale), [users, locale]);
   const candidates = useMemo(
@@ -272,7 +274,7 @@ export function CreateDmDialog({
     if (!canSubmit || !currentUserId || submittingRef.current) {
       return;
     }
-    if (!createdChannelId && willConvertExistingDm) {
+    if (!createdChannelId && needsEncryptConfirm) {
       setErrorCause(null);
       setConfirmEncryptOpen(true);
       return;

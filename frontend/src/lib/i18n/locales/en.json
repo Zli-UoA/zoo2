@@ -1749,7 +1749,7 @@
     "encryptChannelHelp": "Only members' verified devices can read messages. Encryption can't be turned off later.",
     "encryptChannelPrivateOnly": "Only private channels can be encrypted.",
     "encryptDm": "Encrypt end-to-end",
-    "encryptDmHelp": "Only participants' verified devices can read messages. If you already have a DM with this person, it will be switched to encrypted. Encryption can't be turned off later. Bots (apps) can't be added.",
+    "encryptDmHelp": "Only participants' verified devices can read messages. For 1-on-1 DMs, an existing conversation with that person will be switched to encrypted. Encryption can't be turned off later. Bots (apps) can't be added.",
     "undecryptable": {
       "unlockLink": "Open encryption settings",
       "keyMissing": "Waiting for the key to decrypt this message.",

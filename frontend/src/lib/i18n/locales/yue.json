@@ -1749,7 +1749,7 @@
     "encryptChannelHelp": "只有成員已驗證嘅裝置先睇到訊息。加密之後唔可以取消。",
     "encryptChannelPrivateOnly": "只有私人頻道先可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。如果同呢個人已經有私訊，嗰個私訊會切換做加密。加密之後唔可以取消。唔可以加入機械人（App）。",
+    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。一對一私訊方面，如果同呢個人已經有私訊，嗰個私訊會切換做加密。加密之後唔可以取消。唔可以加入機械人（App）。",
     "undecryptable": {
       "unlockLink": "開啟加密設定",
       "keyMissing": "解密呢條訊息嘅鑰匙仲未到。",
