@@ -61,6 +61,9 @@ final class ThreadDetailsStore {
     private var generation = UUID()
     /// 取得中に読み直しを求められたら、完了後に 1 回だけ読み直す。
     private var reloadRequested = false
+    private var reloadTask: Task<Void, Never>?
+    /// 画面を閉じたあとは、進行中の取得と予約済みの再取得を止め、新しい取得も始めない（`resume()` で再開する）。
+    private var stopped = false
     /// 参加者一覧を付けるか。ヘッダーの操作は参加状態だけでよく、参加行に比例する読み取りを避ける。
     let includesParticipants: Bool
 
@@ -102,14 +105,20 @@ final class ThreadDetailsStore {
         return details.membership == "joined" ? "送信すると再Openします。" : "送信すると再Openして参加します。"
     }
 
+    func resume() { stopped = false }
+
     func stop() {
+        stopped = true
+        reloadRequested = false
+        reloadTask?.cancel()
+        reloadTask = nil
         generation = UUID()
         details = nil
         loading = false
     }
 
     func load() async {
-        guard available, pending == nil else { return }
+        guard available, pending == nil, !stopped else { return }
         if loading { reloadRequested = true; return }
         guard !Task.isCancelled else { return }
         let request = generation
@@ -122,7 +131,7 @@ final class ThreadDetailsStore {
         if reloadRequested {
             reloadRequested = false
             // 呼び出しのタスクがキャンセルされていても読み直せるよう、別のタスクで行う。
-            if generation == request { Task { await self.load() } }
+            if generation == request, !stopped { reloadTask = Task { await self.load() } }
         }
     }
 

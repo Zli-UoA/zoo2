@@ -213,8 +213,10 @@ struct ConversationView: View {
                 threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace,
                                                  includesParticipants: false)
             }
+            threadStore?.resume()
             await threadStore?.load()
         }
+        .onDisappear { threadStore?.stop() }
         // 返信が続いても、進行中の取得を打ち切らない。ストアが取得中の要求を 1 回にまとめる。
         .onChange(of: threadReplyCount) {
             guard scenePhase == .active, !showingThreadDetails, let threadStore else { return }
