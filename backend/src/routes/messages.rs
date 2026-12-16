@@ -53,7 +53,7 @@ pub struct CreateMessageRequest {
     /// 作成では 0 だけ（省略できる）。
     #[serde(default)]
     pub revision: Option<i64>,
-    /// 暗号化チャンネルのメンション（平文。通知と Web Push の宛先だけに使う）。
+    /// 暗号化チャンネルのメンション（平文。通知・Web Push の宛先と、スレッド返信での自動参加に使う）。
     /// 平文チャンネルでは使わず、今までどおり本文から作る（docs/e2ee.md の「機能ごとの扱い」）。
     #[serde(default)]
     pub mentions: Option<e2ee_channels::Mentions>,
@@ -550,6 +550,9 @@ pub(crate) async fn idempotent_existing_message_in_snapshot(
     }
     Err(AppError::Conflict("Idempotency key already used".into()))
 }
+
+/// `code` of the 403 for a reply to a thread from a user who is not a member of the (public) channel. Joining the channel lets the same reply go through.
+pub const CHANNEL_JOIN_REQUIRED_CODE: &str = "CHANNEL_JOIN_REQUIRED";
 
 fn same_forwarded_message_ids(a: &[String], b: &[String]) -> bool {
     a.len() == b.len()
@@ -1165,6 +1168,26 @@ pub(crate) async fn create_message_impl(
             .exec(&mut tx)
             .await?;
         crate::notifications::emit_timing("root_lock", &id, root_lock_began);
+
+        // 公開チャンネルの非メンバーは、明示的な参加・再Openができない（`thread_operation`）。
+        // 返信の自動参加でこの制約を回避させないため、スレッドへの返信はチャンネルのメンバーに限る
+        // （トップレベルの投稿と App Bot は従来どおり）。確認は channel_user の主キー 1 回。
+        if !bot_actor {
+            let member = crate::apps::one(
+                &mut tx,
+                "SELECT json_build_object('member',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",
+                &[payload.channel_id.as_str(), auth_user.id.as_str()],
+            )
+            .await?;
+            if member["member"] != true {
+                return Err(AppError::Coded {
+                    status: axum::http::StatusCode::FORBIDDEN,
+                    code: CHANNEL_JOIN_REQUIRED_CODE,
+                    message: "Join the channel before replying to this thread".into(),
+                    extra: serde_json::Map::new(),
+                });
+            }
+        }
 
         parent_author_id = Some(parent.user_id);
     }

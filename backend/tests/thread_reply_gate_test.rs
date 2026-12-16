@@ -1096,3 +1096,116 @@ async fn a_reader_who_is_not_a_member_cannot_make_a_thread_tracked_by_leaving() 
     assert_eq!(left["data"]["membership"], "left", "{left}");
     w.fixture.cleanup().await
 }
+
+/// 公開チャンネル（`posting_policy = 'members'`）に参加していない一般ユーザーは、通常投稿の
+/// 扱いは変えない一方で、スレッド返信による参加・アーカイブ再Openは 403 で拒否される。
+/// チャンネル参加後はそのまま返信でき、自動参加・自動再Openされる。
+#[tokio::test]
+async fn a_public_channel_non_member_cannot_reply_to_a_thread() -> anyhow::Result<()> {
+    let mut w = world().await?;
+    let outsider = uuid::Uuid::new_v4().to_string();
+    ok(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/users",
+        json!({"id":outsider,"user_name":outsider,"display_name":outsider}),
+    )
+    .await?;
+
+    // 1. 公開チャンネルへの通常のトップレベル投稿は従来どおり許可される。
+    let top_level_id = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/messages",
+        json!({"id":top_level_id,"channel_id":w.channel,"content":"top-level post"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // 2. まだ参加行がないメッセージへの返信も、チャンネル未参加者は 403 で拒否される。
+    let untracked_root = w.root().await?;
+    let (status, body) = call(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/messages",
+        w.reply(&untracked_root, "outsider first reply"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        w.thread(&outsider, &untracked_root).await?["tracked"],
+        false
+    );
+    assert_eq!(
+        w.thread(&outsider, &untracked_root).await?["can_participate"],
+        false
+    );
+
+    // 3. 参加行がある Open スレッド・アーカイブ済みスレッドへの返信も 403 になり、参加も再Openも起きない。
+    let root = w.root().await?;
+    ok(
+        &w.app,
+        &w.users[1],
+        "POST",
+        "/api/messages",
+        w.reply(&root, "member reply"),
+    )
+    .await?;
+    let (status, body) = call(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/messages",
+        w.reply(&root, "outsider open reply"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(w.thread(&outsider, &root).await?["membership"], "none");
+
+    toasty::sql::statement(
+        "UPDATE messages SET thread_archive_at=now() AT TIME ZONE 'UTC' WHERE id=$1",
+    )
+    .bind(root.as_str())
+    .exec(&mut w.db)
+    .await?;
+    let (status, body) = call(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/messages",
+        w.reply(&root, "outsider archived reply"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let still_archived = w.thread(&outsider, &root).await?;
+    assert_eq!(still_archived["membership"], "none");
+    assert!(!still_archived["thread_archive_at"].is_null());
+
+    // 4. チャンネル参加後はそのまま返信でき、自動参加・自動再Openされる。
+    ok(
+        &w.app,
+        &outsider,
+        "POST",
+        &format!("/api/channels/{}/join", w.channel),
+        json!({}),
+    )
+    .await?;
+    let (status, body) = call(
+        &w.app,
+        &outsider,
+        "POST",
+        "/api/messages",
+        w.reply(&root, "now a member"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = w.thread(&outsider, &root).await?;
+    assert_eq!(after["membership"], "joined");
+    assert!(after["thread_archive_at"].is_null());
+
+    w.fixture.cleanup().await
+}

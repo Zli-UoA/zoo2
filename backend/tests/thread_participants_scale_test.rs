@@ -174,7 +174,12 @@ fn work(case: &Case, mode: &str, plan: &Value) -> Value {
 /// Work of the reply gate SQL: a fixed number of primary-key probes, whatever P or the totals.
 fn gate_work(name: &str, plan: &Value) -> Value {
     let mut relations = std::collections::BTreeMap::<String, f64>::new();
+    let mut sort_input = 0_f64;
     walk(&plan["Plan"], &mut |node| {
+        if node["Node Type"] == "Sort" {
+            sort_input += node["Actual Rows"].as_f64().unwrap_or(0.)
+                * node["Actual Loops"].as_f64().unwrap_or(1.);
+        }
         if let Some(table) = node["Relation Name"].as_str() {
             let loops = node["Actual Loops"].as_f64().unwrap_or(0.);
             let n = (node["Actual Rows"].as_f64().unwrap_or(0.)
@@ -202,7 +207,9 @@ fn gate_work(name: &str, plan: &Value) -> Value {
     let blocks = plan["Plan"]["Shared Hit Blocks"].as_u64().unwrap_or(0)
         + plan["Plan"]["Shared Read Blocks"].as_u64().unwrap_or(0);
     assert!(blocks <= 64, "{name}: {blocks} logical blocks > 64");
-    json!({"relations":relations,"sort_input":0,"logical_blocks":blocks})
+    // ソートがあっても、入力は個別メンションの人数（このテストでは 1 人）に収まる。
+    assert!(sort_input <= 2., "{name}: sort input {sort_input} > 2");
+    json!({"relations":relations,"sort_input":sort_input,"logical_blocks":blocks})
 }
 
 /// Writes a plan before its bounds are checked, so the plan of a failing case stays available.
