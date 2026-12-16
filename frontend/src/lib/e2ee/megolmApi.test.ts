@@ -33,6 +33,16 @@ describe("配布先の次ページの検証", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("ちょうど上限のページ数で終わるなら成功する", async () => {
+    let n = 0;
+    const request = vi.fn().mockImplementation(async () => {
+      n += 1;
+      return { membership_epoch: 1, next_after: n < 1000 ? String(n) : null };
+    });
+    const pages = await fetchRecipients({ request } as unknown as ApiClient, "channel", null);
+    expect(pages).toHaveLength(1000);
+  });
+
   it("ページ数が上限を超えたら止める", async () => {
     let n = 0;
     const request = vi.fn().mockImplementation(async () => ({

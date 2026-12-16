@@ -79,7 +79,7 @@ export async function fetchRecipients(
           throw new Error("配布先の次ページの位置が循環しています");
         }
         if (after !== null) seen.add(after);
-        if (pages.length >= RECIPIENTS_MAX_PAGES) {
+        if (after !== null && pages.length >= RECIPIENTS_MAX_PAGES) {
           throw new Error("配布先のページ数が上限を超えました");
         }
       } while (after !== null);

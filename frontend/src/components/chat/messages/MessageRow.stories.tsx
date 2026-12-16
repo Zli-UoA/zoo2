@@ -800,10 +800,11 @@ export const EncryptedKeyMissing: Story = {
 
 export const EncryptedLocked: Story = {
   args: { item: encryptedItem },
-  play: playForImplementation(async ({ canvasElement }) => {
-    // 解錠すれば読めるので、暗号化の設定へのリンクを出す。
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    // 解錠すれば読めるので、暗号化の設定へのリンクを出す（表示言語の訳文で探す）。
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
     await expect(
-      within(canvasElement).getByRole("link", { name: "暗号化の設定を開く" }),
+      within(canvasElement).getByRole("link", { name: i18n.t("e2ee.undecryptable.unlockLink") }),
     ).toHaveAttribute("href", "/settings?tab=encryption");
   }),
 };
