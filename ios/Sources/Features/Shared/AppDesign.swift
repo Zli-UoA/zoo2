@@ -122,6 +122,7 @@ struct AppSearchField: View {
         }
         .padding(.horizontal, AppDesign.horizontalInset).frame(minHeight: AppDesign.minimumControlSize)
         .glassEffect(.regular, in: Capsule())
+        .background { if focused { KeyboardInputArea() } }
     }
 }
 
