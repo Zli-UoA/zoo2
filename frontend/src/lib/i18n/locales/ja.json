@@ -496,6 +496,7 @@
     "leave": "退出する",
     "reopen": "再Open",
     "reopenOnSend": "送信すると再Openします。",
+    "reopenAndJoinOnSend": "送信すると再Openして参加します。",
     "membershipError": "スレッドの参加状態を更新できませんでした。",
     "participants_one": "参加者 {{count}}人",
     "participants_other": "参加者 {{count}}人",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "読み込んだ先頭{{loaded}}人の中から絞り込んでいます（ほか {{count}}人は検索できません）。",
     "participantsDescription": "このスレッドに参加している人です。",
     "joinToReply": "参加するとこのスレッドに返信できます。",
+    "joinChannelToReply": "スレッドに返信するには、先にチャンネルに参加してください。",
     "reopenAndJoin": "再Openして参加する",
+    "reopenAndJoinHeader": "再Openして参加",
+    "joinedAnnouncement": "スレッドに参加しました。",
+    "reopenedAnnouncement": "スレッドを再Openしました。",
+    "reopenedAndJoinedAnnouncement": "スレッドを再Openして参加しました。",
     "errors": {
       "busy": "スレッドが混み合っています。しばらく待ってからもう一度お試しください。"
     }
@@ -980,6 +986,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自分）",
+    "selfNotes": "自分（メモ）",
+    "selfOpenError": "自分との DM を開けませんでした。もう一度お試しください。",
+    "selfOnlyHelp": "自分だけのメモ用の DM です。ほかの人とは組み合わせられません。ほかの人を選ぶときは、自分を外してください。",
+    "selfNotesHint": "自分だけが見られるメモ用の DM",
     "title": "ダイレクトメッセージ",
     "createTitle": "新しいダイレクトメッセージ",
     "createDescription": "ユーザーを選んで会話を始めます。1人なら1対1、複数ならグループになります。",

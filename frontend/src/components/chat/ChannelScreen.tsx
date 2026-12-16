@@ -306,6 +306,7 @@ export function ChannelScreen({
     return {
       title: formatDmDisplayName(resolved, t),
       group: isGroupDm(channel.channel_name),
+      self: resolved.self === true,
     };
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
@@ -435,7 +436,9 @@ export function ChannelScreen({
                   ? access.isLoading
                     ? "…"
                     : t("dms.memberCount", { count: access.members.length })
-                  : t("dms.direct")
+                  : dm.self
+                    ? t("dms.selfNotesHint")
+                    : t("dms.direct")
                 : undefined
             }
             memberCount={

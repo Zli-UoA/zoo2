@@ -496,6 +496,7 @@
     "leave": "退出討論串",
     "reopen": "重新開啟",
     "reopenOnSend": "傳送回覆將重新開啟此討論串。",
+    "reopenAndJoinOnSend": "傳送回覆將重新開啟並參與此討論串。",
     "membershipError": "無法更新討論串參與狀態。",
     "participants_one": "參與者 {{count}} 人",
     "participants_other": "參與者 {{count}} 人",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "僅在已載入的前 {{loaded}} 人中篩選（另有 {{count}} 人無法搜尋）。",
     "participantsDescription": "已加入此討論串的人。",
     "joinToReply": "參與後才能回覆此討論串。",
+    "joinChannelToReply": "請先加入頻道，才能回覆此討論串。",
     "reopenAndJoin": "重新開啟並參與",
+    "reopenAndJoinHeader": "重新開啟並參與",
+    "joinedAnnouncement": "已加入此討論串。",
+    "reopenedAnnouncement": "已重新開啟此討論串。",
+    "reopenedAndJoinedAnnouncement": "已重新開啟並加入此討論串。",
     "errors": {
       "busy": "此討論串目前繁忙，請稍後再試。"
     }
@@ -980,6 +986,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自己）",
+    "selfNotes": "自己（備忘）",
+    "selfOpenError": "無法開啟與自己的私訊，請再試一次。",
+    "selfOnlyHelp": "這是僅自己可見的備忘私訊，不能與其他人組合。要選擇其他人，請先取消選擇自己。",
+    "selfNotesHint": "只有你自己看得到的私訊",
     "title": "私訊",
     "createTitle": "新增私訊",
     "createDescription": "選擇使用者開始對話。選一位就是一對一，選多位就是群組。",

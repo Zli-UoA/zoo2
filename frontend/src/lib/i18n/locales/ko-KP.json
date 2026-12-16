@@ -496,6 +496,7 @@
     "leave": "타래 나가기",
     "reopen": "다시 열기",
     "reopenOnSend": "회답을 보내면 타래를 다시 엽니다.",
+    "reopenAndJoinOnSend": "회답을 보내면 타래를 다시 열고 참가합니다.",
     "membershipError": "타래 참가 상태를 변경하지 못했습니다.",
     "participants_one": "참가자 {{count}}명",
     "participants_other": "참가자 {{count}}명",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "불러온 처음 {{loaded}}명 가운데서만 검색합니다(그밖에 {{count}}명은 검색할수 없습니다).",
     "participantsDescription": "이 타래에 참가중인 사람입니다.",
     "joinToReply": "타래에 참가하면 회답을 보낼수 있습니다.",
+    "joinChannelToReply": "타래에 회답을 보내려면 먼저 통로에 참가하십시오.",
     "reopenAndJoin": "다시 열고 참가하기",
+    "reopenAndJoinHeader": "다시 열고 참가",
+    "joinedAnnouncement": "타래에 참가하였습니다.",
+    "reopenedAnnouncement": "타래를 다시 열었습니다.",
+    "reopenedAndJoinedAnnouncement": "타래를 다시 열고 참가하였습니다.",
     "errors": {
       "busy": "타래가 혼잡합니다. 잠시 기다렸다가 다시 시도하십시오."
     }
@@ -980,6 +986,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}} (자신)",
+    "selfNotes": "자신 (메모)",
+    "selfOpenError": "자신과의 직접통보문을 열지 못했습니다. 다시 시도하십시오.",
+    "selfOnlyHelp": "자신만 쓰는 메모용 직접통보문입니다. 다른 사람과 함께 선택할수 없습니다. 다른 사람을 선택하려면 자신을 제외하십시오.",
+    "selfNotesHint": "자신만 보는 직접통보문",
     "title": "직접통보문",
     "createTitle": "새 직접통보문",
     "createDescription": "사용자를 선택하여 대화를 시작합니다. 1명이면 1대1, 여러명이면 모임이 됩니다.",

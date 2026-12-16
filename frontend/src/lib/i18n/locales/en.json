@@ -496,6 +496,7 @@
     "leave": "Leave thread",
     "reopen": "Reopen",
     "reopenOnSend": "Sending a reply will reopen this thread.",
+    "reopenAndJoinOnSend": "Sending a reply will reopen and join this thread.",
     "membershipError": "Could not update thread participation.",
     "participants_one": "{{count}} participant",
     "participants_other": "{{count}} participants",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "Searching only the first {{loaded}} people loaded ({{count}} more can't be searched).",
     "participantsDescription": "People who have joined this thread.",
     "joinToReply": "Join the thread to reply.",
+    "joinChannelToReply": "Join the channel first to reply to this thread.",
     "reopenAndJoin": "Reopen and join",
+    "reopenAndJoinHeader": "Reopen & join",
+    "joinedAnnouncement": "Joined the thread.",
+    "reopenedAnnouncement": "Reopened the thread.",
+    "reopenedAndJoinedAnnouncement": "Reopened and joined the thread.",
     "errors": {
       "busy": "This thread is busy. Wait a moment and try again."
     }
@@ -980,6 +986,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}} (you)",
+    "selfNotes": "Myself (notes)",
+    "selfOpenError": "Could not open your notes DM. Try again.",
+    "selfOnlyHelp": "This is a private notes DM. It can't be combined with other people. Remove yourself to choose someone else.",
+    "selfNotesHint": "A private space only you can see",
     "title": "Direct messages",
     "createTitle": "New direct message",
     "createDescription": "Choose people to start a conversation. One person starts a 1:1 chat; multiple people start a group.",

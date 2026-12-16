@@ -496,6 +496,7 @@
     "leave": "退出討論串",
     "reopen": "重新開啟",
     "reopenOnSend": "傳送回覆會重新開啟呢個討論串。",
+    "reopenAndJoinOnSend": "傳送回覆會重開並參加呢個討論串。",
     "membershipError": "無法更新討論串參與狀態。",
     "participants_one": "參加者 {{count}} 人",
     "participants_other": "參加者 {{count}} 人",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "淨係喺載入咗嘅頭 {{loaded}} 人入面搵（仲有 {{count}} 人搵唔到）。",
     "participantsDescription": "已經加入呢個討論串嘅人。",
     "joinToReply": "參加之後就可以喺呢個討論串回覆。",
+    "joinChannelToReply": "請先加入頻道，先可以喺呢個討論串回覆。",
     "reopenAndJoin": "重開並參加",
+    "reopenAndJoinHeader": "重開並參加",
+    "joinedAnnouncement": "已經加入呢個討論串。",
+    "reopenedAnnouncement": "已經重開呢個討論串。",
+    "reopenedAndJoinedAnnouncement": "已經重開並加入呢個討論串。",
     "errors": {
       "busy": "呢個討論串而家好繁忙，稍等一陣再試多次。"
     }
@@ -980,6 +986,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自己）",
+    "selfNotes": "自己（備忘）",
+    "selfOpenError": "開唔到同自己嘅私訊，請再試一次。",
+    "selfOnlyHelp": "呢個係淨係自己睇到嘅備忘私訊，唔可以同其他人一齊揀。想揀其他人，請先取消揀自己。",
+    "selfNotesHint": "淨係你自己睇到嘅私訊",
     "title": "私訊",
     "createTitle": "新開私訊",
     "createDescription": "揀用戶開始傾偈。揀一個就係一對一，揀多個就係群組。",
