@@ -861,11 +861,22 @@ impl App {
                         }
                     }
                     if batch_up_to_date && self.channels_resyncing {
-                        self.channels_resyncing = false;
-                        // 最新の Channels スナップショットで再同期し終えたので、通信失敗で保留していた
-                        // 暗号化切替の不明状態を解除する（暗号化されていた行は上で known_encrypted に移した）。
-                        self.uncertain_encrypt_channels.clear();
-                        self.uncertain_encrypt_dm_names.clear();
+                        // 再同期した最新スナップショットで平文のまま確認できた行だけ保留を解除する。
+                        // 中断した古い購読の空バッチが残っていても、リセット直後の空ストアでは解除しない。
+                        let store = &self.store;
+                        self.uncertain_encrypt_channels
+                            .retain(|channel_id| store.channel(channel_id).is_none());
+                        self.uncertain_encrypt_dm_names.retain(|name| {
+                            !store
+                                .channels()
+                                .iter()
+                                .any(|channel| channel.channel_name == *name)
+                        });
+                        if self.uncertain_encrypt_channels.is_empty()
+                            && self.uncertain_encrypt_dm_names.is_empty()
+                        {
+                            self.channels_resyncing = false;
+                        }
                     }
                 } else {
                     self.store.apply(&id, batch);
@@ -2356,6 +2367,30 @@ impl App {
         }
     }
 
+    /// 通信失敗で暗号化の切り替え結果が不明になったとき、Channels の購読を最初からやり直して
+    /// 最新のスナップショットで暗号化状態を確認する。
+    fn resync_channels(&mut self) {
+        if let Some(task) = self.subscriptions.remove(&ShapeId::Channels) {
+            task.abort();
+        }
+        self.channels_resyncing = true;
+        self.store.apply(
+            &ShapeId::Channels,
+            Batch {
+                reset: true,
+                ..Default::default()
+            },
+        );
+        let task = electric::spawn(
+            self.http.clone(),
+            &self.api_base_url,
+            self.credentials.clone(),
+            ShapeId::Channels,
+            self.shape_tx.clone(),
+        );
+        self.subscriptions.insert(ShapeId::Channels, task);
+    }
+
     fn settle_encrypt_dm_failure(&mut self, seq: u64, definite_rejection: bool, message: String) {
         if let Some(pending) = self.in_flight_encrypt_dms.remove(&seq) {
             if definite_rejection {
@@ -2369,10 +2404,12 @@ impl App {
                     self.uncertain_encrypt_channels.insert(id);
                 }
                 self.uncertain_encrypt_dm_names.insert(pending.plain_name);
+                self.resync_channels();
                 self.notify(format!(
-                    "{message}（暗号化の切り替え結果を確認できなかったため、再確認するまで平文送信を止めています）"
+                    "{message}（暗号化の切り替え結果を確認できなかったため、チャンネル一覧を再同期して確認するまで平文送信を止めています）"
                 ));
             }
+            self.refresh_forward_destinations();
         } else {
             self.notify(message);
         }
@@ -3166,6 +3203,7 @@ impl App {
                 || self.me.is_admin
                 || channel.created_user_id.as_deref() == Some(&self.me.id))
             && !self.channel_encryption(&channel.id).treat_as_encrypted()
+            && !self.is_pending_encrypt_dm(&channel.id)
     }
 
     fn forward_destinations(&self) -> Vec<forwards::Destination> {
@@ -7047,7 +7085,16 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
 
         // 再度開き、末尾まで表示済みにしてから y で確定すると POST /api/dms が呼ばれ、
-        // 応答前でも対象の平文 DM への平文送信は止まる。
+        // 応答前でも対象の平文 DM への平文送信・転送は止まる。
+        sync(
+            &mut app,
+            ShapeId::ChannelUsers,
+            vec![("m1", serde_json::json!({"channel_id":"d1","user_id":"u1"}))],
+        );
+        assert!(
+            app.can_forward_to(app.store.channel("d1").unwrap()),
+            "plain DM should be forwardable before encryption is confirmed"
+        );
         app.current = Some("d1".into());
         app.create(form.clone());
         if let Mode::ConfirmEncryptDm(ref mut confirm) = app.mode {
@@ -7061,6 +7108,10 @@ mod tests {
         assert!(
             app.is_pending_encrypt_dm("d1"),
             "confirming encryption must block plaintext sends until settled"
+        );
+        assert!(
+            !app.can_forward_to(app.store.channel("d1").unwrap()),
+            "forwarding to a DM with encryption switch in flight must be blocked"
         );
         app.replace_composer(composer_with("secret draft"));
         app.submit();
@@ -7080,18 +7131,30 @@ mod tests {
         }
         assert!(sent, "confirming with y must call POST /api/dms");
 
-        // 通信失敗などで結果が不明な場合は Channels の再同期まで平文送信を止め続ける。
+        // 通信失敗などで結果が不明な場合は Channels の再同期を開始し、完了まで平文送信・転送を止め続ける。
         let pending_seq = app.create_seq;
         app.on_app_event(AppEvent::CreateDmFailed {
             seq: pending_seq,
             definite_rejection: false,
             message: "作成に失敗しました: network error".into(),
         });
+        assert!(app.channels_resyncing);
         assert!(app.is_pending_encrypt_dm("d1"));
         app.submit();
         assert_eq!(app.composer.lines().join("\n"), "secret draft");
 
-        // Channels のフル再同期で平文のまま確認できたら保留を解除する。
+        // 中断した古い購読からの空の up_to_date バッチでは保留を解除しない。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            Batch {
+                changes: vec![],
+                reset: false,
+                up_to_date: true,
+            },
+        ));
+        assert!(app.is_pending_encrypt_dm("d1"));
+
+        // 再購読した Channels の新しいスナップショット（reset: false, up_to_date: true）で平文のまま確認できたら解除する。
         app.on_shape(ShapeEvent::Batch(
             ShapeId::Channels,
             Batch {
@@ -7102,11 +7165,12 @@ mod tests {
                         .unwrap()
                         .clone(),
                 }],
-                reset: true,
+                reset: false,
                 up_to_date: true,
             },
         ));
         assert!(!app.is_pending_encrypt_dm("d1"));
+        assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
 
         // ローカル一覧にない（退出済み・初回同期前の可能性がある）セルフ DM でも確認画面に入る。
         let mut self_form = CreateForm::dm();
