@@ -3,9 +3,11 @@ import { ArrowLeftIcon, UsersIcon, XIcon } from "lucide-react";
 import {
   Component,
   createRef,
+  type CSSProperties,
   type ReactNode,
   type KeyboardEvent,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,13 +23,13 @@ import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { Button } from "../../ui/button";
 import type { ThreadParticipant } from "../../../hooks/useThreadMembership";
 import { PaneHeader } from "../../layout/PaneHeader";
+import { BREAKPOINT_SM_QUERY } from "../../layout/paneResize";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 
 import type { TypingUser } from "../../../hooks/useTyping";
 import { TypingIndicator } from "./TypingIndicator";
 import { Composer } from "./Composer";
 import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
-import { JoinPrompt } from "./JoinPrompt";
 import {
   ThreadParticipantsDialog,
   type ThreadParticipantsAction,
@@ -105,6 +107,9 @@ const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface ThreadPaneProps {
+  id?: string;
+  /** デスクトップ幅（`sm` 以上）での可変幅（px）。未指定時は既定の `sm:w-80 xl:w-96` を使う。 */
+  widthPx?: number;
   commands?: readonly CommandSuggestion[];
   onRequestCommands?: () => void;
   targetMessageId?: string;
@@ -129,9 +134,9 @@ export interface ThreadPaneProps {
   replies: FeedMessage[];
   membership?: "none" | "joined" | "left";
   membershipPending?: boolean;
-  membershipError?: boolean;
-  /** 参加状態の初回取得中。確定するまで入力を止める（未参加で送れてしまうのを防ぐ）。 */
+  /** 参加状態の初回取得中。旧リンクの正規化で親が切り替わる間に下書きを失わないよう、入力欄を止める。 */
   membershipLoading?: boolean;
+  membershipError?: boolean;
   /** 参加中の人数と一覧（先頭から最大50人）。 */
   participantCount?: number;
   participants?: ThreadParticipant[];
@@ -204,6 +209,8 @@ export interface ThreadPaneProps {
  * `messages.insert`（`parent_id` 付き）で、txid の確定は MessagePane が待つ。
  */
 export function ThreadPane({
+  id,
+  widthPx,
   commands,
   onRequestCommands,
   onOpenThread,
@@ -224,8 +231,8 @@ export function ThreadPane({
   replies,
   membership,
   membershipPending = false,
-  membershipError = false,
   membershipLoading = false,
+  membershipError = false,
   participantCount,
   participants,
   onMembershipRetry,
@@ -268,7 +275,7 @@ export function ThreadPane({
   const membershipActionsDisabled = membershipPending || isOffline || !!sessionSync;
   // 狭幅（sm 未満）は absolute のオーバーレイ。ダイアログとして扱うのはこのときだけ。
   // 広幅の sm:static なサイドペインは従来どおりインラインのままにする。
-  const isWidePane = useMediaQuery("(min-width: 640px)");
+  const isWidePane = useMediaQuery(BREAKPOINT_SM_QUERY);
   const messages = useMemo(
     () => (rootDeleted ? replies : [root, ...replies]),
     [rootDeleted, root, replies],
@@ -281,25 +288,81 @@ export function ThreadPane({
     [root, replies, currentUserId],
   );
   const paneRef = useRef<HTMLDivElement>(null);
+  const participantsButtonRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  // チャンネルと同様、参加してから返信する。返信がまだないメッセージも同じで、最初の返信の前に参加する
-  // （サーバーは、参加行がないスレッドの最初の返信を、旧版のクライアントのために、参加なしで受け付ける）。
-  // 参加状態の取得中（`membership` が未定）は、入力欄を止めるだけで、参加の案内は出さない。
-  const needsJoin = isMember && (membership === "none" || membership === "left");
-  // 参加ボタンを押したあと、入力欄が使えるようになったら、入力欄へフォーカスを移す。ボタンは消えるので、
-  // 何もしないとフォーカスが失われ、キーボード・スクリーンリーダーの利用者が入力欄を探し直すことになる。
-  const composerRef = useRef<HTMLDivElement>(null);
-  const focusComposerAfterJoin = useRef(false);
-  useEffect(() => {
-    if (!needsJoin && focusComposerAfterJoin.current) {
-      focusComposerAfterJoin.current = false;
-      composerRef.current?.querySelector("textarea")?.focus();
-    } else if (membershipError) {
-      // 参加に失敗したら、あとで別の理由で入力欄が使えるようになっても、フォーカスを奪わない。
-      focusComposerAfterJoin.current = false;
-    }
-  }, [needsJoin, membershipError]);
+  const archivedNoticeId = useId();
+  const isNotJoined = membership === "none" || membership === "left";
   const joinThread = isArchived ? (onReopenAndJoinThread ?? onJoinThread) : onJoinThread;
+  // ヘッダー右側のアクションボタン（参加・再Open・再Openして参加）とアーカイブ表記。
+  // 既定で通常入力欄を出し送信で自動参加・再Openするため、送信せず参加・再Openだけしたい操作を
+  // ヘッダー 1 スロットに集約する。投稿権限なし・読み取り専用・非メンバーのアーカイブ済みは静的表記を残す。
+  type HeaderActionKind = "join" | "reopen" | "reopenAndJoin";
+  const headerAction: { kind: HeaderActionKind; label: string; onClick: () => void } | null =
+    !readOnly && isMember
+      ? isArchived
+        ? !postingForbidden && membership !== undefined
+          ? isNotJoined && joinThread
+            ? {
+                kind: "reopenAndJoin",
+                label: t("threads.reopenAndJoinHeader"),
+                onClick: joinThread,
+              }
+            : onReopenThread
+              ? {
+                  kind: "reopen",
+                  label: t("threads.reopen"),
+                  onClick: onReopenThread,
+                }
+              : null
+          : null
+        : isNotJoined && onJoinThread
+          ? {
+              kind: "join",
+              label: t("threads.join"),
+              onClick: onJoinThread,
+            }
+          : null
+      : null;
+  const headerActionKind = headerAction?.kind ?? null;
+  const lastHeaderActionRef = useRef<HeaderActionKind | null>(null);
+  const [headerAnnouncement, setHeaderAnnouncement] = useState("");
+  useEffect(() => {
+    const clicked = lastHeaderActionRef.current;
+    if (!clicked) return;
+    if (membershipError) {
+      lastHeaderActionRef.current = null;
+      return;
+    }
+    if (headerActionKind === null) {
+      lastHeaderActionRef.current = null;
+      setHeaderAnnouncement(
+        clicked === "reopenAndJoin"
+          ? t("threads.reopenedAndJoinedAnnouncement")
+          : clicked === "reopen"
+            ? t("threads.reopenedAnnouncement")
+            : t("threads.joinedAnnouncement"),
+      );
+      // 押したボタンが消滅するため、狭幅ダイアログのフォーカストラップが崩れないよう隣接コントロールへ移す。
+      // すでに別の要素（返信欄など）へ移っているときは、入力を妨げないよう動かさない。
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        const nextFocus =
+          participantsButtonRef.current ?? closeButtonRef.current ?? paneRef.current;
+        nextFocus?.focus();
+      }
+    } else if (clicked === "reopen" && headerActionKind !== "reopen") {
+      lastHeaderActionRef.current = null;
+      setHeaderAnnouncement(t("threads.reopenedAnnouncement"));
+    }
+  }, [headerActionKind, membershipError, t]);
+  const archivedSendNotice =
+    !readOnly && isMember && isArchived && !postingForbidden
+      ? // 参加状態が未確定のときは、参加する可能性も伝える。
+        isNotJoined || membership === undefined
+        ? t("threads.reopenAndJoinOnSend")
+        : t("threads.reopenOnSend")
+      : undefined;
   // 参加者は、ヘッダーの人数ボタンから開く、中央のダイアログに出す。参加・退出の操作もそこに置く。
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const participantsStatus: ThreadParticipantsStatus =
@@ -489,11 +552,13 @@ export function ThreadPane({
   }
 
   const paneClassName =
-    "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-80 sm:shrink-0 xl:w-96";
+    widthPx !== undefined
+      ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-(--thread-width) sm:shrink-0"
+      : "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-80 sm:shrink-0 xl:w-96";
 
   const paneContent = (
     <>
-      <PaneHeader className="gap-2" role="none">
+      <PaneHeader className="gap-1.5 px-3 sm:gap-2" role="none">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -504,8 +569,8 @@ export function ThreadPane({
           <ArrowLeftIcon />
         </Button>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold">{t("threads.title")}</h2>
-          <p className="text-xs tabular-nums text-muted-foreground">
+          <h2 className="truncate text-sm font-semibold">{t("threads.title")}</h2>
+          <p className="truncate text-xs tabular-nums text-muted-foreground">
             {isLoading
               ? t("threads.loading")
               : t("threads.replyCount", {
@@ -513,11 +578,26 @@ export function ThreadPane({
                 })}
           </p>
         </div>
-        {isArchived ? (
-          <span className="text-xs text-muted-foreground">{t("moderation.archived")}</span>
+        {headerAction ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={membershipActionsDisabled}
+            aria-busy={membershipPending}
+            onClick={() => {
+              lastHeaderActionRef.current = headerAction.kind;
+              setHeaderAnnouncement("");
+              headerAction.onClick();
+            }}
+          >
+            {headerAction.label}
+          </Button>
+        ) : isArchived ? (
+          <span className="shrink-0 text-xs text-muted-foreground">{t("moderation.archived")}</span>
         ) : null}
         {showParticipants ? (
           <Button
+            ref={participantsButtonRef}
             variant="ghost"
             size="sm"
             aria-haspopup="dialog"
@@ -533,6 +613,7 @@ export function ThreadPane({
           </Button>
         ) : null}
         <Button
+          ref={closeButtonRef}
           variant="ghost"
           size="icon-sm"
           className="hidden sm:inline-flex"
@@ -542,6 +623,9 @@ export function ThreadPane({
           <XIcon />
         </Button>
       </PaneHeader>
+      <span role="status" className="sr-only">
+        {headerAnnouncement}
+      </span>
 
       {onRetryEncryptionCheck ? <EncryptionCheckAlert onRetry={onRetryEncryptionCheck} /> : null}
 
@@ -562,28 +646,14 @@ export function ThreadPane({
         />
       ) : null}
 
-      {!readOnly &&
-      isMember &&
-      ((isArchived && onReopenThread && !postingForbidden) || membershipError) ? (
+      {!readOnly && isMember && membershipError ? (
         <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
-          {isArchived && onReopenThread && !postingForbidden ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={membershipActionsDisabled}
-              onClick={onReopenThread}
-            >
-              {t("threads.reopen")}
+          <p role="alert" className="text-xs text-destructive">
+            {t("threads.membershipError")}{" "}
+            <Button variant="ghost" size="sm" onClick={onMembershipRetry}>
+              {t("offline.retry")}
             </Button>
-          ) : null}
-          {membershipError ? (
-            <p role="alert" className="text-xs text-destructive">
-              {t("threads.membershipError")}{" "}
-              <Button variant="ghost" size="sm" onClick={onMembershipRetry}>
-                {t("offline.retry")}
-              </Button>
-            </p>
-          ) : null}
+          </p>
         </div>
       ) : null}
       <div
@@ -702,51 +772,34 @@ export function ThreadPane({
 
       {!readOnly ? (
         <>
-          {isArchived && !needsJoin && !postingForbidden ? (
-            <p className="px-3 py-2 text-xs text-muted-foreground">{t("threads.reopenOnSend")}</p>
-          ) : null}
           <TypingIndicator users={typingUsers} />
-          {needsJoin ? (
-            <ThreadJoinPrompt
-              archived={!!isArchived}
-              reason={postingForbidden ? composeDisabledReason : undefined}
-              pending={membershipPending}
-              disabled={membership === undefined || membershipActionsDisabled}
-              onJoin={
-                joinThread
-                  ? () => {
-                      focusComposerAfterJoin.current = true;
-                      joinThread();
-                    }
-                  : undefined
-              }
-            />
+          {archivedSendNotice ? (
+            <p
+              id={archivedNoticeId}
+              className="border-t bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
+            >
+              {archivedSendNotice}
+            </p>
           ) : null}
-          {/* 参加が必要になっても Composer はアンマウントせず隠す。入力中の本文・添付の下書きを保つ。 */}
-          <div ref={composerRef} hidden={needsJoin}>
-            <Composer
-              commands={commands}
-              onRequestCommands={onRequestCommands}
-              mentionUsers={mentionUsers}
-              mentionMemberIds={mentionMemberIds}
-              disabled={
-                needsJoin ||
-                !isMember ||
-                isOffline ||
-                membershipLoading ||
-                composeDisabledReason !== undefined
-              }
-              onTyping={onTyping}
-              onSend={onSendReply}
-              translationChannelId={translationChannelId}
-              onUploadAttachment={onUploadAttachment}
-              placeholder={
-                composeDisabledReason ??
-                (isOffline ? t("offline.composeDisabled") : t("threads.compose"))
-              }
-              ariaLabel={t("threads.compose")}
-            />
-          </div>
+          <Composer
+            commands={commands}
+            onRequestCommands={onRequestCommands}
+            mentionUsers={mentionUsers}
+            mentionMemberIds={mentionMemberIds}
+            disabled={
+              !isMember || isOffline || membershipLoading || composeDisabledReason !== undefined
+            }
+            onTyping={onTyping}
+            onSend={onSendReply}
+            translationChannelId={translationChannelId}
+            onUploadAttachment={onUploadAttachment}
+            placeholder={
+              composeDisabledReason ??
+              (isOffline ? t("offline.composeDisabled") : t("threads.compose"))
+            }
+            ariaLabel={t("threads.compose")}
+            ariaDescribedBy={archivedSendNotice ? archivedNoticeId : undefined}
+          />
         </>
       ) : null}
     </>
@@ -754,44 +807,19 @@ export function ThreadPane({
 
   return (
     <div
+      id={id}
       ref={paneRef}
       role={isWidePane ? "complementary" : "dialog"}
       aria-modal={isWidePane ? undefined : true}
       aria-label={t("threads.title")}
       tabIndex={-1}
+      style={
+        widthPx !== undefined ? ({ "--thread-width": `${widthPx}px` } as CSSProperties) : undefined
+      }
       className={paneClassName}
       onKeyDown={handlePaneKeyDown}
     >
       {paneContent}
     </div>
-  );
-}
-
-function ThreadJoinPrompt({
-  archived,
-  reason,
-  pending,
-  disabled,
-  onJoin,
-}: {
-  archived: boolean;
-  /** 投稿権限がないときの理由。出すと、返信を促す文の代わりになる。 */
-  reason?: string;
-  pending: boolean;
-  disabled: boolean;
-  onJoin?: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <JoinPrompt
-      description={reason ?? t("threads.joinToReply")}
-      // アーカイブ済みの再Openは投稿権限が要るので、権限がないときはボタンを出さない。
-      actionLabel={
-        reason && archived ? undefined : archived ? t("threads.reopenAndJoin") : t("threads.join")
-      }
-      onAction={onJoin}
-      pending={pending}
-      disabled={disabled}
-    />
   );
 }

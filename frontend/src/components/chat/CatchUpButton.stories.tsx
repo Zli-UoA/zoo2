@@ -1,6 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 
+import { expect, screen } from "storybook/test";
+
+import { storyCollections } from "../../../.storybook/fixtures";
 import { CatchUpButton } from "./CatchUpButton";
 
 const states = [
@@ -48,5 +51,24 @@ export const Unread: Story = {
 export const AllRead: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/channel-read-states", () => HttpResponse.json([]))] },
+  },
+};
+
+/** ミュートしたチャンネルの未読は、バッジの件数に含めない。 */
+export const MutedExcluded: Story = {
+  parameters: {
+    collections: {
+      ...storyCollections,
+      channelNotificationSettings: [
+        { user_id: "user-alice", channel_id: "one", notification_level: "mute" },
+        { user_id: "user-alice", channel_id: "two", notification_level: "all" },
+      ],
+    },
+    msw: { handlers: [http.get("*/api/channel-read-states", () => HttpResponse.json(states))] },
+  },
+  play: async () => {
+    await expect(
+      await screen.findByRole("link", { name: "未読キャッチアップ 1 件" }),
+    ).toBeVisible();
   },
 };

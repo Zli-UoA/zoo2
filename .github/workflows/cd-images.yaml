@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      # Unchanged PR components are aliased to the main commit that latest points to.
+      # Release versions are read from the production packages.
       packages: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -44,6 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -62,6 +63,7 @@ jobs:
     needs: [runner, plan]
     if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    environment: ${{ github.event_name == 'pull_request' && 'preview-images' || 'production-images' }}
     permissions:
       contents: read
       packages: write
@@ -74,36 +76,42 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Validate production registry credentials
+        if: github.event_name != 'pull_request'
+        env:
+          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
+          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
+        run: |
+          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
+             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
+            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
+            exit 1
+          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ github.event_name == 'pull_request' && github.actor || vars.GHCR_PRODUCTION_USER || github.actor }}
+          password: ${{ github.event_name == 'pull_request' && secrets.GITHUB_TOKEN || secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
       # Immutable tags are never rewritten; a rerun for the same commit reuses what was already published.
       - name: Check existing immutable tags
         id: existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE: ghcr.io/zli-uoa/zoo2-${{ matrix.component }}
+          IMAGE: ghcr.io/zli-uoa/zoo2-${{ github.event_name == 'pull_request' && 'preview-' || '' }}${{ matrix.component }}
           TAG: ${{ fromJSON(needs.plan.outputs.tags)[matrix.component] }}
-          PREVIEW_TAG: ${{ matrix.component == 'frontend' && github.event_name != 'pull_request' && format('preview-{0}', needs.plan.outputs.sha) || '' }}
         run: |
           # A missing tag reports "not found"; a package that does not exist yet may be refused instead.
           exists() {
-            local out
+            local out package="${1%:*}"
             if out=$(docker buildx imagetools inspect "$1" 2>&1); then echo true
             elif grep -qi 'not found' <<<"$out"; then echo false
-            elif gh api "orgs/Zli-UoA/packages/container/${IMAGE##*/}" --silent 2>&1 | grep -q 'HTTP 404'; then echo false
+            elif gh api "orgs/Zli-UoA/packages/container/${package##*/}" --silent 2>&1 | grep -q 'HTTP 404'; then echo false
             else echo "$out" >&2; return 1
             fi
           }
           image=$(exists "$IMAGE:$TAG")
-          preview=false
-          if [ -n "$PREVIEW_TAG" ]; then preview=$(exists "$IMAGE:$PREVIEW_TAG"); fi
           [ "$image" = false ] || echo "::notice::$IMAGE:$TAG already exists; not rebuilding"
-          [ "$preview" = false ] || echo "::notice::$IMAGE:$PREVIEW_TAG already exists; not rebuilding"
           echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "preview=$preview" >> "$GITHUB_OUTPUT"
       - name: Validate production OIDC configuration
         if: matrix.component == 'frontend' && github.event_name != 'pull_request' && steps.existing.outputs.image == 'false'
         env:
@@ -158,7 +166,7 @@ jobs:
           context: .
           file: infra/Dockerfile-${{ matrix.component }}-deploy
           push: ${{ github.event_name != 'pull_request' }}
-          outputs: ${{ github.event_name == 'pull_request' && format('type=image,name=ghcr.io/zli-uoa/zoo2-{0},push-by-digest=true,name-canonical=true,push=true', matrix.component) || '' }}
+          outputs: ${{ github.event_name == 'pull_request' && format('type=image,name=ghcr.io/zli-uoa/zoo2-preview-{0},push-by-digest=true,name-canonical=true,push=true', matrix.component) || '' }}
           platforms: linux/amd64
           tags: ${{ github.event_name != 'pull_request' && format('ghcr.io/zli-uoa/zoo2-{0}:{1}', matrix.component, fromJSON(needs.plan.outputs.tags)[matrix.component]) || '' }}
           labels: |
@@ -193,8 +201,40 @@ jobs:
           path: ${{ runner.temp }}/digests/${{ matrix.component }}
           retention-days: 1
           if-no-files-found: error
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check Preview baseline
+        if: matrix.component == 'frontend' && github.event_name != 'pull_request'
+        id: preview-existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/zli-uoa/zoo2-preview-frontend:preview-${{ needs.plan.outputs.sha }}
+        run: |
+          if out=$(docker buildx imagetools inspect "$IMAGE" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif grep -qi "not found" <<<"$out" ||
+            gh api orgs/Zli-UoA/packages/container/zoo2-preview-frontend --silent 2>&1 | grep -q "HTTP 404"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+      - name: Copy Preview baseline
+        if: matrix.component != 'frontend' && github.event_name != 'pull_request'
+        env:
+          COMPONENT: ${{ matrix.component }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          target="ghcr.io/zli-uoa/zoo2-preview-$COMPONENT:$SHA"
+          if ! docker buildx imagetools inspect "$target" >/dev/null 2>&1; then
+            docker buildx imagetools create --prefer-index=false -t "$target" "ghcr.io/zli-uoa/zoo2-$COMPONENT:$SHA"
+          fi
       - name: Build and publish shared preview frontend
-        if: steps.existing.outputs.preview == 'false' && matrix.component == 'frontend' && github.event_name != 'pull_request'
+        if: steps.preview-existing.outputs.exists == 'false' && matrix.component == 'frontend' && github.event_name != 'pull_request'
         id: preview
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -202,7 +242,7 @@ jobs:
           file: infra/Dockerfile-frontend-deploy
           push: true
           platforms: linux/amd64
-          tags: ghcr.io/zli-uoa/zoo2-frontend:preview-${{ needs.plan.outputs.sha }}
+          tags: ghcr.io/zli-uoa/zoo2-preview-frontend:preview-${{ needs.plan.outputs.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/Zli-UoA/zoo2
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
@@ -218,14 +258,13 @@ jobs:
             VITE_OIDC_SCOPE=
             VITE_OIDC_RESOURCE=
             VITE_OIDC_POST_LOGOUT_REDIRECT_URI=
-  # Promote all components together, only after every build succeeded, so aliases never mix commits.
-  # The shared release tag goes on last, migrate last of all: zoo2-infra's ResourceSet deploys all
-  # images at the newest release tag it sees on migrate, so the others must already carry it.
+  # Publish only the selected components. Flux waits for matching backend and
+  # migrate release tags before applying the migration and then the application.
   promote:
     needs: [plan, build]
-    # The release tags Flux follows are written only by runs of main.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
+    runs-on: zli-kubecamp-no-docker
+    environment: production-images
     permissions:
       contents: read
       packages: write
@@ -234,63 +273,40 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      # Registry-only imagetools uses the bundled CLI; no builder or daemon.
+      - name: Validate production registry credentials
+        if: github.event_name != 'pull_request'
+        env:
+          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
+          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
+        run: |
+          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
+             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
+            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
+            exit 1
+          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_PRODUCTION_USER || github.actor }}
+          password: ${{ secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Promote current main images
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           IMAGE_SHA: ${{ needs.plan.outputs.sha }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
-          RELEASE: ${{ needs.plan.outputs.release }}
         with:
           script: |
             const {promotionAliases, releaseTag} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
-            const {data} = await github.rest.repos.getBranch({...context.repo, branch: 'main'});
             const sha = process.env.IMAGE_SHA;
-            // Take the commit and release tag from the run itself, not from anything a plan step could have rewritten.
             if (context.ref !== 'refs/heads/main' || sha !== context.sha) throw new Error(`Refusing to promote ${sha} from ${context.ref}`);
-            if (process.env.RELEASE !== releaseTag(context.runNumber)) throw new Error(`Unexpected release tag: ${process.env.RELEASE}`);
+            const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
             if (data.commit.sha !== sha) {
-              core.notice('Newer main exists; keeping immutable tags without promoting aliases');
+              core.notice("Newer main exists; keeping immutable tags without promoting aliases");
               return;
             }
             const selected = JSON.parse(process.env.MATRIX).include.map(({component}) => component);
-            const aliases = promotionAliases(selected, sha, process.env.RELEASE);
-            // Tags cannot move atomically across packages; roll back on failure so aliases do not stay mixed.
-            // Only a missing alias (first promotion, or a new release tag) may lack a previous digest; any
-            // other failure stops before promoting. A release tag left on frontend or backend by a failed
-            // run is never deployed, because migrate, tagged last, does not carry it.
-            const previous = [];
-            for (const [image, alias] of aliases) {
-              const {exitCode, stdout, stderr} = await exec.getExecOutput('docker', ['buildx', 'imagetools', 'inspect', `${image}:${alias}`, '--format', '{{json .Manifest}}'], {ignoreReturnCode: true, silent: true});
-              if (exitCode === 0) previous.push(JSON.parse(stdout).digest);
-              else if (/not found/i.test(stderr)) previous.push(null);
-              else throw new Error(`Cannot inspect ${image}:${alias} before promotion: ${stderr.trim()}`);
-            }
-            let done = 0;
-            try {
-              for (const [image, alias, source] of aliases) {
-                await exec.exec('docker', ['buildx', 'imagetools', 'create', '-t', `${image}:${alias}`, `${image}:${source}`]);
-                done++;
-              }
-            } catch (error) {
-              // Attempt every restore, then report the promotion failure together with any restore failures.
-              const failed = [];
-              for (let i = done - 1; i >= 0; i--) {
-                const [image, alias] = aliases[i];
-                if (!previous[i]) { core.warning(`${image}:${alias} did not exist before promotion; left on the new commit`); continue; }
-                try {
-                  await exec.exec('docker', ['buildx', 'imagetools', 'create', '-t', `${image}:${alias}`, `${image}@${previous[i]}`]);
-                } catch (restoreError) {
-                  failed.push(`${image}:${alias} (${restoreError.message})`);
-                }
-              }
-              if (failed.length) core.error(`Rollback failed; aliases are mixed: ${failed.join(', ')}`);
-              throw error;
+            for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber))) {
+              await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, `${image}:${source}`]);
             }
   # Give every PR component the same pr-<number>-<SHA> tag, which the site1 preview ResourceSet pulls.
   # Tags appear only after every build succeeded, and migrate last: the ResourceSet runs the migration as
@@ -344,7 +360,7 @@ jobs:
             }
             const aliases = Object.fromEntries(JSON.parse(process.env.ALIASES).map(({component, source}) => [component, source]));
             for (const component of ['frontend', 'backend', 'sfu-bridge', 'zoobot', 'migrate']) {
-              const image = `ghcr.io/zli-uoa/zoo2-${component}`;
+              const image = `ghcr.io/zli-uoa/zoo2-preview-${component}`;
               const target = `${image}:${tag}`;
               // Immutable tags are never rewritten; a rerun keeps what was already published.
               const {exitCode, stderr} = await exec.getExecOutput('docker', ['buildx', 'imagetools', 'inspect', target], {ignoreReturnCode: true, silent: true});

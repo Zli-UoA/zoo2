@@ -43,4 +43,15 @@ class ThreadJoinTest {
         assertEquals("e2ee.sendNeedsUnlock", sendFailureKey("root", Exception("e2ee.sendNeedsUnlock"), true))
         assertEquals("common.writeError", sendFailureKey("root", Exception("e2ee.sendNeedsUnlock"), false))
     }
+
+    @Test
+    fun aReplyFromANonMemberOfThePublicChannelAsksToJoinTheChannel() {
+        val needsChannel = ApiException(403, buildJsonObject { put("error", "x"); put("code", "CHANNEL_JOIN_REQUIRED") })
+        assertTrue(needsChannel.requiresChannelJoin)
+        assertFalse(needsChannel.requiresThreadJoin)
+        for (encrypted in listOf(false, true)) {
+            assertEquals("threads.joinChannelToReply", sendFailureKey("root", needsChannel, encrypted))
+            assertEquals("common.writeError", sendFailureKey(null, needsChannel, encrypted))
+        }
+    }
 }
