@@ -25,6 +25,16 @@ struct Person: Codable, Identifiable, Hashable, Sendable {
 }
 
 extension Person {
+    /// zoobot のような標準 App は、同梱アセットを相対パス（/icons/icon-192.png）の avatar_url で持つ。
+    /// 接続先のサーバーを補って https の URL にする（Web は同じオリジンから読む）。それ以外は変えない。
+    func resolved(relativeTo server: String) -> Self {
+        guard let avatar_url, avatar_url.hasPrefix("/"), !avatar_url.hasPrefix("//"),
+              let absolute = DisplayEmoji.assetURL(avatar_url, relativeTo: server) else { return self }
+        var result = self
+        result.avatar_url = absolute.absoluteString
+        return result
+    }
+
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
