@@ -24,9 +24,12 @@ export function validateConfig(config) {
     if (!/^[a-z0-9-]+$/.test(source.key ?? '') || keys.has(source.key)) throw new Error(`pr-images: invalid source key ${source.key}`);
     keys.add(source.key);
     for (const field of ['label', 'workflow', 'artifact']) if (typeof source[field] !== 'string' || !source[field]) throw new Error(`pr-images: ${source.key}.${field} is required`);
-    if (!Array.isArray(source.paths) || !source.paths.length || source.paths.some(p => typeof p !== 'string' || !p.endsWith('/') || p.startsWith('/') || p.split('/').includes('..'))) {
-      throw new Error(`pr-images: ${source.key}.paths must be relative directories ending in /`);
+    // 空文字は成果物の zip の直下（actions/upload-artifact が共通の親ディレクトリを取り除いた結果）を指す。
+    if (!Array.isArray(source.paths) || !source.paths.length || source.paths.some(p => typeof p !== 'string' || (p !== '' && !p.endsWith('/')) || p.startsWith('/') || p.split('/').includes('..'))) {
+      throw new Error(`pr-images: ${source.key}.paths must be relative directories ending in / (or "" for the artifact root)`);
     }
+    // PR の実行が呼び出し側の workflow（pr-ci.yaml の CI など）に属するとき、main の比較元を別の workflow ファイルから探す。
+    if (source.baselineWorkflow !== undefined && !/^[\w.-]+\.ya?ml$/.test(source.baselineWorkflow)) throw new Error(`pr-images: ${source.key}.baselineWorkflow must be a workflow file name`);
   }
   return config;
 }
@@ -83,7 +86,7 @@ const IMAGE_NAME = new RegExp(`^(?:${SEGMENT}/){0,4}${SEGMENT}\\.png$`);
 // 成果物の中のパスを、source.paths からの相対名にする。対象外や、URL・Markdown に使えない名前は null。
 export function imageName(path, source) {
   const prefix = source.paths.find(p => path.startsWith(p));
-  if (!prefix) return null;
+  if (prefix === undefined) return null;
   const name = path.slice(prefix.length);
   return IMAGE_NAME.test(name) && !name.split('/').some(s => s === '.' || s === '..') ? name : null;
 }
@@ -143,7 +146,7 @@ export function renderSection({source, diff, plan, urls, run, baseline, artifact
   const removed = diff.removedUnknown ? '未判定' : String(diff.removed.length);
   const counts = `変更 ${diff.changed.length}・追加 ${diff.added.length}・削除 ${removed}・変更なし ${diff.unchanged}`;
   lines.push(baseline
-    ? `${from}を、main の [${run.name} #${baseline.run_number}](${baseline.html_url}) と比べました。${counts}。`
+    ? `${from}を、main の [${baseline.name ?? run.name} #${baseline.run_number}](${baseline.html_url}) と比べました。${counts}。`
     : `${from}を貼ります。main の比較元の成果物が見つからないため、すべてを追加として扱いました。${counts}。`);
   if (diff.removedUnknown) {
     lines.push('', `この実行は成功していない（\`${run.conclusion}\`）ため、撮影が途中で止まった可能性があります。判定したのは撮影できた画像だけで、削除は判定していません。`);
@@ -300,7 +303,7 @@ async function download(github, repo, artifact) {
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
-  const {data} = await github.rest.actions.listWorkflowRuns({...repo, workflow_id: run.workflow_id, branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created});
+  const {data} = await github.rest.actions.listWorkflowRuns({...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id, branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created});
   for (const candidate of data.workflow_runs) {
     const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
     if (artifact) return {run: candidate, artifact};

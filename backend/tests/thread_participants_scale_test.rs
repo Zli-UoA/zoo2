@@ -8,7 +8,7 @@
 //! deactivated, still a channel member) ones. Bound: no Seq Scan on users/thread_participants/
 //! channel_user, `thread_participants` rows <= P, `users` and `channel_user` rows <= joined (not
 //! left), sort input <= L, logical blocks <= BLOCKS_PER_KEY*joined + 2P + 64.
-//! The reply gate SQL (`reply_participation_sql`, run on every thread reply) and the `tracked`-only
+//! The mention auto-join batch UPSERT SQL (`mention_auto_join_sql`) and the `tracked`-only
 //! SQL (`thread_tracked_sql`, the answer without the list) are measured too:
 //! no Seq Scan, `thread_participants` rows <= 2, `users` not read, logical blocks <= 64.
 //! Each plan is written to `SCALE_PLAN_DIR` before the bounds are checked, so a failing plan survives.
@@ -18,10 +18,8 @@
 //! cannot `SHOW data_directory`) it is `null`.
 use backend::{
     config::Config,
-    routes::{
-        messages::reply_participation_sql,
-        threads::{participants_sql, thread_tracked_sql},
-    },
+    notifications::mention_auto_join_sql,
+    routes::threads::{participants_sql, thread_tracked_sql},
 };
 #[path = "support/spread.rs"]
 mod spread;
@@ -176,7 +174,12 @@ fn work(case: &Case, mode: &str, plan: &Value) -> Value {
 /// Work of the reply gate SQL: a fixed number of primary-key probes, whatever P or the totals.
 fn gate_work(name: &str, plan: &Value) -> Value {
     let mut relations = std::collections::BTreeMap::<String, f64>::new();
+    let mut sort_input = 0_f64;
     walk(&plan["Plan"], &mut |node| {
+        if node["Node Type"] == "Sort" {
+            sort_input += node["Actual Rows"].as_f64().unwrap_or(0.)
+                * node["Actual Loops"].as_f64().unwrap_or(1.);
+        }
         if let Some(table) = node["Relation Name"].as_str() {
             let loops = node["Actual Loops"].as_f64().unwrap_or(0.);
             let n = (node["Actual Rows"].as_f64().unwrap_or(0.)
@@ -204,7 +207,9 @@ fn gate_work(name: &str, plan: &Value) -> Value {
     let blocks = plan["Plan"]["Shared Hit Blocks"].as_u64().unwrap_or(0)
         + plan["Plan"]["Shared Read Blocks"].as_u64().unwrap_or(0);
     assert!(blocks <= 64, "{name}: {blocks} logical blocks > 64");
-    json!({"relations":relations,"sort_input":0,"logical_blocks":blocks})
+    // ソートがあっても、入力は個別メンションの人数（このテストでは 1 人）に収まる。
+    assert!(sort_input <= 2., "{name}: sort input {sort_input} > 2");
+    json!({"relations":relations,"sort_input":sort_input,"logical_blocks":blocks})
 }
 
 /// Writes a plan before its bounds are checked, so the plan of a failing case stays available.
@@ -372,40 +377,53 @@ async fn participants_sql_does_not_scan_users() -> anyhow::Result<()> {
             .batch_execute("DEALLOCATE ALL; RESET plan_cache_mode")
             .await?;
 
-        // Reply gate for a user who is not in the thread (the owner): `tracked` must come from
-        // one index entry of this thread, not a scan that skips other threads' rows.
-        let gate = reply_participation_sql();
-        let custom = gate
+        // Mention auto-join UPSERT for 1 user (the owner): runs in a rolled-back transaction so the
+        // fixture stays unchanged, and must probe only the primary key without scanning other threads.
+        let mention_join = mention_auto_join_sql();
+        let mention_users = serde_json::json!([&owner]).to_string();
+        let custom = mention_join
             .replace("$1", &quoted(&case.thread))
-            .replace("$2", &quoted(&owner));
+            .replace("$2", &quoted(&mention_users));
+        client.batch_execute("BEGIN").await?;
         let raw = client
             .simple_query(&format!(
                 "EXPLAIN(ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) {custom}"
             ))
             .await?;
+        client.batch_execute("ROLLBACK").await?;
         let plan: Value = serde_json::from_str(rows(&raw)[0])?;
-        save_plan(&output, &format!("{}-gate_custom.json", case.name), &plan)?;
+        save_plan(
+            &output,
+            &format!("{}-mention_join_custom.json", case.name),
+            &plan,
+        )?;
         metrics.insert(
-            format!("{}/gate_custom", case.name),
-            gate_work(&format!("{}/gate_custom", case.name), &plan[0]),
+            format!("{}/mention_join_custom", case.name),
+            gate_work(&format!("{}/mention_join_custom", case.name), &plan[0]),
         );
         client
             .batch_execute(&format!(
-                "PREPARE gate(text,text) AS {gate}; SET plan_cache_mode=force_generic_plan"
+                "PREPARE mention_join(text,text) AS {mention_join}; SET plan_cache_mode=force_generic_plan"
             ))
             .await?;
+        client.batch_execute("BEGIN").await?;
         let raw = client
             .simple_query(&format!(
-                "EXPLAIN(ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) EXECUTE gate({},{})",
+                "EXPLAIN(ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) EXECUTE mention_join({},{})",
                 quoted(&case.thread),
-                quoted(&owner)
+                quoted(&mention_users)
             ))
             .await?;
+        client.batch_execute("ROLLBACK").await?;
         let plan: Value = serde_json::from_str(rows(&raw)[0])?;
-        save_plan(&output, &format!("{}-gate_generic.json", case.name), &plan)?;
+        save_plan(
+            &output,
+            &format!("{}-mention_join_generic.json", case.name),
+            &plan,
+        )?;
         metrics.insert(
-            format!("{}/gate_generic", case.name),
-            gate_work(&format!("{}/gate_generic", case.name), &plan[0]),
+            format!("{}/mention_join_generic", case.name),
+            gate_work(&format!("{}/mention_join_generic", case.name), &plan[0]),
         );
         client
             .batch_execute("DEALLOCATE ALL; RESET plan_cache_mode")

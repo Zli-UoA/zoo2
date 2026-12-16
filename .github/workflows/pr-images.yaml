@@ -7,6 +7,9 @@ on:
     # .github/pr-images.json の sources[].workflow と同じ一覧にする（pr-images.test.mjs が検査する）。
     workflows:
       - "CI Android"
+      - "iOSビルド環境の検証"
+      # Web は pr-ci.yaml（name: CI）が ci-frontend.yaml を呼ぶ。main の比較元は ci-frontend.yaml の push（baselineWorkflow）。
+      - "CI"
     types: [completed]
   pull_request_target:
     types: [closed]

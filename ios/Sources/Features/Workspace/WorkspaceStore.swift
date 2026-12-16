@@ -1146,6 +1146,11 @@ final class WorkspaceStore {
         channelPath = [.channel(channel.id), .thread(channelID: channel.id, parentID: parentID, focusComposer: false)]
     }
 
+    /// 投稿・検索結果に埋め込まれた作者の avatar_url は、標準 App（zoobot）の同梱アイコンだと相対パスなので、
+    /// 接続先のサーバーを補う（共有ユーザー一覧は NativeChatClient が補う）。
+    func resolvedAuthor(_ person: Person?) -> Person? { person?.resolved(relativeTo: client.serverURL) }
+    func avatarURL(_ raw: String?) -> URL? { DisplayEmoji.assetURL(raw, relativeTo: client.serverURL) }
+
     func resolveAuthors(in messages: [Message]) async {
         // 一覧 API に含まれない bot も、個別 API の閲覧権限を確認して補完する。
         // 投稿に含まれる作者情報（display_data.author）で足りる人は取得しない。

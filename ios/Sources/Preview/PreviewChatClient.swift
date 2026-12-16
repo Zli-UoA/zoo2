@@ -902,9 +902,10 @@ final class PreviewChatClient: ChatClient {
                                             reactions: [])
         return [ChannelNotice(id: Self.channelNoticeID, user_id: currentUser.id, actor_id: colleague.id,
                               channel_id: Self.channelID, message_id: message?.id ?? Self.messageID, notification_type: kind,
-                              created_at: "2026-11-18T09:00:00Z", is_read: readNotices.contains(Self.channelNoticeID), display: display)]
+                              created_at: Date(timeIntervalSinceNow: -86_400).ISO8601Format(), is_read: readNotices.contains(Self.channelNoticeID), display: display)]
     }
 
+    // 通知の時刻は「1日前」「2日前」と相対表示されるので、撮影日が変わっても同じ表示になるよう、今を基準にする。
     func observeInbox(receive: @MainActor ([ChannelNotice]?) -> Void) async throws {
         while !Task.isCancelled {
             receive(try await channelNoticeSnapshot())
@@ -922,7 +923,7 @@ final class PreviewChatClient: ChatClient {
         let follow = FederatedNotice(id: Self.followNoticeID, actor_id: "https://example.invalid/users/hana",
                                      display_name: "はな", avatar: nil, kind: "follow_request", activity_id: "follow-1",
                                      post_id: nil, content: testsRefresh ? "通知の取得：\(inboxRefreshCount)回目" : nil,
-                                     created_at: "2026-11-17T09:00:00Z",
+                                     created_at: Date(timeIntervalSinceNow: -172_800).ISO8601Format(),
                                      is_read: read, pending: followPending, reaction: nil)
         let older: [FederatedNotice] = testsRefresh && ProcessInfo.processInfo.arguments.contains("--uitesting-long-inbox") ? (1...30).map { index in
             FederatedNotice(id: "older-\(index)", actor_id: "https://example.invalid/users/hana",

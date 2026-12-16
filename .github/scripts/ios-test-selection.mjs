@@ -40,7 +40,8 @@ export const isIosCaptureInput = pathMatcher([
 ]);
 
 export function selectIos(eventName, changes) {
-  if (!usesSelectiveTests(eventName) || !changes?.length) return { check: true, capture: true };
+  // main への push も、差分を取れたときは同じ選別にする。比較元の撮影が不要な実行で macOS を使わない。
+  if (!(usesSelectiveTests(eventName) || eventName === 'push') || !changes?.length) return { check: true, capture: true };
   return {
     check: changes.some(({ path }) => isIosToolInput(path)),
     capture: changes.some(({ path }) => isIosCaptureInput(path)),

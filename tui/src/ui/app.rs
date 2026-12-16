@@ -4048,24 +4048,39 @@ impl App {
 
     /// サイドバーでは選択中のチャンネル、それ以外では開いているチャンネルを対象にする。
     fn join_or_leave(&mut self, join: bool) {
-        let thread_id = match self.focus {
-            Focus::Thread => self.thread.as_ref().map(|thread| thread.root_id.clone()),
+        let thread_target = match self.focus {
+            Focus::Thread => self
+                .thread
+                .as_ref()
+                .map(|thread| (self.current.clone(), thread.root_id.clone())),
             Focus::Sidebar => match self.sidebar_items().get(self.sidebar_index) {
-                Some(SidebarItem::Thread { id, .. }) => Some(id.clone()),
+                Some(SidebarItem::Thread { channel_id, id, .. }) => {
+                    Some((Some(channel_id.clone()), id.clone()))
+                }
                 _ => None,
             },
             _ => None,
         };
-        if let Some(id) = thread_id {
+        if let Some((channel_id, id)) = thread_target {
             if self.wait_for_link(&id) {
                 return;
             }
+            let archived = channel_id
+                .as_deref()
+                .is_some_and(|ch| self.thread_is_archived(ch, &id));
             let api = self.api.clone();
             let tx = self.app_tx.clone();
             self.spawn_api("スレッドの参加・退出", async move {
                 if join {
+                    let reopened = if archived {
+                        // アーカイブ済みスレッドへの参加は先に再Openしてから参加する。
+                        api.unarchive_thread(&id).await?;
+                        Some(id.clone())
+                    } else {
+                        None
+                    };
                     api.join_thread(&id).await?;
-                    let _ = tx.send(AppEvent::ThreadsChanged { reopened: None });
+                    let _ = tx.send(AppEvent::ThreadsChanged { reopened });
                 } else {
                     api.leave_thread(&id).await?;
                     let _ = tx.send(AppEvent::ThreadLeft(id));
