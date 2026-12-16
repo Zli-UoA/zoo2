@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SectionProps } from "../console/AppConsole";
+import type { LimeScope } from "../../../../../sdk/src/lime";
+
+import { ApiError } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
 import { Button } from "../../ui/button";
 import {
@@ -22,6 +25,13 @@ type Version = {
   published: boolean;
 };
 
+type ReviewManifest = {
+  scopes: LimeScope[];
+  origins: string[];
+  sha256: string;
+  bytes: number;
+};
+
 export function LimeVersions({
   detail,
   client,
@@ -39,6 +49,11 @@ export function LimeVersions({
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [preview, setPreview] = useState<Version>();
+  const [review, setReview] = useState<{
+    version: string;
+    manifest?: ReviewManifest;
+    failed?: boolean;
+  }>();
   const base = apiPath`/api/lime/${appId}/versions`;
 
   useEffect(() => {
@@ -58,6 +73,25 @@ export function LimeVersions({
       );
     return () => controller.abort();
   }, [base, client, after, revision]);
+
+  useEffect(() => {
+    if (!preview) return;
+    const controller = new AbortController();
+    const version = preview.id;
+    void client
+      .get<ReviewManifest>(apiPath`/api/lime/${appId}/versions/${version}/manifest`, {
+        signal: controller.signal,
+      })
+      .then(
+        (manifest) => {
+          if (!controller.signal.aborted) setReview({ version, manifest });
+        },
+        () => {
+          if (!controller.signal.aborted) setReview({ version, failed: true });
+        },
+      );
+    return () => controller.abort();
+  }, [appId, client, preview]);
 
   async function perform(action: () => Promise<void>) {
     setBusy(true);
@@ -81,9 +115,12 @@ export function LimeVersions({
       await client.request(apiPath`/api/lime/${appId}/versions/${version}/${operation}`, {
         method: "POST",
       });
+      setPreview(undefined);
       refresh();
     });
   }
+
+  const activeReview = review?.version === preview?.id ? review : undefined;
 
   return (
     <SettingsSection title="LIME">
@@ -133,7 +170,14 @@ export function LimeVersions({
               {version.published ? t("lime.published") : t(`lime.status.${version.status}`)}
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" disabled={busy} onClick={() => setPreview(version)}>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setReview(undefined);
+                  setPreview(version);
+                }}
+              >
                 {t("lime.preview")}
               </Button>
               {version.status === "draft" && (
@@ -147,9 +191,6 @@ export function LimeVersions({
               )}
               {isAdmin && version.status === "pending" && (
                 <>
-                  <Button disabled={busy || readOnly} onClick={() => change(version.id, "approve")}>
-                    {t("lime.approve")}
-                  </Button>
                   <Button
                     variant="outline"
                     disabled={busy || readOnly}
@@ -167,7 +208,15 @@ export function LimeVersions({
                     disabled={busy || readOnly}
                     onClick={() =>
                       void perform(async () => {
-                        await client.request(apiPath`/api/lime/${appId}/stop`, { method: "POST" });
+                        try {
+                          await client.request(apiPath`/api/lime/${appId}/stop`, {
+                            method: "POST",
+                            body: { version_id: version.id },
+                          });
+                        } catch (failure) {
+                          if (failure instanceof ApiError && failure.status === 409) refresh();
+                          throw failure;
+                        }
                         refresh();
                       })
                     }
@@ -200,7 +249,61 @@ export function LimeVersions({
               <DialogTitle>{preview.label}</DialogTitle>
               <DialogDescription>{t("lime.preview")}</DialogDescription>
             </DialogHeader>
+            {activeReview?.manifest ? (
+              <dl className="space-y-2 break-words">
+                <div>
+                  <dt className="font-medium">{t("apps.permissions")}</dt>
+                  <dd>
+                    {activeReview.manifest.scopes.length ? (
+                      <ul className="list-inside list-disc">
+                        {activeReview.manifest.scopes.map((scope) => (
+                          <li key={scope}>{t(`lime.scopes.${scope}`)}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      t("lime.none")
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">{t("lime.origins")}</dt>
+                  <dd>
+                    {activeReview.manifest.origins.length ? (
+                      <ul className="list-inside list-disc">
+                        {activeReview.manifest.origins.map((origin) => (
+                          <li key={origin}>{origin}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      t("lime.none")
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">SHA-256</dt>
+                  <dd>
+                    <code>{activeReview.manifest.sha256}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">{t("lime.bytes")}</dt>
+                  <dd>{activeReview.manifest.bytes.toLocaleString()} B</dd>
+                </div>
+              </dl>
+            ) : activeReview?.failed ? (
+              <p role="alert">{t("apps.actionError")}</p>
+            ) : (
+              <p role="status">{t("apps.loading")}</p>
+            )}
             <LimeHome appId={appId} previewVersion={preview.id} />
+            {isAdmin && preview.status === "pending" && (
+              <Button
+                disabled={busy || readOnly || !activeReview?.manifest}
+                onClick={() => change(preview.id, "approve")}
+              >
+                {t("lime.approve")}
+              </Button>
+            )}
           </DialogContent>
         </Dialog>
       )}

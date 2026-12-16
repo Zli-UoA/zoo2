@@ -32,6 +32,14 @@ const meta = {
     a11y: { test: "error" },
     msw: {
       handlers: [
+        http.get("*/api/lime/checklist/versions/v2/manifest", () =>
+          HttpResponse.json({
+            scopes: ["network"],
+            origins: ["https://example.org"],
+            sha256: "a".repeat(64),
+            bytes: 128,
+          }),
+        ),
         http.get("*/api/lime/checklist/versions", () =>
           HttpResponse.json({
             items: [
@@ -50,8 +58,12 @@ type Story = StoryObj<typeof meta>;
 
 export const Review: Story = {
   play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "承認" })).toBeVisible();
-    await expect(screen.getByRole("button", { name: "公開を停止" })).toBeVisible();
+    await expect(await screen.findByRole("button", { name: "公開を停止" })).toBeVisible();
+    await expect(screen.queryByRole("button", { name: "承認" })).not.toBeInTheDocument();
+    await userEvent.click((await screen.findAllByRole("button", { name: "プレビュー" }))[0]!);
+    await expect(await screen.findByText("https://example.org")).toBeVisible();
+    await expect(screen.getByText("確認済みの外部サービスと通信する")).toBeVisible();
+    await expect(screen.getByRole("button", { name: "承認" })).toBeEnabled();
   }),
 };
 export const Preview: Story = {

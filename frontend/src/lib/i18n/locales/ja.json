@@ -2723,6 +2723,9 @@
     }
   },
   "lime": {
+    "origins": "通信先",
+    "none": "なし",
+    "bytes": "バンドルのサイズ",
     "openMobile": "Android / iOS アプリで開く",
     "launchQr": "ミニアプリの起動 QR コード",
     "chooseChannel": "投稿先のチャンネルを選択",

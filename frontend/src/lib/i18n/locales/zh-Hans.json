@@ -2723,6 +2723,9 @@
     }
   },
   "lime": {
+    "origins": "通信源",
+    "none": "无",
+    "bytes": "包大小",
     "openMobile": "在 Android / iOS 应用中打开",
     "launchQr": "打开小程序的二维码",
     "chooseChannel": "选择频道",

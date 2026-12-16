@@ -2723,6 +2723,9 @@
     }
   },
   "lime": {
+    "origins": "Network origins",
+    "none": "None",
+    "bytes": "Bundle size",
     "openMobile": "Open in the Android or iOS app",
     "launchQr": "QR code to open the mini app",
     "chooseChannel": "Choose a channel",

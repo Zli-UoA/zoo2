@@ -2723,6 +2723,9 @@
     }
   },
   "lime": {
+    "origins": "통신 대상",
+    "none": "없음",
+    "bytes": "묶음 크기",
     "openMobile": "Android / iOS 응용프로그람에서 열기",
     "launchQr": "미니앱 실행 QR 코드",
     "chooseChannel": "통로를 선택하십시오",

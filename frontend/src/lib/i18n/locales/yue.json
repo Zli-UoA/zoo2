@@ -2723,6 +2723,9 @@
     }
   },
   "lime": {
+    "origins": "通訊來源",
+    "none": "冇",
+    "bytes": "套件大小",
     "openMobile": "喺 Android / iOS 應用程式開啟",
     "launchQr": "開啟小程式嘅 QR Code",
     "chooseChannel": "揀一個頻道",

@@ -549,7 +549,10 @@ function UserAppsDialog({
                         </Button>
                       ),
                     )}
-                  {homeAppId && app.manifest.events?.includes("home.opened") ? (
+                  {homeAppId &&
+                  app.manifest.events?.some(
+                    (event) => event === "home.opened" || event === "app_home_opened",
+                  ) ? (
                     <Button variant="ghost" disabled={busy} onClick={() => void invoke("home")}>
                       {t("apps.openHome")}
                     </Button>
