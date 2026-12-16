@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 
+import zoo.android.SelfDmPendingId
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.AnimatedContent
@@ -1026,7 +1027,8 @@ internal fun ColumnScope.ChannelPage(
     var collapsedSections by collapsedState
     val themeTopicFolderState = LocalThemeTopicFolderState.current
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
-    val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
+    // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
+    val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
     val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
     fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
