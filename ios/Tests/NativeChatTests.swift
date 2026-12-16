@@ -824,6 +824,19 @@ struct NativeChatTests {
 
     }
 
+    @Test("公開チャンネルの非メンバーの返信の403は、チャンネル参加の案内にする")
+    func channelJoinRequiredDecision() throws {
+        let body = try JSONEncoder().encode(["code": "CHANNEL_JOIN_REQUIRED", "error": "Join the channel before replying to this thread"])
+        let response = try #require(HTTPURLResponse(url: URL(string: "https://api.test.invalid")!, statusCode: 403,
+                                                   httpVersion: nil, headerFields: nil))
+        do {
+            try HTTPTransport.check(body, response)
+            Issue.record("チャンネル参加不足を判定しませんでした。")
+        } catch ZooError.channelJoinRequired {
+            #expect(ZooError.channelJoinRequired.localizedDescription == "スレッドに返信するには、先にチャンネルに参加してください。")
+        }
+    }
+
     @Test("暗号化・アーカイブ済みチャンネルには平文を送らない", arguments: [true, false])
     func readOnlyChannels(encrypted: Bool) async throws {
         let harness = try ChatHarness()

@@ -18,10 +18,23 @@ struct ConversationView: View {
     @State private var navigationContentWidth: CGFloat?
     @State private var showingThreadDetails = false
     @State private var overlayPresented = false
+    @State private var threadStore: ThreadDetailsStore?
+    @State private var threadActionError: String?
+    @State private var threadActionApplied = false
+    @State private var threadActionPartial = false
+    /// 開いた時点で、親投稿の返信数が 0 と確定していたか（確定していなければ nil）。
+    @State private var threadWasEmptyOnOpen: Bool?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
         return nil
+    }
+
+    /// 開いているスレッドの最新の返信の作成日時。過去の返信を読み込んでも変わらず、新着で進む。
+    private var latestThreadReplyAt: String? {
+        guard let parentID else { return nil }
+        return store.messages.lazy.filter { $0.parent_id == parentID }.map(\.created_at).max()
     }
 
     private var isVisible: Bool { workspace.path.last == route }
@@ -138,6 +151,27 @@ struct ConversationView: View {
             }
             if let parentID {
                 ToolbarItem(placement: .topBarTrailing) {
+                    if let threadStore, let headerAction = threadStore.headerAction {
+                        Button(headerAction.title) {
+                            composerFocused = false
+                            Task {
+                                await threadStore.change(headerAction.action, joinAfterReopen: headerAction.joinsAfterReopen)
+                                // 再Openだけ成功して参加に失敗した場合も、状態を読み直したうえで理由を示す。
+                                if let message = threadStore.error {
+                                    threadActionApplied = threadStore.lastChangeApplied
+                                    threadActionPartial = threadStore.partiallyReopened
+                                    threadActionError = message
+                                }
+                            }
+                        }
+                        .disabled(threadStore.loading || threadStore.pending != nil)
+                        .accessibilityIdentifier(headerAction.identifier)
+                    } else if threadStore?.isArchived == true {
+                        Text("アーカイブ済み").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("thread-archived-label")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu("スレッドの操作", systemImage: "ellipsis") {
                         Button("参加状況と参加者", systemImage: "person.2") {
                             composerFocused = false
@@ -164,10 +198,54 @@ struct ConversationView: View {
             VStack(spacing: 0) {
                 // アプリの一時の返信（あなただけに表示）。前面の会話（チャンネルとスレッド）に、同じチャンネル宛てのものを出す。
                 if isVisible { AppEphemeralView(channelID: store.channel.id, workspace: workspace) }
+                if let notice = threadStore?.sendNotice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 6)
+                        .accessibilityIdentifier("thread-send-notice")
+                }
                 ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
             }
         }
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        // 返信の送信で自動参加・再Openされるため、開いたとき・前面に戻ったとき・返信が増えたとき・詳細を閉じたときに読み直す。
+        // 対象スレッドの返信数・チャンネルへの参加状態が変わったときだけ読む（無関係な投稿では取得しない）。
+        .task(id: "\(scenePhase == .active)|\(store.isPublicPreview)|\(showingThreadDetails)") {
+            guard let parentID, scenePhase == .active, !showingThreadDetails else { return }
+            if threadStore?.threadID != parentID {
+                threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace,
+                                                 includesParticipants: false)
+            }
+            threadStore?.resume()
+            if threadWasEmptyOnOpen == nil, store.message(id: parentID) != nil {
+                threadWasEmptyOnOpen = store.replyCount(to: parentID) == 0
+            }
+            await threadStore?.load()
+        }
+        .onDisappear { threadStore?.stop() }
+        // 参加状態が変わるのは、自分の送信（自動参加・再Open）のあと、と、他人の新着返信（個別メンションによる自動参加・
+        // アーカイブ済みの再Open）のとき。履歴の読み込みでは最新の返信が変わらないので、取得しない。
+        .onChange(of: store.sending.isEmpty) { _, idle in
+            guard idle, scenePhase == .active, !showingThreadDetails else { return }
+            threadStore?.requestReload()
+        }
+        // 親投稿が後から届く（リンクから開いた）場合も、届いた時点の返信数が 0 件かどうかを記録する。
+        .onChange(of: parentID.flatMap { store.message(id: $0) } != nil) { _, loaded in
+            guard loaded, threadWasEmptyOnOpen == nil, let parentID else { return }
+            threadWasEmptyOnOpen = store.replyCount(to: parentID) == 0
+        }
+        .onChange(of: latestThreadReplyAt) { old, new in
+            // 既存の返信の初回の読み込み（nil から日時へ）は取得済みなので省く。開いたときに返信が 0 件と確定していた
+            // スレッドへ届いた最初の返信は、読み直す。
+            guard new != nil, new != old, old != nil || threadWasEmptyOnOpen == true,
+                  scenePhase == .active, !showingThreadDetails else { return }
+            threadStore?.requestReload()
+        }
+        .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
+            get: { threadActionError != nil },
+            set: { if !$0 { threadActionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { threadActionError = nil }
+        } message: { Text(threadActionError ?? "") }
         .sheet(isPresented: $showingThreadDetails) {
             if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
         }
