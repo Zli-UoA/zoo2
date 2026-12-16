@@ -115,6 +115,28 @@ class IncomingShareTest {
     }
 
     @Config(sdk = [26])
+    @Test fun selfDmIsLabelledWithTheOwnNameAndOffersACreationRowUntilItExists() {
+        val users = mapOf("me" to obj("display_name" to "はる", "user_name" to "haru"))
+        val translate = { key: String -> if (key == "dms.selfName") "{{name}}（自分）" else key }
+        fun dms(channels: List<kotlinx.serialization.json.JsonObject>, row: Boolean) =
+            channelSections(channels, users, channels.map { obj("channel_id" to it.text("id"), "user_id" to "me") }, "me", "ja",
+                "https://zoo.example", translate = translate, includeSelfDmRow = row)
+                .first { it.kind == ChannelSectionKind.DirectMessages }.channels
+        // 作る前: サイドバーだけ、作成用の行を出す。
+        assertEquals(listOf(SelfDmPendingId), dms(emptyList(), true).map { it.id })
+        assertEquals("はる（自分）", dms(emptyList(), true).single().title)
+        assertTrue(dms(emptyList(), false).isEmpty())
+        // 作った後: 通常の DM の行になり、作成用の行は消える。
+        val self = obj("id" to "self", "channel_name" to "dm:me:me", "is_dm" to true)
+        val items = dms(listOf(self), true)
+        assertEquals(listOf("self"), items.map { it.id })
+        assertEquals("はる（自分）", items.single().title)
+        // 暗号化のセルフ DM だけでは、平文の作成用の行は消えない。
+        val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
+        assertEquals(listOf(SelfDmPendingId, "enc"), dms(listOf(encrypted), true).map { it.id })
+    }
+
+    @Config(sdk = [26])
     @Test fun shareDestinationsRecoverFromAnInterruptedCacheWrite() {
         val account = ShareAccount("https://zoo.example", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)

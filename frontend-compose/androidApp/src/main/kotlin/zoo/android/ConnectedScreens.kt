@@ -837,8 +837,16 @@ internal fun ConnectedScreens(
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) })
         state.overlay == "dm" -> AndroidScreen.Directory(session.t("android.dm.createTitle"), state.query,
-            users.filter { it.text("id") != session.config.userId && author(it).contains(state.query, ignoreCase = true) }
-                .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
+            users.filter {
+                // 自分自身（メモ用の DM）は、単独でだけ選べる。ほかの人を選んでいる間は候補にしない。
+                (it.text("id") != session.config.userId || state.dmTargets.all { id -> id == session.config.userId }) &&
+                    author(it).contains(state.query, ignoreCase = true)
+            }.map {
+                val self = it.text("id") == session.config.userId
+                SelectionItem(it.text("id"),
+                    if (self) session.t("dms.selfName", "name" to author(it)) else author(it),
+                    it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
+            },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
             AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
