@@ -1699,6 +1699,7 @@
     "encryptDm": "端到端加密",
     "encryptDmHelp": "只有参与者已验证的设备才能读取消息。加密之后无法取消。无法添加机器人（App）。",
     "undecryptable": {
+      "unlockLink": "打开加密设置",
       "keyMissing": "解密此消息的密钥尚未送达。",
       "locked": "在此设备上解锁加密后即可读取此消息。",
       "staleEpoch": "此消息是为之前的成员加密的，无法读取。",
