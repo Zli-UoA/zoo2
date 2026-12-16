@@ -1068,12 +1068,17 @@ describe("ChannelNotesScreen", () => {
     renderNotes({ onNavigateNote, api: makeMockApi({ listNotes }) });
     await waitFor(() => expect(screen.getByText("Deploy Runbook")).toBeTruthy());
 
-    // No active/deleted tabs: a single list of "📒 title" rows
+    // No active/deleted tabs: a single list of notebook-icon + title rows, like channel rows
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByRole("tabpanel")).toBeNull();
     const list = screen.getByRole("list", { name: "Notes" });
     const rows = Array.from(list.querySelectorAll("li > button"));
-    expect(rows.map((row) => row.textContent)).toEqual(["📒Deploy Runbook", "📒On-call Checklist"]);
+    expect(rows.map((row) => row.textContent)).toEqual(["Deploy Runbook", "On-call Checklist"]);
+    for (const item of rows) {
+      const icon = item.querySelector("svg.lucide-notebook-text");
+      expect(icon).not.toBeNull();
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    }
     // The notebook icon is decorative so the accessible name is the title only
     const row = screen.getByRole("button", { name: "On-call Checklist" });
     fireEvent.click(row);

@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, NotebookTextIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -1335,7 +1335,7 @@ export function ChannelNotesScreen({
               const summary = store.activeSummaries.get(id);
               return (
                 <li key={id}>
-                  {/* チャンネル一覧の行と同じ見た目で「📒 タイトル」と並べる。 */}
+                  {/* チャンネル一覧の行（`#` のアイコンとチャンネル名）と同じ見た目で、ノートのアイコンとタイトルを並べる。 */}
                   <button
                     ref={(el) => {
                       if (el) noteItemRefs.current.set(id, el);
@@ -1345,12 +1345,7 @@ export function ChannelNotesScreen({
                     className={cn(sidebarItemClassName(false, false), "w-full text-left")}
                     onClick={() => openNote(id)}
                   >
-                    <span
-                      aria-hidden="true"
-                      className="flex size-4 shrink-0 items-center justify-center leading-none"
-                    >
-                      📒
-                    </span>
+                    <NotebookTextIcon className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{summary?.title ?? id}</span>
                   </button>
                 </li>

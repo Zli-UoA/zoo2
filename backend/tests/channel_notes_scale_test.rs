@@ -869,12 +869,18 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
         let mut acquire_times = Vec::new();
         let mut statements_per_request = Vec::new();
         let mut db_ms_per_request = Vec::new();
-        let mut lock_wait_max = Vec::new();
-        let mut delete_exec_max = Vec::new();
+        // 各文の実行時間（ロック待ちを含む）。pg_stat_statements は要求ごとの値を持たないので、
+        // 回（同時数ぶんの削除要求）ごとの平均と最大を記録する。各文は 1 要求に 1 回だけ実行される。
+        let mut advisory_mean = Vec::new();
+        let mut advisory_max = Vec::new();
+        let mut delete_mean = Vec::new();
+        let mut delete_max = Vec::new();
         // 書き込みの認可は実行者のメンバーシップ行を FOR UPDATE する。同じ実行者の同時書き込みはここで待つ。
-        let mut membership_lock_max = Vec::new();
+        let mut membership_mean = Vec::new();
+        let mut membership_max = Vec::new();
         for _ in 0..30 {
-            // 接続待ち: API と同じプール (`toasty::Db`) から同じ同時数で接続を取り出す時間。
+            // 接続待ちの代替値: 削除要求の前に、API と同じプール (`toasty::Db`) から同じ同時数で
+            // 接続を取り出す時間。プールは toasty の内部にあり、削除要求の中の待ちは直接測れない。
             let mut tasks = tokio::task::JoinSet::new();
             for _ in 0..concurrency {
                 let mut db = db.clone();
@@ -907,7 +913,10 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
                 ));
             }
             client
-                .batch_execute("SELECT pg_stat_statements_reset()")
+                .batch_execute(
+                    // 同じインスタンスのほかの DB の統計は消さない。
+                    "SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)",
+                )
                 .await?;
             let mut tasks = tokio::task::JoinSet::new();
             for (id, version) in targets {
@@ -935,8 +944,11 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
                 .query_one(
                     &format!(
                         "SELECT COALESCE(sum(calls), 0)::float8, COALESCE(sum(total_exec_time), 0)::float8, \
+                           COALESCE(max(mean_exec_time) FILTER (WHERE query LIKE '%pg_advisory_xact_lock%'), 0)::float8, \
                            COALESCE(max(max_exec_time) FILTER (WHERE query LIKE '%pg_advisory_xact_lock%'), 0)::float8, \
+                           COALESCE(max(mean_exec_time) FILTER (WHERE query LIKE 'DELETE FROM channel_notes%'), 0)::float8, \
                            COALESCE(max(max_exec_time) FILTER (WHERE query LIKE 'DELETE FROM channel_notes%'), 0)::float8, \
+                           COALESCE(max(mean_exec_time) FILTER (WHERE query LIKE 'SELECT user_id FROM channel_user%FOR UPDATE'), 0)::float8, \
                            COALESCE(max(max_exec_time) FILTER (WHERE query LIKE 'SELECT user_id FROM channel_user%FOR UPDATE'), 0)::float8 \
                          FROM pg_stat_statements WHERE {stat_filter}"
                     ),
@@ -947,19 +959,25 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
             let total: f64 = row.get(1);
             statements_per_request.push(calls / concurrency as f64);
             db_ms_per_request.push(total / concurrency as f64);
-            lock_wait_max.push(row.get(2));
-            delete_exec_max.push(row.get(3));
-            membership_lock_max.push(row.get(4));
+            advisory_mean.push(row.get(2));
+            advisory_max.push(row.get(3));
+            delete_mean.push(row.get(4));
+            delete_max.push(row.get(5));
+            membership_mean.push(row.get(6));
+            membership_max.push(row.get(7));
         }
         let deadlocks_after = database_deadlocks(&client).await?;
         let summary = json!({
             "api": stats(api_times),
-            "connection_wait": stats(acquire_times),
-            "statements_per_request": stats(statements_per_request),
-            "db_exec_ms_per_request": stats(db_ms_per_request),
-            "advisory_lock_wait_max_ms": stats(lock_wait_max),
-            "membership_lock_wait_max_ms": stats(membership_lock_max),
-            "delete_statement_exec_max_ms": stats(delete_exec_max),
+            "pool_acquire_proxy": stats(acquire_times),
+            "statements_per_request_round_mean": stats(statements_per_request),
+            "db_exec_ms_per_request_round_mean": stats(db_ms_per_request),
+            "membership_lock_stmt_round_mean": stats(membership_mean),
+            "membership_lock_stmt_round_max": stats(membership_max),
+            "advisory_lock_stmt_round_mean": stats(advisory_mean),
+            "advisory_lock_stmt_round_max": stats(advisory_max),
+            "delete_stmt_round_mean": stats(delete_mean),
+            "delete_stmt_round_max": stats(delete_max),
             "deadlocks": deadlocks_after - deadlocks_before,
         });
         eprintln!("DELETE breakdown c={concurrency}: {summary}");

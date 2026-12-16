@@ -272,9 +272,11 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    // チャンネル一覧と同じ行の形で「📒 タイトル」を並べ、有効・削除済みのタブは出さない。
+    // チャンネル一覧と同じ行の形で、ノートのアイコンとタイトルを並べ、有効・削除済みのタブは出さない。
     const list = await canvas.findByRole("list", { name: "ノートの一覧" });
-    await expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(`📒${DEPLOY_TITLE}`);
+    const firstRow = within(list).getAllByRole("listitem")[0]!;
+    await expect(firstRow).toHaveTextContent(DEPLOY_TITLE);
+    await expect(firstRow.querySelector("svg.lucide-notebook-text")).not.toBeNull();
     await expect(canvas.queryByRole("tab")).not.toBeInTheDocument();
     await userEvent.click(await canvas.findByRole("button", { name: DEPLOY_TITLE }));
     await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();
