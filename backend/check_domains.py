@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 DOMAINS = {"core", "calls", "media", "notify", "apps", "zap", "federation", "slack"}
+# Updatable compatibility views share their base table's owner and DML budget.
+# Keep them out of the physical table inventory.
+WRITE_THROUGH_VIEWS = {"home_image_deletions": "home_image_deletion_queue"}
 WRITE = re.compile(
     r'\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
     r'\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(\w+)', re.I
@@ -35,13 +38,18 @@ def schema_tables(schema):
     return tables
 
 
+def sql_writes(text):
+    for op, relation in WRITE.findall(text.lower()):
+        yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
+
+
 def writes(path):
     # Resolve relative to the Rust source, including shared SQL for each caller.
     source = path.read_text()
-    yield from WRITE.findall(source.lower())
+    yield from sql_writes(source)
     for relative in INCLUDE_SQL.findall(source):
         sql = path.parent / relative
-        yield from WRITE.findall(sql.read_text().lower())
+        yield from sql_writes(sql.read_text())
 
 
 def source_domain(path):
@@ -77,6 +85,9 @@ def check():
     packages = {p["name"]: p for p in metadata["packages"]}
     schema = Path("../infra/db/schema.sql").read_text()
     tables = schema_tables(schema)
+    for view, target in WRITE_THROUGH_VIEWS.items():
+        if view in tables or target not in tables:
+            sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]
