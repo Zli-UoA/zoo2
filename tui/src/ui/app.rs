@@ -3814,6 +3814,8 @@ impl App {
 
     pub fn open_channel(&mut self, channel_id: String) {
         self.self_dm_pending = false;
+        // 利用者が明示的にチャンネルを開いたら、それ以前に要求した作成の応答では移動しない。
+        self.create_seq += 1;
         // 別チャンネルの、一覧にないスレッドを閲覧中は、一時の行（ピン留めの下を含む）が出ている。
         // チャンネルを開くとスレッドが閉じてその行が消え、添字がずれるので、カーソルは同じ行に残す。
         let selected = self.selected_sidebar_item();
@@ -6559,6 +6561,17 @@ mod tests {
             encrypted: false,
         });
         assert_eq!(app.current.as_deref(), Some("enc"));
+        // 作成済みのチャンネルを明示的に開いたあとも、それ以前の作成の応答では変えない。
+        app.create_self_dm(false);
+        let before = app.create_seq;
+        app.open_channel("memo".into());
+        app.on_app_event(AppEvent::Created {
+            seq: before,
+            channel_id: "stale2".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("memo"));
         // 待つ間に別のチャンネルを開いてから届いた応答でも、変えない。
         app.create_self_dm(false);
         let pending = app.create_seq;
