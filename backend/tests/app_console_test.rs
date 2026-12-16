@@ -510,3 +510,114 @@ async fn statement_timeouts_are_recognised_by_sqlstate_through_toasty_errors() -
     assert!(found, "SQLSTATE 57014 not found in {err:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn role_admin_manages_other_users_apps_in_every_state() -> anyhow::Result<()> {
+    let (app, owner, stranger, dev_admin) = setup().await?;
+    // A real `role_admin` user, not the fixed development administrator.
+    let (status, _) = req(
+        &app,
+        "PATCH",
+        &format!("/api/users/{stranger}/admin"),
+        dev_admin,
+        json!({"is_admin":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, me) = req(&app, "GET", "/api/users/me", &stranger, Value::Null).await;
+    assert_eq!(me["is_admin"], true, "{me}");
+    let manifest = json!({"scopes":["messages:read"],"events":["app.mentioned"],"transport":"http","event_url":"https://example.com/x"});
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Admin access","description":"d","manifest":manifest}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    for state in ["draft", "pending", "installed", "disabled"] {
+        match state {
+            "pending" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/submit"),
+                    &owner,
+                    json!({})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            "installed" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/install"),
+                    &stranger,
+                    json!({"revision":1})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            "disabled" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/disable"),
+                    &stranger,
+                    json!({})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            _ => {}
+        }
+        let (_, list) = req(&app, "GET", "/api/apps", &stranger, Value::Null).await;
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("{state}: not listed"));
+        assert_eq!(row["can_manage"], true, "{state}");
+        let (status, detail) = req(
+            &app,
+            "GET",
+            &format!("/api/apps/{id}"),
+            &stranger,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert_eq!(detail["can_manage"], true, "{state}: {detail}");
+        for tail in [
+            "records/versions",
+            "records/audit",
+            "records/credentials",
+            "deliveries",
+            "metrics",
+            "webhooks",
+        ] {
+            let (status, body) = req(
+                &app,
+                "GET",
+                &format!("/api/apps/{id}/{tail}"),
+                &stranger,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{state} {tail}: {body}");
+        }
+    }
+    // A member who is neither the developer nor an administrator is told so by the detail.
+    let (_, other) = setup().await.map(|(_, _, s, _)| ((), s))?;
+    let (status, detail) = req(&app, "GET", &format!("/api/apps/{id}"), &other, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["can_manage"], false, "{detail}");
+    Ok(())
+}

@@ -76,9 +76,9 @@ async fn detail(
     if app["status"] != "installed" && app["status"] != "disabled" {
         can_manage(&mut tx, &state, &actor, &id).await?;
     }
-    let manager = app["owner_id"] == actor.id
-        || crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, state.config.dev_auth_enabled)
-            .await?;
+    let manager = super::is_manager(&mut tx, &state, &actor, &app).await?;
+    // 画面は、起動時に取った管理者フラグではなく、この判定で管理画面を開く。
+    app["can_manage"] = json!(manager);
     if !manager && let Some(manifest) = app["manifest"].as_object_mut() {
         manifest.remove("event_url");
     }
@@ -657,10 +657,7 @@ async fn app_metrics(
         &[id.as_str()],
     )
     .await?;
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
-            .await?
-    {
+    if !super::is_manager(&mut tx, &s, &actor, &app).await? {
         return Err(AppError::Forbidden(
             "Only the developer or an administrator can view this app's metrics".into(),
         ));

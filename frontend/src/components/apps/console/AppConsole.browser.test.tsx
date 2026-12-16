@@ -799,6 +799,14 @@ describe("App console", () => {
     expect(dialog.textContent).toContain("リマインダーなど");
   });
 
+  it("opens the management screen from the server's can_manage even when the cached admin flag is stale", async () => {
+    api.admin = false;
+    current = { ...current, owner_id: "someone-else", can_manage: true };
+    open("basic");
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
+    expect(screen.queryByText("この App は閲覧のみです")).toBeNull();
+  });
+
   it("does not let anyone edit a standard app's configuration", async () => {
     api.admin = true;
     current = { ...current, owner_id: "bot", system_key: "zoobot" };

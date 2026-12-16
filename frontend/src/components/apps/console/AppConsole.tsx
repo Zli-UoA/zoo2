@@ -219,7 +219,8 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     );
   }
 
-  const canManage = detail.owner_id === currentUserId || isAdmin;
+  // The server decides; the cached admin flag can be stale right after a promotion.
+  const canManage = detail.can_manage ?? (detail.owner_id === currentUserId || isAdmin);
   // Zoo manages a standard app's configuration; administrators only approve, issue tokens and disable it.
   const standard = Boolean(detail.system_key);
   const sections = visibleSections(draft.manifest);
