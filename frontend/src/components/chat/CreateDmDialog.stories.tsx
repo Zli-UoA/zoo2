@@ -41,6 +41,8 @@ export const SelfNotes: Story = {
       expect(screen.getByRole("button", { name: /Alice.*削除|Alice.*外す/ })).toBeVisible(),
     );
     await expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    await expect(await screen.findByText(/ほかの人とは組み合わせられません/)).toBeVisible();
+    await expect(screen.getByRole("combobox")).toBeDisabled();
   }),
 };
 export const SearchEmpty: Story = {

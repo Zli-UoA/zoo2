@@ -978,6 +978,7 @@
     "selfName": "{{name}}（自己）",
     "selfNotes": "自己（備忘）",
     "selfOpenError": "無法開啟與自己的私訊，請再試一次。",
+    "selfOnlyHelp": "這是僅自己可見的備忘私訊，不能與其他人組合。要選擇其他人，請先取消選擇自己。",
     "selfNotesHint": "只有你自己看得到的私訊",
     "title": "私訊",
     "createTitle": "新增私訊",

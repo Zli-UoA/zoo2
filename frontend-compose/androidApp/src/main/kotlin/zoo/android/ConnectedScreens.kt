@@ -807,8 +807,14 @@ internal fun ConnectedScreens(
         (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val channelSections by remember(state, channels, usersById, memberships) {
-        derivedStateOf { state.channelSections(channels, usersById, memberships) }
+        derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
     }
+    // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
+    val conversationTitle = channel?.text("channel_name")?.let { name ->
+        if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
+            section.channels.firstOrNull { it.id == channelId }?.title
+        } ?: name else name
+    }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -956,7 +962,7 @@ internal fun ConnectedScreens(
               rowsById, encrypted, session::t)
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
           AndroidScreen.Thread(
-            channel.text("channel_name"),
+            conversationTitle,
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
@@ -972,7 +978,7 @@ internal fun ConnectedScreens(
         }
         channel != null && currentThread != null -> AndroidScreen.OpeningConversation(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
-        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
+        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),

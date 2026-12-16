@@ -135,6 +135,8 @@ class IncomingShareTest {
         // 暗号化のセルフ DM だけでは、平文の作成用の行は消えない。
         val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
         assertEquals(listOf(SelfDmPendingId, "enc"), dms(listOf(encrypted), true).map { it.id })
+        // 暗号化のほうは、名前でも区別できる。
+        assertEquals("はる（自分） · e2ee.badge", dms(listOf(encrypted), true).last().title)
     }
 
     @Config(sdk = [26])
