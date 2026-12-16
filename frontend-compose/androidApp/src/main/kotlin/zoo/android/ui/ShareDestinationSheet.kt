@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,7 +107,7 @@ internal fun ShareDestinationSheet(
             for (section in matches) {
                 item { Text(section.label, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), color = colors.secondary, fontSize = 13.sp) }
                 items(section.channels, key = { "channel-" + it.id }) {
-                    ShareTarget(it.title, if (it.direct) UiIcon.Person else UiIcon.Channels, colors, busy, it.handle) { select(it.id) }
+                    ShareTarget(it.title, if (it.direct) UiIcon.Person else UiIcon.Channels, colors, busy, it.handle, encrypted = it.direct && it.encrypted) { select(it.id) }
                 }
             }
             if (forwarding && sections.all { it.channels.isEmpty() }) {
@@ -118,14 +120,20 @@ internal fun ShareDestinationSheet(
 }
 
 @Composable
-private fun ShareTarget(label: String, icon: UiIcon, colors: AndroidColors, busy: Boolean, handle: String? = null, click: () -> Unit) {
+private fun ShareTarget(label: String, icon: UiIcon, colors: AndroidColors, busy: Boolean, handle: String? = null, encrypted: Boolean = false, click: () -> Unit) {
     val openDraftLabel = androidLabel("android.share.openDraft", "下書きを開く")
+    val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
     LabeledRow(label, handle?.takeIf { it != label }, colors,
-        Modifier.clickable(enabled = !busy, role = Role.Button, onClickLabel = openDraftLabel, onClick = click),
+        Modifier.clickable(enabled = !busy, role = Role.Button, onClickLabel = openDraftLabel, onClick = click)
+            .semantics { if (encrypted) stateDescription = encryptedLabel },
         leading = {
             Box(Modifier.size(32.dp).background(if (icon == UiIcon.Home) colors.headerLight else colors.inputSurface,
                 if (icon == UiIcon.Person) CircleShape else RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
                 UiGlyph(icon, colors.foreground, 17.dp)
             }
-        }) { UiGlyph(UiIcon.Next, colors.secondary, AndroidControlSize.inlineIcon) }
+        }) {
+        // 暗号化 DM の印は、名前に混ぜず別のアイコンで出す（平文の DM と見分けるため）。
+        if (encrypted) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, AndroidControlSize.inlineIcon)
+        UiGlyph(UiIcon.Next, colors.secondary, AndroidControlSize.inlineIcon)
+    }
 }

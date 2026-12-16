@@ -288,6 +288,31 @@ internal class ConnectedScreenState(
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
+    /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
+    private suspend fun openDm(selection: DmSelection) {
+        // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
+        val startedAt = app.env.path
+        val startedOverlay = overlay
+        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
+        val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
+            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
+            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
+            pendingDms[selection] = it
+        }
+        if (app.env.path != startedAt || overlay != startedOverlay) return
+        overlay = null
+        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+    }
+
+    /** サイドバーの「自分（メモ）」から、自分自身との DM を作って開く。 */
+    private fun openSelfDm() {
+        if (saving) return
+        request {
+            saving = true
+            try { openDm(DmSelection(setOf(app.config.userId), false)) } finally { saving = false }
+        }
+    }
+
     fun pendingDm(id: String?): Row? = pendingDms.values.firstOrNull { it.text("id") == id }
 
     fun clearSyncedDms(channels: List<Row>, memberships: List<Row>) {
@@ -1329,10 +1354,14 @@ internal class ConnectedScreenState(
         }))
     }
 
-    fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
+    /** [includeSelfDmRow] は、サイドバーの一覧だけで true にする（共有先では、作る前のセルフ DM を選べない）。 */
+    fun channelSections(
+        channels: List<Row>, users: Map<String, Row>, members: List<Row>, includeSelfDmRow: Boolean = false,
+    ): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
         return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
+            includeSelfDmRow = includeSelfDmRow,
             threads = { id ->
                 threads[id].orEmpty().map {
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
@@ -1747,7 +1776,7 @@ internal class ConnectedScreenState(
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
             is AndroidUiAction.Navigate -> navigateTab(action.page)
-            is AndroidUiAction.OpenChannel -> {
+            is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
                 platform.navigate("/channels/${action.id.encodeURLParameter()}")
                 // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
@@ -1884,8 +1913,10 @@ internal class ConnectedScreenState(
                 "add-member" -> if (channel != null) addMember(channel, action.id)
                 "browse" -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
                 "dm" -> {
+                    // 自分自身との DM（メモ用）は、ほかの人と組み合わせず、単独でだけ選べる。
                     if (action.id in dmTargets) dmTargets -= action.id
-                    else if (dmTargets.size < 9) dmTargets += action.id
+                    else if (action.id == app.config.userId) dmTargets = setOf(action.id)
+                    else if (dmTargets.size < 9) dmTargets = dmTargets - app.config.userId + action.id
                 }
                 else -> Unit
             }
@@ -1899,15 +1930,7 @@ internal class ConnectedScreenState(
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> request {
                     saving = true
                     try {
-                        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
-                        val selection = DmSelection(dmTargets, encryptedDm)
-                        val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
-                            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
-                            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
-                            pendingDms[selection] = it
-                        }
-                        overlay = null
-                        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+                        openDm(DmSelection(dmTargets, encryptedDm))
                     } finally { saving = false }
                 }
                 action.id == "channel-private" -> {

@@ -807,8 +807,21 @@ internal fun ConnectedScreens(
         (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val channelSections by remember(state, channels, usersById, memberships) {
-        derivedStateOf { state.channelSections(channels, usersById, memberships) }
+        derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
     }
+    // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
+    // 作成直後で一覧にまだ届いていないセルフ DM も、一覧と同じ表示名にする。
+    fun selfDmFallbackTitle(name: String): String? {
+        val me = session.config.userId
+        if (name != "dm:$me:$me" && name != "edm:$me:$me") return null
+        val myName = usersById[me]?.let(::author)?.takeIf { it.isNotBlank() }
+        return myName?.let { session.t("dms.selfName", "name" to it) } ?: session.t("dms.selfNotes")
+    }
+    val conversationTitle = channel?.text("channel_name")?.let { name ->
+        if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
+            section.channels.firstOrNull { it.id == channelId }?.title
+        } ?: selfDmFallbackTitle(name) ?: name else name
+    }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -837,8 +850,16 @@ internal fun ConnectedScreens(
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) })
         state.overlay == "dm" -> AndroidScreen.Directory(session.t("android.dm.createTitle"), state.query,
-            users.filter { it.text("id") != session.config.userId && author(it).contains(state.query, ignoreCase = true) }
-                .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
+            users.filter {
+                // 自分自身（メモ用の DM）は、単独でだけ選べる。ほかの人を選んでいる間は候補にしない。
+                (it.text("id") != session.config.userId || state.dmTargets.all { id -> id == session.config.userId }) &&
+                    author(it).contains(state.query, ignoreCase = true)
+            }.map {
+                val self = it.text("id") == session.config.userId
+                SelectionItem(it.text("id"),
+                    if (self) session.t("dms.selfName", "name" to author(it)) else author(it),
+                    it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
+            },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
             AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
@@ -948,7 +969,7 @@ internal fun ConnectedScreens(
               rowsById, encrypted, session::t)
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
           AndroidScreen.Thread(
-            channel.text("channel_name"),
+            conversationTitle,
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
@@ -956,6 +977,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
+            lockedTitle = channel.flag("is_dm") && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
@@ -964,10 +986,11 @@ internal fun ConnectedScreens(
         }
         channel != null && currentThread != null -> AndroidScreen.OpeningConversation(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
-        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
+        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+            lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
