@@ -61,6 +61,16 @@ struct PDFPreviewTests {
         }
     }
 
+    @Test("ページ移動は範囲に収め、描画側の移動を呼ぶ")
+    func pageNavigationStaysInRange() throws {
+        let pages = PDFPageState(count: 3)
+        var jumped: [Int] = []
+        pages.jump = { jumped.append($0) }
+        pages.go(to: 0); pages.go(to: 9); pages.go(by: 1)
+        #expect(jumped == [1, 3, 2])
+        #expect(pages.clamped(-4) == 1 && pages.clamped(2) == 2 && pages.clamped(4) == 3)
+    }
+
     @Test("破損ファイルとパスワード付きPDFを区別する", arguments: [false, true])
     func unreadableDocument(locked: Bool) async throws {
         let harness = try ChatHarness()
