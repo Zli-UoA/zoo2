@@ -30,6 +30,8 @@ import {
   ZOOM_RESET,
   type ZoomState,
   panBy,
+  containSize,
+  clampPan,
   sliderToZoom,
   zoomAt,
   zoomIn,
@@ -565,7 +567,12 @@ export class AndroidVideo {
     // 画面共有を先に、自分のカメラを最後に並べる
     wanted.sort((a, b) => Number(b.screen) - Number(a.screen) || Number(a.self) - Number(b.self));
     const shown = full ? 1 : wanted.length;
-    const columns = shown <= 1 ? 1 : shown <= 4 ? 2 : 3;
+    // 自分のタイルは左右に 48px のボタン（全画面・カメラ切り替え）を持つので、1 枚の幅が足りないときは列を減らす
+    const fit =
+      stage.clientWidth > 0
+        ? Math.max(1, Math.floor((stage.clientWidth + 8) / (2 * TARGET_PX + 4 + 8)))
+        : 3;
+    const columns = Math.min(shown <= 1 ? 1 : shown <= 4 ? 2 : 3, fit);
     const rows = Math.max(1, Math.ceil(shown / columns));
     stage.style.gap = full ? "0" : "8px";
     stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
@@ -651,9 +658,27 @@ export class AndroidVideo {
     this.render();
   }
 
+  /** タイルの大きさと、映像の表示寸法（画面共有は contain で余白が出る）。 */
+  private metrics(tile: Tile) {
+    const width = tile.root.clientWidth;
+    const height = tile.root.clientHeight;
+    const contain = tile.video.style.objectFit === "contain";
+    const content = contain
+      ? containSize(width, height, tile.video.videoWidth, tile.video.videoHeight)
+      : { width, height };
+    return { width, height, content };
+  }
+
+  /** ボタン・スライダーで倍率を変える。タイルの中心の下にある映像を動かさない。 */
+  private zoomTo(tile: Tile, zoom: number) {
+    const m = this.metrics(tile);
+    this.applyZoom(tile, zoomAt(tile.zoom, zoom, m.width, m.height, 0, 0, m.content));
+  }
+
   /** 拡大・パンをかける。パンはタイルの今の大きさで、はみ出さない範囲に収める。 */
   private applyZoom(tile: Tile, state: ZoomState) {
-    const next = zoomAt(state, state.zoom, tile.root.clientWidth, tile.root.clientHeight);
+    const m = this.metrics(tile);
+    const next = clampPan(state, m.width, m.height, m.content);
     tile.zoom = next;
     tile.layer.style.transform =
       next.zoom === 1 ? "none" : `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
@@ -680,11 +705,11 @@ export class AndroidVideo {
       const current = () => (this.fullscreenKey ? this.tiles.get(this.fullscreenKey) : undefined);
       const minus = iconButton(ZOOM_OUT_ICON, this.labels.zoomOut, false, () => {
         const t = current();
-        if (t) this.applyZoom(t, { ...t.zoom, zoom: zoomOut(t.zoom.zoom) });
+        if (t) this.zoomTo(t, zoomOut(t.zoom.zoom));
       });
       const plus = iconButton(ZOOM_IN_ICON, this.labels.zoomIn, false, () => {
         const t = current();
-        if (t) this.applyZoom(t, { ...t.zoom, zoom: zoomIn(t.zoom.zoom) });
+        if (t) this.zoomTo(t, zoomIn(t.zoom.zoom));
       });
       const slider = document.createElement("input");
       slider.type = "range";
@@ -700,8 +725,7 @@ export class AndroidVideo {
       });
       slider.addEventListener("input", () => {
         const t = current();
-        if (t)
-          this.applyZoom(t, { ...t.zoom, zoom: sliderToZoom(Number(slider.value) / SLIDER_STEPS) });
+        if (t) this.zoomTo(t, sliderToZoom(Number(slider.value) / SLIDER_STEPS));
       });
       root.append(minus, slider, plus);
       // ボタンの上のタップ・ドラッグを、映像のパン・ダブルタップに渡さない
@@ -737,7 +761,13 @@ export class AndroidVideo {
     const active = () => this.fullscreenKey === key;
     const center = () => {
       const r = tile.root.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      return {
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+        w: r.width,
+        h: r.height,
+        content: this.metrics(tile).content,
+      };
     };
     tile.root.addEventListener("pointerdown", (e) => {
       if (!active()) return;
@@ -766,13 +796,14 @@ export class AndroidVideo {
             c.h,
             prevMid.x - c.x,
             prevMid.y - c.y,
+            c.content,
           );
-        next = panBy(next, mid.x - prevMid.x, mid.y - prevMid.y, c.w, c.h);
+        next = panBy(next, mid.x - prevMid.x, mid.y - prevMid.y, c.w, c.h, c.content);
         this.applyZoom(tile, next);
       } else {
         this.applyZoom(
           tile,
-          panBy(tile.zoom, e.clientX - before.x, e.clientY - before.y, c.w, c.h),
+          panBy(tile.zoom, e.clientX - before.x, e.clientY - before.y, c.w, c.h, c.content),
         );
       }
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });

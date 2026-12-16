@@ -4,6 +4,7 @@ import {
   MIN_ZOOM,
   ZOOM_RESET,
   clampPan,
+  containSize,
   clampZoom,
   panBy,
   sliderToZoom,
@@ -81,5 +82,37 @@ describe("映像のパン", () => {
       x: 0,
       y: 0,
     });
+  });
+});
+
+describe("映像の表示寸法（contain の余白を含めない）", () => {
+  it("縦横比を保ってタイルに収めた大きさを求める", () => {
+    expect(containSize(800, 360, 4, 3)).toEqual({ width: 480, height: 360 });
+    expect(containSize(400, 400, 16, 9)).toEqual({ width: 400, height: 225 });
+    // 映像の大きさが分からないうちはタイルと同じ
+    expect(containSize(400, 200, 0, 0)).toEqual({ width: 400, height: 200 });
+  });
+
+  it("パンの上限は拡大した映像とタイルの差で決め、端までパンしても映像が画面外に出ない", () => {
+    const content = containSize(800, 360, 4, 3); // 480×360
+    const edge = clampPan({ zoom: 8, x: 99999, y: 0 }, 800, 360, content);
+    // 映像の幅は 3840。タイルを覆う範囲は ±(3840 − 800) / 2 = ±1520
+    expect(edge.x).toBe(1520);
+    // 余白を含めた大きさで数えると ±2800 まで動いてしまう（映像が見えなくなる）
+    expect(clampPan({ zoom: 8, x: 99999, y: 0 }, 800, 360).x).toBe(2800);
+  });
+
+  it("映像がタイルより小さい間は動かせない", () => {
+    expect(clampPan({ zoom: 1, x: 50, y: 50 }, 800, 360, { width: 480, height: 360 })).toEqual({
+      zoom: 1,
+      x: 0,
+      y: 0,
+    });
+  });
+
+  it("パンしたあとに倍率を変えても、中央にある内容が動かない", () => {
+    // 200% で 100px パンした状態から 250% にすると、中央の内容は 125px の位置に来る
+    const next = zoomAt({ zoom: 2, x: 100, y: 0 }, 2.5, 800, 360);
+    expect(next).toEqual({ zoom: 2.5, x: 125, y: 0 });
   });
 });
