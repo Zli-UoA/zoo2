@@ -74,26 +74,28 @@ class EncryptedChatCaptureTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
+        val dictionary = readAndroidDictionary(activity, "ja")
+        fun t(key: String) = translateDictionary(dictionary, "ja", key, emptyMap())
         val dmScreen = AndroidScreen.Directory(
-            "新しい DM",
+            t("dms.createTitle"),
             "",
             listOf(zoo.android.ui.SelectionItem("bob", "Bob", "bob", isUserName = true, selected = true)),
-            "開始",
+            t("dms.create"),
             true,
             true,
         )
         activity.setContent {
             AndroidScreens(dmScreen, dark = false, foreground = true, dispatch = {}, photo = { _, _ -> })
             EncryptDmConfirmDialog(
-                title = "この DM を暗号化しますか？",
-                description = "暗号化すると、次のようになります。",
+                title = t("e2ee.convert.titleDm"),
+                description = t("e2ee.convert.description"),
                 points = listOf(
-                    "これからのメッセージと添付は、メンバーの検証済みの端末だけが読めます。",
-                    "これまでのメッセージは暗号化されず、「ここから暗号化されています」の区切りより前に平文のまま残ります。編集できなくなります（削除はできます）。",
-                    "暗号化はあとから解除できません。",
+                    t("e2ee.convert.points.future"),
+                    t("e2ee.convert.points.earlier"),
+                    t("e2ee.convert.points.irreversible"),
                 ),
-                confirmLabel = "暗号化する",
-                cancelLabel = "取消",
+                confirmLabel = t("e2ee.convert.confirm"),
+                cancelLabel = t("common.cancelShort"),
                 onDismiss = {},
                 onConfirm = {},
             )
