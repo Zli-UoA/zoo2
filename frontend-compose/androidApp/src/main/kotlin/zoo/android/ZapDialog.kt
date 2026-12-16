@@ -1,18 +1,14 @@
 package zoo.android
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +48,7 @@ import zoo.android.ui.AndroidControlSize
 import zoo.android.ui.AndroidShell
 import zoo.android.ui.LabeledRow
 import zoo.android.ui.PageHeader
+import zoo.android.ui.PageHeaderPalette
 import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
 
@@ -70,8 +67,7 @@ internal fun ZapDialog(
     shareChannels: List<Pair<String, String>> = emptyList(),
     close: () -> Unit,
 ) {
-    var catalog by remember { mutableStateOf<List<Row>?>(null) }
-    var next by remember { mutableStateOf("") }
+    var catalog by remember { mutableStateOf<ZapCatalogPage?>(null) }
     var after by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf<Row?>(null) }
     var screen by remember { mutableStateOf<Row?>(null) }
@@ -94,9 +90,7 @@ internal fun ZapDialog(
         try {
             val suffix = if (after.isEmpty()) "" else "?after=${after.encodeURLPathPart()}"
             val data = api.request("/api/zap$suffix") as JsonObject
-            val rows = data.array("items").rows()
-            catalog = if (after.isEmpty()) rows else (catalog.orEmpty() + rows).distinctBy { it.text("id") }
-            next = data.text("next")
+            catalog = ZapCatalogPage.from(data, previous = catalog.takeIf { after.isNotEmpty() })
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
@@ -218,10 +212,10 @@ internal fun ZapDialog(
                     if (catalog == null && !catalogFailed && !failed) item {
                         ZapStatus(colors, androidLabel("apps.loading", "読み込み中…"))
                     }
-                    if (catalog?.isEmpty() == true) item {
+                    if (catalog?.isEmpty == true) item {
                         ZapStatus(colors, androidLabel("apps.ui.empty", "該当するAppはありません。"))
                     }
-                    items(catalog.orEmpty(), key = { it.text("id") }) { row ->
+                    items(catalog?.items.orEmpty(), key = { it.text("id") }) { row ->
                         LabeledRow(
                             row.text("name"), row.text("description").ifBlank { null }, colors,
                             modifier = Modifier.clickable(enabled = !busy, role = Role.Button) {
@@ -234,16 +228,15 @@ internal fun ZapDialog(
                             trailing = { UiGlyph(UiIcon.Next, colors.secondary) },
                         )
                     }
-                    if (next.isNotBlank()) item {
-                        ZapStatus(colors, null, androidLabel("zap.more", "さらに表示")) { after = next }
+                    catalog?.next?.let { cursor ->
+                        item { ZapStatus(colors, null, androidLabel("zap.more", "さらに表示")) { after = cursor } }
                     }
                 }
             } else {
-                PageHeader(app.text("name"), colors, description = runtimeControls.title.ifBlank { null }, onBack = ::back) {
-                    runtimeControls.barColor?.let { color ->
-                        Box(Modifier.size(AndroidControlSize.inlineIcon).background(color, CircleShape))
-                    }
-                    UiIconButton(UiIcon.Close, androidLabel("apps.close", "閉じる"), colors.foreground, ::closeApp)
+                val palette = runtimeControls.barColor?.let(::PageHeaderPalette)
+                PageHeader(app.text("name"), colors, description = runtimeControls.title.ifBlank { null },
+                    onBack = ::back, palette = palette) {
+                    UiIconButton(UiIcon.Close, androidLabel("apps.close", "閉じる"), palette?.foreground ?: colors.foreground, ::closeApp)
                 }
                 val document = screen
                 val bundle = document?.get("package") as? Row
@@ -289,6 +282,17 @@ internal fun ZapDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+internal data class ZapCatalogPage(val items: List<Row>, val next: String?) {
+    val isEmpty: Boolean get() = items.isEmpty() && next == null
+
+    companion object {
+        fun from(response: Row, previous: ZapCatalogPage? = null): ZapCatalogPage {
+            val items = (previous?.items.orEmpty() + response.array("items").rows()).distinctBy { it.text("id") }
+            return ZapCatalogPage(items, response.text("next").takeIf(String::isNotBlank))
         }
     }
 }
