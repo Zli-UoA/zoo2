@@ -628,7 +628,10 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Thread -> {
                 PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
                     Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),

@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.Locale
@@ -360,7 +362,8 @@ internal fun PageHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-            Column(Modifier.weight(1f)) {
+            val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+            Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
                 Text(title, color = colors.foreground, fontSize = if (onOpen == null) 20.sp else 16.sp,
                     fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (!description.isNullOrEmpty()) {
