@@ -258,13 +258,11 @@ class E2eeSetup(
                     null
                 } ?: return@withLock 0
             var imported = 0
-            var after: String? = null
-            do {
-                val page = api.backupKeys(version, after)
-                val rows = (page["sessions"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            // 不正なページ（sessions の欠落、next の型違い、循環）は例外で止め、取り込み済みにしない（ロックも離す）。
+            readBackupPages(version, { after -> api.backupKeys(version, after) }) { page ->
+                val rows = page.mapNotNull { it as? JsonObject }
                 imported += withContext(io) { store.importBackupRows(rows) }
-                after = (page["next"] as? JsonPrimitive)?.contentOrNull
-            } while (after != null)
+            }
             withContext(io) { store.backupImported(version) }
             imported
         }
