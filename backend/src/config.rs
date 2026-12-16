@@ -308,8 +308,21 @@ impl SlackConfig {
 /// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
 pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
 
-fn parse_web_origin(raw: &str) -> Option<String> {
-    let url = reqwest::Url::parse(raw).ok()?;
+const INVALID_WEB_ORIGIN: &str =
+    "ZOO_WEB_BASE_URL must be an HTTPS origin without credentials, a path, a query, or a fragment";
+
+fn parse_web_origin(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let (scheme, authority) = raw.split_once("://").ok_or(INVALID_WEB_ORIGIN)?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.trim_end_matches('/').contains('/')
+        || authority.contains('\\')
+    {
+        return Err(INVALID_WEB_ORIGIN);
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| INVALID_WEB_ORIGIN)?;
     (url.scheme() == "https"
         && url.has_host()
         && url.username().is_empty()
@@ -317,22 +330,54 @@ fn parse_web_origin(raw: &str) -> Option<String> {
         && url.path() == "/"
         && url.query().is_none()
         && url.fragment().is_none())
-    .then(|| url.origin().ascii_serialization())
+    .then(|| Some(url.origin().ascii_serialization()))
+    .ok_or(INVALID_WEB_ORIGIN)
+}
+
+fn configured_web_origin() -> Option<String> {
+    let result = match env::var("ZOO_WEB_BASE_URL") {
+        Ok(value) => parse_web_origin(Some(&value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(INVALID_WEB_ORIGIN),
+    };
+    match result {
+        Ok(origin) => origin,
+        Err(error) => {
+            tracing::warn!("{error}; using the API origin for ZAP sharing");
+            None
+        }
+    }
 }
 
 #[test]
 fn zap_web_origin_requires_a_public_https_origin() {
     assert_eq!(
-        parse_web_origin("https://web.example.org:8443/").as_deref(),
+        parse_web_origin(Some("https://web.example.org:8443/"))
+            .unwrap()
+            .as_deref(),
         Some("https://web.example.org:8443")
     );
     for url in [
         "http://web.example.org",
         "https://user@web.example.org",
         "https://web.example.org/zap",
+        "https://web.example.org/zap/..",
+        "https://web.example.org\\zap\\..",
         "https://web.example.org/?next=other",
+        "not a URL",
     ] {
-        assert!(parse_web_origin(url).is_none(), "{url}");
+        assert_eq!(
+            parse_web_origin(Some(url)),
+            Err(INVALID_WEB_ORIGIN),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn zap_web_origin_may_be_unset_or_blank() {
+    for raw in [None, Some(""), Some(" \t ")] {
+        assert_eq!(parse_web_origin(raw), Ok(None));
     }
 }
 
@@ -569,10 +614,7 @@ impl Config {
             dev_auth_enabled,
             environment,
             cors_allowed_origins,
-            web_origin: env::var("ZOO_WEB_BASE_URL")
-                .ok()
-                .as_deref()
-                .and_then(parse_web_origin),
+            web_origin: configured_web_origin(),
             webrtc_ice_servers_json,
             sip_encryption_key: env::var("SIP_ENCRYPTION_KEY")
                 .ok()

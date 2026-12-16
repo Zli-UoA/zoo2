@@ -43,7 +43,7 @@ node sdk/pack-zap.mjs examples/zap-api-tester/manifest.json examples/zap-api-tes
 
 ## Bridge
 
-Web と API を別オリジンで運用する場合は、バックエンドの `ZOO_WEB_BASE_URL` に公開 Web の HTTPS オリジンを設定する。Android と iOS はバンドル取得時の `web_origin` を使って共有リンクと QR コードを作る。未設定時は同一オリジン構成として、端末に設定された接続先を使う。Web の起動ボタンから端末へ遷移するときは、端末が接続中の API オリジンと一致することを確認する。本番・Preview での設定は `Zli-UoA/zoo2-infra` の Deployment で管理する。
+Web と API を別オリジンで運用する場合は、バックエンドの `ZOO_WEB_BASE_URL` に公開 Web の HTTPS オリジンを設定する。Android と iOS はバンドル取得時の `web_origin` を使って共有リンクと QR コードを作る。未設定時は同一オリジン構成として、端末に設定された接続先を使う。パス付き URL などの無効な設定値は起動時に警告し、同じ既定の接続先を使う。Web の起動ボタンから端末へ遷移するときは、端末が接続中の API オリジンと一致することを確認する。本番・Preview での設定は `Zli-UoA/zoo2-infra` の Deployment で管理する。
 
 `window.zap` の [TypeScript 型](../sdk/src/zap.ts) を SDK が提供する。各操作は Promise を返し、`on` は購読解除関数を返す。
 
