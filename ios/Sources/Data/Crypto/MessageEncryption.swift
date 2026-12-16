@@ -7,6 +7,8 @@ enum E2eeText {
     static let locked = "この端末で暗号化を解錠すると、このメッセージを読めます。"
     /// 復号や照合に失敗した行。本文はないが、「表示しない」とは言わず、注意として知らせる（アイコンと文だけ）。
     static let invalid = "このメッセージは検証に失敗しました。"
+    /// 暗号ストアを読み出せなかった行。メッセージの検証失敗ではないので、時間を置いて開き直すと読めることがある。
+    static let storeUnreadable = "この端末の暗号ストアを読み出せませんでした。しばらくしてからもう一度開いてください。"
     static let senderUnverified = "未検証の送信者"
     static let senderUnauthenticated = "送信者を確かめられません"
     static let revisionStale = "サーバーが古い版を返しました。最新の版を表示しています"
@@ -532,6 +534,9 @@ final class MessageEncryption {
             }
         } catch ZooCryptoError.MissingRoomKey {
             return DecryptedBody(notice: E2eeText.keyMissing)
+        } catch E2eeStoreError.closed, E2eeStoreError.unreadable {
+            // ストアを使えない・読み出せない失敗を、メッセージの検証失敗と見せない。再試行できる。
+            return DecryptedBody(notice: E2eeText.storeUnreadable)
         } catch {
             return DecryptedBody(notice: E2eeText.invalid)
         }
