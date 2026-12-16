@@ -58,10 +58,18 @@ fn open_zap() -> Result<()> {
         bail!("使い方: zoo2-tui zap [APP_ID]");
     }
     let config = Config::load()?;
-    let mut url = reqwest::Url::parse(&config.api_base_url)?.join("/zap")?;
+    let web_base_url = std::env::var("ZOO_WEB_BASE_URL").unwrap_or(config.api_base_url);
+    let base = reqwest::Url::parse(&web_base_url).context("ZOO_WEB_BASE_URL が無効です")?;
+    if !matches!(base.scheme(), "http" | "https")
+        || !base.has_host()
+        || !base.username().is_empty()
+        || base.password().is_some()
+    {
+        bail!("ZOO_WEB_BASE_URL には認証情報を含まない HTTP または HTTPS URL を指定してください");
+    }
+    let mut url = base.join("/zap")?;
     if let Some(app) = app {
-        let id =
-            uuid::Uuid::parse_str(&app).context("ZAP の App ID は UUID で指定してください")?;
+        let id = uuid::Uuid::parse_str(&app).context("ZAP の App ID は UUID で指定してください")?;
         url.set_path(&format!("/zap/{id}"));
     }
     println!("{url}");
