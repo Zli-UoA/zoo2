@@ -26,6 +26,7 @@ import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 import { Button } from "../../ui/button";
+import { AppAvatar } from "../AppIdentity";
 import { Spinner } from "../../ui/spinner";
 
 import { insertMention, mentionOptions, mentionQuery, type MentionOption } from "./mentions";
@@ -625,6 +626,15 @@ export function Composer({
                 }
               }}
             >
+              {kind === "mentions" && option.name !== "channel" && option.name !== "here" ? (
+                <AppAvatar
+                  label={option.label}
+                  isBot={option.is_bot}
+                  src={option.avatar_url}
+                  className="size-5"
+                  aria-hidden
+                />
+              ) : null}
               <span className="shrink-0 font-mono">
                 {commandRange
                   ? `/${option.name}`

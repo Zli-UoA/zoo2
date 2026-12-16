@@ -7,7 +7,6 @@ export const NOTE_CONTENT_MAX_CHARS = 100_000;
 export const MAX_ACTIVE_NOTES_PER_CHANNEL = 500;
 export const DEFAULT_NOTES_PAGE_LIMIT = 50;
 export const MAX_NOTES_PAGE_LIMIT = 200;
-export const DELETED_NOTE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export interface NoteSummary {
   id: string;
@@ -21,18 +20,6 @@ export interface NoteSummary {
   order_token: string;
 }
 
-export interface DeletedNoteSummary {
-  id: string;
-  channel_id: string;
-  title: string;
-  position: number;
-  version: number;
-  created_user_id: string;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string;
-}
-
 export interface NoteDetail {
   id: string;
   channel_id: string;
@@ -43,7 +30,6 @@ export interface NoteDetail {
   created_user_id: string;
   created_at: string;
   updated_at: string;
-  deleted_at?: string;
 }
 
 export type NoteValidationError =
@@ -86,13 +72,7 @@ export interface NoteRequestOptions {
 
 export interface ChannelNotesApi {
   listNotes(channelId: string, options?: ListNotesOptions): Promise<NoteSummary[]>;
-  listDeletedNotes(channelId: string, options?: ListNotesOptions): Promise<DeletedNoteSummary[]>;
   getNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
-  getDeletedNote(
-    channelId: string,
-    noteId: string,
-    options?: NoteRequestOptions,
-  ): Promise<NoteDetail>;
   createNote(
     channelId: string,
     input: NoteInput,
@@ -110,7 +90,6 @@ export interface ChannelNotesApi {
     input: DeleteNoteInput,
     options?: NoteRequestOptions,
   ): Promise<{ deleted: true }>;
-  restoreNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
   reorderNotes(
     channelId: string,
     input: ReorderNotesInput,
@@ -167,20 +146,8 @@ export function buildActiveCursor(
   return `${item.order_token} ${item.position} ${item.id}`;
 }
 
-export function buildDeletedCursor(item: Pick<DeletedNoteSummary, "deleted_at" | "id">): string {
-  return `${item.deleted_at} ${item.id}`;
-}
-
 export function parseNoteTimestamp(value: string): Date {
   return parseUtcTimestamp(value);
-}
-
-export function getDeletedNoteExpiresAt(deletedAt: string): Date | null {
-  const parsed = parseNoteTimestamp(deletedAt);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-  return new Date(parsed.getTime() + DELETED_NOTE_RETENTION_MS);
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -223,23 +190,9 @@ export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
       );
       return expectArray<NoteSummary>(data);
     },
-    listDeletedNotes: async (channelId, options) => {
-      const { data } = await client.requestWithTx<unknown>(
-        listPath(apiPath`/api/channels/${channelId}/notes/deleted`, options),
-        { method: "GET", signal: options?.signal },
-      );
-      return expectArray<DeletedNoteSummary>(data);
-    },
     getNote: async (channelId, noteId, options) => {
       const { data } = await client.requestWithTx<unknown>(
         apiPath`/api/channels/${channelId}/notes/${noteId}`,
-        { method: "GET", signal: options?.signal },
-      );
-      return expectObject<NoteDetail>(data);
-    },
-    getDeletedNote: async (channelId, noteId, options) => {
-      const { data } = await client.requestWithTx<unknown>(
-        apiPath`/api/channels/${channelId}/notes/deleted/${noteId}`,
         { method: "GET", signal: options?.signal },
       );
       return expectObject<NoteDetail>(data);
@@ -271,16 +224,9 @@ export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
         apiPath`/api/channels/${channelId}/notes/${noteId}`,
         {
           method: "DELETE",
-          body: { version: input.version },
+          body: { version: input.version, permanent: true },
           signal: options?.signal,
         },
-      );
-      return data;
-    },
-    restoreNote: async (channelId, noteId, options) => {
-      const { data } = await client.requestWithTx<NoteDetail>(
-        apiPath`/api/channels/${channelId}/notes/${noteId}/restore`,
-        { method: "POST", signal: options?.signal },
       );
       return data;
     },
