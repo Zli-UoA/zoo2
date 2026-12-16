@@ -1,4 +1,3 @@
-import AVFAudio
 import SwiftUI
 
 enum AppearancePreference: String {
@@ -247,55 +246,22 @@ private struct ProfileSettingsView: View {
 private struct MicrophoneTestSection: View {
     let workspace: WorkspaceStore
     @Environment(\.scenePhase) private var scenePhase
-    @State private var testing = false
-    @State private var level: Float = 0
-    @State private var error: String?
+    private var test: CallMicrophoneTest { workspace.calls.microphoneTest }
 
     var body: some View {
         Section("通話") {
-            Button(testing ? "テストを終了" : "マイクをテスト") {
-                level = 0
-                error = nil
-                testing.toggle()
+            Button(test.running ? "テストを終了" : "マイクをテスト") {
+                if test.running {
+                    test.stop()
+                } else if scenePhase == .active, workspace.calls.channel == nil,
+                          workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                    test.start()
+                }
             }
-            if testing { ProgressView("マイクの入力レベル", value: level, total: 1) }
-            if let error { Text(error).foregroundStyle(.secondary) }
+            if test.running { ProgressView("マイクの入力レベル", value: test.level, total: 1) }
+            if let failure = test.failure { Text(failure).foregroundStyle(.secondary) }
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .background { testing = false } }
-        .task(id: testing) {
-            guard testing else { return }
-            defer { if !Task.isCancelled { testing = false } }
-            let allowed = await AVAudioApplication.requestRecordPermission()
-            guard !Task.isCancelled, workspace.calls.channel == nil else { return }
-            guard allowed else { error = "設定でマイクの使用を許可してください。"; return }
-            let session = AVAudioSession.sharedInstance()
-            let category = session.category, mode = session.mode, options = session.categoryOptions
-            let (values, levels) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let audio = NativeCallWaitingAudio(onLevel: { levels.yield($0) })
-            defer {
-                audio.stop()
-                levels.finish()
-                if workspace.calls.channel == nil && workspace.systemCalls?.isManagingCall != true {
-                    try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                    try? session.setCategory(category, mode: mode, options: options)
-                }
-            }
-            do {
-                try session.setCategory(.playAndRecord, mode: .voiceChat)
-                try session.setActive(true)
-                try audio.start { levels.finish() }
-                let timeout = Task {
-                    try await Task.sleep(for: .seconds(30))
-                    levels.finish()
-                }
-                defer { timeout.cancel() }
-                for await value in values {
-                    level = value
-                    try await Task.sleep(for: .milliseconds(100))
-                }
-            } catch {
-                if !Task.isCancelled { error = "マイクを使用できませんでした。端末の設定を確認してください。" }
-            }
-        }
+        .onDisappear { test.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { test.stop() } }
     }
 }

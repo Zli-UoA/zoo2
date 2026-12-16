@@ -22,8 +22,9 @@ extension NativeChatClient: CallInvitationModeChecking {
     func isSFURoom(channelID: String) async throws -> Bool {
         guard UUID(uuidString: channelID) != nil else { throw ZooError.invalidResponse }
         struct Status: Decodable, Sendable { let mode: String? }
-        // 通信が遅くても着信の残り時間を使い切らないようにする。
+        // 認証待ちの間に着信側の期限を過ぎたら、確認用のリクエストは送らない。
         let request = try await api.request("api/channels/\(channelID)/call")
+        try Task.checkCancellation()
         let (data, response) = try await api.transport.send(request, timeout: .seconds(2))
         try HTTPTransport.check(data, response)
         let status = try JSONDecoder().decode(Status.self, from: data)
