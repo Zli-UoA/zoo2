@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 
-import zoo.android.SelfDmPendingId
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.AnimatedContent
@@ -181,6 +180,9 @@ internal data class TimelineItem(
 )
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
+
+/** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
+internal const val SelfDmPendingId = "self-dm:pending"
 
 internal data class ChannelItem(
     val id: String,

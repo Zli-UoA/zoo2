@@ -30,6 +30,7 @@ import zoo.android.ui.ShareDestinationSheet
 import zoo.android.ui.ShareDestinationListState
 import zoo.*
 import zoo.android.ui.ChannelItem
+import zoo.android.ui.SelfDmPendingId
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ChannelSectionKind
 import zoo.android.ui.androidLabel
@@ -83,9 +84,6 @@ internal fun Context.localeText(locale: String): (String) -> String {
 
 private const val GroupDmPrefix = "dm:group:"
 private val directDmName = Regex("e?dm:([^:]+):([^:]+)")
-
-/** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
-internal const val SelfDmPendingId = "self-dm:pending"
 
 private fun directDmPeerId(channelName: String, userId: String): String? {
     val (first, second) = directDmName.matchEntire(channelName)?.destructured ?: return null
