@@ -3,6 +3,7 @@ import { ArrowLeftIcon, UsersIcon, XIcon } from "lucide-react";
 import {
   Component,
   createRef,
+  type CSSProperties,
   type ReactNode,
   type KeyboardEvent,
   useEffect,
@@ -105,6 +106,9 @@ const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface ThreadPaneProps {
+  id?: string;
+  /** デスクトップ幅（`sm` 以上）での可変幅（px）。未指定時は既定の `sm:w-80 xl:w-96` を使う。 */
+  widthPx?: number;
   commands?: readonly CommandSuggestion[];
   onRequestCommands?: () => void;
   targetMessageId?: string;
@@ -204,6 +208,8 @@ export interface ThreadPaneProps {
  * `messages.insert`（`parent_id` 付き）で、txid の確定は MessagePane が待つ。
  */
 export function ThreadPane({
+  id,
+  widthPx,
   commands,
   onRequestCommands,
   onOpenThread,
@@ -489,7 +495,9 @@ export function ThreadPane({
   }
 
   const paneClassName =
-    "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-80 sm:shrink-0 xl:w-96";
+    widthPx !== undefined
+      ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-(--thread-width) sm:shrink-0"
+      : "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l bg-background sm:static sm:z-auto sm:w-80 sm:shrink-0 xl:w-96";
 
   const paneContent = (
     <>
@@ -754,11 +762,15 @@ export function ThreadPane({
 
   return (
     <div
+      id={id}
       ref={paneRef}
       role={isWidePane ? "complementary" : "dialog"}
       aria-modal={isWidePane ? undefined : true}
       aria-label={t("threads.title")}
       tabIndex={-1}
+      style={
+        widthPx !== undefined ? ({ "--thread-width": `${widthPx}px` } as CSSProperties) : undefined
+      }
       className={paneClassName}
       onKeyDown={handlePaneKeyDown}
     >

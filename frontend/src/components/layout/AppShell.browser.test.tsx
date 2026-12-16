@@ -13,6 +13,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
 import { AppShell } from "./AppShell";
+import { clearStoredPaneLayout, isMacPlatform } from "./paneResize";
 import { useShell } from "./shell-context";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 
@@ -58,10 +59,20 @@ vi.mock("../../hooks/useRealtime", () => ({
 }));
 vi.mock("../chat/AppSurfaceHost", () => ({ AppSurfaceHost: () => null }));
 vi.mock("../chat/ChannelSidebar", () => ({
-  ChannelSidebar: ({ className }: { className?: string }) => (
+  ChannelSidebar: ({
+    id,
+    className,
+    widthPx,
+  }: {
+    id?: string;
+    className?: string;
+    widthPx?: number;
+  }) => (
     <aside
+      id={id}
       aria-label="Channels"
       className={className}
+      data-width-px={widthPx !== undefined ? String(widthPx) : ""}
       data-channel-id={useShell().selectedChannelId ?? ""}
     >
       Channel navigation
@@ -179,6 +190,7 @@ beforeEach(() => {
   desktop.callScreen = {};
   auth.state = { currentUserId: "user-1", isLoading: false, isAdmin: false, error: null };
   localStorage.setItem("zoo:onboarding:v1:user-1", "done");
+  clearStoredPaneLayout();
 });
 
 describe("shell navigation", () => {
@@ -363,5 +375,49 @@ describe("desktop notifications", () => {
     setup([`/channels/${channelId}`]);
     await screen.findByText(`channel:${channelId}`);
     expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
+});
+
+describe("sidebar resize and collapse", () => {
+  const channelId = "123e4567-e89b-12d3-a456-426614174000";
+
+  beforeEach(async () => {
+    await page.viewport(1440, 900);
+  });
+
+  it("resizes sidebar via keyboard, toggles collapse with shortcut, and hides handle off channel routes or on mobile", async () => {
+    const router = setup([`/channels/${channelId}`]);
+    const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    expect(handle).toHaveAttribute("aria-valuenow", "288");
+
+    handle.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(handle).toHaveAttribute("aria-valuenow", "304");
+    expect(screen.getByLabelText("Channels")).toHaveAttribute("data-width-px", "304");
+
+    // Shortcut collapses and expands while preserving stored width.
+    const shortcut = isMacPlatform() ? "{Meta>}b{/Meta}" : "{Control>}b{/Control}";
+    await userEvent.keyboard(shortcut);
+    await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "0"));
+    await userEvent.keyboard(shortcut);
+    await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "304"));
+
+    // Non-channel routes hide the resize handle.
+    await act(async () => {
+      await router.navigate({ to: "/bubble" });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" })).toBeNull(),
+    );
+
+    // Mobile width disables the resize handle even on channel routes.
+    await act(async () => {
+      await router.navigate({ to: "/channels/$channelId", params: { channelId } });
+    });
+    await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    await page.viewport(390, 844);
+    await waitFor(() =>
+      expect(screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" })).toBeNull(),
+    );
   });
 });

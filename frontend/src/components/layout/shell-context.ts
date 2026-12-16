@@ -24,6 +24,14 @@ export interface ShellContextValue {
   selectedChannelId: string | null;
   /** 上部バナーでチャンネル一覧の初回同期を知らせる状態。 */
   isChannelListSyncing?: boolean;
+  /** デスクトップ幅でチャンネルサイドバーが折りたたまれているか。 */
+  sidebarCollapsed?: boolean;
+  /** デスクトップ幅でチャンネルサイドバーの折りたたみ状態を切り替える。 */
+  setSidebarCollapsed?: (collapsed: boolean) => void;
+  /** デスクトップ幅でチャンネルサイドバーを開閉する。 */
+  toggleSidebar?: () => void;
+  /** チャンネルサイドバー要素の DOM id（`aria-controls` 用）。 */
+  sidebarId?: string;
 }
 
 export const ShellContext = createContext<ShellContextValue | null>(null);

@@ -6,6 +6,7 @@ import {
   ENCRYPTED_CHANNEL_STORAGE_PREFIX,
   resetSeenEncryptedChannels,
 } from "../src/lib/e2ee/encryptionGuard";
+import { clearStoredPaneLayout } from "../src/components/layout/paneResize";
 import { startStorybookWorker, withCollections, withMsw, withProviders } from "./decorators";
 
 // アプリの Service Worker が MSW の worker を上書きしないよう、Storybook では
@@ -25,6 +26,8 @@ const preview: Preview = {
     // 暗号化チャンネルのストーリーが覚えた「暗号化と見たチャンネル」を、ほかのストーリーに持ち込まない
     // （同じチャンネル ID の平文チャンネルが格下げと判定され、送信が止まる）。
     resetSeenEncryptedChannels();
+    // 前のストーリーが変更したペイン幅・折りたたみ状態を次のストーリーへ持ち越さない。
+    clearStoredPaneLayout();
     try {
       for (const key of Object.keys(localStorage)) {
         if (key.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) localStorage.removeItem(key);
@@ -60,6 +63,11 @@ const preview: Preview = {
           name: "Desktop",
           styles: { width: "1440px", height: "900px" },
           type: "desktop",
+        },
+        narrow: {
+          name: "Narrow Desktop",
+          styles: { width: "820px", height: "760px" },
+          type: "tablet",
         },
         mobile: {
           name: "Mobile",

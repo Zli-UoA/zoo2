@@ -10,7 +10,7 @@ import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useChannelCommands } from "../../../hooks/useChannelCommands";
@@ -56,7 +56,17 @@ import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useShell } from "../../layout/shell-context";
+import {
+  clampPaneWidth,
+  resolveThreadBounds,
+  THREAD_DEFAULT_WIDTH_SM,
+  THREAD_DEFAULT_WIDTH_XL,
+  updateStoredPaneLayout,
+} from "../../layout/paneResize";
+import { useMediaQuery } from "../../layout/useMediaQuery";
+import { useContainerWidth, usePaneResize, useStoredPaneLayout } from "../../layout/usePaneLayout";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
+import { PaneResizeHandle } from "../../ui/pane-resize-handle";
 import { useTyping } from "../../../hooks/useTyping";
 import { TypingIndicator } from "./TypingIndicator";
 import { Composer } from "./Composer";
@@ -1280,6 +1290,49 @@ export function MessagePane({
       ? resolvedTargetId
       : undefined;
 
+  const sectionRef = useRef<HTMLElement>(null);
+  const threadPaneId = useId();
+  const isWideThread = useMediaQuery("(min-width: 640px)");
+  const isXlViewport = useMediaQuery("(min-width: 1280px)");
+  const showThreadStatus = Boolean(
+    !threadPaneRoot &&
+    threadRootId &&
+    (threadRootQuery.isLoading || threadRootQuery.isLoadingError || threadRootQuery.isCrashed),
+  );
+  const threadVisible = Boolean(threadPaneRoot || showThreadStatus);
+  const storedLayout = useStoredPaneLayout();
+  const messagePaneWidth = useContainerWidth(sectionRef, isWideThread && threadVisible);
+  const threadBounds = useMemo(() => resolveThreadBounds(messagePaneWidth), [messagePaneWidth]);
+  const canResizeThread = isWideThread && threadVisible && threadBounds.canResize;
+  const defaultThreadWidth = isXlViewport ? THREAD_DEFAULT_WIDTH_XL : THREAD_DEFAULT_WIDTH_SM;
+  const hasStoredThreadWidth = storedLayout.threadWidth !== undefined;
+  const effectiveThreadWidth = clampPaneWidth(
+    storedLayout.threadWidth ?? defaultThreadWidth,
+    threadBounds.min,
+    threadBounds.max,
+  );
+  const commitThreadWidth = useCallback((width: number) => {
+    updateStoredPaneLayout((prev) => ({ ...prev, threadWidth: width }));
+  }, []);
+  const resetThreadWidth = useCallback(() => {
+    updateStoredPaneLayout((prev) => ({ ...prev, threadWidth: undefined }));
+  }, []);
+  const threadResize = usePaneResize({
+    side: "right",
+    enabled: canResizeThread,
+    width: effectiveThreadWidth,
+    min: threadBounds.min,
+    max: threadBounds.max,
+    onCommitWidth: commitThreadWidth,
+    onReset: resetThreadWidth,
+  });
+  const threadWidthPx =
+    hasStoredThreadWidth ||
+    threadResize.isDragging ||
+    (messagePaneWidth !== null && effectiveThreadWidth < defaultThreadWidth)
+      ? threadResize.liveWidth
+      : undefined;
+
   return (
     <MessageDecryptionsProvider
       decryptions={decryptions}
@@ -1291,7 +1344,7 @@ export function MessagePane({
         {isActive && !messagesQuery.isInitialSyncLoading ? (
           <UnreadChannelPrefetch activeChannelId={channelId} />
         ) : null}
-        <section className="relative flex h-full min-h-0">
+        <section ref={sectionRef} className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {!threadPaneRoot && retryFailedChecks ? (
               <EncryptionCheckAlert onRetry={retryFailedChecks} />
@@ -1457,8 +1510,24 @@ export function MessagePane({
             )}
           </div>
 
+          {canResizeThread ? (
+            <PaneResizeHandle
+              label={t("layout.resizeThread")}
+              title={t("layout.resizeThreadHint")}
+              controls={threadPaneId}
+              value={threadResize.liveWidth}
+              min={threadBounds.min}
+              max={threadBounds.max}
+              valueText={t("layout.paneWidthPx", { width: threadResize.liveWidth })}
+              dragging={threadResize.isDragging}
+              {...threadResize.handleProps}
+            />
+          ) : null}
+
           {threadPaneRoot ? (
             <ThreadPane
+              id={threadPaneId}
+              widthPx={threadWidthPx}
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
@@ -1528,11 +1597,10 @@ export function MessagePane({
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />
-          ) : threadRootId &&
-            (threadRootQuery.isLoading ||
-              threadRootQuery.isLoadingError ||
-              threadRootQuery.isCrashed) ? (
+          ) : showThreadStatus ? (
             <ThreadPaneStatus
+              id={threadPaneId}
+              widthPx={threadWidthPx}
               isError={!!(threadRootQuery.isLoadingError || threadRootQuery.isCrashed)}
               onRetry={() => window.location.reload()}
               onClose={closeThread}

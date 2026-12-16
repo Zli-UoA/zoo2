@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
+  "layout": {
+    "resizeSidebar": "통로 목록 너비 조절",
+    "resizeSidebarHint": "끌어서 너비 조절(두번 눌러 기본 너비로 복구)",
+    "resizeThread": "타래 구역 너비 조절",
+    "resizeThreadHint": "끌어서 너비 조절(두번 눌러 기본 너비로 복구)",
+    "collapseSidebar": "통로 목록 접기",
+    "collapseSidebarShortcut": "통로 목록 접기({{shortcut}})",
+    "expandSidebar": "통로 목록 펼치기",
+    "expandSidebarShortcut": "통로 목록 펼치기({{shortcut}})",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "접힘"
+  },
   "aboutZoo": {
     "title": "Zoo 정보",
     "version": "판본: {{version}}",

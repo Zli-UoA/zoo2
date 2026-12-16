@@ -27,13 +27,15 @@ import { NotificationsScreen } from "../chat/NotificationsScreen";
 import { WelcomePanel } from "../chat/WelcomePanel";
 import { AppShell } from "./AppShell";
 import { StartupShell } from "./StartupShell";
+import { clearStoredPaneLayout, updateStoredPaneLayout } from "./paneResize";
 
 const meta = {
   title: "Pages/Shell",
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
-    // 前の Story が残した起動シェルの控えを引き継がない。
+    // 前の Story が残した起動シェルの控えとペイン幅を引き継がない。
     clearChannelSnapshotCaches();
+    clearStoredPaneLayout();
   },
   component: AppShell,
   tags: ["autodocs"],
@@ -342,5 +344,154 @@ export const FederatedUnread: Story = {
   },
   play: playForImplementation(async () => {
     await expect(await screen.findByRole("link", { name: "未読通知 6 件" })).toBeVisible();
+  }),
+};
+
+export const ResizedPanes: Story = {
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    clearChannelSnapshotCaches();
+    updateStoredPaneLayout(() => ({ sidebarWidth: 360, threadWidth: 460 }));
+  },
+  args: {
+    children: <ChannelScreen channelId="00000000-0000-4000-8000-000000000001" />,
+  },
+  parameters: {
+    a11y: { test: "error" },
+    router: {
+      initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
+    const sidebarHandle = await screen.findByRole("separator", {
+      name: "チャンネル一覧の幅を調整",
+    });
+    const threadHandle = await screen.findByRole("separator", { name: "スレッドの幅を調整" });
+    await expect(sidebarHandle).toHaveAttribute("aria-valuenow", "360");
+    await expect(threadHandle).toHaveAttribute("aria-valuenow", "460");
+
+    // キーボード操作でサイドバーを拡大、スレッドを拡大し、ダブルクリックで元に戻せることを確認。
+    sidebarHandle.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(sidebarHandle).toHaveAttribute("aria-valuenow", "376");
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(sidebarHandle).toHaveAttribute("aria-valuenow", "360");
+
+    threadHandle.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(threadHandle).toHaveAttribute("aria-valuenow", "476");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(threadHandle).toHaveAttribute("aria-valuenow", "460");
+    await expectAlignedHeaders();
+  }),
+};
+
+export const DarkResizedPanes: Story = {
+  ...ResizedPanes,
+  globals: { theme: "dark" },
+};
+
+export const SidebarCollapsed: Story = {
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    clearChannelSnapshotCaches();
+    updateStoredPaneLayout(() => ({ sidebarWidth: 288, sidebarCollapsed: true }));
+  },
+  args: {
+    children: <ChannelScreen channelId="00000000-0000-4000-8000-000000000001" />,
+  },
+  parameters: {
+    a11y: { test: "error" },
+    router: {
+      initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
+    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
+    const expandButton = screen.getByRole("button", { name: "チャンネル一覧を表示" });
+    await expect(expandButton).toBeVisible();
+    await expect(expandButton).toHaveAttribute("aria-expanded", "false");
+    const sidebarHandle = screen.getByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    await expect(sidebarHandle).toHaveAttribute("aria-valuenow", "0");
+    await expectAlignedHeaders();
+  }),
+};
+
+export const SidebarCollapsedWelcome: Story = {
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    clearChannelSnapshotCaches();
+    updateStoredPaneLayout(() => ({ sidebarCollapsed: true }));
+  },
+  args: {
+    children: <WelcomePanel />,
+  },
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: ["/"] },
+  },
+  play: playForImplementation(async () => {
+    const expandButton = await screen.findByRole("button", { name: "チャンネル一覧を表示" });
+    await expect(expandButton).toBeVisible();
+    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
+  }),
+};
+
+export const NarrowDesktopWithThread: Story = {
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    clearChannelSnapshotCaches();
+    // 広い画面で大きく設定した幅でも、狭いデスクトップ幅（820px）ではメイン列を潰さず自動クランプする。
+    updateStoredPaneLayout(() => ({ sidebarWidth: 420, threadWidth: 500 }));
+  },
+  globals: { viewport: { value: "narrow" } },
+  args: {
+    children: <ChannelScreen channelId="00000000-0000-4000-8000-000000000001" />,
+  },
+  parameters: {
+    a11y: { test: "error" },
+    router: {
+      initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
+    const sidebarHandle = await screen.findByRole("separator", {
+      name: "チャンネル一覧の幅を調整",
+    });
+    await waitFor(async () => {
+      const value = Number(sidebarHandle.getAttribute("aria-valuenow"));
+      await expect(value).toBeLessThanOrEqual(240);
+    });
+    // コンテナ幅が 600px 未満になるため、スレッド側のリサイズハンドルは自動で無効（非表示）になる。
+    await waitFor(async () => {
+      await expect(
+        screen.queryByRole("separator", { name: "スレッドの幅を調整" }),
+      ).not.toBeInTheDocument();
+    });
+  }),
+};
+
+export const MobileChannelWithThread: Story = {
+  globals: { viewport: { value: "mobile" } },
+  args: {
+    children: <ChannelScreen channelId="00000000-0000-4000-8000-000000000001" />,
+  },
+  parameters: {
+    a11y: { test: "error" },
+    router: {
+      initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
+    },
+  },
+  play: playForImplementation(async () => {
+    await screen.findByRole("dialog", { name: "スレッド" });
+    await expect(
+      screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" }),
+    ).not.toBeInTheDocument();
+    await expect(
+      screen.queryByRole("separator", { name: "スレッドの幅を調整" }),
+    ).not.toBeInTheDocument();
   }),
 };
