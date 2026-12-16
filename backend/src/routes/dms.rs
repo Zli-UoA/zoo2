@@ -371,6 +371,12 @@ pub(crate) async fn create_or_get_dm(
         if target.is_bot && payload.encrypted {
             return Err(e2ee_channels::apps_forbidden());
         }
+        // Bot 自身との DM（自分自身との DM は人間のメモ用）は作らない。
+        if target.is_bot && uid == &auth_user.id {
+            return Err(AppError::BadRequest(
+                "Cannot start a DM with yourself as an integration user".into(),
+            ));
+        }
         if target.is_bot && !crate::apps::bot_can_chat(&mut db, uid).await? {
             return Err(AppError::BadRequest(
                 "Cannot start a DM with an integration user".into(),

@@ -81,6 +81,8 @@ pub enum AppEvent {
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
     Notice(String),
+    /// 自分自身との DM の作成の失敗。
+    SelfDmFailed(String),
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
     AccountProfiles(zoo2_client_core::store::AccountProfiles),
@@ -381,6 +383,8 @@ pub struct App {
     app_tx: mpsc::UnboundedSender<AppEvent>,
 
     pub focus: Focus,
+    /// 自分自身との DM を作っている間。開く先が決まるまで、直前のチャンネルへ投稿しない。
+    self_dm_pending: bool,
     pub mode: Mode,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
@@ -546,6 +550,7 @@ impl App {
             shape_tx,
             app_tx,
             focus: Focus::Sidebar,
+            self_dm_pending: false,
             mode: Mode::Normal,
             sidebar_index: 0,
             active_threads: Vec::new(),
@@ -1011,6 +1016,7 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
+                self.self_dm_pending = false;
                 if encrypted {
                     if self.known_encrypted_channels.insert(channel_id.clone()) {
                         self.record_encrypted(&channel_id);
@@ -1232,6 +1238,10 @@ impl App {
                 }
             }
             AppEvent::Notice(message) => self.notify(message),
+            AppEvent::SelfDmFailed(message) => {
+                self.self_dm_pending = false;
+                self.notify(message);
+            }
             AppEvent::RestoreDraft {
                 channel_id,
                 target,
@@ -3739,6 +3749,10 @@ impl App {
 
     /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
     fn create_self_dm(&mut self, encrypted: bool) {
+        if self.self_dm_pending {
+            return;
+        }
+        self.self_dm_pending = true;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let ids = vec![self.me.id.clone()];
@@ -3749,7 +3763,7 @@ impl App {
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
                 },
-                Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
+                Err(err) => AppEvent::SelfDmFailed(e2ee_chat::create_error(&err)),
             });
         });
     }
@@ -3828,6 +3842,10 @@ impl App {
 
     /// 送り先はフォーカスで決める。スレッドを見ているときは返信になる。
     fn start_compose(&mut self) {
+        if self.self_dm_pending {
+            self.notify("自分との DM を作っています。少し待ってください");
+            return;
+        }
         let Some(channel_id) = self.current.clone() else {
             self.notify("先にチャンネルを開いてください");
             return;
@@ -4291,6 +4309,11 @@ impl App {
     }
 
     fn submit(&mut self) {
+        // 開く先が決まるまで送らない（下書きは残す）。
+        if self.self_dm_pending {
+            self.notify("自分との DM を作っています。少し待ってください");
+            return;
+        }
         // リンクで開いて確かめていないスレッドには送らない（下書きは残す）。
         if let Target::Reply(root_id) = self.target.clone()
             && self.wait_for_link(&root_id)
@@ -6436,6 +6459,22 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(sent, "a joined guest should be able to pin the channel");
+    }
+
+    #[tokio::test]
+    async fn composing_waits_while_the_self_dm_is_being_created() {
+        let (mut app, _rx) = api_test_app("http://127.0.0.1:1");
+        app.current = Some("general".into());
+        app.self_dm_pending = true;
+        app.start_compose();
+        assert_ne!(
+            app.mode,
+            Mode::Insert,
+            "must not write into the previous channel"
+        );
+        app.self_dm_pending = false;
+        app.on_app_event(AppEvent::SelfDmFailed("x".into()));
+        assert!(!app.self_dm_pending);
     }
 
     #[tokio::test]
