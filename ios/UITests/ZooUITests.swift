@@ -1,6 +1,19 @@
 import AVKit
 import XCTest
 
+extension XCUIApplication {
+    /// 設定の末尾は、画面の高さによってはスクロールするまで生成されない。
+    @MainActor
+    func revealLogoutButton() -> XCUIElement {
+        let logout = buttons["logout"]
+        for _ in 0..<5 {
+            if logout.exists && logout.isHittable { break }
+            swipeUp()
+        }
+        return logout
+    }
+}
+
 final class ZooUITests: XCTestCase {
     @MainActor
     func testPDFAttachmentPreview() {
@@ -566,8 +579,9 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "ダーク表示のプロフィール")
         app.buttons["workspace-settings"].tap()
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["logout"].exists)
+        XCTAssertTrue(app.buttons["マイクをテスト"].waitForExistence(timeout: 5))
         capture(app, name: "既存の表示を維持した設定画面")
+        XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     @MainActor
@@ -2083,8 +2097,7 @@ final class ZooUITests: XCTestCase {
         selectTab("プロフィール", in: app)
         capture(app, name: "プロフィールの外部リンク")
         app.buttons["workspace-settings"].tap()
-        let logout = app.buttons["logout"]
-        if !logout.isHittable { app.swipeUp() }
+        let logout = app.revealLogoutButton()
         XCTAssertTrue(logout.wait(for: \.isHittable, toEqual: true, timeout: 5))
         capture(app, name: "設定の外部リンク")
         let sourceFrame = logout.frame

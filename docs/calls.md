@@ -348,6 +348,8 @@ Android の通話エンジン（`frontend/src/android-phone/`、WebView で動�
 
 ### iOS
 
+「通信状況」でカメラの送信を自動、通信量を節約（上限 medium）、音声優先（上限 low）から選べる。音声の受信ロスは累計、送信ロスは相手からの直近の報告を表示する。通話前はプロフィールの設定で、マイクの入力レベルを端末内で最長 30 秒間確認できる。
+
 iOS はネイティブの WebRTC（stasel/WebRTC）で、Web と同じシグナル・段階・表を Swift で持つ（`ios/Sources/Domain/CallVideo.swift`、通話エンジンは `ios/Sources/Features/Calls/NativeCallMedia.swift`）。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から iOS へ届く。Android とも、同じシグナルでカメラを送り合う。映像が届くのは映像に対応した参加者どうしだけ。
 
 - **申告**: `deflate-raw` の圧縮と展開が往復すること（`CallSdpPacking.isAvailable`。Apple の `zlib` 形式はヘッダーのない raw deflate で、ブラウザーの `deflate-raw` と同じ）を確かめ、通れば `GET /call/stream?video=1` で申告する。通話エンジンにも同じ値を渡す（申告と送受信で同じ値）。
