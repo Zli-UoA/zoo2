@@ -308,6 +308,34 @@ impl SlackConfig {
 /// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
 pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
 
+fn parse_web_origin(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+#[test]
+fn zap_web_origin_requires_a_public_https_origin() {
+    assert_eq!(
+        parse_web_origin("https://web.example.org:8443/").as_deref(),
+        Some("https://web.example.org:8443")
+    );
+    for url in [
+        "http://web.example.org",
+        "https://user@web.example.org",
+        "https://web.example.org/zap",
+        "https://web.example.org/?next=other",
+    ] {
+        assert!(parse_web_origin(url).is_none(), "{url}");
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -319,6 +347,7 @@ pub struct Config {
     pub dev_auth_enabled: bool,
     pub environment: String,
     pub cors_allowed_origins: Vec<String>,
+    pub web_origin: Option<String>,
     pub webrtc_ice_servers_json: String,
     pub sip_encryption_key: Option<String>,
     pub phone_gateway: crate::phone_gateway::GatewayConfig,
@@ -540,6 +569,10 @@ impl Config {
             dev_auth_enabled,
             environment,
             cors_allowed_origins,
+            web_origin: env::var("ZOO_WEB_BASE_URL")
+                .ok()
+                .as_deref()
+                .and_then(parse_web_origin),
             webrtc_ice_servers_json,
             sip_encryption_key: env::var("SIP_ENCRYPTION_KEY")
                 .ok()
@@ -807,6 +840,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec!["https://zoo.example.com".to_string()],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -841,6 +875,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -887,6 +922,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -984,6 +1020,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1017,6 +1054,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1060,6 +1098,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1119,6 +1158,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: json.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1226,6 +1266,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1281,6 +1322,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1361,6 +1403,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),

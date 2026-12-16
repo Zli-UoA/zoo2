@@ -6198,6 +6198,7 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
 async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
+    config.web_origin = Some("https://web.example.org:8443".into());
     let db = init_db(&config.database_url).await?;
     let app = create_router(AppState::new(db, config));
     let owner = Uuid::new_v4().to_string();
@@ -6354,6 +6355,7 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
         result["package"]["files"]["theme.css"],
         STANDARD.encode(css)
     );
+    assert_eq!(result["web_origin"], "https://web.example.org:8443");
 
     let (_, original_versions) = req(
         &app,
@@ -6400,6 +6402,7 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["web_origin"], "https://web.example.org:8443");
     assert_eq!(
         preview["package"]["files"]["index.html"],
         STANDARD.encode(html)

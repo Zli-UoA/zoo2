@@ -164,6 +164,7 @@ internal fun ZapRuntime(
     shareChannels: List<Pair<String, String>>,
     launchUrl: String?,
     preview: Boolean = false,
+    webOrigin: String,
     onFailure: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -386,7 +387,7 @@ internal fun ZapRuntime(
                 if (verified == null || !verified.page(Uri.parse("https://shared.zap.invalid/${route.removePrefix("/")}"), "https://shared.zap.invalid")) {
                     error("ZAP_INVALID_ROUTE")
                 }
-                val url = Uri.parse(api.config.assetsBaseUrl.ifBlank { api.config.apiBaseUrl }).buildUpon()
+                val url = Uri.parse(webOrigin.ifBlank { api.config.apiBaseUrl }).buildUpon()
                     .appendPath("zap").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
                 when (args.text("target")) {
                     "qr" -> {

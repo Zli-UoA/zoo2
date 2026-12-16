@@ -372,7 +372,7 @@ class MainActivity : ComponentActivity() {
             if (current != null) {
                 notificationIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
-                        val workspace = android.net.Uri.parse(current.session.config.assetsBaseUrl)
+                        val workspace = android.net.Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
                             zapLaunch = launch

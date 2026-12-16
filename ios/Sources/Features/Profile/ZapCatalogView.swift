@@ -257,8 +257,9 @@ private struct ZapLaunchView: View {
             } else {
                 data = try await api.data(app.path + "/run", method: "POST", body: ["version": .string(version)])
             }
-            let bundle = try JSONDecoder().decode(ZapBundleResponse.self, from: data).package
-            let host = try ZapHost(api: api, app: app, user: user, bundle: bundle, workspace: workspace, preview: preview != nil)
+            let response = try JSONDecoder().decode(ZapBundleResponse.self, from: data)
+            let host = try ZapHost(api: api, app: app, user: user, bundle: response.package,
+                                   webOrigin: response.web_origin, workspace: workspace, preview: preview != nil)
             try await host.prepare(dark: colorScheme == .dark, page: page)
             try Task.checkCancellation()
             runtime = host
@@ -300,7 +301,10 @@ private struct ZapChannelPicker: View {
     }
 }
 
-private struct ZapBundleResponse: Decodable, Sendable { let package: ZapBundle }
+private struct ZapBundleResponse: Decodable, Sendable {
+    let package: ZapBundle
+    let web_origin: String?
+}
 
 private struct ZapBundle: Decodable, Sendable {
     struct Manifest: Decodable, Sendable {
@@ -490,11 +494,15 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var prompt: Prompt?
     private(set) var title: String
 
-    init(api: APIClient, app: ZapApp, user: Person, bundle: ZapBundle, workspace: WorkspaceStore, preview: Bool) throws {
+    private let webOrigin: String?
+
+    init(api: APIClient, app: ZapApp, user: Person, bundle: ZapBundle, webOrigin: String?,
+         workspace: WorkspaceStore, preview: Bool) throws {
         self.api = api
         self.app = app
         self.user = user
         self.bundle = bundle
+        self.webOrigin = webOrigin
         self.preview = preview
         self.workspace = workspace
         self.title = app.name
@@ -827,7 +835,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             if method == "getClipboardData" { return .string(String((UIPasteboard.general.string ?? "").prefix(4096))) }
             UIPasteboard.general.string = string("data", limit: 4096)
         case "share":
-            let server = try ConnectionSettings.secureURL(api.settings.server)
+            let server = try ConnectionSettings.secureURL(webOrigin ?? api.settings.server)
             var url = URLComponents(url: server.appending(path: "zap/\(app.id.uuidString.lowercased())"), resolvingAgainstBaseURL: false)!
             let page: String
             if let argument = args["url"] {

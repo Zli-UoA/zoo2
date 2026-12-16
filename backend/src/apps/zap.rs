@@ -596,7 +596,9 @@ async fn preview(
     require_existing_app(&can_view(&mut tx, &s, &actor, &app).await?)?;
     let row = one(&mut tx, "SELECT json_build_object('definition',definition)::text FROM zap_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
     let package: Package = decode(&row)?;
-    Ok(Json(json!({ "package": package })))
+    Ok(Json(
+        json!({ "package": package, "web_origin": s.config.web_origin }),
+    ))
 }
 
 const LIVE: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN zap_releases r ON r.app_id=a.id
@@ -618,7 +620,9 @@ async fn run(
     }
     let package: Package =
         live_version(&s, &actor, &app, &input.version, VersionField::Bundle).await?;
-    Ok(Json(json!({ "package": package })))
+    Ok(Json(
+        json!({ "package": package, "web_origin": s.config.web_origin }),
+    ))
 }
 
 enum VersionField {

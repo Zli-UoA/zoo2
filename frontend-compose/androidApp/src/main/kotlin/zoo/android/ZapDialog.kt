@@ -253,6 +253,7 @@ internal fun ZapDialog(
                             api, app, bundle, runtimeControls, colors, dark, language, displayName, shareChannels,
                             launch?.takeIf { it.appId == app.text("id") }?.page,
                             preview = launch?.preview != null,
+                            webOrigin = document?.text("web_origin").orEmpty(),
                         ) {
                             screen = null
                             failed = true
