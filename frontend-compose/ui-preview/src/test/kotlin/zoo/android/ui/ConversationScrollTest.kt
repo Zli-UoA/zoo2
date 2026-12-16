@@ -368,6 +368,21 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun aLongConversationSettlesAtTheEndAndReportsRead() {
+        // 末尾の目印 (高さ 0) だけが下に残る配置でも、末尾への追従を繰り返さずに落ち着き、既読を送る。
+        val reported = mutableListOf<String>()
+        val long = (1..60).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
+        ui.setContent {
+            AndroidScreens(
+                channel.copy(entries = long, onReadThrough = { id -> if (id != null) reported += id }),
+                false, true, dispatch = {},
+            ) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-e60").assertIsDisplayed()
+        ui.runOnIdle { assertEquals("e60", reported.lastOrNull()) }
+    }
+
+    @Test
     fun farFromLatestIsCountedInMessages() {
         assertEquals(100, ReturnToLatestThreshold)
         assertTrue(!isFarFromLatest(900, 1000))
