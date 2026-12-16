@@ -74,7 +74,7 @@ internal fun LimeDialog(
     var screen by remember { mutableStateOf<Row?>(null) }
     var allowed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var loadingPermissions by remember { mutableStateOf(false) }
+    var pendingDetails by remember { mutableStateOf<Row?>(null) }
     var failed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -131,6 +131,7 @@ internal fun LimeDialog(
             close()
             return
         }
+        pendingDetails = null
         opened = null
         screen = null
         failed = false
@@ -158,6 +159,22 @@ internal fun LimeDialog(
         opened = row
         allowed = row.flag("consented")
         if (allowed) perform(row)
+    }
+
+    LaunchedEffect(api, pendingDetails) {
+        val row = pendingDetails ?: return@LaunchedEffect
+        try {
+            val details = api.request("/api/lime/${row.text("id").encodeURLPathPart()}") as Row
+            if (opened !== row) return@LaunchedEffect
+            opened = details
+            allowed = details.flag("consented")
+            pendingDetails = null
+            if (allowed) perform(details)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            if (opened === row) failed = true
+        }
     }
 
     Dialog(
@@ -194,23 +211,7 @@ internal fun LimeDialog(
                                 opened = row
                                 allowed = row.flag("consented")
                                 if (allowed) perform(row)
-                                else scope.launch {
-                                    loadingPermissions = true
-                                    try {
-                                        val details = api.request("/api/lime/${row.text("id").encodeURLPathPart()}") as Row
-                                        if (opened === row) {
-                                            opened = details
-                                            allowed = details.flag("consented")
-                                            if (allowed) perform(details)
-                                        }
-                                    } catch (failure: CancellationException) {
-                                        throw failure
-                                    } catch (_: Exception) {
-                                        if (opened === row) failed = true
-                                    } finally {
-                                        loadingPermissions = false
-                                    }
-                                }
+                                else pendingDetails = row
                             },
                             leading = { UiGlyph(UiIcon.Lime, colors.foreground) },
                             trailing = { UiGlyph(UiIcon.Next, colors.secondary) },
@@ -247,7 +248,7 @@ internal fun LimeDialog(
                             after = ""
                             retry++
                         }
-                        loadingPermissions -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
+                        pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !allowed -> {
                             Text(androidLabel("apps.permissions", "要求する権限"), color = colors.foreground)
                             Text(androidLabel("lime.uiPermission", "ミニアプリ内に画面を表示する（ui:write）"), color = colors.foreground)

@@ -48,6 +48,7 @@ export interface LimeBridge {
   stopPullDownRefresh(): Promise<void>;
   setNavigationBarTitle(options: { title: string }): Promise<void>;
   setNavigationBarColor(options: { color: string }): Promise<void>;
+  /** Storage keys may contain at most 96 UTF-16 code units. Longer keys are rejected. */
   setStorage(options: { key: string; data: LimeJson }): Promise<void>;
   getStorage(options: { key: string }): Promise<LimeJson>;
   removeStorage(options: { key: string }): Promise<void>;

@@ -247,6 +247,7 @@ internal fun LimeRuntime(
                 pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
         } ?: error("LIME_CANCELLED")
+        check("media")
         return withContext(Dispatchers.IO) {
             val type = context.contentResolver.getType(uri)
             if (type !in imageTypes) error("LIME_INVALID_IMAGE")
@@ -409,6 +410,7 @@ internal fun LimeRuntime(
                     }
                     else -> {
                         if (choose(app.text("name"), url, listOf(copy)) != 0) error("LIME_CANCELLED")
+                        check("share")
                         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LIME", url))
                         obj("url" to url)
                     }
@@ -416,6 +418,7 @@ internal fun LimeRuntime(
             }
             "getClipboardData", "setClipboardData" -> {
                 confirm(translations.getValue("clipboard"))
+                check("clipboard")
                 val clipboard = context.getSystemService(ClipboardManager::class.java)
                 if (method == "getClipboardData") {
                     JsonPrimitive(clipboard.primaryClip?.getItemAt(0)?.text?.take(4096)?.toString().orEmpty())
@@ -471,6 +474,7 @@ internal fun LimeRuntime(
                         }
                     }
                 if (!allowed) error("LIME_PERMISSION_DENIED")
+                check("location")
                 val manager = context.getSystemService(LocationManager::class.java)
                 val provider = LocationManager.NETWORK_PROVIDER
                 val location = if (Build.VERSION.SDK_INT >= 30 && manager.isProviderEnabled(provider)) {
@@ -488,6 +492,7 @@ internal fun LimeRuntime(
                         android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000L
                     }
                 } ?: error("LIME_LOCATION_UNAVAILABLE")
+                check("location")
                 obj("latitude" to location.latitude, "longitude" to location.longitude, "accuracy" to location.accuracy)
             }
             "requestPayment" -> error("LIME_PAYMENT_UNAVAILABLE")

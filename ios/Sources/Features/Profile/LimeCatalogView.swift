@@ -42,8 +42,7 @@ struct LimeLink: Identifiable {
         let preview = query?.first(where: { $0.name == "preview" })?.value
         if let preview, UUID(uuidString: preview) == nil { return nil }
         self.id = id
-        self.preview = preview
-        self.channels = channels.filter { !$0.is_dm && $0.encrypted != true && $0.archive_at == nil && $0.deleted_at == nil }.flatMap(UUID.init(uuidString:))
+        self.preview = preview.flatMap(UUID.init(uuidString:))
         self.page = query?.first(where: { $0.name == "page" })?.value
     }
 }
@@ -612,6 +611,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             photoResult = result
             pickingPhoto = true
         }
+        try await check("media")
         guard let data, data.count <= 16 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let reduced = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -677,7 +677,13 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "stopPullDownRefresh":
             break
         case "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo":
-            let key = string("key", limit: 96)
+            let key: String
+            if case .string(let value) = args["key"] {
+                guard value.utf16.count <= 96 else { throw LimeError("LIME_INVALID_ARGUMENT") }
+                key = value
+            } else {
+                key = ""
+            }
             let limit = 128 * 1024
             if method == "getStorage" { return local[key] ?? .null }
             if method == "getStorageInfo" {
@@ -728,6 +734,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .object(["code": .string(code)])
         case "getClipboardData", "setClipboardData":
             try await confirm(limeScopeLabel("clipboard"))
+            try await check("clipboard")
             if method == "getClipboardData" { return .string(String((UIPasteboard.general.string ?? "").prefix(4096))) }
             UIPasteboard.general.string = string("data", limit: 4096)
         case "share":
@@ -758,7 +765,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 return .object(["url": .string(href), "qr": .array(qr)])
             case "timeline":
                 let content = string("text", limit: 500) + "\n" + href
-                try await confirm(content)
+                try await confirm("Zoo のタイムラインに投稿\n\n" + content)
                 try await check("share")
                 _ = try await api.data("/api/home", method: "POST", body: [
                     "visibility": .string("local"), "apub": .bool(false), "content": .string(content),
@@ -776,6 +783,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 ])
             case "", "link":
                 guard await choose(app.name, href, ["起動リンクをコピー"]) == 0 else { throw LimeError("LIME_CANCELLED") }
+                try await check("share")
                 UIPasteboard.general.string = href
             default: throw LimeError("LIME_UNSUPPORTED")
             }
@@ -800,7 +808,9 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             image = UIImage(cgImage: thumbnail)
         case "getLocation":
             try await confirm(limeScopeLabel("location"))
+            try await check("location")
             let coordinate = try await location.current()
+            try await check("location")
             return .object(["latitude": .number(coordinate.coordinate.latitude),
                             "longitude": .number(coordinate.coordinate.longitude),
                             "accuracy": .number(coordinate.horizontalAccuracy)])
