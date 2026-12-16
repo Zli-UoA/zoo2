@@ -513,7 +513,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let data = try? JSONEncoder().encode(value) else { return }
         webView?.callAsyncJavaScript("window.limeReceive(value)", arguments: [
             "value": (try? JSONSerialization.jsonObject(with: data)) ?? [:],
-        ], in: nil, contentWorld: .page, completionHandler: nil)
+        ], in: nil, in: .page, completionHandler: nil)
     }
 
     func appearance(dark: Bool) {
