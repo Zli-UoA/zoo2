@@ -1026,18 +1026,10 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
-                if encrypted {
-                    if self.known_encrypted_channels.insert(channel_id.clone()) {
-                        self.record_encrypted(&channel_id);
-                        self.unrecorded_encrypted.insert(channel_id.clone());
-                    }
-                } else if requested_encryption {
-                    // 暗号化を求めたのに平文のチャンネルが返った。このプロセスのあいだは送らない。
-                    self.known_encrypted_channels.insert(channel_id.clone());
-                    self.notify(e2ee_chat::DOWNGRADED);
-                }
-                self.focus = Focus::Messages;
-                self.open_channel(channel_id);
+                // 自分自身との DM を選んで待っている間は、ほかの作成の応答で画面を切り替えない
+                // （入力の制限が外れて、直前のチャンネルへメモを書けてしまうため）。
+                let open = !self.self_dm_pending;
+                self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
             AppEvent::Threads {
                 requested_at,
@@ -1254,13 +1246,8 @@ impl App {
             } => {
                 self.self_dm_inflight = false;
                 // 待っている間に、ほかのチャンネルを開いていたら、現在の画面を変えない。
-                if self.self_dm_pending {
-                    self.on_app_event(AppEvent::Created {
-                        channel_id,
-                        requested_encryption,
-                        encrypted,
-                    });
-                }
+                let open = self.self_dm_pending;
+                self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
             AppEvent::SelfDmFailed(message) => {
                 // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
@@ -3770,6 +3757,30 @@ impl App {
             None => {}
         }
         self.stop_following_link();
+    }
+
+    /// 作成したチャンネルの暗号化の記録と、開く場合は移動。
+    fn finish_created(
+        &mut self,
+        channel_id: String,
+        requested_encryption: bool,
+        encrypted: bool,
+        open: bool,
+    ) {
+        if encrypted {
+            if self.known_encrypted_channels.insert(channel_id.clone()) {
+                self.record_encrypted(&channel_id);
+                self.unrecorded_encrypted.insert(channel_id.clone());
+            }
+        } else if requested_encryption {
+            // 暗号化を求めたのに平文のチャンネルが返った。このプロセスのあいだは送らない。
+            self.known_encrypted_channels.insert(channel_id.clone());
+            self.notify(e2ee_chat::DOWNGRADED);
+        }
+        if open {
+            self.focus = Focus::Messages;
+            self.open_channel(channel_id);
+        }
     }
 
     /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
@@ -6511,6 +6522,17 @@ mod tests {
         assert_ne!(app.mode, Mode::Insert);
         app.open_channel("other".into());
         assert!(!app.self_dm_pending);
+        // 自分との DM を待つ間に、ほかの作成の応答が届いても、移動せず、入力は止まったまま。
+        app.current = Some("general".into());
+        app.self_dm_pending = true;
+        app.on_app_event(AppEvent::Created {
+            channel_id: "new-channel".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("general"));
+        assert!(app.self_dm_pending);
+        app.self_dm_pending = false;
         // 作成中に別のチャンネルを開いてから選び直しても、入力は止まる。
         app.self_dm_inflight = true;
         app.create_self_dm(false);
