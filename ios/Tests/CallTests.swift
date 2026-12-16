@@ -56,7 +56,7 @@ struct CallProtocolTests {
 }
 
 @MainActor
-final class FakeCallClient: CallClient {
+class FakeCallClient: CallClient {
     var activeCallRows: [ActiveCallSummary] = []
     var activeCallsFailure: Error?
     var beforeActiveCallsResult: (@MainActor () async -> Void)?
@@ -665,6 +665,80 @@ struct CallStoreTests {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !delivered, client.observingInvitations, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         try #require(delivered, "招待の更新が配信されませんでした。")
+    }
+
+    @Test("購読エラーが起きても期限内の着信を取り消さない")
+    func invitationSurvivesStreamError() async throws {
+        final class InterruptedClient: FakeCallClient {
+            override func observeCallInvitations(receive: @MainActor ([CallInvitation]) -> Void) async throws {
+                receive(invitationRows)
+                invitationsDelivered?()
+                throw URLError(.networkConnectionLost)
+            }
+        }
+        let client = InterruptedClient()
+        client.invitationRows = [CallInvitation(id: "ring", channel_id: channel.id, inviter_id: "caller",
+            invitee_id: "me", status: "pending", expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
+        let store = CallStore(client: client, userID: "me")
+        var cancelled = false
+        store.onInvitationsChanged = { if $0.isEmpty { cancelled = true } }
+        let task = try await observeInvitations(client, store: store)
+        defer { task.cancel(); store.shutdown() }
+        #expect(!cancelled && store.invitations.map(\.id) == ["ring"])
+    }
+
+    @Test("通話方式の判定待ちも Shape に存在し、期限後の判定では通常の着信を上書きしない")
+    func pendingModeTimeout() async throws {
+        final class SlowClient: FakeCallClient, CallInvitationModeChecking {
+            func isSFURoom(channelID: String) async throws -> Bool {
+                try? await Task.sleep(for: .seconds(20))
+                return true
+            }
+        }
+        let client = SlowClient()
+        let id = UUID()
+        client.invitationRows = [CallInvitation(id: id.uuidString, channel_id: channel.id, inviter_id: "caller",
+            invitee_id: "me", status: "pending", expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
+        let store = CallStore(client: client, userID: "me")
+        let task = try await observeInvitations(client, store: store)
+        defer { task.cancel(); client.invitationUpdates.continuation.finish(); store.shutdown() }
+        #expect(store.checkingIncoming(id))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while store.invitations.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.invitations.map(\.id) == [id.uuidString])
+        #expect(!store.checkingIncoming(id) && store.unsupportedInvitations.isEmpty)
+        try await deliverInvitations([], client: client)
+        #expect(store.invitations.isEmpty)
+    }
+
+    @Test("大人数の通話には着信を出さず、同じ招待の再配信では通話方式を再取得しない")
+    func unsupportedInvitation() async throws {
+        final class CheckedClient: FakeCallClient, CallInvitationModeChecking {
+            var requests: [String] = []
+            func isSFURoom(channelID: String) async throws -> Bool {
+                requests.append(channelID)
+                return true
+            }
+        }
+        let client = CheckedClient()
+        let store = CallStore(client: client, userID: "me")
+        var rang = false
+        store.onInvitationsChanged = { if !$0.isEmpty { rang = true } }
+        let rows = [CallInvitation(id: "invite", channel_id: channel.id, inviter_id: "caller", invitee_id: "me",
+                                  status: "pending", expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
+        client.invitationRows = rows
+        let task = try await observeInvitations(client, store: store)
+        defer { task.cancel(); client.invitationUpdates.continuation.finish(); store.shutdown() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while store.unsupportedInvitations.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(store.unsupportedInvitations.map(\.id) == ["invite"])
+        try await deliverInvitations(rows, client: client)
+        #expect(client.requests == [channel.id])
+        #expect(!rang && store.invitations.isEmpty)
+        store.revokeChannel(channel.id)
+        #expect(store.unsupportedInvitations.isEmpty)
     }
 
     @Test("会話の失効で招待と通話表示を消し、遅い更新も拒否し、別会話の通話は維持する")

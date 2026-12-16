@@ -21,6 +21,7 @@ const languageIndependentKeys = new Set([
   "android.encryption.revocation.noteLine",
   "android.encryption.revocation.reasonSeparator",
   "android.encryption.revocation.deviceLine",
+  "layout.paneWidthPx",
 ]);
 
 export function englishCopyKeys(

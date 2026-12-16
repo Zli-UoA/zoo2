@@ -190,13 +190,12 @@ async fn participation_is_not_read_permission_and_leaves_survive_reopen() -> any
     let nested_id = uuid::Uuid::new_v4().to_string();
     let nested =
         json!({"id":nested_id,"channel_id":channel,"parent_id":reply,"content":"Back again"});
-    // Like a channel, replying needs membership: a user who left must join again first.
-    assert_eq!(
-        call(&app, &users[1], "POST", "/api/messages", nested.clone())
-            .await?
-            .0,
-        StatusCode::FORBIDDEN
-    );
+    // Replying after leaving automatically rejoins the sender and reopens the archived thread.
+    let (status, body) = call(&app, &users[1], "POST", "/api/messages", nested.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after_nested = ok(&app, &users[1], "GET", &path, Value::Null).await?["data"].clone();
+    assert_eq!(after_nested["membership"], "joined");
+    assert!(after_nested["thread_archive_at"].is_null());
     // A Home reply is the exception: it joins the thread as it posts, even after a leave.
     let home_root = ok(
         &app,

@@ -354,7 +354,7 @@ final class SystemCallController: NSObject {
     func synchronize(_ invitations: [CallInvitation]) {
         guard let workspace else { return }
         if let current {
-            let present = invitations.contains { UUID(uuidString: $0.id) == current.id }
+            let present = invitations.contains { UUID(uuidString: $0.id) == current.id } || workspace.calls.checkingIncoming(current.id)
             if phase == .ringing, observedInShape, !present { end(reason: .remoteEnded) }
             else if phase == .ringing, !present, !workspace.calls.isChannelRevoked(current.channelID) {
                 validateUnseenCall(current, workspace: workspace)
@@ -395,6 +395,7 @@ final class SystemCallController: NSObject {
         retired = retired.filter { $0.value.until > .now }
         let available = !isManagingCall && workspace?.calls.channel == nil && retired[call.id] == nil
         if available {
+            workspace?.calls.microphoneTest.stop()
             pendingAnswerError = nil
             current = call; phase = .ringing; observedInShape = false
             incomingReported = false

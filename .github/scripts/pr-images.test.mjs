@@ -48,6 +48,8 @@ test('config lists the workflow_run subscriptions and stays valid', () => {
   assert.throws(() => validateConfig({...config, branch: 'main'}), /branch/);
   assert.throws(() => validateConfig({...config, sources: [{...android, paths: ['../x/']}]}), /paths/);
   assert.throws(() => validateConfig({...config, sources: [android, android]}), /key/);
+  assert.throws(() => validateConfig({...config, sources: [{...android, baselineWorkflow: '../x'}]}), /baselineWorkflow/);
+  assert.doesNotThrow(() => validateConfig({...config, sources: [{...android, paths: ['']}]}));
 });
 
 test('privileged jobs run only default-branch code and keep the token minimal', () => {
@@ -345,4 +347,16 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.match(body, /変更 0・追加 0・削除 0・変更なし 1/);
   assert.match(body, /比較できた画像に、main との差分はありません/);
   assert.doesNotMatch(body, /\nmain との差分はありません/);
+});
+
+test('iOS and Web read PNGs at the artifact root and Web compares with ci-frontend', () => {
+  const ios = config.sources.find(s => s.key === 'ios');
+  const web = config.sources.find(s => s.key === 'web');
+  assert.deepEqual([ios.artifact, ios.paths], ['zoo-ios-screenshots', ['']]);
+  assert.deepEqual([web.workflow, web.baselineWorkflow, web.artifact], ['CI', 'ci-frontend.yaml', 'zoo-web-screenshots']);
+  assert.equal(imageName('01-channels.png', ios), '01-channels.png');
+  assert.equal(imageName('nested/../x.png', ios), null);
+  assert.equal(imageName('readme.txt', web), null);
+  const {images} = extractImages(zip([{name: '01-home.png', data: png('a')}, {name: 'log.txt', data: Buffer.from('x')}]), web, config);
+  assert.deepEqual([...images.keys()], ['01-home.png']);
 });

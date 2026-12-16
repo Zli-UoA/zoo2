@@ -13,6 +13,9 @@ export function mentionQuery(value: string, caret: number) {
 export interface MentionOption {
   name: string;
   label: string;
+  /** ユーザーの候補だけ持つ。zoobot のような標準 App の Bot は同梱アイコンの相対パスが入る。 */
+  avatar_url?: string | null;
+  is_bot?: boolean;
 }
 export function mentionOptions(
   users: UserRow[],
@@ -32,7 +35,12 @@ export function mentionOptions(
           /^[a-zA-Z0-9._-]+$/.test(user.user_name) &&
           !["channel", "here"].includes(user.user_name.toLowerCase()),
       )
-      .map((user) => ({ name: user.user_name, label: user.display_name || user.user_name })),
+      .map((user) => ({
+        name: user.user_name,
+        label: user.display_name || user.user_name,
+        avatar_url: user.avatar_url,
+        is_bot: !!user.is_bot,
+      })),
   ]
     .filter(
       (option) =>

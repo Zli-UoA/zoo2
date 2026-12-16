@@ -179,6 +179,10 @@ private struct ProfileSettingsView: View {
                     Text("ダーク").tag(AppearancePreference.dark)
                 }
             }
+            if let workspace = session.workspace, workspace.calls.channel == nil,
+               workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                MicrophoneTestSection(workspace: workspace).id(workspace.user.id)
+            }
             Section("プッシュ通知") {
                 Text(session.notifications.status)
                 if session.notifications.enabled {
@@ -246,5 +250,29 @@ private struct ProfileSettingsView: View {
         .task(id: enabling) {
             if enabling { await session.notifications.enable(); enabling = false }
         }
+    }
+}
+
+/// マイク入力のピークだけを表示し、録音や送信はしない。
+private struct MicrophoneTestSection: View {
+    let workspace: WorkspaceStore
+    @Environment(\.scenePhase) private var scenePhase
+    private var test: CallMicrophoneTest { workspace.calls.microphoneTest }
+
+    var body: some View {
+        Section("通話") {
+            Button(test.running ? "テストを終了" : "マイクをテスト") {
+                if test.running {
+                    test.stop()
+                } else if scenePhase == .active, workspace.calls.channel == nil,
+                          workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                    test.start()
+                }
+            }
+            if test.running { ProgressView("マイクの入力レベル", value: test.level, total: 1) }
+            if let failure = test.failure { Text(failure).foregroundStyle(.secondary) }
+        }
+        .onDisappear { test.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { test.stop() } }
     }
 }
