@@ -1566,6 +1566,7 @@ export function MessagePane({
               replies={threadReplies}
               membership={threadMembership.data?.membership}
               membershipPending={threadMembership.pending}
+              membershipLoading={!threadMembership.data && !threadMembership.error}
               membershipError={threadMembership.error}
               participantCount={threadMembership.data?.participant_count}
               participants={threadMembership.data?.participants}

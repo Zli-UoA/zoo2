@@ -134,6 +134,8 @@ export interface ThreadPaneProps {
   replies: FeedMessage[];
   membership?: "none" | "joined" | "left";
   membershipPending?: boolean;
+  /** 参加状態の初回取得中。旧リンクの正規化で親が切り替わる間に下書きを失わないよう、入力欄を止める。 */
+  membershipLoading?: boolean;
   membershipError?: boolean;
   /** 参加中の人数と一覧（先頭から最大50人）。 */
   participantCount?: number;
@@ -229,6 +231,7 @@ export function ThreadPane({
   replies,
   membership,
   membershipPending = false,
+  membershipLoading = false,
   membershipError = false,
   participantCount,
   participants,
@@ -354,8 +357,9 @@ export function ThreadPane({
     }
   }, [headerActionKind, membershipError, t]);
   const archivedSendNotice =
-    !readOnly && isMember && isArchived && !postingForbidden && membership !== undefined
-      ? isNotJoined
+    !readOnly && isMember && isArchived && !postingForbidden
+      ? // 参加状態が未確定のときは、参加する可能性も伝える。
+        isNotJoined || membership === undefined
         ? t("threads.reopenAndJoinOnSend")
         : t("threads.reopenOnSend")
       : undefined;
@@ -782,7 +786,9 @@ export function ThreadPane({
             onRequestCommands={onRequestCommands}
             mentionUsers={mentionUsers}
             mentionMemberIds={mentionMemberIds}
-            disabled={!isMember || isOffline || composeDisabledReason !== undefined}
+            disabled={
+              !isMember || isOffline || membershipLoading || composeDisabledReason !== undefined
+            }
             onTyping={onTyping}
             onSend={onSendReply}
             translationChannelId={translationChannelId}
