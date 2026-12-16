@@ -195,7 +195,7 @@ impl AppState {
         }
     }
 
-    /// HTTP を受けないワーカー用 (`zoo_slack_worker`)。通話のレジストリの LISTEN 接続と掃除のタスクは起動しない
+    /// HTTP テスト用。通話のレジストリの LISTEN 接続と掃除のタスクは起動しない
     /// (データベースの接続を、ワーカーが使わない機能に取られないため)。それ以外は `new` と同じ
     pub fn new_for_worker(db: toasty::Db, config: Config) -> Self {
         let http_client = Self::default_http_client();

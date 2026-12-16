@@ -70,6 +70,22 @@ struct TargetChannel {
 }
 
 pub async fn run(db: &toasty::Db, config: &Config, options: &Options) -> anyhow::Result<Report> {
+    run_with_settings(
+        db,
+        &crate::config::SlackBackfillConfig {
+            slack: config.slack.clone(),
+            max_file_size: config.s3.max_file_size,
+            environment: config.environment.clone(),
+        },
+        options,
+    )
+    .await
+}
+pub async fn run_with_settings(
+    db: &toasty::Db,
+    config: &crate::config::SlackBackfillConfig,
+    options: &Options,
+) -> anyhow::Result<Report> {
     config
         .slack
         .validate_api_base_url(&config.environment)
@@ -192,7 +208,7 @@ pub async fn run(db: &toasty::Db, config: &Config, options: &Options) -> anyhow:
             fallback_names: HashMap::new(),
             files: FilePolicy {
                 token: config.slack.import_bot_token.is_some(),
-                max_size: config.s3.max_file_size,
+                max_size: config.max_file_size,
                 base_url: config.slack.files_base_url.clone(),
             },
             app_id: config.slack.app_id.clone(),

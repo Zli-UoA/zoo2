@@ -1,3 +1,8 @@
+[workspace]
+members = ["domains/*"]
+default-members = [".", "domains/*"]
+resolver = "3"
+
 [package]
 name = "backend"
 version = "0.1.0"
@@ -9,6 +14,14 @@ default-run = "zoo_backend"
 strip = true
 
 [dependencies]
+citadel-media = { path = "domains/media" }
+citadel-apps = { path = "domains/apps" }
+citadel-core = { path = "domains/core" }
+citadel-slack = { path = "domains/slack" }
+citadel-notify = { path = "domains/notify" }
+citadel-calls = { path = "domains/calls" }
+citadel-federation = { path = "domains/federation" }
+citadel-zap = { path = "domains/zap" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }

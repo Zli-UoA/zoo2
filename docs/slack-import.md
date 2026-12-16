@@ -135,7 +135,7 @@ ZIP は添付ファイルと同じバケット（`S3_*`）の `slack-imports/` �
 
 取り込み（解析・取り込み・添付の取得）と差分同期のワーカーは、既定では backend のプロセスの中で動きます。backend の更新や再起動のたびに、処理中のジョブが止まるので、長い取り込みは、専用のプロセスに分けられます。
 
-- バイナリは `zoo_slack_worker`（backend と同じイメージ。Deployment の `command` に `/home/nonroot/zoo_slack_worker` を指定します）。HTTP の API は持たず、`/healthz`（`SLACK_WORKER_PORT`、既定 8082）だけを返します。設定は backend と同じ環境変数です（`DATABASE_URL`、`S3_*`、`SLACK_*`、`ENVIRONMENT` など。`Config::validate` も同じ検査をするので、本番では OIDC の設定も要ります）。`SLACK_IMPORT_TMP_DIR` と `emptyDir` は、専用のワーカーの Pod に付けます。
+- バイナリは `zoo_slack_worker`（backend と同じイメージ。Deployment の `command` に `/home/nonroot/zoo_slack_worker` を指定します）。HTTP の API は持たず、`/healthz`（`SLACK_WORKER_PORT`、既定 8082）だけを返します。設定は `DATABASE_URL`、`S3_*`、`ENVIRONMENT` と取り込み用の Slack 設定です。本番でも OIDC と OAuth クライアント設定は不要です。差分同期には `SLACK_TOKEN_ENCRYPTION_KEY` を渡します。`SLACK_IMPORT_TMP_DIR` と `emptyDir` は、専用のワーカーの Pod に付けます。
 - backend 側は、環境変数 `SLACK_IMPORT_WORKER=false`（`false`/`0`/`off`/`disabled`/`no`）で、取り込みと差分同期のワーカーを止めます。未設定・空・その他の値は、従来どおり有効です（書き間違いは警告のログが出ます）。起動時に読むので、変えたら再起動してください。
 - 管理画面からの操作（ZIP のアップロード、取り込みの開始、取り消し、添付の再取得）は、backend の API がデータベースのジョブの行を変えるだけなので、ワーカーの場所に関係なく、これまでどおり使えます。
 - 専用のワーカーと backend のワーカーが同時に動いても、1 つのジョブは `FOR UPDATE SKIP LOCKED` とリースで、1 台だけが進めます。配備の途中で両方が動く期間があっても安全です。
@@ -213,7 +213,7 @@ Slack の配布アプリ（Marketplace の審査を通っていないもの）�
 | `SLACK_TEAM_ID` | 連携を許可する Slack ワークスペースの ID（`T…`）。任意ですが設定を推奨します。設定・変更する前に別のワークスペースで連携したアカウントは、連携済みとして表示されますが、チャンネルの取り込みには使えません（403 `team_mismatch`）。設定画面の案内に従って解除し、連携し直してもらってください。変更する前に始まった取り込みは、そのまま進みます |
 | `SLACK_FRONTEND_URL` | 連携後に戻るフロントエンドのオリジン。フロントとバックエンドが同一オリジンなら不要です |
 | `SLACK_APP_ID` | 任意。この Slack アプリの ID（`A…`。「Basic Information」の「App ID」。Secret ではありません）。設定すると、受信口（`POST /api/slack/events`）は、`api_app_id` が違うイベントを、200 を返して何もせずに無視し、取り込み（差分同期・イベント・ZIP）は、`app_id` が一致するメッセージ（このアプリが投稿したもの）を取り込みません。**Slack アプリを作り直して ID が変わったときは、更新してください**（古い値のままだと、新しいアプリのイベントが、エラーなしに無視され、リアルタイムの同期が止まったように見えます）。未設定なら、どちらも行いません |
-| `SLACK_SIGNING_SECRET` | 任意。Slack アプリの Signing Secret（「Basic Information」の「App Credentials」）。設定すると、Slack の Events API の受信口（`POST /api/slack/events`）が有効になります（後述の「Events API で、投稿をすぐに同期する」）。未設定なら受信口は 404 で、これまでどおりです。上の 4 つが未設定のまま、これだけを設定すると、設定ミスとして起動時にエラーになります（`zoo_slack_worker` も同じ検査をします） |
+| `SLACK_SIGNING_SECRET` | 任意。Slack アプリの Signing Secret（「Basic Information」の「App Credentials」）。設定すると、Slack の Events API の受信口（`POST /api/slack/events`）が有効になります（後述の「Events API で、投稿をすぐに同期する」）。未設定なら受信口は 404 で、これまでどおりです。上の 4 つが未設定のまま、これだけを設定すると、設定ミスとして起動時にエラーになります（`zoo_slack_worker` は受信用の署名鍵を読みません） |
 
 `SLACK_CLIENT_ID`・`SLACK_CLIENT_SECRET`・`SLACK_OAUTH_REDIRECT_URL`・`SLACK_TOKEN_ENCRYPTION_KEY` は 4 つそろえて設定してください。一部だけだと起動時にエラーになり、バックエンドが起動しません。デプロイは、マイグレーションを適用する → 4 つの環境変数を同時に設定する → バックエンドを再起動する、の順に行います。
 

@@ -55,8 +55,8 @@ async fn update(
 
 /// Expand one coalesced Actor change into the existing ordered delivery queue.
 /// Generate keys before locking the pending row, so a small DB pool can also progress.
-pub(super) async fn queue_next_update(state: &AppState) -> Result<bool, AppError> {
-    let mut db = state.db.clone();
+pub(super) async fn queue_next_update(state: &impl FederationStore) -> Result<bool, AppError> {
+    let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     let candidates = query(&mut tx,
         "SELECT json_build_object('id',user_id)::text FROM apub_actor_updates ORDER BY queued_at,user_id LIMIT 1", &[]).await?;

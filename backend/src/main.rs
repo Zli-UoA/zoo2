@@ -1,3 +1,4 @@
+use backend::slack::WorkerSource;
 use std::net::SocketAddr;
 
 use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
@@ -8,6 +9,8 @@ async fn main() -> anyhow::Result<()> {
 
     // 設定読み込み
     let config = Config::from_env();
+    let dedicated =
+        backend::roles::dedicated_delivery(std::env::var("ZOO_DELIVERY_MODE").ok().as_deref())?;
     if let Err(err) = config.validate() {
         tracing::error!("Configuration validation error: {err}");
         anyhow::bail!("Configuration error: {err}");
@@ -65,11 +68,15 @@ async fn main() -> anyhow::Result<()> {
 
     // ルーター構築
     let display_worker = tokio::spawn(backend::display_refresh::worker(state.clone()));
-    let delivery_worker = tokio::spawn(backend::apps::delivery::worker(state.clone()));
-    let federation_worker = tokio::spawn(backend::activitypub::worker(state.clone()));
+    let delivery_worker = tokio::spawn(backend::apps::delivery::worker_with(
+        state.clone(),
+        !dedicated && backend::apps::delivery::http_delivery_enabled(),
+    ));
+    let federation_worker =
+        (!dedicated).then(|| tokio::spawn(backend::activitypub::worker(state.db.clone())));
     // Slack の取り込み・差分同期は、専用の zoo_slack_worker に任せているときは動かさない (SLACK_IMPORT_WORKER=false)。
     // 起動時に読むので、変えたら再起動する。戻すときは、この env を外して再起動する
-    let slack_workers = backend::slack::worker_enabled();
+    let slack_workers = !dedicated && backend::slack::worker_enabled();
     if !slack_workers {
         tracing::info!(
             "Slack import and sync workers are disabled in this process (SLACK_IMPORT_WORKER)"
@@ -84,12 +91,15 @@ async fn main() -> anyhow::Result<()> {
     let (slack_import_stop, slack_import_stop_rx) = tokio::sync::watch::channel(false);
     let slack_import_worker = slack_workers.then(|| {
         tokio::spawn(backend::slack::worker::worker_until(
-            state.clone(),
+            state.worker_state().into_owned(),
             slack_import_stop_rx,
         ))
     });
-    let slack_sync_worker =
-        slack_workers.then(|| tokio::spawn(backend::slack::sync::worker(state.clone())));
+    let slack_sync_worker = slack_workers.then(|| {
+        tokio::spawn(backend::slack::sync::worker(
+            state.worker_state().into_owned(),
+        ))
+    });
     let home_image_worker = tokio::spawn(backend::routes::home_images::worker(state.clone()));
     let note_cleanup_worker = tokio::spawn(backend::routes::channel_notes::cleanup_worker(
         state.db.clone(),
@@ -165,7 +175,9 @@ async fn main() -> anyhow::Result<()> {
     mcp_cleanup.abort();
     home_image_worker.abort();
     note_cleanup_worker.abort();
-    federation_worker.abort();
+    if let Some(worker) = federation_worker {
+        worker.abort();
+    }
     delivery_worker.abort();
     // 手放す処理は、合図を受けた時点で始まっている。残りの猶予の中で、終わるのを待つ
     if let Some(worker) = slack_import_worker

@@ -1,0 +1,22 @@
+[package]
+name = "citadel-calls"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[package.metadata.citadel]
+tables = [
+    "call_invites",
+    "call_presence",
+    "call_rooms",
+    "call_sfu_bridge",
+    "call_sfu_departures",
+    "call_sfu_tracks",
+    "phone_sessions",
+    "sip_line_members",
+    "sip_lines",
+    "sip_phones",
+]

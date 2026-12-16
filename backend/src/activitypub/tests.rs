@@ -652,3 +652,41 @@ fn kitchen_body_has_federated_emoji_tag_and_preserves_source() -> anyhow::Result
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires disposable migrated PostgreSQL with CREATEROLE"]
+async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
+    // The ActivityPub CI leg runs ignored tests on its migrated PostgreSQL.
+    // Roll back even the temporary role and its grants.
+    let (mut client, connection) = tokio_postgres::connect(
+        &crate::config::database_url_from_env(),
+        tokio_postgres::NoTls,
+    )
+    .await?;
+    let connection = tokio::spawn(connection);
+    let role = format!("citadel_test_{}", uuid::Uuid::new_v4().simple());
+    let tx = client.transaction().await?;
+    tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN"))
+        .await?;
+    for (script, end) in [
+        (include_str!("../../sql/federation-grants.sql"), "COMMIT;"),
+        (
+            include_str!("../../sql/test-federation-grants.sql"),
+            "ROLLBACK;",
+        ),
+    ] {
+        let body = script
+            .split_once("BEGIN;")
+            .unwrap()
+            .1
+            .trim_end()
+            .strip_suffix(end)
+            .unwrap();
+        tx.batch_execute(&body.replace("zoo_federation_worker", &role))
+            .await?;
+    }
+    tx.rollback().await?;
+    drop(client);
+    connection.await??;
+    Ok(())
+}

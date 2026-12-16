@@ -1,0 +1,77 @@
+"""Run from backend/. Freeze existing cross-domain DML while repositories move."""
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DOMAINS = {"core", "calls", "media", "notify", "apps", "zap", "federation", "slack"}
+WRITE = re.compile(
+    r'\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
+    r'\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(\w+)', re.I
+)
+
+
+def source_domain(path):
+    name = str(path.relative_to("src"))
+    for domain, pattern in {
+        "zap": r"apps/zap\b",
+        "apps": r"apps/|bin/zoo_dispatcher",
+        "slack": r"slack/|bin/zoo_slack",
+        "calls": r"(routes/)?(call|sip|phone)",
+        "media": r"storage/|routes/(attachment|home_image|emoji)|emoji",
+        "notify": r"(routes/)?(push|notification|apns)",
+        "federation": r"activitypub/|bin/zoo_federation",
+    }.items():
+        if re.match(pattern, name):
+            return domain
+    return "core"
+
+
+def violations(owners):
+    counts = Counter()
+    for path in Path("src").rglob("*.rs"):
+        domain = source_domain(path)
+        for op, table in WRITE.findall(path.read_text().lower()):
+            if table in owners and owners[table] != domain:
+                counts[f"{path} {op.split()[0]} {table}"] += 1
+    return counts
+
+
+def check():
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]
+    ))
+    packages = {p["name"]: p for p in metadata["packages"]}
+    schema = Path("../infra/db/schema.sql").read_text()
+    tables = set(re.findall(r"^CREATE TABLE (\w+)", schema, re.M))
+    tables -= set(re.findall(r"^DROP TABLE (\w+)", schema, re.M))
+    owners = {}
+    for domain in sorted(DOMAINS):
+        package = packages["citadel-" + domain]
+        if any(d.get("path") or d["name"].startswith("citadel-")
+               for d in package["dependencies"]):
+            sys.exit(f"{domain}: domain crates must be independent leaves")
+        contract = package["metadata"]["citadel"]
+        owned = set(contract["tables"]) | (tables & set(contract.get("optional_tables", [])))
+        for table in owned:
+            if table in owners:
+                sys.exit(f"{table}: multiple owners")
+            owners[table] = domain
+        for path in Path("domains", domain).rglob("*.rs"):
+            for _, table in WRITE.findall(path.read_text().lower()):
+                if table not in {"set", "skip", "of"}:
+                    if table not in owned:
+                        sys.exit(f"{path}: cannot write {table}")
+    if tables != owners.keys():
+        sys.exit(f"table ownership mismatch: {tables ^ owners.keys()}")
+    actual = violations(owners)
+    allowed = Counter(json.loads(Path("legacy-writes.json").read_text()))
+    if actual - allowed:
+        sys.exit(f"new cross-domain writes: {actual - allowed}")
+    print(f"{len(owners)} tables, {len(DOMAINS)} domains")
+
+
+if __name__ == "__main__":
+    check()

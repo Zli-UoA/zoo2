@@ -153,7 +153,7 @@ pub(super) async fn queue_media_blurhash(
     Ok(())
 }
 
-pub(super) async fn blurhash_worker(state: &AppState) {
+pub(super) async fn blurhash_worker(state: &impl FederationStore) {
     loop {
         match complete_next_media_blurhash(state).await {
             Ok(true) => {}
@@ -166,8 +166,8 @@ pub(super) async fn blurhash_worker(state: &AppState) {
     }
 }
 
-async fn complete_next_media_blurhash(state: &AppState) -> Result<bool, AppError> {
-    let mut db = state.db.clone();
+async fn complete_next_media_blurhash(state: &impl FederationStore) -> Result<bool, AppError> {
+    let mut db = state.store().clone();
     let lease = uuid::Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     let rows = query(

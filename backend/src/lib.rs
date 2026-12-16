@@ -27,3 +27,14 @@ pub mod validation;
 pub mod emoji_accounts;
 pub mod emoji_service;
 pub mod emoji_shortcodes;
+pub mod roles;
+
+#[test]
+fn domain_dependencies_and_write_ownership() {
+    let status = std::process::Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("check_domains.py")
+        .status()
+        .expect("python3 is required for domain ownership checks");
+    assert!(status.success(), "domain ownership check failed");
+}
