@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -21,12 +21,16 @@ export function useOpenSelfDm() {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const pendingRef = useRef(false);
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   const open = useCallback(async () => {
     if (!currentUserId || pendingRef.current) {
       return;
     }
     pendingRef.current = true;
+    const startedAt = pathnameRef.current;
     setPending(true);
     setFailed(false);
     try {
@@ -34,6 +38,10 @@ export function useOpenSelfDm() {
       const ready = await waitForDmAvailability(collections, data.id, currentUserId);
       if (!ready) {
         setFailed(true);
+        return;
+      }
+      // 待っている間に、ほかの画面へ移っていたら、そちらを優先して移動しない。
+      if (pathnameRef.current !== startedAt) {
         return;
       }
       shell.showChat();

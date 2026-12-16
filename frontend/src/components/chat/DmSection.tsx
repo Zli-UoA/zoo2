@@ -3,7 +3,7 @@ import { PlusIcon, UsersIcon } from "lucide-react";
 import { cn } from "cn";
 import { useMemo } from "react";
 
-import type { ChannelRow, ChannelUserRow, UserRow } from "../../lib/electric/types";
+import type { ChannelRow, ChannelUserRow } from "../../lib/electric/types";
 import { useLocale } from "../i18n/LocaleProvider";
 import { Button } from "../ui/button";
 import { CollapsibleSection } from "../ui/collapsible-section";
@@ -11,7 +11,7 @@ import { Skeleton } from "../ui/skeleton";
 import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 import { AppAvatar } from "./AppIdentity";
 import { ChannelPinMenu } from "./ChannelPinMenu";
-import { buildDmLabels, isSelfDm, parseOneToOneDmIds } from "./dm";
+import { buildDmLabels, dmAvatarPeerId, isSelfDm, type DmUser } from "./dm";
 import { DmListItem } from "./DmListItem";
 import { userLabel } from "./memberCandidates";
 
@@ -37,7 +37,7 @@ export function DmSection({
 }: {
   channels: ChannelRow[];
   memberships: ChannelUserRow[];
-  users: UserRow[];
+  users: readonly DmUser[];
   currentUserId: string | null;
   loading: boolean;
   error: boolean;
@@ -134,7 +134,7 @@ export function DmSection({
                 </span>
               </button>
             ) : null}
-            {selfFailed ? (
+            {showSelfRow && selfFailed ? (
               <p role="alert" className="px-2 py-1 text-xs text-destructive">
                 {t("dms.selfOpenError")}
               </p>
@@ -145,11 +145,7 @@ export function DmSection({
               </div>
             ) : null}
             {channels.map((channel) => {
-              const ids = parseOneToOneDmIds(channel.channel_name);
-              const peerId =
-                currentUserId && ids?.includes(currentUserId)
-                  ? (ids.find((id) => id !== currentUserId) ?? currentUserId)
-                  : undefined;
+              const peerId = dmAvatarPeerId(channel.channel_name, currentUserId);
               const peer = users.find((user) => user.id === peerId);
               return (
                 <DmListItem

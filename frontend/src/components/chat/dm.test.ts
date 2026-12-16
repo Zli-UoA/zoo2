@@ -5,6 +5,7 @@ import {
   DM_MAX_MEMBERS,
   DM_MAX_TARGETS,
   canStartDmWith,
+  dmAvatarPeerId,
   filterDmCandidates,
   formatDmDisplayName,
   isGroupDm,
@@ -12,6 +13,7 @@ import {
   parseOneToOneDmIds,
   resolveDmDisplayName,
   waitForDmAvailability,
+  withCurrentUser,
 } from "./dm";
 
 type DmUser = Pick<
@@ -40,6 +42,20 @@ describe("self DM", () => {
     expect(isSelfDm("dm:u1:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u2:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u1:u1", null)).toBe(false);
+  });
+
+  it("uses the current user's avatar for the self DM and the peer's for a 1:1 DM", () => {
+    expect(dmAvatarPeerId("dm:u1:u1", "u1")).toBe("u1");
+    expect(dmAvatarPeerId("edm:u1:u2", "u1")).toBe("u2");
+    expect(dmAvatarPeerId("dm:group:x", "u1")).toBeUndefined();
+    expect(dmAvatarPeerId("dm:u2:u3", "u1")).toBeUndefined();
+  });
+
+  it("falls back to the /me profile when the shared users do not include the current user", () => {
+    const me = { id: "u9", user_name: "me", display_name: "Me", avatar_url: null };
+    expect(withCurrentUser(users, me)).toHaveLength(users.length + 1);
+    expect(withCurrentUser(users, { ...me, id: "u1" })).toBe(users);
+    expect(withCurrentUser(users, null)).toBe(users);
   });
 
   it("labels it with the current user's name marked as yourself", () => {

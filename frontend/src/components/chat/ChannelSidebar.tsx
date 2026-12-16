@@ -36,6 +36,7 @@ import { filterJoinedChannels } from "./channelSearch";
 import { CreateChannelDialog } from "./CreateChannelDialog";
 import { CreateDmDialog } from "./CreateDmDialog";
 import { DmSection } from "./DmSection";
+import { withCurrentUser } from "./dm";
 import { useOpenSelfDm } from "./useOpenSelfDm";
 import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
@@ -100,7 +101,7 @@ export function ChannelSidebar({
   const shell = useShell();
   const { channelUsers, config, namespace } = useCollections();
   const usersQuery = useUsers();
-  const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
+  const { currentUserId, isLoading: currentUserLoading, me: myProfile } = useCurrentUser();
   const pins = usePinnedChannels();
   const topics = useThemeTopics()?.topics;
   const { unreadChannelIds } = useUnread();
@@ -108,6 +109,10 @@ export function ChannelSidebar({
   const [browserOpen, setBrowserOpen] = useState(false);
   const [dmOpen, setDmOpen] = useState(false);
   const threadIndex = useThreadIndex(currentUserId);
+  const dmUsers = useMemo(
+    () => withCurrentUser(usersQuery.data ?? [], myProfile),
+    [usersQuery.data, myProfile],
+  );
   // 行コンポーネントの memo が効くよう、最新の `showChat` を参照する安定した関数にする。
   const showChatRef = useRef(shell.showChat);
   showChatRef.current = shell.showChat;
@@ -324,7 +329,7 @@ export function ChannelSidebar({
         <PinnedSection
           channels={channels}
           memberships={membershipsQuery.data ?? []}
-          users={usersQuery.data ?? []}
+          users={dmUsers}
           joinedChannelIds={joinedChannelIds}
           currentUserId={currentUserId}
           activeChannelId={shell.selectedChannelId}
@@ -479,7 +484,7 @@ export function ChannelSidebar({
         <DmSection
           channels={dmChannels}
           memberships={membershipsQuery.data ?? []}
-          users={usersQuery.data ?? []}
+          users={dmUsers}
           currentUserId={currentUserId}
           loading={channelsLoading || usersQuery.isLoading}
           error={error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed}

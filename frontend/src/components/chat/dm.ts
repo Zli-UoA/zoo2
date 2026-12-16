@@ -24,6 +24,31 @@ export function isSelfDm(channelName: string, currentUserId: string | null): boo
   return ids !== null && ids[0] === currentUserId && ids[1] === currentUserId;
 }
 
+export type DmUser = Pick<UserRow, "id" | "display_name" | "user_name" | "avatar_url">;
+
+/**
+ * 共有ユーザーの Shape に本人がいないとき（所属が 0 件の利用者など）は、`/api/users/me` のプロフィールで補う。
+ * セルフ DM の名前とアバターが、本人の情報を引けるようにするため。
+ */
+export function withCurrentUser<T extends DmUser>(
+  users: readonly T[],
+  me: DmUser | null,
+): readonly DmUser[] {
+  return me && !users.some((user) => user.id === me.id) ? [...users, me] : users;
+}
+
+/** DM の行のアバターに使うユーザー。1 対 1 は相手、セルフ DM は本人。グループは持たない。 */
+export function dmAvatarPeerId(
+  channelName: string,
+  currentUserId: string | null,
+): string | undefined {
+  const ids = parseOneToOneDmIds(channelName);
+  if (!currentUserId || !ids?.includes(currentUserId)) {
+    return undefined;
+  }
+  return ids.find((id) => id !== currentUserId) ?? currentUserId;
+}
+
 export function parseOneToOneDmIds(channelName: string): [string, string] | null {
   if (isGroupDm(channelName)) {
     return null;
