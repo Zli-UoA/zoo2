@@ -34,6 +34,8 @@ class PhoneControllerTest {
         var number = 0
         var revision = "v1"
         var authorize = true
+        var permissionGate: CompletableDeferred<Unit>? = null
+        var audioStarts = 0
         var permission = true
         var heartbeatTimeouts = 0
         var heartbeatStatus: Int? = null
@@ -116,11 +118,11 @@ class PhoneControllerTest {
             }
         }, telecom = object : PhoneTelecom {
             override suspend fun outgoing(call: PhoneCall) { native.add("outgoing:${call.kind}") }
-            override suspend fun startAudio(id: String) { pendingAudio?.await() }
+            override suspend fun startAudio(id: String) { audioStarts++; pendingAudio?.await() }
             override fun incoming(call: PhoneCall) { native.add("incoming:${call.kind}") }
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
-        }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
+        }, prepare = { permissionGate?.await(); check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
             saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter, reportCallConnect = { connectReports.add(it) },
             videoSupported = video, cameraSupported = video, prepareCamera = { check(cameraPermission) },
             videoLabels = { obj("you" to "自分") })
@@ -909,6 +911,42 @@ class PhoneControllerTest {
         assertNull(f.streamEvent)
         ready.complete(Unit); runCurrent()
         assertNotNull(f.streamEvent)
+    }
+
+    @Test fun cancelledOrExpiredInviteDuringPermissionCannotStartAudioOrAnswerNextInvite() = runTest {
+        for (expired in listOf(false, true)) {
+            val f = Fixture(backgroundScope)
+            val gate = CompletableDeferred<Unit>()
+            f.permissionGate = gate
+            f.controller.startDmWaiting()
+            f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+            f.controller.answer(); runCurrent()
+            if (expired) advanceTimeBy(30_001) else f.controller.invites(emptyList(), "alice", 1893456001000)
+            runCurrent()
+            assertNull(f.controller.call)
+            val second = JsonObject(f.invitation() + ("id" to JsonPrimitive("next")))
+            f.controller.invites(listOf(second), "alice", 1893456000000)
+            gate.complete(Unit); runCurrent()
+            assertEquals("next", f.controller.ringingInviteId)
+            assertEquals(0, f.audioStarts)
+            assertFalse(f.requests.any { it.endsWith("/accept") })
+            f.controller.close()
+        }
+    }
+
+    @Test fun waitingForVideoQualityDoesNotBlockMute() = runTest {
+        val f = Fixture(backgroundScope, video = true)
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); runCurrent()
+        f.events.getValue("dm")("connected", obj())
+        f.events.getValue("dm")("video_available", obj("available" to true))
+        f.hangingCommands.add("video.quality")
+        f.controller.changeVideoQuality("voice"); runCurrent()
+        assertTrue("video.quality" in f.commands)
+        f.controller.mute(true); runCurrent()
+        assertTrue("mute" in f.commands)
+        assertEquals(true, f.controller.call?.muted)
+        f.controller.close()
     }
 
     @Test fun failedAudioStartupDoesNotAcceptIncomingInvite() = runTest {

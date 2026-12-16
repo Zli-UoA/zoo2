@@ -116,6 +116,7 @@ internal class AndroidPhoneHost(
         },
         telecom = this,
         prepare = { check(available); prepare() },
+        requestMicrophone = prepare,
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
         initialAudioProcessing = readCallAudioProcessing(preferences),

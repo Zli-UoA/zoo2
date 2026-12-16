@@ -280,6 +280,15 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun localMicTestOnlyRequiresMicrophonePermission() = runTest {
+        Fixture(backgroundScope).use {
+            ReflectionHelpers.setField(it.host, "available", false)
+            it.host.controller.prepareMicTest()
+            it.microphoneAllowed = false
+            assertTrue(runCatching { it.host.controller.prepareMicTest() }.isFailure)
+        }
+    }
+
     @Test fun headsetAnswerWithoutMicrophoneOpensPermissionFlowAndKeepsNotification() = runTest {
         Fixture(backgroundScope).use {
             it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
