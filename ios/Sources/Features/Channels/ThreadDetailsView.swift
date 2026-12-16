@@ -54,6 +54,8 @@ final class ThreadDetailsStore {
     private(set) var loading = false
     private(set) var pending: ThreadAction?
     private(set) var error: String?
+    /// 直近の `change` で、サーバーへの操作が反映されたか（反映後の再取得に失敗した場合も true）。
+    private(set) var lastChangeApplied = false
     private var generation = UUID()
     /// 取得中に読み直しを求められたら、完了後に 1 回だけ読み直す。
     private var reloadRequested = false
@@ -129,6 +131,7 @@ final class ThreadDetailsStore {
         let access = conversation.accessGeneration
         pending = action
         error = nil
+        lastChangeApplied = false
         defer { pending = nil }
         var changed = false
         do {
@@ -137,6 +140,7 @@ final class ThreadDetailsStore {
             guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
             self.details = result
             changed = true
+            lastChangeApplied = true
             // 再開だけでは参加行が増えないため、応答の状態を確かめてから参加する。
             if action == .unarchive && result.membership != "joined" {
                 guard canParticipate else { throw ZooError.rejected(403, "このスレッドには参加できません。") }
@@ -158,7 +162,7 @@ final class ThreadDetailsStore {
         }
         guard changed, isCurrent(request, access: access) else { return }
         // 書き込みには参加者一覧を付けず、成功後の1回の取得で表示をそろえる。
-        await refreshDetails(request, access: access, failureMessage: "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。")
+        await refreshDetails(request, access: access, failureMessage: includesParticipants ? "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。" : "操作は反映されましたが、参加状態を更新できませんでした。スレッドを開き直して確認してください。")
         if isCurrent(request, access: access) { await workspace.threads.refresh() }
     }
 
