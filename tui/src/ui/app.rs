@@ -745,19 +745,6 @@ impl App {
                 },
             );
         }
-        if id == ShapeId::Channels {
-            if self.subscriptions.contains_key(&ShapeId::Channels) {
-                self.store.apply(
-                    &ShapeId::Channels,
-                    Batch {
-                        reset: true,
-                        ..Default::default()
-                    },
-                );
-            }
-            self.spawn_channels_subscription();
-            return;
-        }
         if let ShapeId::Messages(channel_id) = &id {
             self.sync_waits
                 .insert(channel_id.clone(), SyncWait::Since(Instant::now()));
@@ -934,17 +921,7 @@ impl App {
             ShapeEvent::Failed(id, err) => {
                 let mut notice = format!("同期を停止しました ({id:?}): {err}");
                 if id == ShapeId::Channels {
-                    if self.subscriptions.contains_key(&ShapeId::Channels) {
-                        self.store.apply(
-                            &ShapeId::Channels,
-                            Batch {
-                                reset: true,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    self.spawn_channels_subscription();
-                    return;
+                    self.channels_resyncing = false;
                 }
                 if let ShapeId::Messages(channel_id) = &id {
                     self.sync_waits
@@ -4228,19 +4205,6 @@ impl App {
                 if let Some(task) = self.subscriptions.remove(&id) {
                     task.abort();
                 }
-                if id == ShapeId::Channels {
-                    if self.subscriptions.contains_key(&ShapeId::Channels) {
-                        self.store.apply(
-                            &ShapeId::Channels,
-                            Batch {
-                                reset: true,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    self.spawn_channels_subscription();
-                    return;
-                }
                 if let ShapeId::Messages(channel_id) = &id {
                     self.message_resync_counts.remove(channel_id);
                 }
@@ -7240,7 +7204,13 @@ mod tests {
 
         let mut sent = false;
         for _ in 0..100 {
-            if !server.received_requests().await.unwrap().is_empty() {
+            if server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|req| req.method == "POST" && req.url.path() == "/api/dms")
+            {
                 sent = true;
                 break;
             }
@@ -7328,6 +7298,24 @@ mod tests {
         );
         app.create(self_form);
         assert_eq!(app.mode, Mode::Normal);
+
+        // 認証・権限エラー（401/403/404 など回復不能エラー）の ShapeEvent::Failed(Channels) では
+        // 再試行せず停止し、チャンネル一覧を保持したまま利用者に通知する。
+        let gen_before_failed = app.channels_sync_gen;
+        app.channels_resyncing = true;
+        app.on_channels_shape(
+            gen_before_failed,
+            ShapeEvent::Failed(ShapeId::Channels, "403 Forbidden".into()),
+        );
+        assert_eq!(app.channels_sync_gen, gen_before_failed);
+        assert!(!app.channels_resyncing);
+        assert!(app.store.channel("d1").is_some());
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("同期を停止しました (Channels)")
+                    && msg.contains("403 Forbidden"))
+        );
     }
 
     #[tokio::test]
