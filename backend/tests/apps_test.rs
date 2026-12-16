@@ -6488,6 +6488,78 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
         .0,
         StatusCode::CONFLICT
     );
+    let settings = format!("/api/apps/{id}");
+    let (status, result) = req(
+        &app,
+        "PATCH",
+        &settings,
+        &owner,
+        json!({
+            "name":"Updated LIME App",
+            "manifest":{"scopes":["ui:write","users:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    for (path, actor, body) in [
+        (
+            format!("{settings}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+        ),
+        (
+            format!("{settings}/actions/install"),
+            admin,
+            json!({"revision":2}),
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(versions["items"].as_array().unwrap().iter().any(|row| {
+        row["id"] == first && row["status"] == "approved" && row["published"] == false
+    }));
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(
+        versions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["id"] == first && row["published"] == true })
+    );
     let (status, manifest) = req(
         &app,
         "GET",

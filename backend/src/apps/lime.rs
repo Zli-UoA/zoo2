@@ -854,3 +854,37 @@ async fn revoke(
     tx.commit().await?;
     Ok(Json(json!({})))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_uses_an_explicit_tls_provider() {
+        let config = SOCKET_TLS.as_ref().expect("valid TLS configuration");
+        assert!(!config.crypto_provider().cipher_suites.is_empty());
+    }
+
+    #[test]
+    fn outbound_slots_bound_each_user_and_each_app() {
+        let slots: Vec<_> = ["one", "two", "three", "four"]
+            .into_iter()
+            .map(|app| outbound_slot("single-user", app).unwrap())
+            .collect();
+        assert!(matches!(
+            outbound_slot("single-user", "five"),
+            Err(AppError::RateLimited)
+        ));
+        let app_slots: Vec<_> = ["one", "two", "three", "four"]
+            .into_iter()
+            .map(|user| outbound_slot(user, "single-app").unwrap())
+            .collect();
+        assert!(matches!(
+            outbound_slot("five", "single-app"),
+            Err(AppError::RateLimited)
+        ));
+        drop(slots);
+        drop(app_slots);
+        assert!(outbound_slot("single-user", "single-app").is_ok());
+    }
+}
