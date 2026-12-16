@@ -13,7 +13,12 @@ struct PeopleView: View {
     /// 宛先にできるか。Bot は、DM を受け付ける App の Bot（`bot_dm_enabled`）だけを、暗号化しない新規 DM で選べる
     /// （暗号化 DM には Bot を入れない）。暗号化に切り替えると、選んであった Bot は `eligibleIDs` の変化で外れる。
     private func eligible(_ person: Person) -> Bool {
-        guard person.id != workspace.user.id, !person.is_deactivated else { return false }
+        // 自分は、自分自身との DM（メモ用）の宛先として、単独でだけ選べる（ショートカットの下書きは除く）。
+        if person.id == workspace.user.id {
+            return draftContent == nil && !person.is_deactivated &&
+                (recipients.isEmpty || recipients == [workspace.user.id])
+        }
+        guard !person.is_deactivated else { return false }
         return !person.is_bot || (draftContent == nil && !encrypted && person.bot_dm_enabled)
     }
 
@@ -53,10 +58,12 @@ struct PeopleView: View {
                         let selected = recipients.contains(person.id)
                         Button {
                             if selected { recipients.remove(person.id) }
+                            else if person.id == workspace.user.id { recipients = [person.id] }
                             else { recipients.insert(person.id) }
                         } label: {
                             HStack {
-                                PersonRow(person: person).foregroundStyle(.primary)
+                                PersonRow(person: person, suffix: person.id == workspace.user.id ? "（自分）" : nil)
+                                    .foregroundStyle(.primary)
                                 Spacer()
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                             }
@@ -96,7 +103,7 @@ struct PeopleView: View {
                     } else {
                         let channel = try await workspace.client.directMessage(userIDs: ids, encrypted: encrypted)
                         try Task.checkCancellation()
-                        workspace.addAndOpen(channel, members: ids + [workspace.user.id])
+                        workspace.addAndOpen(channel, members: Array(Set(ids + [workspace.user.id])))
                     }
                     dismiss()
                 } catch {

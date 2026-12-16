@@ -1,7 +1,14 @@
 import SwiftUI
 
 extension Channel {
-    func leaveConfirmation(peer: Person?) -> String {
+    func leaveConfirmation(peer: Person?, selfUserID: String? = nil) -> String {
+        // 自分自身との DM（メモ用）。再開に共有チャンネルの条件はない（ゲストも作れる）。
+        if let selfUserID, isSelfDM(userID: selfUserID) {
+            let reopen = encrypted == true
+                ? "新しいDMで自分を選び、「暗号化」をオンにすると、元のメモを再開できます。"
+                : "新しいDMで自分を選ぶか、DM一覧の「自分」から、元のメモを再開できます。"
+            return "退出すると、このメモを開けなくなります。" + reopen
+        }
         if isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
         if is_dm {
             guard let peer, !peer.is_bot, !peer.is_deactivated else {
@@ -155,7 +162,7 @@ struct ChannelDetailsView: View {
                             .accessibilityIdentifier("leave-channel")
                             .confirmationDialog("この会話から退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
                                 Button("退出", role: .destructive) { leaving = true }
-                            } message: { Text(channel.leaveConfirmation(peer: workspace.directMessagePeer(for: channel))) }
+                            } message: { Text(channel.leaveConfirmation(peer: workspace.directMessagePeer(for: channel), selfUserID: workspace.user.id)) }
                     } footer: {
                         if !channel.is_dm && channel.created_user_id == workspace.user.id { Text("チャンネルの作成者は退出できません。") }
                     }
@@ -301,11 +308,13 @@ struct ChannelPinButton: View {
 
 struct PersonRow: View {
     let person: Person
+    /// 名前の後ろに付ける印（自分自身との DM の宛先で「（自分）」）。
+    var suffix: String? = nil
     var body: some View {
         HStack(spacing: AppDesign.spacing) {
             AvatarView(name: person.name, url: person.avatarURL)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name)
+                Text(person.name + (suffix ?? ""))
                 Text("@\(person.user_name)").font(.caption).foregroundStyle(.secondary)
             }
             if person.is_bot { Text("アプリ").font(.caption).foregroundStyle(.secondary) }
