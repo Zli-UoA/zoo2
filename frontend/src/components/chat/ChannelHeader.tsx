@@ -173,7 +173,7 @@ export function ChannelHeader({
   }
 
   return (
-    <PaneHeader className="bg-background/80 backdrop-blur supports-backdrop-filter:bg-background/60">
+    <PaneHeader className="@container/channel-header gap-2 bg-background/80 px-3 backdrop-blur supports-backdrop-filter:bg-background/60 @lg/channel-header:gap-3 @lg/channel-header:px-4">
       <Button
         variant="ghost"
         size="icon-sm"
@@ -268,7 +268,7 @@ export function ChannelHeader({
             }
           >
             <HeadphonesIcon aria-hidden="true" />
-            <span className="hidden sm:inline">
+            <span className="hidden @lg/channel-header:inline">
               {isInThisCall ? t("call.inCall") : hasActiveCall ? t("call.join") : t("call.start")}
             </span>
             {hasActiveCall && !isInThisCall ? (
@@ -292,7 +292,7 @@ export function ChannelHeader({
             }
           >
             <UsersIcon aria-hidden="true" />
-            <span className="hidden sm:inline">{t("members.title")}</span>
+            <span className="hidden @lg/channel-header:inline">{t("members.title")}</span>
             {memberCount === undefined ? null : (
               <span className="tabular-nums text-muted-foreground">
                 {memberCount === null ? "…" : memberCount}

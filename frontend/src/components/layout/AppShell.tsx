@@ -29,17 +29,23 @@ import { AppUpdateNotice } from "../pwa/AppUpdateNotice";
 import { LeftRail } from "./LeftRail";
 import { PaneResizeHandle } from "../ui/pane-resize-handle";
 import {
+  BREAKPOINT_MD_QUERY,
   clampPaneWidth,
+  defaultSidebarWidthPx,
   isSidebarToggleShortcut,
   resolveSidebarBounds,
   SIDEBAR_COLLAPSE_SNAP_WIDTH,
-  SIDEBAR_DEFAULT_WIDTH,
   THREAD_MIN_WIDTH,
   updateStoredPaneLayout,
 } from "./paneResize";
 import { ShellContext, type ShellContextValue, type ShellPane } from "./shell-context";
 import { useMediaQuery } from "./useMediaQuery";
-import { useContainerWidth, usePaneResize, useStoredPaneLayout } from "./usePaneLayout";
+import {
+  useContainerWidth,
+  usePaneResize,
+  useRootFontSize,
+  useStoredPaneLayout,
+} from "./usePaneLayout";
 import { useVisualViewport } from "./useVisualViewport";
 
 /**
@@ -76,7 +82,13 @@ function AppShellContent({ children }: { children: ReactNode }) {
       return typeof search.thread === "string" ? search.thread : null;
     },
   });
-  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const notesTabParam = useRouterState({
+    select: (state) => {
+      const search = state.location.search as { notes?: unknown };
+      return search.notes === "active" || search.notes === "deleted" ? search.notes : null;
+    },
+  });
+  const isDesktop = useMediaQuery(BREAKPOINT_MD_QUERY);
 
   const call = useCall();
   const callScreen = useCallScreen();
@@ -168,12 +180,14 @@ function AppShellContent({ children }: { children: ReactNode }) {
 
   const showSidebar = useCallback(() => {
     setMembersDialogOpen(false);
-    updateStoredPaneLayout((prev) =>
-      prev.sidebarCollapsed ? { ...prev, sidebarCollapsed: false } : prev,
-    );
+    if (isDesktop) {
+      updateStoredPaneLayout((prev) =>
+        prev.sidebarCollapsed ? { ...prev, sidebarCollapsed: false } : prev,
+      );
+    }
     if ((router.state.location.state.__TSR_index ?? 0) > 0) router.history.back();
     else void router.navigate({ to: "/", replace: true });
-  }, [router]);
+  }, [isDesktop, router]);
 
   // The conversation column belongs to the channel index and channel/DM routes only.
   const isChannelView = isHome || selectedChannelId !== null;
@@ -183,14 +197,27 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const storedLayout = useStoredPaneLayout();
   const canResizeSidebar = isDesktop && isChannelView && !isSettings;
   const shellWidth = useContainerWidth(shellRef, canResizeSidebar);
+  const rootFontSize = useRootFontSize(canResizeSidebar);
+  const defaultSidebarWidth = defaultSidebarWidthPx(rootFontSize);
   const sidebarCollapsed = canResizeSidebar && storedLayout.sidebarCollapsed === true;
+  // ノート表示中や通話全画面でチャットが隠れているときは、非表示スレッド分の幅を確保しない。
+  const notesHidingChat =
+    notesTabParam !== null &&
+    selectedChannel !== null &&
+    !selectedChannel.is_dm &&
+    selectedChannel.encrypted !== true;
+  const callHidingChat = callScreen.open && !callScreen.chatOpen;
+  const threadVisibleInMain = Boolean(
+    threadRootId && selectedChannelId && !notesHidingChat && !callHidingChat,
+  );
   const sidebarBounds = useMemo(
-    () => resolveSidebarBounds(shellWidth, threadRootId ? THREAD_MIN_WIDTH : 0),
-    [shellWidth, threadRootId],
+    () =>
+      resolveSidebarBounds(shellWidth, threadVisibleInMain ? THREAD_MIN_WIDTH : 0, rootFontSize),
+    [shellWidth, threadVisibleInMain, rootFontSize],
   );
   const hasStoredSidebarWidth = storedLayout.sidebarWidth !== undefined;
   const effectiveSidebarWidth = clampPaneWidth(
-    storedLayout.sidebarWidth ?? SIDEBAR_DEFAULT_WIDTH,
+    storedLayout.sidebarWidth ?? defaultSidebarWidth,
     sidebarBounds.min,
     sidebarBounds.max,
   );
@@ -247,7 +274,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const sidebarWidthPx =
     hasStoredSidebarWidth ||
     sidebarResize.isDragging ||
-    (shellWidth !== null && effectiveSidebarWidth < SIDEBAR_DEFAULT_WIDTH)
+    (shellWidth !== null && effectiveSidebarWidth < defaultSidebarWidth)
       ? sidebarResize.liveWidth
       : undefined;
 

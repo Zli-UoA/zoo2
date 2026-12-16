@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clampPaneWidth,
+  defaultSidebarWidthPx,
+  defaultThreadWidthPx,
   isSidebarToggleShortcut,
   parsePaneLayout,
   resolvePaneKeyAction,
@@ -69,15 +71,29 @@ describe("bounds and clamping", () => {
       min: SIDEBAR_MIN_WIDTH,
       max: SIDEBAR_MAX_WIDTH,
     });
-    // 1100 - 64 - 320 - 280 = 436
+    // 1100 - 64 - 360 - 280 = 396
     expect(resolveSidebarBounds(1100, THREAD_MIN_WIDTH)).toEqual({
       min: SIDEBAR_MIN_WIDTH,
-      max: 436,
+      max: 396,
+    });
+    // 864 - 64 - 360 = 440
+    expect(resolveSidebarBounds(864, 0)).toEqual({
+      min: SIDEBAR_MIN_WIDTH,
+      max: 440,
     });
     // Very narrow shell clamps max down to min without inverting bounds.
     expect(resolveSidebarBounds(600, THREAD_MIN_WIDTH)).toEqual({
       min: SIDEBAR_MIN_WIDTH,
       max: SIDEBAR_MIN_WIDTH,
+    });
+    // Larger root font size (20px) scales rem defaults and rail/main minimums.
+    expect(defaultSidebarWidthPx(20)).toBe(360);
+    expect(defaultThreadWidthPx(false, 20)).toBe(400);
+    expect(defaultThreadWidthPx(true, 20)).toBe(480);
+    // 1100 - 80(4rem) - 450(22.5rem) = 570 -> capped at 480
+    expect(resolveSidebarBounds(1100, 0, 20)).toEqual({
+      min: SIDEBAR_MIN_WIDTH,
+      max: SIDEBAR_MAX_WIDTH,
     });
   });
 
@@ -92,7 +108,7 @@ describe("bounds and clamping", () => {
       max: THREAD_MAX_WIDTH,
       canResize: true,
     });
-    expect(resolveThreadBounds(599)).toEqual({
+    expect(resolveThreadBounds(639)).toEqual({
       min: THREAD_MIN_WIDTH,
       max: THREAD_MIN_WIDTH,
       canResize: false,

@@ -57,14 +57,20 @@ import { nowIso } from "../../../lib/time";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useShell } from "../../layout/shell-context";
 import {
+  BREAKPOINT_SM_QUERY,
+  BREAKPOINT_XL_QUERY,
   clampPaneWidth,
+  defaultThreadWidthPx,
   resolveThreadBounds,
-  THREAD_DEFAULT_WIDTH_SM,
-  THREAD_DEFAULT_WIDTH_XL,
   updateStoredPaneLayout,
 } from "../../layout/paneResize";
 import { useMediaQuery } from "../../layout/useMediaQuery";
-import { useContainerWidth, usePaneResize, useStoredPaneLayout } from "../../layout/usePaneLayout";
+import {
+  useContainerWidth,
+  usePaneResize,
+  useRootFontSize,
+  useStoredPaneLayout,
+} from "../../layout/usePaneLayout";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
 import { PaneResizeHandle } from "../../ui/pane-resize-handle";
 import { useTyping } from "../../../hooks/useTyping";
@@ -1292,8 +1298,8 @@ export function MessagePane({
 
   const sectionRef = useRef<HTMLElement>(null);
   const threadPaneId = useId();
-  const isWideThread = useMediaQuery("(min-width: 640px)");
-  const isXlViewport = useMediaQuery("(min-width: 1280px)");
+  const isWideThread = useMediaQuery(BREAKPOINT_SM_QUERY);
+  const isXlViewport = useMediaQuery(BREAKPOINT_XL_QUERY);
   const showThreadStatus = Boolean(
     !threadPaneRoot &&
     threadRootId &&
@@ -1302,9 +1308,13 @@ export function MessagePane({
   const threadVisible = Boolean(threadPaneRoot || showThreadStatus);
   const storedLayout = useStoredPaneLayout();
   const messagePaneWidth = useContainerWidth(sectionRef, isWideThread && threadVisible);
-  const threadBounds = useMemo(() => resolveThreadBounds(messagePaneWidth), [messagePaneWidth]);
+  const rootFontSize = useRootFontSize(isWideThread && threadVisible);
+  const threadBounds = useMemo(
+    () => resolveThreadBounds(messagePaneWidth, rootFontSize),
+    [messagePaneWidth, rootFontSize],
+  );
   const canResizeThread = isWideThread && threadVisible && threadBounds.canResize;
-  const defaultThreadWidth = isXlViewport ? THREAD_DEFAULT_WIDTH_XL : THREAD_DEFAULT_WIDTH_SM;
+  const defaultThreadWidth = defaultThreadWidthPx(isXlViewport, rootFontSize);
   const hasStoredThreadWidth = storedLayout.threadWidth !== undefined;
   const effectiveThreadWidth = clampPaneWidth(
     storedLayout.threadWidth ?? defaultThreadWidth,

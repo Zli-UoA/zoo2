@@ -22,6 +22,7 @@ import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { Button } from "../../ui/button";
 import type { ThreadParticipant } from "../../../hooks/useThreadMembership";
 import { PaneHeader } from "../../layout/PaneHeader";
+import { BREAKPOINT_SM_QUERY } from "../../layout/paneResize";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 
 import type { TypingUser } from "../../../hooks/useTyping";
@@ -274,7 +275,7 @@ export function ThreadPane({
   const membershipActionsDisabled = membershipPending || isOffline || !!sessionSync;
   // 狭幅（sm 未満）は absolute のオーバーレイ。ダイアログとして扱うのはこのときだけ。
   // 広幅の sm:static なサイドペインは従来どおりインラインのままにする。
-  const isWidePane = useMediaQuery("(min-width: 640px)");
+  const isWidePane = useMediaQuery(BREAKPOINT_SM_QUERY);
   const messages = useMemo(
     () => (rootDeleted ? replies : [root, ...replies]),
     [rootDeleted, root, replies],

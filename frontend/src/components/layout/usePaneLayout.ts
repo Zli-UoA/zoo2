@@ -13,6 +13,7 @@ import {
 import {
   clampPaneWidth,
   parsePaneLayout,
+  readRootFontSizePx,
   readStoredPaneLayoutRaw,
   resolvePaneKeyAction,
   shouldSnapCollapse,
@@ -20,6 +21,23 @@ import {
   type PaneSide,
   type StoredPaneLayout,
 } from "./paneResize";
+
+export function useRootFontSize(enabled = true): number {
+  const [fontSize, setFontSize] = useState<number>(() => readRootFontSizePx());
+
+  useEffect(() => {
+    if (!enabled) return;
+    const sync = () => {
+      const next = readRootFontSizePx();
+      setFontSize((previous) => (previous === next ? previous : next));
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [enabled]);
+
+  return fontSize;
+}
 
 export function useStoredPaneLayout(): StoredPaneLayout {
   const raw = useSyncExternalStore(
@@ -66,6 +84,7 @@ interface DragSession {
   startWidth: number;
   startedCollapsed: boolean;
   latestRawWidth: number;
+  moved: boolean;
 }
 
 export interface UsePaneResizeOptions {
@@ -219,18 +238,26 @@ export function usePaneResize({
       const session = sessionRef.current;
       if (!session) return;
       const raw = session.latestRawWidth;
+      const moved = session.moved;
       clearDrag();
-      if (!commit) return;
+      // クリックだけでポインターが動いていない場合は保存値を上書きしない。
+      if (!commit || !moved) return;
 
       if (collapsible && shouldSnapCollapse(raw, collapseSnapWidth)) {
-        onCommitCollapsed?.(true);
+        if (!session.startedCollapsed) {
+          onCommitCollapsed?.(true);
+        }
         return;
       }
       const committed = clampPaneWidth(raw, min, max);
       if (session.startedCollapsed) {
         onCommitCollapsed?.(false);
+        onCommitWidth(committed);
+        return;
       }
-      onCommitWidth(committed);
+      if (committed !== session.startWidth) {
+        onCommitWidth(committed);
+      }
     },
     [clearDrag, collapsible, collapseSnapWidth, min, max, onCommitCollapsed, onCommitWidth],
   );
@@ -252,6 +279,7 @@ export function usePaneResize({
         startWidth,
         startedCollapsed: collapsed,
         latestRawWidth: startWidth,
+        moved: false,
       };
       setDocumentResizing(true);
       setDragState({
@@ -267,6 +295,9 @@ export function usePaneResize({
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const session = sessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
+      if (event.clientX !== session.startX) {
+        session.moved = true;
+      }
       session.latestRawWidth = computeRawWidth(session, event.clientX);
       if (typeof requestAnimationFrame === "function") {
         if (rafRef.current === null) {
@@ -283,6 +314,9 @@ export function usePaneResize({
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const session = sessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
+      if (event.clientX !== session.startX) {
+        session.moved = true;
+      }
       session.latestRawWidth = computeRawWidth(session, event.clientX);
       try {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {

@@ -13,7 +13,12 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
 import { AppShell } from "./AppShell";
-import { clearStoredPaneLayout, isMacPlatform } from "./paneResize";
+import {
+  clearStoredPaneLayout,
+  isMacPlatform,
+  readStoredPaneLayout,
+  updateStoredPaneLayout,
+} from "./paneResize";
 import { useShell } from "./shell-context";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 
@@ -160,6 +165,10 @@ function setup(entries: string[]) {
     path: "/channels/$channelId",
     validateSearch: (search: Record<string, unknown>) => ({
       thread: typeof search.thread === "string" ? search.thread : undefined,
+      notes:
+        search.notes === "active" || search.notes === "deleted"
+          ? (search.notes as "active" | "deleted")
+          : undefined,
     }),
     component: Channel,
   });
@@ -419,5 +428,40 @@ describe("sidebar resize and collapse", () => {
     await waitFor(() =>
       expect(screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" })).toBeNull(),
     );
+  });
+
+  it("does not reserve hidden thread width while the Notes tab is active", async () => {
+    await page.viewport(864, 900);
+    setup([`/channels/${channelId}?thread=root&notes=active`]);
+    const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    // 864 - 64 - 360 = 440 (not reduced by 280 for the hidden thread pane).
+    await waitFor(() => expect(handle).toHaveAttribute("aria-valuemax", "440"));
+  });
+
+  it("preserves desktop sidebarCollapsed when navigating back on mobile", async () => {
+    updateStoredPaneLayout(() => ({ sidebarCollapsed: true }));
+    await page.viewport(390, 844);
+    const router = setup([`/channels/${channelId}`]);
+    await userEvent.click(await screen.findByRole("button", { name: "Back" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(screen.getByLabelText("Channels")).toBeVisible();
+    expect(readStoredPaneLayout().sidebarCollapsed).toBe(true);
+  });
+
+  it("expands from the rendered rem default width when the browser root font size is 20px", async () => {
+    const previousFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "20px";
+    try {
+      await page.viewport(1440, 900);
+      setup([`/channels/${channelId}`]);
+      const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+      // md:w-72 (18rem) at 20px root font size is 360px.
+      await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "360"));
+      handle.focus();
+      await userEvent.keyboard("{ArrowRight}");
+      expect(handle).toHaveAttribute("aria-valuenow", "376");
+    } finally {
+      document.documentElement.style.fontSize = previousFontSize;
+    }
   });
 });

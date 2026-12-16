@@ -3,6 +3,7 @@ import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { LocaleProvider } from "../../src/components/i18n/LocaleProvider";
 import {
+  BREAKPOINT_MD_QUERY,
   clampPaneWidth,
   resolveSidebarBounds,
   SIDEBAR_COLLAPSE_SNAP_WIDTH,
@@ -32,7 +33,7 @@ function Layout() {
     },
     [viewportRef],
   );
-  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const isDesktop = useMediaQuery(BREAKPOINT_MD_QUERY);
   const storedLayout = useStoredPaneLayout();
   const canResize = resizable && isDesktop;
   const shellWidth = useContainerWidth(shellRef, canResize);

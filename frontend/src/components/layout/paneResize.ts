@@ -3,17 +3,27 @@ import { readStorageValue, subscribeStorage, writeStorageValue } from "../../lib
 export const PANE_LAYOUT_STORAGE_KEY = "zoo-pane-layout";
 const PANE_LAYOUT_CHANGE_EVENT = "zoo:pane-layout-change";
 
-/** 左レール（`RailNavigation`）の `md` 以上での固定幅（`md:w-16`）。 */
+/** 左レール（`RailNavigation`）の `md` 以上での固定幅（`md:w-16` = 4rem）。 */
+export const LEFT_RAIL_DESKTOP_REM = 4;
 export const LEFT_RAIL_DESKTOP_WIDTH = 64;
-/** メインメッセージ列に常に残す最小幅。 */
-export const MIN_MAIN_PANE_WIDTH = 320;
+/** メインメッセージ列に常に残す最小幅（22.5rem = 16px 基準で 360px）。 */
+export const MIN_MAIN_PANE_REM = 22.5;
+export const MIN_MAIN_PANE_WIDTH = 360;
 
+/** Tailwind v4 の標準ブレークポイント（CSS と同じ rem 単位）。 */
+export const BREAKPOINT_SM_QUERY = "(min-width: 40rem)";
+export const BREAKPOINT_MD_QUERY = "(min-width: 48rem)";
+export const BREAKPOINT_XL_QUERY = "(min-width: 80rem)";
+
+export const SIDEBAR_DEFAULT_REM = 18;
 export const SIDEBAR_DEFAULT_WIDTH = 288;
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;
 /** ドラッグ中にこの幅未満まで引き込むと、離したときに折りたたみへスナップする。 */
 export const SIDEBAR_COLLAPSE_SNAP_WIDTH = 120;
 
+export const THREAD_DEFAULT_REM_SM = 20;
+export const THREAD_DEFAULT_REM_XL = 24;
 export const THREAD_DEFAULT_WIDTH_SM = 320;
 export const THREAD_DEFAULT_WIDTH_XL = 384;
 export const THREAD_MIN_WIDTH = 280;
@@ -24,6 +34,27 @@ export const THREAD_RESIZE_MIN_CONTAINER_WIDTH = MIN_MAIN_PANE_WIDTH + THREAD_MI
 
 export const PANE_RESIZE_STEP = 16;
 export const PANE_RESIZE_LARGE_STEP = 48;
+
+export function readRootFontSizePx(): number {
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return 16;
+  }
+  const parsed = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+}
+
+export function remToPx(rem: number, rootFontSizePx = 16): number {
+  const base = Number.isFinite(rootFontSizePx) && rootFontSizePx > 0 ? rootFontSizePx : 16;
+  return Math.round(rem * base);
+}
+
+export function defaultSidebarWidthPx(rootFontSizePx = 16): number {
+  return remToPx(SIDEBAR_DEFAULT_REM, rootFontSizePx);
+}
+
+export function defaultThreadWidthPx(isXl: boolean, rootFontSizePx = 16): number {
+  return remToPx(isXl ? THREAD_DEFAULT_REM_XL : THREAD_DEFAULT_REM_SM, rootFontSizePx);
+}
 
 export interface StoredPaneLayout {
   sidebarWidth?: number;
@@ -92,32 +123,41 @@ export function clampPaneWidth(width: number, min: number, max: number): number 
 export function resolveSidebarBounds(
   shellWidth: number | null,
   reservedRightWidth = 0,
+  rootFontSizePx = 16,
 ): { min: number; max: number } {
+  const maxCeiling = Math.max(SIDEBAR_MAX_WIDTH, defaultSidebarWidthPx(rootFontSizePx));
   if (shellWidth === null || !Number.isFinite(shellWidth) || shellWidth <= 0) {
-    return { min: SIDEBAR_MIN_WIDTH, max: SIDEBAR_MAX_WIDTH };
+    return { min: SIDEBAR_MIN_WIDTH, max: maxCeiling };
   }
+  const railWidth = remToPx(LEFT_RAIL_DESKTOP_REM, rootFontSizePx);
+  const minMainWidth = Math.max(MIN_MAIN_PANE_WIDTH, remToPx(MIN_MAIN_PANE_REM, rootFontSizePx));
   const available = Math.floor(
-    shellWidth - LEFT_RAIL_DESKTOP_WIDTH - MIN_MAIN_PANE_WIDTH - Math.max(0, reservedRightWidth),
+    shellWidth - railWidth - minMainWidth - Math.max(0, reservedRightWidth),
   );
   return {
     min: SIDEBAR_MIN_WIDTH,
-    max: Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, available)),
+    max: Math.max(SIDEBAR_MIN_WIDTH, Math.min(maxCeiling, available)),
   };
 }
 
 /** スレッドペインの最小/最大幅とリサイズ可否を `MessagePane` の実幅から求める。 */
-export function resolveThreadBounds(containerWidth: number | null): {
+export function resolveThreadBounds(
+  containerWidth: number | null,
+  rootFontSizePx = 16,
+): {
   min: number;
   max: number;
   canResize: boolean;
 } {
+  const maxCeiling = Math.max(THREAD_MAX_WIDTH, defaultThreadWidthPx(true, rootFontSizePx));
   if (containerWidth === null || !Number.isFinite(containerWidth) || containerWidth <= 0) {
-    return { min: THREAD_MIN_WIDTH, max: THREAD_MAX_WIDTH, canResize: true };
+    return { min: THREAD_MIN_WIDTH, max: maxCeiling, canResize: true };
   }
-  const canResize = containerWidth >= THREAD_RESIZE_MIN_CONTAINER_WIDTH;
+  const minMainWidth = Math.max(MIN_MAIN_PANE_WIDTH, remToPx(MIN_MAIN_PANE_REM, rootFontSizePx));
+  const canResize = containerWidth >= minMainWidth + THREAD_MIN_WIDTH;
   const ratioMax = Math.floor(containerWidth * THREAD_MAX_RATIO);
-  const mainPreservingMax = Math.floor(containerWidth - MIN_MAIN_PANE_WIDTH);
-  const max = Math.max(THREAD_MIN_WIDTH, Math.min(THREAD_MAX_WIDTH, ratioMax, mainPreservingMax));
+  const mainPreservingMax = Math.floor(containerWidth - minMainWidth);
+  const max = Math.max(THREAD_MIN_WIDTH, Math.min(maxCeiling, ratioMax, mainPreservingMax));
   return { min: THREAD_MIN_WIDTH, max, canResize };
 }
 
