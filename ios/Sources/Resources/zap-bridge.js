@@ -97,12 +97,23 @@
         pixelRatio: devicePixelRatio,
       };
     },
+    async connectSocket({ url, messages = [], receive = 1 }) {
+      if (!Array.isArray(messages) || messages.length > 8 ||
+          messages.some((message) => typeof message !== "string" || encoder.encode(message).byteLength > 32 * 1024) ||
+          !Number.isInteger(receive) || receive < 1 || receive > 8) {
+        throw new Error("ZAP_INVALID_ARGUMENT");
+      }
+      if (encoder.encode(JSON.stringify(messages)).byteLength > 384_000) {
+        throw new Error("ZAP_PAYLOAD_LIMIT");
+      }
+      return invoke("connectSocket", { url, messages, receive });
+    },
   };
   for (const method of [
     "authorize", "getSetting", "setStorage", "getStorage", "removeStorage", "clearStorage",
     "getStorageInfo", "showModal", "showActionSheet", "showToast", "showLoading", "hideLoading",
     "setNavigationBarTitle", "setNavigationBarColor", "request", "uploadFile",
-    "downloadFile", "connectSocket", "login", "getUserProfile", "share", "notify", "requestPayment",
+    "downloadFile", "login", "getUserProfile", "share", "notify", "requestPayment",
     "setClipboardData", "getClipboardData", "chooseImage", "previewImage", "scanCode", "vibrateShort",
     "getLocation",
   ]) {

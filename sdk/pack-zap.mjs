@@ -8,6 +8,7 @@ if (!manifestPath || !bundlePath || !label || !output) {
 }
 
 const maxBytes = 4 * 1024 * 1024;
+const maxRegistrationBytes = 6 * 1024 * 1024;
 const extensions = new Set("html css js mjs json svg png jpg jpeg webp gif avif woff woff2 ttf mp3 mp4 wasm".split(" "));
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -46,4 +47,8 @@ const definition = {
   manifest: { ...manifest, api: 2, bytes, sha256 },
   files: Object.fromEntries(paths.map((path) => [path, files.get(path).toString("base64")])),
 };
-await writeFile(output, JSON.stringify({ label, definition }) + "\n");
+const registration = JSON.stringify({ label, definition }) + "\n";
+if (Buffer.byteLength(registration) > maxRegistrationBytes) {
+  throw new Error("ZAP registration exceeds 6 MiB after JSON encoding");
+}
+await writeFile(output, registration);

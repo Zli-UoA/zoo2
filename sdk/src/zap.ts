@@ -62,6 +62,9 @@ export interface ZapBridge {
   uploadFile(options: { url: string; body: string; contentType: string }): Promise<ZapResponse>;
   downloadFile(options: { url: string }): Promise<ZapResponse>;
   /** A short WSS exchange closes after up to eight reply frames. */
+  /** Up to 8 messages in each direction, with 32 KiB of UTF-8 per message.
+   * The JSON-encoded outgoing message array must fit in 384,000 UTF-8 bytes.
+   */
   connectSocket(options: { url: string; messages?: string[]; receive?: number }): Promise<{ messages: string[] }>;
   /** Use a registered HTTPS callback and an S256 PKCE challenge. */
   login(options: { redirectUri: string; codeChallenge: string }): Promise<{ code: string }>;

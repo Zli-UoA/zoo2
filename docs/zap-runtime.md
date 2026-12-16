@@ -34,7 +34,7 @@ node sdk/pack-zap.mjs examples/zap-budget-studio/manifest.json examples/zap-budg
 | ナビゲーション | 同梱 HTML を開く。通常の相対リンクと `navigateTo` は履歴に追加する。`redirectTo`、`reLaunch`、`switchTab` は現在の履歴を置き換える。アプリ内の戻るボタンと端末の戻る操作は WebView の履歴を使う。 |
 | 表示 | タイトル、ナビゲーションバーの色、確認、選択、ローディングをホストで扱う。色・言語と前面状態はイベントで知らせる。 |
 | ストレージ | 接続先・利用者・アプリごとに JSON を最大128 KiB 保存する。キーは96 UTF-16コード単位まで。公開版をまたいで残る。プレビューは専用のメモリー上に保存する。 |
-| ネットワーク | `request`、`uploadFile`、`downloadFile` は HTTP を、`connectSocket` は短い WSS の送受信をサーバーに委ねる。HTTP の本文は base64 で最大256 KiB。WSS は最大8件ずつ送受信し、最長10秒で切断する。 |
+| ネットワーク | `request`、`uploadFile`、`downloadFile` は HTTP を、`connectSocket` は短い WSS の送受信をサーバーに委ねる。HTTP の本文は base64 で最大256 KiB。WSS は送受信それぞれ最大8件、1件あたり UTF-8 で32 KiB。送信する `messages` 配列は JSON エスケープを含め384,000バイトまでで、最長10秒で切断する。 |
 | 認証・権限 | 公開版への同意に加え、`authorize` で操作ごとの権限を確認する。`login` は事前登録した HTTPS のコールバックと S256 PKCE に対する短命な OAuth コードを返す。 |
 | Zoo との連携 | `share` はリンク、QR、チャンネル、タイムラインに対応する。投稿前に宛先と本文を確認する。`notify` は Zoo の前面で知らせる。 |
 | 端末 | 画像を選ぶ、表示する、選んだ画像からコードを読む、端末情報を得る、現在地を得る、クリップボードにアクセスする、短く振動させる。権限が必要な操作には OS の許可も適用する。 |

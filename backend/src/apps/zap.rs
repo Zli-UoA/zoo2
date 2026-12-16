@@ -764,6 +764,8 @@ async fn socket(
     use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
     const FRAME_BYTES: usize = 32 * 1024;
+    // Leave room for the URL and RPC envelope within the mobile bridge's 400,000 bytes.
+    const MESSAGE_LIST_BYTES: usize = 384_000;
     let manifest: Manifest =
         live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
     manifest.require_scope("network")?;
@@ -784,6 +786,10 @@ async fn socket(
     if !(1..=8).contains(&input.receive)
         || input.messages.len() > 8
         || input.messages.iter().any(|text| text.len() > FRAME_BYTES)
+        || serde_json::to_vec(&input.messages)
+            .map_err(|_| invalid("Invalid ZAP socket messages"))?
+            .len()
+            > MESSAGE_LIST_BYTES
     {
         return Err(invalid("ZAP socket message limit exceeded"));
     }

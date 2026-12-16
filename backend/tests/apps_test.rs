@@ -6478,6 +6478,21 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     let (status, result) = req(
         &app,
         "POST",
+        &format!("{public}/socket"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "wss://example.org/socket",
+            "messages": vec!["\u{0001}".repeat(32 * 1024); 2],
+            "receive": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "ZAP socket message limit exceeded");
+    let (status, result) = req(
+        &app,
+        "POST",
         &format!("{public}/request"),
         &reader,
         json!({
