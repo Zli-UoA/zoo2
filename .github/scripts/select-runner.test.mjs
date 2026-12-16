@@ -215,7 +215,7 @@ for (const [name, input, expected, hostedExpected] of cases) {
   });
 }
 
-const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["cleanup"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-storybook.yaml": ["deploy"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
+const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["preview", "production"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-storybook.yaml": ["deploy"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
 const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", "publish"], "ci-mcp.yaml": ["test", "publish"], "ci-backend.yaml": ["deploy-image", "e2e", "shared-emoji-projection"], "ci-frontend.yaml": ["container", "proxy"], "ci-frontend-auth-e2e.yaml": ["oidc-e2e"], "ci-frontend-e2ee-e2e.yaml": ["e2ee-e2e"], "cd-images.yaml": ["build"], "ci-db-erd.yaml": ["check"], "ci-sfu-bridge.yaml": ["test"], "ci-zoobot.yaml": ["integration"]};
 // Kotlin builds use hosted runners for memory and the preinstalled Android SDK.
 const hostedJobs = {"cd-images.yaml": ["plan"], "automerge-gate.yaml": ["resolve", "gate"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook.yaml": ["build"],
@@ -373,6 +373,8 @@ test('every workload uses the right output and protects fork PRs', () => {
         (file === 'ci-backend.yaml' && id === 'check');
       const hosted = (hostedJobs[file] || []).includes(id);
       const fixed = (fixedJobs[file] || []).includes(id);
+      const productionImages = (file === "cd-images.yaml" && id === "promote") ||
+        (file === "cd-image-cleanup.yaml" && id === "production");
       const mac = (macJobs[file] || []).includes(id);
       if (mac) {
         // macOS は GitHub ホストにしかないので、fork の PR でも同じ実行先にする。
@@ -392,6 +394,12 @@ test('every workload uses the right output and protects fork PRs', () => {
       if (hosted) {
         assert.match(block, /^    runs-on: ubuntu-latest$/m, `${file}/${id}: hosted for all PRs`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
+      } else if (productionImages) {
+        assert.match(block, /^    runs-on: zli-kubecamp-no-docker$/m);
+        assert.match(block, /github.ref == 'refs\/heads\/main'/);
+        assert.match(block, /github.event_name != 'pull_request(?:_target)?'/);
+        assert.match(block, /^    environment: production-images$/m);
+        assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
       } else if (fixed) {
         assert.match(block, /runs-on:.*\|\| 'zli-kubecamp-no-docker' \}\}/, `${file}/${id}: fixed pool`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
@@ -406,7 +414,7 @@ test('every workload uses the right output and protects fork PRs', () => {
         }
       }
       const line = block.split('\n').find(x => x.startsWith('    runs-on:'));
-      if (line && !hosted) {
+      if (line && !hosted && !productionImages) {
         // merge_group には元 PR の fork 情報がないため、キューで動く workflow は常に GitHub-hosted にする。
         const fork = queued.has(file) ? "(github.event.pull_request.head.repo.fork || github.event_name == 'merge_group')" : 'github.event.pull_request.head.repo.fork';
         assert.ok(line.includes(`${fork} && '${H}' ||`), `${file}/${id}: fork guard`);
