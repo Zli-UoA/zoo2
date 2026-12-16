@@ -74,8 +74,9 @@ final class ScreenCaptureUITests: XCTestCase {
         try capture(app, name: "07-profile")
         app.buttons["workspace-settings"].tap()
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["logout"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["マイクをテスト"].waitForExistence(timeout: 5))
         try capture(app, name: "08-settings")
+        XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     @MainActor
