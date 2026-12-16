@@ -91,6 +91,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         return AndroidScreen.Conversation(
             id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
             InputState(),
+            lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && !encrypted,
         )
     }
