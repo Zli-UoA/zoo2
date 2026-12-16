@@ -145,6 +145,8 @@ enum E2eeStoreError: Error, Equatable {
     case sendNeedsUnlock
     /// 閉じた（または消した）暗号ストアは使えない。
     case closed
+    /// 保存した受信用セッションを読み出せなかった（メッセージの検証失敗ではなく、ストア側の失敗）。
+    case unreadable
     /// 送信者の鍵（端末）が、セッションを作ったときと変わった。そのセッションでは暗号化できない。
     case senderChanged
     /// 終わっていない失効がある（黙って捨てない）。
@@ -828,7 +830,11 @@ final class CryptoStore: @unchecked Sendable {
                   case .string(let senderKey) = envelope["sender_key"], case .string(let sessionID) = envelope["session_id"] else {
                 throw ZooError.invalidResponse
             }
-            try loadInbound(Self.inboundKey(SessionRef(channelId: message.channelId, senderKey: senderKey, sessionId: sessionID)))
+            do {
+                try loadInbound(Self.inboundKey(SessionRef(channelId: message.channelId, senderKey: senderKey, sessionId: sessionID)))
+            } catch {
+                throw E2eeStoreError.unreadable
+            }
             return try inbound.decrypt(message: message)
         }
     }
