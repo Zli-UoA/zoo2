@@ -78,6 +78,7 @@ internal fun ZapDialog(
     var allowed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pendingDetails by remember { mutableStateOf<Row?>(null) }
+    var linkDetailsLoading by remember { mutableStateOf(launch != null) }
     var catalogFailed by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var catalogRetry by remember { mutableIntStateOf(0) }
@@ -156,6 +157,7 @@ internal fun ZapDialog(
 
     LaunchedEffect(api, launch, retry) {
         if (launch == null) return@LaunchedEffect
+        linkDetailsLoading = true
         failed = false
         val row = try {
             if (launch.preview != null) obj("id" to launch.appId, "name" to "ZAP", "version" to launch.preview, "consented" to true)
@@ -165,6 +167,8 @@ internal fun ZapDialog(
         } catch (_: Exception) {
             failed = true
             return@LaunchedEffect
+        } finally {
+            linkDetailsLoading = false
         }
         opened = row
         allowed = row.flag("consented")
@@ -263,10 +267,10 @@ internal fun ZapDialog(
                             screen = null
                             allowed = false
                             runtimeControls = ZapRuntimeControls()
-                            if (launch == null) pendingDetails = app
+                            if (launch == null) pendingDetails = app else linkDetailsLoading = true
                             retry++
                         }
-                        pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
+                        linkDetailsLoading || pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !allowed -> {
                             Text(androidLabel("apps.permissions", "要求する権限"), color = colors.foreground)
                             Text(androidLabel("zap.uiPermission", "ミニアプリ内に画面を表示する（ui:write）"), color = colors.foreground)
