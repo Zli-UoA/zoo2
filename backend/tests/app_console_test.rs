@@ -510,3 +510,360 @@ async fn statement_timeouts_are_recognised_by_sqlstate_through_toasty_errors() -
     assert!(found, "SQLSTATE 57014 not found in {err:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn role_admin_manages_other_users_apps_in_every_state() -> anyhow::Result<()> {
+    let (app, owner, stranger, dev_admin) = setup().await?;
+    // A real `role_admin` user, not the fixed development administrator.
+    let (status, _) = req(
+        &app,
+        "PATCH",
+        &format!("/api/users/{stranger}/admin"),
+        dev_admin,
+        json!({"is_admin":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, me) = req(&app, "GET", "/api/users/me", &stranger, Value::Null).await;
+    assert_eq!(me["is_admin"], true, "{me}");
+    let manifest = json!({"scopes":["messages:read"],"events":["app.mentioned"],"transport":"http","event_url":"https://example.com/x"});
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Admin access","description":"d","manifest":manifest}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    for state in ["draft", "pending", "installed", "disabled"] {
+        match state {
+            "pending" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/submit"),
+                    &owner,
+                    json!({})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            "installed" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/install"),
+                    &stranger,
+                    json!({"revision":1})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            "disabled" => assert_eq!(
+                req(
+                    &app,
+                    "POST",
+                    &format!("/api/apps/{id}/actions/disable"),
+                    &stranger,
+                    json!({})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            ),
+            _ => {}
+        }
+        let (_, list) = req(&app, "GET", "/api/apps", &stranger, Value::Null).await;
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("{state}: not listed"));
+        assert_eq!(row["can_manage"], true, "{state}");
+        let (status, detail) = req(
+            &app,
+            "GET",
+            &format!("/api/apps/{id}"),
+            &stranger,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert_eq!(detail["can_manage"], true, "{state}: {detail}");
+        for tail in [
+            "records/versions",
+            "records/audit",
+            "records/credentials",
+            "deliveries",
+            "metrics",
+            "webhooks",
+        ] {
+            let (status, body) = req(
+                &app,
+                "GET",
+                &format!("/api/apps/{id}/{tail}"),
+                &stranger,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{state} {tail}: {body}");
+        }
+    }
+    // A member who is neither the developer nor an administrator is told so by the detail.
+    let (_, other) = setup().await.map(|(_, _, s, _)| ((), s))?;
+    let (status, detail) = req(&app, "GET", &format!("/api/apps/{id}"), &other, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["can_manage"], false, "{detail}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn collaborators_manage_an_app_but_cannot_delete_it_or_change_collaborators()
+-> anyhow::Result<()> {
+    let (app, owner, collaborator, dev_admin) = setup().await?;
+    let (_, _, outsider, _) = setup().await?;
+    let manifest = json!({"scopes":["messages:read"],"events":["app.mentioned"],"transport":"http","event_url":"https://example.com/c"});
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Collab","description":"d","manifest":manifest}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let put = |user: &str| format!("/api/apps/{id}/collaborators/{user}");
+
+    // Before being added, the member cannot manage a draft.
+    assert_eq!(
+        req(
+            &app,
+            "GET",
+            &format!("/api/apps/{id}"),
+            &collaborator,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    // Neither an outsider nor the future collaborator can add anyone.
+    assert_eq!(
+        req(&app, "PUT", &put(&collaborator), &outsider, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(&app, "PUT", &put(&collaborator), &collaborator, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    // The developer cannot add themselves; unknown users are 404.
+    assert_eq!(
+        req(&app, "PUT", &put(&owner), &owner, Value::Null).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        req(&app, "PUT", &put("no-such-user"), &owner, Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    // The developer adds (twice: idempotent, one audit entry).
+    for _ in 0..2 {
+        assert_eq!(
+            req(&app, "PUT", &put(&collaborator), &owner, Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+
+    let (status, detail) = req(
+        &app,
+        "GET",
+        &format!("/api/apps/{id}"),
+        &collaborator,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["can_manage"], true);
+    assert_eq!(detail["role"], "collaborator");
+    let (_, list) = req(&app, "GET", "/api/apps", &collaborator, Value::Null).await;
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .expect("listed");
+    assert_eq!(
+        (row["can_manage"].clone(), row["role"].clone()),
+        (json!(true), json!("collaborator"))
+    );
+    for tail in [
+        "records/versions",
+        "records/audit",
+        "records/credentials",
+        "deliveries",
+        "metrics",
+        "collaborators",
+    ] {
+        let (status, body) = req(
+            &app,
+            "GET",
+            &format!("/api/apps/{id}/{tail}"),
+            &collaborator,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tail}: {body}");
+    }
+    // Day-to-day management works: edit, submit for approval.
+    let (status, saved) = req(
+        &app,
+        "PATCH",
+        &format!("/api/apps/{id}"),
+        &collaborator,
+        json!({"name":"Collab edited","description":"d","manifest":manifest}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("/api/apps/{id}/actions/submit"),
+            &collaborator,
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // Approval, deletion and collaborator changes stay with the developer and administrators.
+    let (status, _) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/actions/install"),
+        &collaborator,
+        json!({"revision":2}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("/api/apps/{id}/actions/delete"),
+            &collaborator,
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(&app, "PUT", &put(&outsider), &collaborator, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(&app, "DELETE", &put(&owner), &collaborator, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // An administrator can add another collaborator; the audit log names actor and target.
+    assert_eq!(
+        req(&app, "PUT", &put(&outsider), dev_admin, Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, audit) = req(
+        &app,
+        "GET",
+        &format!("/api/apps/{id}/records/audit"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    let added: Vec<_> = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "collaborator.added")
+        .collect();
+    assert_eq!(added.len(), 2, "{audit}");
+    assert!(
+        added.iter().any(
+            |e| e["actor_id"] == owner.as_str() && e["target_user_id"] == collaborator.as_str()
+        )
+    );
+    assert!(
+        added
+            .iter()
+            .any(|e| e["actor_id"] == dev_admin && e["target_user_id"] == outsider.as_str())
+    );
+
+    // Collaborators can leave on their own; removal is audited and revokes access.
+    assert_eq!(
+        req(
+            &app,
+            "DELETE",
+            &put(&collaborator),
+            &collaborator,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "GET",
+            &format!("/api/apps/{id}/records/audit"),
+            &collaborator,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(&app, "DELETE", &put(&outsider), &owner, Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, audit) = req(
+        &app,
+        "GET",
+        &format!("/api/apps/{id}/records/audit"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == "collaborator.removed")
+            .count(),
+        2
+    );
+    Ok(())
+}

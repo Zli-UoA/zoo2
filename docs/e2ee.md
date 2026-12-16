@@ -1126,6 +1126,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - `POST /api/channels`：【決定】`encrypted: true` は、サーバーの設定 `E2EE_ENCRYPTED_CHANNELS_ENABLED` が true のときだけ受け付ける（false なら 403 `E2EE_DISABLED`。`POST /api/dms` も同じ）。【決定】値は `true` か `1`（大文字と小文字は区別しない）で有効、未設定や空、それ以外の値は無効（#357）。#358 の拒否（API と DB トリガー）が入ってから true にする。`encrypted`（省略時 `false`）を足す。`encrypted: true` は `is_private: true` のときだけ（違えば 400 `E2EE_PUBLIC_FORBIDDEN`）。
 - `POST /api/dms`：`encrypted`（省略時 `false`。`encrypted: true` は上と同じく `E2EE_ENCRYPTED_CHANNELS_ENABLED` が true のときだけ）を足す。
   - 【決定】1 対 1 の暗号化 DM の `channel_name` は `edm:{user_a}:{user_b}`（`user_a < user_b`）。平文の DM（`dm:{user_a}:{user_b}`）とは別の行になり、同じ 2 人に平文の DM と暗号化 DM が 1 つずつある状態を認める。ユーザーが作るチャンネル名には `:` を使えない（`validation.rs`）ので、衝突しない。
+  - 【決定】自分自身との暗号化 DM は `edm:{自分}:{自分}`（`target_user_ids` が自分だけ。[docs/self-dm.md](self-dm.md)）。メンバーは自分だけなので、配布先は自分の端末だけ。端末の追加・削除と epoch の増加は、ほかの暗号化チャンネルと同じ。
   - 【決定】`encrypted: true` のときは `edm:` の名前で get-or-create し、`encrypted = true` の行だけを返す。平文の DM を返すことはない。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。`encrypted` を省くと今までどおり `dm:` の名前で探す。
   - 【決定】グループ DM（`dm:group:{UUID}`）は名前で get-or-create しない（`dms.rs` で確認済み）ので、作成時の `encrypted` をそのまま保存する。
   - 【決定】クライアントは、応答の `encrypted` が true であることを確かめてから送信する。サーバーが平文の DM を返しても、平文で送らない。
@@ -1193,7 +1194,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
   - 【決定】平文チャンネルでは `revision` を省略できる（後方互換）。既存のクライアントは `{"content"}` だけを送る（`backend/src/routes/messages.rs` の `UpdateMessageRequest`）ので、省略した要求は今までどおり受け付け、サーバーが `messages.revision` を 1 増やすだけにする（照合しない）。`revision` を送った場合だけ、暗号化チャンネルと同じ照合をする。クライアントとサーバーの更新が同時でなくても、更新前のクライアントの平文の編集が失敗しないようにするため。平文チャンネルで `ciphertext` と `epoch` を送ったときは、今までどおり 400 `E2EE_PLAINTEXT_FORBIDDEN`。
   - 409 を受けたクライアントは、最新の行を復号してから編集し直す。最新の行を復号できなければ、編集を止めてユーザーに表示する（復号できない版を上書きしない）。
 - `DELETE /api/messages/{id}`：暗号化チャンネルでは、論理削除と同時に `ciphertext` を消す（API ではなく、DB のトリガーで `deleted_at` が入った行の `ciphertext` を NULL にする。履歴の消去 `clear_history` も同じ）。すでに取得した端末のキャッシュは消せない。
-- `mentions` は平文で、サーバーはメンション通知と Web Push の宛先を作るためだけに使う（[機能ごとの扱い](#機能ごとの扱い)）。【決定】（#358）
+- `mentions` は平文で、サーバーはメンション通知と Web Push の宛先、およびスレッド返信での自動参加（個別メンションされた有効なメンバーが参加する）に使う（[機能ごとの扱い](#機能ごとの扱い)）。【決定】（#358）
   - 形は `{"user_ids": [<ユーザー ID>], "channel": false, "here": false}`。どの項目も省略でき、`mentions` 自体を省いたときはメンションなしとして扱う。
   - `user_ids` は UUID だけを受け付け（違えば 400）、200 件まで（暗号化チャンネルのメンバー数の上限と同じ。超えたら 400 `E2EE_LIMIT_EXCEEDED`、`limit` は `mentions`）。重複は 1 件の通知にまとめる。
   - 通知を作るのは、チャンネルのメンバーで、送信者自身でなく、Bot でも無効化済みでもないユーザーだけ（平文チャンネルの本文のメンションと同じ規則）。メンバーでない ID は黙って無視し、400 にしない（送信のあいだに退出した人がいても送信を止めないため）。`channel` と `here` は、平文チャンネルの `@channel` と `@here` と同じく、送信者以外のメンバー全員に通知する。

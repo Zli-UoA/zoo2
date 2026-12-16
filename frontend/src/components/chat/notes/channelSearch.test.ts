@@ -31,7 +31,7 @@ describe("validateChannelSearch", () => {
     });
   });
 
-  it("accepts notes='active' and notes='deleted' with any non-empty note string", () => {
+  it("accepts notes='active' with any non-empty note string", () => {
     expect(validateChannelSearch({ notes: "active", note: "note-1" })).toEqual({
       message: undefined,
       thread: undefined,
@@ -39,15 +39,24 @@ describe("validateChannelSearch", () => {
       note: "note-1",
     });
 
-    expect(validateChannelSearch({ notes: "deleted", note: "note with spaces & 日本語" })).toEqual({
+    expect(validateChannelSearch({ notes: "active", note: "note with spaces & 日本語" })).toEqual({
       message: undefined,
       thread: undefined,
-      notes: "deleted",
+      notes: "active",
       note: "note with spaces & 日本語",
     });
   });
 
-  it("accepts notes='active' or 'deleted' when note is absent or empty string", () => {
+  it("opens the note list for legacy notes='deleted' links and drops the deleted note id", () => {
+    expect(validateChannelSearch({ notes: "deleted", note: "note-1" })).toEqual({
+      message: undefined,
+      thread: undefined,
+      notes: "active",
+      note: undefined,
+    });
+  });
+
+  it("accepts notes='active' when note is absent or empty string", () => {
     expect(validateChannelSearch({ notes: "active" })).toEqual({
       message: undefined,
       thread: undefined,
@@ -55,10 +64,10 @@ describe("validateChannelSearch", () => {
       note: undefined,
     });
 
-    expect(validateChannelSearch({ notes: "deleted", note: "" })).toEqual({
+    expect(validateChannelSearch({ notes: "active", note: "" })).toEqual({
       message: undefined,
       thread: undefined,
-      notes: "deleted",
+      notes: "active",
       note: undefined,
     });
   });
@@ -145,7 +154,7 @@ describe("validateChannelSearch", () => {
       if (first.notes === undefined) {
         expect(first.note).toBeUndefined();
       } else {
-        expect(first.notes === "active" || first.notes === "deleted").toBe(true);
+        expect(first.notes).toBe("active");
         if (first.note !== undefined) {
           expect(typeof first.note).toBe("string");
           expect(first.note.length).toBeGreaterThan(0);
@@ -175,7 +184,7 @@ describe("stripNotesSearch", () => {
     const prev: ChannelSearch = Object.freeze({
       message: "m-1",
       thread: "t-1",
-      notes: "deleted",
+      notes: "active",
       note: "n-2",
     });
     expect(stripNotesSearch(prev, { message: "m-2", thread: undefined })).toEqual({

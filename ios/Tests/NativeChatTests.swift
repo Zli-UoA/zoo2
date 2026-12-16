@@ -824,6 +824,19 @@ struct NativeChatTests {
 
     }
 
+    @Test("公開チャンネルの非メンバーの返信の403は、チャンネル参加の案内にする")
+    func channelJoinRequiredDecision() throws {
+        let body = try JSONEncoder().encode(["code": "CHANNEL_JOIN_REQUIRED", "error": "Join the channel before replying to this thread"])
+        let response = try #require(HTTPURLResponse(url: URL(string: "https://api.test.invalid")!, statusCode: 403,
+                                                   httpVersion: nil, headerFields: nil))
+        do {
+            try HTTPTransport.check(body, response)
+            Issue.record("チャンネル参加不足を判定しませんでした。")
+        } catch ZooError.channelJoinRequired {
+            #expect(ZooError.channelJoinRequired.localizedDescription == "スレッドに返信するには、先にチャンネルに参加してください。")
+        }
+    }
+
     @Test("暗号化・アーカイブ済みチャンネルには平文を送らない", arguments: [true, false])
     func readOnlyChannels(encrypted: Bool) async throws {
         let harness = try ChatHarness()
@@ -871,6 +884,21 @@ struct NativeChatTests {
         #expect(await workspace.open(valid))
         #expect(workspace.path == [.channel(Self.channelID)])
         #expect(workspace.conversation(for: channel).focusedMessageID == message)
+    }
+
+    @Test("自分自身とのDMは「<名前>（自分）」で、メンバーは自分だけで、相手は自分になる")
+    func selfDirectMessage() async throws {
+        let preview = PreviewChatClient()
+        let workspace = WorkspaceStore(client: preview, user: preview.currentUser)
+        await workspace.refresh()
+        let dm = try await preview.directMessage(userIDs: [workspace.user.id])
+        #expect(dm.isSelfDM(userID: workspace.user.id))
+        workspace.addAndOpen(dm, members: [workspace.user.id])
+        #expect(workspace.name(for: dm) == "\(workspace.user.name)（自分）")
+        #expect(workspace.directMessagePeer(for: dm)?.id == workspace.user.id)
+        // 同じ宛先は、同じ DM を返す（1 人 1 つ）。
+        #expect(try await preview.directMessage(userIDs: [workspace.user.id]).id == dm.id)
+        #expect(!Channel(id: "x", channel_name: "dm:a:b", is_private: true, is_dm: true).isSelfDM(userID: "a"))
     }
 
     @Test("グループDMは宛先全員を送信し、一覧を更新してもメンバーの名前と他タブの履歴を保つ")

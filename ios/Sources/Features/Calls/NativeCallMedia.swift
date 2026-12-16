@@ -29,6 +29,7 @@ protocol CallMedia: AnyObject {
     var localCamera: RTCVideoTrack? { get }
     /// 自分のカメラのタイルに出す段階。
     var cameraTileQuality: CallTileQuality? { get }
+    func setQualityLimit(_ level: CallQualityLevel)
     /// 前面と背面を切り替えられるか（カメラが 2 台以上あるか）。
     var cameraSwitchable: Bool { get }
     /// 実際に開いているカメラが前面か。開始のときは要求と違う向きで始めることがある。分からなければ nil。
@@ -44,6 +45,7 @@ extension CallMedia {
     func remoteVideo(peerID: String) -> CallRemoteVideo? { nil }
     var localCamera: RTCVideoTrack? { nil }
     var cameraTileQuality: CallTileQuality? { nil }
+    func setQualityLimit(_ level: CallQualityLevel) {}
     var cameraSwitchable: Bool { false }
     var openedCameraFront: Bool? { nil }
 }
@@ -66,12 +68,16 @@ protocol CallWaitingAudio: AnyObject {
 @MainActor
 final class NativeCallWaitingAudio: CallWaitingAudio {
     private let onInput: (@Sendable () -> Void)?
+    private let onLevel: (@Sendable (Float) -> Void)?
     private var engine: AVAudioEngine?
     private var observer: (any NSObjectProtocol)?
     private var generation = UUID()
     var isRunning: Bool { engine?.isRunning == true }
 
-    init(onInput: (@Sendable () -> Void)? = nil) { self.onInput = onInput }
+    init(onInput: (@Sendable () -> Void)? = nil, onLevel: (@Sendable (Float) -> Void)? = nil) {
+        self.onInput = onInput
+        self.onLevel = onLevel
+    }
 
     func start(failed: @escaping @MainActor () -> Void) throws {
         guard engine == nil else { return }
@@ -82,7 +88,14 @@ final class NativeCallWaitingAudio: CallWaitingAudio {
         // 待機中も通話の音声入力を稼働させる。音声は保存・送信せず、WebRTCの音声入出力開始時に譲る。
         // AVFAudioの音声スレッドで呼ばれるため、MainActorの隔離を継承させない。
         let onInput = onInput
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable _, _ in onInput?() }
+        let onLevel = onLevel
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+            onInput?()
+            guard let onLevel, let samples = buffer.floatChannelData?[0] else { return }
+            var peak: Float = 0
+            for index in 0..<Int(buffer.frameLength) { peak = max(peak, abs(samples[index * buffer.stride])) }
+            onLevel(min(peak, 1))
+        }
         self.engine = engine
         do { try engine.start() }
         catch { stop(); throw error }
@@ -189,6 +202,11 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var cameraRequest = 0
     private(set) var cameraOn = false
     private(set) var openedCameraFront: Bool?
+    private var qualityLimit: CallQualityLevel = .high
+    func setQualityLimit(_ level: CallQualityLevel) {
+        qualityLimit = level
+        for (id, peer) in peers { applyVideoEncoding(id, peer: peer) }
+    }
     private var linkQuality: [String: CallLinkQuality] = [:]
     /// 相手ごとに、カメラの送信に実際に設定できた段階。
     private var appliedLevels: [String: CallQualityLevel] = [:]
@@ -741,11 +759,11 @@ final class NativeCallMedia: NSObject, CallMedia {
     /// 段階に合わせて、相手へのカメラの送信を設定する（docs/calls.md「通信状況に応じた調整」）。
     private func applyVideoEncoding(_ id: String, peer: Peer) {
         guard cameraOn, let sender = peer.video?.camera.sender else { return }
-        let level = CallVideoQuality.effectiveLevel(linkQuality[id]?.sendLevel ?? .high, peerCount: videoPeerCount,
+        let level = CallVideoQuality.effectiveLevel(qualityLimit.lower(linkQuality[id]?.sendLevel ?? .high), peerCount: videoPeerCount,
                                                     cpuLimited: cpuLimited)
         let encoding = CallVideoQuality.encodings[.camera]![level]!
         let parameters = sender.parameters
-        guard let first = parameters.encodings.first else { return }
+        guard let first = parameters.encodings.first else { encodingFailed.insert(id); return }
         // 受信側が止めるよう頼んだ相手は、段階の判定は続けたまま送らない。
         let active = encoding.active && !peer.cameraPaused
         first.isActive = active

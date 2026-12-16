@@ -31,6 +31,13 @@ body {
   margin: 0;
 }
 
+/* ペイン幅のドラッグ中は、ポインターが境界から外れてもカーソルとテキスト選択抑止を保つ。 */
+html[data-pane-resizing="true"],
+html[data-pane-resizing="true"] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 /*
  * OS の「視差効果を減らす」設定を尊重する。CSS のアニメーション／トランジションを
  * 実質的に停止し、CSS 由来のスクロールも即時にする。JS の smooth スクロールは

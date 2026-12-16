@@ -5,9 +5,10 @@ import { BookOpenCheckIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMutedChannelIds } from "../../hooks/useMutedChannelIds";
 import {
   READ_STATE_CHANGED,
-  unreadConversations,
+  catchUpConversations,
   useUnread,
   type ChannelReadState,
 } from "../../hooks/useUnread";
@@ -33,6 +34,7 @@ import { ChannelPrefetcher } from "../../hooks/ChannelPrefetch";
 /**
  * SlackモバイルのCatch up相当。未読の会話を古い順に1件ずつ出し、既読にするか
  * 未読のまま次へ進むかを選ぶ。キューは開いた時点で固定し、再計算しない。
+ * ミュートしたチャンネルはキューに入れない。
  */
 export function CatchUpScreen() {
   const { t } = useTranslation();
@@ -41,6 +43,7 @@ export function CatchUpScreen() {
   const { config } = useCollections();
   const { currentUserId } = useCurrentUser();
   const { states, revision, applyRead } = useUnread();
+  const { mutedChannelIds, isSettled: mutedSettled } = useMutedChannelIds();
   const channelsQuery = useActiveChannels();
   const usersQuery = useUsers();
   const { channelUsers } = useCollections();
@@ -48,6 +51,8 @@ export function CatchUpScreen() {
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
 
   const [queue, setQueue] = useState<ChannelReadState[] | null>(null);
+  // 詳細の応答は、ミュートの設定を読めるまで保留してからキューにする。
+  const [detailed, setDetailed] = useState<ChannelReadState[] | null>(null);
   const [index, setIndex] = useState(0);
   const [readCount, setReadCount] = useState(0);
   const [skippedCount, setSkippedCount] = useState(0);
@@ -79,9 +84,9 @@ export function CatchUpScreen() {
 
   // 詳細（件数・最古時刻）はキャッチアップを開いたときだけ取得する。
   // 10秒ポーリングは軽い一覧のまま共有し、ここでは再計算しない。
-  const start = useCallback((source: readonly ChannelReadState[]) => {
+  const start = useCallback((source: readonly ChannelReadState[], muted: ReadonlySet<string>) => {
     statesAtStart.current = new Map(latestStates.current.map((state) => [state.channel_id, state]));
-    setQueue(unreadConversations(source).map((state) => ({ ...state })));
+    setQueue(catchUpConversations(source, muted).map((state) => ({ ...state })));
     setIndex(0);
     setReadCount(0);
     setSkippedCount(0);
@@ -95,10 +100,11 @@ export function CatchUpScreen() {
     const request = ++requestId.current;
     setIsLoadingDetails(true);
     setLoadError(false);
+    setDetailed(null);
     try {
-      const detailed = await client.get<ChannelReadState[]>("/api/channel-read-states?details=1");
+      const response = await client.get<ChannelReadState[]>("/api/channel-read-states?details=1");
       if (request !== requestId.current) return;
-      start(detailed);
+      setDetailed(response);
     } catch {
       if (request !== requestId.current) return;
       // Keep the queue null so the error view (not the empty view) is shown.
@@ -107,11 +113,18 @@ export function CatchUpScreen() {
     } finally {
       if (request === requestId.current) setIsLoadingDetails(false);
     }
-  }, [client, start]);
+  }, [client]);
 
   useEffect(() => {
     void loadQueue();
   }, [loadQueue]);
+
+  // 開いた時点のミュート設定でキューを固定する。途中で設定を変えても組み直さない。
+  useEffect(() => {
+    if (!detailed || !mutedSettled) return;
+    start(detailed, mutedChannelIds);
+    setDetailed(null);
+  }, [detailed, mutedSettled, mutedChannelIds, start]);
 
   const channelById = useMemo(
     () => new Map((channelsQuery.data ?? []).map((channel) => [channel.id, channel])),

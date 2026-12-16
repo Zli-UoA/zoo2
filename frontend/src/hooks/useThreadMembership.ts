@@ -13,6 +13,16 @@ export interface ThreadParticipant {
 const THREAD_JOIN_REQUIRED_CODE = "THREAD_JOIN_REQUIRED";
 const THREAD_JOIN_REQUIRED_MESSAGE = "Join the thread before replying";
 
+/** `POST /api/messages` の 403 のうち、公開チャンネルのメンバーでない人のスレッド返信（`code`）。 */
+const CHANNEL_JOIN_REQUIRED_CODE = "CHANNEL_JOIN_REQUIRED";
+
+/** `error` が、チャンネルへ参加してからスレッドへ返信するよう求める 403 か。 */
+export function isChannelJoinRequired(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 403) return false;
+  const { code } = (error.body ?? {}) as { code?: unknown };
+  return code === CHANNEL_JOIN_REQUIRED_CODE;
+}
+
 /**
  * `error` が、スレッドへ参加してから返信するよう求める 403 か。投稿権限などの 403 は含まない。
  * `code` を優先し、`code` のない応答（コードを返す前のサーバー）だけ、本文で判定する。

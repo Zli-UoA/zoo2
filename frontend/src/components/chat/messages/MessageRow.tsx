@@ -1,6 +1,7 @@
 import { ActivityPubBadge } from "../../home/ActivityPubBadge";
 import { type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { cn } from "cn";
 import {
@@ -131,11 +132,30 @@ export interface MessageRowProps {
 /** 復号できない暗号化メッセージの代わりに出す行。理由ごとに文言を変える。 */
 export function UndecryptableMessage({ reason }: { reason: UndecryptableReason }) {
   const { t } = useTranslation();
-  return (
+  // ルーターの外（Storybook やテスト）では、普通のリンクにする。
+  const hasRouter = Boolean(useRouter({ warn: false }));
+  const linkClassName = "text-sm text-link underline-offset-2 hover:underline";
+  const notice = (
     <p className="flex items-center gap-1.5 text-sm italic text-muted-foreground">
       <LockKeyholeIcon className="size-3.5 shrink-0" aria-hidden="true" />
       <span>{t(`e2ee.undecryptable.${reason}`)}</span>
     </p>
+  );
+  if (reason !== "locked" && reason !== "keyMissing") return notice;
+  // 解錠すれば読めることがあるので、暗号化の設定へのリンクを付ける。
+  return (
+    <div className="flex flex-col items-start gap-0.5">
+      {notice}
+      {hasRouter ? (
+        <Link to="/settings" search={{ tab: "encryption" }} className={linkClassName}>
+          {t("e2ee.undecryptable.unlockLink")}
+        </Link>
+      ) : (
+        <a href="/settings?tab=encryption" className={linkClassName}>
+          {t("e2ee.undecryptable.unlockLink")}
+        </a>
+      )}
+    </div>
   );
 }
 

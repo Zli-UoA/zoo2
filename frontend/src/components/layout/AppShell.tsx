@@ -5,7 +5,7 @@ import "./navigation";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { isUuid } from "../../lib/api/path";
 import { usePresence, useConversationView } from "../../hooks/usePresence";
@@ -27,8 +27,25 @@ import { useOfflineStatus } from "../../lib/offline/offline-context";
 import { OfflineBanner } from "../offline/OfflineBanner";
 import { AppUpdateNotice } from "../pwa/AppUpdateNotice";
 import { LeftRail } from "./LeftRail";
+import { PaneResizeHandle } from "../ui/pane-resize-handle";
+import {
+  BREAKPOINT_MD_QUERY,
+  clampPaneWidth,
+  defaultSidebarWidthPx,
+  isSidebarToggleShortcut,
+  resolveSidebarBounds,
+  SIDEBAR_COLLAPSE_SNAP_WIDTH,
+  THREAD_MIN_WIDTH,
+  updateStoredPaneLayout,
+} from "./paneResize";
 import { ShellContext, type ShellContextValue, type ShellPane } from "./shell-context";
 import { useMediaQuery } from "./useMediaQuery";
+import {
+  useContainerWidth,
+  usePaneResize,
+  useRootFontSize,
+  useStoredPaneLayout,
+} from "./usePaneLayout";
 import { useVisualViewport } from "./useVisualViewport";
 
 /**
@@ -49,6 +66,15 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const accounts = useAuthZAccounts();
   usePresence();
   const viewportRef = useVisualViewport();
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const setShellElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      shellRef.current = element;
+      viewportRef(element);
+    },
+    [viewportRef],
+  );
+  const sidebarId = useId();
   const router = useRouter();
   const threadRootId = useRouterState({
     select: (state) => {
@@ -56,7 +82,13 @@ function AppShellContent({ children }: { children: ReactNode }) {
       return typeof search.thread === "string" ? search.thread : null;
     },
   });
-  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const notesTabParam = useRouterState({
+    select: (state) => {
+      const search = state.location.search as { notes?: unknown };
+      return search.notes === "active" || search.notes === "deleted" ? search.notes : null;
+    },
+  });
+  const isDesktop = useMediaQuery(BREAKPOINT_MD_QUERY);
 
   const call = useCall();
   const callScreen = useCallScreen();
@@ -148,9 +180,103 @@ function AppShellContent({ children }: { children: ReactNode }) {
 
   const showSidebar = useCallback(() => {
     setMembersDialogOpen(false);
+    if (isDesktop) {
+      updateStoredPaneLayout((prev) =>
+        prev.sidebarCollapsed ? { ...prev, sidebarCollapsed: false } : prev,
+      );
+    }
     if ((router.state.location.state.__TSR_index ?? 0) > 0) router.history.back();
     else void router.navigate({ to: "/", replace: true });
-  }, [router]);
+  }, [isDesktop, router]);
+
+  // The conversation column belongs to the channel index and channel/DM routes only.
+  const isChannelView = isHome || selectedChannelId !== null;
+  const sidebarVisible = pane === "sidebar";
+  const showChat = pane === "chat";
+
+  const storedLayout = useStoredPaneLayout();
+  const canResizeSidebar = isDesktop && isChannelView && !isSettings;
+  const shellWidth = useContainerWidth(shellRef, canResizeSidebar);
+  const rootFontSize = useRootFontSize(canResizeSidebar);
+  const defaultSidebarWidth = defaultSidebarWidthPx(rootFontSize);
+  const sidebarCollapsed = canResizeSidebar && storedLayout.sidebarCollapsed === true;
+  // ノート表示中や通話全画面でチャットが隠れているときは、非表示スレッド分の幅を確保しない。
+  const notesHidingChat =
+    notesTabParam !== null &&
+    selectedChannel !== null &&
+    !selectedChannel.is_dm &&
+    selectedChannel.encrypted !== true;
+  const callHidingChat = callScreen.open && !callScreen.chatOpen;
+  const threadVisibleInMain = Boolean(
+    threadRootId && selectedChannelId && !notesHidingChat && !callHidingChat,
+  );
+  const sidebarBounds = useMemo(
+    () =>
+      resolveSidebarBounds(shellWidth, threadVisibleInMain ? THREAD_MIN_WIDTH : 0, rootFontSize),
+    [shellWidth, threadVisibleInMain, rootFontSize],
+  );
+  const hasStoredSidebarWidth = storedLayout.sidebarWidth !== undefined;
+  const effectiveSidebarWidth = clampPaneWidth(
+    storedLayout.sidebarWidth ?? defaultSidebarWidth,
+    sidebarBounds.min,
+    sidebarBounds.max,
+  );
+  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
+    updateStoredPaneLayout((prev) => ({ ...prev, sidebarCollapsed: collapsed }));
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    updateStoredPaneLayout((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }));
+  }, []);
+  const commitSidebarWidth = useCallback((width: number) => {
+    updateStoredPaneLayout((prev) => ({ ...prev, sidebarWidth: width, sidebarCollapsed: false }));
+  }, []);
+  const resetSidebarLayout = useCallback(() => {
+    updateStoredPaneLayout((prev) => ({
+      ...prev,
+      sidebarWidth: undefined,
+      sidebarCollapsed: false,
+    }));
+  }, []);
+
+  const sidebarResize = usePaneResize({
+    side: "left",
+    enabled: canResizeSidebar,
+    width: effectiveSidebarWidth,
+    min: sidebarBounds.min,
+    max: sidebarBounds.max,
+    collapsible: true,
+    collapsed: sidebarCollapsed,
+    collapseSnapWidth: SIDEBAR_COLLAPSE_SNAP_WIDTH,
+    onCommitWidth: commitSidebarWidth,
+    onCommitCollapsed: setSidebarCollapsed,
+    onReset: resetSidebarLayout,
+  });
+
+  useEffect(() => {
+    if (!canResizeSidebar) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isSidebarToggleShortcut(event)) return;
+      if (
+        document.querySelector(
+          '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      toggleSidebar();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canResizeSidebar, toggleSidebar]);
+
+  const sidebarShownOnDesktop = !sidebarCollapsed || sidebarResize.isPreviewExpanded;
+  const sidebarWidthPx =
+    hasStoredSidebarWidth ||
+    sidebarResize.isDragging ||
+    effectiveSidebarWidth !== defaultSidebarWidth
+      ? sidebarResize.liveWidth
+      : undefined;
 
   const value = useMemo<ShellContextValue>(
     () => ({
@@ -165,6 +291,10 @@ function AppShellContent({ children }: { children: ReactNode }) {
       closeThread,
       selectedChannelId,
       isChannelListSyncing,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      toggleSidebar,
+      sidebarId,
     }),
     [
       pane,
@@ -176,13 +306,13 @@ function AppShellContent({ children }: { children: ReactNode }) {
       closeThread,
       selectedChannelId,
       isChannelListSyncing,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      toggleSidebar,
+      sidebarId,
     ],
   );
 
-  // The conversation column belongs to the channel index and channel/DM routes only.
-  const isChannelView = isHome || selectedChannelId !== null;
-  const sidebarVisible = pane === "sidebar";
-  const showChat = pane === "chat";
   // 狭幅のホームでは main が hidden なので、代わりに表示中のサイドバーへフォーカスする。
   const skipTarget = !showChat && !isDesktop ? sidebarSkipRef : mainRef;
 
@@ -199,7 +329,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
           <MfmChannelsProvider channels={channels} ready={!channelsQuery.isInitialSyncLoading}>
             <MfmAccountsProvider accounts={accounts}>
               <div
-                ref={viewportRef}
+                ref={setShellElement}
                 data-app-shell
                 className="fixed inset-x-0 top-0 flex h-dvh w-full overflow-hidden bg-background text-foreground"
               >
@@ -229,14 +359,44 @@ function AppShellContent({ children }: { children: ReactNode }) {
                     className="sr-only"
                   />
                   <ChannelSidebar
+                    id={sidebarId}
                     channels={channels}
                     loading={channelsQuery.isLoading}
                     error={channelsQuery.isLoadingError || channelsQuery.isCrashed}
                     initialSyncLoading={channelsQuery.isInitialSyncLoading}
+                    widthPx={sidebarWidthPx}
+                    snapCollapsing={sidebarResize.isDragging && sidebarResize.willSnapCollapse}
                     className={
-                      isChannelView ? (sidebarVisible ? "flex" : "hidden md:flex") : "hidden"
+                      isChannelView
+                        ? sidebarVisible
+                          ? sidebarShownOnDesktop
+                            ? "flex"
+                            : "flex md:hidden"
+                          : sidebarShownOnDesktop
+                            ? "hidden md:flex"
+                            : "hidden"
+                        : "hidden"
                     }
                   />
+                  {canResizeSidebar ? (
+                    <PaneResizeHandle
+                      label={t("layout.resizeSidebar")}
+                      title={t("layout.resizeSidebarHint")}
+                      controls={sidebarId}
+                      value={sidebarShownOnDesktop ? sidebarResize.liveWidth : 0}
+                      min={0}
+                      max={sidebarBounds.max}
+                      valueText={
+                        sidebarShownOnDesktop
+                          ? t("layout.paneWidthPx", { width: sidebarResize.liveWidth })
+                          : t("layout.paneCollapsed")
+                      }
+                      collapsed={!sidebarShownOnDesktop}
+                      dragging={sidebarResize.isDragging}
+                      snapCollapse={sidebarResize.isDragging && sidebarResize.willSnapCollapse}
+                      {...sidebarResize.handleProps}
+                    />
+                  ) : null}
                 </div>
                 <main
                   ref={mainRef}
