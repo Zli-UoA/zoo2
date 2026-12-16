@@ -346,14 +346,6 @@ internal fun ConnectedScreens(
     val threadArchived = currentThread != null &&
         if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
         else rowsById[currentThread]?.present("thread_archive_at") == true
-    val threadNotJoined = threadDetail.text("membership") in setOf("none", "left")
-    val recipientLines = encryptionLines + listOfNotNull(when {
-        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
-        threadArchived && canPost && member ->
-            session.t(if (threadNotJoined) "threads.reopenAndJoinOnSend" else "threads.reopenOnSend")
-        threadArchived -> session.t("android.thread.archivedNotice")
-        else -> null
-    })
     val mainOldest = pageStates[PageScope.Main]?.oldest
     val conversationEntries = displayedRows.filter { row ->
         row.text("parent_id").isEmpty() && (viewingHistory != null || mainOldest == null ||
@@ -376,6 +368,21 @@ internal fun ConnectedScreens(
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
     val threadRoot = messages.find { it.id == currentThread }
+    // 参加済み・未参加・未取得を区別する（未取得の間は再Openだけを出さず、送信で参加する可能性も案内する）。
+    val threadMembership = threadDetail.text("membership")
+    val threadNotJoined = threadMembership in setOf("none", "left")
+    val threadMembershipKnown = threadMembership.isNotEmpty()
+    // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
+    val canPostByPolicy = canPost && channel != null &&
+        (channel.text("posting_policy") != "managers" || canManage(channel, session.config.userId, session.config.isAdmin))
+    val threadCanReopen = canPostByPolicy && threadRoot != null
+    val recipientLines = encryptionLines + listOfNotNull(when {
+        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
+        threadArchived && threadCanReopen && member ->
+            session.t(if (threadMembershipKnown && !threadNotJoined) "threads.reopenOnSend" else "threads.reopenAndJoinOnSend")
+        threadArchived -> session.t("android.thread.archivedNotice")
+        else -> null
+    })
     val repliesOldest = currentThread?.let { pageStates[PageScope.Replies(it)]?.oldest }
     val threadReplies = displayedRows.filter { row ->
         row.text("parent_id") == currentThread && (viewingHistory != null || repliesOldest == null ||
@@ -846,7 +853,7 @@ internal fun ConnectedScreens(
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
-            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
+            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, threadCanReopen, member), parent = TopPage.Channels)
         state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
             state.threadDetails.array("participants").rows().filter { author(it).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = currentThread)
@@ -954,12 +961,14 @@ internal fun ConnectedScreens(
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
           val threadHeaderAction = when {
             !member || threadRoot == null || channel.present("archive_at") -> null
-            threadArchived && canPost && threadNotJoined -> ThreadHeaderAction(
+            // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
+            threadArchived && !threadMembershipKnown -> null
+            threadArchived && threadCanReopen && threadNotJoined -> ThreadHeaderAction(
                 "thread-reopen-and-join",
                 session.t("threads.reopenAndJoinHeader"),
                 enabled = env.online && !state.saving,
             )
-            threadArchived && canPost -> ThreadHeaderAction(
+            threadArchived && threadCanReopen -> ThreadHeaderAction(
                 "thread-unarchive",
                 session.t("threads.reopen"),
                 enabled = env.online && !state.saving,

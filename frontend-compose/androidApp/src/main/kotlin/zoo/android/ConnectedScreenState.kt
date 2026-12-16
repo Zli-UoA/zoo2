@@ -1309,12 +1309,13 @@ internal class ConnectedScreenState(
         }
     }
 
-    suspend fun loadThread(id: String, operation: String? = null) {
+    /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
+    suspend fun loadThread(id: String, operation: String? = null, refreshList: Boolean = true) {
         val path = "/api/threads/${id.encodeURLParameter()}"
         val result = if (operation == null) app.api.request(path)
             else app.api.request("$path/$operation", "POST")
         if (app.thread == id) threadDetails = result.jsonObject.nested("data")
-        if (operation != null) joinedThreads.refresh()
+        if (operation != null && refreshList) joinedThreads.refresh()
     }
 
     fun threadSettings(threadId: String, canManage: Boolean, member: Boolean): List<SettingsGroup> {
@@ -1928,8 +1929,14 @@ internal class ConnectedScreenState(
                 action.id == "thread-leave" && channel != null && app.thread != null -> leaveTarget = channelId to app.thread
                 action.id == "thread-reopen-and-join" -> app.thread?.let { id ->
                     request {
-                        loadThread(id, "unarchive")
-                        loadThread(id, "join")
+                        // 再Openと参加を続けて行い、一覧の読み直しは 1 回にまとめる。再Openだけ成功して参加が失敗しても、
+                        // 再Openの結果（threadDetails）は反映済みで、一覧も読み直す。
+                        try {
+                            loadThread(id, "unarchive", refreshList = false)
+                            loadThread(id, "join", refreshList = false)
+                        } finally {
+                            joinedThreads.refresh()
+                        }
                     }
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
