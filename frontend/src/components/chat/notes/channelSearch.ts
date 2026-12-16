@@ -12,7 +12,8 @@ export function parseAppSearch(search: string): Record<string, unknown> {
   return parsed;
 }
 
-export type ChannelNotesTab = "active" | "deleted";
+/** ノートを開いているときの `?notes=` の値。 */
+export type ChannelNotesTab = "active";
 
 export interface ChannelSearch {
   message?: string;
@@ -22,9 +23,10 @@ export interface ChannelSearch {
 }
 
 export function validateChannelSearch(search: Record<string, unknown>): ChannelSearch {
-  const notes = search.notes === "active" || search.notes === "deleted" ? search.notes : undefined;
+  // 削除済みノートの一覧は廃止した。以前の `?notes=deleted` のリンクはノート一覧を開く。
+  const notes = search.notes === "active" || search.notes === "deleted" ? "active" : undefined;
   const note =
-    notes !== undefined && typeof search.note === "string" && search.note.length > 0
+    search.notes === "active" && typeof search.note === "string" && search.note.length > 0
       ? search.note
       : undefined;
   return {

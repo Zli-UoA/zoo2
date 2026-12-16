@@ -222,7 +222,7 @@
         "LoadError",
         "CreateValidationError",
         "EditConflict",
-        "DeletedAndRestore",
+        "DeleteNote",
         "Reorder",
         "ReadOnlyArchived",
         "ReadOnlyNonMember",
@@ -424,6 +424,7 @@
         "Disabled",
         "Multiline",
         "MentionSuggestions",
+        "MentionZooBot",
         "Mobile",
         "ChannelSuggestions",
         "CommandSuggestions",
@@ -530,6 +531,8 @@
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
+        "ZooBotMessage",
+        "ZooBotMessageDark",
         "McpAttribution",
         "McpAttributionDark",
         "CopyOriginalMenu",
@@ -715,7 +718,13 @@
         "DarkHome",
         "EmptyHome",
         "MobileEmptyHome",
-        "FederatedUnread"
+        "FederatedUnread",
+        "ResizedPanes",
+        "DarkResizedPanes",
+        "SidebarCollapsed",
+        "SidebarCollapsedWelcome",
+        "NarrowDesktopWithThread",
+        "MobileChannelWithThread"
       ]
     },
     {
@@ -902,6 +911,19 @@
     {
       "file": "src/components/ui/input.stories.tsx",
       "states": ["Default", "Disabled", "Invalid", "LongValue", "KeyboardInput"]
+    },
+    {
+      "file": "src/components/ui/pane-resize-handle.stories.tsx",
+      "states": [
+        "Default",
+        "Hover",
+        "Focus",
+        "Dragging",
+        "SnapCollapse",
+        "Collapsed",
+        "DarkFocus",
+        "Disabled"
+      ]
     },
     {
       "file": "src/components/ui/scroll-area.stories.tsx",
@@ -1892,6 +1914,10 @@
     {
       "file": "src/components/ui/input.tsx",
       "story": "src/components/ui/input.stories.tsx"
+    },
+    {
+      "file": "src/components/ui/pane-resize-handle.tsx",
+      "story": "src/components/ui/pane-resize-handle.stories.tsx"
     },
     {
       "file": "src/components/ui/scroll-area.tsx",
