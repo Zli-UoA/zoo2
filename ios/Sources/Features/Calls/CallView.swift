@@ -519,6 +519,16 @@ private struct CallVideoTileView: View {
 /// 映像タイルを横向きの全画面で出し、拡大・移動できるようにする。
 /// 向きは AppOrientation で、この画面がある間だけ横向きに固定する（iPhone。iPad は制限しない）。
 /// 閉じる・通話が終わる・着信で親が閉じると、viewDidDisappear／dismantle で元の縦向きへ戻る。
+#if DEBUG
+struct CallVideoZoomPreview: View {
+    let store: CallStore
+
+    var body: some View {
+        CallVideoFullScreen(store: store, tileID: "preview") {}
+    }
+}
+#endif
+
 private struct CallVideoFullScreen: View {
     let store: CallStore
     let tileID: String
@@ -535,6 +545,12 @@ private struct CallVideoFullScreen: View {
             let size = proxy.size
             ZStack {
                 Color.black
+                #if DEBUG
+                if tileID == "preview", let data = PreviewImage.data(for: "/wide.png"), let frame = UIImage(data: data) {
+                    Image(uiImage: frame).resizable().scaledToFit()
+                        .scaleEffect(zoom.scale).offset(zoom.offset)
+                }
+                #endif
                 if let tile {
                     // 鏡像は内側でかけ、拡大・移動は外側でかける（指の動きと映像の動きをそろえる）。
                     // 全画面では切り抜かずに全体を見せるため、カメラも scaleAspectFit にする。

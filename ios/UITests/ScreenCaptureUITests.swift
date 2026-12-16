@@ -10,6 +10,7 @@ final class ScreenCaptureUITests: XCTestCase {
     @MainActor
     func testCaptureScreens() throws {
         continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
         let screens: [(name: String, ready: (XCUIApplication) -> XCUIElement)] = [
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
@@ -19,6 +20,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("14-call-video-zoom", { $0.buttons["call-video-zoom-in"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -30,6 +32,11 @@ final class ScreenCaptureUITests: XCTestCase {
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "14-call-video-zoom" {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                ready(app).tap()
+                XCTAssertTrue(app.buttons["call-video-zoom-out"].isEnabled)
             }
             try capture(app, name: name)
             if name == "08-settings" {

@@ -12,8 +12,17 @@ struct RootView: View {
     var body: some View {
         Group {
             if let workspace = session.workspace {
+                #if DEBUG
+                if workspace.pendingCapture == "14-call-video-zoom" {
+                    CallVideoZoomPreview(store: workspace.calls)
+                } else {
+                    WorkspaceView(workspace: workspace, session: session)
+                        .environment(\.remoteImages, workspace.images)
+                }
+                #else
                 WorkspaceView(workspace: workspace, session: session)
                     .environment(\.remoteImages, workspace.images)
+                #endif
             } else if session.isStarting || session.restoring {
                 LaunchScreenView()
             } else {
