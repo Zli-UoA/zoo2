@@ -1,0 +1,5 @@
+{
+  "entry": "index.html",
+  "scopes": ["network", "profile", "clipboard", "location", "media", "share", "notify", "login"],
+  "origins": ["https://example.org"]
+}

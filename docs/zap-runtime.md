@@ -25,6 +25,22 @@ node sdk/pack-zap.mjs examples/zap-budget-studio/manifest.json examples/zap-budg
 
 [野外観測アトラス](../examples/zap-field-atlas) は SVG の等高線地図、Canvas のアニメーション付き観測地点、調査区タブ、端末への記録、起動 QR を備える。[会議予算スタジオ](../examples/zap-budget-studio) は参加人数と会場プランに連動する SVG の内訳、見積もりの保存、Zoo の表示名とタイムライン共有、Lilac 決済の案内を備える。どちらもホストのライト・ダークに追従する。
 
+## 端末向け API テスター
+
+[ZAP API テスター](../examples/zap-api-tester) は Android と iOS の Zoo で公開 Bridge の全操作を個別に試せる検証用ミニアプリ。実行ログに直近30件のイベント、応答やエラー、操作にかかった時間を表示する。同じ WebView 内でサブページに移動してもログを確認できる。画像・クリップボード・位置情報・OAuth コードは、件数や受領の有無などを記録する。
+
+```sh
+node sdk/pack-zap.mjs examples/zap-api-tester/manifest.json examples/zap-api-tester/bundle 1.0.0 /tmp/zap-api-tester.json
+```
+
+[登録から公開まで](mini-apps.md#登録から公開まで)に従い、検証用の App として登録する。プレビューではナビゲーション、表示、一時ストレージなどを確認できる。権限付きの操作は公開版に同意して開き、「認証・権限」の `authorize` で対象スコープを許可してから試す。
+
+- ナビゲーションはサブページの `via` とクエリ、戻ったときの履歴を確認する。Zoo を背景に送り復帰して `hide` と `show`、端末のテーマ変更で `appearance` を確認する。
+- 通信先は入力欄から変更できる。同梱マニフェストには `https://example.org` が宣言されている。この既定値では GET とアップロード・WSS が拒否された場合の応答を確認できる。アップロードと WSS の成功も試すには、合成 PNG の POST と短いメッセージへの応答を受け付ける管理下の公開 HTTPS/WSS を用意する。HTTPS オリジンをマニフェストに追加して再パッケージ・公開し、HTTPS と WSS の入力欄に各エンドポイントを指定する。拒否用の `example.net` は宣言から外した状態で確認する。
+- `login` は App に登録した HTTPS コールバックを入力する。端末で生成した S256 チャレンジを渡し、短命なコードが返ることを確認する。テスターはコード交換を行わない。
+- `share` はリンク、QR、チャンネル、タイムラインを個別に試せる。投稿先には検証用のチャンネル・アカウントを使う。QR をスクリーンショットに保存して `scanCode` の入力に使える。`requestPayment` は未接続環境で `ZAP_PAYMENT_UNAVAILABLE` を返すことを確認する。
+- 「直接通信の遮断を確認」は、Bridge を介さず `fetch`、`WebSocket`、`RTCPeerConnection` を呼び、応答やインスタンス生成が拒否されるか表示する。オンラインの端末で行い、通信障害と区別するため同じ HTTPS URL への Bridge の `request` も確認する。
+
 ## Bridge
 
 `window.zap` の [TypeScript 型](../sdk/src/zap.ts) を SDK が提供する。各操作は Promise を返し、`on` は購読解除関数を返す。
