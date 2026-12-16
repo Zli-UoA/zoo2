@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     let session: AppSession
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var limeLink: LimeLink?
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var messageActionSheet: MessageActionSheet?
     /// 開いているアプリのモーダル。閉じる操作（スワイプなど）のときだけ、サーバーの画面も消す。
@@ -31,6 +32,16 @@ struct WorkspaceView: View {
                 TabletWorkspaceView(workspace: workspace, session: session)
             } else {
                 compactTabs
+            }
+        }
+        .onOpenURL { url in
+            guard let server = try? ConnectionSettings.secureURL(workspace.client.serverURL),
+                  let link = LimeLink(url, server: server) else { return }
+            limeLink = link
+        }
+        .fullScreenCover(item: $limeLink) { link in
+            if let client = workspace.client as? NativeChatClient {
+                LimeCatalogView(api: client.api, user: workspace.user, link: link, channels: workspace.channels)
             }
         }
         // 相手から検証の要求が届いたら、ほかのシートを開いていなければ、検証の画面を出す。
