@@ -12,9 +12,20 @@ erDiagram
       text actor_id FK
       text action
       timestamptz created_at
+      text target_user_id FK
     }
     app_audit_log }o--o| users : app_audit_log_actor_id_fkey
     app_audit_log }o--o| apps : app_audit_log_app_id_fkey
+    app_audit_log }o--o| users : app_audit_log_target_user_id_fkey
+    app_collaborators {
+      text app_id PK,FK
+      text user_id PK,FK
+      text added_by FK
+      timestamptz created_at
+    }
+    app_collaborators }o--o| users : app_collaborators_added_by_fkey
+    app_collaborators }o--o| apps : app_collaborators_app_id_fkey
+    app_collaborators }o--o| users : app_collaborators_user_id_fkey
     app_context_uses {
       text delivery_id PK,FK
       smallint uses

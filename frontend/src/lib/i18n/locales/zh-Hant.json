@@ -1415,6 +1415,7 @@
       "interactivity": "指令與捷徑",
       "home": "App 首頁",
       "install": "核准與安裝",
+      "collaborators": "協作者",
       "deliveries": "傳遞",
       "history": "紀錄",
       "manifest": "App Manifest"
@@ -1571,6 +1572,22 @@
       "notice": "這是 Zoo 內建的標準 App。名稱、說明、權限等設定由 Zoo 管理，無法在此變更。",
       "approvalHelp": "標準 App 無法刪除，但可以停用。若設定更新沒有縮小權限，重新核准後已核發的權杖仍可繼續使用。",
       "disableHelp": "停用後，此 App 的功能（如提醒）將停止，Bot 會離開所有頻道和私訊。已核發的憑證將失效，再次使用需要核准並重新核發權杖。"
+    },
+    "collaborators": {
+      "title": "協作者",
+      "help": "協作者可以像開發者一樣編輯設定、發行權杖、查看投遞與歷史。只有開發者和管理員可以新增或移除協作者、刪除 App 或核准 App。",
+      "developer": "開發者：",
+      "empty": "還沒有協作者。",
+      "addedBy": "{{name}} 新增 · {{time}}",
+      "remove": "移除",
+      "leave": "退出",
+      "removeTitle": "移除 {{name}}？",
+      "removeHelp": "對方將無法再管理此 App。",
+      "add": "新增",
+      "addHelp": "搜尋要新增為協作者的成員（最多 20 人）。",
+      "search": "搜尋成員",
+      "addNamed": "將 {{name}} 新增為協作者",
+      "noMatch": "沒有符合的成員。"
     }
   },
   "e2ee": {

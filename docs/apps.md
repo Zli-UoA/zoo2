@@ -36,11 +36,28 @@ App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に�
 
 設定の変更は新しいリビジョンを作り、再承認までAppを停止します。名前・説明・アイコンだけの変更では再承認しません。再承認時は古いトークンを失効させます（例外は[標準 App](#標準-app) の、scope を狭めない再承認）。「無効化」はトークンを失効させ、Botをチャンネルから外します。投稿履歴とプロフィールは保持します。API・継続中のShape・WebSocketも停止します。チャンネル退出時にも配信とShapeのアクセスを再確認します。
 
-開発者・管理者は `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
+開発者・管理者・コラボレーターは `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
 
 設定の保存（`PATCH /api/apps/{id}`）は名前・説明・アイコン・`bot_username`・manifest の全体を置き換えます。一部の項目だけを送ると、残りは既定値になります。管理画面などで同時編集を防ぐには、`GET /api/apps/{id}` の `updated_at` を `expected_updated_at` として送ります。その後に別の保存があると 409 を返し、上書きしません。応答の `updated_at` を次の保存に使えます。
 
 `GET /api/apps/{id}` は、呼び出した利用者が開発者か管理者かを `can_manage` で返します（一覧 `GET /api/apps` の各行と同じ判定です）。Web の管理画面は、起動時に取った管理者フラグではなくこの値で、設定を開けるか閲覧専用かを決めます。開発者・管理者には `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+
+### コラボレーター
+
+App は、開発者（作成者）と管理者に加えて、**コラボレーター**にも管理を任せられます。
+
+| 役割 | 判定 | できること |
+| --- | --- | --- |
+| 開発者 | `apps.owner_id` | すべて（App の削除、コラボレーターの追加・削除を含む） |
+| 管理者 | ワークスペース管理者 | すべて（承認は管理者だけ） |
+| コラボレーター | `app_collaborators` の行 | 設定の編集、承認の申請、無効化、トークン発行・失効、配信の確認・再送、メトリクス、設定・監査の履歴、Webhook の関連付け |
+
+- コラボレーターにできないのは、**App の削除、コラボレーターの追加・削除（自分を外すことだけはできます）、承認（`install`）**です。所有権の移譲はありません。
+- 追加できるのは、停止されていない人間のメンバーです（Bot と開発者自身は不可）。標準 App には付けられません。1 つの App に最大 20 人で、追加は冪等です。
+- API: `GET /api/apps/{id}/collaborators`（開発者・管理者・コラボレーター）、`PUT /api/apps/{id}/collaborators/{user}`（追加。開発者・管理者）、`DELETE /api/apps/{id}/collaborators/{user}`（開発者・管理者。コラボレーター本人は自分だけ）。
+- 監査履歴（`records/audit`）には `collaborator.added` と `collaborator.removed` が、操作した人（`actor_id`）と対象（`target_user_id`）つきで残ります。すでにいる人の追加と、いない人の削除は記録しません。
+- `GET /api/apps` の各行と `GET /api/apps/{id}` は、呼び出した利用者の `can_manage` と `role`（`owner`・`admin`・`collaborator`。管理できなければ `null`）を返します。権限の判定は、バックエンドは `apps::app_role`（一覧の SQL は `ROLE_SQL`）、Web は `appAccess` に集約しています。
+- 管理画面の「コラボレーター」から追加・削除します。App の管理画面は Web 専用なので、ほかのクライアントに変更はありません。
 
 ### 標準 App
 
@@ -379,7 +396,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 | ファイルの情報・編集・削除 | `GET/PATCH/DELETE /api/apps/v1/files/{id}` | `name`, `description`。削除後はダウンロード・公開リンクとも使用不可 |
 | ファイルの共有先追加・削除 | `POST /api/apps/v1/files/{id}/shares`, `DELETE .../shares/{channel}` | `channel_id`。共有先へのアクセスが必要 |
 | ファイルの公開リンク | `POST /api/apps/v1/files/{id}/public-link` | `public: boolean`。作成時だけ無作為な URL を返し、DB はハッシュだけ保存 |
-| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ。失効・チャンネル退出と論理削除。過去の投稿は保持 |
+| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ（コラボレーターは不可）。失効・チャンネル退出と論理削除。過去の投稿は保持 |
 
 招待申請の承認は Zoo の管理記録です。外部 IdP でのアカウント発行は IdP 側で行います。カスタム絵文字の配信元は既存の App 画像と同様に CSP 設定が必要です。DND はプッシュ送信を抑止し、通知一覧には記録を残します。期限切れ状態とリマインダーはバックエンドのワーカーで処理します。ゲストは未参加の公開チャンネルも閲覧できず、single ゲストは通常チャンネル1件に制限されます。利用停止はキャッシュ済みの認証情報でも拒否します。
 

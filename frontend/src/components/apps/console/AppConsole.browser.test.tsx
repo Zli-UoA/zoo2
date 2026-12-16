@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
@@ -33,6 +33,8 @@ vi.mock("../../../hooks/useRealtime", async (original) => ({
     data: [
       { id: "me", display_name: "Me", user_name: "me" },
       { id: "bot", display_name: "Echo", user_name: "echo_bot" },
+      { id: "sam", display_name: "Sam Sato", user_name: "sam" },
+      { id: "kai", display_name: "Kai Kato", user_name: "kai" },
     ],
   }),
   useActiveChannels: () => ({
@@ -108,6 +110,10 @@ beforeEach(async () => {
   api.get.mockReset().mockImplementation((path: string) => {
     if (path === "/api/apps/echo") return Promise.resolve(current);
     if (path === "/api/apps/events") return Promise.resolve(catalog);
+    if (path === "/api/apps/echo/collaborators")
+      return Promise.resolve([
+        { user_id: "kai", added_by: "me", created_at: "2026-12-01T00:00:00Z" },
+      ]);
     if (path === "/api/apps/echo/webhooks")
       return Promise.resolve({
         webhooks: [
@@ -811,7 +817,7 @@ describe("App console", () => {
     api.admin = false;
     current = { ...current, owner_id: "someone-else", can_manage: false };
     const view = open("basic");
-    await screen.findByText(/開発者と管理者だけ/);
+    await screen.findByText(/コラボレーターだけ/);
     const calls = () => api.get.mock.calls.filter(([path]) => path === "/api/apps/echo").length;
     const before = calls();
     api.admin = true;
@@ -843,6 +849,42 @@ describe("App console", () => {
     );
     expect(await screen.findByText("この App を管理する権限がなくなりました。")).toBeVisible();
     expect(screen.queryByDisplayValue("Echo")).toBeNull();
+
+  it("lets the developer add and remove collaborators", async () => {
+    open("collaborators");
+    expect(await screen.findByText("Kai Kato")).toBeVisible();
+    await userEvent.type(screen.getByRole("textbox", { name: "メンバーを検索" }), "sam");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sam Sato をコラボレーターに追加" }),
+    );
+    expect(api.request).toHaveBeenCalledWith("/api/apps/echo/collaborators/sam", {
+      method: "PUT",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "外す" }));
+    await userEvent.click(await screen.findByRole("button", { name: "外す", hidden: false }));
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith("/api/apps/echo/collaborators/kai", {
+        method: "DELETE",
+      }),
+    );
+  });
+
+  it("shows collaborators who cannot add anyone or delete the app", async () => {
+    current = { ...current, owner_id: "someone-else", can_manage: true, role: "collaborator" };
+    open("collaborators");
+    expect(await screen.findByText("Kai Kato")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "メンバーを検索" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "外す" })).toBeNull();
+  });
+
+  it("hides app deletion from collaborators but not from the developer", async () => {
+    open("install");
+    expect(await screen.findAllByRole("button", { name: "Appを削除" })).not.toHaveLength(0);
+    cleanup();
+    current = { ...current, owner_id: "someone-else", can_manage: true, role: "collaborator" };
+    open("install");
+    await screen.findByRole("button", { name: "無効化" });
+    expect(screen.queryByRole("button", { name: "Appを削除" })).toBeNull();
   });
 
   it("does not let anyone edit a standard app's configuration", async () => {

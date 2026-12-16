@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "../../ui/dialog";
 import { AppAvatar } from "../../chat/AppIdentity";
-import type { AppStatus } from "./model";
+import { type AppRole, type AppStatus, appAccess } from "./model";
 
 type AppSummary = {
   id: string;
@@ -29,6 +29,7 @@ type AppSummary = {
   owner_id: string;
   status: AppStatus;
   can_manage?: boolean;
+  role?: AppRole | null;
   /** Standard apps ship with Zoo (docs/apps.md). */
   system_key?: string | null;
   manifest: { notification_only?: boolean };
@@ -73,8 +74,7 @@ function UserAppConsoleList() {
       });
     return () => controller.abort();
   }, [client, reload]);
-  const managed = (app: AppSummary) =>
-    app.can_manage ?? (app.owner_id === currentUserId || isAdmin);
+  const managed = (app: AppSummary) => appAccess(app, currentUserId, isAdmin).canManage;
   const shown: { key: string; title: string; apps: AppSummary[] }[] = apps
     ? [
         ...(isAdmin
