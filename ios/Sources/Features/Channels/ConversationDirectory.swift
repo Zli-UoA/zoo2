@@ -10,6 +10,18 @@ struct ConversationDirectory: View {
     @State private var unreadOnly = false
     @State private var pinnedExpanded = true
     @State private var listExpanded = true
+    @State private var openingSelfDirectMessage = false
+
+    /// 自分自身との DM（メモ用）がまだなければ、作成用の行を常に出す。押すと作って開く（作成は遅延）。
+    private var showsSelfDirectMessageRow: Bool {
+        guard directMessages, workspace.directoryReady, !unreadOnly else { return false }
+        let me = workspace.selfPerson
+        let title = "\(me.name)（自分）"
+        guard search.isEmpty || title.localizedStandardContains(search) else { return false }
+        return !workspace.channels.contains {
+            $0.isSelfDM(userID: me.id) && $0.encrypted != true && $0.archive_at == nil && workspace.joinedChannelIDs.contains($0.id)
+        }
+    }
 
     private var showsThreadIndex: Bool {
         !directMessages && workspace.selectedTab == .channels && (isSidebar || workspace.channelPath.isEmpty) && scenePhase == .active
@@ -33,7 +45,23 @@ struct ConversationDirectory: View {
                 Label(error, systemImage: "wifi.exclamationmark")
             }
             let channels = visible
-            if channels.isEmpty && workspace.directoryReady {
+            if showsSelfDirectMessageRow {
+                Button { openSelfDirectMessage() } label: {
+                    HStack(spacing: 12) {
+                        AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
+                        Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(openingSelfDirectMessage)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+                .accessibilityHint("自分だけのメモ用のDMを開きます")
+                .accessibilityIdentifier("self-direct-message")
+            }
+            if channels.isEmpty && !showsSelfDirectMessageRow && workspace.directoryReady {
                 Group {
                     if !search.isEmpty { ContentUnavailableView.search(text: search) }
                     else if unreadOnly { ContentUnavailableView("未読の会話はありません", systemImage: "checkmark.circle") }
@@ -125,6 +153,15 @@ struct ConversationDirectory: View {
                     Button("チャンネルを作成", systemImage: "number") { workspace.presentedSheet = .createChannel }
                 }.accessibilityIdentifier("new-conversation")
             }
+        }
+    }
+
+    private func openSelfDirectMessage() {
+        guard !openingSelfDirectMessage else { return }
+        openingSelfDirectMessage = true
+        Task {
+            defer { openingSelfDirectMessage = false }
+            await workspace.openSelfDirectMessage()
         }
     }
 
