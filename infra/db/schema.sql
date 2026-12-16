@@ -5677,3 +5677,29 @@ INSERT INTO apps(id,owner_id,bot_user_id,name,description,status,manifest,system
  'zoobot'
 );
 UPDATE users SET app_id='7a6f6f62-6f74-4a00-8000-000000000001' WHERE id='7a6f6f62-6f74-4a00-8000-000000000002';
+
+CREATE TABLE lime_versions (
+ app_id text NOT NULL REFERENCES apps(id),
+ id text NOT NULL,
+ label text NOT NULL,
+ definition text NOT NULL,
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending','approved','rejected')),
+ reviewed_at timestamptz,
+ PRIMARY KEY (app_id,id)
+);
+
+CREATE TABLE lime_releases (
+ app_id text PRIMARY KEY REFERENCES apps(id),
+ version_id text NOT NULL,
+ installation_revision integer NOT NULL,
+ FOREIGN KEY (app_id,version_id) REFERENCES lime_versions(app_id,id)
+);
+
+CREATE TABLE lime_consents (
+ app_id text NOT NULL,
+ version_id text NOT NULL,
+ user_id text NOT NULL REFERENCES users(id),
+ PRIMARY KEY (app_id,version_id,user_id),
+ FOREIGN KEY (app_id,version_id) REFERENCES lime_versions(app_id,id)
+);
+CREATE INDEX lime_consents_user_id_idx ON lime_consents(user_id);
