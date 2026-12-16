@@ -1,0 +1,738 @@
+//! LIME runs versioned native WebView bundles under a Zoo App installation.
+use super::{audit, can_manage, can_view, hash, human, one, query};
+use crate::{auth::AuthUser, error::AppError, state::AppState};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    middleware,
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/lime", get(catalog))
+        .route("/api/lime/{app}", get(detail))
+        .route(
+            "/api/lime/{app}/versions",
+            get(versions)
+                .merge(post(register).layer(DefaultBodyLimit::max(MAX_REGISTRATION_BYTES))),
+        )
+        .route("/api/lime/{app}/versions/{version}/preview", post(preview))
+        .route(
+            "/api/lime/{app}/versions/{version}/{operation}",
+            post(change),
+        )
+        .route("/api/lime/{app}/stop", post(stop))
+        .route("/api/lime/{app}/run", post(run))
+        .route("/api/lime/{app}/request", post(network))
+        .route("/api/lime/{app}/socket", post(socket))
+        .route("/api/lime/{app}/consent", post(consent).delete(revoke))
+        .route_layer(middleware::from_fn(
+            |req: axum::extract::Request, next: middleware::Next| async move {
+                let mut response = next.run(req).await;
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
+}
+
+const MAX_REGISTRATION_BYTES: usize = 6 * 1024 * 1024;
+const PAGE_SIZE: usize = 50;
+static OUTBOUND: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+#[derive(Deserialize, Default)]
+struct Cursor {
+    after: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    label: String,
+    definition: Package,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Package {
+    manifest: Manifest,
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    api: u8,
+    entry: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    origins: Vec<String>,
+    sha256: String,
+    bytes: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    version: String,
+    check: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version {
+    version: String,
+}
+
+fn invalid(message: &str) -> AppError {
+    AppError::BadRequest(message.into())
+}
+
+fn unavailable() -> AppError {
+    AppError::NotFound("LIME app unavailable".into())
+}
+
+fn identifier(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn https_url(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.domain()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && host.contains('.')
+        && !host.ends_with('.'))
+    .then_some(url)
+}
+
+impl Package {
+    fn validate(&self) -> Result<(), AppError> {
+        let m = &self.manifest;
+        let scopes: HashSet<_> = m.scopes.iter().collect();
+        if m.api != 2
+            || !self.valid_bundle()
+            || scopes.len() != m.scopes.len()
+            || m.scopes.iter().any(|scope| {
+                !matches!(
+                    scope.as_str(),
+                    "network"
+                        | "profile"
+                        | "clipboard"
+                        | "location"
+                        | "media"
+                        | "share"
+                        | "notify"
+                        | "login"
+                )
+            })
+            || m.origins.len() > 8
+            || (!m.origins.is_empty() && !m.scopes.iter().any(|scope| scope == "network"))
+            || m.origins.iter().collect::<HashSet<_>>().len() != m.origins.len()
+            || m.origins.iter().any(|origin| {
+                https_url(origin).is_none_or(|url| url.origin().ascii_serialization() != *origin)
+            })
+        {
+            return Err(invalid("Invalid LIME package manifest or script integrity"));
+        }
+        Ok(())
+    }
+
+    fn valid_bundle(&self) -> bool {
+        let m = &self.manifest;
+        if !(1..=256).contains(&self.files.len())
+            || !m.entry.ends_with(".html")
+            || !self.files.contains_key(&m.entry)
+        {
+            return false;
+        }
+        let mut bytes = 0;
+        let mut index = String::new();
+        for (path, data) in &self.files {
+            if path.len() > 240
+                || !path
+                    .split('/')
+                    .all(|part| identifier(part) && !matches!(part, "." | ".."))
+                || !path.rsplit_once('.').is_some_and(|(_, ext)| {
+                    matches!(
+                        ext,
+                        "html"
+                            | "css"
+                            | "js"
+                            | "mjs"
+                            | "json"
+                            | "svg"
+                            | "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "webp"
+                            | "gif"
+                            | "avif"
+                            | "woff"
+                            | "woff2"
+                            | "ttf"
+                            | "mp3"
+                            | "mp4"
+                            | "wasm"
+                    )
+                })
+            {
+                return false;
+            }
+            let Ok(data) = STANDARD.decode(data) else {
+                return false;
+            };
+            if path == &m.entry && data.is_empty() {
+                return false;
+            }
+            bytes += data.len();
+            if bytes > 4 * 1024 * 1024 {
+                return false;
+            }
+            use std::fmt::Write;
+            let digest = Sha256::digest(&data)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let _ = writeln!(index, "{path}\n{digest}");
+        }
+        bytes > 0 && bytes == m.bytes && hash(&index) == m.sha256
+    }
+}
+
+impl Manifest {
+    fn require_scope(&self, scope: &str) -> Result<(), AppError> {
+        if self.scopes.iter().any(|declared| declared == scope) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden("LIME scope was not declared".into()))
+        }
+    }
+}
+
+fn page(mut rows: Vec<Value>, key: &str) -> Value {
+    let more = rows.len() > PAGE_SIZE;
+    rows.truncate(PAGE_SIZE);
+    let next = if more {
+        rows.last()
+            .and_then(|row| row[key].as_str())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    json!({ "items": rows, "next": next })
+}
+
+fn cursor(input: Cursor) -> Result<String, AppError> {
+    input.after.map_or_else(
+        || Ok(String::new()),
+        |after| {
+            uuid::Uuid::parse_str(&after)
+                .map(|id| id.to_string())
+                .map_err(|_| invalid("Invalid cursor"))
+        },
+    )
+}
+
+async fn catalog(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Query(input): Query<Cursor>,
+) -> Result<Json<Value>, AppError> {
+    let after = cursor(input)?;
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    human(&mut tx, &actor).await?;
+    let candidates = query(&mut tx, "WITH candidates AS MATERIALIZED (
+        SELECT app_id,version_id,installation_revision FROM lime_releases WHERE app_id>$1 ORDER BY app_id LIMIT 51
+    ) SELECT json_build_object('id',c.app_id,'version',c.version_id,'name',a.name,'description',a.description,'icon_url',a.icon_url,
+        'available',a.status='installed' AND COALESCE(i.active AND i.scopes::jsonb ? 'ui:write' AND i.revision=c.installation_revision,false),
+        'consented',u.user_id IS NOT NULL)::text
+    FROM candidates c INNER JOIN apps a ON a.id=c.app_id LEFT JOIN app_installations i ON i.app_id=c.app_id
+    LEFT JOIN lime_consents u ON u.app_id=c.app_id AND u.version_id=c.version_id AND u.user_id=$2 ORDER BY c.app_id",
+        &[&after,&actor.id]).await?;
+    let result = page(candidates, "id");
+    let items = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["available"] == true)
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"items":items,"next":result["next"]})))
+}
+
+async fn detail(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    human(&mut tx, &actor).await?;
+    Ok(Json(one(&mut tx, "SELECT json_build_object('id',a.id,'name',a.name,'description',a.description,'icon_url',a.icon_url,'version',r.version_id,'consented',c.user_id IS NOT NULL,
+        'scopes',v.definition::jsonb #> '{manifest,scopes}','origins',v.definition::jsonb #> '{manifest,origins}')::text
+        FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN lime_releases r ON r.app_id=a.id
+        JOIN lime_versions v ON v.app_id=r.app_id AND v.id=r.version_id
+        LEFT JOIN lime_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id AND c.user_id=$2
+        WHERE a.id=$1 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND r.installation_revision=i.revision", &[&app,&actor.id]).await?))
+}
+
+async fn versions(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Query(input): Query<Cursor>,
+) -> Result<Json<Value>, AppError> {
+    let after = cursor(input)?;
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    can_view(&mut tx, &s, &actor, &app).await?;
+    let rows = query(&mut tx, "SELECT json_build_object('id',v.id,'label',label,'status',status,'published',r.version_id IS NOT NULL)::text
+        FROM lime_versions v LEFT JOIN lime_releases r ON r.app_id=v.app_id AND r.version_id=v.id
+        WHERE v.app_id=$1 AND v.id>$2 ORDER BY v.id LIMIT 51", &[&app,&after]).await?;
+    Ok(Json(page(rows, "id")))
+}
+
+async fn register(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Registration>,
+) -> Result<Json<Value>, AppError> {
+    input.definition.validate()?;
+    if input.label.trim().is_empty() || input.label.chars().count() > 80 {
+        return Err(invalid("Enter a version label of at most 80 characters"));
+    }
+    let definition =
+        serde_json::to_string(&input.definition).map_err(|e| AppError::Internal(e.into()))?;
+    if definition.len() > MAX_REGISTRATION_BYTES {
+        return Err(invalid("LIME version exceeds its encoded size limit"));
+    }
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    can_manage(&mut tx, &s, &actor, &app).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    toasty::sql::statement(
+        "INSERT INTO lime_versions(app_id,id,label,definition) VALUES($1,$2,$3,$4)",
+    )
+    .bind(&app)
+    .bind(id.as_str())
+    .bind(input.label)
+    .bind(definition)
+    .exec(&mut tx)
+    .await?;
+    human(&mut tx, &actor).await?;
+    audit(&mut tx, &app, &actor.id, &format!("lime.register:{id}")).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn admin(
+    tx: &mut toasty::Transaction<'_>,
+    s: &AppState,
+    actor: &AuthUser,
+) -> Result<(), AppError> {
+    if !crate::auth::rbac::is_workspace_admin(tx, &actor.id, s.config.dev_auth_enabled).await? {
+        return Err(AppError::Forbidden(
+            "Administrator approval required".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn change(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path((app, version, operation)): Path<(String, String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    let zoo_app = can_manage(&mut tx, &s, &actor, &app).await?;
+    if operation != "submit" {
+        admin(&mut tx, &s, &actor).await?;
+    }
+    let row = one(&mut tx, "SELECT json_build_object('status',status)::text FROM lime_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
+    let status = row["status"].as_str().unwrap_or_default();
+    match (operation.as_str(), status) {
+        ("submit", "draft") => {
+            toasty::sql::statement(
+                "UPDATE lime_versions SET status='pending' WHERE app_id=$1 AND id=$2",
+            )
+            .bind(&app)
+            .bind(&version)
+            .exec(&mut tx)
+            .await?;
+        }
+        ("approve" | "reject", "pending") => {
+            let next = if operation == "approve" {
+                "approved"
+            } else {
+                "rejected"
+            };
+            toasty::sql::statement(
+                "UPDATE lime_versions SET status=$3,reviewed_at=now() WHERE app_id=$1 AND id=$2",
+            )
+            .bind(&app)
+            .bind(&version)
+            .bind(next)
+            .exec(&mut tx)
+            .await?;
+        }
+        ("publish", "approved") if zoo_app["status"] == "installed" => {
+            let installation = one(&mut tx, "SELECT json_build_object('revision',revision)::text FROM app_installations WHERE app_id=$1 AND active AND scopes::jsonb ? 'ui:write'", &[&app]).await?;
+            let revision = installation["revision"].as_i64().ok_or_else(unavailable)? as i32;
+            toasty::sql::statement("INSERT INTO lime_releases(app_id,version_id,installation_revision) VALUES($1,$2,$3)
+                ON CONFLICT(app_id) DO UPDATE SET version_id=EXCLUDED.version_id,installation_revision=EXCLUDED.installation_revision")
+                .bind(&app).bind(&version).bind(revision).exec(&mut tx).await?;
+        }
+        _ => {
+            return Err(AppError::Conflict(
+                "LIME version is not eligible for this operation".into(),
+            ));
+        }
+    }
+    human(&mut tx, &actor).await?;
+    audit(
+        &mut tx,
+        &app,
+        &actor.id,
+        &format!("lime.{operation}:{version}"),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
+async fn stop(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    can_manage(&mut tx, &s, &actor, &app).await?;
+    admin(&mut tx, &s, &actor).await?;
+    toasty::sql::statement("DELETE FROM lime_releases WHERE app_id=$1")
+        .bind(&app)
+        .exec(&mut tx)
+        .await?;
+    human(&mut tx, &actor).await?;
+    audit(&mut tx, &app, &actor.id, "lime.stop").await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(row: &Value) -> Result<T, AppError> {
+    serde_json::from_str(row["definition"].as_str().ok_or_else(unavailable)?)
+        .map_err(|e| AppError::Internal(e.into()))
+}
+
+async fn preview(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path((app, version)): Path<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    can_view(&mut tx, &s, &actor, &app).await?;
+    let row = one(&mut tx, "SELECT json_build_object('definition',definition)::text FROM lime_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
+    let package: Package = decode(&row)?;
+    Ok(Json(json!({ "package": package })))
+}
+
+const LIVE: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN lime_releases r ON r.app_id=a.id
+    WHERE a.id=$1 AND r.version_id=$2 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND r.installation_revision=i.revision";
+
+async fn run(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Run>,
+) -> Result<Json<Value>, AppError> {
+    if let Some(scope) = input.check {
+        let manifest: Manifest =
+            live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
+        if scope != "runtime" {
+            manifest.require_scope(&scope)?;
+        }
+        return Ok(Json(json!({})));
+    }
+    let package: Package =
+        live_version(&s, &actor, &app, &input.version, VersionField::Bundle).await?;
+    Ok(Json(json!({ "package": package })))
+}
+
+enum VersionField {
+    Bundle,
+    Manifest,
+}
+
+async fn live_version<T: serde::de::DeserializeOwned>(
+    s: &AppState,
+    actor: &AuthUser,
+    app: &str,
+    version: &str,
+    field: VersionField,
+) -> Result<T, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    human(&mut tx, actor).await?;
+    let projection = match field {
+        VersionField::Bundle => "v.definition",
+        VersionField::Manifest => "(v.definition::json -> 'manifest')::text",
+    };
+    let row = one(
+        &mut tx,
+        &format!("SELECT json_build_object('definition',(SELECT {projection} FROM lime_versions v WHERE v.app_id=$1 AND v.id=$2 AND v.status='approved'))::text
+            {LIVE} AND EXISTS (SELECT 1 FROM lime_consents c WHERE c.app_id=$1 AND c.version_id=$2 AND c.user_id=$3)"),
+        &[&app, &version, &actor.id],
+    ).await?;
+    decode(&row)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Network {
+    version: String,
+    url: String,
+    method: String,
+    body: Option<String>,
+    content_type: Option<String>,
+}
+
+async fn network(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Network>,
+) -> Result<Json<Value>, AppError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::time::Duration;
+
+    const MAX_BYTES: usize = 256 * 1024;
+    let manifest: Manifest =
+        live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
+    manifest.require_scope("network")?;
+    let url = https_url(&input.url)
+        .filter(|_| input.url.len() <= 2048)
+        .ok_or_else(|| invalid("An HTTPS URL on port 443 is required"))?;
+    if !manifest
+        .origins
+        .contains(&url.origin().ascii_serialization())
+    {
+        return Err(AppError::Forbidden(
+            "LIME destination was not approved".into(),
+        ));
+    }
+    let method = match input.method.as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => return Err(invalid("Unsupported request method")),
+    };
+    let content_type = match input.content_type.as_deref() {
+        Some(
+            value @ ("application/json"
+            | "application/octet-stream"
+            | "text/plain"
+            | "image/png"
+            | "image/jpeg"),
+        ) => value,
+        None => "application/octet-stream",
+        _ => return Err(invalid("Unsupported request content type")),
+    };
+    let body = input
+        .body
+        .map(|encoded| {
+            STANDARD
+                .decode(encoded)
+                .ok()
+                .filter(|body| body.len() <= MAX_BYTES)
+                .ok_or_else(|| invalid("Invalid request body or size"))
+        })
+        .transpose()?;
+    if method == reqwest::Method::GET && body.is_some() {
+        return Err(invalid("GET does not accept a body"));
+    }
+    let _slot = OUTBOUND.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let response = tokio::time::timeout(Duration::from_secs(10), async {
+        let client = crate::activitypub::transport::safe_client(&url).await?;
+        let mut request = client.request(method, url);
+        if let Some(body) = body {
+            request = request.header("content-type", content_type).body(body);
+        }
+        let upstream = || AppError::BadGateway("LIME upstream request failed".into());
+        let mut reply = request.send().await.map_err(|_| upstream())?;
+        if reply.status().is_redirection() {
+            return Err(AppError::BadGateway("LIME redirects are disabled".into()));
+        }
+        let status = reply.status().as_u16();
+        let content_type = reply.headers().get("content-type")
+            .and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| upstream())? {
+            if bytes.len() + chunk.len() > MAX_BYTES {
+                return Err(AppError::BadGateway("LIME response exceeds 256 KiB".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Json(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) })))
+    }).await.map_err(|_| AppError::BadGateway("LIME upstream request timed out".into()))??;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Socket {
+    version: String,
+    url: String,
+    #[serde(default)]
+    messages: Vec<String>,
+    receive: usize,
+}
+
+async fn socket(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Socket>,
+) -> Result<Json<Value>, AppError> {
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+
+    const FRAME_BYTES: usize = 32 * 1024;
+    let manifest: Manifest =
+        live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
+    manifest.require_scope("network")?;
+    let secure = input
+        .url
+        .strip_prefix("wss://")
+        .filter(|_| input.url.len() <= 2048)
+        .and_then(|rest| https_url(&format!("https://{rest}")))
+        .ok_or_else(|| invalid("A WSS URL on port 443 is required"))?;
+    if !manifest
+        .origins
+        .contains(&secure.origin().ascii_serialization())
+    {
+        return Err(AppError::Forbidden(
+            "LIME destination was not approved".into(),
+        ));
+    }
+    if !(1..=8).contains(&input.receive)
+        || input.messages.len() > 8
+        || input.messages.iter().any(|text| text.len() > FRAME_BYTES)
+    {
+        return Err(invalid("LIME socket message limit exceeded"));
+    }
+    let _slot = OUTBOUND.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let host = secure
+            .domain()
+            .ok_or_else(|| invalid("A DNS hostname is required"))?;
+        let addresses = crate::activitypub::transport::resolve_public_https(host).await?;
+        let gateway = || AppError::BadGateway("LIME upstream socket failed".into());
+        let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
+            .await
+            .map_err(|_| gateway())?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(FRAME_BYTES))
+            .max_frame_size(Some(FRAME_BYTES));
+        let (mut socket, _) = tokio_tungstenite::client_async_tls_with_config(
+            input.url.as_str(),
+            tcp,
+            Some(config),
+            None,
+        )
+        .await
+        .map_err(|_| gateway())?;
+        for text in input.messages {
+            socket
+                .send(Message::Text(text.into()))
+                .await
+                .map_err(|_| gateway())?;
+        }
+        let mut messages = Vec::with_capacity(input.receive);
+        while messages.len() < input.receive {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => messages.push(text.to_string()),
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(_)) => return Err(gateway()),
+            }
+        }
+        let _ = socket.close(None).await;
+        Ok(Json(json!({ "messages": messages })))
+    })
+    .await
+    .map_err(|_| AppError::BadGateway("LIME upstream socket timed out".into()))??;
+    Ok(result)
+}
+
+async fn consent(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Version>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    human(&mut tx, &actor).await?;
+    // Zoo App management locks the app before its installation. Use the same
+    // order so consenting and republishing cannot lock the two in reverse.
+    one(
+        &mut tx,
+        "SELECT '{}'::text FROM apps WHERE id=$1 FOR SHARE",
+        &[&app],
+    )
+    .await?;
+    one(
+        &mut tx,
+        &format!("SELECT '{{}}'::text {LIVE} FOR SHARE OF i,r"),
+        &[&app, &input.version],
+    )
+    .await?;
+    toasty::sql::statement("INSERT INTO lime_consents(app_id,version_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(app).bind(input.version).bind(&actor.id).exec(&mut tx).await?;
+    human(&mut tx, &actor).await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
+async fn revoke(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path(app): Path<String>,
+    Json(input): Json<Version>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    human(&mut tx, &actor).await?;
+    toasty::sql::statement(
+        "DELETE FROM lime_consents WHERE app_id=$1 AND version_id=$2 AND user_id=$3",
+    )
+    .bind(app)
+    .bind(input.version)
+    .bind(actor.id)
+    .exec(&mut tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}

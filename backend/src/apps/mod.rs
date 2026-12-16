@@ -8,6 +8,7 @@ pub mod e2ee;
 pub mod events;
 pub mod files;
 pub mod grants;
+pub mod lime;
 pub mod management;
 pub mod mcp_oauth;
 pub mod oauth;

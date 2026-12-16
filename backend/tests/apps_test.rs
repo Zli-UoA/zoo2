@@ -6193,3 +6193,298 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db, config));
+    let owner = Uuid::new_v4().to_string();
+    let reader = Uuid::new_v4().to_string();
+    let admin = backend::auth::DEFAULT_DEV_USER_ID;
+    for actor in [owner.as_str(), reader.as_str(), admin] {
+        let (status, _) = req(&app, "POST", "/api/users", actor, json!({
+            "id":actor,"user_name":format!("lime_{}",Uuid::new_v4().simple()),"display_name":"LIME tester"
+        })).await;
+        assert!(status.is_success() || actor == admin);
+    }
+
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({
+            "name": "LIME checklist test",
+            "manifest": {"scopes":["ui:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let public = format!("/api/lime/{id}");
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>LIME</h1>";
+    let css = "h1 { color: green }";
+    let file_hash = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let index = format!(
+        "index.html\n{}\ntheme.css\n{}\n",
+        file_hash(html.as_bytes()),
+        file_hash(css.as_bytes())
+    );
+    let definition = json!({
+        "label":"1.0.0",
+        "definition": {
+            "manifest": {"api":2,"entry":"index.html","sha256":file_hash(index.as_bytes()),"bytes":html.len()+css.len()},
+            "files": {"index.html": STANDARD.encode(html), "theme.css": STANDARD.encode(css)}
+        }
+    });
+    let (status, first) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        definition.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first = first["id"].as_str().unwrap();
+    let version = format!("{public}/versions/{first}");
+    for (path, actor, body, expected) in [
+        (
+            format!("{version}/preview"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/preview"),
+            reader.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{version}/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/approve"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{version}/approve"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::CONFLICT,
+        ),
+        (
+            format!("/api/apps/{id}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("/api/apps/{id}/actions/install"),
+            admin,
+            json!({"revision":1}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{public}/consent"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            owner.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, expected, "{path}: {result}");
+    }
+
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/run"),
+        &reader,
+        json!({"version":first}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result["package"]["files"]["theme.css"],
+        STANDARD.encode(css)
+    );
+
+    let mut updated = definition.clone();
+    updated["label"] = json!("2.0.0");
+    updated["definition"]["manifest"]["scopes"] = json!(["network"]);
+    updated["definition"]["manifest"]["origins"] = json!(["https://example.org"]);
+    for (key, value) in [
+        ("sha256", json!("wrong")),
+        ("bytes", json!(0)),
+        ("entry", json!("unknown")),
+        ("origins", json!(["http://example.org"])),
+        ("origins", json!(["https://127.0.0.1"])),
+        ("scopes", json!(["undeclared"])),
+    ] {
+        let mut invalid = updated.clone();
+        invalid["definition"]["manifest"][key] = value;
+        assert_eq!(
+            req(&app, "POST", &format!("{public}/versions"), &owner, invalid)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "invalid manifest field {key}"
+        );
+    }
+    let (_, candidate) = req(&app, "POST", &format!("{public}/versions"), &owner, updated).await;
+    let candidate = candidate["id"].as_str().unwrap();
+    let (status, preview) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions/{candidate}/preview"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["package"]["files"]["index.html"],
+        STANDARD.encode(html)
+    );
+    for (operation, actor) in [
+        ("submit", owner.as_str()),
+        ("approve", admin),
+        ("publish", admin),
+    ] {
+        let path = format!("{public}/versions/{candidate}/{operation}");
+        let (status, result) = req(&app, "POST", &path, actor, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    for (version, expected) in [
+        (first, StatusCode::NOT_FOUND),
+        (candidate, StatusCode::NOT_FOUND),
+    ] {
+        let (status, _) = req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":version}),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let network = json!({"version":candidate,"url":"https://example.net/path","method":"GET"});
+    let socket =
+        json!({"version":candidate,"url":"wss://example.net/socket","messages":[],"receive":1});
+    for (method, path, body, expected) in [
+        ("POST", "request", network.clone(), StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"network"}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"clipboard"}),
+            StatusCode::FORBIDDEN,
+        ),
+        ("POST", "request", network.clone(), StatusCode::FORBIDDEN),
+        ("POST", "socket", socket.clone(), StatusCode::FORBIDDEN),
+        (
+            "DELETE",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        ("POST", "request", network, StatusCode::NOT_FOUND),
+        ("POST", "socket", socket, StatusCode::NOT_FOUND),
+    ] {
+        let (status, result) = req(&app, method, &format!("{public}/{path}"), &reader, body).await;
+        assert_eq!(status, expected, "{method} {path}: {result}");
+    }
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":first})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(&app, "POST", &format!("{public}/stop"), admin, Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
