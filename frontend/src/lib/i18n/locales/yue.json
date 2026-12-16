@@ -491,6 +491,7 @@
     "leave": "退出討論串",
     "reopen": "重新開啟",
     "reopenOnSend": "傳送回覆會重新開啟呢個討論串。",
+    "reopenAndJoinOnSend": "傳送回覆會重開並參加呢個討論串。",
     "membershipError": "無法更新討論串參與狀態。",
     "participants_one": "參加者 {{count}} 人",
     "participants_other": "參加者 {{count}} 人",
@@ -502,6 +503,10 @@
     "participantsDescription": "已經加入呢個討論串嘅人。",
     "joinToReply": "參加之後就可以喺呢個討論串回覆。",
     "reopenAndJoin": "重開並參加",
+    "reopenAndJoinHeader": "重開並參加",
+    "joinedAnnouncement": "已經加入呢個討論串。",
+    "reopenedAnnouncement": "已經重開呢個討論串。",
+    "reopenedAndJoinedAnnouncement": "已經重開並加入呢個討論串。",
     "errors": {
       "busy": "呢個討論串而家好繁忙，稍等一陣再試多次。"
     }

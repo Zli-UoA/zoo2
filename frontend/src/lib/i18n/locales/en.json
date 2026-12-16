@@ -491,6 +491,7 @@
     "leave": "Leave thread",
     "reopen": "Reopen",
     "reopenOnSend": "Sending a reply will reopen this thread.",
+    "reopenAndJoinOnSend": "Sending a reply will reopen and join this thread.",
     "membershipError": "Could not update thread participation.",
     "participants_one": "{{count}} participant",
     "participants_other": "{{count}} participants",
@@ -502,6 +503,10 @@
     "participantsDescription": "People who have joined this thread.",
     "joinToReply": "Join the thread to reply.",
     "reopenAndJoin": "Reopen and join",
+    "reopenAndJoinHeader": "Reopen & join",
+    "joinedAnnouncement": "Joined the thread.",
+    "reopenedAnnouncement": "Reopened the thread.",
+    "reopenedAndJoinedAnnouncement": "Reopened and joined the thread.",
     "errors": {
       "busy": "This thread is busy. Wait a moment and try again."
     }
