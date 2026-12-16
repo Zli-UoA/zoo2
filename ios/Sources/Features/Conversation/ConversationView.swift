@@ -29,12 +29,6 @@ struct ConversationView: View {
         return nil
     }
 
-    /// 開いているスレッドの返信数。チャンネルの親投稿や、無関係なスレッドの投稿では変わらない。
-    private var threadReplyCount: Int {
-        guard let parentID else { return 0 }
-        return store.messages.reduce(0) { $0 + ($1.parent_id == parentID ? 1 : 0) }
-    }
-
     private var isVisible: Bool { workspace.path.last == route }
 
     private var focusComposerOnAppear: Bool {
@@ -217,10 +211,10 @@ struct ConversationView: View {
             await threadStore?.load()
         }
         .onDisappear { threadStore?.stop() }
-        // 返信が続いても、進行中の取得を打ち切らない。ストアが取得中の要求を 1 回にまとめる。
-        .onChange(of: threadReplyCount) {
-            guard scenePhase == .active, !showingThreadDetails, let threadStore else { return }
-            Task { await threadStore.load() }
+        // 参加状態が変わるのは、自分の送信（自動参加・再Open）のあとだけ。他人の返信や履歴の読み込みでは取得しない。
+        .onChange(of: store.sending.isEmpty) { _, idle in
+            guard idle, scenePhase == .active, !showingThreadDetails else { return }
+            threadStore?.requestReload()
         }
         .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
             get: { threadActionError != nil },

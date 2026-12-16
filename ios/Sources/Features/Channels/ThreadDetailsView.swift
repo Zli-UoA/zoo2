@@ -149,7 +149,7 @@ final class ThreadDetailsStore {
         var joinFailure: String?
         do {
             var result = try await workspace.client.changeThread(id: details.id, action: action)
-            guard isCurrent(request, access: access) else { return }
+            guard isWriteCurrent(access: access) else { return }
             guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
             self.details = result
             changed = true
@@ -161,14 +161,14 @@ final class ThreadDetailsStore {
             if action == .unarchive && result.membership != "joined" {
                 guard canParticipate else { throw ZooError.rejected(403, "このスレッドには参加できません。") }
                 result = try await workspace.client.changeThread(id: result.id, action: .join)
-                guard isCurrent(request, access: access) else { return }
+                guard isWriteCurrent(access: access) else { return }
                 guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
                 self.details = result
                 lastChangeApplied = true
                 partiallyReopened = false
             }
         } catch {
-            guard isCurrent(request, access: access) else { return }
+            guard isWriteCurrent(access: access) else { return }
             self.error = error.localizedDescription
             if partiallyReopened { joinFailure = error.localizedDescription }
             workspace.report(error)
@@ -179,14 +179,14 @@ final class ThreadDetailsStore {
                 }
             }
         }
-        guard changed, isCurrent(request, access: access) else { return }
+        guard changed, isWriteCurrent(access: access) else { return }
         // 書き込みには参加者一覧を付けず、成功後の1回の取得で表示をそろえる。
         await refreshDetails(request, access: access, failureMessage: includesParticipants ? "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。" : "操作は反映されましたが、参加状態を更新できませんでした。スレッドを開き直して確認してください。")
         // 再Openだけ反映されて参加に失敗したときは、参加失敗の理由を残し、再取得も失敗したことを足す。
         if let joinFailure, error != nil, error != joinFailure {
             error = joinFailure + " 参加状態の再取得にも失敗しました。スレッドを開き直して確認してください。"
         }
-        if isCurrent(request, access: access) { await workspace.threads.refresh() }
+        if isWriteCurrent(access: access) { await workspace.threads.refresh() }
     }
 
     private static func accessRejected(_ error: Error) -> Bool {
@@ -208,6 +208,19 @@ final class ThreadDetailsStore {
             self.error = failureMessage
             workspace.report(error)
         }
+    }
+
+    /// 開始済みの書き込み（参加・再Open）は、画面を閉じても続ける。ログアウトや閲覧権限の失効（`available`・`accessGeneration`）では止める。
+    private func isWriteCurrent(access: UUID) -> Bool {
+        available && conversation.accessGeneration == access
+    }
+
+    /// 取得中でなければ読み直しを始め、取得中なら完了後に 1 回行う。`stop()` で取り消せる。
+    func requestReload() {
+        guard available, !stopped else { return }
+        if loading { reloadRequested = true; return }
+        reloadTask?.cancel()
+        reloadTask = Task { await self.load() }
     }
 
     private func isCurrent(_ request: UUID, access: UUID) -> Bool {
