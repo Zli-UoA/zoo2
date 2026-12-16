@@ -4687,7 +4687,12 @@ async fn send_plain(
 /// 送信に失敗したときの通知。参加行があるスレッドへ未参加・退出済みのまま返信すると 403 になるので、
 /// 参加（`J`）すれば送れることを伝える。投稿権限がないなど、ほかの失敗は原因をそのまま出す。
 fn send_failure_notice(target: &Target, err: &anyhow::Error) -> String {
-    if matches!(target, Target::Reply(_)) && zoo2_client_core::http::is_thread_join_required(err) {
+    if matches!(target, Target::Reply(_)) && zoo2_client_core::http::is_channel_join_required(err) {
+        "スレッドに返信するには、先にチャンネルに参加してください（下書きは残しています）"
+            .to_string()
+    } else if matches!(target, Target::Reply(_))
+        && zoo2_client_core::http::is_thread_join_required(err)
+    {
         "このスレッドに参加していません。Esc で入力を終え、J で参加してから返信してください（アーカイブ済みなら、先に u で再Openします。下書きは残しています）"
             .to_string()
     } else {
@@ -4824,6 +4829,20 @@ mod tests {
         .into();
         let notice = send_failure_notice(&Target::Reply("root".into()), &forbidden);
         assert!(notice.contains("Only channel managers"), "{notice}");
+    }
+
+    #[test]
+    fn a_reply_from_a_non_member_of_the_channel_points_to_joining_the_channel() {
+        let err: anyhow::Error = zoo2_client_core::http::HttpError::Status {
+            status: reqwest::StatusCode::FORBIDDEN,
+            message: "Join the channel before replying to this thread".into(),
+            code: Some(zoo2_client_core::http::CHANNEL_JOIN_REQUIRED_CODE.into()),
+        }
+        .into();
+        let notice = send_failure_notice(&Target::Reply("root".into()), &err);
+        assert!(notice.contains("チャンネルに参加"), "{notice}");
+        let notice = send_failure_notice(&Target::Channel, &err);
+        assert!(notice.starts_with("送信に失敗しました"), "{notice}");
     }
 
     #[test]
