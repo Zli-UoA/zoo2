@@ -1,0 +1,53 @@
+# LIME のネイティブ実行基盤
+
+Android と iOS の Zoo は、公開版の HTML、CSS、JavaScript、SVG、Canvas、WebGL を専用 WebView で実行する。事前にビルドした React や Vue のファイルも同じ形式で登録できる。Web では版管理とモバイルへの起動案内を提供する。TUI の `lime [APP_ID]` は Web の案内を開く。
+
+## パッケージ形式
+
+`sdk/pack-lime.mjs` にマニフェスト、ビルド成果物のディレクトリ、版のラベル、出力先を渡す。
+
+```sh
+node sdk/pack-lime.mjs examples/lime-field-atlas/manifest.json examples/lime-field-atlas/bundle 1.0.0 /tmp/field-atlas.json
+node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-budget-studio/bundle 1.0.0 /tmp/budget-studio.json
+```
+
+| フィールド | 内容 |
+| --- | --- |
+| `manifest.api` | `2` |
+| `manifest.entry` | バンドルに含まれる空でない `.html` ファイルへの相対パス |
+| `manifest.scopes` | レビュー対象のホスト権限 |
+| `manifest.origins` | `network` が必要とする HTTPS オリジン。最大8件 |
+| `manifest.bytes` | base64 復号後のファイルサイズの合計。最大4 MiB |
+| `manifest.sha256` | パスの ASCII 昇順で、ファイルごとに `path + LF + lowercase_sha256(decoded_bytes) + LF` を連結した UTF-8 文字列の SHA-256 |
+| `files` | 相対パスをキー、標準のパディング付き base64 を値とする最大256ファイル |
+
+個々のパス要素は ASCII 英数字と `.`、`_`、`-` で最大64文字。パス全体は240文字まで。`.` と `..` はパス要素に使えない。登録要求は最大6 MiB。ファイルの MIME 型は拡張子から決める。WebView は同梱の HTML、CSS、JS、JSON、SVG、画像、フォント、MP3、MP4、Wasm を扱う。HTML から参照するアセットはアプリのビルド時に同梱し、相対 URL を指定する。サーバーは登録時、各端末は起動時に全ファイルとハッシュを照合する。保存する版は作成後に変更できない。
+
+[野外観測アトラス](../examples/lime-field-atlas) は SVG の等高線地図、Canvas のアニメーション付き観測地点、調査区タブ、端末への記録、起動 QR を備える。[会議予算スタジオ](../examples/lime-budget-studio) は参加人数と会場プランに連動する SVG の内訳、見積もりの保存、Zoo の表示名とタイムライン共有、Lilac 決済の案内を備える。どちらもホストのライト・ダークに追従する。
+
+## Bridge
+
+`window.lime` の [TypeScript 型](../sdk/src/lime.ts) を SDK が提供する。各操作は Promise を返し、`on` は購読解除関数を返す。
+
+| 操作 | 契約 |
+| --- | --- |
+| ナビゲーション | 同梱 HTML を開く。通常の相対リンクと `navigateTo` は履歴に追加する。`redirectTo`、`reLaunch`、`switchTab` は現在の履歴を置き換える。アプリ内の戻るボタンと端末の戻る操作は WebView の履歴を使う。 |
+| 表示 | タイトル、ナビゲーションバーの色、確認、選択、ローディングをホストで扱う。色・言語と前面状態はイベントで知らせる。 |
+| ストレージ | 接続先・利用者・アプリごとに JSON を最大128 KiB 保存する。公開版をまたいで残る。プレビューは専用のメモリー上に保存する。 |
+| ネットワーク | `request`、`uploadFile`、`downloadFile` は HTTP を、`connectSocket` は短い WSS の送受信をサーバーに委ねる。HTTP の本文は base64 で最大256 KiB。WSS は最大8件ずつ送受信し、最長10秒で切断する。 |
+| 認証・権限 | 公開版への同意に加え、`authorize` で操作ごとの権限を確認する。`login` は事前登録した HTTPS のコールバックと S256 PKCE に対する短命な OAuth コードを返す。 |
+| Zoo との連携 | `share` はリンク、QR、チャンネル、タイムラインに対応する。投稿前に宛先と本文を確認する。`notify` は Zoo の前面で知らせる。 |
+| 端末 | 画像を選ぶ、表示する、選んだ画像からコードを読む、端末情報を得る、現在地を得る、クリップボードにアクセスする、短く振動させる。権限が必要な操作には OS の許可も適用する。 |
+| Lilac | `requestPayment({ intentId })` は接続先を構成するまで `LIME_PAYMENT_UNAVAILABLE` を返す。金額、通貨、受取先は支払い意図の作成時にサーバーで決定する。接続後は Zoo が承認画面を表示し、冪等キーで支払いを実行する。 |
+
+## 実行時の境界
+
+- Android は起動ごとにランダムな HTTPS 仮想オリジンを割り当てる。WebView のネットワーク、ファイルとコンテンツ URI、混在コンテンツ、複数ウィンドウを無効にする。同じオリジンにある検証済みアセットへの GET だけをネイティブで応答する。Bridge はメインフレームと仮想オリジンを照合する。
+- iOS は起動ごとにランダムなホストを割り当てる。非永続のデータストア、`WKURLSchemeHandler`、`WKContentRuleList`、ナビゲーションデリゲートを組み合わせる。Bridge はメインフレームと検証済み HTML の URL を照合する。メディアキャプチャは WebView で拒否する。
+- 両 OS はホストが付ける CSP で接続、外部スクリプト、フレーム、フォーム送信、Worker を拒否する。ホストの文書開始スクリプトは WebRTC と WebSocket などのコンストラクターを無効にする。OS と WebView の更新時には境界を再検証する。
+- サーバーは通信前に現行公開版、有効なインストール、利用者本人の版同意、宣言したオリジンを再確認する。外部への接続先には DNS で確認した公開 IP を用いる。リダイレクト、プロキシ、Zoo の認証ヘッダー転送は無効。外部 HTTP と WSS はプロセス内で合計16件まで。同意確認のトランザクションは外部通信前に閉じる。
+- 実行済みのパッケージは復帰時と権限を使う操作の前に公開状態を再確認する。常設接続やポーリングは設けない。配信済みアセットと計算の上限は WebView と OS の管理範囲にある。
+
+## 開発時の検証
+
+バックエンドは `cargo test --manifest-path backend/Cargo.toml --test apps_test lime_` で版管理、同意、未宣言スコープ、拒否オリジンを検証する。Android は [Android 版](android.md#ビルド) の単体テスト、lint、API 36 エミュレーターを使う。iOS は [iOS 版](../ios/README.md) の Xcode とシミュレーターを使う。Web はカタログ、起動案内、管理画面の Storybook を使う。
