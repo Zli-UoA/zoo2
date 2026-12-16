@@ -830,7 +830,6 @@
     "diagIce": "ICE 服务器",
     "diagRoute": "路径",
     "diagRtt": "延迟",
-    "diagLoss": "丢包",
     "diagJitter": "抖动",
     "diagInbound": "接收",
     "diagOutbound": "发送",

@@ -594,6 +594,7 @@ internal fun ConnectedScreens(
             heartbeatAgeSeconds = phone.heartbeatAgeSeconds,
             heartbeatFailures = phone.heartbeatFailures,
             iceServerKinds = phone.iceServerKinds,
+            videoQuality = phone.videoQuality.takeIf { phone.videoAvailable && phone.cameraSupported && !phone.sfuRoom },
         )
         val invites = if (call.kind == "channel" && call.status == "active") {
             val present = phone.participants.map { it.text("user_id") }.toSet() + session.config.userId

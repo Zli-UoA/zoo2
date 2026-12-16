@@ -9,6 +9,7 @@ export interface AndroidPeerStats {
   candidate_type: string | null;
   rtt_ms: number | null;
   loss_ratio: number | null;
+  outbound_loss_ratio: number | null;
   jitter_ms: number | null;
   inbound_kbps: number | null;
   outbound_kbps: number | null;
@@ -54,6 +55,7 @@ export async function collectPeerStats(
         candidate_type: summary?.candidateType ?? null,
         rtt_ms: summary?.rttMs ?? null,
         loss_ratio: summary?.lossRatio ?? null,
+        outbound_loss_ratio: summary?.outboundLossRatio ?? null,
         jitter_ms: summary?.jitterMs ?? null,
         inbound_kbps: summary?.inboundKbps ?? null,
         outbound_kbps: summary?.outboundKbps ?? null,

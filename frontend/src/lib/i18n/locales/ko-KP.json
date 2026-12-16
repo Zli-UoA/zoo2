@@ -830,7 +830,6 @@
     "diagIce": "ICE 봉사기",
     "diagRoute": "경로",
     "diagRtt": "지연",
-    "diagLoss": "파케트손실",
     "diagJitter": "지터",
     "diagInbound": "수신",
     "diagOutbound": "송신",

@@ -41,6 +41,7 @@ data class CallPeerStats(
     val jitterMs: Double?,
     val inboundKbps: Double?,
     val outboundKbps: Double?,
+    val outboundLossRatio: Double? = null,
 )
 data class SipRegistration(val lineId: String? = null, val status: String = "offline")
 interface PhoneMedia {
@@ -106,6 +107,20 @@ class PhoneController(
     var roomConnected by mutableStateOf(false); private set
     var participants by mutableStateOf<List<Row>>(emptyList()); private set
     var peerStates by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    suspend fun prepareMicTest() {
+        check(lifetime.isActive && call == null)
+        prepare()
+        check(lifetime.isActive && call == null)
+    }
+    fun changeVideoQuality(mode: String) {
+        if (mode !in setOf("auto", "save", "voice") || mode == videoQuality || !videoAvailable || sfuRoom) return
+        val engine = dm ?: return
+        val epoch = callEpoch
+        operation(epoch, fatal = false) {
+            engine.command("video.quality", obj("mode" to mode))
+            if (epoch == callEpoch && dm === engine) videoQuality = mode
+        }
+    }
     /** 通信状況のシートを開いている間だけ届く（[watchDiagnostics]）。キーは session ID、SFU は `sfu-0` など。 */
     var peerStats by mutableStateOf<Map<String, CallPeerStats>>(emptyMap()); private set
     var micTrackState by mutableStateOf<String?>(null); private set
@@ -122,6 +137,7 @@ class PhoneController(
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
     /** この通話で映像を送受信できる（エンジンの検査が通った）。 */
+    var videoQuality by mutableStateOf("auto"); private set
     var videoAvailable by mutableStateOf(false); private set
     /** SFU の部屋（映像を送れない。docs/calls-sfu.md）。 */
     var sfuRoom by mutableStateOf(false); private set
@@ -874,7 +890,7 @@ class PhoneController(
             id to CallPeerStats(
                 peer.text("connection_state"), peer.text("ice_state"), peer.textOrNull("candidate_type"),
                 peer.number("rtt_ms"), peer.number("loss_ratio"), peer.number("jitter_ms"),
-                peer.number("inbound_kbps"), peer.number("outbound_kbps"),
+                peer.number("inbound_kbps"), peer.number("outbound_kbps"), peer.number("outbound_loss_ratio"),
             )
         }.toMap()
         micTrackState = payload.textOrNull("mic_track_state")
@@ -915,6 +931,7 @@ class PhoneController(
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
+        videoQuality = "auto"
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)

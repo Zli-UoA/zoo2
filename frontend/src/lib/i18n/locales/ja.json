@@ -830,7 +830,6 @@
     "diagIce": "ICE サーバー",
     "diagRoute": "経路",
     "diagRtt": "遅延",
-    "diagLoss": "パケットロス",
     "diagJitter": "ジッタ",
     "diagInbound": "受信",
     "diagOutbound": "送信",

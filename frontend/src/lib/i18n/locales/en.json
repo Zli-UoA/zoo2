@@ -830,7 +830,6 @@
     "diagIce": "ICE servers",
     "diagRoute": "Route",
     "diagRtt": "Latency",
-    "diagLoss": "Packet loss",
     "diagJitter": "Jitter",
     "diagInbound": "Receive",
     "diagOutbound": "Send",

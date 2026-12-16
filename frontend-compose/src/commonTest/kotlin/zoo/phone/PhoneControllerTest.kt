@@ -467,6 +467,9 @@ class PhoneControllerTest {
         assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
         f.events.getValue("channel")("video_tiles", obj("remote" to 1, "local" to true))
         assertEquals(1, f.controller.remoteVideoTiles)
+        f.controller.changeVideoQuality("voice"); runCurrent()
+        assertEquals(obj("mode" to "voice"), f.payloads[f.commands.lastIndexOf("video.quality")])
+        assertEquals("voice", f.controller.videoQuality)
         // SFU の部屋では映像を送らない
         f.streamEvent!!("mode_changed", obj("mode" to "sfu", "max_participants" to 50)); runCurrent()
         assertFalse(f.controller.cameraOn)
@@ -476,6 +479,7 @@ class PhoneControllerTest {
         assertEquals(sent, f.commands.count { it == "video.camera" })
         f.controller.hangup(); runCurrent()
         assertFalse(f.controller.videoAvailable)
+        assertEquals("auto", f.controller.videoQuality)
         assertEquals(0, f.controller.remoteVideoTiles)
         f.controller.close()
     }
