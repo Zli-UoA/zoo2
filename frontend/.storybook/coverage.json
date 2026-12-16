@@ -36,7 +36,15 @@
     },
     {
       "file": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
-      "states": ["Settings", "Panel", "Unavailable", "AllOff"]
+      "states": ["Settings", "Panel", "Unavailable", "AllOff", "Retry"]
+    },
+    {
+      "file": "src/components/call/CallSettingsDevices.stories.tsx",
+      "states": ["Denied", "StopDuringPermission"]
+    },
+    {
+      "file": "src/components/call/CallStatusPanel.stories.tsx",
+      "states": ["ScreenTargets"]
     },
     {
       "file": "src/components/call/CallStage.stories.tsx",
@@ -1386,11 +1394,13 @@
     },
     {
       "file": "src/components/call/CallSettingsDevices.tsx",
-      "reason": "設定の通話タブで CallDeviceSelects を通話コンテキストへ接続する薄い層。選択値の保存は call-devices.test.ts で検証する。",
+      "story": "src/components/call/CallSettingsDevices.stories.tsx",
+      "reason": "マイクのテスト開始・終了と権限拒否を検証する。選択値の保存は call-devices.test.ts で検証する。",
       "checks": ["src/lib/call/call-devices.test.ts"]
     },
     {
       "file": "src/components/call/CallStatusPanel.tsx",
+      "story": "src/components/call/CallStatusPanel.stories.tsx",
       "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
       "checks": [
         "src/lib/call/call-diagnostics.test.ts",

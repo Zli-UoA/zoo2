@@ -149,14 +149,15 @@ export function VideoTile({
   const fullscreen = useFullscreen(figureRef);
   // 拡大できるのは、`zoomable` のタイルと、全画面にしている間の `zoomableInFullscreen` のタイル
   const canZoom = zoomable || (zoomableInFullscreen && fullscreen.active);
+  const hiddenByQuality = quality === "audio" || quality === "pausedAll";
   const zoom = useZoomPan(figureRef, videoRef, {
     // 映像が出ていない（アバターを出している）ときは拡大しない
-    enabled: canZoom && live && quality !== "audio",
+    enabled: canZoom && live && !hiddenByQuality,
     fit: kind === "screen" ? "contain" : "cover",
     wheelWithoutModifier: fullscreen.active,
     controlsSelector: ZOOM_CONTROLS,
   });
-  const showZoom = canZoom && live && quality !== "audio";
+  const showZoom = canZoom && live && !hiddenByQuality;
   const showFullscreen = !!allowFullscreen && fullscreen.supported;
   // 操作部が出るタイルでは、狭いとき（24rem 未満）は画質の通知をアイコンだけにして、操作部と重ねない
   const compactNote = showZoom || showFullscreen;
@@ -175,7 +176,9 @@ export function VideoTile({
   const label = kind === "screen" ? t("call.screenOf", { name }) : name;
   // 音声の保護: 相手には映像を送らず、音声だけを送っている（media-quality.ts）。手元のプレビューは映るが、
   // 相手に届いていないので、ぼかした背景にアバターを出し、理由はホバー・フォーカスで出す
-  const audioOnly = quality === "audio";
+  const audioOnly = hiddenByQuality;
+  const stoppedNote =
+    quality === "pausedAll" ? t("call.cameraPausedAll") : t("call.qualityAudioOnly");
   const showVideo = live && !audioOnly;
   const qualityNote = audioOnly
     ? null
@@ -305,7 +308,7 @@ export function VideoTile({
                   // キーボードでもフォーカスして理由を読めるようにする
                   tabIndex={0}
                   role="img"
-                  aria-label={t("call.qualityAudioOnly")}
+                  aria-label={stoppedNote}
                   className="pointer-events-auto relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
@@ -315,9 +318,7 @@ export function VideoTile({
                 </span>
               }
             />
-            <TooltipContent container={portalContainer}>
-              {t("call.qualityAudioOnly")}
-            </TooltipContent>
+            <TooltipContent container={portalContainer}>{stoppedNote}</TooltipContent>
           </Tooltip>
         </div>
       ) : live ? null : (
@@ -427,7 +428,7 @@ export function VideoTile({
             </span>
           </>
         ) : audioOnly ? (
-          t("call.qualityAudioOnly")
+          stoppedNote
         ) : null}
       </p>
     </figure>

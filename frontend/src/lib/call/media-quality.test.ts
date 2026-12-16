@@ -1294,3 +1294,38 @@ describe("planEncoding", () => {
     });
   });
 });
+
+it("ignores stale bandwidth and CPU limits on stopped senders and recovers audio and video", () => {
+  const q = new LinkQuality();
+  for (let i = 0; i <= 24; i++) {
+    const sample = sampleLink(
+      [
+        { type: "outbound-rtp", kind: "audio", id: "a", packetsSent: 100 * i, bytesSent: 5000 * i },
+        {
+          type: "remote-inbound-rtp",
+          id: "r",
+          localId: "a",
+          fractionLost: i <= 3 ? 0.15 : 0,
+          roundTripTime: 0.03,
+          reportsReceived: i,
+        },
+        {
+          type: "outbound-rtp",
+          kind: "video",
+          active: i <= 3,
+          qualityLimitationReason: "bandwidth",
+        },
+        { type: "outbound-rtp", kind: "video", active: false, qualityLimitationReason: "cpu" },
+      ],
+      i * 2000,
+    );
+    q.push(sample);
+    if (i === 3) expect(q.sendLevel).toBe("audio");
+    if (i > 3) expect(sample.limitation).toBeNull();
+  }
+  expect(q.sendLevel).toBe("high");
+  expect(audioBitrateFor(q.sendLevel)).toBeNull();
+  expect(summarizeSendLevels("camera", ["paused"])).toBe("pausedAll");
+  expect(summarizeSendLevels("camera", ["high", "paused"])).toBe("paused");
+  expect(summarizeSendLevels("screen", ["paused"])).toBe("paused");
+});

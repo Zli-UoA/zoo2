@@ -1,3 +1,4 @@
+import { selectedPairId } from "./candidate-pair";
 /**
  * 通話の通信状況 (RTCStatsReport) の集計と整形。
  */
@@ -27,6 +28,7 @@ export interface PeerDiagnostics {
   /** 往復遅延 (ms)。取得できなければ null */
   rttMs: number | null;
   /** 受信パケットロス率 (0-1) */
+  outboundLossRatio?: number | null;
   lossRatio: number | null;
   /** 受信ジッタ (ms) */
   jitterMs: number | null;
@@ -110,7 +112,14 @@ export function summarizeStats(
   sourceId?: number,
 ): Pick<
   PeerDiagnostics,
-  "rttMs" | "lossRatio" | "jitterMs" | "inboundKbps" | "outboundKbps" | "candidateType" | "sample"
+  | "rttMs"
+  | "lossRatio"
+  | "outboundLossRatio"
+  | "jitterMs"
+  | "inboundKbps"
+  | "outboundKbps"
+  | "candidateType"
+  | "sample"
 > {
   const stats = [...report];
   const byId = new Map<string, Record<string, unknown>>();
@@ -118,26 +127,16 @@ export function summarizeStats(
 
   let rttMs: number | null = null;
   let candidateType: string | null = null;
+  let outboundLossRatio: number | null = null;
   let lossRatio: number | null = null;
   let jitterMs: number | null = null;
   let bytesReceived = 0;
   let bytesSent = 0;
 
   // 使用中の候補ペアだけを集計する (成功済みでも未使用のペアは対象外)
-  let selectedPairId: string | null = null;
+  const pairId = selectedPairId(stats);
   for (const s of stats) {
-    if (s.type === "transport" && typeof s.selectedCandidatePairId === "string") {
-      selectedPairId = s.selectedCandidatePairId;
-    }
-  }
-
-  for (const s of stats) {
-    const isSelectedPair =
-      s.type === "candidate-pair" &&
-      (selectedPairId !== null
-        ? s.id === selectedPairId
-        : s.selected === true || s.nominated === true);
-    if (isSelectedPair) {
+    if (s.type === "candidate-pair" && pairId !== null && s.id === pairId) {
       if (typeof s.currentRoundTripTime === "number") rttMs = s.currentRoundTripTime * 1000;
       const local = typeof s.localCandidateId === "string" ? byId.get(s.localCandidateId) : null;
       if (local && typeof local.candidateType === "string") candidateType = local.candidateType;
@@ -151,8 +150,10 @@ export function summarizeStats(
       if (typeof s.bytesReceived === "number") bytesReceived += s.bytesReceived;
     } else if (s.type === "outbound-rtp" && s.kind === "audio") {
       if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
-    } else if (s.type === "remote-inbound-rtp" && rttMs === null) {
-      if (typeof s.roundTripTime === "number") rttMs = s.roundTripTime * 1000;
+    } else if (s.type === "remote-inbound-rtp") {
+      if (s.kind === "audio" && typeof s.fractionLost === "number")
+        outboundLossRatio = s.fractionLost;
+      if (rttMs === null && typeof s.roundTripTime === "number") rttMs = s.roundTripTime * 1000;
     }
   }
 
@@ -160,6 +161,7 @@ export function summarizeStats(
   if (prev && sourceId !== undefined && prev.sourceId === sourceId)
     return {
       rttMs,
+      outboundLossRatio,
       lossRatio,
       jitterMs,
       inboundKbps: prev.inboundKbps ?? null,
@@ -170,7 +172,16 @@ export function summarizeStats(
   const inboundKbps = prev ? kbps(prev.bytesReceived, bytesReceived, prev.at, at) : null;
   const outboundKbps = prev ? kbps(prev.bytesSent, bytesSent, prev.at, at) : null;
   const sample = { at, bytesReceived, bytesSent, sourceId, inboundKbps, outboundKbps };
-  return { rttMs, lossRatio, jitterMs, inboundKbps, outboundKbps, candidateType, sample };
+  return {
+    rttMs,
+    outboundLossRatio,
+    lossRatio,
+    jitterMs,
+    inboundKbps,
+    outboundKbps,
+    candidateType,
+    sample,
+  };
 }
 
 /** 送っている映像（outbound-rtp の video）の解像度・コマ数・ブラウザーの制限を取り出す。 */
