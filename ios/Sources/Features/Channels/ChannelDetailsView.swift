@@ -1,11 +1,11 @@
 import SwiftUI
 
 extension Channel {
-    func leaveConfirmation(peer: Person?, selfUserID: String? = nil, hasEncryptedCounterpart: Bool = false) -> String {
+    func leaveConfirmation(peer: Person?, selfUserID: String? = nil) -> String {
         // 自分自身との DM（メモ用）。再開に共有チャンネルの条件はない（ゲストも作れる）。
         if let selfUserID, isSelfDM(userID: selfUserID) {
-            if encrypted != true && hasEncryptedCounterpart {
-                return "退出すると、このメモを開けなくなります。同じ宛先の暗号化メモがすでにあるため、新しく開くと暗号化メモが開き、この平文の履歴は再開できません。"
+            if encrypted != true {
+                return "退出すると、このメモを開けなくなります。新しいDMで自分を選ぶか、DM一覧の「自分」から元のメモを再開できます（同じ宛先の暗号化メモがある場合はそちらが開き、この平文の履歴は再開できません）。"
             }
             return "退出すると、このメモを開けなくなります。新しいDMで自分を選ぶか、DM一覧の「自分」から、元のメモを再開できます。"
         }
@@ -14,10 +14,10 @@ extension Channel {
             guard let peer, !peer.is_bot, !peer.is_deactivated else {
                 return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
             }
-            if encrypted != true && hasEncryptedCounterpart {
-                return "この相手とはすでに暗号化されたDMがあるため、退出後に同じ相手を選ぶと暗号化されたDMが開き、この平文の履歴は再開できません。"
-            }
-            return "同じ相手を選ぶと、元の会話を再開できます。ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
+            let reopen = encrypted != true
+                ? "同じ相手を選ぶと、元の会話を再開できます（同じ相手との暗号化されたDMがある場合はそちらが開き、この平文の履歴は再開できません）。"
+                : "同じ相手を選ぶと、元の会話を再開できます。"
+            return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
         }
         if archive_at != nil {
             let reopen = "再参加するには、作成者または管理者によるアーカイブ解除が必要です。"
@@ -46,13 +46,6 @@ struct ChannelDetailsView: View {
     private var pinned: Bool { workspace.pinnedChannelIDs.contains(channel.id) }
     private var notifications: ChannelNotifications { workspace.channelNotifications }
     private var currentChannel: Channel { workspace.channels.first { $0.id == channel.id } ?? channel }
-
-    private func leaveConfirmationMessage(for channel: Channel) -> String {
-        let peer = workspace.directMessagePeer(for: channel)
-        let hasEncryptedCounterpart = channel.is_dm && !channel.isGroupDM && channel.encrypted != true &&
-            (peer.map { Channel.hasExistingEncryptedOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: $0.id) } ?? false)
-        return channel.leaveConfirmation(peer: peer, selfUserID: workspace.user.id, hasEncryptedCounterpart: hasEncryptedCounterpart)
-    }
 
     var body: some View {
         let channel = currentChannel
@@ -169,7 +162,7 @@ struct ChannelDetailsView: View {
                             .accessibilityIdentifier("leave-channel")
                             .confirmationDialog("この会話から退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
                                 Button("退出", role: .destructive) { leaving = true }
-                            } message: { Text(leaveConfirmationMessage(for: channel)) }
+                            } message: { Text(channel.leaveConfirmation(peer: workspace.directMessagePeer(for: channel), selfUserID: workspace.user.id)) }
                     } footer: {
                         if !channel.is_dm && channel.created_user_id == workspace.user.id { Text("チャンネルの作成者は退出できません。") }
                     }

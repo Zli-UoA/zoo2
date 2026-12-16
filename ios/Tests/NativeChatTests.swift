@@ -933,12 +933,13 @@ struct NativeChatTests {
         #expect(reopenedPlainRequest.id == plain.id)
         #expect(reopenedPlainRequest.encrypted == true)
 
-        // 移行前の平文・暗号化の両方がある状態では、暗号化 DM 側が優先され平文の退出案内もそれを明示する。
+        // 移行前の平文・暗号化の両方がある状態（退出済みを含む）では、平文の退出案内で再開できない可能性を明示する。
         let dualChannels = [plain, encrypted]
         #expect(Channel.hasExistingEncryptedOneToOneDM(in: dualChannels, currentUserID: workspace.user.id, targetUserID: peerID))
         #expect(!Channel.hasExistingPlainOneToOneDM(in: dualChannels, currentUserID: workspace.user.id, targetUserID: peerID))
         let peerPerson = Person(id: peerID, user_name: "sakura", display_name: "さくら")
-        #expect(plain.leaveConfirmation(peer: peerPerson, selfUserID: workspace.user.id, hasEncryptedCounterpart: true).contains("この平文の履歴は再開できません"))
+        #expect(plain.leaveConfirmation(peer: peerPerson, selfUserID: workspace.user.id).contains("この平文の履歴は再開できません"))
+        #expect(!encrypted.leaveConfirmation(peer: peerPerson, selfUserID: workspace.user.id).contains("この平文の履歴は再開できません"))
 
         // 自分自身との DM も同じ規則で切り替わる。
         let selfPlain = try await preview.directMessage(userIDs: [workspace.user.id], encrypted: false)
