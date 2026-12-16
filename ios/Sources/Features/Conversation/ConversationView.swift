@@ -228,6 +228,11 @@ struct ConversationView: View {
             guard idle, scenePhase == .active, !showingThreadDetails else { return }
             threadStore?.requestReload()
         }
+        // 親投稿が後から届く（リンクから開いた）場合も、届いた時点の返信数が 0 件かどうかを記録する。
+        .onChange(of: parentID.flatMap { store.message(id: $0) } != nil) { _, loaded in
+            guard loaded, threadWasEmptyOnOpen == nil, let parentID else { return }
+            threadWasEmptyOnOpen = store.replyCount(to: parentID) == 0
+        }
         .onChange(of: latestThreadReplyAt) { old, new in
             // 既存の返信の初回の読み込み（nil から日時へ）は取得済みなので省く。開いたときに返信が 0 件と確定していた
             // スレッドへ届いた最初の返信は、読み直す。
