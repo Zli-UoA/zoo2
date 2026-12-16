@@ -1582,7 +1582,7 @@
       "remove": "移除",
       "leave": "退出",
       "removeTitle": "移除 {{name}}？",
-      "removeHelp": "對方將無法再管理此 App。",
+      "removeHelp": "僅撤銷其協作者權限。若對方是管理員，仍可作為管理員繼續管理。",
       "add": "新增",
       "addHelp": "搜尋要新增為協作者的成員（最多 20 人）。",
       "search": "搜尋成員",

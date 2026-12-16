@@ -707,6 +707,13 @@ export function CollaboratorsSection(props: SectionProps) {
   const { busy, error, setError, run } = useAction();
   const taken = new Set([detail.owner_id, ...list.value.map((entry) => entry.user_id)]);
   const needle = query.trim().toLowerCase();
+  // Exact user names first, then prefixes, so that the person typed in full is never cut off by the limit.
+  const rank = (user: { user_name: string; display_name: string }) =>
+    user.user_name.toLowerCase() === needle
+      ? 0
+      : user.user_name.toLowerCase().startsWith(needle)
+        ? 1
+        : 2;
   const candidates = needle
     ? (people ?? [])
         .filter(
@@ -716,6 +723,7 @@ export function CollaboratorsSection(props: SectionProps) {
             !taken.has(user.id) &&
             `${user.display_name} ${user.user_name}`.toLowerCase().includes(needle),
         )
+        .sort((a, b) => rank(a) - rank(b))
         .slice(0, 8)
     : [];
   return (

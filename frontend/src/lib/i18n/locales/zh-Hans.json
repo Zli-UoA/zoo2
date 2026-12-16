@@ -1582,7 +1582,7 @@
       "remove": "移除",
       "leave": "退出",
       "removeTitle": "移除 {{name}}？",
-      "removeHelp": "对方将无法再管理此 App。",
+      "removeHelp": "仅撤销其协作者权限。若对方是管理员，仍可作为管理员继续管理。",
       "add": "添加",
       "addHelp": "搜索要添加为协作者的成员（最多 20 人）。",
       "search": "搜索成员",

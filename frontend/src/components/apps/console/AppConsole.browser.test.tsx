@@ -27,6 +27,9 @@ vi.mock("../../../lib/electric/collections-context", async (original) => ({
 vi.mock("../../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "me", isAdmin: api.admin }),
 }));
+const people = vi.hoisted(() => ({
+  extra: [] as { id: string; display_name: string; user_name: string }[],
+}));
 vi.mock("../../../hooks/useRealtime", async (original) => ({
   ...(await original<typeof import("../../../hooks/useRealtime")>()),
   useAllUsers: () => ({
@@ -35,6 +38,7 @@ vi.mock("../../../hooks/useRealtime", async (original) => ({
       { id: "bot", display_name: "Echo", user_name: "echo_bot" },
       { id: "sam", display_name: "Sam Sato", user_name: "sam" },
       { id: "kai", display_name: "Kai Kato", user_name: "kai" },
+      ...people.extra,
     ],
   }),
   useActiveChannels: () => ({
@@ -105,6 +109,7 @@ let current: AppDetail;
 beforeEach(async () => {
   await page.viewport(1280, 800);
   current = structuredClone(detail);
+  people.extra = [];
   api.admin = false;
   api.navigate.mockReset();
   api.get.mockReset().mockImplementation((path: string) => {
@@ -890,6 +895,21 @@ describe("App console", () => {
     expect(api.request).toHaveBeenCalledWith("/api/apps/echo/collaborators/me", {
       method: "DELETE",
     });
+  });
+
+  it("lists the exact user name first even when many people match", async () => {
+    people.extra.push(
+      ...Array.from({ length: 9 }, (_, index) => ({
+        id: `sato${index}`,
+        display_name: "Sato",
+        user_name: `sato${index}x`,
+      })),
+      { id: "satoexact", display_name: "Sato", user_name: "sato" },
+    );
+    open("collaborators");
+    await screen.findByText("Kai Kato (@kai)");
+    await userEvent.type(screen.getByRole("textbox", { name: "メンバーを検索" }), "sato");
+    expect(await screen.findByText("@sato")).toBeVisible();
   });
 
   it("shows collaborators who cannot add anyone or delete the app", async () => {

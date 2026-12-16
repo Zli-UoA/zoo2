@@ -1582,7 +1582,7 @@
       "remove": "Remove",
       "leave": "Leave",
       "removeTitle": "Remove {{name}}?",
-      "removeHelp": "They will no longer be able to manage this app.",
+      "removeHelp": "Only their collaborator access is removed. Administrators can still manage the app as administrators.",
       "add": "Add",
       "addHelp": "Search for a member to add as a collaborator (up to 20).",
       "search": "Search members",
