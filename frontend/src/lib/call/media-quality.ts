@@ -470,10 +470,12 @@ export type TileQuality = QualityLevel | "audioSome" | "pausedAll";
 export function summarizeSendLevels(
   slot: VideoSlot,
   levels: readonly QualityLevel[],
+  { distinguishPaused = false } = {},
 ): TileQuality | null {
   if (levels.length === 0) return null;
   const worst = levels.reduce(lowerLevel);
-  if (slot === "camera" && levels.every((level) => level === "paused")) return "pausedAll";
+  if (distinguishPaused && slot === "camera" && levels.every((level) => level === "paused"))
+    return "pausedAll";
   if (worst !== "audio") return worst;
   // `audioSome` only while some peer still receives this kind of video (a paused camera does not)
   return levels.some((l) => ENCODINGS[slot][l].active) ? "audioSome" : "audio";
@@ -842,14 +844,16 @@ export function explainSendLevel(
   level: QualityLevel,
   peerCount: number,
   cpuLimited = false,
+  preference: QualityLevel = "high",
 ): { level: QualityLevel; reasons: SendReason[] } {
   const crowded = peerCount >= CROWD_PEERS;
   const caps: [SendReason, QualityLevel][] = [
     ["link", level],
     ["crowd", crowded ? "medium" : "high"],
     ["cpu", cpuLimited ? (crowded ? "low" : "medium") : "high"],
+    ["preference", preference],
   ];
-  const effective = effectiveLevel(level, peerCount, cpuLimited);
+  const effective = effectiveLevel(lowerLevel(level, preference), peerCount, cpuLimited);
   const reasons =
     effective === "high"
       ? []

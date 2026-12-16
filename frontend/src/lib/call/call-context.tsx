@@ -1016,10 +1016,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     const run = async () => {
       const settings = videoSettingsRef.current;
       const network = entry.quality?.sendLevel ?? "high";
-      const level = lowerLevel(
-        network,
-        settings.mode === "voice" ? "low" : settings.mode === "save" ? "medium" : "high",
-      );
+      const preference =
+        settings.mode === "voice" ? "low" : settings.mode === "save" ? "medium" : "high";
+      const level = lowerLevel(network, preference);
       let failed = false;
       const audioSender = entry.pc.getSenders().find((s) => s.track?.kind === "audio");
       const audioCap = audioBitrateFor(level);
@@ -1037,8 +1036,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
-      const { reasons } = explainSendLevel(network, count, cpuLimitedRef.current);
-      if (level !== network) reasons.push("preference");
+      const { reasons } = explainSendLevel(network, count, cpuLimitedRef.current, preference);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -2104,7 +2102,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             if (e.remotePause?.[slot]) continue;
             levels.push(e.appliedLevel?.[slot] ?? "high");
           }
-          shown[slot] = summarizeSendLevels(slot, levels);
+          shown[slot] = summarizeSendLevels(slot, levels, { distinguishPaused: true });
         }
         setSendQuality((prev) =>
           prev && prev.camera === shown.camera && prev.screen === shown.screen ? prev : shown,
@@ -2285,6 +2283,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           iceConnectionState: entry.pc.iceConnectionState,
           rttMs: summary?.rttMs ?? null,
           lossRatio: summary?.lossRatio ?? null,
+          outboundLossRatio: summary?.outboundLossRatio ?? null,
           jitterMs: summary?.jitterMs ?? null,
           inboundKbps: summary?.inboundKbps ?? null,
           outboundKbps: summary?.outboundKbps ?? null,
