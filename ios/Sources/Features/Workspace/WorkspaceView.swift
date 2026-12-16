@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct WorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
     let session: AppSession
+    @Binding var pendingZapURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var zapLink: ZapLink?
@@ -34,7 +35,9 @@ struct WorkspaceView: View {
                 compactTabs
             }
         }
-        .onOpenURL { url in
+        .onChange(of: pendingZapURL, initial: true) { _, incoming in
+            guard let url = incoming else { return }
+            pendingZapURL = nil
             guard let server = try? ConnectionSettings.secureURL(workspace.client.serverURL),
                   let link = ZapLink(url, server: server) else { return }
             zapLink = link

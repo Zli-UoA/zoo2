@@ -24,7 +24,7 @@ struct ZapLink: Identifiable {
     let preview: UUID?
     let page: String?
 
-    init?(_ incoming: URL, server: URL) {
+    static func destination(_ incoming: URL) -> URL? {
         let url: URL
         if incoming.scheme == "zoo2-zap", incoming.host == "open",
            let raw = URLComponents(url: incoming, resolvingAgainstBaseURL: false)?
@@ -34,10 +34,17 @@ struct ZapLink: Identifiable {
         } else {
             url = incoming
         }
-        guard url.scheme == "https", url.host == server.host, (url.port ?? 443) == (server.port ?? 443),
+        guard url.scheme == "https", url.host != nil,
               url.user == nil, url.password == nil, url.pathComponents.count == 3,
-              url.pathComponents[1] == "zap", let id = UUID(uuidString: url.pathComponents[2])
+              url.pathComponents[1] == "zap", UUID(uuidString: url.pathComponents[2]) != nil
         else { return nil }
+        return url
+    }
+
+    init?(_ incoming: URL, server: URL) {
+        guard let url = Self.destination(incoming), url.host == server.host,
+              (url.port ?? 443) == (server.port ?? 443),
+              let id = UUID(uuidString: url.pathComponents[2]) else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         let preview = query?.first(where: { $0.name == "preview" })?.value
         if let preview, UUID(uuidString: preview) == nil { return nil }

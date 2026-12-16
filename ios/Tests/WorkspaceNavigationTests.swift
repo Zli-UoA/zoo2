@@ -6,6 +6,24 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
+    @Test("復元前に受け取った ZAP リンクは復元した API 接続先に照合する")
+    func matchesPendingZapLinkToRestoredWorkspace() throws {
+        let app = try #require(UUID(uuidString: "96f706ae-daa2-41b9-b35d-14eaf3c8c340"))
+        let target = try #require(URL(string: "https://api.zoo.test:8443/zap/\(app)?page=probe.html"))
+        var launch = URLComponents()
+        launch.scheme = "zoo2-zap"
+        launch.host = "open"
+        launch.queryItems = [URLQueryItem(name: "url", value: target.absoluteString)]
+        let incoming = try #require(launch.url)
+        #expect(ZapLink.destination(incoming) == target)
+        let otherWorkspace = try #require(URL(string: "https://web.zoo.test:8443"))
+        #expect(ZapLink(incoming, server: otherWorkspace) == nil)
+        let restoredWorkspace = try #require(URL(string: "https://api.zoo.test:8443"))
+        let link = try #require(ZapLink(incoming, server: restoredWorkspace))
+        #expect(link.id == app)
+        #expect(link.page == "probe.html")
+    }
+
     @Test("親投稿が未取得でもスレッドリンクで返信画面を開く", arguments: [false, true])
     func opensLinkedThread(withReply: Bool) async throws {
         let harness = try ChatHarness()
