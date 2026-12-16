@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ZooCrypto
 import Observation
 
 @Observable @MainActor
@@ -230,6 +231,17 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03",
                 file_name: "確認資料.pdf", content_type: "application/pdf",
                 is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-pdf"))]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=13-encrypted-video"),
+           let url = Bundle.main.url(forResource: "PreviewVideo", withExtension: "mp4"),
+           let data = try? Data(contentsOf: url) {
+            let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02"
+            let encrypted = encryptAttachment(plaintext: data)
+            encryptedUploads[id] = encrypted.ciphertext
+            let token = EncryptedAttachmentFiles.shared.register(id, file: encrypted.file)
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: id, file_name: "確認用.mp4", content_type: "video/mp4", encryptedFileID: token)
+            ]
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-document") {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
