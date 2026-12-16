@@ -23,7 +23,12 @@ export function promotionAliases(selected, sha, release) {
   if (!isReleaseTag(release)) throw new Error(`Unexpected release tag: ${release}`);
   if (selected.includes("migrate") !== selected.includes("backend")) throw new Error("Publish backend and migrate together");
   const order = components.filter(component => component !== "migrate").concat("migrate");
+  // Publish the plan before Flux can see this component's release tag.
+  // zoobot has its own ResourceSet and database.
+  const app = components.filter(c => c !== "zoobot" && selected.includes(c));
+  const plan = `plan-${release}-${app.join("_")}`;
   return order.filter(component => selected.includes(component)).flatMap(component => [
+    ...(component === "zoobot" ? [] : [[image(component), plan, sha]]),
     [image(component), "latest", sha],
     [image(component), release, sha],
   ]);
@@ -144,7 +149,11 @@ export default async function plan({github, context, core, changedPaths = change
   let aliases = [];
   if (!pr) {
     const deployed = await mainReleases(github, context.repo.owner);
-    selected = await mainComponents(context.sha, deployed, changedPaths);
+    const changed = await mainComponents(context.sha, deployed, changedPaths);
+    // Re-running all jobs after partial promotion must reproduce the original
+    // plan, including components whose release tag is already visible.
+    selected = components.filter(c => changed.includes(c) ||
+      (deployed[c]?.tag === releaseTag(context.runNumber) && deployed[c]?.sha === context.sha));
   }
   if (pr) {
     // イベントの発生後に PR が close・更新されていれば、古いコミットはビルドしない。

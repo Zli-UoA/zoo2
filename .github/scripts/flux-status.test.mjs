@@ -1267,19 +1267,90 @@ test("an earlier rollback progress arriving first is not duplicated by the later
 });
 
 
-test("independent frontend releases resolve commits from the frontend package", async () => {
-  const rollout = event("zoo2", {metadata: {
-    digest, "release-tag": "1.0.123", "release-component": "frontend",
-  }});
-  const result = parseEvent(rollout);
-  assert.equal(result.component, "frontend");
-  const api = async path => {
-    assert.match(path, /\/container\/zoo2-frontend\/versions/);
-    return [{name: digest, metadata: {container: {tags: [sha, "1.0.123"]}}}];
-  };
-  assert.equal(await resolveSha(api, result.digest, result.releaseTag, result.component), sha);
+const digests = {
+  frontend: digest, migrate: digest2, backend: "sha256:" + "e".repeat(64),
+  "sfu-bridge": "sha256:" + "f".repeat(64),
+};
+function releaseFixture(plan) {
   const f = fixture();
-  const reportApi = path => path.startsWith("/orgs/") ? api(path) : f.api(path);
-  await report(rollout, {...f, api: (path, body) => body === undefined ? reportApi(path) : f.api(path, body)});
-  assert.match(f.writes.find(({path}) => path.includes("/statuses/")).body.description, / frontend$/);
+  const api = f.api;
+  f.api = async (path, body) => {
+    if (!path.startsWith("/orgs/")) return api(path, body);
+    const component = path.match(/zoo2-([^/]+)\/versions/)[1];
+    const tags = [sha, "1.0.123"];
+    if (plan) tags.push("plan-1.0.123-" + plan);
+    return [{ name: digests[component], metadata: { container: { tags } } }];
+  };
+  return f;
+}
+
+function release(component, second, { migration = false, failed = false, overrides = {} } = {}) {
+  return event(migration ? "zoo2-migrate" : "zoo2", {
+    timestamp: `2026-10-22T10:00:0${second}Z`,
+    ...(failed ? {severity: "error", reason: "HealthCheckFailed"} : {}),
+    metadata: {
+      "release-tag": "1.0.123", "release-component": component, digest: digests[component],
+      ...Object.fromEntries(Object.entries(digests).map(([c, d]) => [c + "-digest", d])),
+      ...overrides,
+    },
+  });
+}
+
+test("frontend first cannot deploy a mixed release before migration, including failure and recovery", async () => {
+  const f = releaseFixture("frontend_backend_migrate");
+  await report(release("frontend", 1, {overrides: {"migrate-digest": digest, "backend-digest": digest}}), f);
+  assert.equal(f.statuses[0].state, "pending");
+  assert.equal(f.checkRuns[0].conclusion, "neutral");
+  assert.equal(f.deployments.length, 0);
+  await report(release("migrate", 2, {migration: true, failed: true}), f);
+  await report(release("migrate", 3), f);
+  assert.equal(f.statuses[0].state, "pending");
+  await report(release("migrate", 4, {migration: true}), f);
+  assert.equal(f.deployments.length, 0);
+  await report(release("migrate", 5, {failed: true}), f);
+  assert.equal(f.deployments.length, 0);
+  await report(release("migrate", 6), f);
+  assert.equal(f.deployments.length, 1);
+  assert.equal(f.deploymentStatuses.get(1)[0].state, "success");
+});
+
+test("complete app dispatched before its earlier migration resumes once after restoring state", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(release("migrate", 3), f);
+  assert.equal(f.statuses[0].state, "pending");
+  assert.equal(f.deployments.length, 0);
+  f.state = parseState(JSON.stringify(f.state));
+  await report(release("migrate", 2, {migration: true}), f);
+  assert.equal(f.statuses[0].state, "success");
+  assert.equal(f.deployments.length, 1);
+  await report(release("migrate", 2, {migration: true}), f);
+  assert.equal(f.deployments.length, 1);
+});
+
+test("a missing plan or stale selected digest cannot turn a complete migration green", async () => {
+  for (const plan of [null, "frontend_backend_migrate_sfu-bridge"]) {
+    const f = releaseFixture(plan);
+    await report(release("migrate", 1, {migration: true}), f);
+    for (const component of Object.keys(digests)) {
+      await report(release("migrate", 2, {overrides: {[component + "-digest"]: "sha256:" + "0".repeat(64)}}), f);
+      assert.equal(f.statuses[0].state, "pending");
+      assert.equal(f.deployments.length, 0);
+    }
+    await report(release("migrate", 3), f);
+    assert.equal(f.deployments.length, plan ? 1 : 0);
+  }
+});
+
+test("app-only plans require every selected digest and no migration", async () => {
+  for (const component of ["frontend", "sfu-bridge"]) {
+    const f = releaseFixture(component);
+    await report(release(component, 1), f);
+    assert.equal(f.deployments.length, 1);
+    assert.match(f.statuses[0].description, / app-only$/);
+  }
+  const f = releaseFixture("frontend_sfu-bridge");
+  await report(release("frontend", 1, {overrides: {"sfu-bridge-digest": digest}}), f);
+  assert.equal(f.deployments.length, 0);
+  await report(release("frontend", 2), f);
+  assert.equal(f.deployments.length, 1);
 });

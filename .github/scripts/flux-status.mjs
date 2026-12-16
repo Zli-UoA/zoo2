@@ -105,7 +105,11 @@ async function* pages(api, path) {
   }
 }
 
-export async function resolveSha(api, digest, releaseTag, component = "migrate") {
+export async function resolveSha(api, digest, releaseTag, component) {
+  return (await resolveImage(api, digest, releaseTag, component))?.sha ?? null;
+}
+
+async function resolveImage(api, digest, releaseTag, component = "migrate") {
   const packagePath = `/orgs/Zli-UoA/packages/container/zoo2-${component}/versions`;
   for await (const version of pages(api, packagePath)) {
     if (version.name !== digest) continue;
@@ -114,9 +118,35 @@ export async function resolveSha(api, digest, releaseTag, component = "migrate")
     const shas = [...new Set(tags.filter((tag) => /^[a-f0-9]{40}$/.test(tag)))];
     if (shas.length > 1)
       throw new Error("Image digest has multiple commit SHA tags");
-    return shas[0] ?? null;
+    return shas.length ? { sha: shas[0], tags } : null;
   }
   return null;
+}
+
+// A single observed component cannot tell us whether other tags are still
+// being published. Verify the plan on the exact GHCR versions Flux applied.
+async function appScope(api, result, image, metadata) {
+  const prefix = `plan-${result.releaseTag}-`;
+  const plans = image.tags.filter(tag => tag.startsWith(prefix));
+  if (plans.length !== 1) return null;
+  const targets = plans[0].slice(prefix.length).split("_");
+  const primary = result.component ?? "migrate";
+  if (!targets.includes(primary) ||
+      targets.includes("backend") !== targets.includes("migrate") ||
+      targets.includes("migrate") !== (primary === "migrate") ||
+      new Set(targets).size !== targets.length) return null;
+  for (const component of targets) {
+    if (![...releaseComponents, "backend"].includes(component)) return null;
+    const digest = metadata[`${component}-digest`];
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? "")) return null;
+    if (component === primary) {
+      if (digest !== result.digest) return null;
+      continue;
+    }
+    const other = await resolveImage(api, digest, result.releaseTag, component);
+    if (other?.sha !== image.sha || !other.tags.includes(plans[0])) return null;
+  }
+  return primary === "migrate" ? "paired" : "app-only";
 }
 
 export function parseState(text) {
@@ -133,7 +163,13 @@ export function parseState(text) {
       !["zoo2", "zoo2-migrate"].includes(name) ||
       !Number.isFinite(Date.parse(value?.timestamp)) ||
       // Snapshots saved before outcomes were recorded have no state.
-      ![undefined, "success", "failure"].includes(value.state) ||
+      ![undefined, "success", "failure", "pending"].includes(value.state) ||
+      (value.state === "pending" && (name !== "zoo2" || !value.releaseTag || !value.digest)) ||
+      (value.verifiedSha !== undefined && !/^[a-f0-9]{40}$/.test(value.verifiedSha)) ||
+      (value.waitingForMigration !== undefined &&
+        (name !== "zoo2" || value.state !== "pending" ||
+         !/^1\.0\.[1-9][0-9]*$/.test(value.releaseTag) || !value.digest ||
+         !/^[a-f0-9]{40}$/.test(value.waitingForMigration))) ||
       // The previous release is recorded to tell a rollback from a rerun.
       (value.digest !== undefined &&
         !/^sha256:[a-f0-9]{64}$/.test(value.digest)) ||
@@ -212,6 +248,7 @@ const maxCheckText = 65535;
 const omittedMarker = "(older events omitted)";
 const fence = "```";
 const checkTitles = {
+  neutral: (tag) => `Waiting for all images of ${tag}`,
   pending: (tag) => `Rolling out ${tag}`,
   success: (tag) => `Rolled out ${tag}`,
   failure: (tag) => `Rollout of ${tag} failed`,
@@ -481,15 +518,20 @@ export async function report(
     );
     return { skipped: "ambiguous-same-time" };
   }
+  let waitingForMigration;
   const remember = () => {
     state.workloads[result.name] = {
       timestamp: result.timestamp,
       state: result.state,
       releaseTag: result.releaseTag,
       digest: result.digest,
+      ...(sha && result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.")
+        ? { verifiedSha: sha } : {}),
+      ...(waitingForMigration ? { waitingForMigration } : {}),
     };
   };
-  const sha = await resolveSha(api, result.digest, result.releaseTag, result.component);
+  const image = await resolveImage(api, result.digest, result.releaseTag, result.component);
+  const sha = image?.sha;
   if (!sha) {
     remember();
     warn(
@@ -501,10 +543,52 @@ export async function report(
   const commit = await api(`/repos/${repository}/commits/${sha}`);
   if (commit.sha !== sha)
     throw new Error("Image SHA does not match an zoo2 commit");
+  let scope = result.component ? ` ${result.component}` : "";
+  if (result.releaseTag.startsWith("1.") && result.name === "zoo2" && result.state === "success") {
+    const plan = await appScope(api, result, image, event.client_payload.metadata);
+    const migration = state.workloads["zoo2-migrate"];
+    if (!plan) {
+      result.state = "pending";
+      result.partial = true;
+    } else if (plan === "app-only") {
+      scope += " app-only";
+    } else if (migration?.state !== "success" || migration.releaseTag !== result.releaseTag ||
+               migration.digest !== result.digest || migration.verifiedSha !== sha ||
+               Date.parse(migration.timestamp) > resultTime) {
+      result.state = "pending";
+      waitingForMigration = sha;
+    }
+  }
+  const options = { api, runUrl, messages, sha };
+  const reported = await publishResult(options, result, previous, scope);
+  if (reported.skipped === "older-event") return reported;
+  remember();
+
+  // Dispatch can deliver the complete app snapshot before the migration
+  // which preceded it. Never reuse a partial snapshot or one from before a
+  // recovery. A new app reconciliation is required in either case.
+  const app = state.workloads.zoo2;
+  if (result.name === "zoo2-migrate" && result.state === "success" &&
+      app?.waitingForMigration === sha && app.releaseTag === result.releaseTag &&
+      app.digest === result.digest && Date.parse(app.timestamp) >= resultTime) {
+    const completed = {
+      name: "zoo2", context: "flux/zoo2", state: "success",
+      timestamp: app.timestamp, digest: app.digest, releaseTag: app.releaseTag,
+      reason: "ReconciliationSucceeded",
+    };
+    const resumed = await publishResult(options, completed, app, "");
+    if (!resumed.skipped) {
+      app.state = "success";
+      delete app.waitingForMigration;
+    }
+  }
+  return reported;
+}
+
+async function publishResult({ api, runUrl, messages, sha }, result, previous, scope) {
   // Stable descriptions avoid consuming the 1,000 statuses per SHA/context
   // limit on interval reconciliations or repeated failures. The artifact stores
   // the latest observed time independently, including no-op reconciliations.
-  const scope = result.component ? ` ${result.component}` : "";
   const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}${scope}`;
   let latest;
   for await (const status of pages(
@@ -532,13 +616,13 @@ export async function report(
   }
   const check = await recordCheckRun(api, {
     sha,
-    result,
+    // The next complete snapshot may identify a different primary image.
+    result: result.partial ? { ...result, state: "neutral" } : result,
     runUrl,
     previous,
     messages,
   });
   if (result.name !== "zoo2" || result.state !== "success") {
-    remember();
     return { sha, ...result, ...check };
   }
 
@@ -550,7 +634,6 @@ export async function report(
   )) {
     if (existing.payload?.source !== "flux/zoo2") continue;
     if (Date.parse(existing.payload.timestamp) > Date.parse(result.timestamp)) {
-      remember();
       return { sha, ...result, ...check, skipped: "older-deployment" };
     }
     // Compare only the latest Flux production rollout. A -> B -> A is a real
@@ -592,7 +675,6 @@ export async function report(
       auto_inactive: true,
     });
   }
-  remember();
   return { sha, ...result, ...check };
 }
 

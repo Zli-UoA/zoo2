@@ -73,9 +73,14 @@ test('release tags follow the main generation they were promoted with', () => {
 test("only selected components get a release tag; migrate follows backend", () => {
   const sha1 = sha(1);
   assert.deepEqual(promotionAliases(["frontend"], sha1, "1.0.5"), [
+    ["ghcr.io/zli-uoa/zoo2-frontend", "plan-1.0.5-frontend", sha1],
     ["ghcr.io/zli-uoa/zoo2-frontend", "latest", sha1],
     ["ghcr.io/zli-uoa/zoo2-frontend", "1.0.5", sha1],
   ]);
+  const mixed = promotionAliases(["frontend", "backend", "migrate", "zoobot"], sha1, "1.0.5");
+  assert.deepEqual(mixed.filter(([,tag]) => tag.startsWith("plan-")).map(([,tag]) => tag),
+    Array(3).fill("plan-1.0.5-frontend_backend_migrate"));
+  assert.ok(mixed.every(([image, tag]) => !image.endsWith("-zoobot") || !tag.startsWith("plan-")));
   const pair = promotionAliases(["migrate", "backend"], sha1, "1.0.5");
   assert.deepEqual(pair.filter(([, tag]) => tag === "1.0.5").map(([name]) => name),
     ["ghcr.io/zli-uoa/zoo2-backend", "ghcr.io/zli-uoa/zoo2-migrate"]);
@@ -207,6 +212,16 @@ test("main selects only frontend for a frontend-only diff", async () => {
   assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: "frontend"}]});
   assert.equal(fixture.outputs.release, "1.0.42");
 });
+test("rerunning a partial promotion keeps the already released frontend in the plan", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 42;
+  f.github.paginate = async (_, {package_name}) => [version(1, package_name === "zoo2-frontend"
+    ? [sha(99), "1.0.42"] : [sha(98), "1.0.10"])];
+  await plan({...f, changedPaths: async () => ["backend/src/main.rs"]});
+  assert.deepEqual(JSON.parse(f.outputs.matrix).include.map(c => c.component), ["frontend", "backend", "migrate"]);
+});
+
 test("main checks each component since its own release and repairs an interrupted pair", async () => {
   const old = {tag: "1.0.10", sha: sha(98)};
   const latest = {tag: "1.0.11", sha: sha(99)};

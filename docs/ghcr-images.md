@@ -12,6 +12,8 @@
 
 main の公開では、コンポーネントごとに前回発行したリリースタグのコミットから差分を調べます。変更があったイメージをビルドし、Preview のベースラインを公開してから本番用のリリースタグを付けます。backend と migrate のどちらかに変更があれば、両方を同じコミットからビルドし、migrate に最後にタグを付けます。
 
+本体の各イメージには、リリースタグを公開する前に `plan-1.0.<実行番号>-<対象一覧>` を付けます。例えば frontend と DB 関連の変更なら `plan-1.0.123-frontend_backend_migrate` です。対象は frontend、backend、migrate、sfu-bridge の順に並べ、独自の DB を持つ zoobot は除きます。公開途中で同じ実行をやり直すときも、発行済みの対象を含めます。[配備結果の記録](flux-status.md)でこのタグを使います。
+
 Flux は本番パッケージごとに最新のリリースタグを引き、digest で配備します。migrate と backend のタグがそろってから migration を実行し、その成功後に backend、dispatcher、slack-worker を更新します。frontend、sfu-bridge、zoobot のタグは、それぞれの変更時に進みます。[zoo2-infra の配備手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)
 
 PR では変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
