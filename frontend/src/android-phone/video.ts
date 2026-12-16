@@ -170,6 +170,8 @@ export class AndroidVideo {
   private fullscreenKey: string | null = null;
   private zoomBar: { root: HTMLDivElement; slider: HTMLInputElement } | null = null;
   private resizeListener: (() => void) | null = null;
+  private stageObserver: ResizeObserver | null = null;
+  private shownTiles = 0;
 
   constructor(
     private media: AudioCallMedia,
@@ -567,16 +569,8 @@ export class AndroidVideo {
     // 画面共有を先に、自分のカメラを最後に並べる
     wanted.sort((a, b) => Number(b.screen) - Number(a.screen) || Number(a.self) - Number(b.self));
     const shown = full ? 1 : wanted.length;
-    // 自分のタイルは左右に 48px のボタン（全画面・カメラ切り替え）を持つので、1 枚の幅が足りないときは列を減らす
-    const fit =
-      stage.clientWidth > 0
-        ? Math.max(1, Math.floor((stage.clientWidth + 8) / (2 * TARGET_PX + 4 + 8)))
-        : 3;
-    const columns = Math.min(shown <= 1 ? 1 : shown <= 4 ? 2 : 3, fit);
-    const rows = Math.max(1, Math.ceil(shown / columns));
-    stage.style.gap = full ? "0" : "8px";
-    stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-    stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    this.shownTiles = shown;
+    this.layoutStage();
     for (const w of wanted) {
       let tile = this.tiles.get(w.key);
       if (!tile) {
@@ -621,6 +615,26 @@ export class AndroidVideo {
         local: this.camera !== null,
       });
     }
+  }
+
+  /**
+   * タイルの列数と行数を決める。自分のタイルは左右に 48px のボタン（全画面・カメラ切り替え）を持つので、
+   * 1 枚の幅が足りないときは列を減らす。画面の向きが変わったときにも決め直す（stage の大きさを監視する）。
+   */
+  private layoutStage() {
+    const stage = this.stage;
+    if (!stage) return;
+    const shown = this.shownTiles;
+    const full = this.fullscreenKey !== null;
+    const fit =
+      stage.clientWidth > 0
+        ? Math.max(1, Math.floor((stage.clientWidth + 8) / (2 * TARGET_PX + 4 + 8)))
+        : 3;
+    const columns = Math.min(shown <= 1 ? 1 : shown <= 4 ? 2 : 3, fit);
+    const rows = Math.max(1, Math.ceil(shown / columns));
+    stage.style.gap = full ? "0" : "8px";
+    stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
   }
 
   /** 押したら Kotlin に切り替えを頼む（状態の送信と向きの決定は Kotlin が持つ）。 */
@@ -749,6 +763,10 @@ export class AndroidVideo {
       this.setFullscreen(this.fullscreenKey === key ? null : key),
     );
     tile.expander.addEventListener("pointerdown", (e) => e.stopPropagation());
+    // 共有元のウィンドウの縦横比が変わったら、映像の表示寸法が変わるので、パンを収め直す
+    tile.video.addEventListener("resize", () => {
+      if (this.fullscreenKey === key) this.applyZoom(tile, tile.zoom);
+    });
     this.watchGestures(tile, key);
     return tile;
   }
@@ -847,6 +865,10 @@ export class AndroidVideo {
     });
     body.appendChild(stage);
     this.stage = stage;
+    if (typeof ResizeObserver !== "undefined") {
+      this.stageObserver = new ResizeObserver(() => this.layoutStage());
+      this.stageObserver.observe(stage);
+    }
     return stage;
   }
 
@@ -856,6 +878,8 @@ export class AndroidVideo {
     this.resizeListener = null;
     this.fullscreenKey = null;
     this.zoomBar = null;
+    this.stageObserver?.disconnect();
+    this.stageObserver = null;
     this.stopCamera();
     this.stopQuality();
     for (const tile of this.tiles.values()) {
