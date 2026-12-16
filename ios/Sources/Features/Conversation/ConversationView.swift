@@ -21,6 +21,7 @@ struct ConversationView: View {
     @State private var threadStore: ThreadDetailsStore?
     @State private var threadActionError: String?
     @State private var threadActionApplied = false
+    @State private var threadActionPartial = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
@@ -156,6 +157,7 @@ struct ConversationView: View {
                                 // 再Openだけ成功して参加に失敗した場合も、状態を読み直したうえで理由を示す。
                                 if let message = threadStore.error {
                                     threadActionApplied = threadStore.lastChangeApplied
+                                    threadActionPartial = threadStore.partiallyReopened
                                     threadActionError = message
                                 }
                             }
@@ -213,7 +215,7 @@ struct ConversationView: View {
             }
             await threadStore?.load()
         }
-        .alert(threadActionApplied ? "操作は反映されました" : "スレッドを更新できませんでした", isPresented: Binding(
+        .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
             get: { threadActionError != nil },
             set: { if !$0 { threadActionError = nil } }
         )) {

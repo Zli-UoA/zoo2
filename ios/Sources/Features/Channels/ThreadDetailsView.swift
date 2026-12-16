@@ -56,6 +56,8 @@ final class ThreadDetailsStore {
     private(set) var error: String?
     /// 直近の `change` で、サーバーへの操作が反映されたか（反映後の再取得に失敗した場合も true）。
     private(set) var lastChangeApplied = false
+    /// 再Openまで反映され、続く参加が失敗した（再Openして参加の途中）。
+    private(set) var partiallyReopened = false
     private var generation = UUID()
     /// 取得中に読み直しを求められたら、完了後に 1 回だけ読み直す。
     private var reloadRequested = false
@@ -132,6 +134,7 @@ final class ThreadDetailsStore {
         pending = action
         error = nil
         lastChangeApplied = false
+        partiallyReopened = false
         defer { pending = nil }
         var changed = false
         do {
@@ -140,7 +143,10 @@ final class ThreadDetailsStore {
             guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
             self.details = result
             changed = true
-            lastChangeApplied = true
+            // 再Openして参加するときは、参加まで終わって初めて「操作全体が反映された」とする。
+            let needsJoin = action == .unarchive && result.membership != "joined"
+            lastChangeApplied = !needsJoin
+            partiallyReopened = needsJoin
             // 再開だけでは参加行が増えないため、応答の状態を確かめてから参加する。
             if action == .unarchive && result.membership != "joined" {
                 guard canParticipate else { throw ZooError.rejected(403, "このスレッドには参加できません。") }
@@ -148,6 +154,8 @@ final class ThreadDetailsStore {
                 guard isCurrent(request, access: access) else { return }
                 guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
                 self.details = result
+                lastChangeApplied = true
+                partiallyReopened = false
             }
         } catch {
             guard isCurrent(request, access: access) else { return }
