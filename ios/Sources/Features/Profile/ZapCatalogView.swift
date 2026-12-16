@@ -20,7 +20,8 @@ private struct ZapApp: Decodable, Identifiable, Sendable {
 }
 
 struct ZapLink: Identifiable {
-    let id: UUID
+    let id = UUID()
+    let appID: UUID
     let preview: UUID?
     let page: String?
 
@@ -44,11 +45,11 @@ struct ZapLink: Identifiable {
     init?(_ incoming: URL, server: URL) {
         guard let url = Self.destination(incoming), url.host == server.host,
               (url.port ?? 443) == (server.port ?? 443),
-              let id = UUID(uuidString: url.pathComponents[2]) else { return nil }
+              let appID = UUID(uuidString: url.pathComponents[2]) else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         let preview = query?.first(where: { $0.name == "preview" })?.value
         if let preview, UUID(uuidString: preview) == nil { return nil }
-        self.id = id
+        self.appID = appID
         self.preview = preview.flatMap(UUID.init(uuidString:))
         self.page = query?.first(where: { $0.name == "page" })?.value
     }
@@ -74,7 +75,8 @@ struct ZapCatalogView: View {
     var body: some View {
         NavigationStack {
             if let link {
-                ZapLaunchView(api: api, user: user, id: link.id, preview: link.preview, page: link.page, workspace: workspace, close: { dismiss() })
+                ZapLaunchView(api: api, user: user, id: link.appID, preview: link.preview, page: link.page, workspace: workspace, close: { dismiss() })
+                    .id(link.id)
             } else {
                 List {
                     if failed { Button("再試行") { Task { await load(after: next) } } }
@@ -137,6 +139,7 @@ private struct ZapLaunchView: View {
     @State private var failed = false
     @State private var busy = false
     @State private var photo: PhotosPickerItem?
+    @State private var consentTask: Task<Void, Never>?
     @State private var wasBackgrounded = false
 
     var body: some View {
@@ -210,7 +213,9 @@ private struct ZapLaunchView: View {
                         ForEach(app.scopes ?? [], id: \.self) { Text(zapScopeLabel($0)) }
                         ForEach(app.origins ?? [], id: \.self) { Text($0) }
                     }
-                    Button("許可する") { Task { await open(app, consent: true) } }.disabled(busy)
+                    Button("許可する") {
+                        consentTask = Task { await open(app, consent: true) }
+                    }.disabled(busy)
                 }
             } else {
                 ProgressView("読み込み中…")
@@ -228,6 +233,7 @@ private struct ZapLaunchView: View {
             }
             ToolbarItem(placement: .primaryAction) { Button("閉じる", action: close) }
         }
+        .onDisappear { consentTask?.cancel() }
         .task {
             let appID = id.uuidString.lowercased()
             do {
@@ -251,6 +257,7 @@ private struct ZapLaunchView: View {
         let version = app.version.uuidString.lowercased()
         do {
             if consent { _ = try await api.data(app.path + "/consent", method: "POST", body: ["version": .string(version)]) }
+            try Task.checkCancellation()
             let data: Data
             if preview != nil {
                 data = try await api.data(app.path + "/versions/\(version)/preview", method: "POST")
@@ -260,8 +267,14 @@ private struct ZapLaunchView: View {
             let response = try JSONDecoder().decode(ZapBundleResponse.self, from: data)
             let host = try ZapHost(api: api, app: app, user: user, bundle: response.package,
                                    webOrigin: response.web_origin, workspace: workspace, preview: preview != nil)
-            try await host.prepare(dark: colorScheme == .dark, page: page)
-            try Task.checkCancellation()
+            do {
+                try Task.checkCancellation()
+                try await host.prepare(dark: colorScheme == .dark, page: page)
+                try Task.checkCancellation()
+            } catch {
+                host.shutdown()
+                throw error
+            }
             runtime = host
         } catch is CancellationError {
         } catch { failed = true }

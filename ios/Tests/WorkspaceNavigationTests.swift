@@ -20,8 +20,23 @@ struct WorkspaceNavigationTests {
         #expect(ZapLink(incoming, server: otherWorkspace) == nil)
         let restoredWorkspace = try #require(URL(string: "https://api.zoo.test:8443"))
         let link = try #require(ZapLink(incoming, server: restoredWorkspace))
-        #expect(link.id == app)
+        #expect(link.appID == app)
         #expect(link.page == "probe.html")
+    }
+
+    @Test("同じ App の別の起動リンクは新しい表示要求として扱う")
+    func differentiatesZapLaunchesForTheSameApp() throws {
+        let server = try #require(URL(string: "https://api.zoo.test"))
+        let path = "zap/96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        let firstURL = try #require(URL(string: "\(server)/\(path)?page=index.html"))
+        let preview = UUID()
+        let nextURL = try #require(URL(string: "\(server)/\(path)?preview=\(preview)&page=probe.html"))
+        let first = try #require(ZapLink(firstURL, server: server))
+        let next = try #require(ZapLink(nextURL, server: server))
+        #expect(first.id != next.id)
+        #expect(first.appID == next.appID)
+        #expect(next.preview == preview)
+        #expect(next.page == "probe.html")
     }
 
     @Test("親投稿が未取得でもスレッドリンクで返信画面を開く", arguments: [false, true])
