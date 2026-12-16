@@ -814,7 +814,11 @@ internal fun ConnectedScreens(
         if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
             section.channels.firstOrNull { it.id == channelId }?.title
         } ?: name else name
-    }.orEmpty()
+    }.orEmpty().let { title ->
+        // 暗号化 DM は、見出しにも印を付ける（一覧の行と同じ。セルフ DM は一覧の名前に含まれる）。
+        val badge = session.t("e2ee.badge")
+        if (channel?.flag("is_dm") == true && encrypted && !title.endsWith(badge)) "$title · $badge" else title
+    }
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
