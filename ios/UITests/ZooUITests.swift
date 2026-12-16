@@ -1909,15 +1909,19 @@ final class ZooUITests: XCTestCase {
     func testHistoryRemainsScrollableAfterKeyboardDismissal() {
         let app = launchWorkspace(longHistory: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        // 未読の先頭から最新の投稿に移動し、過去の履歴へドラッグできる位置で入力を始める。
+        let jump = app.buttons["scroll-to-latest"]
+        XCTAssertTrue(jump.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        jump.tap()
         let latest = app.staticTexts["履歴 60"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 10))
+        XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))
         composer(app).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         assertLatestAboveComposer(latest, in: app)
         let list = app.scrollViews["message-list"]
-        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
-        // 端末サイズによらずキーボードを閉じられるよう、十分な移動量を確保する。
-        let distance = min(app.keyboards.firstMatch.frame.height + 300, app.frame.maxY - start.screenPoint.y - 20)
+        // 一覧はステータスバーの下まで広がるため、表示中の投稿から画面下端まで引く。
+        let start = latest.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let distance = app.frame.maxY - start.screenPoint.y - 20
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
