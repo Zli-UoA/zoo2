@@ -2,7 +2,17 @@
 // PR にスクショを貼る（docs/pr-images.md）ための成果物で、画像の差分判定はしない。
 // バックエンドなしで撮るため、固定データの Story（Pages/*）を使う。
 // 使い方: node scripts/capture-storybook-screens.mjs [storybook-static] [出力先]
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { chromium } from "@playwright/test";
@@ -61,9 +71,8 @@ if (missing.length) {
   process.exit(1);
 }
 
-// 前回の画像が混ざらないよう、出力先は作り直す。
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
+// 一時ディレクトリーに撮り、全部撮れたときだけ、出力先へ同じ名前の PNG を置き換える。出力先のほかのファイルは消さない。
+const work = mkdtempSync(join(tmpdir(), "storybook-screens-"));
 const server = await serve(root);
 // 開発シェルでは CHROME_BIN（Nix の chromium）を使う。CI では Playwright の chromium を使う。
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
@@ -94,7 +103,7 @@ try {
       await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({
-        path: join(out, `${name}.png`),
+        path: join(work, `${name}.png`),
         animations: "disabled",
         caret: "hide",
       });
@@ -112,4 +121,9 @@ try {
   await browser.close();
   server.close();
 }
+if (!failed) {
+  mkdirSync(out, { recursive: true });
+  for (const [name] of SCREENS) copyFileSync(join(work, `${name}.png`), join(out, `${name}.png`));
+}
+rmSync(work, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);
