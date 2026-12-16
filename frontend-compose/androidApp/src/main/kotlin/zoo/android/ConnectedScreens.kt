@@ -343,9 +343,15 @@ internal fun ConnectedScreens(
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
     val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
+    val threadArchived = currentThread != null &&
+        if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
+        else rowsById[currentThread]?.present("thread_archive_at") == true
+    val threadNotJoined = threadDetail.text("membership") in setOf("none", "left")
     val recipientLines = encryptionLines + listOfNotNull(when {
         channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
-        currentThread != null && threadDetail.present("thread_archive_at") -> session.t("android.thread.archivedNotice")
+        threadArchived && canPost && member ->
+            session.t(if (threadNotJoined) "threads.reopenAndJoinOnSend" else "threads.reopenOnSend")
+        threadArchived -> session.t("android.thread.archivedNotice")
         else -> null
     })
     val mainOldest = pageStates[PageScope.Main]?.oldest
@@ -802,9 +808,8 @@ internal fun ConnectedScreens(
             }.value
         }
     } else null
-    // スレッドに返信できるか（アーカイブ済み・親が削除済み・参加が必要で未参加なら返信できない）。入力欄と入力中の通知で共有する。
-    val canReplyInThread = canPost && threadRoot != null && !threadDetail.present("thread_archive_at") &&
-        (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
+    // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なしは不可）。
+    val canReplyInThread = canPost && threadRoot != null
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val channelSections by remember(state, channels, usersById, memberships) {
         derivedStateOf { state.channelSections(channels, usersById, memberships) }
@@ -947,6 +952,25 @@ internal fun ConnectedScreens(
                   },
               rowsById, encrypted, session::t)
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
+          val threadHeaderAction = when {
+            !member || threadRoot == null || channel.present("archive_at") -> null
+            threadArchived && canPost && threadNotJoined -> ThreadHeaderAction(
+                "thread-reopen-and-join",
+                session.t("threads.reopenAndJoinHeader"),
+                enabled = env.online && !state.saving,
+            )
+            threadArchived && canPost -> ThreadHeaderAction(
+                "thread-unarchive",
+                session.t("threads.reopen"),
+                enabled = env.online && !state.saving,
+            )
+            !threadArchived && threadNotJoined -> ThreadHeaderAction(
+                "thread-join",
+                session.t("threads.join"),
+                enabled = env.online && !state.saving,
+            )
+            else -> null
+          }
           AndroidScreen.Thread(
             channel.text("channel_name"),
             thread.first(),
@@ -958,6 +982,8 @@ internal fun ConnectedScreens(
             historicalWindow = viewingHistory != null,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
+            headerAction = threadHeaderAction,
+            archivedBadge = threadArchived && threadHeaderAction == null,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
           )
