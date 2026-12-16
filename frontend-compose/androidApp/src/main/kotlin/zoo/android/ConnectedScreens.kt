@@ -814,7 +814,8 @@ internal fun ConnectedScreens(
     fun selfDmFallbackTitle(name: String): String? {
         val me = session.config.userId
         if (name != "dm:$me:$me" && name != "edm:$me:$me") return null
-        return session.t("dms.selfName", "name" to (usersById[me]?.let(::author)?.takeIf { it.isNotBlank() } ?: session.t("dms.selfNotes")))
+        val myName = usersById[me]?.let(::author)?.takeIf { it.isNotBlank() }
+        return myName?.let { session.t("dms.selfName", "name" to it) } ?: session.t("dms.selfNotes")
     }
     val conversationTitle = channel?.text("channel_name")?.let { name ->
         if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
