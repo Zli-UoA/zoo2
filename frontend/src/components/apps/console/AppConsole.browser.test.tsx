@@ -129,7 +129,7 @@ beforeEach(async () => {
   api.delete.mockReset().mockResolvedValue({ data: {} });
 });
 function open(section: ConsoleSection) {
-  render(
+  return render(
     <LocaleProvider>
       <AppConsole appId="echo" section={section} />
     </LocaleProvider>,
@@ -805,6 +805,24 @@ describe("App console", () => {
     open("basic");
     expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
     expect(screen.queryByText("この App は閲覧のみです")).toBeNull();
+  });
+
+  it("fetches the detail again when the administrator flag changes", async () => {
+    api.admin = false;
+    current = { ...current, owner_id: "someone-else", can_manage: false };
+    const view = open("basic");
+    await screen.findByText(/開発者と管理者だけ/);
+    const calls = () => api.get.mock.calls.filter(([path]) => path === "/api/apps/echo").length;
+    const before = calls();
+    api.admin = true;
+    current = { ...current, can_manage: true };
+    view.rerender(
+      <LocaleProvider>
+        <AppConsole appId="echo" section="basic" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
   });
 
   it("does not let anyone edit a standard app's configuration", async () => {

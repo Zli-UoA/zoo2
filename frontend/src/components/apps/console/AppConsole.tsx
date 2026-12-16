@@ -161,6 +161,16 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, appId, reload]);
 
+  // A promotion or demotion changes what the server reports as `can_manage`; fetch it again while keeping edits.
+  const seenAdmin = useRef(isAdmin);
+  useEffect(() => {
+    if (seenAdmin.current === isAdmin) return;
+    seenAdmin.current = isAdmin;
+    reloadDetail(true);
+    // `reloadDetail` only bumps the reload state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
+
   useEffect(() => {
     const controller = new AbortController();
     client
