@@ -23,13 +23,36 @@ on:
       - "!ios/docs/**"
       - "!ios/artifacts/**"
       - "!ios/app-store/**"
+  # main の画像を、PR に貼る画像の比較元にする（docs/pr-images.md）。
+  push:
+    branches: [main]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - "ios/Scripts/build-crypto-xcframework.sh"
+      - "ios/Scripts/prepare-cloud-build.sh"
+      - "ios/Scripts/cloud-release.test.mjs"
+      - "ios/Scripts/app-store.test.mjs"
+      - "ios/Sources/Resources/PrivacyInfo.xcprivacy"
+      - "ios/ci_scripts/**"
+      - "crates/zoo-crypto/**"
+      - "crates/zoo-crypto-ffi/**"
+      - ".github/workflows/ci-ios.yaml"
+      # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
+      - "ios/**"
+      - "!ios/**/*.md"
+      - "!ios/docs/**"
+      - "!ios/artifacts/**"
+      - "!ios/app-store/**"
 
 permissions:
   contents: read
 
 concurrency:
   group: ios-tools-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # main の実行は、PR の画像の比較元になるので、新しい push で取り消さない。
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # macOS の実行時間は高いので、変更した入力に応じて check と capture を選ぶ（.github/scripts/ios-test-selection.mjs）。
@@ -73,7 +96,7 @@ jobs:
         run: bash ios/Scripts/prepare-cloud-build.sh
 
   # 主要画面を、テスト用の固定データでシミュレーターに表示して撮影する（ios/UITests/ScreenCaptureUITests.swift）。
-  # PR で画面を確認するための成果物で、画像の差分判定はしない（Android の zoo-android-test-reports と同じ扱い）。
+  # PR で画面を確認するための成果物で、画像の差分判定はしない。成果物は pr-images.yaml が PR のコメントに貼る（docs/pr-images.md。Android の zoo-android-test-reports と同じ方式）。
   capture:
     if: fromJSON(needs.test-selection.outputs.ios).capture
     needs: test-selection
