@@ -181,3 +181,50 @@ HTTP はローカルの開発認証で `POST /api/zap/{app}/versions` に12バ�
 | 100万・200・8 | 20.84／25.67／28.58 | 9.88／12.67／13.69 | 10.50／13.14／15.50 | 1.10／1.60／1.65 |
 
 各規模で App 行を別トランザクションが35 ms保持する8並行試験を4組追加した。通常の8並行試験と合わせ、PostgreSQL が記録した1 ms以上の App 行のロック取得待ちは122件、p50／p95／最大は2.70／43.83／45.61 ms（ロック取得イベント単位）。`auto_explain.log_nested_statements` で、版 INSERT は `apps_pkey` を1行、監査 INSERT は `apps_pkey` と `User_pkey` を各1行参照した。書き込みの論理バッファは30万／100万版で版 INSERT が31／30、監査 INSERT が79／79。公開停止の DELETE は両規模とも `zap_releases_pkey` で最大1行を参照し、公開 ID が古い場合は1行を除外した。停止の論理バッファは不一致で2、一致で4だった。
+
+### 登録・停止の再計測
+
+マイグレーションを適用した専用のローカル DB に、同じ開発認証ユーザーが所有する App を3つ作る。`TARGET_APP`、`HISTORY_APP`、`EMPTY_APP` に各 ID を設定する。停止の競合を含む回帰テストは `DEV_AUTH_ENABLED=true cargo test --manifest-path backend/Cargo.toml --test apps_test zap_separates_preview_publication_and_version_consent` で実行できる。
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v target="$TARGET_APP" -v history="$HISTORY_APP" -v total=300000
+```
+
+```sql
+INSERT INTO zap_versions (app_id, id, label, definition)
+SELECT :'target', lpad(i::text, 12, '0'), 'fixture', '{}'
+FROM generate_series(1, 64) AS i;
+INSERT INTO zap_versions (app_id, id, label, definition)
+SELECT :'history', lpad(i::text, 12, '0'), 'fixture', '{}'
+FROM generate_series(1, :total - 64) AS i;
+VACUUM (ANALYZE) zap_versions;
+SET jit = off;
+SET plan_cache_mode = force_generic_plan;
+```
+
+100万件の計測には別の専用 DB を使い、`total=1000000` にする。前節の `PREPARE cap` に続けて対象 App と空の App を `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cap(..., '64')` で測る。SQL 往復は同じ psql セッションで `\timing on` にして記録する。入れ子の計画は、版 INSERT・監査 INSERT・停止 DELETE を `backend/src/apps/zap.rs` と `backend/src/apps/mod.rs` から取り、下記を設定したセッションで実行する。変更は測定ごとにロールバックする。
+
+```sql
+LOAD 'auto_explain';
+SET client_min_messages = log;
+SET auto_explain.log_min_duration = 0;
+SET auto_explain.log_analyze = on;
+SET auto_explain.log_buffers = on;
+SET auto_explain.log_nested_statements = on;
+```
+
+HTTP 測定には `node sdk/pack-zap.mjs` で生成した登録 JSON を使う。計測用バックエンドを別ディレクトリに作り、Toasty 0.11.0 のプール取得（`src/db.rs`）、接続の応答待ち（`src/db/connection.rs`）、BEGIN（`src/db/tx.rs`）をそれぞれタイマーで囲む。ZAP ルーターのミドルウェアでタスクローカルに時間を合計し、`X-Zap-Benchmark-Id` と一緒に応答ごとに JSON Lines へ出力する。ローカルの Toasty を使うには Cargo の `patch.crates-io.toasty.path` で指定し、`DB_MAX_POOL_SIZE=4` と `DEV_AUTH_ENABLED=true` を設定して起動する。
+
+```sh
+export ZAP_TEST_API=http://127.0.0.1:8000
+export ZAP_TEST_APP="$TARGET_APP"
+export ZAP_TEST_ACTOR="$DEV_USER_ID"
+export ZAP_TEST_PACKAGE=/tmp/zap-registration.json
+seq 1 32 | xargs -P8 -I ID curl -sS -o /dev/null \
+  -w 'ID %{http_code} %{time_total}\n' \
+  -H "X-Dev-User: $ZAP_TEST_ACTOR" -H "X-Zap-Benchmark-Id: ID" \
+  -H 'Content-Type: application/json' --data-binary "@$ZAP_TEST_PACKAGE" \
+  "$ZAP_TEST_API/api/zap/$ZAP_TEST_APP/versions"
+```
+
+`-P1` でも実行し、200 経路の計測では各試行群の前に空の App を用意する。curl の秒をミリ秒に直して要求 ID で計測ログと結合し、各時間を昇順に並べて `floor((件数−1)×分位)` の値を取る。ロック待ちは専用 DB で `log_lock_waits=on` と `deadlock_timeout=1ms` を設定し、別接続で対象の App 行を `FOR NO KEY UPDATE` で保持して PostgreSQL の取得ログから集計する。
