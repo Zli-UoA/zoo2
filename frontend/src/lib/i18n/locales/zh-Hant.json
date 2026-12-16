@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "跳至主要內容"
   },
+  "layout": {
+    "resizeSidebar": "調整頻道列表寬度",
+    "resizeSidebarHint": "拖曳調整寬度（雙擊重設為預設寬度）",
+    "resizeThread": "調整討論串面板寬度",
+    "resizeThreadHint": "拖曳調整寬度（雙擊重設為預設寬度）",
+    "collapseSidebar": "收合頻道列表",
+    "collapseSidebarShortcut": "收合頻道列表（{{shortcut}}）",
+    "expandSidebar": "顯示頻道列表",
+    "expandSidebarShortcut": "顯示頻道列表（{{shortcut}}）",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "已收合"
+  },
   "aboutZoo": {
     "title": "關於 Zoo",
     "version": "版本：{{version}}",

@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
+  "layout": {
+    "resizeSidebar": "채널 목록 너비 조절",
+    "resizeSidebarHint": "드래그하여 너비 조절(더블클릭으로 기본 너비 복원)",
+    "resizeThread": "스레드 패널 너비 조절",
+    "resizeThreadHint": "드래그하여 너비 조절(더블클릭으로 기본 너비 복원)",
+    "collapseSidebar": "채널 목록 접기",
+    "collapseSidebarShortcut": "채널 목록 접기({{shortcut}})",
+    "expandSidebar": "채널 목록 펼치기",
+    "expandSidebarShortcut": "채널 목록 펼치기({{shortcut}})",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "접힘"
+  },
   "aboutZoo": {
     "title": "Zoo 정보",
     "version": "버전: {{version}}",

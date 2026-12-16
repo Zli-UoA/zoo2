@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "本文へスキップ"
   },
+  "layout": {
+    "resizeSidebar": "チャンネル一覧の幅を調整",
+    "resizeSidebarHint": "ドラッグで幅を調整（ダブルクリックで既定幅に戻す）",
+    "resizeThread": "スレッドの幅を調整",
+    "resizeThreadHint": "ドラッグで幅を調整（ダブルクリックで既定幅に戻す）",
+    "collapseSidebar": "チャンネル一覧を折りたたむ",
+    "collapseSidebarShortcut": "チャンネル一覧を折りたたむ（{{shortcut}}）",
+    "expandSidebar": "チャンネル一覧を表示",
+    "expandSidebarShortcut": "チャンネル一覧を表示（{{shortcut}}）",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "折りたたみ"
+  },
   "aboutZoo": {
     "title": "Zooについて",
     "version": "バージョン: {{version}}",

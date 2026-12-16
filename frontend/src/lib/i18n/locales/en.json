@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "Skip to content"
   },
+  "layout": {
+    "resizeSidebar": "Resize channel list",
+    "resizeSidebarHint": "Drag to resize (double-click to reset)",
+    "resizeThread": "Resize thread pane",
+    "resizeThreadHint": "Drag to resize (double-click to reset)",
+    "collapseSidebar": "Collapse channel list",
+    "collapseSidebarShortcut": "Collapse channel list ({{shortcut}})",
+    "expandSidebar": "Show channel list",
+    "expandSidebarShortcut": "Show channel list ({{shortcut}})",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "Collapsed"
+  },
   "aboutZoo": {
     "title": "About Zoo",
     "version": "Version: {{version}}",

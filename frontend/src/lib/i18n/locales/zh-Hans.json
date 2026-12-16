@@ -95,6 +95,18 @@
   "a11y": {
     "skipToContent": "跳到主要内容"
   },
+  "layout": {
+    "resizeSidebar": "调整频道列表宽度",
+    "resizeSidebarHint": "拖动调整宽度（双击恢复默认宽度）",
+    "resizeThread": "调整话题面板宽度",
+    "resizeThreadHint": "拖动调整宽度（双击恢复默认宽度）",
+    "collapseSidebar": "折叠频道列表",
+    "collapseSidebarShortcut": "折叠频道列表（{{shortcut}}）",
+    "expandSidebar": "显示频道列表",
+    "expandSidebarShortcut": "显示频道列表（{{shortcut}}）",
+    "paneWidthPx": "{{width}}px",
+    "paneCollapsed": "已折叠"
+  },
   "aboutZoo": {
     "title": "关于 Zoo",
     "version": "版本：{{version}}",
