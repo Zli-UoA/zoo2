@@ -27,8 +27,9 @@ export interface PeerDiagnostics {
   iceConnectionState: string;
   /** 往復遅延 (ms)。取得できなければ null */
   rttMs: number | null;
+  /** 相手が直近に報告した音声の送信パケットロス率 (0-1) */
+  outboundLossRatio: number | null;
   /** 受信パケットロス率 (0-1) */
-  outboundLossRatio?: number | null;
   lossRatio: number | null;
   /** 受信ジッタ (ms) */
   jitterMs: number | null;

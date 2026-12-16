@@ -740,6 +740,16 @@ describe("effectiveLevel", () => {
 });
 
 describe("explainSendLevel", () => {
+  it("includes only limits tied for the actual level", () => {
+    expect(explainSendLevel("high", 3, false, "low")).toEqual({
+      level: "low",
+      reasons: ["preference"],
+    });
+    expect(explainSendLevel("low", 3, false, "low")).toEqual({
+      level: "low",
+      reasons: ["link", "preference"],
+    });
+  });
   it("実際に送る段階と、その段階まで下げている理由（回線・人数・CPU）をすべて返す", () => {
     expect(explainSendLevel("high", 1)).toEqual({ level: "high", reasons: [] });
     expect(explainSendLevel("low", 1)).toEqual({ level: "low", reasons: ["link"] });
@@ -1325,7 +1335,10 @@ it("ignores stale bandwidth and CPU limits on stopped senders and recovers audio
   }
   expect(q.sendLevel).toBe("high");
   expect(audioBitrateFor(q.sendLevel)).toBeNull();
-  expect(summarizeSendLevels("camera", ["paused"])).toBe("pausedAll");
-  expect(summarizeSendLevels("camera", ["high", "paused"])).toBe("paused");
+  expect(summarizeSendLevels("camera", ["paused"])).toBe("paused");
+  expect(summarizeSendLevels("camera", ["paused"], { distinguishPaused: true })).toBe("pausedAll");
+  expect(summarizeSendLevels("camera", ["high", "paused"], { distinguishPaused: true })).toBe(
+    "paused",
+  );
   expect(summarizeSendLevels("screen", ["paused"])).toBe("paused");
 });

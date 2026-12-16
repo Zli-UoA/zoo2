@@ -40,7 +40,9 @@ export function CallSettingsDevices() {
             : undefined
         }
       />
-      {connectionState === "idle" ? <MicTest key={selectedMicId} micId={selectedMicId} /> : null}
+      {connectionState === "idle" || connectionState === "error" ? (
+        <MicTest key={selectedMicId} micId={selectedMicId} />
+      ) : null}
     </>
   );
 }
@@ -58,6 +60,13 @@ export function MicTest({
   const [running, setRunning] = useState(false);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState("");
+  const [fellBack, setFellBack] = useState(false);
+  // 音声処理の変更でマイクを取り直しても、最初の停止期限は延ばさない。
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setTimeout(() => setRunning(false), 30_000);
+    return () => window.clearTimeout(timer);
+  }, [running]);
   useEffect(() => {
     if (!running) return;
     let disposed = false;
@@ -67,14 +76,14 @@ export function MicTest({
       if (document.hidden) stop();
     };
     document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setTimeout(stop, 30_000);
-    void acquire(micId, false, processing)
-      .then(({ stream }) => {
+    void acquire(micId, true, processing)
+      .then(({ stream, fellBack }) => {
         const release = () => stream.getTracks().forEach((track) => track.stop());
         if (disposed) {
           release();
           return;
         }
+        setFellBack(fellBack);
         const disconnect = createVolumeMeter(stream, (_, value) => setLevel(value));
         stream.getAudioTracks()[0]?.addEventListener("ended", stop, { once: true });
         cleanup = () => {
@@ -95,7 +104,6 @@ export function MicTest({
       });
     return () => {
       disposed = true;
-      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       cleanup?.();
     };
@@ -109,6 +117,7 @@ export function MicTest({
         onClick={() => {
           setError("");
           setLevel(0);
+          setFellBack(false);
           setRunning(!running);
         }}
       >
@@ -119,6 +128,11 @@ export function MicTest({
           {t("call.micLevel")}
           <meter className="block w-full" min={0} max={100} value={level} />
         </label>
+      ) : null}
+      {running && fellBack ? (
+        <p role="status" className="text-sm">
+          {t("call.micFallbackToDefault")}
+        </p>
       ) : null}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
