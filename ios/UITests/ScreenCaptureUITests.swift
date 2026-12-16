@@ -19,6 +19,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -30,6 +31,9 @@ final class ScreenCaptureUITests: XCTestCase {
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "12-blocked-attachment" {
+                XCTAssertFalse(app.buttons["再読み込み"].exists)
             }
             try capture(app, name: name)
             if name == "08-settings" {
