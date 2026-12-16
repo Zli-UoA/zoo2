@@ -507,6 +507,7 @@
     "participantsFilterPartial": "Searching only the first {{loaded}} people loaded ({{count}} more can't be searched).",
     "participantsDescription": "People who have joined this thread.",
     "joinToReply": "Join the thread to reply.",
+    "joinChannelToReply": "Join the channel first to reply to this thread.",
     "reopenAndJoin": "Reopen and join",
     "reopenAndJoinHeader": "Reopen & join",
     "joinedAnnouncement": "Joined the thread.",

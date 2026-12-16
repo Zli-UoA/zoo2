@@ -3,7 +3,11 @@ import {
   THREAD_REPLY_REDIRECTED,
   type ThreadReplyRedirect,
 } from "../../../lib/electric/threads";
-import { isThreadJoinRequired, useThreadMembership } from "../../../hooks/useThreadMembership";
+import {
+  isChannelJoinRequired,
+  isThreadJoinRequired,
+  useThreadMembership,
+} from "../../../hooks/useThreadMembership";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { appClientContext } from "../../../lib/appClientContext";
 import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
@@ -444,6 +448,10 @@ export function MessagePane({
   // 入力欄は隠れるだけなので、下書きは残る。対象のエラーなら true を返す。
   const noticeJoinRequired = useCallback(
     (cause: unknown): boolean => {
+      if (isChannelJoinRequired(cause)) {
+        toast.info(t("threads.joinChannelToReply"), { id: "channel-join-required" });
+        return true;
+      }
       if (!isThreadJoinRequired(cause)) return false;
       void retryMembership?.();
       toast.info(t("threads.joinToReply"), { id: "thread-join-required" });

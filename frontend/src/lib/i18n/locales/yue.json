@@ -507,6 +507,7 @@
     "participantsFilterPartial": "淨係喺載入咗嘅頭 {{loaded}} 人入面搵（仲有 {{count}} 人搵唔到）。",
     "participantsDescription": "已經加入呢個討論串嘅人。",
     "joinToReply": "參加之後就可以喺呢個討論串回覆。",
+    "joinChannelToReply": "請先加入頻道，先可以喺呢個討論串回覆。",
     "reopenAndJoin": "重開並參加",
     "reopenAndJoinHeader": "重開並參加",
     "joinedAnnouncement": "已經加入呢個討論串。",
