@@ -1,0 +1,115 @@
+// ビルド済みの Storybook（storybook-static）から、主要画面の Story を PNG に撮る。
+// PR にスクショを貼る（docs/pr-images.md）ための成果物で、画像の差分判定はしない。
+// バックエンドなしで撮るため、固定データの Story（Pages/*）を使う。
+// 使い方: node scripts/capture-storybook-screens.mjs [storybook-static] [出力先]
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
+import { chromium } from "@playwright/test";
+
+// 画像の名前（PNG のファイル名）と Story の id。順番は PR のコメントでの並び。
+export const SCREENS = [
+  ["01-home", "pages-home--default"],
+  ["02-home-mobile", "pages-home--mobile"],
+  ["03-channel", "pages-channel--default"],
+  ["04-channel-mobile", "pages-channel--mobile"],
+  ["05-bubble-chat", "pages-bubblechat--active-conversation"],
+  ["06-catch-up", "pages-catchup--default"],
+  ["07-notifications", "pages-notifications--default"],
+  ["08-notifications-dark", "pages-notifications--dark"],
+  ["09-search", "pages-search--all"],
+  ["10-settings", "pages-zoosettings--general"],
+  ["11-shell", "pages-shell--channel"],
+  ["12-shell-mobile", "pages-shell--mobile"],
+];
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".wasm": "application/wasm",
+};
+
+function serve(root) {
+  const server = createServer((req, res) => {
+    const path = normalize(decodeURIComponent(new URL(req.url, "http://localhost").pathname));
+    const file = join(root, path.endsWith("/") ? `${path}index.html` : path);
+    if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
+    createReadStream(file).pipe(res);
+  });
+  return new Promise((done) => server.listen(0, "127.0.0.1", () => done(server)));
+}
+
+const root = resolve(process.argv[2] ?? "storybook-static");
+const out = resolve(process.argv[3] ?? "screenshots");
+const index = JSON.parse(readFileSync(join(root, "index.json"), "utf8")).entries;
+const missing = SCREENS.filter(([, id]) => index[id]?.type !== "story").map(([, id]) => id);
+if (missing.length) {
+  console.error(
+    `Storybook に Story がありません（名前が変わった場合は SCREENS を直す）: ${missing.join(", ")}`,
+  );
+  process.exit(1);
+}
+
+// 前回の画像が混ざらないよう、出力先は作り直す。
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+const server = await serve(root);
+// 開発シェルでは CHROME_BIN（Nix の chromium）を使う。CI では Playwright の chromium を使う。
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
+let failed = false;
+try {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const [name, id] of SCREENS) {
+    // Story ごとに新しい文脈にして、保存済みの状態（localStorage など）を引き継がない。
+    const context = await browser.newContext({
+      // iframe 単体では Story の viewport 指定が効かないので、名前が -mobile の画面は端末の大きさにする。
+      viewport: name.endsWith("-mobile")
+        ? { width: 390, height: 844 }
+        : { width: 1280, height: 800 },
+      locale: "ja-JP",
+      timezoneId: "Asia/Tokyo",
+      reducedMotion: "reduce",
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    try {
+      await page.goto(`${base}/iframe.html?id=${id}&viewMode=story`, { waitUntil: "load" });
+      // Storybook が Story を描画し終えると body から sb-show-preparing-story が外れ、sb-show-main が付く。
+      await page.waitForSelector("body.sb-show-main:not(.sb-show-errordisplay)", {
+        timeout: 30_000,
+      });
+      await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: join(out, `${name}.png`),
+        animations: "disabled",
+        caret: "hide",
+      });
+      if (errors.length)
+        console.warn(`${name}: ページのエラー ${errors.length} 件（${errors[0]}）`);
+      console.log(`captured ${name} (${id})`);
+    } catch (error) {
+      failed = true;
+      console.error(`${name} (${id}) を撮れませんでした: ${error.message}`);
+    } finally {
+      await context.close();
+    }
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+process.exit(failed ? 1 : 0);

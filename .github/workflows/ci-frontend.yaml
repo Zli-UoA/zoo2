@@ -617,6 +617,20 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # 主要画面を固定データの Story から撮り、PR のコメントに貼る成果物にする（docs/pr-images.md）。画像の差分判定はしない。
+      - name: Capture Storybook screens
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog
+        run: node scripts/capture-storybook-screens.mjs storybook-static storybook-screenshots
+
+      - name: Upload Storybook screenshots
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zoo-web-screenshots
+          path: frontend/storybook-screenshots/*.png
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Upload VRT failure screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

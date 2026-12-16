@@ -2,10 +2,20 @@
 
 CI が撮った画像の成果物から、main と違う画像を PR のコメントに貼ります。手元で撮って PR 本文に手で貼る代わりに使います。実装は `.github/workflows/pr-images.yaml` と `.github/scripts/pr-images.mjs`、設定は `.github/pr-images.json` です。
 
+## 対象
+
+| source | 成果物 | 撮影 | 比較元（main の push） |
+| --- | --- | --- | --- |
+| `android` | `zoo-android-test-reports`（`ui-preview/build/reports/android-ui/`） | `ci-android.yaml` | `CI Android` |
+| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml`（main への push でも `capture` を動かす） |
+| `web` | `zoo-web-screenshots` | `ci-frontend.yaml` の `browser-test`（ビルドした Storybook の `Pages/*` を Playwright の chromium で撮る。`frontend/scripts/capture-storybook-screens.mjs`） | `ci-frontend.yaml`（`baselineWorkflow`） |
+
+Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を呼ぶので、source の `workflow` は `CI` です。`CI` は main の push では動かないため、比較元は `baselineWorkflow`（`ci-frontend.yaml`）の main への push から探します。Web の画像は固定データの Story だけから撮るので、バックエンドは要りません。撮る Story は `capture-storybook-screens.mjs` の `SCREENS` に書き、Story の名前が変わって見つからないときは失敗します。
+
 ## 動き
 
-1. 対象の workflow（今は `CI Android`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
-2. その実行の成果物（`zoo-android-test-reports`）を zip のまま読み、設定の `paths`（`ui-preview/build/reports/android-ui/`）の下の PNG を取り出します。
+1. 対象の workflow（`CI Android`、`iOSビルド環境の検証`、`CI`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
+2. その実行の成果物を zip のまま読み、設定の `paths` の下の PNG を取り出します。
 3. 既定ブランチへの push で成功した同じ workflow の実行のうち、PR の実行より前に始まった最新のものの成果物を比較元にします。PR の実行は main とのマージ結果を撮るためです。画像の SHA-256 を比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。どちらかで PNG でないか、大きさの上限を超えた画像は「比較対象外」として名前だけを出し、変更・追加・削除には数えません。比較対象外の画像だけがある場合も、コメントで名前を伝えます。撮影の実行が成功していない（テストの失敗など）ときは、撮影が途中で止まった可能性があるため、削除は判定せず、件数を「未判定」と表示します。撮影できた画像に差分がなくても「main との差分はありません」とは書かず、判定したのが撮影できた画像だけであることを示します。
 4. 変更と追加の画像を、上限（`maxImages`、40 枚）まで `ci-pr-images` ブランチの `pr/<PR番号>/<source>/<日付>-<実行ID>-<試行>/` に置きます。変更は main の画像（`before/`）も置きます。
 5. PR に1つのコメント（`<!-- pr-images -->` の付いた `github-actions[bot]` のコメント）を作り、以後の実行はそのコメントを更新します。コメントは source ごとの区切り（`<!-- pr-images:<key>:start -->` 〜 `end`）を持ち、実行した source の部分だけを置き換えます。
@@ -51,7 +61,7 @@ PR のコードを変えた `pull_request` の job（`test`）は、権限 `cont
 }
 ```
 
-比較元を作るため、その workflow は既定ブランチへの push でも同じ成果物を出す必要があります。`paths` は成果物の zip の中のパスです。`actions/upload-artifact` は、指定したパスに共通する親ディレクトリを取り除いて保存します。
+比較元を作るため、その workflow は既定ブランチへの push でも同じ成果物を出す必要があります。PR の実行が呼び出し側の workflow に属するときは、`baselineWorkflow` に比較元の workflow ファイル名を書きます。`paths` は成果物の zip の中のパスです。PNG だけを `path: dir/*.png` で上げた成果物は、画像が zip の直下に入るので、`paths` は `[""]`（成果物の直下）にします。`actions/upload-artifact` は、指定したパスに共通する親ディレクトリを取り除いて保存します。
 
 ## 検証
 
