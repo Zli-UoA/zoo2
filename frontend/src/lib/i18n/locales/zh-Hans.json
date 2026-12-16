@@ -1414,7 +1414,7 @@
     "loadError": "无法加载 App 信息。",
     "accessLost": "你已无权管理此 App。",
     "revision": "修订版 {{revision}}",
-    "readOnly": "只有开发者和管理员可以更改此 App 的设置。",
+    "readOnly": "只有开发者、管理员和协作者可以更改此 App 的设置。",
     "sections": "设置项",
     "unsaved": "未保存的更改",
     "unsavedSections": "{{sections}} 有未保存的更改。保存时会一并保存。",
@@ -1434,6 +1434,7 @@
       "interactivity": "命令与快捷方式",
       "home": "App 主页",
       "install": "批准与安装",
+      "collaborators": "协作者",
       "deliveries": "投递",
       "history": "历史",
       "manifest": "App Manifest"
@@ -1590,6 +1591,22 @@
       "notice": "这是 Zoo 自带的标准 App。名称、说明、权限等设置由 Zoo 管理，无法在此更改。",
       "approvalHelp": "标准 App 无法删除，但可以停用。如果配置更新没有缩小权限，重新批准后已签发的令牌仍可继续使用。",
       "disableHelp": "停用后，此 App 的功能（如提醒）将停止，Bot 会退出所有频道和私信。已签发的凭据将失效，再次使用需要批准并重新签发令牌。"
+    },
+    "collaborators": {
+      "title": "协作者",
+      "help": "协作者可以像开发者一样编辑设置、申请批准、签发令牌、查看投递和历史。只有开发者和管理员可以添加或移除协作者、删除 App；只有管理员可以批准。",
+      "developer": "开发者：",
+      "empty": "还没有协作者。",
+      "addedBy": "{{name}} 添加 · {{time}}",
+      "remove": "移除",
+      "leave": "退出",
+      "removeTitle": "移除 {{name}}？",
+      "removeHelp": "仅撤销其协作者权限。若对方是管理员，仍可作为管理员继续管理。",
+      "add": "添加",
+      "addHelp": "搜索要添加为协作者的成员（最多 20 人）。",
+      "search": "搜索成员",
+      "addNamed": "将 {{name}} 添加为协作者",
+      "noMatch": "没有符合的成员。"
     }
   },
   "e2ee": {

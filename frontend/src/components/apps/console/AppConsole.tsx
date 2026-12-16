@@ -17,6 +17,7 @@ import {
   type AppDraft,
   type ConsoleSection,
   type EventCatalog,
+  appAccess,
   dirtySections,
   draftFromDetail,
   isDirty,
@@ -37,6 +38,7 @@ import {
   DeliveriesSection,
   HistorySection,
   InstallSection,
+  CollaboratorsSection,
   WebhooksSection,
 } from "./OperationSections";
 
@@ -49,6 +51,8 @@ export type SectionProps = {
   catalog: EventCatalog | null;
   client: ApiClient;
   isAdmin: boolean;
+  /** Deleting the app and changing its collaborators: the developer and administrators only. */
+  canAdminister: boolean;
   /** Reloads the detail after a server action, keeping unsaved edits. */
   refresh: () => void;
   /**
@@ -246,10 +250,13 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
   }
 
   // The server decides; the cached admin flag can be stale right after a promotion.
-  const canManage = detail.can_manage ?? (detail.owner_id === currentUserId || isAdmin);
+  const { canManage, canAdminister } = appAccess(detail, currentUserId, isAdmin);
   // Zoo manages a standard app's configuration; administrators only approve, issue tokens and disable it.
   const standard = Boolean(detail.system_key);
-  const sections = visibleSections(draft.manifest);
+  // Standard apps are managed by Zoo and have no collaborators.
+  const sections = visibleSections(draft.manifest).filter(
+    (item) => !(standard && item === "collaborators"),
+  );
   const current = sections.includes(section) ? section : "basic";
   const readOnlySection = standard && STANDARD_READ_ONLY.has(current);
   const dirty = !standard && isDirty(saved, draft);
@@ -262,6 +269,7 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     catalog,
     client,
     isAdmin,
+    canAdminister,
     refresh: () => {
       reloadDetail(true);
     },
@@ -480,6 +488,8 @@ function SectionBody({ section, ...props }: SectionProps & { section: ConsoleSec
       return <HomeSection {...props} />;
     case "install":
       return <InstallSection {...props} />;
+    case "collaborators":
+      return <CollaboratorsSection {...props} />;
     case "deliveries":
       return <DeliveriesSection {...props} />;
     case "history":

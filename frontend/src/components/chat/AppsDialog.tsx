@@ -23,6 +23,7 @@ import { AppBlocks } from "./AppBlocks";
 import { AppAvatar } from "./AppIdentity";
 import { AppEncryptedChannelConsent } from "./AppEncryptedChannelConsent";
 import { apiPath } from "../../lib/api/path";
+import { type AppRole, appAccess } from "../apps/console/model";
 
 type Manifest = {
   scopes?: string[];
@@ -44,6 +45,7 @@ type App = {
   owner_id: string;
   /** Decided by the server; older servers omit it. */
   can_manage?: boolean;
+  role?: AppRole | null;
   revision: number;
   status: "draft" | "pending" | "installed" | "disabled";
   manifest: Manifest;
@@ -123,7 +125,7 @@ function UserAppsDialog({
   const targetChannel = channels.find((channel) => channel.id === targetChannelId);
   const encryptedTarget = Boolean(targetChannel?.encrypted);
   const app = apps.find((a) => a.id === selected);
-  const canManage = app && (app.can_manage ?? (app.owner_id === currentUserId || isAdmin));
+  const canManage = app && appAccess(app, currentUserId, isAdmin).canManage;
   const visibleApps = apps
     .filter((candidate) => {
       if (
