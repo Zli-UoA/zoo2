@@ -224,7 +224,8 @@ struct ConversationView: View {
             threadStore?.requestReload()
         }
         .onChange(of: latestThreadReplyAt) { old, new in
-            guard old != nil, new != old, scenePhase == .active, !showingThreadDetails else { return }
+            // 最初の履歴の到着（読み込み中に最新の返信が nil から変わる）は取得済みなので省く。読み込み完了後の最初の返信は読み直す。
+            guard new != nil, new != old, old != nil || !store.loading, scenePhase == .active, !showingThreadDetails else { return }
             threadStore?.requestReload()
         }
         .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
