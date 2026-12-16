@@ -975,6 +975,10 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自分）",
+    "selfNotes": "自分（メモ）",
+    "selfOpenError": "自分との DM を開けませんでした。もう一度お試しください。",
+    "selfNotesHint": "自分だけが見られるメモ用の DM",
     "title": "ダイレクトメッセージ",
     "createTitle": "新しいダイレクトメッセージ",
     "createDescription": "ユーザーを選んで会話を始めます。1人なら1対1、複数ならグループになります。",

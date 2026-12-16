@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { PlusIcon, UsersIcon } from "lucide-react";
+import { cn } from "cn";
 import { useMemo } from "react";
 
 import type { ChannelRow, ChannelUserRow, UserRow } from "../../lib/electric/types";
@@ -7,9 +8,12 @@ import { useLocale } from "../i18n/LocaleProvider";
 import { Button } from "../ui/button";
 import { CollapsibleSection } from "../ui/collapsible-section";
 import { Skeleton } from "../ui/skeleton";
+import { sidebarItemClassName } from "../ui/sidebar-row-styles";
+import { AppAvatar } from "./AppIdentity";
 import { ChannelPinMenu } from "./ChannelPinMenu";
-import { buildDmLabels, parseOneToOneDmIds } from "./dm";
+import { buildDmLabels, isSelfDm, parseOneToOneDmIds } from "./dm";
 import { DmListItem } from "./DmListItem";
+import { userLabel } from "./memberCandidates";
 
 const SKELETON_ROWS = [0, 1, 2];
 
@@ -25,6 +29,9 @@ export function DmSection({
   unreadChannelIds,
   onCreate,
   onOpen,
+  onOpenSelf,
+  selfPending = false,
+  selfFailed = false,
   onReload,
   className,
 }: {
@@ -39,6 +46,10 @@ export function DmSection({
   unreadChannelIds: ReadonlySet<string>;
   onCreate: () => void;
   onOpen: () => void;
+  /** まだ作っていない自分自身との DM（メモ用）を作って開く。省くと常設の行は出さない。 */
+  onOpenSelf?: () => void;
+  selfPending?: boolean;
+  selfFailed?: boolean;
   onReload: () => void;
   className?: string;
 }) {
@@ -57,6 +68,18 @@ export function DmSection({
       }),
     [channels, currentUserId, locale, memberships, t, users],
   );
+
+  const me = users.find((user) => user.id === currentUserId);
+  // 自分自身との平文の DM を持っていなければ、作成用の行を常に出す（開くか最初の投稿で作る）。
+  const showSelfRow =
+    onOpenSelf !== undefined &&
+    !loading &&
+    !error &&
+    !usersError &&
+    currentUserId !== null &&
+    !channels.some(
+      (channel) => !channel.encrypted && isSelfDm(channel.channel_name, currentUserId),
+    );
 
   return (
     <CollapsibleSection
@@ -90,37 +113,64 @@ export function DmSection({
               {t("dms.reload")}
             </Button>
           </div>
-        ) : channels.length === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-2 py-2">
-            <p className="text-sm text-muted-foreground">{t("dms.empty")}</p>
-          </div>
         ) : (
-          channels.map((channel) => {
-            const ids = parseOneToOneDmIds(channel.channel_name);
-            const peerId =
-              currentUserId && ids?.includes(currentUserId)
-                ? ids.find((id) => id !== currentUserId)
-                : undefined;
-            const peer = users.find((user) => user.id === peerId);
-            return (
-              <DmListItem
-                key={channel.id}
-                channel={channel}
-                label={labels.get(channel.id) ?? t("dms.untitled")}
-                avatarUrl={peer?.avatar_url}
-                active={activeChannelId === channel.id}
-                unread={unreadChannelIds.has(channel.id)}
-                onOpen={onOpen}
-                actions={
-                  <ChannelPinMenu
-                    channelId={channel.id}
-                    itemLabel={labels.get(channel.id) ?? t("dms.untitled")}
-                    isDm
-                  />
-                }
-              />
-            );
-          })
+          <>
+            {showSelfRow ? (
+              <button
+                type="button"
+                className={cn(sidebarItemClassName(false, false), "w-full text-left")}
+                title={t("dms.selfNotesHint")}
+                disabled={selfPending}
+                onClick={onOpenSelf}
+              >
+                <AppAvatar
+                  label={me ? userLabel(me) : t("dms.selfNotes")}
+                  src={me?.avatar_url}
+                  size="sm"
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {me ? t("dms.selfName", { name: userLabel(me) }) : t("dms.selfNotes")}
+                </span>
+              </button>
+            ) : null}
+            {selfFailed ? (
+              <p role="alert" className="px-2 py-1 text-xs text-destructive">
+                {t("dms.selfOpenError")}
+              </p>
+            ) : null}
+            {channels.length === 0 && !showSelfRow ? (
+              <div className="flex flex-col items-start gap-2 px-2 py-2">
+                <p className="text-sm text-muted-foreground">{t("dms.empty")}</p>
+              </div>
+            ) : null}
+            {channels.map((channel) => {
+              const ids = parseOneToOneDmIds(channel.channel_name);
+              const peerId =
+                currentUserId && ids?.includes(currentUserId)
+                  ? (ids.find((id) => id !== currentUserId) ?? currentUserId)
+                  : undefined;
+              const peer = users.find((user) => user.id === peerId);
+              return (
+                <DmListItem
+                  key={channel.id}
+                  channel={channel}
+                  label={labels.get(channel.id) ?? t("dms.untitled")}
+                  avatarUrl={peer?.avatar_url}
+                  active={activeChannelId === channel.id}
+                  unread={unreadChannelIds.has(channel.id)}
+                  onOpen={onOpen}
+                  actions={
+                    <ChannelPinMenu
+                      channelId={channel.id}
+                      itemLabel={labels.get(channel.id) ?? t("dms.untitled")}
+                      isDm
+                    />
+                  }
+                />
+              );
+            })}
+          </>
         )}
       </div>
     </CollapsibleSection>

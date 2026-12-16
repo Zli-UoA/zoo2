@@ -975,6 +975,10 @@
     }
   },
   "dms": {
+    "selfName": "{{name}} (자신)",
+    "selfNotes": "자신 (메모)",
+    "selfOpenError": "자신과의 직접통보문을 열지 못했습니다. 다시 시도하십시오.",
+    "selfNotesHint": "자신만 보는 직접통보문",
     "title": "직접통보문",
     "createTitle": "새 직접통보문",
     "createDescription": "사용자를 선택하여 대화를 시작합니다. 1명이면 1대1, 여러명이면 모임이 됩니다.",

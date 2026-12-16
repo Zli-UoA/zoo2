@@ -975,6 +975,10 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自己）",
+    "selfNotes": "自己（備忘）",
+    "selfOpenError": "開唔到同自己嘅私訊，請再試一次。",
+    "selfNotesHint": "淨係你自己睇到嘅私訊",
     "title": "私訊",
     "createTitle": "新開私訊",
     "createDescription": "揀用戶開始傾偈。揀一個就係一對一，揀多個就係群組。",

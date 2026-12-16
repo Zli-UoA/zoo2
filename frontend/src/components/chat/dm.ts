@@ -15,6 +15,15 @@ export function isGroupDm(channelName: string): boolean {
   return channelName.startsWith(GROUP_DM_PREFIX);
 }
 
+/** 自分自身との DM（メモ用）。名前は `dm:<自分>:<自分>`（暗号化は `edm:`）。docs/self-dm.md */
+export function isSelfDm(channelName: string, currentUserId: string | null): boolean {
+  if (!currentUserId) {
+    return false;
+  }
+  const ids = parseOneToOneDmIds(channelName);
+  return ids !== null && ids[0] === currentUserId && ids[1] === currentUserId;
+}
+
 export function parseOneToOneDmIds(channelName: string): [string, string] | null {
   if (isGroupDm(channelName)) {
     return null;
@@ -40,6 +49,8 @@ export interface DmDisplayNameInput {
 export interface DmDisplayName {
   names: string[];
   remaining: number;
+  /** 自分自身との DM。`names` は自分の名前 1 つ（または空）で、表示では「（自分）」を付ける。 */
+  self?: boolean;
 }
 
 export function resolveDmDisplayName({
@@ -54,6 +65,10 @@ export function resolveDmDisplayName({
   const labels = new Map(users.map((user) => [user.id, userLabel(user)]));
   for (const user of embeddedUsers) {
     labels.set(user.id, userLabel(user));
+  }
+  if (isSelfDm(channelName, currentUserId)) {
+    const label = currentUserId ? labels.get(currentUserId) : undefined;
+    return { names: label ? [label] : [], remaining: 0, self: true };
   }
   const oneToOneIds = parseOneToOneDmIds(channelName);
   const participantIds = oneToOneIds ?? members.map((member) => member.user_id);
@@ -74,6 +89,9 @@ export function resolveDmDisplayName({
 
 /** Shared label for the sidebar, conversation header and notifications. */
 export function formatDmDisplayName(resolved: DmDisplayName, t: TFunction): string {
+  if (resolved.self) {
+    return resolved.names[0] ? t("dms.selfName", { name: resolved.names[0] }) : t("dms.selfNotes");
+  }
   const names = resolved.names.join(", ") || t("dms.untitled");
   return resolved.remaining > 0
     ? `${names} ${t("dms.moreNames", { count: resolved.remaining })}`
@@ -116,10 +134,14 @@ export function filterDmCandidates<T extends DmCandidateUser>({
   encrypted = false,
 }: DmCandidateFilter<T>): T[] {
   const selected = new Set(selectedIds);
+  // 自分自身（メモ用の DM）は、ほかの人と組み合わせられない。自分を選んだら、ほかの候補は出さない。
+  if (currentUserId !== null && selected.has(currentUserId)) {
+    return [];
+  }
   const needle = query.trim().toLowerCase();
   return users
     .filter((user) => canStartDmWith(user, encrypted))
-    .filter((user) => user.id !== currentUserId && !selected.has(user.id))
+    .filter((user) => !selected.has(user.id) && (user.id !== currentUserId || selected.size === 0))
     .filter((user) => {
       if (!needle) {
         return true;

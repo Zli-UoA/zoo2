@@ -36,6 +36,7 @@ import { filterJoinedChannels } from "./channelSearch";
 import { CreateChannelDialog } from "./CreateChannelDialog";
 import { CreateDmDialog } from "./CreateDmDialog";
 import { DmSection } from "./DmSection";
+import { useOpenSelfDm } from "./useOpenSelfDm";
 import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { PinnedSection } from "./PinnedSection";
@@ -110,6 +111,7 @@ export function ChannelSidebar({
   // 行コンポーネントの memo が効くよう、最新の `showChat` を参照する安定した関数にする。
   const showChatRef = useRef(shell.showChat);
   showChatRef.current = shell.showChat;
+  const selfDm = useOpenSelfDm();
   const handleOpen = useCallback(() => showChatRef.current(), []);
 
   // 一覧の各チャンネルについて現在ユーザーの参加状態を出す。`channel_user` の
@@ -486,6 +488,9 @@ export function ChannelSidebar({
           unreadChannelIds={unreadChannelIds}
           onCreate={() => setDmOpen(true)}
           onOpen={handleOpen}
+          onOpenSelf={selfDm.open}
+          selfPending={selfDm.pending}
+          selfFailed={selfDm.failed}
           onReload={() => window.location.reload()}
         />
       </ScrollArea>

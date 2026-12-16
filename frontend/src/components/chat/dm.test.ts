@@ -6,7 +6,9 @@ import {
   DM_MAX_TARGETS,
   canStartDmWith,
   filterDmCandidates,
+  formatDmDisplayName,
   isGroupDm,
+  isSelfDm,
   parseOneToOneDmIds,
   resolveDmDisplayName,
   waitForDmAvailability,
@@ -27,6 +29,32 @@ const users: DmUser[] = [
 function members(...ids: string[]) {
   return ids.map((user_id) => ({ user_id }));
 }
+
+describe("self DM", () => {
+  const t = ((key: string, options?: { name?: string }) =>
+    options?.name ? `${key}:${options.name}` : key) as never;
+
+  it("recognizes the self DM names, plain and encrypted", () => {
+    expect(isSelfDm("dm:u1:u1", "u1")).toBe(true);
+    expect(isSelfDm("edm:u1:u1", "u1")).toBe(true);
+    expect(isSelfDm("dm:u1:u2", "u1")).toBe(false);
+    expect(isSelfDm("dm:u2:u2", "u1")).toBe(false);
+    expect(isSelfDm("dm:u1:u1", null)).toBe(false);
+  });
+
+  it("labels it with the current user's name marked as yourself", () => {
+    const resolved = resolveDmDisplayName({
+      channelName: "dm:u1:u1",
+      members: members("u1"),
+      users,
+      currentUserId: "u1",
+      locale: "en",
+    });
+    expect(resolved).toEqual({ names: ["Alice"], remaining: 0, self: true });
+    expect(formatDmDisplayName(resolved, t)).toBe("dms.selfName:Alice");
+    expect(formatDmDisplayName({ names: [], remaining: 0, self: true }, t)).toBe("dms.selfNotes");
+  });
+});
 
 describe("DM channel names", () => {
   it("recognizes group and 1:1 channel names", () => {
@@ -102,7 +130,17 @@ describe("DM channel names", () => {
 });
 
 describe("DM candidate filtering", () => {
-  it("excludes the current user and already selected users", () => {
+  it("offers the current user only as the sole recipient", () => {
+    const ids = (selectedIds: string[]) =>
+      filterDmCandidates({ users, currentUserId: "u1", selectedIds, query: "" }).map(
+        (user) => user.id,
+      );
+    expect(ids([])).toEqual(["u1", "u2", "u3", "u4"]);
+    expect(ids(["u1"])).toEqual([]);
+    expect(ids(["u2"])).not.toContain("u1");
+  });
+
+  it("excludes the current user once someone else is selected, and already selected users", () => {
     expect(
       filterDmCandidates({
         users,

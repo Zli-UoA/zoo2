@@ -292,7 +292,8 @@ export function CreateDmDialog({
             {selectedUsers.length > 0 ? (
               <ul className="flex flex-wrap gap-1.5" aria-label={t("dms.selected")}>
                 {selectedUsers.map(({ id, user }) => {
-                  const label = user ? userLabel(user) : id;
+                  const base = user ? userLabel(user) : id;
+                  const label = id === currentUserId ? t("dms.selfName", { name: base }) : base;
                   return (
                     <li key={id}>
                       <button
@@ -348,7 +349,10 @@ export function CreateDmDialog({
               <ScrollArea className="h-full">
                 <ul id={listId} role="listbox" aria-label={t("dms.candidates")} className="pr-2">
                   {candidates.map((user, index) => {
-                    const label = userLabel(user);
+                    const label =
+                      user.id === currentUserId
+                        ? t("dms.selfName", { name: userLabel(user) })
+                        : userLabel(user);
                     const active = index === resolvedIndex;
                     return (
                       <li
@@ -366,7 +370,7 @@ export function CreateDmDialog({
                       >
                         <AppAvatar label={label} src={user?.avatar_url} size="sm" aria-hidden />
                         <span className="min-w-0 flex-1 truncate">{label}</span>
-                        {label !== user.user_name ? (
+                        {userLabel(user) !== user.user_name ? (
                           <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">
                             @{user.user_name}
                           </span>

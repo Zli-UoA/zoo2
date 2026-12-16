@@ -975,6 +975,10 @@
     }
   },
   "dms": {
+    "selfName": "{{name}} (나)",
+    "selfNotes": "나 (메모)",
+    "selfOpenError": "나와의 대화를 열 수 없습니다. 다시 시도해 주세요.",
+    "selfNotesHint": "나만 볼 수 있는 대화",
     "title": "다이렉트 메시지",
     "createTitle": "새 다이렉트 메시지",
     "createDescription": "사용자를 선택하여 대화를 시작합니다. 한 명이면 1:1, 여러 명이면 그룹이 됩니다.",

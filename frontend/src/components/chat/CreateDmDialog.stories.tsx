@@ -31,6 +31,18 @@ export const Selected: Story = {
     );
   }),
 };
+/** 自分（メモ）は単独でだけ選べる。選ぶとほかの候補は出ない。 */
+export const SelfNotes: Story = {
+  play: playForImplementation(async () => {
+    const search = await screen.findByRole("combobox");
+    await userEvent.type(search, "Alice");
+    await userEvent.click(await screen.findByRole("option", { name: /Alice（自分）/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Alice.*削除|Alice.*外す/ })).toBeVisible(),
+    );
+    await expect(screen.queryByRole("option")).not.toBeInTheDocument();
+  }),
+};
 export const SearchEmpty: Story = {
   play: playForImplementation(async () => {
     await userEvent.type(await screen.findByRole("combobox"), "no-such-user");
