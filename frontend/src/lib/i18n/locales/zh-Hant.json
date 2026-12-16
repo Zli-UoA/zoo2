@@ -1411,6 +1411,7 @@
     "title": "App 管理",
     "back": "返回 App 管理清單",
     "loadError": "無法載入 App 資訊。",
+    "accessLost": "你已無權管理此 App。",
     "revision": "修訂版 {{revision}}",
     "readOnly": "只有開發者與管理員可以變更此 App 的設定。",
     "sections": "設定項目",
@@ -1717,6 +1718,7 @@
     "encryptDm": "端對端加密",
     "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。無法加入機器人（App）。",
     "undecryptable": {
+      "unlockLink": "開啟加密設定",
       "keyMissing": "解密此訊息的金鑰尚未送達。",
       "locked": "在此裝置上解鎖加密後即可讀取此訊息。",
       "staleEpoch": "此訊息是為先前的成員加密的，無法讀取。",

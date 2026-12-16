@@ -1411,6 +1411,7 @@
     "title": "App management",
     "back": "Back to app management",
     "loadError": "Could not load the app.",
+    "accessLost": "You no longer have access to manage this app.",
     "revision": "Revision {{revision}}",
     "readOnly": "Only the developer and administrators can change this app's settings.",
     "sections": "Settings",
@@ -1717,6 +1718,7 @@
     "encryptDm": "Encrypt end-to-end",
     "encryptDmHelp": "Only participants' verified devices can read messages. Encryption can't be turned off later. Bots (apps) can't be added.",
     "undecryptable": {
+      "unlockLink": "Open encryption settings",
       "keyMissing": "Waiting for the key to decrypt this message.",
       "locked": "Unlock encryption on this device to read this message.",
       "staleEpoch": "This message was encrypted for an earlier member list and can't be read.",

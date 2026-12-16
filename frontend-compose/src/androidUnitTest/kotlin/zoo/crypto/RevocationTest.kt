@@ -605,6 +605,38 @@ class RevocationTest {
     }
 
     @Test
+    fun invalidBackupNextCursorStopsTheMigrationWithoutDeletingTheOldVersion() = runBlocking<Unit> {
+        val pages =
+            listOf<(String?) -> JsonObject>(
+                { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())) } },
+                { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", JsonPrimitive(1)) } },
+                { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", buildJsonObject {}) } },
+                { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", JsonPrimitive("loop")) } },
+            )
+        for (page in pages) {
+            RevocationWorld().use { world ->
+                val server = world.server
+                val (first, recoveryKey) = world.setUp()
+                first.revocation.openSecretStorage(UnlockMethod.Recovery(recoveryKey))
+                first.revocation.begin(RevocationScope.DEVICE_ONLY, emptyList())
+                val broken = object : E2eeRevocationApi by server {
+                    override suspend fun backupKeys(version: String, after: String?): JsonObject = page(after)
+                }
+                val revocation = E2eeRevocation(broken, ALICE, store = { first.store })
+                try {
+                    revocation.openSecretStorage(UnlockMethod.Recovery(recoveryKey))
+                    first.revocation.dispose()
+                    assertIs<RevocationResume.Resumed>(revocation.resume())
+                    assertFailsWith<BackupPageException> { revocation.continueRevocation(token) }
+                    assertEquals(listOf("1", "2"), server.liveVersions())
+                } finally {
+                    revocation.dispose()
+                }
+            }
+        }
+    }
+
+    @Test
     fun fullRevocationNeedsANewRecoveryKey() = runBlocking<Unit> {
         val (first, recoveryKey) = world.setUp()
         first.revocation.openSecretStorage(UnlockMethod.Recovery(recoveryKey))

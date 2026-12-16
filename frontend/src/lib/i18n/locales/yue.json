@@ -1411,6 +1411,7 @@
     "title": "App 管理",
     "back": "返去 App 管理清單",
     "loadError": "載入唔到 App 資料。",
+    "accessLost": "你已經冇權限管理呢個 App。",
     "revision": "修訂版 {{revision}}",
     "readOnly": "只有開發者同管理員可以改呢個 App 嘅設定。",
     "sections": "設定項目",
@@ -1717,6 +1718,7 @@
     "encryptDm": "端對端加密",
     "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。加密之後唔可以取消。唔可以加入機械人（App）。",
     "undecryptable": {
+      "unlockLink": "開啟加密設定",
       "keyMissing": "解密呢條訊息嘅鑰匙仲未到。",
       "locked": "喺呢部裝置解鎖加密之後就睇到呢條訊息。",
       "staleEpoch": "呢條訊息係為之前嘅成員加密嘅，睇唔到。",

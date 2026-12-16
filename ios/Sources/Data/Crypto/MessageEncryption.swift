@@ -7,6 +7,8 @@ enum E2eeText {
     static let locked = "この端末で暗号化を解錠すると、このメッセージを読めます。"
     /// 復号や照合に失敗した行。本文はないが、「表示しない」とは言わず、注意として知らせる（アイコンと文だけ）。
     static let invalid = "このメッセージは検証に失敗しました。"
+    /// 暗号ストアを読み出せなかった行。メッセージの検証失敗ではないので、時間を置いて開き直すと読めることがある。
+    static let storeUnreadable = "この端末の暗号ストアを読み出せませんでした。しばらくしてからもう一度開いてください。"
     static let senderUnverified = "未検証の送信者"
     static let senderUnauthenticated = "送信者を確かめられません"
     static let revisionStale = "サーバーが古い版を返しました。最新の版を表示しています"
@@ -142,6 +144,8 @@ final class MessageEncryption {
         }
     }
 
+    /// 使えていた暗号ストアを開き直している途中か。`store()` が `nil` でも、解錠ではなく再試行を案内する。
+    private let isReopeningStore: () -> Bool
     private var outbound: [String: SendingSession] = [:]
     private var deliveryFailures: [String: (owner: CryptoStore, senderKey: String, users: Set<String>)] = [:]
     private var latestEpochs: [String: UInt64] = [:]
@@ -150,8 +154,10 @@ final class MessageEncryption {
     init(store: @escaping () -> CryptoStore?, api: any E2eeRequesting,
          now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
          makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
-         uploadBackup: @escaping () async -> Void = {}) {
+         uploadBackup: @escaping () async -> Void = {},
+         isReopeningStore: @escaping () -> Bool = { false }) {
         self.store = store
+        self.isReopeningStore = isReopeningStore
         self.api = api
         self.now = now
         self.makeID = makeID
@@ -517,7 +523,9 @@ final class MessageEncryption {
 
     /// 暗号化チャンネルのメッセージを復号する。復号できないときは、理由を `notice` に入れる。
     func decrypt(_ row: EncryptedRow) -> DecryptedBody {
-        guard let store = store() else { return DecryptedBody(notice: E2eeText.locked) }
+        guard let store = store() else {
+            return DecryptedBody(notice: isReopeningStore() ? E2eeText.storeUnreadable : E2eeText.locked)
+        }
         do {
             let decrypted = try store.decrypt(EncryptedMessage(channelId: row.channelID, messageId: row.id, parentId: row.parentID,
                                                                userId: row.userID, messageKind: row.kind, epoch: row.epoch,
@@ -532,6 +540,9 @@ final class MessageEncryption {
             }
         } catch ZooCryptoError.MissingRoomKey {
             return DecryptedBody(notice: E2eeText.keyMissing)
+        } catch E2eeStoreError.closed, E2eeStoreError.unreadable {
+            // ストアを使えない・読み出せない失敗を、メッセージの検証失敗と見せない。再試行できる。
+            return DecryptedBody(notice: E2eeText.storeUnreadable)
         } catch {
             return DecryptedBody(notice: E2eeText.invalid)
         }

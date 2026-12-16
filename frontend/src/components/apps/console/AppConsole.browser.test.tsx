@@ -129,7 +129,7 @@ beforeEach(async () => {
   api.delete.mockReset().mockResolvedValue({ data: {} });
 });
 function open(section: ConsoleSection) {
-  render(
+  return render(
     <LocaleProvider>
       <AppConsole appId="echo" section={section} />
     </LocaleProvider>,
@@ -797,6 +797,52 @@ describe("App console", () => {
     await userEvent.click(screen.getByRole("button", { name: "無効化" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("リマインダーなど");
+  });
+
+  it("opens the management screen from the server's can_manage even when the cached admin flag is stale", async () => {
+    api.admin = false;
+    current = { ...current, owner_id: "someone-else", can_manage: true };
+    open("basic");
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
+    expect(screen.queryByText("この App は閲覧のみです")).toBeNull();
+  });
+
+  it("fetches the detail again when the administrator flag changes", async () => {
+    api.admin = false;
+    current = { ...current, owner_id: "someone-else", can_manage: false };
+    const view = open("basic");
+    await screen.findByText(/開発者と管理者だけ/);
+    const calls = () => api.get.mock.calls.filter(([path]) => path === "/api/apps/echo").length;
+    const before = calls();
+    api.admin = true;
+    current = { ...current, can_manage: true };
+    view.rerender(
+      <LocaleProvider>
+        <AppConsole appId="echo" section="basic" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
+  });
+
+  it("leaves the editor when a reload after a permission change is refused", async () => {
+    api.admin = true;
+    current = { ...current, owner_id: "someone-else", can_manage: true, status: "draft" };
+    const view = open("basic");
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
+    api.get.mockImplementation((path: string) =>
+      path === "/api/apps/echo"
+        ? Promise.reject(new ApiError(403, "forbidden"))
+        : Promise.resolve([]),
+    );
+    api.admin = false;
+    view.rerender(
+      <LocaleProvider>
+        <AppConsole appId="echo" section="basic" />
+      </LocaleProvider>,
+    );
+    expect(await screen.findByText("この App を管理する権限がなくなりました。")).toBeVisible();
+    expect(screen.queryByDisplayValue("Echo")).toBeNull();
   });
 
   it("does not let anyone edit a standard app's configuration", async () => {
