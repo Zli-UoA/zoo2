@@ -19,7 +19,7 @@ struct ConversationDirectory: View {
         let title = "\(me.name)（自分）"
         guard search.isEmpty || title.localizedStandardContains(search) else { return false }
         return !workspace.channels.contains {
-            $0.isSelfDM(userID: me.id) && $0.encrypted != true && $0.archive_at == nil && workspace.joinedChannelIDs.contains($0.id)
+            $0.isSelfDM(userID: me.id) && $0.archive_at == nil && workspace.joinedChannelIDs.contains($0.id)
         }
     }
 

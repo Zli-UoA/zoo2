@@ -85,6 +85,8 @@ final class PreviewChatClient: ChatClient {
         Channel(id: "55555555-5555-4555-8555-555555555555", channel_name: "開発", description: "ものづくりの相談はこちら。", is_private: false, is_dm: false),
         Channel(id: "77777777-7777-4777-8777-777777777777", channel_name: "暗号化", description: "暗号化された会話", is_private: true, is_dm: false, encrypted: true)
     ]
+    /// 退出済みの 1 対 1 DM。一覧には出さないが、同じ相手との再開時に元の ID と暗号化状態を復元する。
+    private var leftOneToOneDMs: [Channel] = []
     private var allMessages: [Message] = []
     private var readNotices: Set<String> = []
     private var inboxRefreshCount = 0
@@ -830,6 +832,10 @@ final class PreviewChatClient: ChatClient {
         if let channel = allChannels.first(where: { $0.id == id }), !channel.is_private && !channel.is_dm {
             unjoinedPublicIDs.insert(id)
         } else {
+            if let dm = allChannels.first(where: { $0.id == id && $0.is_dm && !$0.isGroupDM }) {
+                leftOneToOneDMs.removeAll { $0.id == dm.id }
+                leftOneToOneDMs.append(dm)
+            }
             allChannels.removeAll { $0.id == id }
         }
         memberOverrides[id]?.removeAll { $0.user_id == currentUser.id }
@@ -874,15 +880,60 @@ final class PreviewChatClient: ChatClient {
         }
     }
 
+    private func ensureMemberships(for channelID: String, participants: [String]) {
+        for uid in participants where !memberships.contains(where: { $0.channel_id == channelID && $0.user_id == uid }) {
+            memberships.append(ChannelMembership(channel_id: channelID, user_id: uid))
+        }
+    }
+
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {
         let id = UUID().uuidString.lowercased()
-        let prefix = encrypted ? "edm" : "dm"
-        let name = userIDs.count == 1 ? "\(prefix):\(currentUser.id):\(userIDs[0])" : "dm:group:\(id)"
-        if let channel = allChannels.first(where: { $0.channel_name == name }) {
-            // 暗号化を求めたのに、すでにある DM が平文なら、本番と同じく格下げとして拒む。
-            if encrypted, channel.encrypted != true { throw MessageEncryptionError.downgraded }
+        if userIDs.count == 1 {
+            let pair = [currentUser.id, userIDs[0]].sorted()
+            let plainName = "dm:\(pair[0]):\(pair[1])"
+            let encryptedName = "edm:\(pair[0]):\(pair[1])"
+            let participants = Array(Set([currentUser.id, userIDs[0]])).sorted()
+            if let channel = allChannels.first(where: { $0.channel_name == encryptedName }) {
+                if channel.encrypted != true { throw MessageEncryptionError.downgraded }
+                ensureMemberships(for: channel.id, participants: participants)
+                return channel
+            }
+            if let leftIndex = leftOneToOneDMs.firstIndex(where: { $0.channel_name == encryptedName }) {
+                let restored = leftOneToOneDMs.remove(at: leftIndex)
+                if restored.encrypted != true { throw MessageEncryptionError.downgraded }
+                allChannels.append(restored)
+                ensureMemberships(for: restored.id, participants: participants)
+                return restored
+            }
+            if let index = allChannels.firstIndex(where: { $0.channel_name == plainName }) {
+                if encrypted {
+                    var converted = allChannels[index]
+                    converted.channel_name = encryptedName
+                    converted.encrypted = true
+                    allChannels[index] = converted
+                    ensureMemberships(for: converted.id, participants: participants)
+                    return converted
+                }
+                ensureMemberships(for: allChannels[index].id, participants: participants)
+                return allChannels[index]
+            }
+            if let leftIndex = leftOneToOneDMs.firstIndex(where: { $0.channel_name == plainName }) {
+                var restored = leftOneToOneDMs.remove(at: leftIndex)
+                if encrypted {
+                    restored.channel_name = encryptedName
+                    restored.encrypted = true
+                }
+                allChannels.append(restored)
+                ensureMemberships(for: restored.id, participants: participants)
+                return restored
+            }
+            let name = encrypted ? encryptedName : plainName
+            let channel = Channel(id: id, channel_name: name, is_private: true, is_dm: true, encrypted: encrypted ? true : nil)
+            ensureMemberships(for: id, participants: participants)
+            allChannels.append(channel)
             return channel
         }
+        let name = "dm:group:\(id)"
         let channel = Channel(id: id, channel_name: name, is_private: true, is_dm: true, encrypted: encrypted ? true : nil)
         memberships += Array(Set([currentUser.id] + userIDs)).sorted().map { ChannelMembership(channel_id: id, user_id: $0) }
         allChannels.append(channel)

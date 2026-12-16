@@ -92,6 +92,9 @@ final class WorkspaceStore {
         case "08-settings":
             selectedTab = .profile
             profilePath = [.settings]
+        case "09-encrypt-dm-confirm":
+            selectedTab = .directMessages
+            presentedSheet = .createDirectMessage
         default: preconditionFailure("Unknown capture screen: \(screen)")
         }
     }
@@ -1012,12 +1015,25 @@ final class WorkspaceStore {
         }
     }
 
+    /// 画面遷移を行わずに、サーバーから受け取ったチャンネルの暗号化状態と既存 `ConversationStore` を即時反映する。
+    /// ショートカットの送信・下書きが暗号化 DM を検知して早期終了する場合も、開いている平文会話からの送信を防ぐ。
+    @discardableResult
+    func syncObservedChannel(_ channel: Channel) -> Channel {
+        let index = channels.firstIndex(where: { $0.id == channel.id })
+        let checked = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
+        if let index {
+            channels[index] = checked
+        }
+        conversations[checked.id]?.update(checked)
+        return checked
+    }
+
     func addAndOpen(_ channel: Channel, joined: Bool = true, members: [String]? = nil) {
         guard active else { return }
         destinationGeneration = UUID()
         channelGeneration = UUID()
         let index = channels.firstIndex(where: { $0.id == channel.id })
-        var channel = channel.retainingPostingPolicy(from: index.map { channels[$0] })
+        var channel = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
         // POST /api/dms は投稿ポリシーを返さない。DM では既定の members から変更できない。
         if joined, channel.is_dm, channel.posting_policy == nil { channel.posting_policy = "members" }
         if let index {
@@ -1025,6 +1041,7 @@ final class WorkspaceStore {
         } else {
             channels.append(channel)
         }
+        conversations[channel.id]?.update(channel)
         if joined { joinedChannelIDs.insert(channel.id) }
         if let members { groupMembers[channel.id] = members }
         selectedTab = channel.is_dm ? .directMessages : .channels
