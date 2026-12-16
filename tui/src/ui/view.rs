@@ -14,7 +14,7 @@ use ratatui::{
 use super::compose_format::Format;
 use super::{
     app::{
-        App, Focus, Mode, SidebarItem, Target,
+        App, Focus, Mode, SELF_DM_LABEL, SidebarItem, Target,
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
@@ -742,6 +742,20 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                         "  スレッドをさらに表示"
                     },
                 ));
+            }
+            if matches!(item, SidebarItem::SelfDm) {
+                let style = if matches
+                    .as_ref()
+                    .is_some_and(|matches| !matches.contains(&index))
+                {
+                    DIM.add_modifier(Modifier::DIM)
+                } else {
+                    DIM
+                };
+                return Some(ListItem::new(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(SELF_DM_LABEL, style),
+                ])));
             }
             let (id, pinned) = match item {
                 SidebarItem::Channel(id) => (id, false),
@@ -5077,7 +5091,8 @@ mod tests {
             app.sidebar_items(),
             vec![
                 SidebarItem::Channel("c1".into()),
-                SidebarItem::Channel("c2".into())
+                SidebarItem::Channel("c2".into()),
+                SidebarItem::SelfDm
             ]
         );
         assert!(render(&mut app).contains("Old conversation"));

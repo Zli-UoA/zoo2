@@ -42,6 +42,8 @@ const NOTICE_TTL: Duration = Duration::from_secs(6);
 const EMOJI_CATALOG_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const ENCRYPTED_PLACEHOLDER: &str = "🔒 暗号化されたメッセージ";
 /// `on_tick` の間隔。`ui::run` の interval と合わせる。
+/// まだ作っていない自分自身との DM の、サイドバーでの表示。
+pub const SELF_DM_LABEL: &str = "@自分（メモ）";
 pub const TICK: Duration = Duration::from_millis(500);
 /// 入力中の通知は2秒に1回まで送り、3秒止まったら取り消す。
 const TYPING_SEND_INTERVAL: Duration = Duration::from_secs(2);
@@ -243,6 +245,8 @@ pub enum SidebarItem {
     MoreThreads {
         archived: bool,
     },
+    /// まだ作っていない、自分自身との DM（メモ用）。開くと作る。作った後は通常の DM の行になる。
+    SelfDm,
 }
 
 fn newline_modifier(key: KeyEvent) -> bool {
@@ -1649,6 +1653,19 @@ impl App {
         rows
     }
 
+    /// 自分自身との DM（平文）をまだ持っていないとき、サイドバーに作成用の行を出すか。
+    /// 一覧の同期が終わってから出す（作成済みなのに、同期前に重複して見えないように）。
+    fn needs_self_dm_row(&self) -> bool {
+        let me = self.me.id.as_str();
+        self.store.is_synced(&ShapeId::Channels)
+            && self.store.is_synced(&ShapeId::ChannelUsers)
+            && !self.store.channels().iter().any(|channel| {
+                channel.is_dm
+                    && channel.channel_name == format!("dm:{me}:{me}")
+                    && self.store.is_member(&channel.id, me)
+            })
+    }
+
     pub fn sidebar_items(&self) -> Vec<SidebarItem> {
         let mut items = Vec::new();
         // ピン留めは先頭に出す。アーカイブ中は通常の一覧だけに残す（アンアーカイブで戻る）。
@@ -1671,6 +1688,9 @@ impl App {
         for channel in self.store.channels() {
             items.push(SidebarItem::Channel(channel.id.clone()));
             items.extend(self.thread_rows(&channel.id, false));
+        }
+        if self.needs_self_dm_row() {
+            items.push(SidebarItem::SelfDm);
         }
         for archived in [false, true] {
             if !archived
@@ -2166,6 +2186,7 @@ impl App {
             }
             CreateKind::Dm => {
                 let mut ids = Vec::new();
+                let mut self_requested = false;
                 for name in form.input.split_whitespace() {
                     let name = name.trim_start_matches('@');
                     let found = self
@@ -2174,7 +2195,7 @@ impl App {
                         .find(|user| user.user_name == name)
                         .map(|user| user.id.clone());
                     match found {
-                        Some(id) if id == self.me.id => {}
+                        Some(id) if id == self.me.id => self_requested = true,
                         Some(id) => ids.push(id),
                         None => {
                             self.notify(format!("ユーザーが見つかりません: @{name}"));
@@ -2185,7 +2206,12 @@ impl App {
                 ids.sort();
                 ids.dedup();
                 if ids.is_empty() {
-                    self.notify("相手のユーザー名を入れてください");
+                    // 自分だけを指定したときは、自分自身との DM（メモ用）。
+                    if self_requested {
+                        self.create_self_dm(encrypted);
+                    } else {
+                        self.notify("相手のユーザー名を入れてください");
+                    }
                     return;
                 }
                 tokio::spawn(async move {
@@ -3377,7 +3403,7 @@ impl App {
                 .and_then(|item| match item {
                     SidebarItem::Channel(id) | SidebarItem::Pinned(id) => Some(id.clone()),
                     SidebarItem::Thread { channel_id, .. } => Some(channel_id.clone()),
-                    SidebarItem::MoreThreads { .. } => None,
+                    SidebarItem::MoreThreads { .. } | SidebarItem::SelfDm => None,
                 }),
             _ => self.current.clone(),
         }
@@ -3549,6 +3575,7 @@ impl App {
                         .map(|channel| self.store.channel_label(channel, &self.me.id))
                         .unwrap_or_default(),
                     SidebarItem::MoreThreads { .. } => return false,
+                    SidebarItem::SelfDm => SELF_DM_LABEL.to_string(),
                     SidebarItem::Thread { channel_id, id, .. } => self
                         .thread_content(channel_id, id)
                         .unwrap_or_default()
@@ -3704,9 +3731,27 @@ impl App {
                 archived,
                 self.thread_failed_append[usize::from(archived)].unwrap_or(true),
             ),
+            Some(SidebarItem::SelfDm) => self.create_self_dm(false),
             None => {}
         }
         self.stop_following_link();
+    }
+
+    /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
+    fn create_self_dm(&mut self, encrypted: bool) {
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let ids = vec![self.me.id.clone()];
+        tokio::spawn(async move {
+            let _ = tx.send(match api.create_dm(&ids, encrypted).await {
+                Ok((channel, _)) => AppEvent::Created {
+                    channel_id: channel.id,
+                    requested_encryption: encrypted,
+                    encrypted: channel.encrypted,
+                },
+                Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
+            });
+        });
     }
 
     pub fn open_channel(&mut self, channel_id: String) {
@@ -3969,7 +4014,7 @@ impl App {
                 .and_then(|item| match item {
                     SidebarItem::Channel(id) | SidebarItem::Pinned(id) => Some(id.clone()),
                     SidebarItem::Thread { channel_id, .. } => Some(channel_id.clone()),
-                    SidebarItem::MoreThreads { .. } => None,
+                    SidebarItem::MoreThreads { .. } | SidebarItem::SelfDm => None,
                 }),
             _ => self.current.clone(),
         };
@@ -6391,6 +6436,52 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(sent, "a joined guest should be able to pin the channel");
+    }
+
+    #[tokio::test]
+    async fn self_dm_row_shows_until_the_dm_exists() {
+        let (mut app, _rx) = api_test_app("http://127.0.0.1:1");
+        let sync = |app: &mut App, shape: ShapeId, rows: Vec<(&str, serde_json::Value)>| {
+            app.on_shape(ShapeEvent::Batch(
+                shape,
+                Batch {
+                    changes: rows
+                        .into_iter()
+                        .map(|(key, row)| electric::Change::Upsert {
+                            key: key.into(),
+                            row: row.as_object().unwrap().clone(),
+                        })
+                        .collect(),
+                    up_to_date: true,
+                    ..Default::default()
+                },
+            ));
+        };
+        // 同期の前は出さない（作成済みなのに、重複して見えないように）。
+        assert!(!app.sidebar_items().contains(&SidebarItem::SelfDm));
+        sync(&mut app, ShapeId::Channels, vec![]);
+        sync(&mut app, ShapeId::ChannelUsers, vec![]);
+        assert!(app.sidebar_items().contains(&SidebarItem::SelfDm));
+        // 作成後は、通常の DM の行になる。
+        sync(
+            &mut app,
+            ShapeId::Channels,
+            vec![(
+                "d1",
+                serde_json::json!({"id":"d1","channel_name":"dm:u1:u1","is_private":"t","is_dm":"t"}),
+            )],
+        );
+        sync(
+            &mut app,
+            ShapeId::ChannelUsers,
+            vec![(
+                "cu1",
+                serde_json::json!({"id":"cu1","channel_id":"d1","user_id":"u1"}),
+            )],
+        );
+        let items = app.sidebar_items();
+        assert!(!items.contains(&SidebarItem::SelfDm));
+        assert!(items.contains(&SidebarItem::Channel("d1".into())));
     }
 
     #[tokio::test]
