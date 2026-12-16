@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
+import { defaultVideoSettings, screenConstraints, screenEncoding } from "./video-settings";
 import { encodingFor } from "./media-quality";
 import {
   addVideoTransceivers,
@@ -134,6 +135,21 @@ it(
       await applyVideoEncoding(video.camera.sender, "camera", encodingFor("camera", "paused", 1));
       expect(video.camera.sender.getParameters().encodings[0].active).toBe(false);
       await video.camera.sender.replaceTrack(null);
+
+      // Use one live canvas track in place of an OS picker. The sender can return to auto in place.
+      const share = video.screen.sender;
+      await share.replaceTrack(camera.track);
+      const base = encodingFor("screen", "high", 1);
+      for (const fps of [30, 5, 0]) {
+        const settings = { ...defaultVideoSettings, height: fps ? 720 : 0, fps };
+        await camera.track.applyConstraints(screenConstraints(settings));
+        await applyVideoEncoding(share, "screen", screenEncoding(base, settings, false));
+        const current = share.getParameters().encodings[0];
+        expect(current.maxFramerate).toBe(fps || base.maxFramerate);
+        expect(current.maxBitrate).toBe(fps === 30 ? 3_000_000 : base.maxBitrate);
+        expect(share.track).toBe(camera.track);
+      }
+      await share.replaceTrack(null);
       await new Promise((r) => setTimeout(r, 100));
       expect(renegotiations).toEqual([]);
     } finally {

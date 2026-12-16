@@ -38,7 +38,9 @@ describe("mentions", () => {
       "alice",
       "bob",
     ]);
-    expect(mentionOptions(users, ids, "アリ")).toEqual([{ name: "alice", label: "アリス" }]);
+    expect(mentionOptions(users, ids, "アリ")).toEqual([
+      { name: "alice", label: "アリス", avatar_url: undefined, is_bot: false },
+    ]);
     expect(mentionOptions(users, ids, "BO")[0]?.name).toBe("bob");
   });
   it("leaves deactivated users such as imported Slack placeholders out of the candidates", () => {

@@ -144,6 +144,7 @@ enum CallEvent: Sendable {
 }
 
 struct CallInvitation: Decodable, Identifiable, Sendable {
+    static let unsupportedRoomMessage = "この大人数の通話にはWeb版またはAndroid版から参加してください。"
     let id: String
     let channel_id: String
     let inviter_id: String

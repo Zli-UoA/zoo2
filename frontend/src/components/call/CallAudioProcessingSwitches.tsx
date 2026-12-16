@@ -13,6 +13,8 @@ import {
   supportsDenoise,
 } from "../../lib/call/denoise/pipeline";
 import { useCallAudioProcessing } from "../../lib/call/use-call-audio-processing";
+import { useCall } from "../../lib/call/call-context";
+import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 
 export const callSelectClass =
@@ -36,6 +38,7 @@ export function denoiseNotice(
 }
 
 interface ViewProps {
+  retry?: () => void;
   processing: CallAudioProcessing;
   /** AI ノイズ除去の状態の案内（`denoiseNotice`）。 */
   notice: DenoiseNotice | null;
@@ -45,7 +48,13 @@ interface ViewProps {
 }
 
 /** 表示だけを担う部分。Story からも状態を直接渡して使う。 */
-export function CallAudioProcessingView({ processing, notice, variant, onChange }: ViewProps) {
+export function CallAudioProcessingView({
+  processing,
+  notice,
+  variant,
+  onChange,
+  retry,
+}: ViewProps) {
   const { t } = useTranslation();
   const selectId = useId();
   const detailed = variant === "settings";
@@ -99,6 +108,16 @@ export function CallAudioProcessingView({ processing, notice, variant, onChange 
           </p>
         ) : null}
       </div>
+      {retry ? (
+        <div className="space-y-1">
+          <p role="alert" className="text-xs text-destructive">
+            {t("call.audioProcessingFailed")}
+          </p>
+          <Button type="button" size="sm" variant="secondary" onClick={retry}>
+            {t("call.audioProcessingRetry")}
+          </Button>
+        </div>
+      ) : null}
       <ul className="space-y-2">
         {standard.map(({ key, label }) => (
           <li key={key} className="flex items-center justify-between gap-3">
@@ -124,6 +143,7 @@ export function CallAudioProcessingView({ processing, notice, variant, onChange 
  */
 export function CallAudioProcessingSwitches({ variant }: { variant: "panel" | "settings" }) {
   const processing = useCallAudioProcessing();
+  const { processingFailed, retryProcessing } = useCall();
   const status = useSyncExternalStore<DenoiseStatus>(
     subscribeDenoiseStatus,
     getDenoiseStatus,
@@ -132,6 +152,7 @@ export function CallAudioProcessingSwitches({ variant }: { variant: "panel" | "s
   return (
     <CallAudioProcessingView
       processing={processing}
+      retry={processingFailed ? retryProcessing : undefined}
       notice={denoiseNotice(processing.denoise, status, supportsDenoise())}
       variant={variant}
       onChange={updateCallAudioProcessing}

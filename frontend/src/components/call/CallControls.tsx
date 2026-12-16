@@ -21,7 +21,7 @@ import { useCallPortalContainer } from "./call-portal";
 
 export interface CallVideoControl {
   on: boolean;
-  /** 押せない理由（SFU の部屋・接続中など）。あれば押せなくし、理由をラベルにする。 */
+  /** 押せない理由（SFU の部屋・接続中など）。あれば押せなくし、操作名に理由を添える。 */
   disabledReason: string | null;
   onToggle: () => void;
 }
@@ -70,7 +70,8 @@ export function CallControls({
           size="icon-lg"
           shape="circle"
           aria-pressed={screen.on}
-          aria-label={screen.disabledReason ?? screenLabel}
+          aria-label={screenLabel}
+          aria-description={screen.disabledReason ?? undefined}
           title={screen.disabledReason ?? screenLabel}
           disabled={!!screen.disabledReason || !screen.supported}
           onClick={screen.onToggle}
@@ -85,7 +86,8 @@ export function CallControls({
           size="icon-lg"
           shape="circle"
           aria-pressed={camera.on}
-          aria-label={camera.disabledReason ?? cameraLabel}
+          aria-label={cameraLabel}
+          aria-description={camera.disabledReason ?? undefined}
           title={camera.disabledReason ?? cameraLabel}
           disabled={!!camera.disabledReason}
           onClick={camera.onToggle}

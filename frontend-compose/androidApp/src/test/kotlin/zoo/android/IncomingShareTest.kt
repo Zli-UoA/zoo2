@@ -15,6 +15,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.*
 import kotlinx.serialization.json.JsonArray
+import zoo.android.ui.ChannelSectionKind
+import zoo.android.ui.SelfDmPendingId
 import zoo.obj
 import zoo.shapeCacheKey
 import zoo.text
@@ -112,6 +114,31 @@ class IncomingShareTest {
             assertFalse(group.isUserName)
             assertTrue(group.title.contains("ゆい"))
         }
+    }
+
+    @Config(sdk = [26])
+    @Test fun selfDmIsLabelledWithTheOwnNameAndOffersACreationRowUntilItExists() {
+        val users = mapOf("me" to obj("display_name" to "はる", "user_name" to "haru"))
+        val translate = { key: String -> if (key == "dms.selfName") "{{name}}（自分）" else key }
+        fun dms(channels: List<kotlinx.serialization.json.JsonObject>, row: Boolean) =
+            channelSections(channels, users, channels.map { obj("channel_id" to it.text("id"), "user_id" to "me") }, "me", "ja",
+                "https://zoo.example", translate = translate, includeSelfDmRow = row)
+                .first { it.kind == ChannelSectionKind.DirectMessages }.channels
+        // 作る前: サイドバーだけ、作成用の行を出す。
+        assertEquals(listOf(SelfDmPendingId), dms(emptyList(), true).map { it.id })
+        assertEquals("はる（自分）", dms(emptyList(), true).single().title)
+        assertTrue(dms(emptyList(), false).isEmpty())
+        // 作った後: 通常の DM の行になり、作成用の行は消える。
+        val self = obj("id" to "self", "channel_name" to "dm:me:me", "is_dm" to true)
+        val items = dms(listOf(self), true)
+        assertEquals(listOf("self"), items.map { it.id })
+        assertEquals("はる（自分）", items.single().title)
+        // 暗号化のセルフ DM だけでは、平文の作成用の行は消えない。
+        val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
+        assertEquals(listOf(SelfDmPendingId, "enc"), dms(listOf(encrypted), true).map { it.id })
+        // 暗号化の印は名前に混ぜず、一覧と見出しが別のアイコンで出す。
+        assertEquals("はる（自分）", dms(listOf(encrypted), true).last().title)
+        assertEquals(true, dms(listOf(encrypted), true).last().encrypted)
     }
 
     @Config(sdk = [26])

@@ -4,14 +4,14 @@ import { useTranslation } from "react-i18next";
 
 import { moveWithin, usePinnedChannels } from "../../hooks/usePinnedChannels";
 import type { ThreadSummary } from "../../hooks/useThreadIndex";
-import type { ChannelRow, ChannelUserRow, UserRow } from "../../lib/electric/types";
+import type { ChannelRow, ChannelUserRow } from "../../lib/electric/types";
 import { useLocale } from "../i18n/LocaleProvider";
 import { Button } from "../ui/button";
 import { CollapsibleSection } from "../ui/collapsible-section";
 import { ChannelListItem } from "./ChannelListItem";
 import { ChannelPinMenu } from "./ChannelPinMenu";
 import { ChannelThreadItems } from "./ChannelThreadItems";
-import { buildDmLabels, parseOneToOneDmIds } from "./dm";
+import { buildDmLabels, dmAvatarPeerId, type DmUser } from "./dm";
 import { DmListItem } from "./DmListItem";
 import { DropIndicator } from "./DropIndicator";
 
@@ -39,7 +39,7 @@ export function PinnedSection({
 }: {
   channels: ChannelRow[];
   memberships: ChannelUserRow[];
-  users: UserRow[];
+  users: readonly DmUser[];
   joinedChannelIds: ReadonlySet<string>;
   currentUserId: string | null;
   activeChannelId: string | null;
@@ -332,11 +332,7 @@ export function PinnedSection({
             );
             const dragProps = dragHandlers(channel.id);
             if (channel.is_dm) {
-              const dmIds = parseOneToOneDmIds(channel.channel_name);
-              const peerId =
-                currentUserId && dmIds?.includes(currentUserId)
-                  ? dmIds.find((id) => id !== currentUserId)
-                  : undefined;
+              const peerId = dmAvatarPeerId(channel.channel_name, currentUserId);
               return (
                 <DmListItem
                   key={channel.id}

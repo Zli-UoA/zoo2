@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { useRouterState } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 
 import { isUuid } from "../../lib/api/path";
@@ -9,6 +9,12 @@ import { DEFAULT_LOCALE } from "../../lib/i18n/locale";
 import { AppAvatar } from "../chat/AppIdentity";
 import { Skeleton } from "../ui/skeleton";
 import { PaneHeader } from "./PaneHeader";
+import {
+  clampPaneWidth,
+  readStoredPaneLayout,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from "./paneResize";
 import {
   CatchUpRailLink,
   NotificationsRailLink,
@@ -55,6 +61,12 @@ export function ShellSkeleton({
     },
   });
   const isIndex = pathname === "/";
+  const storedLayout = prerendered ? {} : readStoredPaneLayout();
+  const sidebarCollapsedDesktop = !prerendered && storedLayout.sidebarCollapsed === true;
+  const sidebarWidthPx =
+    !prerendered && storedLayout.sidebarWidth !== undefined
+      ? clampPaneWidth(storedLayout.sidebarWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+      : undefined;
 
   return (
     <div
@@ -75,9 +87,21 @@ export function ShellSkeleton({
       )}
       <div
         aria-hidden={sidebar ? undefined : "true"}
+        style={
+          sidebarWidthPx !== undefined
+            ? ({ "--sidebar-width": `${sidebarWidthPx}px` } as CSSProperties)
+            : undefined
+        }
         className={cn(
-          "w-72 max-w-full shrink-0 flex-col border-r",
-          isIndex ? "flex max-md:min-w-0 max-md:flex-1" : channelId ? "hidden md:flex" : "hidden",
+          "max-w-full shrink-0 flex-col border-r",
+          sidebarWidthPx !== undefined ? "w-72 md:w-(--sidebar-width)" : "w-72",
+          isIndex
+            ? sidebarCollapsedDesktop
+              ? "flex max-md:min-w-0 max-md:flex-1 md:hidden"
+              : "flex max-md:min-w-0 max-md:flex-1"
+            : channelId && !sidebarCollapsedDesktop
+              ? "hidden md:flex"
+              : "hidden",
         )}
       >
         {sidebar ?? (

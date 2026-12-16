@@ -22,7 +22,7 @@
 - SFU に対応しているかは、クライアントが `GET /call/stream?sfu=1` で申告する。対応していないクライアント（iOS、古い Android や Web）がいる間は `mesh` のままで、定員も 6 人のまま。
 - `sfu` の部屋に対応していないクライアントが入ろうとしたら、409 `CALL_SFU_UNSUPPORTED` を返す。
 - iOS は SFU の部屋に入れない。そのため、`sfu` の部屋への呼び出しでは、iOS の着信（VoIP）を送らない（`apns/calls.rs`。送る時点の mode で判定する）。Web・Android への通知は送る。呼び出しのあとで部屋が `sfu` に切り替わった場合は、iOS には着信が届いていて、応答して入ろうとすると 409 になる。
-- iOS がフォアグラウンドのときは、呼び出しを Electric の shape から読み、アプリが自分で着信を出す（zoo2-ios の `SystemCallController`）。呼び出しの行は Web・Android と共通なので、この経路の着信は止められず、応答すると 409 になる。iOS が SFU に対応するまでの既知の制約で、iOS 側で 409 `CALL_SFU_UNSUPPORTED` を受けたときの案内は、iOS の対応と合わせて行う。
+- iOS は Electric の shape に届いた保留中の着信ごとに、一度だけ `GET /api/channels/{id}/call` で通話方式を確認する。`sfu` なら CallKit の着信を出さず、Web・Android からの参加を案内する。確認は 2 秒で打ち切る。権限がない場合や会話が消えた場合は着信を出さず、タイムアウトなど一時的な失敗時は通常の着信を残す。
 - 入室で切り替わるときは、その入室を SFU の定員で判定する（mesh の部屋が 6 人のときの 7 人目も入れる）。見込みに反して切り替わらなかったときは、同じトランザクションで mesh の定員で数え直し、超えていれば入室を取り消す（見込みと切り替えは同じ基準時刻・同じロックの下で判定するので、通常は食い違わない。食い違っても mesh の定員を超えないための備え）。在室の期限を延ばす処理（heartbeat・シグナルの送信・状態の更新）は、先にチャンネル行を `FOR KEY SHARE` でロックし、入室（チャンネル行を `FOR UPDATE` でロックしてから数える）と直列にする。入室の判定のあとで、期限切れと数えた人が延長のコミットで在室に戻ることはない。
 - 定員は `capacity(mode)`。`mesh` は 6、`sfu` は `CALL_SFU_MAX_PARTICIPANTS`（既定 50、6 以上）。呼び出しの空きの計算も同じ定員を使う。SFU の定員を mesh 以上にするのは、mesh のときに予約した呼び出しの席が、切り替えで足りなくならないようにするため。
 - 入室した人の SSE には、`room_state` の `mode` と `epoch` が入る。`mode_changed` の `max_participants` は切り替え後の定員で、在室中のクライアントが招待枠の更新に使う。自分の入室で切り替わったときは、`mode_changed` が `room_state` より先に届くことがある。
@@ -139,7 +139,7 @@ sfu-bridge の環境変数：`BACKEND_INTERNAL_URL`（クラスタ内の backend
 
 メンテナーの判断で、次は既知の制約として扱う（#671 のレビュー）。
 
-- **iOS の着信**：iOS は SFU に対応していない。フォアグラウンドの iOS は呼び出しを Electric の shape から読んで着信を出すので、SFU の部屋への呼び出しでも着信が出て、応答すると 409 `CALL_SFU_UNSUPPORTED` になる。
+- **iOS の着信**：通話方式の確認後に部屋が切り替わった場合や、確認に失敗した場合は、応答時に 409 `CALL_SFU_UNSUPPORTED` が返ることがある。このときも Web・Android からの参加を案内する。
 - **LiveKit のトークン**：`RemoveParticipant` はセルフホストでは発行済みのトークンを失効させない。退出した人は、手元のトークンの期限（参加用は 60 秒、接続中に受け取った更新トークンはその期限）まで入り直せる。
 - **クラスタ内の平文の HTTP**：次の 2 つの経路は、クラスタ内の Service 名への HTTP を許している。
   - backend から LiveKit の Twirp（`RemoveParticipant` の管理トークン）

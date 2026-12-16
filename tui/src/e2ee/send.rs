@@ -10,7 +10,7 @@
 //! 3. 送る直前に暗号化して送る。409 `E2EE_STALE_EPOCH` を受けたら、`current_epoch` 以上のスナップショットで
 //!    新しいセッションを作って配り直し、同じ `message_id` で送り直す。3 回続いたら止める。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -27,6 +27,30 @@ use crate::mentions::Mentions;
 pub const STALE_EPOCH_ATTEMPTS: usize = 3;
 /// `recipients` を最初のページから取り直す回数の上限。
 const RECIPIENTS_ATTEMPTS: usize = 5;
+/// 配布先を 1 回に読むページ数の上限。サーバーの不具合で終わらない取得にしない（Web の `RECIPIENTS_MAX_PAGES`）。
+const RECIPIENTS_MAX_PAGES: usize = 1000;
+
+/// 配布先のページを順にたどるときの、循環とページ数の検査。
+#[derive(Default)]
+struct RecipientPageGuard {
+    seen: HashSet<String>,
+    pages: usize,
+}
+
+impl RecipientPageGuard {
+    /// 1 ページ読んだあとに、次の位置（`None` なら最終ページ）を渡す。循環か、続きがあるのに上限に達したらエラー。
+    fn accept(&mut self, next: Option<&str>) -> Result<()> {
+        self.pages += 1;
+        let Some(next) = next else { return Ok(()) };
+        if !self.seen.insert(next.to_string()) {
+            anyhow::bail!("配布先の次ページの位置が循環しています");
+        }
+        if self.pages >= RECIPIENTS_MAX_PAGES {
+            anyhow::bail!("配布先のページ数が上限を超えました");
+        }
+        Ok(())
+    }
+}
 /// ピンを置いたあとに判定し直す回数の上限。
 const MAX_PIN_ROUNDS: usize = 2;
 
@@ -108,6 +132,7 @@ pub async fn fetch_recipients(
         let mut pages = Vec::new();
         let mut epoch: Option<String> = None;
         let mut after: Option<String> = None;
+        let mut guard = RecipientPageGuard::default();
         let fetched: Result<()> = async {
             loop {
                 let page = api
@@ -127,6 +152,7 @@ pub async fn fetch_recipients(
                     _ => anyhow::bail!("配布先の次ページの位置が不正です"),
                 };
                 pages.push(page);
+                guard.accept(after.as_deref())?;
                 if after.is_none() {
                     return Ok(());
                 }
@@ -455,4 +481,34 @@ pub async fn edit_encrypted_message(
         recipients,
     )
     .await
+}
+
+#[cfg(test)]
+mod recipient_page_guard_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_repeated_cursor() {
+        let mut guard = RecipientPageGuard::default();
+        guard.accept(Some("a")).unwrap();
+        assert!(guard.accept(Some("a")).is_err());
+    }
+
+    #[test]
+    fn accepts_exactly_the_maximum_number_of_pages() {
+        let mut guard = RecipientPageGuard::default();
+        for n in 1..RECIPIENTS_MAX_PAGES {
+            guard.accept(Some(&n.to_string())).unwrap();
+        }
+        guard.accept(None).unwrap();
+    }
+
+    #[test]
+    fn stops_when_more_pages_remain_at_the_maximum() {
+        let mut guard = RecipientPageGuard::default();
+        for n in 1..RECIPIENTS_MAX_PAGES {
+            guard.accept(Some(&n.to_string())).unwrap();
+        }
+        assert!(guard.accept(Some("more")).is_err());
+    }
 }

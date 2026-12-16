@@ -144,7 +144,7 @@ struct GlobalSearchRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AvatarView(name: authorName, url: item.author?.avatarURL ?? person?.avatarURL)
+            AvatarView(name: authorName, url: workspace.avatarURL(item.author?.avatar_url) ?? person?.avatarURL)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(authorName).font(.subheadline.weight(.semibold)).lineLimit(1)

@@ -28,12 +28,16 @@ const mocks = vi.hoisted(() => ({
     { id: "b", channel_name: "random", is_dm: false, archive_at: null as string | null },
   ],
   pageProps: [] as Array<{ channelId: string; readOnly?: boolean }>,
+  muted: new Set<string>(),
+  mutedSettled: true,
 }));
 
 vi.mock("../../hooks/useUnread", () => ({
   READ_STATE_CHANGED: "zoo-read-state-changed",
-  unreadConversations: (states: Array<{ has_unread: boolean }>) =>
-    states.filter((state) => state.has_unread),
+  catchUpConversations: (
+    states: Array<{ channel_id: string; has_unread: boolean }>,
+    muted: ReadonlySet<string>,
+  ) => states.filter((state) => state.has_unread && !muted.has(state.channel_id)),
   useUnread: () => ({
     states: mocks.unread,
     unreadStates: mocks.unread.filter((s) => s.has_unread),
@@ -43,6 +47,9 @@ vi.mock("../../hooks/useUnread", () => ({
     refresh: vi.fn(),
     applyRead: mocks.applyRead,
   }),
+}));
+vi.mock("../../hooks/useMutedChannelIds", () => ({
+  useMutedChannelIds: () => ({ mutedChannelIds: mocks.muted, isSettled: mocks.mutedSettled }),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "me" }),
@@ -134,6 +141,8 @@ afterEach(() => {
     { id: "b", channel_name: "random", is_dm: false, archive_at: null },
   ];
   mocks.pageProps = [];
+  mocks.muted = new Set();
+  mocks.mutedSettled = true;
   mocks.revision = 1;
   mocks.rangeReady = true;
   mocks.boundaryTooOld = false;
@@ -319,4 +328,47 @@ it("passes readOnly to CatchUpMessagePage when the channel is archived", async (
     view.rerender(createElement(CatchUpScreen));
   });
   expect(mocks.pageProps.at(-1)).toEqual({ channelId: "a", readOnly: true });
+});
+
+it("leaves muted channels out of the queue", async () => {
+  mocks.unread = [unreadItem("a"), unreadItem("b")];
+  mocks.muted = new Set(["a"]);
+  mocks.get.mockResolvedValue(mocks.unread);
+  render(createElement(CatchUpScreen));
+  expect(await screen.findByText("1 / 1")).toBeTruthy();
+  expect(screen.getByText("#random")).toBeTruthy();
+  expect(mocks.pageProps.some((props) => props.channelId === "a")).toBe(false);
+});
+
+it("shows the empty view when every unread conversation is muted", async () => {
+  mocks.unread = [unreadItem("a")];
+  mocks.muted = new Set(["a"]);
+  mocks.get.mockResolvedValue(mocks.unread);
+  render(createElement(CatchUpScreen));
+  expect(await screen.findByText("未読の会話はありません")).toBeTruthy();
+});
+
+it("waits for the mute settings before fixing the queue", async () => {
+  mocks.unread = [unreadItem("a"), unreadItem("b")];
+  mocks.mutedSettled = false;
+  mocks.get.mockResolvedValue(mocks.unread);
+  const view = render(createElement(CatchUpScreen));
+  await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.queryByText(/\d+ \/ \d+/)).toBeNull();
+  expect(mocks.pageProps).toEqual([]);
+
+  await act(async () => {
+    mocks.muted = new Set(["a"]);
+    mocks.mutedSettled = true;
+    view.rerender(createElement(CatchUpScreen));
+  });
+  expect(await screen.findByText("1 / 1")).toBeTruthy();
+
+  // Muting another conversation after the queue is fixed does not rebuild it.
+  await act(async () => {
+    mocks.muted = new Set(["a", "b"]);
+    view.rerender(createElement(CatchUpScreen));
+  });
+  expect(screen.getByText("1 / 1")).toBeTruthy();
 });

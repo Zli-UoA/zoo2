@@ -121,6 +121,10 @@ final class E2eeDeviceManager {
     /// 登録を終えて使える暗号ストア（初回設定と解錠の画面、送受信と共有する）。止まるときに `nil` に戻す。
     private var registeredStore: CryptoStore?
     var readyStore: CryptoStore? { registeredStore.flatMap { $0.isUsable ? $0 : nil } }
+    /// 使えていた暗号ストアが、失敗で閉じて、開き直している途中か（初回の準備中や未登録とは区別する）。
+    /// 受信の表示で、解錠を促さず、少し待って開き直すよう案内するために使う。
+    var isReopeningStore: Bool { storeLost || registeredStore.map { !$0.isUsable } == true }
+    private var storeLost = false
 
     private let api: any E2eeDeviceAPI & E2eeKeysAPI
     private let files: CryptoStoreFiles
@@ -174,6 +178,7 @@ final class E2eeDeviceManager {
         // 止めている間に別の `stop()` が終えて、新しい処理が始まっていたら、その処理の暗号ストアには触れない。
         guard loop == running else { return }
         loop = nil
+        storeLost = false
         registeredStore = nil
         store?.close()
         store = nil
@@ -201,6 +206,7 @@ final class E2eeDeviceManager {
             do { try await runOnce { connected = true } } catch {
                 if !Task.isCancelled { onError(error) }
             }
+            if registeredStore != nil { storeLost = true }
             registeredStore = nil
             store?.close()
             store = nil
@@ -241,6 +247,7 @@ final class E2eeDeviceManager {
         deliverVerifications(store)
         try await replenish(store, counts: try await uploadKeys(deviceID, [:], [:]))
         registeredStore = store
+        storeLost = false
         onReady?()
         // 行の到着（同期の通知）と処理（通信を待つ）を分ける。最新の一覧だけを残す。
         let (rows, continuation) = AsyncStream<[CryptoStore.ToDeviceRow]>.makeStream(bufferingPolicy: .bufferingNewest(1))
