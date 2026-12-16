@@ -8,6 +8,7 @@ import {
   dmAvatarPeerId,
   filterDmCandidates,
   formatDmDisplayName,
+  hasExistingEncryptedOneToOneDm,
   isGroupDm,
   isSelfDm,
   parseOneToOneDmIds,
@@ -42,6 +43,40 @@ describe("self DM", () => {
     expect(isSelfDm("dm:u1:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u2:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u1:u1", null)).toBe(false);
+  });
+
+  it("detects when an encrypted 1:1 or self DM already exists locally", () => {
+    const plainBob = {
+      channel_name: "dm:u1:u2",
+      is_dm: true,
+      encrypted: false,
+      deleted_at: null,
+    };
+    const encBob = {
+      channel_name: "edm:u1:u2",
+      is_dm: true,
+      encrypted: true,
+      deleted_at: null,
+    };
+    const encSelf = {
+      channel_name: "edm:u1:u1",
+      is_dm: true,
+      encrypted: true,
+      deleted_at: null,
+    };
+    expect(hasExistingEncryptedOneToOneDm([], "u1", "u2")).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([plainBob], "u1", "u2")).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([encBob], "u1", "u2")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([encBob], "u2", "u1")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([plainBob, encBob], "u1", "u2")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([encSelf], "u1", "u1")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([{ ...encBob, encrypted: false }], "u1", "u2")).toBe(
+      false,
+    );
+    expect(
+      hasExistingEncryptedOneToOneDm([{ ...encBob, deleted_at: "2026-01-01" }], "u1", "u2"),
+    ).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([encBob], null, "u2")).toBe(false);
   });
 
   it("uses the current user's avatar for the self DM and the peer's for a 1:1 DM", () => {
