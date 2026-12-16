@@ -136,6 +136,7 @@ internal class AndroidPhoneHost(
                 "quality_medium" to app.t("call.qualityMedium"),
                 "quality_low" to app.t("call.qualityLow"),
                 "quality_paused" to app.t("call.qualityPaused"),
+                "quality_paused_all" to app.t("call.cameraPausedAll"),
                 "quality_audio_only" to app.t("call.qualityAudioOnly"),
                 "quality_audio_some" to app.t("call.qualityAudioSome"),
                 "switch_camera" to app.t("call.cameraSwitchDescription"),
@@ -196,10 +197,21 @@ internal class AndroidPhoneHost(
         // Telecom may answer before we have microphone permission. Use the notification's
         // activity path so MainActivity can request permission and recheck the call ID.
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // OS が例外を出さず起動を抑止する場合も、同じ着信の通知から応答できるようにする。
+            showIncoming(id, needsMicrophone = true)
+            if (!valid(id)) return
+            val answer = callActivity(context, this, id, "ANSWER")
             try {
-                callActivity(context, this, id, "ANSWER").send()
-            } catch (_: android.app.PendingIntent.CanceledException) {
-                showIncoming(id)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val mode = if (Build.VERSION.SDK_INT >= 36) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                        else ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(mode)
+                    answer.send(context, 0, null, null, null, null, options.toBundle())
+                } else answer.send()
+            } catch (_: PendingIntent.CanceledException) {
+                // 終了した着信は再表示しない。
+            } catch (_: SecurityException) {
+                // 起動が拒否された場合は通知からの操作を待つ。
             }
             return
         }
@@ -254,13 +266,13 @@ internal class AndroidPhoneHost(
         return app.repo.users.replicatedRows.value.firstOrNull { it.text("id") == callerId }
     }
 
-    private fun showIncoming(id: String) {
+    private fun showIncoming(id: String, needsMicrophone: Boolean = false) {
         val call = controller.call?.takeIf { it.id == id && it.status == "incoming" } ?: return
         if (audioCallId == id) return
         try {
-            showIncomingCall(context, this, call, incomingTag)
+            showIncomingCall(context, this, call, incomingTag, needsMicrophone)
         } catch (_: RuntimeException) {
-            controller.nativeFailed(id)
+            if (!needsMicrophone) controller.nativeFailed(id)
         }
     }
     private fun clearIncomingNotification() {

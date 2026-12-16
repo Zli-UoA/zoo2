@@ -303,6 +303,9 @@ class TelecomIntegrationTest {
             val answer = it.notifications.activeNotifications.single().notification.actions.single { action ->
                 shadowOf(action.actionIntent).savedIntent.action == "zoo.phone.ANSWER"
             }
+            val updated = it.notifications.activeNotifications.single().notification
+            assertEquals("zoo.phone.ANSWER", shadowOf(updated.contentIntent).savedIntent.action)
+            assertFalse(updated.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).isNullOrBlank())
             val permissionIntent = requireNotNull(it.shadow.nextStartedActivity)
             assertTrue(permissionIntent.filterEquals(shadowOf(answer.actionIntent).savedIntent))
             assertEquals(it.host.token, permissionIntent.getStringExtra(PHONE_SESSION))

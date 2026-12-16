@@ -46,6 +46,7 @@ export interface VideoLabels {
   qualityMedium: string;
   qualityLow: string;
   qualityPaused: string;
+  qualityPausedAll: string;
   /** 音声の保護（docs/calls.md「音声の保護」）で、すべての相手への映像を止めている。 */
   qualityAudioOnly: string;
   /** 音声の保護で、一部の相手への映像を止めている。 */
@@ -64,6 +65,7 @@ export function parseVideoLabels(value: unknown): VideoLabels {
     qualityMedium: text("quality_medium", ""),
     qualityLow: text("quality_low", ""),
     qualityPaused: text("quality_paused", ""),
+    qualityPausedAll: text("quality_paused_all", text("quality_paused", "")),
     qualityAudioOnly: text("quality_audio_only", ""),
     qualityAudioSome: text("quality_audio_some", ""),
     switchCamera: text("switch_camera", "Switch camera"),
@@ -380,6 +382,7 @@ export class AndroidVideo {
         peers
           .filter(({ id }) => !this.media.videoPausedBy(id, "camera"))
           .map(({ id }) => this.applied.get(`${id}:camera`) ?? "high"),
+        { distinguishPaused: true },
       );
       // 段階の要約が同じでも、全員に止めたか（プレビューを隠すか）は変わりうる
       const hidden = this.cameraReachesNobody();
@@ -487,13 +490,15 @@ export class AndroidVideo {
           ? this.labels.qualityMedium
           : this.sendLevel === "low"
             ? this.labels.qualityLow
-            : this.sendLevel === "paused" || this.sendLevel === "pausedAll"
-              ? this.labels.qualityPaused
-              : this.sendLevel === "audio"
-                ? this.labels.qualityAudioOnly
-                : this.sendLevel === "audioSome"
-                  ? this.labels.qualityAudioSome
-                  : "";
+            : this.sendLevel === "pausedAll"
+              ? this.labels.qualityPausedAll
+              : this.sendLevel === "paused"
+                ? this.labels.qualityPaused
+                : this.sendLevel === "audio"
+                  ? this.labels.qualityAudioOnly
+                  : this.sendLevel === "audioSome"
+                    ? this.labels.qualityAudioSome
+                    : "";
       wanted.push({
         key: "self",
         track: this.camera,
