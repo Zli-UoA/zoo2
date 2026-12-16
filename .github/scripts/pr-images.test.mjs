@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {deflateRawSync} from 'node:zlib';
+import {crc32, deflateRawSync, deflateSync} from 'node:zlib';
 import {
   MARKER, cleanup, composeComment, diffImages, extractImages, imageName, loadConfig, noteSection,
   planCleanup, planImages, publish, readZip, updateBranch, validateConfig,
@@ -359,4 +359,38 @@ test('iOS and Web read PNGs at the artifact root and Web compares with ci-fronte
   assert.equal(imageName('readme.txt', web), null);
   const {images} = extractImages(zip([{name: '01-home.png', data: png('a')}, {name: 'log.txt', data: Buffer.from('x')}]), web, config);
   assert.deepEqual([...images.keys()], ['01-home.png']);
+});
+
+test('PNG comparison ignores encoding and less than 0.1% changed pixels', () => {
+  function chunk(type, body) {
+    const bytes = Buffer.alloc(body.length + 12);
+    bytes.writeUInt32BE(body.length);
+    bytes.write(type, 4);
+    body.copy(bytes, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  }
+  function frame(count, filter = 0, width = 2000, extra = 0) {
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width);
+    header.writeUInt32BE(1, 4);
+    header.set([8, 6], 8);
+    const row = Buffer.alloc(8001 + extra);
+    row[0] = filter;
+    row.fill(255, 1, count * 4 + 1);
+    const data = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+      chunk('IDAT', deflateSync(row)), chunk('IEND', Buffer.alloc(0))]);
+    return new Map([['a', {data, hash: createHash('sha256').update(data).digest('hex')}]]);
+  }
+  const baseline = frame(0);
+  for (const filter of [1, 2, 3, 4]) assert.equal(diffImages(frame(0, filter), baseline).unchanged, 1);
+  assert.equal(diffImages(frame(1), baseline).unchanged, 1);
+  for (const other of [frame(2), frame(0, 5), frame(0, 0, 9000), frame(0, 0, 2000, 1)]) {
+    assert.deepEqual(diffImages(other, baseline).changed, ['a']);
+  }
+});
+
+test('Android collects app captures alongside ui-preview samples', () => {
+  assert.equal(imageName('androidApp/build/reports/ui/zap.png', android), 'zap.png');
+  assert.equal(imageName('androidApp/build/reports/tests/zap.png', android), null);
 });

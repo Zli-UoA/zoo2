@@ -63,6 +63,36 @@ function serve(root) {
 const root = resolve(process.argv[2] ?? "storybook-static");
 const out = resolve(process.argv[3] ?? "screenshots");
 const index = JSON.parse(readFileSync(join(root, "index.json"), "utf8")).entries;
+// 既存の画像名を維持し、新しい Pages は Default、なければ先頭の Story を撮る。
+// 同じページの別画面は tags: ["capture"] で明示できる。
+const known = new Set(SCREENS.map(([, id]) => id));
+const covered = new Set([...known].map((id) => index[id]?.title));
+const representatives = new Map();
+for (const story of Object.values(index)) {
+  if (story.type !== "story" || !story.title.startsWith("Pages/")) continue;
+  if (
+    !covered.has(story.title) &&
+    (!representatives.has(story.title) || story.name === "Default")
+  ) {
+    representatives.set(story.title, story.id);
+  }
+}
+const selected = new Set(representatives.values());
+for (const story of Object.values(index)) {
+  if (
+    story.type === "story" &&
+    story.title.startsWith("Pages/") &&
+    story.tags?.includes("capture")
+  ) {
+    selected.add(story.id);
+  }
+}
+for (const id of selected) {
+  if (known.has(id)) continue;
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,123}$/.test(id))
+    throw new Error(`Invalid screenshot id: ${id}`);
+  SCREENS.push([id, id]);
+}
 const missing = SCREENS.filter(([, id]) => index[id]?.type !== "story").map(([, id]) => id);
 if (missing.length) {
   console.error(
