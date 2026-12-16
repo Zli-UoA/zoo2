@@ -124,26 +124,44 @@ pub const THREAD_JOIN_REQUIRED_MESSAGE: &str = "Join the thread before replying"
 /// ほかは [`HttpError::Status`] でエラーを返すので、どちらも見る。`code` を優先し、
 /// `code` がない応答（コードを返す前のサーバー）だけ、本文で判定する。
 pub fn is_thread_join_required(error: &anyhow::Error) -> bool {
-    let (status, message, code) = match (
-        error.downcast_ref::<HttpError>(),
-        error.downcast_ref::<ApiError>(),
-    ) {
-        (
-            Some(HttpError::Status {
-                status,
-                message,
-                code,
-            }),
-            _,
-        ) => (*status, message.as_str(), code.as_deref()),
-        (_, Some(api)) => (api.status, api.message.as_str(), api.code.as_deref()),
-        _ => return false,
+    let Some((status, message, code)) = status_parts(error) else {
+        return false;
     };
     status == reqwest::StatusCode::FORBIDDEN
         && match code {
             Some(code) => code == THREAD_JOIN_REQUIRED_CODE,
             None => message.contains(THREAD_JOIN_REQUIRED_MESSAGE),
         }
+}
+
+/// 公開チャンネルのメンバーでない人がスレッドへ返信したときの 403 の `code`。先にチャンネルへ参加すれば送れる。
+pub const CHANNEL_JOIN_REQUIRED_CODE: &str = "CHANNEL_JOIN_REQUIRED";
+
+/// `error` が「チャンネルに参加してからスレッドへ返信する」ことを求める 403 か。
+pub fn is_channel_join_required(error: &anyhow::Error) -> bool {
+    status_parts(error).is_some_and(|(status, _, code)| {
+        status == reqwest::StatusCode::FORBIDDEN && code == Some(CHANNEL_JOIN_REQUIRED_CODE)
+    })
+}
+
+fn status_parts(error: &anyhow::Error) -> Option<(reqwest::StatusCode, &str, Option<&str>)> {
+    Some(
+        match (
+            error.downcast_ref::<HttpError>(),
+            error.downcast_ref::<ApiError>(),
+        ) {
+            (
+                Some(HttpError::Status {
+                    status,
+                    message,
+                    code,
+                }),
+                _,
+            ) => (*status, message.as_str(), code.as_deref()),
+            (_, Some(api)) => (api.status, api.message.as_str(), api.code.as_deref()),
+            _ => return None,
+        },
+    )
 }
 
 /// backend のエラー応答 `{"error": "..."}` から本文を取り出す。
