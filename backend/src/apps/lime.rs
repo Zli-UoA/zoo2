@@ -11,7 +11,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -23,6 +26,10 @@ pub fn router() -> Router<AppState> {
                 .merge(post(register).layer(DefaultBodyLimit::max(MAX_REGISTRATION_BYTES))),
         )
         .route("/api/lime/{app}/versions/{version}/preview", post(preview))
+        .route(
+            "/api/lime/{app}/versions/{version}/manifest",
+            get(review_manifest),
+        )
         .route(
             "/api/lime/{app}/versions/{version}/{operation}",
             post(change),
@@ -47,6 +54,69 @@ pub fn router() -> Router<AppState> {
 const MAX_REGISTRATION_BYTES: usize = 6 * 1024 * 1024;
 const PAGE_SIZE: usize = 50;
 static OUTBOUND: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+static OUTBOUND_COUNTS: LazyLock<Mutex<OutboundCounts>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct OutboundCounts {
+    users: HashMap<String, usize>,
+    apps: HashMap<String, usize>,
+}
+
+struct OutboundSlot<'a> {
+    user: &'a str,
+    app: &'a str,
+    _global: tokio::sync::SemaphorePermit<'static>,
+}
+
+fn outbound_slot<'a>(user: &'a str, app: &'a str) -> Result<OutboundSlot<'a>, AppError> {
+    let global = OUTBOUND.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let mut counts = OUTBOUND_COUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if counts.users.get(user).copied().unwrap_or(0) >= 4
+        || counts.apps.get(app).copied().unwrap_or(0) >= 4
+    {
+        return Err(AppError::RateLimited);
+    }
+    *counts.users.entry(user.to_owned()).or_default() += 1;
+    *counts.apps.entry(app.to_owned()).or_default() += 1;
+    Ok(OutboundSlot {
+        user,
+        app,
+        _global: global,
+    })
+}
+
+impl Drop for OutboundSlot<'_> {
+    fn drop(&mut self) {
+        fn release(counts: &mut HashMap<String, usize>, key: &str) {
+            if let Some(count) = counts.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(key);
+                }
+            }
+        }
+        let mut counts = OUTBOUND_COUNTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        release(&mut counts.users, self.user);
+        release(&mut counts.apps, self.app);
+    }
+}
+
+static SOCKET_TLS: LazyLock<Result<Arc<rustls::ClientConfig>, rustls::Error>> =
+    LazyLock::new(|| {
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Ok(Arc::new(config))
+    });
 
 #[derive(Deserialize, Default)]
 struct Cursor {
@@ -91,6 +161,12 @@ struct Run {
 #[serde(deny_unknown_fields)]
 struct Version {
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    version_id: String,
 }
 
 fn invalid(message: &str) -> AppError {
@@ -285,7 +361,8 @@ async fn detail(
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
     Ok(Json(one(&mut tx, "SELECT json_build_object('id',a.id,'name',a.name,'description',a.description,'icon_url',a.icon_url,'version',r.version_id,'consented',c.user_id IS NOT NULL,
-        'scopes',v.definition::jsonb #> '{manifest,scopes}','origins',v.definition::jsonb #> '{manifest,origins}')::text
+        'scopes',COALESCE(v.manifest, v.definition::jsonb -> 'manifest') -> 'scopes',
+        'origins',COALESCE(v.manifest, v.definition::jsonb -> 'manifest') -> 'origins')::text
         FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN lime_releases r ON r.app_id=a.id
         JOIN lime_versions v ON v.app_id=r.app_id AND v.id=r.version_id
         LEFT JOIN lime_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id AND c.user_id=$2
@@ -302,9 +379,19 @@ async fn versions(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     can_view(&mut tx, &s, &actor, &app).await?;
-    let rows = query(&mut tx, "SELECT json_build_object('id',v.id,'label',label,'status',status,'published',r.version_id IS NOT NULL)::text
-        FROM lime_versions v LEFT JOIN lime_releases r ON r.app_id=v.app_id AND r.version_id=v.id
-        WHERE v.app_id=$1 AND v.id>$2 ORDER BY v.id LIMIT 51", &[&app,&after]).await?;
+    let rows = query(
+        &mut tx,
+        "SELECT json_build_object('id',v.id,'label',v.label,'status',v.status,
+        'published',COALESCE(r.version_id=v.id AND a.status='installed' AND i.active
+            AND i.scopes::jsonb ? 'ui:write' AND i.revision=r.installation_revision,false))::text
+        FROM lime_versions v
+        JOIN apps a ON a.id=v.app_id
+        LEFT JOIN app_installations i ON i.app_id=v.app_id
+        LEFT JOIN lime_releases r ON r.app_id=v.app_id
+        WHERE v.app_id=$1 AND v.id>$2 ORDER BY v.id LIMIT 51",
+        &[&app, &after],
+    )
+    .await?;
     Ok(Json(page(rows, "id")))
 }
 
@@ -318,6 +405,8 @@ async fn register(
     if input.label.trim().is_empty() || input.label.chars().count() > 80 {
         return Err(invalid("Enter a version label of at most 80 characters"));
     }
+    let manifest = serde_json::to_string(&input.definition.manifest)
+        .map_err(|e| AppError::Internal(e.into()))?;
     let definition =
         serde_json::to_string(&input.definition).map_err(|e| AppError::Internal(e.into()))?;
     if definition.len() > MAX_REGISTRATION_BYTES {
@@ -328,12 +417,13 @@ async fn register(
     can_manage(&mut tx, &s, &actor, &app).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement(
-        "INSERT INTO lime_versions(app_id,id,label,definition) VALUES($1,$2,$3,$4)",
+        "INSERT INTO lime_versions(app_id,id,label,definition,manifest) VALUES($1,$2,$3,$4,$5::text::jsonb)",
     )
     .bind(&app)
     .bind(id.as_str())
     .bind(input.label)
     .bind(definition)
+    .bind(manifest)
     .exec(&mut tx)
     .await?;
     human(&mut tx, &actor).await?;
@@ -422,19 +512,45 @@ async fn stop(
     State(s): State<AppState>,
     actor: AuthUser,
     Path(app): Path<String>,
+    Json(input): Json<Stop>,
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     can_manage(&mut tx, &s, &actor, &app).await?;
     admin(&mut tx, &s, &actor).await?;
-    toasty::sql::statement("DELETE FROM lime_releases WHERE app_id=$1")
-        .bind(&app)
-        .exec(&mut tx)
-        .await?;
+    let deleted = query(
+        &mut tx,
+        "DELETE FROM lime_releases WHERE app_id=$1 AND version_id=$2 RETURNING '{}'::text",
+        &[&app, &input.version_id],
+    )
+    .await?;
+    if deleted.is_empty() {
+        return Err(AppError::Conflict("LIME publication changed".into()));
+    }
     human(&mut tx, &actor).await?;
-    audit(&mut tx, &app, &actor.id, "lime.stop").await?;
+    audit(
+        &mut tx,
+        &app,
+        &actor.id,
+        &format!("lime.stop:{}", input.version_id),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({})))
+}
+
+async fn review_manifest(
+    State(s): State<AppState>,
+    actor: AuthUser,
+    Path((app, version)): Path<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    can_view(&mut tx, &s, &actor, &app).await?;
+    Ok(Json(one(&mut tx,
+        "SELECT COALESCE(manifest, definition::jsonb -> 'manifest')::text FROM lime_versions WHERE app_id=$1 AND id=$2",
+        &[&app, &version],
+    ).await?))
 }
 
 fn decode<T: serde::de::DeserializeOwned>(row: &Value) -> Result<T, AppError> {
@@ -494,7 +610,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     human(&mut tx, actor).await?;
     let projection = match field {
         VersionField::Bundle => "v.definition",
-        VersionField::Manifest => "(v.definition::json -> 'manifest')::text",
+        VersionField::Manifest => "COALESCE(v.manifest, v.definition::jsonb -> 'manifest')::text",
     };
     let row = one(
         &mut tx,
@@ -571,7 +687,7 @@ async fn network(
     if method == reqwest::Method::GET && body.is_some() {
         return Err(invalid("GET does not accept a body"));
     }
-    let _slot = OUTBOUND.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let _slot = outbound_slot(&actor.id, &app)?;
     let response = tokio::time::timeout(Duration::from_secs(10), async {
         let client = crate::activitypub::transport::safe_client(&url).await?;
         let mut request = client.request(method, url);
@@ -642,7 +758,7 @@ async fn socket(
     {
         return Err(invalid("LIME socket message limit exceeded"));
     }
-    let _slot = OUTBOUND.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let _slot = outbound_slot(&actor.id, &app)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let host = secure
             .domain()
@@ -659,7 +775,9 @@ async fn socket(
             input.url.as_str(),
             tcp,
             Some(config),
-            None,
+            Some(tokio_tungstenite::Connector::Rustls(
+                SOCKET_TLS.as_ref().map_err(|_| gateway())?.clone(),
+            )),
         )
         .await
         .map_err(|_| gateway())?;

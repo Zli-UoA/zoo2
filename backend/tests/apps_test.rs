@@ -6477,9 +6477,50 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
         StatusCode::OK
     );
     assert_eq!(
-        req(&app, "POST", &format!("{public}/stop"), admin, Value::Null)
-            .await
-            .0,
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":candidate})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, manifest) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions/{first}/manifest"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(manifest["sha256"].is_string());
+    assert!(!manifest.as_object().unwrap().contains_key("files"));
+    assert_eq!(
+        req(
+            &app,
+            "GET",
+            &format!("{public}/versions/{first}/manifest"),
+            &reader,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first})
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     assert_eq!(
