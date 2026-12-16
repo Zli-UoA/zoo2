@@ -27,6 +27,8 @@ migrate と backend の更新は migrate のタグと digest で識別します�
 
 backend と migrate が対象なら、同じタグ・digest・SHA の migration 成功と、それ以降のアプリ成功が必要です。通知が逆順に届いた場合は、全対象を照合済みのアプリ成功を保存し、先に発生した migration 成功が届いた時点で配備を記録します。migration が失敗したら同じリリースのアプリ成功を pending に戻し、復旧以降のアプリ成功を待ちます。migration の成功が続く間は、最新通知時刻とは別に最初の成功時刻を保持します。定期的な成功通知が先に届いても、この期間内に発生したアプリ成功は有効です。
 
+同じタグ・digest・SHA の失敗が成功通知より遅れて届いた場合は、最新の migration 成功を維持し、失敗後に確認できた最初の成功から期間を数え直します。復旧より前のアプリ成功は pending に戻します。時刻を照合するため、直近 100 件の migration 成功時刻を保持します。古い記録が欠けているときは、失敗後に確認できる成功まで判定を保留します。
+
 コミットステータス名は `flux/zoo2-migrate` と `flux/zoo2`、詳細リンクは受信 Actions の実行です。アプリのヘルスチェック完了時だけ、environment `production`、URL `https://zli.chat` の Deployment を成功として記録します。migration 失敗時はアプリの成功を記録せず、アプリ失敗時も新たな成功 Deployment は作りません。過去の成功 Deployment は履歴に残ります。
 
 workflow は default branch の main で動くため、Actions の実行 SHA と、配備結果を付ける zoo2 の SHA は異なる場合があります。
@@ -43,7 +45,7 @@ artifact がすべて削除・期限切れになると過去の処理時刻を�
 
 ## 権限と導入順
 
-workflow は `GITHUB_TOKEN` の `contents: read`、`packages: read`、`statuses: write`、`deployments: write`、Check Run 用の `checks: write`、状態の復元・古い artifact の削除用の `actions: write` を使います。artifact に保存するのは、処理済み時刻・結果・直前のリリースタグと digest、照合済みの migration とその通知を待つアプリの SHA です。専用 PAT や App 秘密鍵を zoo2 の Actions Secret に保存する必要はありません。
+workflow は `GITHUB_TOKEN` の `contents: read`、`packages: read`、`statuses: write`、`deployments: write`、Check Run 用の `checks: write`、状態の復元・古い artifact の削除用の `actions: write` を使います。artifact に保存するのは、処理済み時刻・結果・直前のリリースタグと digest、照合済みの migration とその通知を待つアプリの SHA、migration の成功期間・直近の成功時刻と失敗時刻です。専用 PAT や App 秘密鍵を zoo2 の Actions Secret に保存する必要はありません。
 
 1. この受信 workflow を zoo2 の main に反映します。
 2. GHCR の対象コンポーネントのパッケージ の「Manage Actions access」で zoo2 から読み取れることを確認します。

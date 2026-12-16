@@ -1421,3 +1421,84 @@ test("delayed frontend-only completion closes the partial check as neutral", asy
   assert.equal(badgeState(f), "success");
   assert.equal(f.deployments.length, 1);
 });
+
+const migrationAt = (second, failed = false, overrides = {}) =>
+  release("migrate", second, {migration: true, failed, overrides});
+
+test("a failure delivered after recovery splits the migration success interval", async () => {
+  const f = releaseFixture("backend_migrate");
+  for (const notification of [migrationAt(1), migrationAt(4), migrationAt(3, true)]) {
+    await report(notification, f);
+    f.state = parseState(JSON.stringify(f.state));
+  }
+  await report(release("migrate", 2), f);
+  assert.equal(badgeState(f), "pending");
+  assert.equal(f.deployments.length, 0);
+  const migration = f.state.workloads["zoo2-migrate"];
+  assert.equal(migration.state, "success");
+  assert.equal(migration.timestamp, migrationAt(4).client_payload.timestamp);
+  assert.equal(migration.successSince, migration.timestamp);
+  const writes = f.writes.length;
+  await report(migrationAt(3, true), f);
+  await report(migrationAt(4), f);
+  await report(release("migrate", 2), f);
+  assert.equal(f.writes.length, writes);
+  await report(release("migrate", 5), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+});
+
+test("a late failure invalidates an already reported pre-recovery app only once", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(migrationAt(1), f);
+  await report(release("migrate", 2), f);
+  await report(migrationAt(4), f);
+  await report(migrationAt(3, true), f);
+  assert.equal(badgeState(f), "pending");
+  const writes = f.writes.length;
+  await report(migrationAt(3, true), f);
+  assert.equal(f.writes.length, writes);
+  await report(release("migrate", 5), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+});
+
+test("periodic confirmations after recovery preserve the first healthy app", async () => {
+  for (const order of [[1, 4, 6], [1, 6, 4]]) {
+    const f = releaseFixture("backend_migrate");
+    for (const second of order) await report(migrationAt(second), f);
+    await report(migrationAt(3, true), f);
+    await report(release("migrate", 5), f);
+    assert.equal(badgeState(f), "success");
+    assert.equal(f.deployments.length, 1);
+    await report(migrationAt(3, true), f);
+    assert.equal(badgeState(f), "success");
+    assert.equal(f.state.workloads["zoo2-migrate"].successSince, migrationAt(4).client_payload.timestamp);
+  }
+});
+
+test("an unrelated delayed failure cannot break a continuous healthy interval", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(migrationAt(1), f);
+  await report(migrationAt(4), f);
+  await report(migrationAt(3, true, {"release-tag": "1.0.122"}), f);
+  await report(migrationAt(3, true, {digest}), f);
+  await report(release("migrate", 2), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+});
+
+test("delayed recovery between the failure and a later confirmation resumes a waiting app", async () => {
+  const f = releaseFixture("backend_migrate");
+  for (const notification of [migrationAt(1), migrationAt(6), migrationAt(3, true), release("migrate", 5)]) {
+    await report(notification, f);
+    f.state = parseState(JSON.stringify(f.state));
+  }
+  assert.equal(badgeState(f), "pending");
+  await report(migrationAt(2), f);
+  assert.equal(f.deployments.length, 0);
+  await report(migrationAt(4), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+  assert.equal(f.state.workloads["zoo2-migrate"].timestamp, migrationAt(6).client_payload.timestamp);
+});

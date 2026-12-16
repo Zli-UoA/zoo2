@@ -149,6 +149,15 @@ async function appScope(api, result, image, metadata) {
   return primary === "migrate" ? "paired" : "app-only";
 }
 
+// Match the workflow's maximum queue depth. For older gaps, use the
+// earliest retained success after the failure, never a pre-failure success.
+const maxConfirmations = 100;
+function confirmations(previous, timestamp) {
+  const times = new Set([...(previous?.confirmations ?? []), previous?.timestamp, timestamp]);
+  times.delete(undefined);
+  return [...times].sort((a, b) => Date.parse(a) - Date.parse(b)).slice(-maxConfirmations);
+}
+
 export function parseState(text) {
   const state = JSON.parse(text);
   if (
@@ -169,6 +178,14 @@ export function parseState(text) {
         (name !== "zoo2-migrate" || value.state !== "success" ||
          !Number.isFinite(Date.parse(value.successSince)) ||
          Date.parse(value.successSince) > Date.parse(value.timestamp))) ||
+      (value.lastFailure !== undefined &&
+        (!value.successSince || !Number.isFinite(Date.parse(value.lastFailure)) ||
+         Date.parse(value.lastFailure) >= Date.parse(value.successSince))) ||
+      (value.confirmations !== undefined &&
+        (!value.successSince || !Array.isArray(value.confirmations) ||
+         value.confirmations.length > maxConfirmations ||
+         value.confirmations.some(t => !Number.isFinite(Date.parse(t)) ||
+           Date.parse(t) < Date.parse(value.successSince) || Date.parse(t) > Date.parse(value.timestamp)))) ||
       (value.verifiedSha !== undefined && !/^[a-f0-9]{40}$/.test(value.verifiedSha)) ||
       (value.waitingForMigration !== undefined &&
         (name !== "zoo2" || value.state !== "pending" ||
@@ -476,6 +493,57 @@ export function logLine(result) {
   );
 }
 
+async function resumeApp(options, app, migration) {
+  const { sha } = options;
+  if (app?.waitingForMigration === sha && app.releaseTag === migration.releaseTag &&
+      app.digest === migration.digest && Date.parse(app.timestamp) >= Date.parse(migration.successSince)) {
+    const completed = {
+      name: "zoo2", context: "flux/zoo2", state: "success",
+      timestamp: app.timestamp, digest: app.digest, releaseTag: app.releaseTag,
+      reason: "ReconciliationSucceeded",
+    };
+    const resumed = await publishResult(options, completed, app, "");
+    if (!resumed.skipped) {
+      app.state = "success";
+      delete app.waitingForMigration;
+    }
+  }
+}
+
+async function markAppPending(api, sha, result, runUrl) {
+  await api(`/repos/${repository}/statuses/${sha}`, {
+    state: "pending", context: "flux/zoo2",
+    description: `zoo2: pending ${result.releaseTag} ${result.digest}`,
+    target_url: runUrl,
+  });
+}
+
+// An older failure cannot replace the latest successful migration, but it
+// disproves uninterrupted health between two observed successes.
+async function reconcileLateMigration(options, previous, result, app) {
+  const { api, sha, runUrl } = options;
+  if (result.state === "success") {
+    previous.confirmations = confirmations(previous, result.timestamp);
+    if (Date.parse(result.timestamp) < Date.parse(previous.successSince)) {
+      previous.successSince = result.timestamp;
+      await resumeApp(options, app, previous);
+    }
+    return;
+  }
+  previous.lastFailure = result.timestamp;
+  if (Date.parse(result.timestamp) < Date.parse(previous.successSince)) return;
+  const after = confirmations(previous, previous.timestamp)
+    .filter(t => Date.parse(t) > Date.parse(result.timestamp));
+  previous.confirmations = after;
+  previous.successSince = after[0];
+  if (app?.state === "success" && app.releaseTag === result.releaseTag &&
+      app.digest === result.digest && Date.parse(app.timestamp) < Date.parse(previous.successSince)) {
+    await markAppPending(api, sha, result, runUrl);
+    app.state = "pending";
+    app.waitingForMigration = sha;
+  }
+}
+
 export async function report(
   event,
   {
@@ -493,9 +561,19 @@ export async function report(
   const resultTime = Date.parse(result.timestamp);
   if (previousTime > resultTime) {
     if (result.state === "pending") return { skipped: "older-event" };
+    let sha;
+    if (result.name === "zoo2-migrate" && previous.state === "success" &&
+        previous.verifiedSha && previous.releaseTag === result.releaseTag &&
+        previous.digest === result.digest &&
+        (resultTime >= Date.parse(previous.successSince) ||
+         resultTime > Date.parse(previous.lastFailure))) {
+      sha = await verifiedSha(api, result);
+      if (sha === previous.verifiedSha)
+        await reconcileLateMigration({ api, sha, runUrl, messages }, previous, result, state.workloads.zoo2);
+    }
     return {
       skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { result, runUrl, messages, metadata: event.client_payload.metadata })),
+      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages, metadata: event.client_payload.metadata })),
     };
   }
   if (result.state === "pending") {
@@ -534,7 +612,7 @@ export async function report(
   }
   // A periodic success advances ordering, but only recovery or a release
   // change establishes a new lower bound for the app health check.
-  let successSince;
+  let successSince, recent, lastFailure;
   let waitingForMigration;
   const remember = () => {
     state.workloads[result.name] = {
@@ -544,7 +622,8 @@ export async function report(
       digest: result.digest,
       ...(sha && result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.")
         ? { verifiedSha: sha } : {}),
-      ...(successSince ? { successSince } : {}),
+      ...(successSince ? { successSince, confirmations: recent } : {}),
+      ...(lastFailure ? { lastFailure } : {}),
       ...(waitingForMigration ? { waitingForMigration } : {}),
     };
   };
@@ -563,9 +642,14 @@ export async function report(
     throw new Error("Image SHA does not match an zoo2 commit");
   const pairedMigration = result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.");
   if (pairedMigration && result.state === "success") {
-    successSince = previous?.state === "success" && previous.verifiedSha === sha &&
-      previous.releaseTag === result.releaseTag && previous.digest === result.digest
-      ? previous.successSince ?? previous.timestamp : result.timestamp;
+    const continuous = previous?.state === "success" && previous.verifiedSha === sha &&
+      previous.releaseTag === result.releaseTag && previous.digest === result.digest;
+    successSince = continuous ? previous.successSince ?? previous.timestamp : result.timestamp;
+    recent = confirmations(continuous ? previous : undefined, result.timestamp);
+    if (continuous) lastFailure = previous.lastFailure;
+    else if (previous?.state === "failure" && previous.releaseTag === result.releaseTag &&
+             previous.digest === result.digest && previous.verifiedSha === sha)
+      lastFailure = previous.timestamp;
   }
   let scope = result.component ? ` ${result.component}` : "";
   if (result.releaseTag.startsWith("1.") && result.name === "zoo2" && result.state === "success") {
@@ -597,20 +681,8 @@ export async function report(
     app.state = "pending";
     app.waitingForMigration = sha;
   }
-  if (pairedMigration && result.state === "success" &&
-      app?.waitingForMigration === sha && app.releaseTag === result.releaseTag &&
-      app.digest === result.digest && Date.parse(app.timestamp) >= Date.parse(successSince)) {
-    const completed = {
-      name: "zoo2", context: "flux/zoo2", state: "success",
-      timestamp: app.timestamp, digest: app.digest, releaseTag: app.releaseTag,
-      reason: "ReconciliationSucceeded",
-    };
-    const resumed = await publishResult(options, completed, app, "");
-    if (!resumed.skipped) {
-      app.state = "success";
-      delete app.waitingForMigration;
-    }
-  }
+  if (pairedMigration && result.state === "success")
+    await resumeApp(options, app, state.workloads[result.name]);
   return reported;
 }
 
@@ -640,11 +712,7 @@ async function publishResult({ api, runUrl, messages, sha, metadata }, result, p
   // Recovery alone must never turn the badge green.
   if (invalidateApp && latestApp?.state === "success" &&
       latestApp.description === `zoo2: success ${result.releaseTag} ${result.digest}`) {
-    await api(`/repos/${repository}/statuses/${sha}`, {
-      state: "pending", context: "flux/zoo2",
-      description: `zoo2: pending ${result.releaseTag} ${result.digest}`,
-      target_url: runUrl,
-    });
+    await markAppPending(api, sha, result, runUrl);
   }
   if (latest?.description !== description || latest?.state !== result.state) {
     await api(`/repos/${repository}/statuses/${sha}`, {
