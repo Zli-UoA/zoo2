@@ -652,7 +652,7 @@
         "ParticipantsJoinFromDialog",
         "ParticipantsMembershipFailed",
         "ReopenAndJoin",
-        "MembershipLoadingAllowsComposer",
+        "MembershipLoadingBlocksComposer",
         "LeftWithNoParticipants",
         "PostingForbidden",
         "NoRepliesYet",

@@ -509,14 +509,14 @@ export const ReopenAndJoin: Story = {
     await expect(args.onReopenAndJoinThread).toHaveBeenCalledOnce();
   }),
 };
-export const MembershipLoadingAllowsComposer: Story = {
+export const MembershipLoadingBlocksComposer: Story = {
   parameters: { a11y: { test: "error" } },
-  args: { replies },
+  args: { replies, membershipLoading: true },
   play: playForImplementation(async ({ canvasElement }) => {
-    // 参加状態が未確定でも返信欄をブロックせず、そのまま入力・送信できる。
+    // 参加状態が確定するまでは返信欄を止める（旧リンクの正規化で親が切り替わっても、下書きを失わない）。
     await expect(
       await within(canvasElement).findByRole("textbox", { name: "返信を送信" }),
-    ).toBeEnabled();
+    ).toBeDisabled();
   }),
 };
 export const LeftWithNoParticipants: Story = {

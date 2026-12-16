@@ -1566,7 +1566,8 @@ export function MessagePane({
               replies={threadReplies}
               membership={threadMembership.data?.membership}
               membershipPending={threadMembership.pending}
-              membershipLoading={!threadMembership.data && !threadMembership.error}
+              // 取得に失敗しても、再試行で返信先（旧リンクの正規化）が確定するまで止める。
+              membershipLoading={!threadMembership.data}
               membershipError={threadMembership.error}
               participantCount={threadMembership.data?.participant_count}
               participants={threadMembership.data?.participants}
