@@ -61,7 +61,7 @@ export const Review: Story = {
     await expect(await screen.findByRole("button", { name: "公開を停止" })).toBeVisible();
     await expect(screen.queryByRole("button", { name: "承認" })).not.toBeInTheDocument();
     await userEvent.click((await screen.findAllByRole("button", { name: "プレビュー" }))[0]!);
-    await expect(await screen.findByText("https://example.org")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("https://example.org")).toBeVisible());
     await expect(screen.getByText("確認済みの外部サービスと通信する")).toBeVisible();
     await expect(screen.getByRole("button", { name: "承認" })).toBeEnabled();
   }),
