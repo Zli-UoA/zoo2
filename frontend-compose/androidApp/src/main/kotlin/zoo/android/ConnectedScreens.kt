@@ -343,11 +343,9 @@ internal fun ConnectedScreens(
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
     val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
-    val recipientLines = encryptionLines + listOfNotNull(when {
-        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
-        currentThread != null && threadDetail.present("thread_archive_at") -> session.t("android.thread.archivedNotice")
-        else -> null
-    })
+    val threadArchived = currentThread != null &&
+        if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
+        else rowsById[currentThread]?.present("thread_archive_at") == true
     val mainOldest = pageStates[PageScope.Main]?.oldest
     val conversationEntries = displayedRows.filter { row ->
         row.text("parent_id").isEmpty() && (viewingHistory != null || mainOldest == null ||
@@ -370,6 +368,21 @@ internal fun ConnectedScreens(
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
     val threadRoot = messages.find { it.id == currentThread }
+    // 参加済み・未参加・未取得を区別する（未取得の間は再Openだけを出さず、送信で参加する可能性も案内する）。
+    val threadMembership = threadDetail.text("membership")
+    val threadNotJoined = threadMembership in setOf("none", "left")
+    val threadMembershipKnown = threadMembership.isNotEmpty()
+    // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
+    val canPostByPolicy = canPost && channel != null &&
+        (channel.text("posting_policy") != "managers" || canManage(channel, session.config.userId, session.config.isAdmin))
+    val threadCanReopen = canPostByPolicy && threadRoot != null
+    val recipientLines = encryptionLines + listOfNotNull(when {
+        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
+        threadArchived && threadCanReopen && member ->
+            session.t(if (threadMembershipKnown && !threadNotJoined) "threads.reopenOnSend" else "threads.reopenAndJoinOnSend")
+        threadArchived -> session.t("android.thread.archivedNotice")
+        else -> null
+    })
     val repliesOldest = currentThread?.let { pageStates[PageScope.Replies(it)]?.oldest }
     val threadReplies = displayedRows.filter { row ->
         row.text("parent_id") == currentThread && (viewingHistory != null || repliesOldest == null ||
@@ -802,9 +815,8 @@ internal fun ConnectedScreens(
             }.value
         }
     } else null
-    // スレッドに返信できるか（アーカイブ済み・親が削除済み・参加が必要で未参加なら返信できない）。入力欄と入力中の通知で共有する。
-    val canReplyInThread = canPost && threadRoot != null && !threadDetail.present("thread_archive_at") &&
-        (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
+    // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
+    val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val channelSections by remember(state, channels, usersById, memberships) {
         derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
@@ -862,7 +874,7 @@ internal fun ConnectedScreens(
             },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
-            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
+            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, threadCanReopen, member), parent = TopPage.Channels)
         state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
             state.threadDetails.array("participants").rows().filter { author(it).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = currentThread)
@@ -968,6 +980,27 @@ internal fun ConnectedScreens(
                   },
               rowsById, encrypted, session::t)
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
+          val threadHeaderAction = when {
+            !member || threadRoot == null || channel.present("archive_at") -> null
+            // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
+            threadArchived && !threadMembershipKnown -> null
+            threadArchived && threadCanReopen && threadNotJoined -> ThreadHeaderAction(
+                "thread-reopen-and-join",
+                session.t("threads.reopenAndJoinHeader"),
+                enabled = env.online && !state.saving,
+            )
+            threadArchived && threadCanReopen -> ThreadHeaderAction(
+                "thread-unarchive",
+                session.t("threads.reopen"),
+                enabled = env.online && !state.saving,
+            )
+            !threadArchived && threadNotJoined -> ThreadHeaderAction(
+                "thread-join",
+                session.t("threads.join"),
+                enabled = env.online && !state.saving,
+            )
+            else -> null
+          }
           AndroidScreen.Thread(
             conversationTitle,
             thread.first(),
@@ -980,6 +1013,8 @@ internal fun ConnectedScreens(
             lockedTitle = channel.flag("is_dm") && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
+            headerAction = threadHeaderAction,
+            archivedBadge = threadArchived && threadHeaderAction == null,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
           )

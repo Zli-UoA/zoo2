@@ -212,6 +212,8 @@ internal enum class FollowState(val key: String, val fallback: String) {
     CancelRequest("android.profile.cancelFollowRequest", "申請を取り消す"),
 }
 
+internal data class ThreadHeaderAction(val id: String, val label: String, val enabled: Boolean = true)
+
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
@@ -269,6 +271,8 @@ internal sealed interface AndroidScreen {
         val historicalWindow: Boolean = false,
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
+        val headerAction: ThreadHeaderAction? = null,
+        val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
@@ -629,8 +633,23 @@ private fun RenderAndroidScreen(
                 screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
             )
             is AndroidScreen.Thread -> {
-                PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
-                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
+                PageHeader(
+                    androidLabel("threads.title", "スレッド"), colors, onBack = back,
+                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) },
+                ) {
+                    when {
+                        screen.headerAction != null -> TextAction(
+                            screen.headerAction.label, colors, enabled = screen.headerAction.enabled,
+                            style = TextActionStyle.Neutral,
+                            modifier = Modifier.testTag("thread-header-action"),
+                        ) { dispatch(AndroidUiAction.OpenSetting(screen.headerAction.id)) }
+                        screen.archivedBadge -> Text(
+                            androidLabel("moderation.archived", "アーカイブ済み"),
+                            Modifier.testTag("thread-archived-badge"),
+                            color = colors.secondary, fontSize = 13.sp, maxLines = 1,
+                        )
+                    }
+                }
                 val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
