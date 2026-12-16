@@ -584,7 +584,10 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
       </E2eeContext.Provider>,
     );
 
-    expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    // 確認中もタブは出したまま、ノートを選んだ状態にする（本体はまだ載せない）。
+    expect(screen.getByRole("tab", { name: "notes.tab" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
     expect(screen.getByText("common.loading")).toBeTruthy();
@@ -761,6 +764,26 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    view.unmount();
+  });
+
+  it("keeps the Chat / Notes tabs visible while the encryption check runs after switching channels", async () => {
+    const view = render(<ChannelScreen channelId="ch-1" />);
+    expect(screen.getByRole("tab", { name: "notes.tab" })).toBeTruthy();
+
+    // 別のチャンネルへ移ると、保存済みメッセージの確認が始まる。
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: false };
+    mocks.channel = { ...mocks.channel, id: "ch-2" };
+    view.rerender(<ChannelScreen channelId="ch-2" />);
+    expect(screen.getByRole("tab", { name: "notes.tab" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "notes.chatTab" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
+    view.rerender(<ChannelScreen channelId="ch-2" />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "notes.tab" })).toBeTruthy());
+    expect(mocks.navigate).not.toHaveBeenCalled();
     view.unmount();
   });
 

@@ -236,8 +236,6 @@ export function ChannelScreen({
     isChannelEligibleIgnoringCheck &&
     hasNotesTabParam &&
     (canMountNotesNow || effectiveRetainedNotesChannelId === channelId);
-  const canShowNotesTab =
-    isChannelEligibleIgnoringCheck && ((notesSupported && showMainBody) || keepNotesMounted);
   const isNotesActive = keepNotesMounted;
   const isWaitingNotesEncryptionCheck =
     hasNotesTabParam &&
@@ -245,7 +243,18 @@ export function ChannelScreen({
     isChannelEligibleIgnoringCheck &&
     notesEncryptionChecking &&
     (showMainBody || access.isMembershipPending);
-  const isChatHidden = isNotesActive || isWaitingNotesEncryptionCheck;
+  // チャンネルを移るたびに暗号化の確認が走るため、確認中もタブを出したままにして、
+  // 「チャット / ノート」が消えたり現れたりしないようにする。確認中にノートを選んでも、
+  // ノート本体は確認が済むまで載せない（isWaitingNotesEncryptionCheck の読み込み表示）。
+  // 確認に失敗したときは、チャット欄の再試行を案内するためタブを隠す。
+  const canShowNotesTab =
+    isChannelEligibleIgnoringCheck &&
+    (((notesSupported || (notesEncryptionChecking && !notesEncryptionCheckFailed)) &&
+      showMainBody) ||
+      keepNotesMounted ||
+      (isWaitingNotesEncryptionCheck && !notesEncryptionCheckFailed));
+  const isNotesTabSelected = isNotesActive || isWaitingNotesEncryptionCheck;
+  const isChatHidden = isNotesTabSelected;
 
   const tabIdPrefix = useId();
   const chatTabId = `${tabIdPrefix}-chat-tab`;
@@ -342,7 +351,7 @@ export function ChannelScreen({
   const handleChannelTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     let target: "chat" | "notes" | null = null;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      target = isNotesActive ? "chat" : "notes";
+      target = isNotesTabSelected ? "chat" : "notes";
     } else if (event.key === "Home") {
       target = "chat";
     } else if (event.key === "End") {
@@ -351,8 +360,8 @@ export function ChannelScreen({
     if (!target) return;
     event.preventDefault();
     if (target === "chat") {
-      if (isNotesActive) {
-        if (notesDirtyRef.current) {
+      if (isNotesTabSelected) {
+        if (isNotesActive && notesDirtyRef.current) {
           pendingChannelTabFocusRef.current = "chat";
         } else {
           pendingChannelTabFocusRef.current = null;
@@ -366,7 +375,7 @@ export function ChannelScreen({
     } else {
       pendingChannelTabFocusRef.current = null;
       notesTabRef.current?.focus();
-      if (!isNotesActive) navigateToNotes();
+      if (!isNotesTabSelected) navigateToNotes();
     }
   };
 
@@ -460,10 +469,10 @@ export function ChannelScreen({
                   ref={chatTabRef}
                   id={chatTabId}
                   role="tab"
-                  aria-selected={!isNotesActive}
+                  aria-selected={!isNotesTabSelected}
                   aria-controls={chatPanelId}
-                  tabIndex={!isNotesActive ? 0 : -1}
-                  variant={!isNotesActive ? "secondary" : "ghost"}
+                  tabIndex={!isNotesTabSelected ? 0 : -1}
+                  variant={!isNotesTabSelected ? "secondary" : "ghost"}
                   size="sm"
                   onClick={() => {
                     pendingChannelTabFocusRef.current = null;
@@ -476,10 +485,10 @@ export function ChannelScreen({
                   ref={notesTabRef}
                   id={notesTabId}
                   role="tab"
-                  aria-selected={isNotesActive}
+                  aria-selected={isNotesTabSelected}
                   aria-controls={notesPanelId}
-                  tabIndex={isNotesActive ? 0 : -1}
-                  variant={isNotesActive ? "secondary" : "ghost"}
+                  tabIndex={isNotesTabSelected ? 0 : -1}
+                  variant={isNotesTabSelected ? "secondary" : "ghost"}
                   size="sm"
                   onClick={() => {
                     pendingChannelTabFocusRef.current = null;
