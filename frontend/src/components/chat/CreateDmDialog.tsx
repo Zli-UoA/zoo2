@@ -287,7 +287,7 @@ export function CreateDmDialog({
               <span role="status" aria-live="polite" className="text-xs tabular-nums">
                 {t("dms.selectedCount", {
                   count: selectedIds.length,
-                  max: DM_MAX_TARGETS,
+                  max: selfSelected ? 1 : DM_MAX_TARGETS,
                 })}
               </span>
             </div>
@@ -320,9 +320,11 @@ export function CreateDmDialog({
             ) : (
               <p className="text-xs text-muted-foreground">{t("dms.selectHelp")}</p>
             )}
-            <p className="text-xs text-muted-foreground">
-              {t("dms.memberLimit", { max: DM_MAX_MEMBERS })}
-            </p>
+            {selfSelected ? null : (
+              <p className="text-xs text-muted-foreground">
+                {t("dms.memberLimit", { max: DM_MAX_MEMBERS })}
+              </p>
+            )}
             {limitReached ? (
               <p role="status" className="text-xs text-destructive">
                 {t("dms.limitReached")}
