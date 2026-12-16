@@ -5685,6 +5685,8 @@ CREATE TABLE lime_versions (
  definition text NOT NULL,
  status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending','approved','rejected')),
  reviewed_at timestamptz,
+ manifest jsonb,
+
  PRIMARY KEY (app_id,id)
 );
 

@@ -341,6 +341,7 @@ erDiagram
       text definition
       text status
       timestamptz reviewed_at
+      jsonb manifest
     }
     lime_versions }o--o| apps : lime_versions_app_id_fkey
     mcp_oauth_clients {
