@@ -233,6 +233,8 @@ internal sealed interface AndroidScreen {
     data class Conversation(
         val id: String, val name: String, val description: String,
         val entries: List<TimelineItem>, val input: InputState, val canCall: Boolean = false,
+        /** 暗号化 DM。名前は省略されうるので、印は名前とは別に出す。 */
+        val lockedTitle: Boolean = false,
         val focusMessage: String? = null,
         /** Changes on each request to show [focusMessage] (a search result opened again), unlike the id. */
         val focusRequest: String? = focusMessage,
@@ -264,6 +266,7 @@ internal sealed interface AndroidScreen {
         val historicalWindow: Boolean = false,
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
+        val lockedTitle: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -625,8 +628,12 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Thread -> {
                 PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
-                Text("# ${screen.channelName}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+                    Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
+                        color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     historicalWindow = screen.historicalWindow,
@@ -967,7 +974,7 @@ internal fun ColumnScope.ConversationPage(
     showLoadingDetail: Boolean = false,
 ) {
     CollapsingHeader(header = {
-        PageHeader(screen.name, colors, screen.description, onBack = back,
+        PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
             if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
                 { dispatch(AndroidUiAction.StartCall) })
@@ -1203,7 +1210,11 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f))
+        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
+        if (channel.direct && channel.encrypted) {
+            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        }
     }
 }
 

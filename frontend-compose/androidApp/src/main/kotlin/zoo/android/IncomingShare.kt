@@ -124,9 +124,7 @@ internal fun channelSections(
         val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
         val selfDm = direct && (channelName == "dm:$userId:$userId" || channelName == "edm:$userId:$userId")
         val title = when {
-            // 平文と暗号化のセルフ DM は別の会話なので、暗号化のほうは名前で区別する（共有先の一覧でも同じ）。
-            selfDm -> translate("dms.selfName").replace("{{name}}", userName ?: translate("dms.selfNotes")) +
-                if (row.flag("encrypted") || channelName.startsWith("edm:")) " · " + translate("e2ee.badge") else ""
+            selfDm -> translate("dms.selfName").replace("{{name}}", userName ?: translate("dms.selfNotes"))
             groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
                 .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
                 .joinToString(", ").ifBlank { translate("dms.untitled") }
