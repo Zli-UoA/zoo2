@@ -12,7 +12,24 @@ protocol CallClient {
     func cancelCallInvitation(id: String) async throws
 }
 
-extension NativeChatClient {
+/// 呼び出しの行に通話方式はないため、新しい着信ごとに一度だけ確認する。
+@MainActor
+protocol CallInvitationModeChecking {
+    func isSFURoom(channelID: String) async throws -> Bool
+}
+
+extension NativeChatClient: CallInvitationModeChecking {
+    func isSFURoom(channelID: String) async throws -> Bool {
+        guard UUID(uuidString: channelID) != nil else { throw ZooError.invalidResponse }
+        struct Status: Decodable, Sendable { let mode: String? }
+        // 通信が遅くても着信の残り時間を使い切らないようにする。
+        let request = try await api.request("api/channels/\(channelID)/call")
+        let (data, response) = try await api.transport.send(request, timeout: .seconds(2))
+        try HTTPTransport.check(data, response)
+        let status = try JSONDecoder().decode(Status.self, from: data)
+        return status.mode == "sfu"
+    }
+
     func activeCalls() async throws -> [ActiveCallSummary] {
         try await api.get("api/calls/active")
     }
@@ -33,6 +50,16 @@ extension NativeChatClient {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await api.transport.session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ZooError.invalidResponse }
+        if response.statusCode == 409 {
+            // 着信の確認後に通話方式が変わる場合もある。ほかの 409 とは区別する。
+            var body = Data()
+            for try await byte in bytes.prefix(4096) { body.append(byte) }
+            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            if json?["code"] as? String == "CALL_SFU_UNSUPPORTED" {
+                throw ZooError.rejected(409, CallInvitation.unsupportedRoomMessage)
+            }
+            try HTTPTransport.check(body, response)
+        }
         try HTTPTransport.check(Data(), response)
         guard response.mimeType == "text/event-stream" else { throw ZooError.invalidResponse }
         var parser = CallEventParser()
