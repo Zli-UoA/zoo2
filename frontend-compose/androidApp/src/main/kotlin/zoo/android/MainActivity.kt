@@ -353,6 +353,7 @@ class MainActivity : ComponentActivity() {
             controller.isAppearanceLightNavigationBars = lightIconsBackground
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
+        var limeLaunch by remember(current) { mutableStateOf<LimeLaunchLink?>(null) }
         var notificationNavigation by remember(current) { mutableIntStateOf(0) }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -370,6 +371,14 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(current, notificationIntent) {
             if (current != null) {
                 notificationIntent?.let { intent ->
+                    if (intent.action == Intent.ACTION_VIEW) {
+                        val workspace = android.net.Uri.parse(current.session.config.assetsBaseUrl)
+                        val launch = intent.data?.let { LimeLaunchLink.parse(it, workspace) }
+                        if (launch != null) {
+                            limeLaunch = launch
+                            return@let
+                        }
+                    }
                     val before = current.platform.navigations
                     if (!current.phone.open(intent) { callPresentation++ } &&
                         !current.push.open(intent, current.notifications::dismissTag)
@@ -720,6 +729,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                limeLaunch = limeLaunch,
+                consumeLimeLaunch = { limeLaunch = null },
                 reconnects = current.shapeReconnects,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,

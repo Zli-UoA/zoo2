@@ -1,0 +1,646 @@
+package zoo.android
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
+import android.util.Base64
+import android.view.HapticFeedbackConstants
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
+import io.ktor.http.encodeURLPathPart
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import zoo.ApiException
+import zoo.Row
+import zoo.ZooApi
+import zoo.android.ui.AndroidColors
+import zoo.android.ui.AndroidControlSize
+import zoo.android.ui.TextAction
+import zoo.android.ui.TextActionStyle
+import zoo.android.ui.androidLabel
+import zoo.array
+import zoo.flag
+import zoo.nested
+import zoo.obj
+import zoo.text
+import kotlin.coroutines.resume
+
+private const val storageBytes = 128 * 1024
+private const val mediaBytes = 256 * 1024
+private val imageTypes = setOf("image/png", "image/jpeg", "image/webp")
+private val operationScopes = mapOf(
+    "request" to "network", "uploadFile" to "network", "downloadFile" to "network", "connectSocket" to "network",
+    "getUserProfile" to "profile", "setClipboardData" to "clipboard", "getClipboardData" to "clipboard",
+    "chooseImage" to "media", "previewImage" to "media", "scanCode" to "media",
+    "getLocation" to "location", "share" to "share", "notify" to "notify", "login" to "login",
+)
+
+@Composable
+internal fun limeScopeLabel(scope: String): String = when (scope) {
+    "network" -> androidLabel("lime.scopes.network", "確認済みの外部サービスと通信する")
+    "profile" -> androidLabel("lime.scopes.profile", "Zooの表示名を読み取る")
+    "clipboard" -> androidLabel("lime.scopes.clipboard", "クリップボードにアクセスする")
+    "location" -> androidLabel("lime.scopes.location", "現在地を取得する")
+    "media" -> androidLabel("lime.scopes.media", "画像の選択・表示・コードの読み取り")
+    "share" -> androidLabel("lime.scopes.share", "このミニアプリの起動リンクを共有する")
+    "notify" -> androidLabel("lime.scopes.notify", "Zoo 内に通知を表示する")
+    "login" -> androidLabel("lime.scopes.login", "ミニアプリ用のサインインコードを発行する")
+    else -> scope
+}
+
+internal data class LimeLaunchLink(val appId: String, val page: String?, val preview: String? = null) {
+    companion object {
+        fun parse(incoming: Uri, workspace: Uri): LimeLaunchLink? {
+            val link = if (incoming.scheme == "zoo2-lime" && incoming.host == "open") {
+                Uri.parse(incoming.getQueryParameter("url") ?: return null)
+            } else incoming
+            if (link.scheme != "https" || link.host != workspace.host || link.port != workspace.port ||
+                link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "lime") return null
+            val app = link.pathSegments[1]
+            if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
+            val preview = link.getQueryParameter("preview")
+            if (preview != null && !preview.matches(Regex("[a-fA-F0-9-]{36}"))) return null
+            return LimeLaunchLink(app.lowercase(), link.getQueryParameter("page")?.takeIf { it.length <= 2048 }, preview?.lowercase())
+        }
+    }
+}
+
+private data class LimePrompt(
+    val title: String,
+    val description: String,
+    val alternatives: List<String>,
+    val complete: (Int) -> Unit,
+)
+
+internal class LimeRuntimeControls {
+    var canGoBack by mutableStateOf(false)
+    var title by mutableStateOf("")
+    var barColor by mutableStateOf<Color?>(null)
+    var webView: WebView? = null
+
+    fun send(value: Row) {
+        // Quote the JSON as data. Untrusted strings cannot become JavaScript tokens.
+        webView?.evaluateJavascript("globalThis.limeReceive(JSON.parse(${JsonPrimitive(value.toString())}))", null)
+    }
+
+    fun back() {
+        webView?.goBack()
+    }
+}
+
+@Composable
+internal fun LimeRuntime(
+    api: ZooApi,
+    app: Row,
+    bundle: Row,
+    controls: LimeRuntimeControls,
+    colors: AndroidColors,
+    dark: Boolean,
+    language: String,
+    displayName: String,
+    shareChannels: List<Pair<String, String>>,
+    launchUrl: String?,
+    preview: Boolean = false,
+    onFailure: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val state by rememberUpdatedState(Triple(dark, language, displayName))
+    val eligibleChannels by rememberUpdatedState(shareChannels)
+    val failure by rememberUpdatedState(onFailure)
+    val scope = rememberCoroutineScope()
+    val base = "/api/lime/${app.text("id").encodeURLPathPart()}"
+    val version = app.text("version")
+    val storageKey = JsonArray(listOf(api.config.apiBaseUrl, api.config.userId, app.text("id")).map(::JsonPrimitive)).toString()
+    val preferences = remember(context) { context.getSharedPreferences("lime-storage", Context.MODE_PRIVATE) }
+    val manifest = bundle.nested("manifest")
+    val verified = remember(bundle) { LimeWebBundle.parse(bundle) }
+    var previewStorage by remember { mutableStateOf("{}") }
+    var callsInFlight by remember { mutableStateOf(0) }
+    val declared = manifest.array("scopes").mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
+    val grants = remember { mutableSetOf<String>() }
+    var started by remember { mutableStateOf(false) }
+    var wasBackgrounded by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf<String?>(null) }
+    var prompt by remember { mutableStateOf<LimePrompt?>(null) }
+    var image by remember { mutableStateOf<Bitmap?>(null) }
+    var previousNotice by remember { mutableStateOf(-10000L) }
+    var photoResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+    var locationResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        photoResult?.invoke(uri)
+        photoResult = null
+    }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        locationResult?.invoke(allowed)
+        locationResult = null
+    }
+
+    val allow = androidLabel("apps.allow", "許可する")
+    val ok = androidLabel("common.ok", "OK")
+    val copy = androidLabel("lime.copyLink", "起動リンクをコピー")
+    val timeline = androidLabel("lime.timeline", "Zoo のタイムライン")
+    val pickChannel = androidLabel("lime.chooseChannel", "投稿先のチャンネルを選択")
+    val post = androidLabel("lime.post", "投稿する")
+    val translations = mapOf(
+        "network" to limeScopeLabel("network"), "profile" to limeScopeLabel("profile"),
+        "clipboard" to limeScopeLabel("clipboard"), "location" to limeScopeLabel("location"),
+        "media" to limeScopeLabel("media"), "share" to limeScopeLabel("share"), "notify" to limeScopeLabel("notify"),
+        "login" to limeScopeLabel("login"),
+    )
+
+    suspend fun check(permission: String) {
+        if (preview) error("LIME_PREVIEW_ONLY")
+        api.request("$base/run", "POST", obj("version" to version, "check" to permission))
+    }
+
+    suspend fun choose(title: String, description: String, alternatives: List<String>): Int =
+        suspendCancellableCoroutine { result ->
+            if (prompt != null) {
+                result.resume(-1)
+            } else {
+                prompt = LimePrompt(title, description, alternatives) {
+                    prompt = null
+                    if (result.isActive) result.resume(it)
+                }
+            }
+        }
+
+    suspend fun confirm(title: String) {
+        if (choose(app.text("name"), title, listOf(allow)) != 0) error("LIME_CANCELLED")
+    }
+
+    fun limited(value: String, size: Int): String {
+        require(value.length <= size) { "LIME_INVALID_ARGUMENT" }
+        return value
+    }
+
+    suspend fun readPhoto(): Pair<ByteArray, String> {
+        confirm(translations.getValue("media"))
+        val uri = suspendCancellableCoroutine<Uri?> { result ->
+            if (photoResult != null) result.resume(null)
+            else {
+                photoResult = { if (result.isActive) result.resume(it) }
+                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+        } ?: error("LIME_CANCELLED")
+        return withContext(Dispatchers.IO) {
+            val type = context.contentResolver.getType(uri)
+            if (type !in imageTypes) error("LIME_INVALID_IMAGE")
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(mediaBytes + 1)
+                var count = 0
+                while (count < buffer.size) {
+                    val read = input.read(buffer, count, buffer.size - count)
+                    if (read == -1) break
+                    count += read
+                }
+                buffer.copyOf(count)
+            } ?: error("LIME_INVALID_IMAGE")
+            if (bytes.size > mediaBytes) error("LIME_PAYLOAD_LIMIT")
+            bytes to requireNotNull(type)
+        }
+    }
+
+    suspend fun invoke(method: String, args: Row): JsonElement {
+        operationScopes[method]?.let { required ->
+            if (required !in grants) error("LIME_PERMISSION_DENIED")
+            if (required != "network") check(required)
+        }
+        return when (method) {
+            "authorize" -> {
+                val requested = args.text("scope")
+                if (requested !in declared) error("LIME_PERMISSION_DENIED")
+                check(requested)
+                val hosts = if (requested == "network") manifest.array("origins")
+                    .joinToString(", ") { (it as JsonPrimitive).content } else ""
+                val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
+                confirm(description)
+                grants.add(requested)
+                JsonPrimitive(true)
+            }
+            "setNavigationBarTitle" -> {
+                controls.title = limited(args.text("title"), 80)
+                JsonNull
+            }
+            "setNavigationBarColor" -> {
+                val color = args.text("color")
+                if (!color.matches(Regex("#[0-9a-fA-F]{6}"))) error("LIME_INVALID_COLOR")
+                controls.barColor = Color(android.graphics.Color.parseColor(color))
+                JsonNull
+            }
+            "getSystemInfo" -> obj(
+                "platform" to "android", "os" to "Android ${Build.VERSION.RELEASE}",
+                "theme" to if (state.first) "dark" else "light",
+                "language" to state.second, "safeArea" to obj("top" to 0, "right" to 0, "bottom" to 0, "left" to 0),
+            )
+            "showModal" -> obj("confirm" to (choose(
+                limited(args.text("title"), 120), limited(args.text("content"), 2000), listOf(ok),
+            ) == 0))
+            "showActionSheet" -> obj("tapIndex" to choose(
+                app.text("name"), "", args.array("items").take(8).map { limited((it as JsonPrimitive).content, 80) },
+            ))
+            "getSetting" -> JsonObject(declared.associateWith { JsonPrimitive(it in grants) })
+            "showToast" -> {
+                Toast.makeText(context, limited(args.text("title"), 160), Toast.LENGTH_SHORT).show()
+                JsonNull
+            }
+            "showLoading" -> {
+                loading = limited(args.text("title"), 120)
+                JsonNull
+            }
+            "hideLoading" -> {
+                loading = null
+                JsonNull
+            }
+            "stopPullDownRefresh" -> JsonNull
+            "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo" -> {
+                val stored = if (preview) previewStorage else preferences.getString(storageKey, "{}") ?: "{}"
+                val entries = (Json.parseToJsonElement(stored) as JsonObject).toMutableMap()
+                val key = limited(args.text("key"), 96)
+                when (method) {
+                    "getStorage" -> entries[key] ?: JsonNull
+                    "getStorageInfo" -> obj(
+                        "keys" to JsonArray(entries.keys.map(::JsonPrimitive)), "bytes" to stored.toByteArray().size,
+                        "limit" to storageBytes,
+                    )
+                    else -> {
+                        when (method) {
+                            "setStorage" -> entries[key] = args["data"] ?: JsonNull
+                            "removeStorage" -> entries.remove(key)
+                            else -> entries.clear()
+                        }
+                        val encoded = JsonObject(entries).toString()
+                        if (encoded.toByteArray().size > storageBytes) error("LIME_STORAGE_LIMIT")
+                        if (preview) previewStorage = encoded else preferences.edit().putString(storageKey, encoded).apply()
+                        JsonNull
+                    }
+                }
+            }
+            "connectSocket" -> api.request("$base/socket", "POST", obj(
+                "version" to version, "url" to limited(args.text("url"), 2048),
+                "messages" to args.array("messages"), "receive" to (args["receive"] ?: JsonPrimitive(1)),
+            ))
+            "request", "uploadFile", "downloadFile" -> api.request("$base/request", "POST", obj(
+                "version" to version, "url" to limited(args.text("url"), 2048),
+                "method" to when (method) {
+                    "uploadFile" -> "POST"
+                    "downloadFile" -> "GET"
+                    else -> args.text("method").ifBlank { "GET" }
+                },
+                "body" to args["body"], "content_type" to args["contentType"],
+            ))
+            "getUserProfile" -> obj("displayName" to state.third)
+            "login" -> {
+                val redirect = limited(args.text("redirectUri"), 2048)
+                val uri = Uri.parse(redirect)
+                if (uri.scheme != "https" || uri.userInfo != null || uri.host.isNullOrBlank()) error("LIME_INVALID_ARGUMENT")
+                val challenge = limited(args.text("codeChallenge"), 43)
+                confirm("${translations.getValue("login")}\nhttps://${uri.authority}")
+                check("login")
+                val nonce = UUID.randomUUID().toString()
+                val response = api.request("/api/apps/oauth/authorize", "POST", obj(
+                    "app_id" to app.text("id"), "redirect_uri" to redirect, "code_challenge" to challenge,
+                    "scopes" to JsonArray(emptyList()), "state" to nonce,
+                )) as Row
+                val issued = Uri.parse(response.text("redirect_uri"))
+                val code = issued.getQueryParameter("code") ?: error("LIME_FAILED")
+                if (issued.getQueryParameter("state") != nonce) error("LIME_FAILED")
+                obj("code" to code)
+            }
+            "share" -> {
+                val route = limited(args.text("url"), 2048)
+                if (verified == null || !verified.page(Uri.parse("https://shared.lime.invalid/${route.removePrefix("/")}"), "https://shared.lime.invalid")) {
+                    error("LIME_INVALID_ROUTE")
+                }
+                val url = Uri.parse(api.config.assetsBaseUrl.ifBlank { api.config.apiBaseUrl }).buildUpon()
+                    .appendPath("lime").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
+                when (args.text("target")) {
+                    "qr" -> {
+                        val matrix = QRCodeWriter().encode(limited(url, 512), BarcodeFormat.QR_CODE, 0, 0)
+                        // ZXing adds four white modules. The mini app adds that border.
+                        val modules = JsonArray((4 until matrix.height - 4).map { y ->
+                            JsonArray((4 until matrix.width - 4).map { x -> JsonPrimitive(matrix.get(x, y)) })
+                        })
+                        obj("url" to url, "qr" to modules)
+                    }
+                    "timeline", "channel" -> {
+                        val content = listOf(limited(args.text("text"), 280).trim(), url)
+                            .filter(String::isNotBlank).joinToString("\n\n")
+                        val options = eligibleChannels
+                        val channel = if (args.text("target") == "channel") {
+                            if (options.isEmpty()) error("LIME_NO_DESTINATION")
+                            val index = choose(app.text("name"), pickChannel, options.map { it.second })
+                            options.getOrNull(index) ?: error("LIME_CANCELLED")
+                        } else null
+                        val destination = channel?.let { "#${it.second}" } ?: timeline
+                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post)) != 0) error("LIME_CANCELLED")
+                        check("share")
+                        if (channel == null) api.request("/api/home", "POST", obj(
+                            "visibility" to "local", "apub" to false, "content" to content,
+                        ))
+                        else api.request("/api/messages", "POST", obj(
+                            "id" to UUID.randomUUID().toString(), "channel_id" to channel.first, "content" to content,
+                        ))
+                        obj("url" to url)
+                    }
+                    else -> {
+                        if (choose(app.text("name"), url, listOf(copy)) != 0) error("LIME_CANCELLED")
+                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LIME", url))
+                        obj("url" to url)
+                    }
+                }
+            }
+            "getClipboardData", "setClipboardData" -> {
+                confirm(translations.getValue("clipboard"))
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                if (method == "getClipboardData") {
+                    JsonPrimitive(clipboard.primaryClip?.getItemAt(0)?.text?.take(4096)?.toString().orEmpty())
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("LIME", limited(args.text("data"), 4096)))
+                    JsonNull
+                }
+            }
+            "chooseImage" -> {
+                val (bytes, type) = readPhoto()
+                obj("body" to Base64.encodeToString(bytes, Base64.NO_WRAP), "contentType" to type)
+            }
+            "scanCode" -> {
+                val (bytes) = readPhoto()
+                withContext(Dispatchers.Default) {
+                    val bitmap = decodeLimeImage(bytes)
+                    try {
+                        val pixels = IntArray(bitmap.width * bitmap.height)
+                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                        val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+                        obj("result" to MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source))).text)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+            "previewImage" -> {
+                if (args.text("contentType") !in imageTypes) error("LIME_INVALID_IMAGE")
+                val bytes = Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT)
+                image = withContext(Dispatchers.Default) { decodeLimeImage(bytes) }
+                JsonNull
+            }
+            "vibrateShort" -> {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                JsonNull
+            }
+            "notify" -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - previousNotice < 10000) error("LIME_BUSY")
+                previousNotice = now
+                Toast.makeText(context, "${app.text("name")}\n${limited(args.text("title"), 160)}", Toast.LENGTH_SHORT).show()
+                JsonNull
+            }
+            "getLocation" -> {
+                confirm(translations.getValue("location"))
+                val permission = Manifest.permission.ACCESS_COARSE_LOCATION
+                val allowed = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ||
+                    suspendCancellableCoroutine { result ->
+                        if (locationResult != null) result.resume(false)
+                        else {
+                            locationResult = { if (result.isActive) result.resume(it) }
+                            locationPermission.launch(permission)
+                        }
+                    }
+                if (!allowed) error("LIME_PERMISSION_DENIED")
+                val manager = context.getSystemService(LocationManager::class.java)
+                val provider = LocationManager.NETWORK_PROVIDER
+                val location = if (Build.VERSION.SDK_INT >= 30 && manager.isProviderEnabled(provider)) {
+                    withTimeoutOrNull(10000) {
+                        suspendCancellableCoroutine { result ->
+                            val cancellation = CancellationSignal()
+                            result.invokeOnCancellation { cancellation.cancel() }
+                            manager.getCurrentLocation(provider, cancellation, context.mainExecutor) {
+                                if (result.isActive) result.resume(it)
+                            }
+                        }
+                    }
+                } else {
+                    manager.getLastKnownLocation(provider)?.takeIf {
+                        android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000L
+                    }
+                } ?: error("LIME_LOCATION_UNAVAILABLE")
+                obj("latitude" to location.latitude, "longitude" to location.longitude, "accuracy" to location.accuracy)
+            }
+            "requestPayment" -> error("LIME_PAYMENT_UNAVAILABLE")
+            else -> error("LIME_UNSUPPORTED")
+        }
+    }
+
+    LaunchedEffect(started) {
+        if (!started) {
+            delay(8000)
+            failure()
+        }
+    }
+
+    LaunchedEffect(dark, language, started) {
+        if (started) controls.send(obj(
+            "type" to "appearance", "theme" to if (dark) "dark" else "light", "language" to language,
+        ))
+    }
+    LaunchedEffect(lifecycle, started) {
+        if (!started) return@LaunchedEffect
+        val visible = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+        controls.send(obj("type" to "visibility", "visible" to visible))
+        if (!visible) wasBackgrounded = true
+        else if (wasBackgrounded && !preview) {
+            wasBackgrounded = false
+            try {
+                check("runtime")
+            } catch (denied: ApiException) {
+                if (denied.status in setOf(401, 403, 404)) failure()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Local pages remain usable while reconnecting.
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { owner ->
+                val browser = WebView(owner)
+                val runtimeOrigin = "https://${UUID.randomUUID()}.lime-runtime.invalid"
+                controls.webView = browser
+                val handle: (String) -> Unit = message@{ raw ->
+                    if (raw.length > 400000) return@message
+                    browser.post {
+                        if (controls.webView !== browser) return@post
+                        val message = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return@post
+                        when (message.text("type")) {
+                            "ready" -> {
+                                started = true
+                                controls.send(obj(
+                                    "type" to "appearance", "theme" to if (state.first) "dark" else "light", "language" to state.second,
+                                ))
+                            }
+                            "call" -> {
+                                val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@post
+                                val token = message.text("token").take(64)
+                                if (callsInFlight >= 16) {
+                                    controls.send(obj("type" to "reply", "id" to id, "token" to token, "error" to "LIME_BUSY"))
+                                    return@post
+                                }
+                                callsInFlight++
+                                scope.launch {
+                                    val reply = try {
+                                        obj("type" to "reply", "id" to id, "token" to token, "result" to invoke(message.text("method"), message.nested("args")))
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        val code = error.message?.takeIf { it.matches(Regex("LIME_[A-Z_]+")) } ?: "LIME_FAILED"
+                                        obj("type" to "reply", "id" to id, "token" to token, "error" to code)
+                                    } finally {
+                                        callsInFlight--
+                                    }
+                                    controls.send(reply)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (verified != null && configureLimeBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
+                    val target = launchUrl?.let { Uri.parse("$runtimeOrigin/${it.removePrefix("/")}") }
+                    browser.loadUrl(if (target != null && verified.page(target, runtimeOrigin)) target.toString() else "$runtimeOrigin/${verified.entry}")
+                } else browser.post { failure() }
+                browser
+            },
+            onRelease = { browser ->
+                controls.webView = null
+                browser.stopLoading()
+                browser.destroy()
+            },
+        )
+        loading?.let { title ->
+            Surface(
+                modifier = Modifier.align(Alignment.Center),
+                shape = androidx.compose.material3.MaterialTheme.shapes.medium,
+                color = colors.background,
+            ) {
+                Column(
+                    Modifier.padding(AndroidControlSize.textInset),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
+                ) {
+                    CircularProgressIndicator()
+                    if (title.isNotBlank()) Text(title, color = colors.foreground)
+                }
+            }
+        }
+    }
+
+    prompt?.let { request ->
+        AlertDialog(
+            onDismissRequest = { request.complete(-1) },
+            title = { Text(request.title) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
+                ) {
+                    if (request.description.isNotEmpty()) Text(request.description)
+                    request.alternatives.forEachIndexed { index, label ->
+                        TextAction(label, colors, style = TextActionStyle.Neutral) { request.complete(index) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextAction(androidLabel("common.cancel", "キャンセル"), colors, style = TextActionStyle.Plain) {
+                    request.complete(-1)
+                }
+            },
+        )
+    }
+    image?.let { bitmap ->
+        Dialog(onDismissRequest = { image = null }) {
+            Column(Modifier.fillMaxWidth().padding(AndroidControlSize.textInset)) {
+                Image(bitmap.asImageBitmap(), translations.getValue("media"))
+                TextAction(androidLabel("apps.close", "閉じる"), colors) { image = null }
+            }
+        }
+    }
+}
+
+private fun decodeLimeImage(bytes: ByteArray): Bitmap {
+    if (bytes.size > mediaBytes) error("LIME_PAYLOAD_LIMIT")
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0 || options.outMimeType !in imageTypes) error("LIME_INVALID_IMAGE")
+    options.inSampleSize = 1
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1024) {
+        options.inSampleSize *= 2
+    }
+    options.inJustDecodeBounds = false
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("LIME_INVALID_IMAGE")
+}

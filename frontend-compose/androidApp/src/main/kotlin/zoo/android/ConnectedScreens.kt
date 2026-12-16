@@ -78,6 +78,8 @@ internal fun ConnectedScreens(
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
     callVideoView: () -> android.view.View? = { null },
+    limeLaunch: LimeLaunchLink? = null,
+    consumeLimeLaunch: () -> Unit = {},
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -767,6 +769,26 @@ internal fun ConnectedScreens(
         }
     }
     BackHandler { back() }
+    var showLime by remember(session) { mutableStateOf(false) }
+    if (showLime || limeLaunch != null) SessionTranslation(session) {
+        key(limeLaunch) {
+            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
+            val shareChannels = remember(channels, memberships, session) {
+                val joined = memberships.filter { it.text("user_id") == session.config.userId }
+                    .mapTo(mutableSetOf()) { it.text("channel_id") }
+                channels.filter {
+                    it.text("id") in joined && !it.flag("is_dm") && !it.flag("encrypted") &&
+                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
+                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
+                            it.text("created_user_id") == session.config.userId)
+                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
+            }
+            LimeDialog(session.api, env.dark, env.locale, displayName, limeLaunch, shareChannels) {
+                showLime = false
+                consumeLimeLaunch()
+            }
+        }
+    }
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     VerificationHost(session, platform)
@@ -933,7 +955,7 @@ internal fun ConnectedScreens(
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openLime = { showLime = true })
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))

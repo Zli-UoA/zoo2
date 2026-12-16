@@ -73,6 +73,7 @@ internal enum class UiIcon(val pathData: String, val outlined: Boolean = false) 
     Next("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6-6-6z"),
     ChevronLeft("M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"),
     ExpandMore("M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"),
+    Lime("M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z", true),
     Home("M12 5.69l5 4.5V18h-2v-6H9v6H7v-7.81l5-4.5M12 3L2 12h3v8h6v-6h2v6h6v-8h3L12 3z"),
     Channels("M20,10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4H20z M14,14h-4v-4h4V14z"),
     // Web's channel list glyphs from Lucide. See Lucide-LICENSE.txt.
