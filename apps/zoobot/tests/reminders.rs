@@ -703,7 +703,7 @@ async fn a_command_creates_a_reminder_that_fires_once_with_a_stable_id() {
         fires[1]["content"]
             .as_str()
             .unwrap()
-            .starts_with("⏰ リマインダー: 資料を送る")
+            .starts_with("資料を送る")
     );
     let (attempts, state): (i32, String) =
         sqlx::query_as("SELECT attempts, state FROM reminder_fires")
@@ -786,7 +786,10 @@ async fn channel_reminders_post_with_a_grant_and_other_users_need_membership() {
     // チャンネル宛ての結果は、実行したチャンネルの一時メッセージ（本人だけに見える）で返し、表示できないクライアント向けに DM にも残す。
     assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
-    assert!(text.contains("宛先: このチャンネル"), "{text}");
+    assert!(
+        text.contains("このチャンネル でこれをリマインドします"),
+        "{text}"
+    );
     assert!(text.contains("繰り返し: 毎週月曜 10:00"), "{text}");
     assert!(text.contains("次の 3 回"), "{text}");
     assert!(!text.contains("で解釈しました"), "{text}");
@@ -1402,7 +1405,10 @@ async fn a_channel_target_posts_to_that_channel_and_answers_in_an_ephemeral_mess
     // 結果は実行したチャンネルの一時メッセージと、DM（表示できないクライアント向け）に出す。
     assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
-    assert!(text.contains("宛先: #random"), "{text}");
+    assert!(
+        text.contains("#random でこれをリマインドします : “<plain>@bob 資料</plain>”"),
+        "{text}"
+    );
     assert!(
         text.contains("内容: @bob 資料") || text.contains("@bob"),
         "{text}"
@@ -1450,7 +1456,10 @@ async fn a_channel_named_like_the_current_one_is_here() {
     assert_eq!(list[0].content, "@alice test");
     assert_eq!(posts(&server).await.len(), 1);
     let text = ephemeral(&server).await.pop().unwrap();
-    assert!(text.contains("宛先: #general"), "{text}");
+    assert!(
+        text.contains("#general でこれをリマインドします : “<plain>@alice test</plain>”"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -1550,7 +1559,12 @@ async fn a_channel_target_run_in_the_bot_dm_answers_in_the_dm() {
     assert_eq!(list[0].target_channel_id.as_deref(), Some("c-random"));
     // Bot DM で実行したときは、一時メッセージではなく DM に返す。
     let reply = posts(&server).await.pop().unwrap();
-    assert!(reply["content"].as_str().unwrap().contains("宛先: #random"));
+    assert!(
+        reply["content"]
+            .as_str()
+            .unwrap()
+            .contains("#random でこれをリマインドします")
+    );
     assert!(ephemeral(&server).await.is_empty());
 }
 
