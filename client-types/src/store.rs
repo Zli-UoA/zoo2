@@ -365,6 +365,10 @@ impl Store {
         if !channel.is_dm {
             return format!("#{}", crate::text::sanitize_display(&channel.channel_name));
         }
+        // 自分自身との DM（`dm:<自分>:<自分>`）は、自分の名前に「（自分）」を付ける。
+        if is_self_dm_name(&channel.channel_name, me) {
+            return format!("@{}（自分）", self.display_name(me));
+        }
         let mut names: Vec<String> = self
             .member_ids(&channel.id)
             .filter(|id| *id != me)
@@ -557,6 +561,11 @@ fn sort_messages(messages: &mut [&Message]) {
     messages.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
 }
 
+/// 自分自身との DM（平文は `dm:<id>:<id>`、暗号化は `edm:<id>:<id>`）の名前か。
+pub fn is_self_dm_name(channel_name: &str, me: &str) -> bool {
+    channel_name == format!("dm:{me}:{me}") || channel_name == format!("edm:{me}:{me}")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -723,6 +732,38 @@ mod tests {
         );
         assert_eq!(store.member_ids("43").count(), 0);
         assert!(!store.is_member("43", "1"));
+    }
+
+    #[test]
+    fn labels_self_dm_with_own_name() {
+        let mut store = Store::default();
+        store.apply(
+            &ShapeId::Channels,
+            batch(vec![
+                upsert("c1", json!({ "id": "c1", "channel_name": "dm:u1:u1", "is_private": "t", "is_dm": "t" })),
+                upsert("c2", json!({ "id": "c2", "channel_name": "edm:u1:u1", "is_private": "t", "is_dm": "t" })),
+            ]),
+        );
+        store.apply(
+            &ShapeId::Users,
+            batch(vec![upsert(
+                "u1",
+                json!({ "id": "u1", "user_name": "alice", "display_name": "Alice" }),
+            )]),
+        );
+        store.apply(
+            &ShapeId::ChannelUsers,
+            batch(vec![
+                upsert("a", json!({ "user_id": "u1", "channel_id": "c1" })),
+                upsert("b", json!({ "user_id": "u1", "channel_id": "c2" })),
+            ]),
+        );
+        let channels = store.channels();
+        let labels: Vec<String> = channels
+            .iter()
+            .map(|channel| store.channel_label(channel, "u1"))
+            .collect();
+        assert_eq!(labels, ["@Alice（自分）", "@Alice（自分）"]);
     }
 
     #[test]

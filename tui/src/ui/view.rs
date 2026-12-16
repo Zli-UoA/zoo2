@@ -14,7 +14,7 @@ use ratatui::{
 use super::compose_format::Format;
 use super::{
     app::{
-        App, Focus, Mode, SidebarItem, Target,
+        App, Focus, Mode, SELF_DM_LABEL, SidebarItem, Target,
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
@@ -743,6 +743,20 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                     },
                 ));
             }
+            if matches!(item, SidebarItem::SelfDm) {
+                let style = if matches
+                    .as_ref()
+                    .is_some_and(|matches| !matches.contains(&index))
+                {
+                    DIM.add_modifier(Modifier::DIM)
+                } else {
+                    DIM
+                };
+                return Some(ListItem::new(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(SELF_DM_LABEL, style),
+                ])));
+            }
             let (id, pinned) = match item {
                 SidebarItem::Channel(id) => (id, false),
                 SidebarItem::Pinned(id) => (id, true),
@@ -771,6 +785,11 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             )];
             if pinned {
                 spans.push(Span::styled("★ ", Style::new().fg(Color::Yellow)));
+            }
+            // 同じ相手との平文の DM と暗号化 DM は別の行になる（自分自身との DM も）ので、印で分ける。
+            // 幅の狭いサイドバーで名前が切れても見えるよう、名前の前に置く。
+            if channel.is_dm && (channel.encrypted || channel.channel_name.starts_with("edm:")) {
+                spans.push(Span::styled("🔒 ", DIM));
             }
             spans.push(Span::styled(
                 app.store.channel_label(channel, &app.me.id),
@@ -5077,7 +5096,8 @@ mod tests {
             app.sidebar_items(),
             vec![
                 SidebarItem::Channel("c1".into()),
-                SidebarItem::Channel("c2".into())
+                SidebarItem::Channel("c2".into()),
+                SidebarItem::SelfDm
             ]
         );
         assert!(render(&mut app).contains("Old conversation"));
@@ -7104,6 +7124,7 @@ mod tests {
 
         // 暗号化を求めたのに平文のチャンネルが返ったら、送らない。
         app.on_app_event(AppEvent::Created {
+            seq: app.create_seq,
             channel_id: "c2".into(),
             requested_encryption: true,
             encrypted: false,

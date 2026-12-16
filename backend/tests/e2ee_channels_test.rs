@@ -678,6 +678,42 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
     );
 }
 
+/// 自分自身との暗号化 DM（メンバーは自分だけ）。配布先は自分の端末だけで、端末の削除では epoch が増える。
+#[tokio::test]
+async fn self_encrypted_dm_distributes_to_own_devices_and_bumps_on_revocation() {
+    let env = env().await;
+    let alice = env.user().await;
+    let device = env.device(&alice).await;
+    let (status, body) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [alice], "encrypted": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["encrypted"], true);
+    let channel = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = env
+        .call(
+            "GET",
+            &format!("/api/e2ee/channels/{channel}/recipients"),
+            &alice,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user_ids"], json!([alice]), "{body}");
+
+    let before = env.epoch(&channel).await;
+    let path = format!("/api/e2ee/devices/{}", device.device_id());
+    let (status, body) = env.call("DELETE", &path, &alice, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env.epoch(&channel).await, before + 1);
+}
+
 #[tokio::test]
 async fn deactivation_and_device_deletion_bump_every_encrypted_channel() {
     let env = env().await;
