@@ -34,6 +34,9 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -82,6 +85,7 @@ internal fun ZapDialog(
     val scope = rememberCoroutineScope()
     val position = rememberLazyListState()
     var runtimeControls by remember { mutableStateOf(ZapRuntimeControls()) }
+    var launchJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(api, after, catalogRetry, launch) {
         if (opened != null || launch != null) return@LaunchedEffect
@@ -104,24 +108,26 @@ internal fun ZapDialog(
         val base = "/api/zap/${app.text("id").encodeURLPathPart()}"
         val version = app.text("version")
         val preview = launch?.preview
+        screen = null
+        runtimeControls = ZapRuntimeControls()
         busy = true
         failed = false
-        scope.launch {
+        launchJob = scope.launch {
             try {
                 if (consent) {
                     api.request("$base/consent", "POST", obj("version" to version))
-                    if (opened === app) allowed = true
+                    currentCoroutineContext().ensureActive()
+                    allowed = true
                 }
                 val result = if (preview == null) api.request("$base/run", "POST", obj("version" to version)) as JsonObject
                 else api.request("$base/versions/${preview.encodeURLPathPart()}/preview", "POST") as JsonObject
-                if (opened === app) screen = result
+                currentCoroutineContext().ensureActive()
+                screen = result
             } catch (failure: CancellationException) {
                 throw failure
             } catch (_: Exception) {
-                if (opened === app) {
-                    screen = null
-                    failed = true
-                }
+                currentCoroutineContext().ensureActive()
+                failed = true
             } finally {
                 busy = false
             }
@@ -129,6 +135,7 @@ internal fun ZapDialog(
     }
 
     fun closeApp() {
+        launchJob?.cancel()
         if (launch != null) {
             close()
             return
@@ -169,7 +176,7 @@ internal fun ZapDialog(
         failed = false
         try {
             val details = api.request("/api/zap/${row.text("id").encodeURLPathPart()}") as Row
-            if (opened !== row) return@LaunchedEffect
+            if (opened?.text("id") != row.text("id")) return@LaunchedEffect
             opened = details
             allowed = details.flag("consented")
             pendingDetails = null
@@ -177,7 +184,7 @@ internal fun ZapDialog(
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
-            if (opened === row) failed = true
+            if (opened?.text("id") == row.text("id")) failed = true
         }
     }
 
@@ -236,13 +243,16 @@ internal fun ZapDialog(
                 }
                 val document = screen
                 val bundle = document?.get("package") as? Row
-                if (bundle != null && !failed) {
+                if (allowed && bundle != null && !failed) {
                     key(app.text("id"), app.text("version")) {
                         ZapRuntime(
                             api, app, bundle, runtimeControls, colors, dark, language, displayName, shareChannels,
                             launch?.takeIf { it.appId == app.text("id") }?.page,
                             preview = launch?.preview != null,
-                        ) { failed = true }
+                        ) {
+                            screen = null
+                            failed = true
+                        }
                     }
                 } else Column(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(AndroidControlSize.textInset),
@@ -250,13 +260,11 @@ internal fun ZapDialog(
                 ) {
                     when {
                         failed -> ZapStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
-                            if (launch != null) {
-                                retry++
-                            } else if (pendingDetails != null) {
-                                retry++
-                            } else {
-                                perform(app)
-                            }
+                            screen = null
+                            allowed = false
+                            runtimeControls = ZapRuntimeControls()
+                            if (launch == null) pendingDetails = app
+                            retry++
                         }
                         pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !allowed -> {
