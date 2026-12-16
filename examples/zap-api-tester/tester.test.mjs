@@ -60,3 +60,43 @@ for (const platform of ["android", "ios"]) {
     assert.equal((await (await window.zap.readAsset({ path: "exact.json" })).arrayBuffer()).byteLength, chunkSize);
   });
 }
+
+test("fetch requires an enforced CSP violation for this destination", async () => {
+  async function diagnose(event, response = false) {
+    let listener;
+    let timeout;
+    const context = {
+      URL, AbortController,
+      document: {
+        addEventListener(_, callback) { listener = callback; },
+        removeEventListener(_, callback) {
+          assert.equal(callback, listener);
+          listener = undefined;
+        },
+      },
+      setTimeout(callback) { timeout = callback; },
+      clearTimeout() { timeout = undefined; },
+      async fetch() {
+        if (response) return new Response();
+        setImmediate(() => {
+          if (event) listener(event);
+          timeout();
+        });
+        throw new TypeError("Failed to fetch");
+      },
+    };
+    const result = await runInNewContext(read("./bundle/diagnostics.js") + "\nzapTesterFetchDiagnosis()", context);
+    assert.equal(listener, undefined);
+    assert.equal(timeout, undefined);
+    return result;
+  }
+  const csp = {
+    isTrusted: true, disposition: "enforce", effectiveDirective: "connect-src", blockedURI: "https://example.org",
+  };
+  assert.match(await diagnose(csp), /^PASS/);
+  assert.match(await diagnose(null, true), /^FAIL/);
+  for (const event of [null, { ...csp, isTrusted: false }, { ...csp, disposition: "report" },
+    { ...csp, blockedURI: "https://example.net" }, { ...csp, effectiveDirective: "img-src" }]) {
+    assert.match(await diagnose(event), /^判定不可/);
+  }
+});

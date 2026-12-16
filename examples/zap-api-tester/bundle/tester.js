@@ -225,28 +225,19 @@
 
   const diagnostics = group("セキュリティ境界", '<p>オンラインの実機で実行してください。直接 API の拒否結果をログに表示します。</p><pre id="diagnosis" hidden></pre>');
   action(diagnostics, "直接通信の遮断を確認", async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const fetchResult = fetch("https://example.org/", {
-      mode: "no-cors", credentials: "omit", signal: controller.signal,
-    }).then(
-      () => "FAIL: 応答を受信",
-      (error) => controller.signal.aborted || !navigator.onLine
-        ? "FAIL: オフラインまたは時間切れで判定不可"
-        : `PASS: リクエストが拒否された (${error.name})`,
-    ).finally(() => clearTimeout(timer));
-    const checkConstructor = (create) => {
+    const checkConstructor = (Constructor, ...args) => {
+      if (Constructor === undefined) return "PASS: API は無効";
       try {
-        create().close();
+        new Constructor(...args).close();
         return "FAIL: インスタンスを作成できた";
-      } catch (error) {
-        return `PASS: インスタンスを作成できない (${error.name})`;
+      } catch {
+        return "判定不可: 生成失敗の理由を確認できません";
       }
     };
     const results = {
-      WebSocket: checkConstructor(() => new WebSocket("wss://example.org/")),
-      RTCPeerConnection: checkConstructor(() => new RTCPeerConnection()),
-      fetch: await fetchResult,
+      WebSocket: checkConstructor(window.WebSocket, "wss://example.org/"),
+      RTCPeerConnection: checkConstructor(window.RTCPeerConnection),
+      fetch: await zapTesterFetchDiagnosis(),
     };
     const output = document.querySelector("#diagnosis");
     output.textContent = Object.entries(results).map(([name, result]) => `${name} — ${result}`).join("\n");

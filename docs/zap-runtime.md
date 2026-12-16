@@ -49,7 +49,7 @@ node sdk/pack-zap.mjs examples/zap-api-tester/manifest.json examples/zap-api-tes
 - 通信先は入力欄から変更できる。同梱マニフェストには `https://example.org` が宣言されている。この既定値では GET とアップロード・WSS が拒否された場合の応答を確認できる。アップロードと WSS の成功も試すには、合成 PNG の POST と短いメッセージへの応答を受け付ける管理下の公開 HTTPS/WSS を用意する。HTTPS オリジンをマニフェストに追加して再パッケージ・公開し、HTTPS と WSS の入力欄に各エンドポイントを指定する。拒否用の `example.net` は宣言から外した状態で確認する。
 - `login` は App に登録した HTTPS コールバックを入力する。端末で生成した S256 チャレンジを渡し、短命なコードが返ることを確認する。テスターはコード交換を行わない。
 - `share` はリンク、QR、チャンネル、タイムラインを個別に試せる。投稿先には検証用のチャンネル・アカウントを使う。QR をスクリーンショットに保存して `scanCode` の入力に使える。`requestPayment` は未接続環境で `ZAP_PAYMENT_UNAVAILABLE` を返すことを確認する。
-- 「直接通信の遮断を確認」は、Bridge を介さず `fetch`、`WebSocket`、`RTCPeerConnection` を呼び、応答やインスタンス生成が拒否されるか表示する。オンラインの端末で行い、通信障害と区別するため同じ HTTPS URL への Bridge の `request` も確認する。
+- 「直接通信の遮断を確認」は、Bridge を介さず `fetch`、`WebSocket`、`RTCPeerConnection` を呼び、応答やインスタンス生成が拒否されるか表示する。オンラインの端末で行う。`fetch` は対象の接続先についてブラウザーから強制適用された `connect-src` 違反が通知され、取得に失敗した場合だけ PASS とする。応答を受け取れば FAIL、DNS・TLS エラーや時間切れなど遮断を裏付ける通知がない場合は判定不可とする。Bridge の `request` はサーバー経由のため端末の疎通確認には使えない。WebSocket と WebRTC は API が無効なら PASS、生成できれば FAIL、それ以外の生成エラーは判定不可とする。
 
 ## Bridge
 
