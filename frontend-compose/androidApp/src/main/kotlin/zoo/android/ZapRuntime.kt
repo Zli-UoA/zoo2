@@ -57,6 +57,8 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import io.ktor.http.encodeURLPathPart
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +91,9 @@ import kotlin.coroutines.resume
 
 private const val storageBytes = 128 * 1024
 private const val mediaBytes = 256 * 1024
+internal const val zapScanInputBytes = 12 * 1024 * 1024
+private const val scanMaxSide = 2048
+private const val maxSourcePixels = 64L * 1024 * 1024
 private val imageTypes = setOf("image/png", "image/jpeg", "image/webp")
 private val operationScopes = mapOf(
     "request" to "network", "uploadFile" to "network", "downloadFile" to "network", "connectSocket" to "network",
@@ -248,7 +253,7 @@ internal fun ZapRuntime(
         return value
     }
 
-    suspend fun readPhoto(): Pair<ByteArray, String> {
+    suspend fun readPhoto(maxBytes: Int): Pair<ByteArray, String> {
         confirm(translations.getValue("media"))
         val uri = suspendCancellableCoroutine<Uri?> { result ->
             if (photoResult != null) result.resume(null)
@@ -261,17 +266,8 @@ internal fun ZapRuntime(
         return withContext(Dispatchers.IO) {
             val type = context.contentResolver.getType(uri)
             if (type !in imageTypes) error("ZAP_INVALID_IMAGE")
-            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                val buffer = ByteArray(mediaBytes + 1)
-                var count = 0
-                while (count < buffer.size) {
-                    val read = input.read(buffer, count, buffer.size - count)
-                    if (read == -1) break
-                    count += read
-                }
-                buffer.copyOf(count)
-            } ?: error("ZAP_INVALID_IMAGE")
-            if (bytes.size > mediaBytes) error("ZAP_PAYLOAD_LIMIT")
+            val bytes = context.contentResolver.openInputStream(uri)?.use { readZapPhotoBytes(it, maxBytes) }
+                ?: error("ZAP_INVALID_IMAGE")
             bytes to requireNotNull(type)
         }
     }
@@ -438,21 +434,13 @@ internal fun ZapRuntime(
                 }
             }
             "chooseImage" -> {
-                val (bytes, type) = readPhoto()
+                val (bytes, type) = readPhoto(mediaBytes)
                 obj("body" to Base64.encodeToString(bytes, Base64.NO_WRAP), "contentType" to type)
             }
             "scanCode" -> {
-                val (bytes) = readPhoto()
+                val (bytes) = readPhoto(zapScanInputBytes)
                 withContext(Dispatchers.Default) {
-                    val bitmap = decodeZapImage(bytes)
-                    try {
-                        val pixels = IntArray(bitmap.width * bitmap.height)
-                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                        val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
-                        obj("result" to MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source))).text)
-                    } finally {
-                        bitmap.recycle()
-                    }
+                    obj("result" to scanZapCode(bytes))
                 }
             }
             "previewImage" -> {
@@ -647,15 +635,44 @@ internal fun ZapRuntime(
     }
 }
 
-private fun decodeZapImage(bytes: ByteArray): Bitmap {
-    if (bytes.size > mediaBytes) error("ZAP_PAYLOAD_LIMIT")
+internal fun readZapPhotoBytes(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val count = input.read(buffer, 0, minOf(buffer.size, maxBytes + 1 - output.size()))
+        if (count < 0) return output.toByteArray()
+        if (count > maxBytes - output.size()) error("ZAP_PAYLOAD_LIMIT")
+        output.write(buffer, 0, count)
+    }
+}
+
+internal fun scanZapCode(bytes: ByteArray): String {
+    val bitmap = decodeZapImage(bytes, maxBytes = zapScanInputBytes, maxSide = scanMaxSide)
+    return try {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+        MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+private fun decodeZapImage(bytes: ByteArray, maxBytes: Int = mediaBytes, maxSide: Int = 1024): Bitmap {
+    if (bytes.size > maxBytes) error("ZAP_PAYLOAD_LIMIT")
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     if (options.outWidth <= 0 || options.outHeight <= 0 || options.outMimeType !in imageTypes) error("ZAP_INVALID_IMAGE")
+    if (options.outWidth.toLong() * options.outHeight > maxSourcePixels) error("ZAP_INVALID_IMAGE")
     options.inSampleSize = 1
-    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1024) {
+    while (maxOf(options.outWidth, options.outHeight).toLong() > maxSide.toLong() * options.inSampleSize) {
         options.inSampleSize *= 2
     }
     options.inJustDecodeBounds = false
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("ZAP_INVALID_IMAGE")
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("ZAP_INVALID_IMAGE")
+    if (bitmap.width > maxSide || bitmap.height > maxSide) {
+        bitmap.recycle()
+        error("ZAP_INVALID_IMAGE")
+    }
+    return bitmap
 }
