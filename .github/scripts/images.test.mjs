@@ -222,6 +222,20 @@ test("rerunning a partial promotion keeps the already released frontend in the p
   assert.deepEqual(JSON.parse(f.outputs.matrix).include.map(c => c.component), ["frontend", "backend", "migrate"]);
 });
 
+test("a new dispatch carries forward the frontend from the interrupted release of this SHA", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 124;
+  f.github.paginate = async (_, {package_name}) => [version(1, package_name === "zoo2-frontend"
+    ? [sha(99), "1.0.123", "plan-1.0.123-frontend_backend_migrate"] : [sha(98), "1.0.122"])];
+  await plan({...f, changedPaths: async () => ["backend/src/main.rs"]});
+  const selected = JSON.parse(f.outputs.matrix).include.map(c => c.component);
+  assert.deepEqual(selected, ["frontend", "backend", "migrate"]);
+  assert.equal(f.outputs.release, "1.0.124");
+  assert.equal(promotionAliases(selected, sha(99), f.outputs.release)[0][1],
+    "plan-1.0.124-frontend_backend_migrate");
+});
+
 test("main checks each component since its own release and repairs an interrupted pair", async () => {
   const old = {tag: "1.0.10", sha: sha(98)};
   const latest = {tag: "1.0.11", sha: sha(99)};

@@ -12,7 +12,7 @@
 
 main の公開では、コンポーネントごとに前回発行したリリースタグのコミットから差分を調べます。変更があったイメージをビルドし、Preview のベースラインを公開してから本番用のリリースタグを付けます。backend と migrate のどちらかに変更があれば、両方を同じコミットからビルドし、migrate に最後にタグを付けます。
 
-本体の各イメージには、リリースタグを公開する前に `plan-1.0.<実行番号>-<対象一覧>` を付けます。例えば frontend と DB 関連の変更なら `plan-1.0.123-frontend_backend_migrate` です。対象は frontend、backend、migrate、sfu-bridge の順に並べ、独自の DB を持つ zoobot は除きます。公開途中で同じ実行をやり直すときも、発行済みの対象を含めます。[配備結果の記録](flux-status.md)でこのタグを使います。
+本体の各イメージには、リリースタグを公開する前に `plan-1.0.<実行番号>-<対象一覧>` を付けます。例えば frontend と DB 関連の変更なら `plan-1.0.123-frontend_backend_migrate` です。対象は frontend、backend、migrate、sfu-bridge の順に並べ、独自の DB を持つ zoobot は除きます。公開途中で失敗したときは、同じ実行の失敗ジョブを再試行します。同じ SHA で新たに `workflow_dispatch` を起動して本体の未公開分を公開する場合は、その SHA で先に公開した本体イメージにも新しい実行番号のタグを付けます。これにより Flux がまだ古い digest を使っている間は配備成功を保留できます。[配備結果の記録](flux-status.md)でこのタグを使います。
 
 Flux は本番パッケージごとに最新のリリースタグを引き、digest で配備します。migrate と backend のタグがそろってから migration を実行し、その成功後に backend、dispatcher、slack-worker を更新します。frontend、sfu-bridge、zoobot のタグは、それぞれの変更時に進みます。[zoo2-infra の配備手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)
 

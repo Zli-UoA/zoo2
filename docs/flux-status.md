@@ -25,7 +25,7 @@ migrate と backend の更新は migrate のタグと digest で識別します�
 
 新方式の `1.0.N` では、通知対象に付いた `plan-1.0.N-<対象一覧>` を読みます。全対象の実効 digest が GHCR で同じ公開計画、タグ、SHA に対応するまで、アプリのステータスは pending、部分的な反映の Check Run は neutral とします。frontend と sfu-bridge だけの配備には `app-only` を付けます。zoobot は独立して配備します。
 
-backend と migrate が対象なら、同じタグ・digest・SHA の migration 成功と、それ以降のアプリ成功が必要です。通知が逆順に届いた場合は、全対象を照合済みのアプリ成功を保存し、先に発生した migration 成功が届いた時点で配備を記録します。migration の復旧より古いアプリの結果は使わず、次のアプリ成功を待ちます。
+backend と migrate が対象なら、同じタグ・digest・SHA の migration 成功と、それ以降のアプリ成功が必要です。通知が逆順に届いた場合は、全対象を照合済みのアプリ成功を保存し、先に発生した migration 成功が届いた時点で配備を記録します。migration が失敗したら同じリリースのアプリ成功を pending に戻し、復旧以降のアプリ成功を待ちます。migration の成功が続く間は、最新通知時刻とは別に最初の成功時刻を保持します。定期的な成功通知が先に届いても、この期間内に発生したアプリ成功は有効です。
 
 コミットステータス名は `flux/zoo2-migrate` と `flux/zoo2`、詳細リンクは受信 Actions の実行です。アプリのヘルスチェック完了時だけ、environment `production`、URL `https://zli.chat` の Deployment を成功として記録します。migration 失敗時はアプリの成功を記録せず、アプリ失敗時も新たな成功 Deployment は作りません。過去の成功 Deployment は履歴に残ります。
 

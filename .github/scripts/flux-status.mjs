@@ -165,6 +165,10 @@ export function parseState(text) {
       // Snapshots saved before outcomes were recorded have no state.
       ![undefined, "success", "failure", "pending"].includes(value.state) ||
       (value.state === "pending" && (name !== "zoo2" || !value.releaseTag || !value.digest)) ||
+      (value.successSince !== undefined &&
+        (name !== "zoo2-migrate" || value.state !== "success" ||
+         !Number.isFinite(Date.parse(value.successSince)) ||
+         Date.parse(value.successSince) > Date.parse(value.timestamp))) ||
       (value.verifiedSha !== undefined && !/^[a-f0-9]{40}$/.test(value.verifiedSha)) ||
       (value.waitingForMigration !== undefined &&
         (name !== "zoo2" || value.state !== "pending" ||
@@ -433,19 +437,29 @@ export async function recordCheckRun(
 // reopens one, and it leaves a run that started after the event alone.
 export async function closeStaleCheckRun(
   api,
-  { sha, result, runUrl, messages },
+  { sha, result, runUrl, messages, metadata },
 ) {
-  sha ??= await verifiedSha(api, result);
+  const verifyPlan = result.name === "zoo2" && result.state === "success" &&
+    result.releaseTag.startsWith("1.");
+  const image = verifyPlan
+    ? await resolveImage(api, result.digest, result.releaseTag, result.component)
+    : undefined;
+  sha ??= await verifiedSha(api, result, image);
   if (!sha) return { checkRun: "unchanged" };
   const base = `${result.name}:${result.releaseTag}:${result.digest}`;
   const runs = await findCheckRuns(api, sha, result.context, base);
   if (runFor(runs, result.timestamp)?.status !== "in_progress")
     return { checkRun: "unchanged" };
+  if (result.partial) result = { ...result, state: "neutral" };
+  if (verifyPlan && (image?.sha !== sha || !(await appScope(api, result, image, metadata ?? {}))))
+    result = { ...result, state: "neutral" };
   return recordCheckRun(api, { sha, result, runUrl, messages });
 }
 
-async function verifiedSha(api, result) {
-  const sha = await resolveSha(api, result.digest, result.releaseTag, result.component);
+async function verifiedSha(api, result, image) {
+  const sha = image === undefined
+    ? await resolveSha(api, result.digest, result.releaseTag, result.component)
+    : image?.sha;
   if (!sha) return null;
   // A SHA tag is not necessarily a commit in this repository.
   const commit = await api(`/repos/${repository}/commits/${sha}`);
@@ -481,7 +495,7 @@ export async function report(
     if (result.state === "pending") return { skipped: "older-event" };
     return {
       skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { result, runUrl, messages })),
+      ...(await closeStaleCheckRun(api, { result, runUrl, messages, metadata: event.client_payload.metadata })),
     };
   }
   if (result.state === "pending") {
@@ -518,6 +532,9 @@ export async function report(
     );
     return { skipped: "ambiguous-same-time" };
   }
+  // A periodic success advances ordering, but only recovery or a release
+  // change establishes a new lower bound for the app health check.
+  let successSince;
   let waitingForMigration;
   const remember = () => {
     state.workloads[result.name] = {
@@ -527,6 +544,7 @@ export async function report(
       digest: result.digest,
       ...(sha && result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.")
         ? { verifiedSha: sha } : {}),
+      ...(successSince ? { successSince } : {}),
       ...(waitingForMigration ? { waitingForMigration } : {}),
     };
   };
@@ -543,6 +561,12 @@ export async function report(
   const commit = await api(`/repos/${repository}/commits/${sha}`);
   if (commit.sha !== sha)
     throw new Error("Image SHA does not match an zoo2 commit");
+  const pairedMigration = result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.");
+  if (pairedMigration && result.state === "success") {
+    successSince = previous?.state === "success" && previous.verifiedSha === sha &&
+      previous.releaseTag === result.releaseTag && previous.digest === result.digest
+      ? previous.successSince ?? previous.timestamp : result.timestamp;
+  }
   let scope = result.component ? ` ${result.component}` : "";
   if (result.releaseTag.startsWith("1.") && result.name === "zoo2" && result.state === "success") {
     const plan = await appScope(api, result, image, event.client_payload.metadata);
@@ -554,12 +578,12 @@ export async function report(
       scope += " app-only";
     } else if (migration?.state !== "success" || migration.releaseTag !== result.releaseTag ||
                migration.digest !== result.digest || migration.verifiedSha !== sha ||
-               Date.parse(migration.timestamp) > resultTime) {
+               Date.parse(migration.successSince ?? migration.timestamp) > resultTime) {
       result.state = "pending";
       waitingForMigration = sha;
     }
   }
-  const options = { api, runUrl, messages, sha };
+  const options = { api, runUrl, messages, sha, metadata: event.client_payload.metadata };
   const reported = await publishResult(options, result, previous, scope);
   if (reported.skipped === "older-event") return reported;
   remember();
@@ -568,9 +592,14 @@ export async function report(
   // which preceded it. Never reuse a partial snapshot or one from before a
   // recovery. A new app reconciliation is required in either case.
   const app = state.workloads.zoo2;
-  if (result.name === "zoo2-migrate" && result.state === "success" &&
+  if (pairedMigration && result.state === "failure" && app?.state === "success" &&
+      app.releaseTag === result.releaseTag && app.digest === result.digest) {
+    app.state = "pending";
+    app.waitingForMigration = sha;
+  }
+  if (pairedMigration && result.state === "success" &&
       app?.waitingForMigration === sha && app.releaseTag === result.releaseTag &&
-      app.digest === result.digest && Date.parse(app.timestamp) >= resultTime) {
+      app.digest === result.digest && Date.parse(app.timestamp) >= Date.parse(successSince)) {
     const completed = {
       name: "zoo2", context: "flux/zoo2", state: "success",
       timestamp: app.timestamp, digest: app.digest, releaseTag: app.releaseTag,
@@ -585,27 +614,38 @@ export async function report(
   return reported;
 }
 
-async function publishResult({ api, runUrl, messages, sha }, result, previous, scope) {
+async function publishResult({ api, runUrl, messages, sha, metadata }, result, previous, scope) {
   // Stable descriptions avoid consuming the 1,000 statuses per SHA/context
   // limit on interval reconciliations or repeated failures. The artifact stores
   // the latest observed time independently, including no-op reconciliations.
   const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}${scope}`;
-  let latest;
+  const invalidateApp = result.name === "zoo2-migrate" && result.state === "failure" &&
+    result.releaseTag.startsWith("1.");
+  let latest, latestApp;
   for await (const status of pages(
     api,
     `/repos/${repository}/commits/${sha}/statuses`,
   )) {
-    if (status.context === result.context) {
-      latest = status;
-      break;
-    }
+    if (status.context === result.context) latest ??= status;
+    if (status.context === "flux/zoo2") latestApp ??= status;
+    if (latest && (!invalidateApp || latestApp)) break;
   }
   const latestTime = Date.parse(latest?.description?.split(" ")[0]); // legacy format
   if (latestTime > Date.parse(result.timestamp))
     return {
       skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages })),
+      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages, metadata })),
     };
+  // Invalidate the matching app status even if the artifact has expired.
+  // Recovery alone must never turn the badge green.
+  if (invalidateApp && latestApp?.state === "success" &&
+      latestApp.description === `zoo2: success ${result.releaseTag} ${result.digest}`) {
+    await api(`/repos/${repository}/statuses/${sha}`, {
+      state: "pending", context: "flux/zoo2",
+      description: `zoo2: pending ${result.releaseTag} ${result.digest}`,
+      target_url: runUrl,
+    });
+  }
   if (latest?.description !== description || latest?.state !== result.state) {
     await api(`/repos/${repository}/statuses/${sha}`, {
       state: result.state,

@@ -150,10 +150,12 @@ export default async function plan({github, context, core, changedPaths = change
   if (!pr) {
     const deployed = await mainReleases(github, context.repo.owner);
     const changed = await mainComponents(context.sha, deployed, changedPaths);
-    // Re-running all jobs after partial promotion must reproduce the original
-    // plan, including components whose release tag is already visible.
+    // A fresh dispatch after partial promotion has a different run number.
+    // Retag the already published members too: Flux may still use older digests.
+    const continuingApp = changed.some(c => c !== "zoobot");
     selected = components.filter(c => changed.includes(c) ||
-      (deployed[c]?.tag === releaseTag(context.runNumber) && deployed[c]?.sha === context.sha));
+      (deployed[c]?.sha === context.sha &&
+       (deployed[c].tag === releaseTag(context.runNumber) || (continuingApp && c !== "zoobot"))));
   }
   if (pr) {
     // イベントの発生後に PR が close・更新されていれば、古いコミットはビルドしない。

@@ -1,3 +1,4 @@
+import { summarize } from "./deployment-badges.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
@@ -1352,5 +1353,71 @@ test("app-only plans require every selected digest and no migration", async () =
   await report(release("frontend", 1, {overrides: {"sfu-bridge-digest": digest}}), f);
   assert.equal(f.deployments.length, 0);
   await report(release("frontend", 2), f);
+  assert.equal(f.deployments.length, 1);
+});
+
+const badgeState = f => summarize(f.statuses, ["flux/zoo2-migrate", "flux/zoo2"], "app").state;
+
+test("a fresh dispatch waits until Flux actually applies the carried frontend digest", async () => {
+  const f = releaseFixture("frontend_backend_migrate");
+  const api = f.api;
+  f.api = async (path, body) => {
+    const values = await api(path, body);
+    if (path.startsWith("/orgs/")) {
+      const tags = values[0].metadata.container.tags;
+      tags.push(...tags.slice(1).map(t => t.replace("1.0.123", "1.0.124")));
+    }
+    return values;
+  };
+  const overrides = {"release-tag": "1.0.124"};
+  await report(release("migrate", 1, {migration: true, overrides}), f);
+  await report(release("migrate", 2, {overrides: {...overrides, "frontend-digest": digest2}}), f);
+  assert.equal(badgeState(f), "pending");
+  assert.equal(f.deployments.length, 0);
+  await report(release("migrate", 3, {overrides}), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+});
+
+test("migration failure invalidates an existing app success through recovery", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(release("migrate", 1, {migration: true}), f);
+  await report(release("migrate", 2), f);
+  assert.equal(badgeState(f), "success");
+  await report(release("migrate", 3, {migration: true, failed: true}), f);
+  assert.equal(badgeState(f), "failure");
+  f.state = parseState(JSON.stringify(f.state));
+  await report(release("migrate", 5, {migration: true}), f);
+  assert.equal(badgeState(f), "pending");
+  await report(release("migrate", 4), f);
+  assert.equal(badgeState(f), "pending");
+  await report(release("migrate", 7, {migration: true}), f);
+  f.state = parseState(JSON.stringify(f.state));
+  await report(release("migrate", 6), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+});
+
+test("a later periodic migration success does not invalidate a delayed healthy app", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(release("migrate", 1, {migration: true}), f);
+  await report(release("migrate", 2), f);
+  await report(release("migrate", 4, {migration: true}), f);
+  await report(release("migrate", 3), f);
+  assert.equal(badgeState(f), "success");
+  assert.equal(f.deployments.length, 1);
+  assert.equal(f.state.workloads["zoo2-migrate"].timestamp, release("migrate", 4).client_payload.timestamp);
+});
+
+test("delayed frontend-only completion closes the partial check as neutral", async () => {
+  const f = releaseFixture("frontend_backend_migrate");
+  const start = release("frontend", 1);
+  start.client_payload.reason = "Progressing";
+  await report(start, f);
+  await report(release("migrate", 3, {migration: true}), f);
+  await report(release("migrate", 4), f);
+  await report(release("frontend", 2), f);
+  assert.equal(f.checkRuns[0].conclusion, "neutral");
+  assert.equal(badgeState(f), "success");
   assert.equal(f.deployments.length, 1);
 });
