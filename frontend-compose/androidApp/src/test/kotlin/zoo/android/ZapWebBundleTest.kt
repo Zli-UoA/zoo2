@@ -56,17 +56,20 @@ class ZapWebBundleTest {
     fun separateWebOriginUsesTheBrowserGuideWithoutRelaxingApiOriginChecks() {
         val app = "96f706ae-daa2-41b9-b35d-14eaf3c8c340"
         val apiOrigin = Uri.parse("https://api.zoo.test")
-        val webOrigin = Uri.parse("https://web.zoo.test")
+        val webHost = "web.zoo.test"
         val guide = Uri.parse("https://web.zoo.test:443/zap/$app?page=probe.html%3Fa%3D1&preview=$app")
+        val customPort = Uri.parse("https://web.zoo.test:8443/zap/$app")
         val wrapped = Uri.parse("zoo2-zap://open?url=${Uri.encode(guide.toString())}")
         assertNull(ZapLaunchLink.parse(guide, apiOrigin))
         assertNull(ZapLaunchLink.parse(wrapped, apiOrigin))
-        assertEquals(guide, ZapLaunchLink.webGuide(guide, webOrigin))
-        assertNull(ZapLaunchLink.webGuide(wrapped, webOrigin))
-        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://web.zoo.test:8443/zap/$app"), webOrigin))
-        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://untrusted.zoo.test/zap/$app"), webOrigin))
-        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://user@web.zoo.test/zap/$app"), webOrigin))
-        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://web.zoo.test/channels/$app"), webOrigin))
+        assertEquals(guide, ZapLaunchLink.webGuide(guide, webHost))
+        assertEquals(customPort, ZapLaunchLink.webGuide(customPort, webHost))
+        assertNull(ZapLaunchLink.parse(customPort, Uri.parse("https://web.zoo.test")))
+        assertNull(ZapLaunchLink.webGuide(wrapped, webHost))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("http://web.zoo.test/zap/$app"), webHost))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://untrusted.zoo.test/zap/$app"), webHost))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://user@web.zoo.test/zap/$app"), webHost))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://web.zoo.test/channels/$app"), webHost))
     }
 
     @Test

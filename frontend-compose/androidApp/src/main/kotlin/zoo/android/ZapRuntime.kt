@@ -126,8 +126,10 @@ internal data class ZapLaunchLink(val appId: String, val page: String?, val prev
             return parsePath(link)
         }
 
-        fun webGuide(incoming: Uri, trustedWebOrigin: Uri): Uri? =
-            incoming.takeIf { matchesOrigin(it, trustedWebOrigin) && parsePath(it) != null }
+        fun webGuide(incoming: Uri, trustedWebHost: String): Uri? =
+            incoming.takeIf {
+                it.scheme == "https" && it.host?.equals(trustedWebHost, ignoreCase = true) == true && parsePath(it) != null
+            }
 
         private fun matchesOrigin(link: Uri, origin: Uri): Boolean =
             link.scheme == "https" && origin.scheme == "https" &&

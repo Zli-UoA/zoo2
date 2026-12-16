@@ -400,7 +400,7 @@ class MainActivity : ComponentActivity() {
                             return@let
                         }
                         val guide = intent.data?.let {
-                            ZapLaunchLink.webGuide(it, Uri.parse("https://${works.zli.zoo.BuildConfig.REAUTH_HOST}"))
+                            ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
                         }
                         if (guide != null) {
                             if (!openZapWebGuide(guide)) {
