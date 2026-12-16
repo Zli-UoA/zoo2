@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "launchQrUnavailable": "無法為呢條啟動連結產生 QR Code。",
     "webViewUpdate": "請將 Android System WebView 更新到 152 或以上先可以用 LIME。",
     "origins": "通訊來源",
     "none": "冇",

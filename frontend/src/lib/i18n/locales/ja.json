@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "launchQrUnavailable": "この起動リンクの QR コードを作成できません。",
     "webViewUpdate": "LIME を利用するには Android System WebView を 152 以降に更新してください。",
     "origins": "通信先",
     "none": "なし",

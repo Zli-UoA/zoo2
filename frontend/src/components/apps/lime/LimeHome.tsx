@@ -3,6 +3,17 @@ import qrcode from "qrcode-generator";
 import { useTranslation } from "react-i18next";
 import { buttonVariants } from "../../ui/button";
 
+function launchQr(url: string) {
+  try {
+    const qr = qrcode(0, "M");
+    qr.addData(url);
+    qr.make();
+    return { src: qr.createDataURL(4, 16), size: (qr.getModuleCount() + 8) * 4 };
+  } catch {
+    return undefined;
+  }
+}
+
 export function LimeHome({
   appId,
   previewVersion,
@@ -17,9 +28,7 @@ export function LimeHome({
   if (previewVersion) url.searchParams.set("preview", previewVersion);
   if (page) url.searchParams.set("page", page);
   const launch = `zoo2-lime://open?url=${encodeURIComponent(url.href)}`;
-  const qr = qrcode(0, "M");
-  qr.addData(url.href);
-  qr.make();
+  const qr = launchQr(url.href);
 
   return (
     <section className="space-y-4">
@@ -27,12 +36,11 @@ export function LimeHome({
         <SmartphoneIcon />
         {t("lime.openMobile")}
       </a>
-      <img
-        src={qr.createDataURL(4, 16)}
-        alt={t("lime.launchQr")}
-        width={(qr.getModuleCount() + 8) * 4}
-        height={(qr.getModuleCount() + 8) * 4}
-      />
+      {qr ? (
+        <img src={qr.src} alt={t("lime.launchQr")} width={qr.size} height={qr.size} />
+      ) : (
+        <p className="text-sm text-muted-foreground">{t("lime.launchQrUnavailable")}</p>
+      )}
     </section>
   );
 }

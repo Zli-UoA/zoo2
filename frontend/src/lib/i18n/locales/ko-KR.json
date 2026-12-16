@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "launchQrUnavailable": "이 실행 링크의 QR 코드를 만들 수 없습니다.",
     "webViewUpdate": "LIME을 사용하려면 Android System WebView를 152 이상으로 업데이트하세요.",
     "origins": "통신 대상",
     "none": "없음",

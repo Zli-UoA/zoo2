@@ -157,7 +157,15 @@
     },
     {
       "file": "src/components/apps/lime/Lime.stories.tsx",
-      "states": ["Catalog", "Empty", "LoadError", "OpenAndClose", "Mobile", "MobileLaunch"]
+      "states": [
+        "Catalog",
+        "Empty",
+        "LoadError",
+        "OpenAndClose",
+        "Mobile",
+        "MobileLaunch",
+        "LaunchWithoutQr"
+      ]
     },
     {
       "file": "src/components/apps/lime/LimeVersions.stories.tsx",

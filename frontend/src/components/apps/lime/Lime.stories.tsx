@@ -70,3 +70,19 @@ export const MobileLaunch: Story = {
     await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
   }),
 };
+
+const longPage = `notes.html?title=${"会議".repeat(750)}`;
+export const LaunchWithoutQr: Story = {
+  parameters: {
+    router: { initialEntries: [`/lime/${app.id}?page=${encodeURIComponent(longPage)}`] },
+  },
+  play: playForImplementation(async () => {
+    const link = await screen.findByRole("link", { name: "Android / iOS アプリで開く" });
+    const destination = new URL((link as HTMLAnchorElement).href).searchParams.get("url");
+    await expect(destination && new URL(destination).searchParams.get("page")).toEqual(longPage);
+    await expect(screen.getByText("この起動リンクの QR コードを作成できません。")).toBeVisible();
+    await expect(
+      screen.queryByRole("img", { name: "ミニアプリの起動 QR コード" }),
+    ).not.toBeInTheDocument();
+  }),
+};

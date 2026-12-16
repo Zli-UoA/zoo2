@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "launchQrUnavailable": "A QR code could not be created for this launch link.",
     "webViewUpdate": "Update Android System WebView to version 152 or later to use LIME.",
     "origins": "Network origins",
     "none": "None",
