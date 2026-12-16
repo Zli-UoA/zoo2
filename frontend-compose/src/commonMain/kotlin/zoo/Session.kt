@@ -713,7 +713,12 @@ class Session(
             if (encrypted) put("encrypted", true)
         })
         if (encrypted) verifyEncryptedCreation(result, id)
-        return result.jsonObject.getValue("data").jsonObject
+        val row = result.jsonObject.getValue("data").jsonObject
+        // 平文要求でも既存の暗号化 DM が返ったときは、Shape の反映を待たずに暗号化チャンネルとして記録する。
+        if (!encrypted && row.flag("encrypted")) {
+            row.text("id").takeIf(String::isNotBlank)?.let { rememberEncryptedChannel(it) }
+        }
+        return row
     }
 
     private suspend fun verifyEncryptedCreation(result: JsonElement, requestedId: String) {

@@ -279,6 +279,7 @@ internal class ConnectedScreenState(
         set(value) {
             if (currentOverlay != value) {
                 feedScreenRevision++
+                if (value != "dm") confirmingEncryptDm = null
             }
             currentOverlay = value
         }
@@ -294,10 +295,20 @@ internal class ConnectedScreenState(
         val startedAt = app.env.path
         val startedOverlay = overlay
         clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
-        val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
+        val cached = if (selection.members.size == 1 && !selection.encrypted) {
+            pendingDms[DmSelection(selection.members, true)] ?: pendingDms[selection]
+        } else {
+            pendingDms[selection]
+        }
+        val channel = cached ?: app.createDm(selection.members, selection.encrypted).also {
             // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
             it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
-            pendingDms[selection] = it
+            if (selection.members.size == 1 && it.flag("encrypted")) {
+                pendingDms.remove(DmSelection(selection.members, false))
+                pendingDms[DmSelection(selection.members, true)] = it
+            } else {
+                pendingDms[selection] = it
+            }
         }
         if (app.env.path != startedAt || overlay != startedOverlay) return
         overlay = null
@@ -319,12 +330,29 @@ internal class ConnectedScreenState(
         if (pendingDms.isEmpty()) return
         val joined = memberships.asSequence().filter { it.text("user_id") == app.config.userId }
             .map { it.text("channel_id") }.toSet()
-        val synced = channels.asSequence().map { it.text("id") }.filter { it in joined }.toSet()
-        pendingDms.entries.removeAll { it.value.text("id") in synced }
+        val synced = channels.asSequence().filter { it.text("id") in joined }.associateBy { it.text("id") }
+        pendingDms.entries.removeAll { (_, row) ->
+            val current = synced[row.text("id")]
+            current != null && (!row.flag("encrypted") || current.flag("encrypted"))
+        }
     }
     var dmTargets by mutableStateOf<Set<String>>(emptySet())
         private set
     var encryptedDm by mutableStateOf(false)
+    var confirmingEncryptDm by mutableStateOf<Set<String>?>(null)
+
+    /** 既存の平文 1 対 1 DM を暗号化に切り替える確認のあとに DM を開く。 */
+    fun confirmEncryptDm() {
+        val targets = confirmingEncryptDm ?: return
+        if (saving) return
+        confirmingEncryptDm = null
+        request {
+            saving = true
+            try {
+                openDm(DmSelection(targets, true))
+            } finally { saving = false }
+        }
+    }
     var threadDetails by mutableStateOf<Row>(obj())
         private set
     var forwardingId by mutableStateOf<String?>(null)
@@ -1931,11 +1959,18 @@ internal class ConnectedScreenState(
                     if (publicUrl(url) != null) platform.action("open:$url")
                 }
                 action.id == "profile-follow" -> toggleProfileFollow()
-                action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> request {
-                    saving = true
-                    try {
-                        openDm(DmSelection(dmTargets, encryptedDm))
-                    } finally { saving = false }
+                action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
+                    if (encryptedDm && dmTargets.size == 1 &&
+                        hasExistingPlainOneToOneDm(app.repo.channels.rows.value, app.config.userId, dmTargets.single())) {
+                        confirmingEncryptDm = dmTargets
+                    } else {
+                        request {
+                            saving = true
+                            try {
+                                openDm(DmSelection(dmTargets, encryptedDm))
+                            } finally { saving = false }
+                        }
+                    }
                 }
                 action.id == "channel-private" -> {
                     channelPrivate = !channelPrivate
@@ -2091,7 +2126,13 @@ internal class ConnectedScreenState(
                 channelEncrypted = false
                 overlay = "create"
             }
-            AndroidUiAction.CreateDm -> { query = ""; dmTargets = emptySet(); encryptedDm = false; overlay = "dm" }
+            AndroidUiAction.CreateDm -> {
+                query = ""
+                dmTargets = emptySet()
+                encryptedDm = false
+                confirmingEncryptDm = null
+                overlay = "dm"
+            }
             AndroidUiAction.RemoveQuote -> quoteDraft = null
             AndroidUiAction.ComposePost -> overlay = "new-post"
             AndroidUiAction.SystemPhotos -> postFiles.pick(photos = true)
