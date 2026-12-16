@@ -280,7 +280,8 @@ internal sealed interface AndroidScreen {
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
-    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings) : AndroidScreen
+    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
+        val prepareMicTest: (suspend () -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -430,6 +431,7 @@ internal sealed interface AndroidUiAction {
     data object SwitchCamera : AndroidUiAction
     data object DismissCameraError : AndroidUiAction
     /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
+    data class SetCallQuality(val mode: String) : AndroidUiAction
     data class WatchCallDiagnostics(val on: Boolean) : AndroidUiAction
     data object Back : AndroidUiAction
 }
@@ -668,7 +670,9 @@ private fun RenderAndroidScreen(
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
-            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back)
+            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
+                screen.prepareMicTest?.let { prepare -> MicrophoneTest(colors, prepare) }
+            }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
             is AndroidScreen.EditChannel -> ChannelEditorPage(screen, colors, dispatch)
             is AndroidScreen.Directory -> DirectoryPage(

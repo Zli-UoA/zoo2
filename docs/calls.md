@@ -289,6 +289,8 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 ### Android
 
+「通信状況」でカメラの送信を自動、通信量を節約（上限 medium）、音声優先（上限 low）から選べる。音声の受信ロスは累計、送信ロスは相手からの直近の報告を表示する。通話前は設定の「通話」からマイクの入力レベルを端末内で最長 30 秒間確認できる。
+
 Android の通話エンジン（`frontend/src/android-phone/`、WebView で動く）は、Web と同じ `rtc-video.ts`・`media-quality.ts` を使い、Web と同じシグナルで映像を送受信する。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から Android へ届く。
 
 - **申告**: WebView が Chromium 103 以上（`deflate-raw` の `CompressionStream` がある）なら、`GET /call/stream?video=1` で申告し、`rtc.start` にも `video: true` を渡す（`callVideoSupported`。申告と送受信で同じ値）。エンジンは `probeMeshVideo` でも検査し、通らなければ映像の transceiver を採らずに答える（Web の映像のない側と同じ）。検査の結果は `video_available` で Kotlin に返し、カメラのボタンを出すかを決める。

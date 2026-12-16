@@ -1692,7 +1692,10 @@ internal class ConnectedScreenState(
         }
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
-        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(app.t("call.audioProcessingTitle"), callAudioGroups())
+        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
+            app.t("call.audioProcessingTitle"), callAudioGroups(),
+            prepareMicTest = if (phone.call == null) phone::prepareMicTest else null,
+        )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
                 .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
@@ -2082,6 +2085,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.ToggleCamera -> phone.toggleCamera()
             AndroidUiAction.SwitchCamera -> phone.switchCamera()
             AndroidUiAction.DismissCameraError -> phone.clearCameraError()
+            is AndroidUiAction.SetCallQuality -> phone.changeVideoQuality(action.mode)
             is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
