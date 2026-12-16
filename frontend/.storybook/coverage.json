@@ -420,6 +420,7 @@
         "Disabled",
         "Multiline",
         "MentionSuggestions",
+        "MentionZooBot",
         "Mobile",
         "ChannelSuggestions",
         "CommandSuggestions",
