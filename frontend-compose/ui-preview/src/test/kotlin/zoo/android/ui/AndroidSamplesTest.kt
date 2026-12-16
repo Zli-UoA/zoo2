@@ -1850,6 +1850,10 @@ class AndroidSamplesTest {
         }
         // Syntax highlighting runs off the main thread. Wait for the actual keyword color
         // to appear in the screen before saving the capture.
+        // 数式フォントも別スレッドで読み込む。仮フォントのまま撮らないよう、
+        // 色が付き、再レイアウト後の描画が安定するまで待つ。
+        var previous: IntArray? = null
+        var stableSince = 0L
         ui.waitUntil(timeoutMillis = 5_000) {
             ui.runOnIdle {
                 val view = ui.activity.findViewById<View>(android.R.id.content)
@@ -1858,7 +1862,11 @@ class AndroidSamplesTest {
                     view.draw(Canvas(bitmap))
                     val pixels = IntArray(bitmap.width * bitmap.height)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                    pixels.any { it == 0xffa62635.toInt() }
+                    if (!pixels.contentEquals(previous)) {
+                        previous = pixels
+                        stableSince = System.nanoTime()
+                    }
+                    System.nanoTime() - stableSince >= 500_000_000L && pixels.any { it == 0xffa62635.toInt() }
                 } finally {
                     bitmap.recycle()
                 }
