@@ -164,7 +164,7 @@ function UserAppsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [client, revision, t, initialId]);
+  }, [client, revision, t, initialId, isAdmin]);
   useEffect(() => {
     setCommandArguments({});
   }, [selected]);

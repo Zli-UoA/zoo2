@@ -65,7 +65,7 @@ beforeEach(() => {
   api.navigate.mockReset();
 });
 function panel() {
-  render(
+  return render(
     <LocaleProvider>
       <div style={{ width: 900 }}>
         <AppsPanel onClose={() => {}} />
@@ -112,6 +112,23 @@ describe("Apps control panel", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
     await userEvent.click(screen.getByRole("tab", { name: "管理・開発" }));
     expect(screen.getByRole("button", { name: "App 管理画面を開く" })).toBeVisible();
+  });
+
+  it("fetches the list again when the administrator flag changes", async () => {
+    api.admin = false;
+    const view = panel();
+    await screen.findByRole("button", { name: /Alpha/ });
+    const lists = () => api.get.mock.calls.filter(([path]) => path === "/api/apps").length;
+    const before = lists();
+    api.admin = true;
+    view.rerender(
+      <LocaleProvider>
+        <div style={{ width: 900 }}>
+          <AppsPanel onClose={() => {}} />
+        </div>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
   });
 
   it("sends settings and creation to the app console", async () => {

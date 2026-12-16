@@ -825,6 +825,26 @@ describe("App console", () => {
     expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
   });
 
+  it("leaves the editor when a reload after a permission change is refused", async () => {
+    api.admin = true;
+    current = { ...current, owner_id: "someone-else", can_manage: true, status: "draft" };
+    const view = open("basic");
+    expect(await screen.findByDisplayValue("Echo")).toBeEnabled();
+    api.get.mockImplementation((path: string) =>
+      path === "/api/apps/echo"
+        ? Promise.reject(new ApiError(403, "forbidden"))
+        : Promise.resolve([]),
+    );
+    api.admin = false;
+    view.rerender(
+      <LocaleProvider>
+        <AppConsole appId="echo" section="basic" />
+      </LocaleProvider>,
+    );
+    expect(await screen.findByText("この App を管理する権限がなくなりました。")).toBeVisible();
+    expect(screen.queryByDisplayValue("Echo")).toBeNull();
+  });
+
   it("does not let anyone edit a standard app's configuration", async () => {
     api.admin = true;
     current = { ...current, owner_id: "bot", system_key: "zoobot" };

@@ -77,6 +77,8 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
   const [draft, setDraftState] = useState<AppDraft | null>(null);
   const [catalog, setCatalog] = useState<EventCatalog | null>(null);
   const [loadError, setLoadError] = useState(false);
+  // The server refused a reload that followed a change of permissions: access to this app was lost.
+  const [accessLost, setAccessLost] = useState(false);
   // Each reload carries its own purpose, so a failed or aborted reload cannot leak into the next one.
   // `keep`: an action refreshed the detail and edits in progress stay.
   // `sent`: the reload after this screen's own save, with the draft that was saved.
@@ -110,6 +112,7 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
     const controller = new AbortController();
     const { count, keep, sent } = reload;
     setLoadError(false);
+    setAccessLost(false);
     client
       .get<AppDetail>(`/api/apps/${encodeURIComponent(appId)}`, { signal: controller.signal })
       .then((next) => {
@@ -153,8 +156,17 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
           }
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setLoadError(true);
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        if (cause instanceof ApiError && cause.status === 403) {
+          // Drop the old detail so that its `can_manage` and the editor do not outlive the permission.
+          setDetail(null);
+          setSaved(null);
+          setDraftState(null);
+          setAccessLost(true);
+          return;
+        }
+        setLoadError(true);
       });
     return () => controller.abort();
     // The baseline is read through refs so edits do not trigger a reload.
@@ -212,7 +224,11 @@ function UserAppConsole({ appId, section }: { appId: string; section: ConsoleSec
           </h1>
         </PaneHeader>
         <div className="p-6">
-          {loadError ? (
+          {accessLost ? (
+            <p role="alert" className="text-sm text-destructive">
+              {t("appConsole.accessLost")}
+            </p>
+          ) : loadError ? (
             <div role="alert" className="space-y-3 text-sm">
               <p className="text-destructive">{t("appConsole.loadError")}</p>
               <Button variant="outline" onClick={() => reloadDetail(false)}>

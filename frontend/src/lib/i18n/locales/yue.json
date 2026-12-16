@@ -1393,6 +1393,7 @@
     "title": "App 管理",
     "back": "返去 App 管理清單",
     "loadError": "載入唔到 App 資料。",
+    "accessLost": "你已經冇權限管理呢個 App。",
     "revision": "修訂版 {{revision}}",
     "readOnly": "只有開發者同管理員可以改呢個 App 嘅設定。",
     "sections": "設定項目",
