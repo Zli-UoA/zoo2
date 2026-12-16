@@ -669,7 +669,8 @@ async fn network(
             | "application/octet-stream"
             | "text/plain"
             | "image/png"
-            | "image/jpeg"),
+            | "image/jpeg"
+            | "image/webp"),
         ) => value,
         None => "application/octet-stream",
         _ => return Err(invalid("Unsupported request content type")),

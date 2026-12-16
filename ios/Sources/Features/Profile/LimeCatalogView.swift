@@ -699,7 +699,10 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             local = entries
             if !preview { UserDefaults.standard.set(encoded, forKey: storageKey) }
         case "request", "uploadFile", "downloadFile", "connectSocket":
-            var body: [String: JSONValue] = ["version": version, "url": .string(string("url"))]
+            guard case .string(let url) = args["url"], url.utf8.count <= 2_048 else {
+                throw LimeError("LIME_INVALID_ARGUMENT")
+            }
+            var body: [String: JSONValue] = ["version": version, "url": .string(url)]
             if method == "connectSocket" {
                 body["messages"] = args["messages"] ?? .array([])
                 body["receive"] = args["receive"] ?? .number(1)
