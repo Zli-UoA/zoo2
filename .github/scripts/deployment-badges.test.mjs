@@ -414,3 +414,18 @@ test("continuously changing statuses never publish the old success", async () =>
   assert.equal(statusReads, 6);
   assert.equal(badge(files, "authz-main.json").message, "unknown unknown");
 });
+
+
+test("only standalone frontend and sfu-bridge reports can succeed without a migration status", () => {
+  const required = ["flux/zoo2-migrate", "flux/zoo2"];
+  const context = "flux/zoo2";
+  const digest = `sha256:${"a".repeat(64)}`;
+  for (const component of ["frontend", "sfu-bridge"]) {
+    const app = {context, state: "success", description: `zoo2: success 1.0.23 ${digest} ${component}`};
+    assert.equal(summarize([app], required, "app").state, "success");
+    assert.equal(summarize([{...app, state: "failure"}], required, "app").state, "failure");
+    assert.equal(summarize([app, {context: "flux/zoo2-migrate", state: "error"}], required, "app").state, "failure");
+  }
+  const paired = {context, state: "success", description: `zoo2: success 1.0.23 ${digest}`};
+  assert.equal(summarize([paired], required, "app").state, "pending");
+});

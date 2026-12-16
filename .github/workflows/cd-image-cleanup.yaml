@@ -65,9 +65,9 @@ jobs:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         with:
           script: |
-            const {default: cleanup} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-cleanup.mjs`);
+            const {default: cleanup, productionRegistry} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-cleanup.mjs`);
             if (!process.env.GH_TOKEN) {
               core.notice("Configure GHCR_PRODUCTION_CLEANUP_TOKEN to enable production cleanup");
               return;
             }
-            await cleanup({github, context, core, production: true, registry: getOctokit(process.env.GH_TOKEN)});
+            await cleanup({github, context, core, production: true, registry: productionRegistry(process.env.GH_TOKEN)});

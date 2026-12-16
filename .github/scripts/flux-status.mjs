@@ -504,7 +504,8 @@ export async function report(
   // Stable descriptions avoid consuming the 1,000 statuses per SHA/context
   // limit on interval reconciliations or repeated failures. The artifact stores
   // the latest observed time independently, including no-op reconciliations.
-  const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}`;
+  const scope = result.component ? ` ${result.component}` : "";
+  const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}${scope}`;
   let latest;
   for await (const status of pages(
     api,

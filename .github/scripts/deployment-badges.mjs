@@ -48,6 +48,13 @@ export function summarize(statuses, required, mode) {
         : status.context;
     if (key && !latest.has(key)) latest.set(key, status);
   }
+  // New standalone app reports identify their component in the description.
+  // Preserve the migration requirement for legacy reports and any SHA that has a migration status.
+  const appDescription = latest.get("flux/zoo2")?.description ?? "";
+  if (mode === "app" && !latest.has("flux/zoo2-migrate") &&
+      /^zoo2: (?:success|failure|error|pending) 1\.0\.[1-9][0-9]* sha256:[a-f0-9]{64} (?:frontend|sfu-bridge)$/.test(appDescription)) {
+    required = required.filter(name => name !== "flux/zoo2-migrate");
+  }
   const entries = required.map((name) => ({ name, ...latest.get(name) }));
   const state = entries.some((entry) =>
     ["failure", "error"].includes(entry.state),

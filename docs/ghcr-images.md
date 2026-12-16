@@ -41,13 +41,13 @@ PR では変更があったコンポーネントをビルドし、変更がな�
 ### GHCR の権限
 
 1. GitHub Settings → Environments で `production-images` を作成し、Deployment branches and tags を Selected branches and tags に設定します。許可するブランチは `main` のみです。自動配備のため Required reviewers は設定しません。
-2. 同 Environment に `GHCR_PRODUCTION_USER`（変数）と `GHCR_PRODUCTION_TOKEN`（Secret）を設定します。5つの本番パッケージへの Write 権限を持つ専用アカウントと、`write:packages` の classic PAT を使います。未設定の場合、本番の公開は認証エラーで止まります。
+2. 同 Environment に `GHCR_PRODUCTION_USER`（変数）と `GHCR_PRODUCTION_TOKEN`（Secret）を設定します。5つの本番パッケージへの Write 権限を持つ専用アカウントと、`write:packages` の classic PAT を使います。両方が未設定の間は、main の公開に `github.actor` と `GITHUB_TOKEN` を使います。片方だけ設定されている場合は公開を止めます。
 3. 本番の5パッケージでリポジトリからの権限継承を無効にし、Manage Actions access の `Zli-UoA/zoo2` を Read にします。Preview の5パッケージでは同リポジトリに Admin を付けます。Preview のビルドと公開には `GITHUB_TOKEN` の Write、古い Preview の削除には Admin が必要です。[GHCR のパッケージ権限](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 4. 本番も自動掃除する場合は、同 Environment に Admin 権限の専用アカウントを `GHCR_PRODUCTION_CLEANUP_USER`（変数）、`read:packages` と `delete:packages` の classic PAT を `GHCR_PRODUCTION_CLEANUP_TOKEN`（Secret）として登録します。未設定の場合は本番の掃除だけをスキップします。公開用の資格情報に削除権限は要りません。
 
 ## Phase 0 の切り替え
 
-切り替え中はほかの main マージ、Preview ラベルの追加、ラベル付き PR への push を保留します。実行中の旧 `Publish images` が終わってから上記の権限設定を反映します。既存の本番タグと Preview タグは切り替えが終わるまで保持してください。
+切り替え中はほかの main マージ、Preview ラベルの追加、ラベル付き PR への push を保留します。実行中の旧 `Publish images` が終わってから上記の権限設定を反映します。既存の本番タグと Preview タグは切り替えが終わるまで保持してください。専用の資格情報がまだない場合は、従来の GHCR 書き込み権限を維持したまま zoo2 を先にマージできます。main が `GITHUB_TOKEN` で初回公開できたことを確認し、専用の変数と Secret をそろえて設定してから、本番パッケージの権限継承を外して Actions access を Read にします。本番への書き込み権限の分離は、この権限変更によって有効になります。
 
 ラベル付き PR の現在の head について、旧パッケージにある PR タグを新パッケージへ事前にコピーします。GHCR へログイン済みの管理者が、同じタグ名で `docker buildx imagetools create --prefer-index=false -t ghcr.io/zli-uoa/zoo2-preview-<component>:<tag> ghcr.io/zli-uoa/zoo2-<component>:<tag>` を実行します。既に新パッケージにタグがある場合はコピーを省きます。各 PR で frontend、backend、migrate のタグがそろっていることを確認します。sfu-bridge と zoobot にも同じタグをコピーします。
 
@@ -59,7 +59,7 @@ PR では変更があったコンポーネントをビルドし、変更がな�
 
 ## 保持ルールと運用
 
-本番のリリースタグ付きイメージは、稼働中の Pod や切り戻しが digest を参照するため保持します。リリースタグのない main のビルドと Preview のベースラインはそれぞれ15世代を保持します。公開済みの本番リリースに対応する Preview ベースラインと、main の head のイメージも保持します。
+本番のリリースタグ付きイメージは、稼働中の Pod や切り戻しが digest を参照するため保持します。本番ではリリース済みのバージョンを世代数に含めず、未リリースの main ビルドを15世代保持します。Preview のベースラインも15世代を保持します。公開済みの本番リリースに対応する Preview ベースラインと、main の head のイメージも保持します。
 
 `Clean up images` が実行されるのは次の 3 つの場合です。
 

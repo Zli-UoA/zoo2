@@ -1268,13 +1268,18 @@ test("an earlier rollback progress arriving first is not duplicated by the later
 
 
 test("independent frontend releases resolve commits from the frontend package", async () => {
-  const result = parseEvent(event("zoo2", {metadata: {
+  const rollout = event("zoo2", {metadata: {
     digest, "release-tag": "1.0.123", "release-component": "frontend",
-  }}));
+  }});
+  const result = parseEvent(rollout);
   assert.equal(result.component, "frontend");
   const api = async path => {
     assert.match(path, /\/container\/zoo2-frontend\/versions/);
     return [{name: digest, metadata: {container: {tags: [sha, "1.0.123"]}}}];
   };
   assert.equal(await resolveSha(api, result.digest, result.releaseTag, result.component), sha);
+  const f = fixture();
+  const reportApi = path => path.startsWith("/orgs/") ? api(path) : f.api(path);
+  await report(rollout, {...f, api: (path, body) => body === undefined ? reportApi(path) : f.api(path, body)});
+  assert.match(f.writes.find(({path}) => path.includes("/statuses/")).body.description, / frontend$/);
 });

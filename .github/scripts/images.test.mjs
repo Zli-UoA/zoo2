@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {changedComponents, promotionAliases, isReleaseTag} from './image-plan.mjs';
-import {candidates, referencedDigests, ignoreMissing} from './image-cleanup.mjs';
+import {productionRegistry, candidates, referencedDigests, ignoreMissing} from './image-cleanup.mjs';
 const sha = n => n.toString(16).padStart(40, '0');
 const version = (id, tags, age = id) => ({id, name: `sha256:${sha(id)}`, created_at: new Date(Date.now() - age * 86400000).toISOString(), metadata: {container: {tags}}});
 test('component filters and common inputs', () => {
@@ -103,8 +103,11 @@ test('only missing versions are ignored', async () => {
   await assert.rejects(ignoreMissing(async () => {throw new Error('403');}));
 });
 
-import plan, {pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents} from './image-plan.mjs';
-import {readFileSync} from 'node:fs';
+import plan, {pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents, changedGitPaths} from './image-plan.mjs';
+import {readFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {execFileSync} from "node:child_process";
 function planFixture({files = [], fork = false, state = 'open', currentSha = sha(1)} = {}) {
   const outputs = {};
   let requestedPages = false;
@@ -197,28 +200,43 @@ test("main selects only frontend for a frontend-only diff", async () => {
   const fixture = planFixture();
   fixture.context.payload = {};
   fixture.context.runNumber = 42;
-  fixture.github.rest.repos = {compareCommitsWithBasehead: async ({basehead}) => {
-    assert.equal(basehead, `${sha(98)}...${sha(99)}`);
-    return {data: {status: "ahead", files: [{filename: "frontend/src/main.tsx"}]}};
-  }};
-  await plan(fixture);
+  await plan({...fixture, changedPaths: async (base, head) => {
+    assert.deepEqual([base, head], [sha(98), sha(99)]);
+    return ["frontend/src/main.tsx"];
+  }});
   assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: "frontend"}]});
   assert.equal(fixture.outputs.release, "1.0.42");
 });
 test("main checks each component since its own release and repairs an interrupted pair", async () => {
-  const fixture = planFixture();
   const old = {tag: "1.0.10", sha: sha(98)};
   const latest = {tag: "1.0.11", sha: sha(99)};
   const deployed = {frontend: latest, backend: latest, migrate: old, "sfu-bridge": old, zoobot: old};
-  fixture.github.rest.repos = {compareCommitsWithBasehead: async ({basehead}) => {
-    const files = basehead.startsWith(sha(98)) ? [{filename: "sfu-bridge/main.go"}] : [];
-    return {data: {status: "ahead", files}};
-  }};
-  assert.deepEqual(await mainComponents(fixture.github, fixture.context.repo, sha(100), deployed),
+  const changedPaths = async base => base === sha(98) ? ["sfu-bridge/main.go"] : [];
+  assert.deepEqual(await mainComponents(sha(100), deployed, changedPaths),
     ["backend", "migrate", "sfu-bridge"]);
-  assert.equal((await mainComponents(fixture.github, fixture.context.repo, sha(100), {})).length, 5);
-  fixture.github.rest.repos.compareCommitsWithBasehead = async () => ({data: {status: "ahead", files: Array(300).fill({filename: "README.md"})}});
-  assert.equal((await mainComponents(fixture.github, fixture.context.repo, sha(100), deployed)).length, 5);
+  assert.equal((await mainComponents(sha(100), {}, changedPaths)).length, 5);
+});
+
+test("Git planning reads beyond 300 paths without rebuilding unrelated components", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "zoo2-image-plan-"));
+  t.after(() => rmSync(cwd, {recursive: true, force: true}));
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Image Test", "-c", "user.email=images@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args,
+  ], {cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
+  git("init");
+  git("commit", "--allow-empty", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  mkdirSync(join(cwd, "docs"));
+  mkdirSync(join(cwd, "frontend"));
+  for (let i = 0; i < 301; i++) writeFileSync(join(cwd, "docs", String(i)), "doc");
+  writeFileSync(join(cwd, "frontend", "main.ts"), "change");
+  git("add", ".");
+  git("commit", "-m", "change frontend and docs");
+  const head = git("rev-parse", "HEAD");
+  const deployed = Object.fromEntries(["frontend", "backend", "migrate", "sfu-bridge", "zoobot"]
+    .map(component => [component, {tag: "1.0.1", sha: base}]));
+  assert.deepEqual(await mainComponents(head, deployed, (a, b) => changedGitPaths(a, b, cwd)), ["frontend"]);
 });
 
 test('image planning cannot be excluded by GitHub path truncation', () => {
@@ -329,4 +347,32 @@ test('manifest reads stay within the concurrency limit across nested indexes', a
   };
   assert.equal((await referencedDigests(['root'], read, {concurrency: 3})).size, 21);
   assert.equal(peak, 3);
+});
+
+
+test("production keeps 15 unpublished generations in addition to released versions", () => {
+  const versions = [
+    ...Array.from({length: 16}, (_, i) => version(i + 1, [sha(i + 1), `1.0.${i + 1}`])),
+    ...Array.from({length: 16}, (_, i) => version(i + 17, [sha(i + 17)])),
+  ];
+  assert.deepEqual(candidates(versions, new Map(), {production: true}).map(v => v.id), [32]);
+});
+
+test("production cleanup uses the PAT for paginated reads and deletion", async () => {
+  const requests = [];
+  const registry = productionRegistry("test-pat", async (url, options) => {
+    requests.push({url, ...options});
+    if (options.method === "DELETE") return new Response(null, {status: 204});
+    if (url.endsWith("/99")) return new Response(null, {status: 404});
+    return Response.json(url.endsWith("page=2") ? [] : url.includes("?") ? [{id: 7}] : {id: 7});
+  });
+  const params = {org: "Zli-UoA", package_name: "zoo2-backend", per_page: 1};
+  const api = registry.rest.packages;
+  assert.deepEqual(await registry.paginate(api.getAllPackageVersionsForPackageOwnedByOrg, params), [{id: 7}]);
+  assert.deepEqual(await api.getPackageVersionForOrganization({...params, package_version_id: 7}), {data: {id: 7}});
+  await api.deletePackageVersionForOrg({...params, package_version_id: 7});
+  assert.equal(await ignoreMissing(() => api.getPackageVersionForOrganization({...params, package_version_id: 99})), null);
+  assert.ok(requests.every(({headers}) => headers.Authorization === "Bearer test-pat"));
+  assert.match(requests[3].url, /\/packages\/container\/zoo2-backend\/versions\/7$/);
+  assert.equal(requests[3].method, "DELETE");
 });

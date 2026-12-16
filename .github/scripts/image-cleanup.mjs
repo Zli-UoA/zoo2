@@ -25,7 +25,9 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   const keep = new Set();
   const counts = new Map();
   for (const v of sorted) {
-    const groups = new Set(tagsOf(v).flatMap(t => {
+    const tags = tagsOf(v);
+    if (production && tags.some(t => releaseTag.test(t))) continue;
+    const groups = new Set(tags.flatMap(t => {
       if (mainHead && (t === mainHead || t === `preview-${mainHead}`)) keep.add(v.id);
       if (mainTag.test(t)) return ['main'];
       if (previewTag.test(t)) return ['preview'];
@@ -74,6 +76,43 @@ export async function referencedDigests(roots, readManifest, {protectedDigests =
   }
   await Promise.all(roots.map(visit));
   return protectedDigests;
+}
+
+// Production uses a separate PAT for package operations. The workflow token
+// continues to handle repository, workflow and PR reads.
+export function productionRegistry(token, request = fetch) {
+  const path = ({org, package_name: name}) =>
+    `/orgs/${encodeURIComponent(org)}/packages/container/${encodeURIComponent(name)}/versions`;
+  const call = async (endpoint, method = "GET") => {
+    const response = await request(`https://api.github.com${endpoint}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw Object.assign(new Error(`GitHub Packages request failed: ${response.status}`), {status: response.status});
+    return {data: response.status === 204 ? null : await response.json()};
+  };
+  return {
+    rest: {packages: {
+      getAllPackageVersionsForPackageOwnedByOrg: (params, page) =>
+        call(`${path(params)}?per_page=${params.per_page}&page=${page}`),
+      getPackageVersionForOrganization: params => call(`${path(params)}/${params.package_version_id}`),
+      deletePackageVersionForOrg: params => call(`${path(params)}/${params.package_version_id}`, "DELETE"),
+    }},
+    async paginate(method, params) {
+      const versions = [];
+      for (let page = 1; ; page++) {
+        const {data} = await method(params, page);
+        versions.push(...data);
+        if (data.length < params.per_page) return versions;
+      }
+    },
+  };
 }
 
 // パッケージごとに削除候補を選び、削除の直前に状態を確認し直す。

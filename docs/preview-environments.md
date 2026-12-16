@@ -83,7 +83,7 @@ DB データは PR の終了やラベルの除去に加え、PostgreSQL Pod の�
 - ラベルを付けた PR で Namespace が作られ、Atlas Job と seed が完了した後に3つの Deployment が Ready になり、PR コメントと commit status が付く。
 - 未ログインのブラウザは Cloudflare Access で拒否される。
 - Preview URL でユーザーを切り替え、チャンネル作成・メッセージ送信・別タブの Shape 同期・権限の差を確認できる。
-- backend だけを変更した PR で、frontend と migrate の `pr-<番号>-<SHA>` が main の同じコミットの digest になる。
+- backend だけを変更した PR で、backend と migrate が同じ PR の head SHA からビルドされる。frontend の `pr-<番号>-<SHA>` は、公開済みの Preview ベースラインと同じ digest になる。
 - push で head SHA が変わると、マイグレーションの後にアプリが更新される。
 - ラベルの除去と PR の close で Namespace が消え、GHCR cleanup の後も main のイメージが残る。
 - 6件目のラベル付き PR で、作成日が最も古い PR の環境が削除される。ラベルのない PR は配備されない。マイグレーションが失敗するとアプリは更新されない。

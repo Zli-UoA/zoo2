@@ -1,3 +1,5 @@
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import { isAndroidFrontendOnly } from './frontend-test-selection-paths.mjs';
 
 // Publish images（cd-images.yaml）の plan ジョブから呼ぶ。ビルドするコンポーネントと、付けるイメージタグを決める。
@@ -103,14 +105,23 @@ export async function mainReleases(github, org) {
   return Object.fromEntries(await Promise.all(components.map(async component => [component, (await releases(github, org, component))[0]])));
 }
 
-export async function mainComponents(github, repo, sha, deployed) {
+const git = promisify(execFile);
+
+export async function changedGitPaths(base, sha, cwd = process.cwd()) {
+  if (![base, sha].every(value => /^[a-f0-9]{40}$/.test(value))) throw new Error("Invalid release SHA");
+  // A rename can affect both components. With rename detection off Git emits both paths.
+  const {stdout} = await git("git", ["diff", "--no-renames", "--name-only", "-z", base, sha, "--"], {
+    cwd, maxBuffer: 32 * 1024 * 1024,
+  });
+  return stdout.split("\0").filter(Boolean);
+}
+
+export async function mainComponents(sha, deployed, changedPaths = changedGitPaths) {
   const comparisons = new Map();
   async function diff(base) {
     if (base === sha) return [];
     if (!base) return components;
-    const {data} = await github.rest.repos.compareCommitsWithBasehead({...repo, basehead: `${base}...${sha}`, per_page: 100});
-    if (!["ahead", "identical"].includes(data.status) || !Array.isArray(data.files) || data.files.length >= 300) return components;
-    return changedComponents(previewInputs(data.files));
+    return changedComponents((await changedPaths(base, sha)).filter(path => path !== "frontend/README.md"));
   }
   const changed = await Promise.all(components.map(async component => {
     const base = deployed[component]?.sha;
@@ -123,7 +134,7 @@ export async function mainComponents(github, repo, sha, deployed) {
   return includeDatabasePair(changed.filter(Boolean));
 }
 
-export default async function plan({github, context, core}) {
+export default async function plan({github, context, core, changedPaths = changedGitPaths}) {
   const pr = context.payload.pull_request;
   if (pr && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
     core.setOutput('enabled', 'false');
@@ -133,7 +144,7 @@ export default async function plan({github, context, core}) {
   let aliases = [];
   if (!pr) {
     const deployed = await mainReleases(github, context.repo.owner);
-    selected = await mainComponents(github, context.repo, context.sha, deployed);
+    selected = await mainComponents(context.sha, deployed, changedPaths);
   }
   if (pr) {
     // イベントの発生後に PR が close・更新されていれば、古いコミットはビルドしない。
