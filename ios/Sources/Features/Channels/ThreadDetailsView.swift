@@ -42,6 +42,8 @@ enum ThreadHeaderAction: Equatable {
 
     /// `unarchive` は、参加していなければ続けて参加する（`ThreadDetailsStore.change`）。
     var action: ThreadAction { self == .join ? .join : .unarchive }
+    /// 「再Open」だけのときは参加を書き込まない。
+    var joinsAfterReopen: Bool { self != .reopen }
     var identifier: String { self == .join ? "join-thread-header" : "reopen-thread-header" }
 }
 
@@ -118,24 +120,31 @@ final class ThreadDetailsStore {
     }
 
     func load() async {
-        guard available, pending == nil, !stopped else { return }
-        if loading { reloadRequested = true; return }
+        guard available, !stopped else { return }
+        // 取得中・書き込み中の要求は捨てず、終わった後に 1 回読み直す。
+        if loading || pending != nil { reloadRequested = true; return }
         guard !Task.isCancelled else { return }
         let request = generation
         let access = conversation.accessGeneration
         loading = true
         error = nil
         await refreshDetails(request, access: access, failureMessage: "スレッドの参加状況を読み込めませんでした。")
-        if generation == request { loading = false }
-        // 取得中に求められた読み直しは、完了後に 1 回行う（取得中の更新を取りこぼさない）。
-        if reloadRequested {
-            reloadRequested = false
-            // 呼び出しのタスクがキャンセルされていても読み直せるよう、別のタスクで行う。
-            if generation == request, !stopped { reloadTask = Task { await self.load() } }
-        }
+        // 停止・再開で世代が変わったあとの完了は、新しい取得の状態と予約に触れない。
+        guard generation == request else { return }
+        loading = false
+        runReservedReload()
     }
 
-    func change(_ action: ThreadAction) async {
+    /// 取得中・書き込み中に求められた読み直しを、完了後に 1 回行う（取得中の更新を取りこぼさない）。
+    /// 呼び出しのタスクがキャンセルされていても読み直せるよう、別のタスクで行う。
+    private func runReservedReload() {
+        guard reloadRequested, !stopped else { return }
+        reloadRequested = false
+        reloadTask = Task { await self.load() }
+    }
+
+    /// `joinAfterReopen` が false のとき、再Openだけを書き込み、参加は書き込まない（ヘッダーの「再Open」。表示が古くても退出を取り消さない）。
+    func change(_ action: ThreadAction, joinAfterReopen: Bool = true) async {
         guard available, !loading, pending == nil, let details, !details.root_deleted,
               action == .leave ? details.membership == "joined" : canParticipate else { return }
         let request = generation
@@ -144,7 +153,10 @@ final class ThreadDetailsStore {
         error = nil
         lastChangeApplied = false
         partiallyReopened = false
-        defer { pending = nil }
+        defer {
+            pending = nil
+            runReservedReload()
+        }
         var changed = false
         var joinFailure: String?
         do {
@@ -154,11 +166,11 @@ final class ThreadDetailsStore {
             self.details = result
             changed = true
             // 再Openして参加するときは、参加まで終わって初めて「操作全体が反映された」とする。
-            let needsJoin = action == .unarchive && result.membership != "joined"
+            let needsJoin = action == .unarchive && joinAfterReopen && result.membership != "joined"
             lastChangeApplied = !needsJoin
             partiallyReopened = needsJoin
             // 再開だけでは参加行が増えないため、応答の状態を確かめてから参加する。
-            if action == .unarchive && result.membership != "joined" {
+            if needsJoin {
                 guard canParticipate else { throw ZooError.rejected(403, "このスレッドには参加できません。") }
                 result = try await workspace.client.changeThread(id: result.id, action: .join)
                 guard isWriteCurrent(access: access) else { return }
@@ -220,7 +232,7 @@ final class ThreadDetailsStore {
     /// 取得中でなければ読み直しを始め、取得中なら完了後に 1 回行う。`stop()` で取り消せる。
     func requestReload() {
         guard available, !stopped else { return }
-        if loading { reloadRequested = true; return }
+        if loading || pending != nil { reloadRequested = true; return }
         reloadTask?.cancel()
         reloadTask = Task { await self.load() }
     }

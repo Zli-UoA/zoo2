@@ -22,6 +22,8 @@ struct ConversationView: View {
     @State private var threadActionError: String?
     @State private var threadActionApplied = false
     @State private var threadActionPartial = false
+    /// 開いた時点で、親投稿の返信数が 0 と確定していたか（確定していなければ nil）。
+    @State private var threadWasEmptyOnOpen: Bool?
     @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
@@ -153,7 +155,7 @@ struct ConversationView: View {
                         Button(headerAction.title) {
                             composerFocused = false
                             Task {
-                                await threadStore.change(headerAction.action)
+                                await threadStore.change(headerAction.action, joinAfterReopen: headerAction.joinsAfterReopen)
                                 // 再Openだけ成功して参加に失敗した場合も、状態を読み直したうえで理由を示す。
                                 if let message = threadStore.error {
                                     threadActionApplied = threadStore.lastChangeApplied
@@ -214,6 +216,9 @@ struct ConversationView: View {
                                                  includesParticipants: false)
             }
             threadStore?.resume()
+            if threadWasEmptyOnOpen == nil, store.message(id: parentID) != nil {
+                threadWasEmptyOnOpen = store.replyCount(to: parentID) == 0
+            }
             await threadStore?.load()
         }
         .onDisappear { threadStore?.stop() }
@@ -224,8 +229,10 @@ struct ConversationView: View {
             threadStore?.requestReload()
         }
         .onChange(of: latestThreadReplyAt) { old, new in
-            // 最初の履歴の到着（読み込み中に最新の返信が nil から変わる）は取得済みなので省く。読み込み完了後の最初の返信は読み直す。
-            guard new != nil, new != old, old != nil || !store.loading, scenePhase == .active, !showingThreadDetails else { return }
+            // 既存の返信の初回の読み込み（nil から日時へ）は取得済みなので省く。開いたときに返信が 0 件と確定していた
+            // スレッドへ届いた最初の返信は、読み直す。
+            guard new != nil, new != old, old != nil || threadWasEmptyOnOpen == true,
+                  scenePhase == .active, !showingThreadDetails else { return }
             threadStore?.requestReload()
         }
         .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
