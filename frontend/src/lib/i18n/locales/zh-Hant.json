@@ -1699,6 +1699,7 @@
     "encryptDm": "端對端加密",
     "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。無法加入機器人（App）。",
     "undecryptable": {
+      "unlockLink": "開啟加密設定",
       "keyMissing": "解密此訊息的金鑰尚未送達。",
       "locked": "在此裝置上解鎖加密後即可讀取此訊息。",
       "staleEpoch": "此訊息是為先前的成員加密的，無法讀取。",

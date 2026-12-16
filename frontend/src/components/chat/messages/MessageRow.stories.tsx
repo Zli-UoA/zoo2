@@ -800,6 +800,12 @@ export const EncryptedKeyMissing: Story = {
 
 export const EncryptedLocked: Story = {
   args: { item: encryptedItem },
+  play: playForImplementation(async ({ canvasElement }) => {
+    // 解錠すれば読めるので、暗号化の設定へのリンクを出す。
+    await expect(
+      within(canvasElement).getByRole("link", { name: "暗号化の設定を開く" }),
+    ).toHaveAttribute("href", "/settings?tab=encryption");
+  }),
 };
 
 export const EncryptedInvalid: Story = {

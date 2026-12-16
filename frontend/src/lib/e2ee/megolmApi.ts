@@ -14,6 +14,8 @@ export const KEYS_CLAIM_BATCH = 1000;
 export const TO_DEVICE_BATCH = 100;
 /** `recipients` を最初のページから取り直す回数の上限。 */
 const RECIPIENTS_ATTEMPTS = 5;
+/** 配布先を 1 回に読むページ数の上限。サーバーの不具合で終わらない取得にしない。 */
+const RECIPIENTS_MAX_PAGES = 1000;
 
 /** API のエラーの `code`（`{"error", "code"}`）。なければ `null`。 */
 export function apiErrorCode(error: unknown): string | null {
@@ -51,6 +53,7 @@ export async function fetchRecipients(
   const base = `/api/e2ee/channels/${encodeURIComponent(channelId)}/recipients`;
   for (let attempt = 0; attempt < RECIPIENTS_ATTEMPTS; attempt += 1) {
     const pages: JsonObject[] = [];
+    const seen = new Set<string>();
     let epoch: string | null = null;
     let after: string | null = null;
     try {
@@ -71,6 +74,14 @@ export async function fetchRecipients(
           throw new Error("配布先の次ページの位置が不正です");
         }
         after = page.next_after ?? null;
+        // 同じ位置へ戻る循環や、上限を超える長さは、サーバーの不具合として止める（終わらない取得にしない）。
+        if (after !== null && seen.has(after)) {
+          throw new Error("配布先の次ページの位置が循環しています");
+        }
+        if (after !== null) seen.add(after);
+        if (pages.length >= RECIPIENTS_MAX_PAGES) {
+          throw new Error("配布先のページ数が上限を超えました");
+        }
       } while (after !== null);
     } catch (error) {
       if (staleEpoch(error) !== null) continue;
