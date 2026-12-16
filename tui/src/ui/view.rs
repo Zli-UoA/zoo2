@@ -920,13 +920,16 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
-    // 画面の下端にあるメッセージの位置。最新までに隠れた件数を数える。
+    // 画面の下端にあるメッセージの位置。範囲は行の順に並ぶので二分探索で求め、既読判定と
+    // 「最新のメッセージへ」の案内で共有する（さかのぼった量に比例して走査しない）。
     let last_shown = built
         .ranges
-        .iter()
-        .rposition(|(_, range)| range.start < scroll + height);
-    let far_from_latest =
-        last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
+        .partition_point(|(_, range)| range.start < scroll + height)
+        .checked_sub(1);
+    // `G` がメッセージ欄に効くとき（通常の操作で、メッセージ欄にフォーカスがある）だけ案内する。
+    let far_from_latest = app.mode == Mode::Normal
+        && app.focus == Focus::Messages
+        && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
@@ -934,10 +937,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && !matches!(app.mode, Mode::Links { .. } | Mode::Forward(_))
         && !app.devices.has_open_verification()
     {
-        app.newest_shown = built
-            .ranges
-            .iter()
-            .rfind(|(_, range)| range.start < scroll + height)
+        app.newest_shown = last_shown
+            .and_then(|index| built.ranges.get(index))
             .map(|(id, _)| (channel_id.clone(), id.clone()));
     }
     let visible: Vec<Line> = built.lines.into_iter().skip(scroll).take(height).collect();
@@ -2462,6 +2463,14 @@ mod tests {
         app.selected = Some("far-150".into());
         let screen = render(&mut app);
         assert!(screen.contains("G: 最新のメッセージへ"), "{screen}");
+        // `G` がメッセージ欄に効かないあいだ（ほかの欄にフォーカスがある、入力中）は案内しない。
+        app.focus = Focus::Sidebar;
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        app.focus = Focus::Messages;
+        app.mode = Mode::Insert;
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        app.mode = Mode::Normal;
+        assert!(render(&mut app).contains("G: 最新のメッセージへ"));
         // G で末尾へ移ると消える。
         app.on_terminal_event(Event::Key(KeyEvent::new(
             KeyCode::Char('G'),

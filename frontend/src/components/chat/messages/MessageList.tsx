@@ -783,24 +783,26 @@ function MessageScrollViewport({
   // DOM を走査しない。
   const updateFarFromLatest = useCallback(() => {
     const element = scrollRef.current;
-    if (!element || element.clientHeight <= 0) return;
+    if (!element || element.clientHeight <= 0 || settlingRef.current) return;
     if (isNearBottom(element.scrollTop, element.scrollHeight, element.clientHeight)) {
       setFarFromLatest(false);
       return;
     }
+    // 仮想行の位置は一覧の先頭から測るので、スクロール領域の上余白 (py-3) を除く。
+    const paddingTop = parseFloat(getComputedStyle(element).paddingTop) || 0;
     const bottomItem = virtualizer.getVirtualItemForOffset(
-      Math.max(0, element.scrollTop + element.clientHeight - 1),
+      Math.max(0, element.scrollTop + element.clientHeight - paddingTop - 1),
     );
     setFarFromLatest(isFarFromLatest(bottomItem?.index ?? -1, items.length));
   }, [items.length, virtualizer]);
 
-  // 新着で件数だけ増えたときも判定し直す（スクロールイベントは起きない）。
-  useEffect(() => {
-    if (!isActive || settlingRef.current) return;
-    updateFarFromLatest();
-  }, [isActive, updateFarFromLatest]);
-
   const totalSize = virtualizer.getTotalSize();
+
+  // 新着で件数が増えたときと、行の実測で高さが変わったときも判定し直す（スクロールイベントは起きない）。
+  useEffect(() => {
+    if (!isActive) return;
+    updateFarFromLatest();
+  }, [isActive, updateFarFromLatest, totalSize]);
 
   // `display_data` のリアクション集計はスクロールのたびに走らせない。
   const displayReactions = useMemo(
@@ -994,6 +996,8 @@ function MessageScrollViewport({
       if (width <= 0 || height <= 0) return;
       latestMetricsRef.current = { width, height };
       recordLastViewportRect(width, height);
+      // 表示領域の高さが変わると、下に隠れる件数も変わる。
+      latestMountDepsRef.current.updateFarFromLatest();
       if (measuredWidthRef.current === null) {
         measuredWidthRef.current = width;
       } else if (Math.abs(width - measuredWidthRef.current) > 2) {

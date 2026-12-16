@@ -2589,16 +2589,42 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
       });
     };
 
-    // 下に 100 件未満しか隠れていなければ出さない。
-    await scrollToIndex(250);
-    expect(messages.length - 1 - lastVisibleIndex()).toBeLessThan(100);
+    // 下に 99 件しか隠れていなければ出さない。
+    await scrollToIndex(200);
+    expect(messages.length - 1 - lastVisibleIndex()).toBe(99);
     expect(jumpButton()).toBeNull();
 
-    // 100 件以上隠れたら出す。
-    await scrollToIndex(150);
-    expect(messages.length - 1 - lastVisibleIndex()).toBeGreaterThanOrEqual(100);
+    // ちょうど 100 件隠れたら出す（スクロール領域の上余白で 1 行ずれない）。
+    await scrollToIndex(199);
+    expect(messages.length - 1 - lastVisibleIndex()).toBe(100);
     await waitFor(() => expect(jumpButton()).not.toBeNull());
 
+    // 表示領域の高さが変わったら、スクロールしなくても判定し直す。
+    await scrollToIndex(200);
+    await waitFor(() => expect(jumpButton()).toBeNull());
+    const frame = scroller.closest<HTMLElement>("[style*='height']")!;
+    const resizeTo = async (height: number) => {
+      await act(async () => {
+        frame.style.height = `${height}px`;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+    };
+    // 狭めると、同じスクロール位置でも下に 100 件以上隠れる。
+    await resizeTo(200);
+    await waitFor(() => {
+      expect(messages.length - 1 - lastVisibleIndex()).toBeGreaterThanOrEqual(100);
+      expect(jumpButton()).not.toBeNull();
+    });
+    // 戻すと、隠れる件数が 100 件未満に戻る。
+    await resizeTo(420);
+    await waitFor(() => {
+      expect(messages.length - 1 - lastVisibleIndex()).toBeLessThan(100);
+      expect(jumpButton()).toBeNull();
+    });
+
+    // 押すと最新へ戻り、消える。
+    await scrollToIndex(150);
+    await waitFor(() => expect(jumpButton()).not.toBeNull());
     fireEvent.click(jumpButton()!);
     await waitFor(() => {
       const maxTop = scroller.scrollHeight - scroller.clientHeight;

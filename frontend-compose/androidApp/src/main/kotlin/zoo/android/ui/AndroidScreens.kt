@@ -1392,12 +1392,14 @@ internal fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
-    // 下端の行から最新までの件数は、描画中の行だけで求める（一覧全体を走査しない）。
-    val entryIndexByKey = remember(entries) { entries.withIndex().associate { it.value.entryKey to it.index } }
-    val farFromLatest by remember(scroll, entryIndexByKey) {
+    // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
+    // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
+    val farFromLatest by remember(scroll, allowThreads) {
         derivedStateOf {
-            val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
-            isFarFromLatest((lastVisible?.key as? String)?.let(entryIndexByKey::get) ?: -1, entryIndexByKey.size)
+            val layout = scroll.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
+            val latestItemIndex = layout.totalItemsCount - 1 - (if (allowThreads) 1 else 0)
+            isFarFromLatest(lastVisible?.index ?: -1, latestItemIndex + 1)
         }
     }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }

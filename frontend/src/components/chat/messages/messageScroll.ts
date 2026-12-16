@@ -91,7 +91,6 @@ export function isNearBottom(
   return scrollHeight - scrollTop - clientHeight <= threshold;
 }
 
-/** スクロール復元の基準にする行の id と、ビューポート上端からの距離。 */
 /**
  * 「最新のメッセージへ」ボタンを出す、画面の下に隠れたメッセージの件数。
  * Discord の「Jump To Present」の目安（約 200 件）より早く、まずは 100 件で出す。
@@ -112,6 +111,7 @@ export function isFarFromLatest(
   return count - 1 - lastVisibleIndex >= threshold;
 }
 
+/** スクロール復元の基準にする行の id と、ビューポート上端からの距離。 */
 export interface ScrollAnchor {
   id: string;
   offset: number;
