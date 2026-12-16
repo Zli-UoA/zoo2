@@ -274,7 +274,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const sidebarWidthPx =
     hasStoredSidebarWidth ||
     sidebarResize.isDragging ||
-    (shellWidth !== null && effectiveSidebarWidth < defaultSidebarWidth)
+    effectiveSidebarWidth !== defaultSidebarWidth
       ? sidebarResize.liveWidth
       : undefined;
 

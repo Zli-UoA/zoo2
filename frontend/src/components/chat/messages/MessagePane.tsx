@@ -1337,9 +1337,7 @@ export function MessagePane({
     onReset: resetThreadWidth,
   });
   const threadWidthPx =
-    hasStoredThreadWidth ||
-    threadResize.isDragging ||
-    (messagePaneWidth !== null && effectiveThreadWidth < defaultThreadWidth)
+    hasStoredThreadWidth || threadResize.isDragging || effectiveThreadWidth !== defaultThreadWidth
       ? threadResize.liveWidth
       : undefined;
 

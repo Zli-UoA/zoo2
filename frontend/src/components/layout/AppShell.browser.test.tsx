@@ -464,4 +464,19 @@ describe("sidebar resize and collapse", () => {
       document.documentElement.style.fontSize = previousFontSize;
     }
   });
+
+  it("applies the clamped minimum width when a small browser root font size makes rem default narrower than min", async () => {
+    const previousFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "10px";
+    try {
+      await page.viewport(1440, 900);
+      setup([`/channels/${channelId}`]);
+      const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+      // md:w-72 (18rem) at 10px root font size is 180px, which clamps up to min 200px and is reflected in rendering.
+      await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "200"));
+      expect(screen.getByLabelText("Channels")).toHaveAttribute("data-width-px", "200");
+    } finally {
+      document.documentElement.style.fontSize = previousFontSize;
+    }
+  });
 });
