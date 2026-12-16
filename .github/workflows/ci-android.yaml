@@ -212,6 +212,7 @@ jobs:
             frontend-compose/ui-preview/build/reports/tests/
             frontend-compose/ui-preview/build/reports/android-ui/
             frontend-compose/androidApp/build/reports/tests/
+            frontend-compose/androidApp/build/reports/ui/
 
   publish-main:
     if: github.ref == 'refs/heads/main' && fromJSON(needs.test-selection.outputs.plan).androidRelease

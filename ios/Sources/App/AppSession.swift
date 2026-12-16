@@ -1,3 +1,6 @@
+#if DEBUG
+import UIKit
+#endif
 import Foundation
 import Observation
 
@@ -54,6 +57,10 @@ final class AppSession {
             session.validatedSession = true
             let calls = CallStore(client: client, userID: client.currentUser.id, makeMedia: { PreviewCallMedia() }, permission: { true })
             session.workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil, calls: calls)
+            if let screen = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--capture-screen=") }) {
+                UIView.setAnimationsEnabled(false)
+                session.workspace?.pendingCapture = String(screen.dropFirst("--capture-screen=".count))
+            }
             if let workspace = session.workspace, ProcessInfo.processInfo.arguments.contains("--uitesting-e2ee") {
                 workspace.e2ee = E2eeController.makePreview(
                     userID: client.currentUser.id,

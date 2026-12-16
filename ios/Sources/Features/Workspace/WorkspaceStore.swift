@@ -73,6 +73,33 @@ final class WorkspaceStore {
     let linkedMessages: LinkedMessages
     let forwardedMessages: ForwardedMessages
     let recentEmojis: RecentEmojiStore
+    #if DEBUG
+    var pendingCapture: String?
+
+    private func openCaptureScreen() {
+        guard let screen = pendingCapture else { return }
+        pendingCapture = nil
+        switch screen {
+        case "01-channels": selectedTab = .channels
+        case "02-conversation", "03-conversation-dark", "04-channel-details":
+            guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
+            selectedTab = .channels
+            channelPath = [.channel(channel.id)]
+            if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+        case "05-direct-messages": selectedTab = .directMessages
+        case "06-notifications": selectedTab = .notifications
+        case "07-profile": selectedTab = .profile
+        case "08-settings":
+            selectedTab = .profile
+            profilePath = [.settings]
+        case "09-encrypt-dm-confirm":
+            selectedTab = .directMessages
+            presentedSheet = .createDirectMessage
+        default: preconditionFailure("Unknown capture screen: \(screen)")
+        }
+    }
+    #endif
+
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
     /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
@@ -334,6 +361,9 @@ final class WorkspaceStore {
             unread = Set(states.filter(\.has_unread).map(\.channel_id))
             readStateRevision = UUID()
             applyListedMemberships(states)
+            #if DEBUG
+            openCaptureScreen()
+            #endif
             let visibleIDs = Set(self.channels.map(\.id))
             for id in visibleIDs { calls.authorizeChannel(id) }
             channelWrites = channelWrites.filter { visibleIDs.contains($0.key) }

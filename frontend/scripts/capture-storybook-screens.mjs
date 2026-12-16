@@ -63,6 +63,36 @@ function serve(root) {
 const root = resolve(process.argv[2] ?? "storybook-static");
 const out = resolve(process.argv[3] ?? "screenshots");
 const index = JSON.parse(readFileSync(join(root, "index.json"), "utf8")).entries;
+// 既存の画像名を維持し、新しい Pages は Default、なければ先頭の Story を撮る。
+// 同じページの別画面は tags: ["capture"] で明示できる。
+const known = new Set(SCREENS.map(([, id]) => id));
+const covered = new Set([...known].map((id) => index[id]?.title));
+const representatives = new Map();
+for (const story of Object.values(index)) {
+  if (story.type !== "story" || !story.title.startsWith("Pages/")) continue;
+  if (
+    !covered.has(story.title) &&
+    (!representatives.has(story.title) || story.name === "Default")
+  ) {
+    representatives.set(story.title, story.id);
+  }
+}
+const selected = new Set(representatives.values());
+for (const story of Object.values(index)) {
+  if (
+    story.type === "story" &&
+    story.title.startsWith("Pages/") &&
+    story.tags?.includes("capture")
+  ) {
+    selected.add(story.id);
+  }
+}
+for (const id of selected) {
+  if (known.has(id)) continue;
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,123}$/.test(id))
+    throw new Error(`Invalid screenshot id: ${id}`);
+  SCREENS.push([id, id]);
+}
 const missing = SCREENS.filter(([, id]) => index[id]?.type !== "story").map(([, id]) => id);
 if (missing.length) {
   console.error(
@@ -82,16 +112,23 @@ try {
   for (const [name, id] of SCREENS) {
     // Story ごとに新しい文脈にして、保存済みの状態（localStorage など）を引き継がない。
     const context = await browser.newContext({
-      // iframe 単体では Story の viewport 指定が効かないので、名前が -mobile の画面は端末の大きさにする。
-      viewport: name.endsWith("-mobile")
-        ? { width: 390, height: 844 }
-        : { width: 1280, height: 800 },
+      viewport: { width: 1280, height: 800 },
       locale: "ja-JP",
       timezoneId: "Asia/Tokyo",
       reducedMotion: "reduce",
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
+    // 既存の比較画像の寸法は維持する。新規 Story は preview の viewport 設定に合わせる。
+    if (known.has(id)) {
+      if (name.endsWith("-mobile")) await page.setViewportSize({ width: 390, height: 844 });
+    } else {
+      await page.exposeFunction("__zooCaptureViewport", async (w, h, rotated) => {
+        const width = Number.parseInt(w, 10);
+        const height = Number.parseInt(h, 10);
+        await page.setViewportSize(rotated ? { width: height, height: width } : { width, height });
+      });
+    }
     // 固定データの日時（2026年1月2日）と同じ年に固定する。撮影日で年の表示が変わらないようにする（タイマーは止めない）。
     await page.clock.setFixedTime(new Date("2026-01-03T00:00:00+09:00"));
     const errors = [];
