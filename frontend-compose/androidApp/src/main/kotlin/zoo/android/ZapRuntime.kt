@@ -288,6 +288,7 @@ internal fun ZapRuntime(
                     .joinToString(", ") { (it as JsonPrimitive).content } else ""
                 val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
                 confirm(description)
+                check(requested)
                 grants.add(requested)
                 JsonPrimitive(true)
             }

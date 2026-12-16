@@ -75,15 +75,17 @@ internal fun ZapDialog(
     var allowed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pendingDetails by remember { mutableStateOf<Row?>(null) }
+    var catalogFailed by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var catalogRetry by remember { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val position = rememberLazyListState()
     var runtimeControls by remember { mutableStateOf(ZapRuntimeControls()) }
 
-    LaunchedEffect(api, after, retry, launch) {
+    LaunchedEffect(api, after, catalogRetry, launch) {
         if (opened != null || launch != null) return@LaunchedEffect
-        failed = false
+        catalogFailed = false
         try {
             val suffix = if (after.isEmpty()) "" else "?after=${after.encodeURLPathPart()}"
             val data = api.request("/api/zap$suffix") as JsonObject
@@ -93,7 +95,7 @@ internal fun ZapDialog(
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
-            failed = true
+            catalogFailed = true
         }
     }
 
@@ -147,6 +149,7 @@ internal fun ZapDialog(
 
     LaunchedEffect(api, launch, retry) {
         if (launch == null) return@LaunchedEffect
+        failed = false
         val row = try {
             if (launch.preview != null) obj("id" to launch.appId, "name" to "ZAP", "version" to launch.preview, "consented" to true)
             else api.request("/api/zap/${launch.appId.encodeURLPathPart()}") as Row
@@ -161,8 +164,9 @@ internal fun ZapDialog(
         if (allowed) perform(row)
     }
 
-    LaunchedEffect(api, pendingDetails) {
+    LaunchedEffect(api, pendingDetails, retry) {
         val row = pendingDetails ?: return@LaunchedEffect
+        failed = false
         try {
             val details = api.request("/api/zap/${row.text("id").encodeURLPathPart()}") as Row
             if (opened !== row) return@LaunchedEffect
@@ -195,10 +199,12 @@ internal fun ZapDialog(
             if (app == null) {
                 PageHeader("ZAP", colors, onBack = close)
                 LazyColumn(state = position) {
-                    if (failed) item {
-                        ZapStatus(colors, androidLabel("apps.loadError", "Appを読み込めませんでした")) { retry++ }
+                    if (catalogFailed || (launch != null && failed)) item {
+                        ZapStatus(colors, androidLabel("apps.loadError", "Appを読み込めませんでした")) {
+                            if (launch == null) catalogRetry++ else retry++
+                        }
                     }
-                    if (catalog == null && !failed) item {
+                    if (catalog == null && !catalogFailed && !failed) item {
                         ZapStatus(colors, androidLabel("apps.loading", "読み込み中…"))
                     }
                     if (catalog?.isEmpty() == true) item {
@@ -244,9 +250,13 @@ internal fun ZapDialog(
                 ) {
                     when {
                         failed -> ZapStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
-                            closeApp()
-                            after = ""
-                            retry++
+                            if (launch != null) {
+                                retry++
+                            } else if (pendingDetails != null) {
+                                retry++
+                            } else {
+                                perform(app)
+                            }
                         }
                         pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !allowed -> {

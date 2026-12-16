@@ -770,7 +770,8 @@ internal fun ConnectedScreens(
     }
     BackHandler { back() }
     var showZap by remember(session) { mutableStateOf(false) }
-    if (showZap || zapLaunch != null) SessionTranslation(session) {
+    val zapCovering = showZap || zapLaunch != null
+    if (zapCovering) SessionTranslation(session) {
         key(zapLaunch) {
             val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
             val shareChannels = remember(channels, memberships, session) {
@@ -1118,7 +1119,7 @@ internal fun ConnectedScreens(
     }
     // 全画面の PDF が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
-        env.visible && env.focused && !documentCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
+        env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&
             !unreadPositionPending && !unreadHistoryOutsideWindow)
     LaunchedEffect(session, channelId, messageTable, readEnabled) {
@@ -1308,7 +1309,7 @@ internal fun ConnectedScreens(
                         }
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
-                    AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering, channelListState = channelListState,
+                    AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
                         themeTopicFolderState = themeTopicFolderState,
