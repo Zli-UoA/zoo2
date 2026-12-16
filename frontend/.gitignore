@@ -24,3 +24,4 @@ storybook-static
 
 # TypeScript build cache
 *.tsbuildinfo
+storybook-screenshots

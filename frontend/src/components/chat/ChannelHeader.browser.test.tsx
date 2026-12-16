@@ -165,6 +165,7 @@ vi.mock("../../hooks/useRealtime", () => ({
   }),
 }));
 
+const shellState = vi.hoisted(() => ({ toggleSidebar: undefined as (() => void) | undefined }));
 vi.mock("../layout/shell-context", () => ({
   useShell: () => ({
     pane: "chat",
@@ -177,6 +178,9 @@ vi.mock("../layout/shell-context", () => ({
     openThread: vi.fn(),
     closeThread: vi.fn(),
     selectedChannelId: "00000000-0000-4000-8000-000000000001",
+    sidebarCollapsed: false,
+    toggleSidebar: shellState.toggleSidebar,
+    sidebarId: "channel-sidebar",
   }),
 }));
 
@@ -222,6 +226,7 @@ describe("ChannelHeader", () => {
   });
 
   beforeEach(() => {
+    shellState.toggleSidebar = undefined;
     adminState.isArchived = false;
     pinsApi.pins = [];
     pinsApi.get.mockReset().mockImplementation(async () => ({ pins: pinsApi.pins, version: 1 }));
@@ -242,6 +247,40 @@ describe("ChannelHeader", () => {
 
     expect(width).toBeGreaterThanOrEqual(44);
     expect(height).toBeGreaterThanOrEqual(44);
+  });
+
+  it("keeps all action buttons inside a 360px main header on an 864px desktop viewport", async () => {
+    await page.viewport(864, 900);
+    shellState.toggleSidebar = vi.fn();
+    render(
+      <LocaleProvider>
+        <PinnedChannelsProvider>
+          <div style={{ width: 360 }} className="overflow-hidden">
+            <ChannelHeader
+              channel={{ ...channel, channel_name: "long-channel-name-for-resize-check" }}
+              memberCount={42}
+            />
+          </div>
+        </PinnedChannelsProvider>
+      </LocaleProvider>,
+    );
+    const settingsButton = await screen.findByRole("button", { name: "チャンネル設定" });
+    await screen.findByRole("button", { name: "ピン留め" });
+    const header = settingsButton.closest("header")!;
+    const headerRect = header.getBoundingClientRect();
+
+    for (const name of [
+      "チャンネル一覧を折りたたむ",
+      "通話を開始",
+      "メンバー 42",
+      "ピン留め",
+      "通知設定",
+      "チャンネル設定",
+    ]) {
+      const rect = screen.getByRole("button", { name }).getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
+      expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
+    }
   });
 
   it("falls back to the no-description label for missing or whitespace descriptions", () => {
@@ -403,6 +442,7 @@ describe("ChannelHeader", () => {
 
 describe("ピン留めのフォーカス", () => {
   beforeEach(() => {
+    shellState.toggleSidebar = undefined;
     adminState.isArchived = false;
     pinsApi.pins = [];
     pinsApi.get.mockReset().mockImplementation(async () => ({ pins: pinsApi.pins, version: 1 }));

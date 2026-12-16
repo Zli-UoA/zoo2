@@ -18,7 +18,7 @@ struct ThreadReplyLink: View {
 
     /// 共有ユーザーにいない返信者は、返信に含まれる作者情報（display_data.author）で表示する。
     private func person(_ id: String) -> Person? {
-        workspace.people[id] ?? replies.first { $0.user_id == id }?.display_data?.author
+        workspace.people[id] ?? workspace.resolvedAuthor(replies.first { $0.user_id == id }?.display_data?.author)
     }
 
     var body: some View {

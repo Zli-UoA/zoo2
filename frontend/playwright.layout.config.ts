@@ -4,7 +4,10 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "layout.spec.ts",
-  use: { baseURL: "http://localhost:4175" },
+  use: {
+    baseURL: "http://localhost:4175",
+    launchOptions: process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : undefined,
+  },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },
     { name: "mobile", use: { ...devices["iPhone 13"], defaultBrowserType: "chromium" } },

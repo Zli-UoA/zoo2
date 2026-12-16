@@ -2,7 +2,16 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 
 import { useThreadIndex, type ThreadSummary } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
@@ -84,16 +93,24 @@ const SidebarChannelRow = memo(function SidebarChannelRow({
 
 /** 左サイドバー。参加中のチャンネル一覧・作成・検索の入口を出す。 */
 export function ChannelSidebar({
+  id,
   channels,
   loading,
   error,
   className,
+  widthPx,
+  snapCollapsing = false,
   initialSyncLoading = false,
 }: {
+  id?: string;
   channels: ChannelRow[];
   loading: boolean;
   error: boolean;
   className?: string;
+  /** デスクトップ幅（`md` 以上）での可変幅（px）。未指定時は既定の `md:w-72` を使う。 */
+  widthPx?: number;
+  /** ドラッグ中に折りたたみスナップ閾値を下回っているときの視覚ヒント。 */
+  snapCollapsing?: boolean;
   /** `channels` の初回ネットワーク同期中か。控えのミラーは同期が両方終わってから行う。 */
   initialSyncLoading?: boolean;
 }) {
@@ -318,10 +335,17 @@ export function ChannelSidebar({
 
   return (
     <aside
+      id={id}
       data-onboarding="channels"
+      data-snap-collapsing={snapCollapsing ? "true" : undefined}
       aria-label={t("channels.title")}
+      style={
+        widthPx !== undefined ? ({ "--sidebar-width": `${widthPx}px` } as CSSProperties) : undefined
+      }
       className={cn(
-        "min-w-0 flex-1 flex-col border-r bg-sidebar text-sidebar-foreground md:w-72 md:flex-none",
+        "min-w-0 flex-1 flex-col border-r bg-sidebar text-sidebar-foreground md:flex-none",
+        widthPx !== undefined ? "md:w-(--sidebar-width)" : "md:w-72",
+        snapCollapsing && "border-r-warning-strong bg-muted",
         className,
       )}
     >
