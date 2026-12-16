@@ -97,6 +97,10 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
   useNavigate: () => fixture.navigate,
+  useRouterState: ({ select }: { select?: (state: unknown) => unknown } = {}) => {
+    const state = { location: { pathname: "/channels/c1", href: "/channels/c1" } };
+    return select ? select(state) : state;
+  },
 }));
 vi.mock("../../hooks/useThread", () => ({
   useThreadRoot: () => ({
@@ -536,7 +540,9 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   expect(screen.getByRole("button", { name: "前回フォルダ" })).toBeTruthy();
   expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
   // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
-  expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();
+  // 常設の自分宛て DM の行は読み込み中でも出る（空表示は出さない）。
+  expect(screen.queryByText(/ダイレクトメッセージはまだありません/)).toBeNull();
+  expect(screen.getByTitle("自分だけが見られるメモ用の DM")).toBeTruthy();
 
   // channels が終わっても memberships の同期が終わるまでは維持する。
   rerender(view(false));

@@ -21,16 +21,17 @@ export function useOpenSelfDm() {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const pendingRef = useRef(false);
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
+  // クエリ（開いているスレッドなど）の変化も、別の画面への移動として扱う。
+  const href = useRouterState({ select: (state) => state.location.href });
+  const hrefRef = useRef(href);
+  hrefRef.current = href;
 
   const open = useCallback(async () => {
     if (!currentUserId || pendingRef.current) {
       return;
     }
     pendingRef.current = true;
-    const startedAt = pathnameRef.current;
+    const startedAt = hrefRef.current;
     setPending(true);
     setFailed(false);
     try {
@@ -41,7 +42,7 @@ export function useOpenSelfDm() {
         return;
       }
       // 待っている間に、ほかの画面へ移っていたら、そちらを優先して移動しない。
-      if (pathnameRef.current !== startedAt) {
+      if (hrefRef.current !== startedAt) {
         return;
       }
       shell.showChat();

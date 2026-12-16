@@ -7124,6 +7124,7 @@ mod tests {
 
         // 暗号化を求めたのに平文のチャンネルが返ったら、送らない。
         app.on_app_event(AppEvent::Created {
+            seq: app.create_seq,
             channel_id: "c2".into(),
             requested_encryption: true,
             encrypted: false,
