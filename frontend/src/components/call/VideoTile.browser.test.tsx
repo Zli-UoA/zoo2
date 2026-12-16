@@ -203,3 +203,22 @@ it("別の Document の要素でも、倍率の操作の中かを判定できる
   expect(isInside(other.getElementById("i"), "[data-zoom-controls]")).toBe(false);
   expect(isInside(null, "[data-zoom-controls]")).toBe(false);
 });
+
+it("zoomableInFullscreen のタイルは、全画面にしている間だけ拡大できる", async () => {
+  renderTile({ zoomable: false, zoomableInFullscreen: true });
+  await screen.findByRole("button", { name: "全画面で表示" });
+  expect(screen.queryByRole("button", { name: "拡大" })).not.toBeInTheDocument();
+  const figure = screen.getByRole("figure");
+  const fullscreen = vi.spyOn(document, "fullscreenElement", "get").mockReturnValue(figure);
+  try {
+    await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+    await userEvent.click(await screen.findByRole("button", { name: "拡大" }));
+    expect(slider()).toHaveAttribute("aria-valuetext", "125%");
+  } finally {
+    fullscreen.mockRestore();
+    await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+  }
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "拡大" })).not.toBeInTheDocument(),
+  );
+});

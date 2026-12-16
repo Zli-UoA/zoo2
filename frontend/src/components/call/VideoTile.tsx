@@ -60,6 +60,8 @@ export interface VideoTileProps {
    * ドラッグでのパン、ダブルクリックでのリセットが効く。倍率はタイルの中だけで持つ。
    */
   zoomable?: boolean;
+  /** 全画面にしている間だけ拡大できる（一覧の小さいタイルを、そのまま全画面で拡大して見る）。 */
+  zoomableInFullscreen?: boolean;
   className?: string;
 }
 
@@ -135,6 +137,7 @@ export function VideoTile({
   activateLabel,
   allowFullscreen,
   zoomable = false,
+  zoomableInFullscreen = false,
   className,
 }: VideoTileProps) {
   const { t } = useTranslation();
@@ -144,15 +147,19 @@ export function VideoTile({
   const live = useTrackLive(track);
   useVisibility(figureRef, onVisibleChange);
   const fullscreen = useFullscreen(figureRef);
+  // 拡大できるのは、`zoomable` のタイルと、全画面にしている間の `zoomableInFullscreen` のタイル
+  const canZoom = zoomable || (zoomableInFullscreen && fullscreen.active);
   const zoom = useZoomPan(figureRef, videoRef, {
     // 映像が出ていない（アバターを出している）ときは拡大しない
-    enabled: zoomable && live && quality !== "audio",
+    enabled: canZoom && live && quality !== "audio",
     fit: kind === "screen" ? "contain" : "cover",
     wheelWithoutModifier: fullscreen.active,
     controlsSelector: ZOOM_CONTROLS,
   });
-  const showZoom = zoomable && live && quality !== "audio";
+  const showZoom = canZoom && live && quality !== "audio";
   const showFullscreen = !!allowFullscreen && fullscreen.supported;
+  // 操作部が出るタイルでは、狭いとき（24rem 未満）は画質の通知をアイコンだけにして、操作部と重ねない
+  const compactNote = showZoom || showFullscreen;
   const percent = (scale: number) => `${Math.round(scale * 100)}%`;
 
   useEffect(() => {
@@ -405,14 +412,19 @@ export function VideoTile({
         role="status"
         className={
           qualityNote
-            ? "pointer-events-none absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
+            ? cn(
+                "pointer-events-none absolute top-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur",
+                compactNote ? "@[24rem]/tile:right-1.5" : "right-1.5",
+              )
             : "sr-only"
         }
       >
         {qualityNote ? (
           <>
             <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
-            <span>{qualityNote}</span>
+            <span className={compactNote ? "sr-only @[24rem]/tile:not-sr-only" : undefined}>
+              {qualityNote}
+            </span>
           </>
         ) : audioOnly ? (
           t("call.qualityAudioOnly")
