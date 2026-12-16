@@ -25,6 +25,16 @@ node sdk/pack-zap.mjs examples/zap-budget-studio/manifest.json examples/zap-budg
 
 [野外観測アトラス](../examples/zap-field-atlas) は SVG の等高線地図、Canvas のアニメーション付き観測地点、調査区タブ、端末への記録、起動 QR を備える。[会議予算スタジオ](../examples/zap-budget-studio) は参加人数と会場プランに連動する SVG の内訳、見積もりの保存、Zoo の表示名とタイムライン共有、Lilac 決済の案内を備える。どちらもホストのライト・ダークに追従する。
 
+### 同梱した JSON と Wasm を読み込む
+
+`window.zap.readAsset` にバンドルのルートからのファイル名を渡す。端末は検証済みのファイル一覧と完全一致する `.json` と `.wasm` だけを読み込み、Bridge が `Response` を返す。ページの階層にかかわらず同じパスを使う。未登録のパス、外部 URL、対象外の形式は `ZAP_INVALID_ASSET` になる。ネットワーク権限は不要で、プレビューでも利用できる。WebView の CSP は同梱ファイルを含めて直接の `fetch` を禁止する。
+
+```js
+const data = await (await window.zap.readAsset({ path: "assets/data.json" })).json();
+const wasm = await window.zap.readAsset({ path: "assets/module.wasm" });
+const { instance } = await WebAssembly.instantiate(await wasm.arrayBuffer());
+```
+
 ## 端末向け API テスター
 
 [ZAP API テスター](../examples/zap-api-tester) は Android と iOS の Zoo で公開 Bridge の全操作を個別に試せる検証用ミニアプリ。実行ログに直近30件のイベント、応答やエラー、操作にかかった時間を表示する。同じ WebView 内でサブページに移動してもログを確認できる。画像・クリップボード・位置情報・OAuth コードは、件数や受領の有無などを記録する。

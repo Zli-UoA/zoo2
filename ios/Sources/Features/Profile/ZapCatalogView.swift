@@ -748,6 +748,14 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .bool(true)
         case "getSetting":
             return .object(Dictionary(uniqueKeysWithValues: declared.map { ($0, .bool(grants.contains($0))) }))
+        case "readAssetChunk":
+            guard case .string(let path) = args["path"],
+                  path.hasSuffix(".json") || path.hasSuffix(".wasm"),
+                  let data = assets.files[path],
+                  case .number(let position) = args["offset"], let offset = Int(exactly: position),
+                  (0...data.count).contains(offset) else { throw ZapError("ZAP_INVALID_ASSET") }
+            let end = min(offset + 192 * 1024, data.count)
+            return .string(data.subdata(in: offset..<end).base64EncodedString())
         case "getSystemInfo":
             return .object(["platform": .string("ios"), "os": .string(UIDevice.current.systemVersion),
                             "theme": .string(dark ? "dark" : "light"), "language": .string(Locale.current.identifier),

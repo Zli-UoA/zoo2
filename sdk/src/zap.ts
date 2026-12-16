@@ -34,6 +34,8 @@ export interface ZapEvents {
 export interface ZapBridge {
   on<K extends keyof ZapEvents>(event: K, handler: (data: ZapEvents[K]) => void): () => void;
   getLaunchOptions(): Promise<ZapRoute>;
+  /** Exact bundle-root path to a verified JSON or Wasm asset. */
+  readAsset(options: { path: string }): Promise<Response>;
   navigateTo(options: { url: string }): Promise<boolean>;
   redirectTo(options: { url: string }): Promise<boolean>;
   navigateBack(options?: { delta?: number }): Promise<boolean>;

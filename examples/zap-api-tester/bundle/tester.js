@@ -201,6 +201,12 @@
 
   const device = group("端末・メディア", "<p>クリップボードへの書き込みは既存の内容を置き換えます。QR 読み取りでは QR が写った画像を選びます。</p>");
   action(device, "getSystemInfo", () => api.getSystemInfo());
+  action(device, "readAsset (JSON)", async () => (await api.readAsset({ path: "sample.json" })).json());
+  action(device, "readAsset (Wasm)", async () => {
+    const response = await api.readAsset({ path: "sample.wasm" });
+    await WebAssembly.instantiate(await response.arrayBuffer());
+    return "Wasm を読み込みました";
+  });
   action(device, "setClipboardData", () => api.setClipboardData({ data: testText }));
   action(device, "getClipboardData", () => api.getClipboardData(), (text) => ({ characters: text.length, matchesTestText: text === testText }));
   action(device, "chooseImage", () => api.chooseImage(), (image) => {

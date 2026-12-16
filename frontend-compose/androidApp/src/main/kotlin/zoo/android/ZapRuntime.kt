@@ -319,6 +319,10 @@ internal fun ZapRuntime(
                 controls.barColor = Color(android.graphics.Color.parseColor(color))
                 JsonNull
             }
+            "readAssetChunk" -> {
+                val offset = args.text("offset").toIntOrNull() ?: error("ZAP_INVALID_ASSET")
+                JsonPrimitive(verified?.assetChunk(args.text("path"), offset) ?: error("ZAP_INVALID_ASSET"))
+            }
             "getSystemInfo" -> obj(
                 "platform" to "android", "os" to "Android ${Build.VERSION.RELEASE}",
                 "theme" to if (state.first) "dark" else "light",

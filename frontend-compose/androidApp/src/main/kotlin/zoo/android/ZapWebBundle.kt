@@ -47,6 +47,15 @@ internal class ZapWebBundle private constructor(
 
     fun page(url: Uri, origin: String): Boolean = path(url, origin)?.endsWith(".html") == true
 
+    fun assetChunk(path: String, offset: Int): String {
+        val bytes = files[path] ?: error("ZAP_INVALID_ASSET")
+        if ((!path.endsWith(".json") && !path.endsWith(".wasm")) || offset !in 0..bytes.size) {
+            error("ZAP_INVALID_ASSET")
+        }
+        val length = minOf(192 * 1024, bytes.size - offset)
+        return Base64.encodeToString(bytes, offset, length, Base64.NO_WRAP)
+    }
+
     fun serve(request: WebResourceRequest, origin: String): WebResourceResponse? {
         if (request.method != "GET") return null
         val path = path(request.url, origin) ?: return null

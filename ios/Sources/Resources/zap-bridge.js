@@ -90,6 +90,21 @@
       history.go(-delta);
       return true;
     },
+    async readAsset({ path }) {
+      // Keep each base64 reply below the Bridge message limit.
+      const chunkSize = 192 * 1024;
+      const chunks = [];
+      let offset = 0;
+      while (true) {
+        const encoded = await invoke("readAssetChunk", { path, offset });
+        const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+        chunks.push(bytes);
+        offset += bytes.length;
+        if (bytes.length < chunkSize) break;
+      }
+      const type = path.endsWith(".wasm") ? "application/wasm" : "application/json";
+      return new Response(new Blob(chunks, { type }));
+    },
     async getSystemInfo() {
       return {
         ...(await invoke("getSystemInfo")), ...appearance,

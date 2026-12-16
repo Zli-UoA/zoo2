@@ -9,6 +9,7 @@ import org.robolectric.annotation.Config
 import zoo.obj
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -31,6 +32,29 @@ class ZapWebBundleTest {
             "assets/theme.css" to JsonPrimitive(css),
         ),
     )
+
+    @Test
+    fun readsOnlyVerifiedJsonAndWasmAtValidOffsets() {
+        val verified = assertNotNull(ZapWebBundle.parse(obj(
+            "manifest" to obj(
+                "api" to 2, "entry" to "index.html", "bytes" to 22,
+                "sha256" to "2d29013bdf21f2e33d73d3835c1130617c6dd4fb71535e493883f4b8d23a7996",
+            ),
+            "files" to obj(
+                "index.html" to JsonPrimitive("PGgxPlpBUDwvaDE+"),
+                "data.json" to JsonPrimitive("e30="),
+                "module.wasm" to JsonPrimitive("AGFzbQEAAAA="),
+            ),
+        )))
+        assertEquals("e30=", verified.assetChunk("data.json", 0))
+        assertEquals("AQAAAA==", verified.assetChunk("module.wasm", 4))
+        assertEquals("", verified.assetChunk("module.wasm", 8))
+        for (path in listOf("index.html", "../data.json", "https://example.org/data.json", "missing.json")) {
+            assertFailsWith<IllegalStateException> { verified.assetChunk(path, 0) }
+        }
+        assertFailsWith<IllegalStateException> { verified.assetChunk("data.json", -1) }
+        assertFailsWith<IllegalStateException> { verified.assetChunk("data.json", 3) }
+    }
 
     @Test
     fun onlyBundleHtmlOnThisLaunchOriginCanBeOpened() {
@@ -97,6 +121,7 @@ class ZapWebBundleTest {
             override fun getRequestHeaders(): MutableMap<String, String> = mutableMapOf()
         }
         val response = assertNotNull(verified.serve(request, origin))
+        assertTrue(response.responseHeaders.getValue("Content-Security-Policy").contains("connect-src 'none'"))
         assertEquals("(response-origin); redirects=block; webrtc=block", response.responseHeaders["Connection-Allowlist"])
     }
 

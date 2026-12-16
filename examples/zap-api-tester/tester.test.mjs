@@ -24,3 +24,39 @@ for (const [engine, crypto] of [["SubtleCrypto", webcrypto], ["custom-scheme fal
     assert.equal(Buffer.from(digest).toString("base64url"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   });
 }
+
+for (const platform of ["android", "ios"]) {
+  test(`reads bundled JSON and Wasm through the ${platform} Bridge`, async () => {
+    const files = new Map(["sample.json", "sample.wasm"].map((path) => [
+      path, readFileSync(new URL(`./bundle/${path}`, import.meta.url)),
+    ]));
+    const chunkSize = 192 * 1024;
+    files.set("large.json", Buffer.from(" ".repeat(chunkSize) + "{}"));
+    files.set("exact.json", Buffer.alloc(chunkSize, 32));
+    const window = {};
+    window.top = window;
+    const host = {
+      async postMessage(raw) {
+        const { method, args, id, token } = JSON.parse(raw);
+        assert.equal(method, "readAssetChunk");
+        const data = files.get(args.path);
+        const result = data.subarray(args.offset, args.offset + chunkSize).toString("base64");
+        if (platform === "ios") return JSON.stringify(result);
+        window.zapReceive({ type: "reply", id, token, result });
+      },
+    };
+    if (platform === "android") window.ZapNative = host;
+    else window.webkit = { messageHandlers: { zap: host } };
+    runInNewContext(read("../../ios/Sources/Resources/zap-bridge.js"), {
+      window, crypto: webcrypto, TextEncoder, Blob, Response, atob, addEventListener() {},
+    });
+    const json = await window.zap.readAsset({ path: "sample.json" });
+    assert.equal(json.headers.get("Content-Type"), "application/json");
+    assert.equal((await json.json()).message, "ZAP 同梱データ");
+    const wasm = await window.zap.readAsset({ path: "sample.wasm" });
+    assert.equal(wasm.headers.get("Content-Type"), "application/wasm");
+    await WebAssembly.instantiateStreaming(wasm);
+    assert.deepEqual(await (await window.zap.readAsset({ path: "large.json" })).json(), {});
+    assert.equal((await (await window.zap.readAsset({ path: "exact.json" })).arrayBuffer()).byteLength, chunkSize);
+  });
+}
