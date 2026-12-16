@@ -880,7 +880,7 @@ final class PreviewChatClient: ChatClient {
             return channel
         }
         let channel = Channel(id: id, channel_name: name, is_private: true, is_dm: true, encrypted: encrypted ? true : nil)
-        memberships += ([currentUser.id] + userIDs).map { ChannelMembership(channel_id: id, user_id: $0) }
+        memberships += Array(Set([currentUser.id] + userIDs)).sorted().map { ChannelMembership(channel_id: id, user_id: $0) }
         allChannels.append(channel)
         return channel
     }

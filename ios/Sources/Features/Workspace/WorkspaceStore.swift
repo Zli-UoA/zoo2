@@ -224,6 +224,7 @@ final class WorkspaceStore {
 
     func name(for channel: Channel) -> String {
         guard channel.is_dm else { return channel.channel_name }
+        if channel.isSelfDM(userID: user.id) { return "\(user.name)（自分）" }
         if channel.isGroupDM {
             let names = (groupMembers[channel.id] ?? []).filter { $0 != user.id }.compactMap { people[$0]?.name }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -255,6 +256,8 @@ final class WorkspaceStore {
 
     func directMessagePeer(for channel: Channel) -> Person? {
         guard channel.is_dm, !channel.isGroupDM else { return nil }
+        // 自分自身との DM の「相手」は自分。
+        if channel.isSelfDM(userID: user.id) { return people[user.id] ?? user }
         let ids = channel.channel_name.split(separator: ":").dropFirst().map(String.init).filter { $0 != user.id }
         guard ids.count == 1 else { return nil }
         return people[ids[0]]

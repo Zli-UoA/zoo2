@@ -301,11 +301,13 @@ struct ChannelPinButton: View {
 
 struct PersonRow: View {
     let person: Person
+    /// 名前の後ろに付ける印（自分自身との DM の宛先で「（自分）」）。
+    var suffix: String? = nil
     var body: some View {
         HStack(spacing: AppDesign.spacing) {
             AvatarView(name: person.name, url: person.avatarURL)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name)
+                Text(person.name + (suffix ?? ""))
                 Text("@\(person.user_name)").font(.caption).foregroundStyle(.secondary)
             }
             if person.is_bot { Text("アプリ").font(.caption).foregroundStyle(.secondary) }
