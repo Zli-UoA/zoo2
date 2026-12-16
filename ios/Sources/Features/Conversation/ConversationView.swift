@@ -207,13 +207,18 @@ struct ConversationView: View {
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
         // 返信の送信で自動参加・再Openされるため、開いたとき・前面に戻ったとき・返信が増えたとき・詳細を閉じたときに読み直す。
         // 対象スレッドの返信数・チャンネルへの参加状態が変わったときだけ読む（無関係な投稿では取得しない）。
-        .task(id: "\(scenePhase == .active)|\(threadReplyCount)|\(store.isPublicPreview)|\(showingThreadDetails)") {
+        .task(id: "\(scenePhase == .active)|\(store.isPublicPreview)|\(showingThreadDetails)") {
             guard let parentID, scenePhase == .active, !showingThreadDetails else { return }
             if threadStore?.threadID != parentID {
                 threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace,
                                                  includesParticipants: false)
             }
             await threadStore?.load()
+        }
+        // 返信が続いても、進行中の取得を打ち切らない。ストアが取得中の要求を 1 回にまとめる。
+        .onChange(of: threadReplyCount) {
+            guard scenePhase == .active, !showingThreadDetails, let threadStore else { return }
+            Task { await threadStore.load() }
         }
         .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
             get: { threadActionError != nil },

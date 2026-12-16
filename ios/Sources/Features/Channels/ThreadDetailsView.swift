@@ -137,6 +137,7 @@ final class ThreadDetailsStore {
         partiallyReopened = false
         defer { pending = nil }
         var changed = false
+        var joinFailure: String?
         do {
             var result = try await workspace.client.changeThread(id: details.id, action: action)
             guard isCurrent(request, access: access) else { return }
@@ -160,6 +161,7 @@ final class ThreadDetailsStore {
         } catch {
             guard isCurrent(request, access: access) else { return }
             self.error = error.localizedDescription
+            if partiallyReopened { joinFailure = error.localizedDescription }
             workspace.report(error)
             if Self.accessRejected(error) {
                 self.details = nil
@@ -171,6 +173,10 @@ final class ThreadDetailsStore {
         guard changed, isCurrent(request, access: access) else { return }
         // 書き込みには参加者一覧を付けず、成功後の1回の取得で表示をそろえる。
         await refreshDetails(request, access: access, failureMessage: includesParticipants ? "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。" : "操作は反映されましたが、参加状態を更新できませんでした。スレッドを開き直して確認してください。")
+        // 再Openだけ反映されて参加に失敗したときは、参加失敗の理由を残し、再取得も失敗したことを足す。
+        if let joinFailure, error != nil, error != joinFailure {
+            error = joinFailure + " 参加状態の再取得にも失敗しました。スレッドを開き直して確認してください。"
+        }
         if isCurrent(request, access: access) { await workspace.threads.refresh() }
     }
 
