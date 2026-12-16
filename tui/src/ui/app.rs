@@ -383,8 +383,11 @@ pub struct App {
     app_tx: mpsc::UnboundedSender<AppEvent>,
 
     pub focus: Focus,
-    /// 自分自身との DM を作っている間。開く先が決まるまで、直前のチャンネルへ投稿しない。
+    /// 自分自身との DM を選んでから、どれかのチャンネルが開くまで。開く先が決まる（失敗を含む）までは、
+    /// 直前のチャンネルへ入力・投稿しない。
     self_dm_pending: bool,
+    /// 自分自身との DM の作成要求を送っている間（二重の要求を防ぐ）。
+    self_dm_inflight: bool,
     pub mode: Mode,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
@@ -551,6 +554,7 @@ impl App {
             app_tx,
             focus: Focus::Sidebar,
             self_dm_pending: false,
+            self_dm_inflight: false,
             mode: Mode::Normal,
             sidebar_index: 0,
             active_threads: Vec::new(),
@@ -1016,7 +1020,7 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
-                self.self_dm_pending = false;
+                self.self_dm_inflight = false;
                 if encrypted {
                     if self.known_encrypted_channels.insert(channel_id.clone()) {
                         self.record_encrypted(&channel_id);
@@ -1239,7 +1243,8 @@ impl App {
             }
             AppEvent::Notice(message) => self.notify(message),
             AppEvent::SelfDmFailed(message) => {
-                self.self_dm_pending = false;
+                // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
+                self.self_dm_inflight = false;
                 self.notify(message);
             }
             AppEvent::RestoreDraft {
@@ -3749,9 +3754,10 @@ impl App {
 
     /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
     fn create_self_dm(&mut self, encrypted: bool) {
-        if self.self_dm_pending {
+        if self.self_dm_inflight {
             return;
         }
+        self.self_dm_inflight = true;
         self.self_dm_pending = true;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -3769,6 +3775,7 @@ impl App {
     }
 
     pub fn open_channel(&mut self, channel_id: String) {
+        self.self_dm_pending = false;
         // 別チャンネルの、一覧にないスレッドを閲覧中は、一時の行（ピン留めの下を含む）が出ている。
         // チャンネルを開くとスレッドが閉じてその行が消え、添字がずれるので、カーソルは同じ行に残す。
         let selected = self.selected_sidebar_item();
@@ -3843,7 +3850,9 @@ impl App {
     /// 送り先はフォーカスで決める。スレッドを見ているときは返信になる。
     fn start_compose(&mut self) {
         if self.self_dm_pending {
-            self.notify("自分との DM を作っています。少し待ってください");
+            self.notify(
+                "自分との DM を開けていません。もう一度選ぶか、ほかのチャンネルを開いてください",
+            );
             return;
         }
         let Some(channel_id) = self.current.clone() else {
@@ -4311,7 +4320,9 @@ impl App {
     fn submit(&mut self) {
         // 開く先が決まるまで送らない（下書きは残す）。
         if self.self_dm_pending {
-            self.notify("自分との DM を作っています。少し待ってください");
+            self.notify(
+                "自分との DM を開けていません。もう一度選ぶか、ほかのチャンネルを開いてください",
+            );
             return;
         }
         // リンクで開いて確かめていないスレッドには送らない（下書きは残す）。
@@ -6472,8 +6483,12 @@ mod tests {
             Mode::Insert,
             "must not write into the previous channel"
         );
-        app.self_dm_pending = false;
+        // 失敗しても、別のチャンネルを開くまでは書けない。
         app.on_app_event(AppEvent::SelfDmFailed("x".into()));
+        assert!(app.self_dm_pending && !app.self_dm_inflight);
+        app.start_compose();
+        assert_ne!(app.mode, Mode::Insert);
+        app.open_channel("other".into());
         assert!(!app.self_dm_pending);
     }
 
