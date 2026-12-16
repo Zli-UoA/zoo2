@@ -578,7 +578,11 @@ final class ConversationStore {
                 // 暗号化メッセージの添付は、復号した本文の `attachments` だけを根拠にする（サーバーの添付の行は、`encrypted.bin` で、
                 // 中身も大きさも信用できない）。空でも、サーバー由来の添付を残さない。
                 var display = shown.display_data ?? MessageDisplayData()
-                display.attachments = (result.payload?.attachments ?? []).map { MessageAttachment(decrypted: $0) }
+                // サーバーの行の `is_sensitive` だけは読む（NSFW のチャンネルでは、本文の `sensitive` がなくてもぼかす）。
+                let serverSensitive = Set((shown.display_data?.attachments ?? []).filter { $0.is_sensitive == true }.map { $0.id.lowercased() })
+                display.attachments = (result.payload?.attachments ?? []).map {
+                    MessageAttachment(decrypted: $0, serverSensitive: serverSensitive.contains($0.attachmentId.lowercased()))
+                }
                 shown.display_data = display
                 shown.e2eeNotice = result.notice ?? (result.revision == .stale ? E2eeText.revisionStale
                     : result.revision == .conflict ? E2eeText.revisionConflict : nil)
