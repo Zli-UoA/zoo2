@@ -816,7 +816,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 }
 
 @MainActor
-private final class LimeLocation: NSObject, CLLocationManagerDelegate {
+private final class LimeLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var result: CheckedContinuation<CLLocation, any Error>?
     private var timeout: Task<Void, Never>?
