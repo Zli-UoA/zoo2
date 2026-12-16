@@ -1094,10 +1094,18 @@ final class ZooUITests: XCTestCase {
         field.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         let reaction = app.buttons["reaction-22222222-2222-4222-8222-222222222222-👍"]
+        // 物理キーボードで入力中も、補助バーや画面外のキーボードが検出されることがある。
+        let frame = keyboard.frame
+        let softwareKeyboardVisible = frame.height >= 88 && !frame.intersection(app.frame).isEmpty
         reaction.tap()
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         XCTAssertEqual(reaction.value as? String, "2人、自分も付けています")
         XCTAssertEqual(field.value as? String, "下書き")
+        if softwareKeyboardVisible {
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        } else {
+            app.typeText("追記")
+            XCTAssertTrue((field.value as? String)?.contains("追記") == true)
+        }
     }
 
     @MainActor

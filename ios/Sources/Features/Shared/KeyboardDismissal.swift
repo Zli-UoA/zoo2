@@ -25,28 +25,45 @@ struct KeyboardDismissal: UIViewRepresentable {
     func makeUIView(context: Context) -> Observer {
         let view = Observer()
         view.isUserInteractionEnabled = false
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        view.keyboardLayoutGuide.followsUndockedKeyboard = true
         return view
     }
 
     func updateUIView(_ view: Observer, context: Context) {}
 
+    static func showsSoftwareKeyboard(height: CGFloat?, layoutFrame: CGRect, in bounds: CGRect) -> Bool {
+        // 物理キーボード使用時はショートカットバーだけが残ることがあるため、キーが複数行入る高さを目安にする。
+        let minimumKeyboardHeight: CGFloat = 88
+        return (height ?? layoutFrame.height) >= minimumKeyboardHeight && !layoutFrame.intersection(bounds).isEmpty
+    }
+
     final class Observer: UIView, UIGestureRecognizerDelegate {
         private weak var input: UIView?
+        private var keyboardHeight: CGFloat?
         private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard))
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             tap.view?.removeGestureRecognizer(tap)
             NotificationCenter.default.removeObserver(self)
-            guard window != nil else { return }
+            keyboardHeight = nil
+            guard let screen = window?.windowScene?.screen else { return }
             tap.delegate = self
             tap.cancelsTouchesInView = false
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanged),
+                                                   name: UIResponder.keyboardWillChangeFrameNotification, object: screen)
             for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(editingBegan), name: name, object: nil)
             }
             for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(editingEnded), name: name, object: nil)
             }
+        }
+
+        @objc private func keyboardFrameChanged(_ notification: Notification) {
+            // iPad の小さなウインドウではガイドが重なった部分だけを返すため、全体の高さは画面の通知から取る。
+            keyboardHeight = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height
         }
 
         @objc private func editingBegan(_ notification: Notification) {
@@ -62,7 +79,9 @@ struct KeyboardDismissal: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard input?.isFirstResponder == true, !KeyboardInputArea.contains(touch) else { return false }
+            guard input?.isFirstResponder == true,
+                  KeyboardDismissal.showsSoftwareKeyboard(height: keyboardHeight, layoutFrame: keyboardLayoutGuide.layoutFrame, in: bounds),
+                  !KeyboardInputArea.contains(touch) else { return false }
             var view = touch.view
             while let current = view {
                 if current is UITextField || current is UISearchBar || (current as? UITextView)?.isEditable == true {

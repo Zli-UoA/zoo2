@@ -10,7 +10,7 @@ struct ZooApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(session: session)
-                .background { KeyboardDismissal() }
+                .background { KeyboardDismissal().ignoresSafeArea() }
                 .preferredColorScheme(session.workspace == nil && (session.isStarting || session.restoring)
                                       ? nil : appearance.colorScheme)
                 .environment(\.locale, Locale(identifier: "ja_JP"))
