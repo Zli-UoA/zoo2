@@ -236,7 +236,7 @@ async fn the_first_reply_creates_the_thread_without_a_join() -> anyhow::Result<(
 }
 
 #[tokio::test]
-async fn a_member_who_never_joined_is_refused_with_the_join_code() -> anyhow::Result<()> {
+async fn a_member_who_never_joined_auto_joins_on_reply() -> anyhow::Result<()> {
     let w = world().await?;
     let root = w.root().await?;
     ok(
@@ -247,7 +247,8 @@ async fn a_member_who_never_joined_is_refused_with_the_join_code() -> anyhow::Re
         w.reply(&root, "first"),
     )
     .await?;
-    // users[2] is a channel member who has never joined this thread.
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "none");
+    // users[2] is a channel member who has never joined this thread: replying auto-joins atomically.
     let (status, body) = call(
         &w.app,
         &w.users[2],
@@ -256,28 +257,11 @@ async fn a_member_who_never_joined_is_refused_with_the_join_code() -> anyhow::Re
         w.reply(&root, "late"),
     )
     .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    // Clients decide on the code; clients released before it existed match the message.
-    assert_eq!(body["code"], "THREAD_JOIN_REQUIRED");
-    assert_eq!(body["error"], "Join the thread before replying");
-    // After joining, the same reply goes through.
-    ok(
-        &w.app,
-        &w.users[2],
-        "POST",
-        &format!("/api/threads/{root}/join"),
-        json!({}),
-    )
-    .await?;
-    let (status, _) = call(
-        &w.app,
-        &w.users[2],
-        "POST",
-        "/api/messages",
-        w.reply(&root, "late"),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = w.thread(&w.users[2], &root).await?;
+    assert_eq!(after["membership"], "joined");
+    assert_eq!(after["tracked"], true);
+    assert_eq!(after["participant_count"], 3);
     w.fixture.cleanup().await
 }
 
@@ -348,12 +332,10 @@ async fn a_retry_that_waited_for_the_lock_returns_the_stored_post() -> anyhow::R
     .await?;
     // Both are committed: let the retry go on to the thread lock.
     backend::routes::messages::test_gate(&release).notify_one();
-    let (status, body, fallback) = retry.await??;
+    let (status, body, _fallback) = retry.await??;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["id"], id);
-    // The answer came from the gate's recheck, not from the ordinary path.
-    assert_eq!(fallback.as_deref(), Some("thread-join-retry"));
-    // The leave stays: returning the stored post is not a new reply.
+    // The leave stays: returning the stored post is not a new reply and rolls back before auto-join.
     assert_eq!(w.thread(&w.users[1], &root).await?["membership"], "left");
     w.fixture.cleanup().await
 }
@@ -532,8 +514,8 @@ async fn participants_can_be_left_out_of_the_answer() -> anyhow::Result<()> {
     w.fixture.cleanup().await
 }
 
-/// 返信がまだないメッセージにも、最初の返信の前に参加できる（Web は、入力欄の代わりに参加ボタンを出す）。
-/// 参加しただけでは、スレッド一覧に出ない。参加後は参加行があるので、親投稿者も参加が要る。
+/// 返信がまだないメッセージにも、最初の返信の前にヘッダーから参加だけできる。
+/// 参加しただけではスレッド一覧に出ず、未参加の親投稿者でも返信と同時に自動参加して一覧に出る。
 #[tokio::test]
 async fn a_message_without_replies_can_be_joined_before_the_first_reply() -> anyhow::Result<()> {
     let w = world().await?;
@@ -559,7 +541,7 @@ async fn a_message_without_replies_can_be_joined_before_the_first_reply() -> any
             .iter()
             .any(|item| item["id"] == root.as_str())
     );
-    // The thread now has a participant row, so the author needs a join too.
+    // The parent author can reply directly without joining first and joins atomically.
     let (status, body) = call(
         &w.app,
         &w.users[0],
@@ -568,21 +550,9 @@ async fn a_message_without_replies_can_be_joined_before_the_first_reply() -> any
         w.reply(&root, "author"),
     )
     .await?;
-    assert_eq!(
-        (status, &body["code"]),
-        (StatusCode::FORBIDDEN, &json!("THREAD_JOIN_REQUIRED"))
-    );
-    // The first reply goes through, and the parent author joins with it.
-    let (status, _) = call(
-        &w.app,
-        &w.users[1],
-        "POST",
-        "/api/messages",
-        w.reply(&root, "first"),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let after = w.thread(&w.users[1], &root).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = w.thread(&w.users[0], &root).await?;
+    assert_eq!(after["membership"], "joined");
     assert_eq!(after["participant_count"], 2);
     let index = ok(&w.app, &w.users[1], "GET", "/api/threads", Value::Null).await?;
     assert!(
@@ -615,6 +585,13 @@ async fn the_posting_policy_is_checked_before_the_join() -> anyhow::Result<()> {
         .exec(&mut w.db)
         .await?;
     // users[1] is joined and users[2] is not: neither is the creator or an administrator.
+    // Archive the thread first to also prove posting_policy blocks auto-reopen and auto-join.
+    toasty::sql::statement(
+        "UPDATE messages SET thread_archive_at=now() AT TIME ZONE 'UTC' WHERE id=$1",
+    )
+    .bind(root.as_str())
+    .exec(&mut w.db)
+    .await?;
     for user in [&w.users[1], &w.users[2]] {
         let (status, body) =
             call(&w.app, user, "POST", "/api/messages", w.reply(&root, "x")).await?;
@@ -622,6 +599,9 @@ async fn the_posting_policy_is_checked_before_the_join() -> anyhow::Result<()> {
         assert_eq!(body["code"], "POSTING_RESTRICTED", "{body}");
         assert_eq!(body["error"], "Only channel managers may post here");
     }
+    let still_archived = w.thread(&w.users[2], &root).await?;
+    assert_eq!(still_archived["membership"], "none");
+    assert!(!still_archived["thread_archive_at"].is_null());
     // The creator still posts: as the author of the root, they joined with the first reply.
     let (status, body) = call(
         &w.app,
@@ -635,7 +615,7 @@ async fn the_posting_policy_is_checked_before_the_join() -> anyhow::Result<()> {
     w.fixture.cleanup().await
 }
 
-/// 参加して退出しただけでも、参加行は残る（`tracked`）。そのスレッドへの最初の返信も、全員が参加してから。
+/// 参加して退出しただけでも、参加行は残る（`tracked`）。未参加者の返信はそのまま通り、自動参加する。
 #[tokio::test]
 async fn joining_and_leaving_keeps_the_thread_tracked() -> anyhow::Result<()> {
     let w = world().await?;
@@ -668,10 +648,10 @@ async fn joining_and_leaving_keeps_the_thread_tracked() -> anyhow::Result<()> {
         w.reply(&root, "first"),
     )
     .await?;
-    assert_eq!(
-        (status, &body["code"]),
-        (StatusCode::FORBIDDEN, &json!("THREAD_JOIN_REQUIRED"))
-    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "joined");
+    // users[1]'s explicit leave is preserved when someone else replies.
+    assert_eq!(w.thread(&w.users[1], &root).await?["membership"], "left");
     w.fixture.cleanup().await
 }
 
@@ -705,9 +685,9 @@ async fn a_deactivated_participant_is_not_listed() -> anyhow::Result<()> {
     w.fixture.cleanup().await
 }
 
-/// 段階移行の途中（`collecting`・`normalizing`）でも、ゲートは同じに働く。
+/// 段階移行の途中（`collecting`・`normalizing`）でも、未参加からの返信はそのまま自動参加する。
 #[tokio::test]
-async fn the_gate_holds_while_the_staged_migration_is_running() -> anyhow::Result<()> {
+async fn auto_join_works_while_the_staged_migration_is_running() -> anyhow::Result<()> {
     for phase in ["collecting", "normalizing"] {
         let w = world_in(phase).await?;
         let root = w.root().await?;
@@ -727,33 +707,20 @@ async fn the_gate_holds_while_the_staged_migration_is_running() -> anyhow::Resul
             w.reply(&root, "late"),
         )
         .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{phase}: {body}");
-        assert_eq!(body["code"], "THREAD_JOIN_REQUIRED", "{phase}");
-        ok(
-            &w.app,
-            &w.users[2],
-            "POST",
-            &format!("/api/threads/{root}/join"),
-            json!({}),
-        )
-        .await?;
-        let (status, body) = call(
-            &w.app,
-            &w.users[2],
-            "POST",
-            "/api/messages",
-            w.reply(&root, "late"),
-        )
-        .await?;
         assert_eq!(status, StatusCode::OK, "{phase}: {body}");
+        assert_eq!(
+            w.thread(&w.users[2], &root).await?["membership"],
+            "joined",
+            "{phase}"
+        );
         w.fixture.cleanup().await?;
     }
     Ok(())
 }
 
-/// ゲスト（チャンネルのメンバーだけを見られる利用者）も、ほかのメンバーと同じにゲートを受ける。
+/// ゲスト（チャンネルのメンバーだけを見られる利用者）も、ほかのメンバーと同じに返信で自動参加する。
 #[tokio::test]
-async fn a_guest_is_gated_like_any_other_member() -> anyhow::Result<()> {
+async fn a_guest_auto_joins_on_reply_like_any_other_member() -> anyhow::Result<()> {
     let mut w = world().await?;
     let root = w.root().await?;
     ok(
@@ -776,28 +743,181 @@ async fn a_guest_is_gated_like_any_other_member() -> anyhow::Result<()> {
         w.reply(&root, "late"),
     )
     .await?;
-    assert_eq!(
-        (status, &body["code"]),
-        (StatusCode::FORBIDDEN, &json!("THREAD_JOIN_REQUIRED")),
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "joined");
+    w.fixture.cleanup().await
+}
+
+/// アーカイブ済みスレッドへの未参加メンバーからの返信は、単一リクエストで原子的に再Open＋参加する。
+/// 退出済みだった他メンバーの退出状態は取り消さない。
+#[tokio::test]
+async fn replying_to_an_archived_thread_atomically_reopens_and_joins() -> anyhow::Result<()> {
+    let mut w = world().await?;
+    let root = w.root().await?;
     ok(
         &w.app,
-        &w.users[2],
+        &w.users[1],
         "POST",
-        &format!("/api/threads/{root}/join"),
+        "/api/messages",
+        w.reply(&root, "first"),
+    )
+    .await?;
+    ok(
+        &w.app,
+        &w.users[1],
+        "POST",
+        &format!("/api/threads/{root}/leave"),
         json!({}),
     )
+    .await?;
+    toasty::sql::statement(
+        "UPDATE messages SET thread_archive_at=now() AT TIME ZONE 'UTC' WHERE id=$1",
+    )
+    .bind(root.as_str())
+    .exec(&mut w.db)
     .await?;
     let (status, body) = call(
         &w.app,
         &w.users[2],
         "POST",
         "/api/messages",
-        w.reply(&root, "late"),
+        w.reply(&root, "reopen via reply"),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let after = w.thread(&w.users[2], &root).await?;
+    assert_eq!(after["membership"], "joined");
+    assert!(after["thread_archive_at"].is_null());
+    // users[1]'s explicit leave survives the reply-triggered reopen.
+    assert_eq!(w.thread(&w.users[1], &root).await?["membership"], "left");
+    w.fixture.cleanup().await
+}
+
+/// スレッド返信での個別メンションは対象メンバーを自動参加させ、退出済みへの再メンションも再参加させる。
+/// 一方で @channel / @here・親メッセージのメンション・非メンバー・無効化ユーザーは自動参加させない。
+/// また、メンションされた投稿の通知は mention 1件のみで重複せず、以降の返信から reply 通知が届く。
+#[tokio::test]
+async fn thread_reply_direct_mentions_auto_join_and_rejoin_without_duplicate_notifications()
+-> anyhow::Result<()> {
+    let mut w = world().await?;
+    let outsider = uuid::Uuid::new_v4().to_string();
+    let deactivated = uuid::Uuid::new_v4().to_string();
+    for u in [&outsider, &deactivated] {
+        ok(
+            &w.app,
+            u,
+            "POST",
+            "/api/users",
+            json!({"id":u,"user_name":u,"display_name":u}),
+        )
+        .await?;
+    }
+    ok(
+        &w.app,
+        &deactivated,
+        "POST",
+        &format!("/api/channels/{}/join", w.channel),
+        json!({}),
+    )
+    .await?;
+    toasty::sql::statement("UPDATE users SET is_deactivated=true WHERE id=$1")
+        .bind(deactivated.as_str())
+        .exec(&mut w.db)
+        .await?;
+
+    // Top-level message mentioning users[2] does NOT auto-join before replies exist.
+    let root = uuid::Uuid::new_v4().to_string();
+    ok(
+        &w.app,
+        &w.users[0],
+        "POST",
+        "/api/messages",
+        json!({"id":root,"channel_id":w.channel,"content":format!("top @{}", w.users[2])}),
+    )
+    .await?;
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "none");
+    assert_eq!(w.thread(&w.users[2], &root).await?["tracked"], false);
+
+    // @channel / @here in a reply does NOT auto-join users[2].
+    ok(
+        &w.app,
+        &w.users[1],
+        "POST",
+        "/api/messages",
+        w.reply(&root, "hey @channel @here"),
+    )
+    .await?;
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "none");
+
+    // Direct @username mention in a reply auto-joins users[2], excludes outsider & deactivated.
+    let mention_reply = w.reply(
+        &root,
+        &format!("ping @{} @{} @{}", w.users[2], outsider, deactivated),
+    );
+    let mention_reply_id = mention_reply["id"].as_str().unwrap().to_owned();
+    ok(&w.app, &w.users[1], "POST", "/api/messages", mention_reply).await?;
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "joined");
+    assert_eq!(w.thread(&outsider, &root).await?["membership"], "none");
+    // 無効化ユーザーの API 呼び出しは 403 になるため、参加行の有無を DB で確かめる。
+    let deactivated_rows = toasty::sql::query(
+        "SELECT 1 FROM thread_participants WHERE thread_id = $1 AND user_id = $2",
+    )
+    .bind(root.as_str())
+    .bind(deactivated.as_str())
+    .exec(&mut w.db)
+    .await?;
+    assert!(deactivated_rows.is_empty());
+
+    // Mentioned user received exactly 1 notification ("mention", no duplicate "reply").
+    let notif_rows = toasty::sql::query(
+        "SELECT notification_type FROM notification_events WHERE user_id = $1 AND message_id = $2",
+    )
+    .bind(w.users[2].as_str())
+    .bind(mention_reply_id.as_str())
+    .exec(&mut w.db)
+    .await?;
+    assert_eq!(notif_rows.len(), 1);
+    let toasty::stmt::Value::Record(ref rec) = notif_rows[0] else {
+        panic!("unexpected row");
+    };
+    assert_eq!(rec.fields[0], toasty::stmt::Value::String("mention".into()));
+
+    // Subsequent reply sends a "reply" notification to the auto-joined user.
+    let followup = w.reply(&root, "follow up");
+    let followup_id = followup["id"].as_str().unwrap().to_owned();
+    ok(&w.app, &w.users[0], "POST", "/api/messages", followup).await?;
+    let reply_notifs = toasty::sql::query(
+        "SELECT notification_type FROM notification_events WHERE user_id = $1 AND message_id = $2",
+    )
+    .bind(w.users[2].as_str())
+    .bind(followup_id.as_str())
+    .exec(&mut w.db)
+    .await?;
+    assert_eq!(reply_notifs.len(), 1);
+    let toasty::stmt::Value::Record(ref rec) = reply_notifs[0] else {
+        panic!("unexpected row");
+    };
+    assert_eq!(rec.fields[0], toasty::stmt::Value::String("reply".into()));
+
+    // Leaving then being re-mentioned re-joins users[2].
+    ok(
+        &w.app,
+        &w.users[2],
+        "POST",
+        &format!("/api/threads/{root}/leave"),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "left");
+    ok(
+        &w.app,
+        &w.users[0],
+        "POST",
+        "/api/messages",
+        w.reply(&root, &format!("come back @{}", w.users[2])),
+    )
+    .await?;
+    assert_eq!(w.thread(&w.users[2], &root).await?["membership"], "joined");
     w.fixture.cleanup().await
 }
 

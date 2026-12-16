@@ -877,14 +877,15 @@ async fn encrypted_messages_require_ciphertext_and_the_current_epoch() {
     assert_eq!(seen[0]["recent"], true);
 }
 
-/// 暗号化チャンネルでも、参加行があるスレッドへの返信は、スレッドへの参加が要る
-/// （`THREAD_JOIN_REQUIRED`）。参加すれば同じ返信が通る。
+/// 暗号化チャンネルでも、退出済みメンバーからの返信で自動再参加し、
+/// `mentions.user_ids` で個別メンションされたメンバーも自動参加する。
 #[tokio::test]
-async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
+async fn replies_and_explicit_mentions_auto_join_in_encrypted_channels() {
     let env = env().await;
     let alice = env.user().await;
     let bob = env.user().await;
-    let channel = env.encrypted_channel(&alice, &[&bob]).await;
+    let carol = env.user().await;
+    let channel = env.encrypted_channel(&alice, &[&bob, &carol]).await;
     let epoch = env.epoch(&channel).await;
     let alice_device = env.device(&alice).await;
     let bob_device = env.device(&bob).await;
@@ -903,7 +904,7 @@ async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
         body["parent_id"] = json!(root);
         body
     };
-    // The first reply creates the thread; Bob is then a participant.
+    // The first reply creates the thread; Bob is then a participant, Carol is not.
     let (status, body) = env
         .call("POST", "/api/messages", &bob, reply(&bob_device, "first"))
         .await;
@@ -917,26 +918,21 @@ async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // The retry after the join is the same request: the client keeps the payload (and its post ID)
-    // of the refused reply, as `reply` makes a new ID on every call.
-    let again = reply(&bob_device, "again");
-    let (status, body) = env.call("POST", "/api/messages", &bob, again.clone()).await;
-    assert_eq!(
-        (status, code(&body)),
-        (StatusCode::FORBIDDEN, "THREAD_JOIN_REQUIRED"),
-        "{body}"
-    );
-    let (status, body) = env
-        .call(
-            "POST",
-            &format!("/api/threads/{root}/join"),
-            &bob,
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    // Replying after leaving auto-rejoins Bob and explicit mention auto-joins Carol.
+    let mut again = reply(&bob_device, "again");
+    again["mentions"] = json!({"user_ids": [carol]});
     let (status, body) = env.call("POST", "/api/messages", &bob, again).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, bob_thread) = env
+        .call("GET", &format!("/api/threads/{root}"), &bob, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bob_thread}");
+    assert_eq!(bob_thread["data"]["membership"], "joined");
+    let (status, carol_thread) = env
+        .call("GET", &format!("/api/threads/{root}"), &carol, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{carol_thread}");
+    assert_eq!(carol_thread["data"]["membership"], "joined");
 }
 
 #[tokio::test]
