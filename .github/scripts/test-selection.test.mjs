@@ -468,6 +468,10 @@ test('iOS screen capture runs only for app inputs; the toolchain check keeps its
     assert.deepEqual(ios('pull_request', [path]), { check: true, capture: false }, path);
   }
   assert.deepEqual(ios('pull_request', ['ios/Scripts/app-store.test.mjs', 'ios/project.yml']), { check: true, capture: true });
+  // main への push は、差分を取れたときだけ選別し、取れないとき（新しいブランチなど）は両方動かす。
+  assert.deepEqual(ios('push', ['ios/Sources/App/ZooApp.swift']), { check: false, capture: true });
+  assert.deepEqual(ios('push', ['ios/Scripts/prepare-cloud-build.sh']), { check: true, capture: false });
+  assert.deepEqual(ios('push', undefined), { check: true, capture: true });
   // 説明・画像・App Store の文言は、ci-ios.yaml の paths でも除外する（それだけの変更では ci-ios 自体が動かない）。
   for (const path of ['ios/README.md', 'ios/docs/architecture.md', 'ios/artifacts/ios-screenshots-2026-11-19/02-channels.png', 'ios/app-store/1.0/description.txt']) {
     assert.deepEqual(ios('pull_request', [path, 'ios/ci_scripts/ci_post_clone.sh']), { check: true, capture: false }, path);

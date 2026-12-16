@@ -436,6 +436,45 @@ class E2eeSetupTest {
         assertEquals(0, second.setup.importKeyBackup())
     }
 
+    @Test
+    fun malformedBackupPagesStopTheImportWithoutMarkingItDone() = runBlocking<Unit> {
+        val first = Device("first")
+        val start = first.setup.begin()
+        first.setup.completeSetup(start.session, "t")
+        start.session.close()
+        receiveRoomKey(first.store)
+        first.setup.uploadKeyBackup()
+
+        val second = Device("second")
+        // 解錠は、取り込みに失敗しても済む（取り込みは次の起動時の確認で続ける）。
+        server.backupPageOverride = { buildJsonObject { put("next", JsonNull) } }
+        second.setup.unlock(UnlockMethod.Recovery(start.recoveryKey)).session.close()
+        val bad =
+            listOf<(String?) -> JsonObject>(
+                { buildJsonObject { put("next", JsonNull) } },
+                { buildJsonObject { put("sessions", JsonNull); put("next", JsonNull) } },
+                // next の欠落は終端ではない。
+                { buildJsonObject { put("sessions", JsonArray(emptyList())) } },
+                { buildJsonObject { put("sessions", JsonArray(emptyList())); put("next", JsonPrimitive(1)) } },
+                { buildJsonObject { put("sessions", JsonArray(emptyList())); put("next", buildJsonObject {}) } },
+                // 同じ位置に戻る循環。
+                { buildJsonObject { put("sessions", JsonArray(emptyList())); put("next", JsonPrimitive("loop")) } },
+            )
+        for (page in bad) {
+            server.backupPageOverride = page
+            // ロックを持ったまま終わらず、取り込み済みにもならない。
+            assertFailsWith<BackupPageException> { second.setup.importKeyBackup() }
+            assertEquals(0, second.store.inboundSessionCount)
+        }
+        // 起動時の確認は、不正なページを通信の失敗として投げず、取り込み済みにもしない。
+        server.backupPageOverride = { buildJsonObject { put("sessions", JsonNull); put("next", JsonNull) } }
+        assertIs<E2eeStatus.Unlocked>(second.setup.runStartupCheck())
+        assertEquals(0, second.store.inboundSessionCount)
+        // 正しいページに戻れば、続きから取り込める。
+        server.backupPageOverride = null
+        assertEquals(1, second.setup.importKeyBackup())
+    }
+
     /** 鍵バックアップのアップロードの証明（#570。Web の `setupController.test.ts`、TUI の `e2ee_setup.rs` と同じ観点）。 */
     @Test
     fun keyBackupUploadsCarryTheProofOfTheCurrentVersion() = runBlocking<Unit> {
@@ -861,8 +900,12 @@ internal class FakeSetupServer(private val userId: String) : E2eeSetupApi {
         }
     }
 
+    /** 鍵バックアップのページを差し替える（不正なページのテスト用）。 */
+    var backupPageOverride: ((String?) -> JsonObject)? = null
+
     override suspend fun backupKeys(version: String, after: String?): JsonObject {
         backupReads += 1
+        backupPageOverride?.let { return it(after) }
         val rows = backupRows[version].orEmpty()
         val start = after?.toInt() ?: 0
         val end = minOf(start + backupPageSize, rows.size)

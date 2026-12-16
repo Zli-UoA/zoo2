@@ -42,6 +42,8 @@ const NOTICE_TTL: Duration = Duration::from_secs(6);
 const EMOJI_CATALOG_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const ENCRYPTED_PLACEHOLDER: &str = "🔒 暗号化されたメッセージ";
 /// `on_tick` の間隔。`ui::run` の interval と合わせる。
+/// まだ作っていない自分自身との DM の、サイドバーでの表示。
+pub const SELF_DM_LABEL: &str = "@自分（メモ）";
 pub const TICK: Duration = Duration::from_millis(500);
 /// 入力中の通知は2秒に1回まで送り、3秒止まったら取り消す。
 const TYPING_SEND_INTERVAL: Duration = Duration::from_secs(2);
@@ -79,6 +81,15 @@ pub enum AppEvent {
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
     Notice(String),
+    /// 自分自身との DM の作成の失敗（作成要求の番号, メッセージ）。
+    SelfDmFailed(u64, String),
+    /// 自分自身との DM の作成の成功。選び直しや別のチャンネルを開いたあとの古い応答では開かない。
+    SelfDmCreated {
+        seq: u64,
+        channel_id: String,
+        requested_encryption: bool,
+        encrypted: bool,
+    },
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
     AccountProfiles(zoo2_client_core::store::AccountProfiles),
@@ -197,6 +208,8 @@ pub enum AppEvent {
     PinsVersion(i64),
     /// チャンネルか DM を作った（#361）。開く。`encrypted` は応答の値。
     Created {
+        /// 作成要求の番号。あとから別の作成を選んでいたら、古い応答では開かない。
+        seq: u64,
         channel_id: String,
         requested_encryption: bool,
         encrypted: bool,
@@ -243,6 +256,8 @@ pub enum SidebarItem {
     MoreThreads {
         archived: bool,
     },
+    /// まだ作っていない、自分自身との DM（メモ用）。開くと作る。作った後は通常の DM の行になる。
+    SelfDm,
 }
 
 fn newline_modifier(key: KeyEvent) -> bool {
@@ -377,6 +392,11 @@ pub struct App {
     app_tx: mpsc::UnboundedSender<AppEvent>,
 
     pub focus: Focus,
+    /// 自分自身との DM を選んでから、どれかのチャンネルが開くまで。開く先が決まる（失敗を含む）までは、
+    /// 直前のチャンネルへ入力・投稿しない。
+    self_dm_pending: bool,
+    /// 最後に選んだ作成（チャンネル・DM・自分自身との DM）の番号。応答はこの番号と一致するときだけ開く。
+    pub(crate) create_seq: u64,
     pub mode: Mode,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
@@ -542,6 +562,8 @@ impl App {
             shape_tx,
             app_tx,
             focus: Focus::Sidebar,
+            self_dm_pending: false,
+            create_seq: 0,
             mode: Mode::Normal,
             sidebar_index: 0,
             active_threads: Vec::new(),
@@ -1003,22 +1025,14 @@ impl App {
                 }
             }
             AppEvent::Created {
+                seq,
                 channel_id,
                 requested_encryption,
                 encrypted,
             } => {
-                if encrypted {
-                    if self.known_encrypted_channels.insert(channel_id.clone()) {
-                        self.record_encrypted(&channel_id);
-                        self.unrecorded_encrypted.insert(channel_id.clone());
-                    }
-                } else if requested_encryption {
-                    // 暗号化を求めたのに平文のチャンネルが返った。このプロセスのあいだは送らない。
-                    self.known_encrypted_channels.insert(channel_id.clone());
-                    self.notify(e2ee_chat::DOWNGRADED);
-                }
-                self.focus = Focus::Messages;
-                self.open_channel(channel_id);
+                // 最後に選んだ作成の応答だけが開く（古い応答で送り先を変えない）。
+                let open = seq == self.create_seq;
+                self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
             AppEvent::Threads {
                 requested_at,
@@ -1228,6 +1242,20 @@ impl App {
                 }
             }
             AppEvent::Notice(message) => self.notify(message),
+            AppEvent::SelfDmCreated {
+                seq,
+                channel_id,
+                requested_encryption,
+                encrypted,
+            } => {
+                // 選び直し（平文→暗号化など）や、待つ間に別のチャンネルを開いたあとの古い応答では開かない。
+                let open = seq == self.create_seq && self.self_dm_pending;
+                self.finish_created(channel_id, requested_encryption, encrypted, open);
+            }
+            AppEvent::SelfDmFailed(_, message) => {
+                // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
+                self.notify(message);
+            }
             AppEvent::RestoreDraft {
                 channel_id,
                 target,
@@ -1649,6 +1677,19 @@ impl App {
         rows
     }
 
+    /// 自分自身との DM（平文）をまだ持っていないとき、サイドバーに作成用の行を出すか。
+    /// 一覧の同期が終わってから出す（作成済みなのに、同期前に重複して見えないように）。
+    fn needs_self_dm_row(&self) -> bool {
+        let me = self.me.id.as_str();
+        self.store.is_synced(&ShapeId::Channels)
+            && self.store.is_synced(&ShapeId::ChannelUsers)
+            && !self.store.channels().iter().any(|channel| {
+                channel.is_dm
+                    && channel.channel_name == format!("dm:{me}:{me}")
+                    && self.store.is_member(&channel.id, me)
+            })
+    }
+
     pub fn sidebar_items(&self) -> Vec<SidebarItem> {
         let mut items = Vec::new();
         // ピン留めは先頭に出す。アーカイブ中は通常の一覧だけに残す（アンアーカイブで戻る）。
@@ -1671,6 +1712,9 @@ impl App {
         for channel in self.store.channels() {
             items.push(SidebarItem::Channel(channel.id.clone()));
             items.extend(self.thread_rows(&channel.id, false));
+        }
+        if self.needs_self_dm_row() {
+            items.push(SidebarItem::SelfDm);
         }
         for archived in [false, true] {
             if !archived
@@ -2140,6 +2184,8 @@ impl App {
         let encrypted = form.encrypted();
         let api = self.api.clone();
         let tx = self.app_tx.clone();
+        self.create_seq += 1;
+        let seq = self.create_seq;
         match form.kind {
             CreateKind::Channel => {
                 let name = form.input.trim().to_owned();
@@ -2156,6 +2202,7 @@ impl App {
                     };
                     let _ = tx.send(match result {
                         Ok((channel, _)) => AppEvent::Created {
+                            seq,
                             channel_id: channel.id,
                             requested_encryption: encrypted,
                             encrypted: channel.encrypted,
@@ -2166,6 +2213,7 @@ impl App {
             }
             CreateKind::Dm => {
                 let mut ids = Vec::new();
+                let mut self_requested = false;
                 for name in form.input.split_whitespace() {
                     let name = name.trim_start_matches('@');
                     let found = self
@@ -2174,7 +2222,7 @@ impl App {
                         .find(|user| user.user_name == name)
                         .map(|user| user.id.clone());
                     match found {
-                        Some(id) if id == self.me.id => {}
+                        Some(id) if id == self.me.id => self_requested = true,
                         Some(id) => ids.push(id),
                         None => {
                             self.notify(format!("ユーザーが見つかりません: @{name}"));
@@ -2185,12 +2233,18 @@ impl App {
                 ids.sort();
                 ids.dedup();
                 if ids.is_empty() {
-                    self.notify("相手のユーザー名を入れてください");
+                    // 自分だけを指定したときは、自分自身との DM（メモ用）。
+                    if self_requested {
+                        self.create_self_dm(encrypted);
+                    } else {
+                        self.notify("相手のユーザー名を入れてください");
+                    }
                     return;
                 }
                 tokio::spawn(async move {
                     let _ = tx.send(match api.create_dm(&ids, encrypted).await {
                         Ok((channel, _)) => AppEvent::Created {
+                            seq,
                             channel_id: channel.id,
                             requested_encryption: encrypted,
                             encrypted: channel.encrypted,
@@ -3377,7 +3431,7 @@ impl App {
                 .and_then(|item| match item {
                     SidebarItem::Channel(id) | SidebarItem::Pinned(id) => Some(id.clone()),
                     SidebarItem::Thread { channel_id, .. } => Some(channel_id.clone()),
-                    SidebarItem::MoreThreads { .. } => None,
+                    SidebarItem::MoreThreads { .. } | SidebarItem::SelfDm => None,
                 }),
             _ => self.current.clone(),
         }
@@ -3549,6 +3603,7 @@ impl App {
                         .map(|channel| self.store.channel_label(channel, &self.me.id))
                         .unwrap_or_default(),
                     SidebarItem::MoreThreads { .. } => return false,
+                    SidebarItem::SelfDm => SELF_DM_LABEL.to_string(),
                     SidebarItem::Thread { channel_id, id, .. } => self
                         .thread_content(channel_id, id)
                         .unwrap_or_default()
@@ -3704,12 +3759,63 @@ impl App {
                 archived,
                 self.thread_failed_append[usize::from(archived)].unwrap_or(true),
             ),
+            Some(SidebarItem::SelfDm) => self.create_self_dm(false),
             None => {}
         }
         self.stop_following_link();
     }
 
+    /// 作成したチャンネルの暗号化の記録と、開く場合は移動。
+    fn finish_created(
+        &mut self,
+        channel_id: String,
+        requested_encryption: bool,
+        encrypted: bool,
+        open: bool,
+    ) {
+        if encrypted {
+            if self.known_encrypted_channels.insert(channel_id.clone()) {
+                self.record_encrypted(&channel_id);
+                self.unrecorded_encrypted.insert(channel_id.clone());
+            }
+        } else if requested_encryption {
+            // 暗号化を求めたのに平文のチャンネルが返った。このプロセスのあいだは送らない。
+            self.known_encrypted_channels.insert(channel_id.clone());
+            self.notify(e2ee_chat::DOWNGRADED);
+        }
+        if open {
+            self.focus = Focus::Messages;
+            self.open_channel(channel_id);
+        }
+    }
+
+    /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
+    fn create_self_dm(&mut self, encrypted: bool) {
+        // 選んだ時点で、重複の判定より先に、直前のチャンネルへの入力・送信を止める。
+        self.self_dm_pending = true;
+        // 要求は毎回送る（サーバーは同じ DM を返す）。最後に選んだ要求の応答だけが開く。
+        self.create_seq += 1;
+        let seq = self.create_seq;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let ids = vec![self.me.id.clone()];
+        tokio::spawn(async move {
+            let _ = tx.send(match api.create_dm(&ids, encrypted).await {
+                Ok((channel, _)) => AppEvent::SelfDmCreated {
+                    seq,
+                    channel_id: channel.id,
+                    requested_encryption: encrypted,
+                    encrypted: channel.encrypted,
+                },
+                Err(err) => AppEvent::SelfDmFailed(seq, e2ee_chat::create_error(&err)),
+            });
+        });
+    }
+
     pub fn open_channel(&mut self, channel_id: String) {
+        self.self_dm_pending = false;
+        // 利用者が明示的にチャンネルを開いたら、それ以前に要求した作成の応答では移動しない。
+        self.create_seq += 1;
         // 別チャンネルの、一覧にないスレッドを閲覧中は、一時の行（ピン留めの下を含む）が出ている。
         // チャンネルを開くとスレッドが閉じてその行が消え、添字がずれるので、カーソルは同じ行に残す。
         let selected = self.selected_sidebar_item();
@@ -3783,6 +3889,12 @@ impl App {
 
     /// 送り先はフォーカスで決める。スレッドを見ているときは返信になる。
     fn start_compose(&mut self) {
+        if self.self_dm_pending {
+            self.notify(
+                "自分との DM を開けていません。もう一度選ぶか、ほかのチャンネルを開いてください",
+            );
+            return;
+        }
         let Some(channel_id) = self.current.clone() else {
             self.notify("先にチャンネルを開いてください");
             return;
@@ -3936,24 +4048,39 @@ impl App {
 
     /// サイドバーでは選択中のチャンネル、それ以外では開いているチャンネルを対象にする。
     fn join_or_leave(&mut self, join: bool) {
-        let thread_id = match self.focus {
-            Focus::Thread => self.thread.as_ref().map(|thread| thread.root_id.clone()),
+        let thread_target = match self.focus {
+            Focus::Thread => self
+                .thread
+                .as_ref()
+                .map(|thread| (self.current.clone(), thread.root_id.clone())),
             Focus::Sidebar => match self.sidebar_items().get(self.sidebar_index) {
-                Some(SidebarItem::Thread { id, .. }) => Some(id.clone()),
+                Some(SidebarItem::Thread { channel_id, id, .. }) => {
+                    Some((Some(channel_id.clone()), id.clone()))
+                }
                 _ => None,
             },
             _ => None,
         };
-        if let Some(id) = thread_id {
+        if let Some((channel_id, id)) = thread_target {
             if self.wait_for_link(&id) {
                 return;
             }
+            let archived = channel_id
+                .as_deref()
+                .is_some_and(|ch| self.thread_is_archived(ch, &id));
             let api = self.api.clone();
             let tx = self.app_tx.clone();
             self.spawn_api("スレッドの参加・退出", async move {
                 if join {
+                    let reopened = if archived {
+                        // アーカイブ済みスレッドへの参加は先に再Openしてから参加する。
+                        api.unarchive_thread(&id).await?;
+                        Some(id.clone())
+                    } else {
+                        None
+                    };
                     api.join_thread(&id).await?;
-                    let _ = tx.send(AppEvent::ThreadsChanged { reopened: None });
+                    let _ = tx.send(AppEvent::ThreadsChanged { reopened });
                 } else {
                     api.leave_thread(&id).await?;
                     let _ = tx.send(AppEvent::ThreadLeft(id));
@@ -3969,7 +4096,7 @@ impl App {
                 .and_then(|item| match item {
                     SidebarItem::Channel(id) | SidebarItem::Pinned(id) => Some(id.clone()),
                     SidebarItem::Thread { channel_id, .. } => Some(channel_id.clone()),
-                    SidebarItem::MoreThreads { .. } => None,
+                    SidebarItem::MoreThreads { .. } | SidebarItem::SelfDm => None,
                 }),
             _ => self.current.clone(),
         };
@@ -4246,6 +4373,13 @@ impl App {
     }
 
     fn submit(&mut self) {
+        // 開く先が決まるまで送らない（下書きは残す）。
+        if self.self_dm_pending {
+            self.notify(
+                "自分との DM を開けていません。もう一度選ぶか、ほかのチャンネルを開いてください",
+            );
+            return;
+        }
         // リンクで開いて確かめていないスレッドには送らない（下書きは残す）。
         if let Target::Reply(root_id) = self.target.clone()
             && self.wait_for_link(&root_id)
@@ -4485,14 +4619,14 @@ impl App {
                         });
                         return;
                     }
-                    let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+                    let reason = send_failure_notice(&target, &err);
                     let _ = tx.send(AppEvent::RestoreDraft {
                         channel_id,
                         target,
                         content,
                         edit_base,
                         command: None,
-                        reason: None,
+                        reason: Some(reason),
                     });
                 }
             }
@@ -4522,14 +4656,14 @@ async fn send_plain(
         Target::Edit(message_id) => api.edit_message(message_id, &content).await,
     };
     if let Err(err) = result {
-        let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+        let reason = send_failure_notice(&target, &err);
         let _ = tx.send(AppEvent::RestoreDraft {
             channel_id,
             target,
             content,
             edit_base: None,
             command: None,
-            reason: None,
+            reason: Some(reason),
         });
     } else {
         let reopened = match target {
@@ -4553,8 +4687,12 @@ async fn send_plain(
 /// 送信に失敗したときの通知。参加行があるスレッドへ未参加・退出済みのまま返信すると 403 になるので、
 /// 参加（`J`）すれば送れることを伝える。投稿権限がないなど、ほかの失敗は原因をそのまま出す。
 fn send_failure_notice(target: &Target, err: &anyhow::Error) -> String {
-    if matches!(target, Target::Reply(_)) && zoo2_client_core::http::is_thread_join_required(err) {
-        "このスレッドに参加していません。Esc で入力を終え、J で参加してから返信してください（アーカイブ済みなら、先に u で再Openします。下書きは残しています）"
+    if matches!(target, Target::Reply(_)) && zoo2_client_core::http::is_channel_join_required(err) {
+        "スレッドに返信するには、先にチャンネルに参加してください".to_string()
+    } else if matches!(target, Target::Reply(_))
+        && zoo2_client_core::http::is_thread_join_required(err)
+    {
+        "このスレッドに参加していません。Esc で入力を終え、J で参加してから返信してください（アーカイブ済みなら、先に u で再Openします）"
             .to_string()
     } else {
         format!("送信に失敗しました: {err}")
@@ -4690,6 +4828,20 @@ mod tests {
         .into();
         let notice = send_failure_notice(&Target::Reply("root".into()), &forbidden);
         assert!(notice.contains("Only channel managers"), "{notice}");
+    }
+
+    #[test]
+    fn a_reply_from_a_non_member_of_the_channel_points_to_joining_the_channel() {
+        let err: anyhow::Error = zoo2_client_core::http::HttpError::Status {
+            status: reqwest::StatusCode::FORBIDDEN,
+            message: "Join the channel before replying to this thread".into(),
+            code: Some(zoo2_client_core::http::CHANNEL_JOIN_REQUIRED_CODE.into()),
+        }
+        .into();
+        let notice = send_failure_notice(&Target::Reply("root".into()), &err);
+        assert!(notice.contains("チャンネルに参加"), "{notice}");
+        let notice = send_failure_notice(&Target::Channel, &err);
+        assert!(notice.starts_with("送信に失敗しました"), "{notice}");
     }
 
     #[test]
@@ -6391,6 +6543,125 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(sent, "a joined guest should be able to pin the channel");
+    }
+
+    #[tokio::test]
+    async fn composing_waits_while_the_self_dm_is_being_created() {
+        let (mut app, _rx) = api_test_app("http://127.0.0.1:1");
+        app.current = Some("general".into());
+        app.self_dm_pending = true;
+        app.start_compose();
+        assert_ne!(
+            app.mode,
+            Mode::Insert,
+            "must not write into the previous channel"
+        );
+        // 失敗しても、別のチャンネルを開くまでは書けない。
+        app.on_app_event(AppEvent::SelfDmFailed(0, "x".into()));
+        assert!(app.self_dm_pending);
+        app.start_compose();
+        assert_ne!(app.mode, Mode::Insert);
+        app.open_channel("other".into());
+        assert!(!app.self_dm_pending);
+        // 平文を作っている間に暗号化を選び直したら、最初の応答では開かず、あとの応答で開く。
+        app.current = Some("general".into());
+        app.create_self_dm(false);
+        let first = app.create_seq;
+        app.create_self_dm(true);
+        let second = app.create_seq;
+        assert_ne!(first, second);
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: first,
+            channel_id: "plain".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("general"));
+        assert!(app.self_dm_pending);
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: second,
+            channel_id: "enc".into(),
+            requested_encryption: true,
+            encrypted: true,
+        });
+        assert_eq!(app.current.as_deref(), Some("enc"));
+        assert!(!app.self_dm_pending);
+        // 自分との DM を開いたあとに、古い作成の応答が届いても、送り先を変えない。
+        app.on_app_event(AppEvent::Created {
+            seq: first,
+            channel_id: "stale".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("enc"));
+        // 作成済みのチャンネルを明示的に開いたあとも、それ以前の作成の応答では変えない。
+        app.create_self_dm(false);
+        let before = app.create_seq;
+        app.open_channel("memo".into());
+        app.on_app_event(AppEvent::Created {
+            seq: before,
+            channel_id: "stale2".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("memo"));
+        // 待つ間に別のチャンネルを開いてから届いた応答でも、変えない。
+        app.create_self_dm(false);
+        let pending = app.create_seq;
+        app.open_channel("other".into());
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: pending,
+            channel_id: "late".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("other"));
+    }
+
+    #[tokio::test]
+    async fn self_dm_row_shows_until_the_dm_exists() {
+        let (mut app, _rx) = api_test_app("http://127.0.0.1:1");
+        let sync = |app: &mut App, shape: ShapeId, rows: Vec<(&str, serde_json::Value)>| {
+            app.on_shape(ShapeEvent::Batch(
+                shape,
+                Batch {
+                    changes: rows
+                        .into_iter()
+                        .map(|(key, row)| electric::Change::Upsert {
+                            key: key.into(),
+                            row: row.as_object().unwrap().clone(),
+                        })
+                        .collect(),
+                    up_to_date: true,
+                    ..Default::default()
+                },
+            ));
+        };
+        // 同期の前は出さない（作成済みなのに、重複して見えないように）。
+        assert!(!app.sidebar_items().contains(&SidebarItem::SelfDm));
+        sync(&mut app, ShapeId::Channels, vec![]);
+        sync(&mut app, ShapeId::ChannelUsers, vec![]);
+        assert!(app.sidebar_items().contains(&SidebarItem::SelfDm));
+        // 作成後は、通常の DM の行になる。
+        sync(
+            &mut app,
+            ShapeId::Channels,
+            vec![(
+                "d1",
+                serde_json::json!({"id":"d1","channel_name":"dm:u1:u1","is_private":"t","is_dm":"t"}),
+            )],
+        );
+        sync(
+            &mut app,
+            ShapeId::ChannelUsers,
+            vec![(
+                "cu1",
+                serde_json::json!({"id":"cu1","channel_id":"d1","user_id":"u1"}),
+            )],
+        );
+        let items = app.sidebar_items();
+        assert!(!items.contains(&SidebarItem::SelfDm));
+        assert!(items.contains(&SidebarItem::Channel("d1".into())));
     }
 
     #[tokio::test]

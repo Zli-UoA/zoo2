@@ -1,4 +1,4 @@
-import { requestAuthWorker, supportsAuthWorker } from "./auth-worker-client";
+import { requestAuthWorker, supportsBrowserRefresh } from "./auth-worker-client";
 import type { AuthWorkerRequest, AuthWorkerResult } from "./auth-worker-protocol";
 import { decodeJwtPayload, audienceIncludes, issuerMatches } from "./jwt";
 import {
@@ -133,7 +133,7 @@ export function createBrowserEnvironment(): OidcEnvironment {
     now: () => Date.now(),
     isOnline: () => navigator.onLine,
     authWorker: requestAuthWorker,
-    supportsRefresh: supportsAuthWorker,
+    supportsRefresh: supportsBrowserRefresh,
   };
 }
 

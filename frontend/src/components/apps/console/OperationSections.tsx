@@ -316,7 +316,7 @@ function ApprovalWarnings({ manifest }: { manifest: Partial<AppManifest> }) {
 export function InstallSection(props: SectionProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { detail, client, isAdmin, refresh } = props;
+  const { detail, client, isAdmin, canAdminister, refresh } = props;
   const base = `/api/apps/${encodeURIComponent(detail.id)}`;
   const { busy, error, setError, run } = useAction();
   const [confirm, setConfirm] = useState<"disable" | "delete" | null>(null);
@@ -399,7 +399,7 @@ export function InstallSection(props: SectionProps) {
           </Button>
         </div>
       </SettingsSection>
-      {standard ? null : (
+      {standard || !canAdminister ? null : (
         <SettingsSection
           title={t("apps.ui.delete")}
           description={t("apps.ui.deleteHelp")}
@@ -529,7 +529,14 @@ export function DeliveriesSection(props: SectionProps) {
 }
 
 type Version = { revision: number; manifest: Partial<AppManifest>; created_at: string };
-type AuditEntry = { id: string; actor_id: string; action: string; created_at: string };
+type AuditEntry = {
+  id: string;
+  actor_id: string;
+  action: string;
+  /** The user a collaborator action is about. */
+  target_user_id?: string | null;
+  created_at: string;
+};
 
 /** Page size of `records/audit` (the server returns at most this many entries, newest first). */
 const AUDIT_PAGE = 100;
@@ -539,7 +546,8 @@ function AuditList({ entries }: { entries: AuditEntry[] }) {
   const people = useAllUsers().data;
   // Each row looks its author up by ID (the post records grow page by page).
   const names = useMemo(
-    () => new Map((people ?? []).map((user) => [user.id, user.display_name])),
+    () =>
+      new Map((people ?? []).map((user) => [user.id, `${user.display_name} (@${user.user_name})`])),
     [people],
   );
   return (
@@ -550,6 +558,11 @@ function AuditList({ entries }: { entries: AuditEntry[] }) {
           <span className="text-muted-foreground">
             {names.get(entry.actor_id) ?? entry.actor_id}
           </span>
+          {entry.target_user_id ? (
+            <span className="text-muted-foreground">
+              → {names.get(entry.target_user_id) ?? entry.target_user_id}
+            </span>
+          ) : null}
           <span className="text-muted-foreground">
             {formatTime(entry.created_at, i18n.language)}
           </span>
@@ -663,6 +676,175 @@ export function HistorySection(props: SectionProps) {
         <AuditList entries={audit.value} />
       </SettingsSection>
       <PostAuditSection {...props} base={base} />
+    </>
+  );
+}
+
+type Collaborator = { user_id: string; added_by: string; created_at: string };
+
+/** Members who can manage the app besides its developer and the administrators. */
+export function CollaboratorsSection(props: SectionProps) {
+  const { t, i18n } = useTranslation();
+  const { currentUserId } = useCurrentUser();
+  const navigate = useNavigate();
+  const { detail, client, canAdminister } = props;
+  const base = `/api/apps/${encodeURIComponent(detail.id)}/collaborators`;
+  const list = useAppResource<Collaborator[]>(props, base, []);
+  const people = useAllUsers().data;
+  // The display name is not unique; the user name is, so both are shown to tell people apart.
+  const names = useMemo(
+    () =>
+      new Map(
+        (people ?? []).map((user) => [
+          user.id,
+          `${user.display_name || user.user_name} (@${user.user_name})`,
+        ]),
+      ),
+    [people],
+  );
+  const [query, setQuery] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const { busy, error, setError, run } = useAction();
+  const taken = new Set([detail.owner_id, ...list.value.map((entry) => entry.user_id)]);
+  const needle = query.trim().toLowerCase();
+  // Exact user names first, then prefixes, so that the person typed in full is never cut off by the limit.
+  const rank = (user: { user_name: string; display_name: string }) =>
+    user.user_name.toLowerCase() === needle
+      ? 0
+      : user.user_name.toLowerCase().startsWith(needle)
+        ? 1
+        : 2;
+  const candidates = needle
+    ? (people ?? [])
+        .filter(
+          (user) =>
+            !user.is_bot &&
+            !user.is_deactivated &&
+            !taken.has(user.id) &&
+            `${user.display_name} ${user.user_name}`.toLowerCase().includes(needle),
+        )
+        .sort((a, b) => rank(a) - rank(b))
+        .slice(0, 8)
+    : [];
+  return (
+    <>
+      <SettingsSection
+        title={t("appConsole.collaborators.title")}
+        description={t("appConsole.collaborators.help")}
+      >
+        <LoadState loading={list.loading} failed={list.failed} onRetry={list.reload} />
+        <ErrorText error={removing ? "" : error} />
+        <p className="text-sm">
+          <span className="font-medium">{t("appConsole.collaborators.developer")}</span>{" "}
+          {names.get(detail.owner_id) ?? detail.owner_id}
+        </p>
+        {!list.loading && !list.failed && list.value.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("appConsole.collaborators.empty")}</p>
+        ) : null}
+        <ul className="divide-y rounded-lg border empty:hidden">
+          {list.value.map((entry) => {
+            const self = entry.user_id === currentUserId;
+            return (
+              <li key={entry.user_id} className="flex items-center gap-3 p-3 text-sm">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">
+                    {names.get(entry.user_id) ?? entry.user_id}
+                  </span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {t("appConsole.collaborators.addedBy", {
+                      name: names.get(entry.added_by) ?? entry.added_by,
+                      time: formatTime(entry.created_at, i18n.language),
+                    })}
+                  </span>
+                </span>
+                {canAdminister || self ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setRemoving(entry.user_id);
+                    }}
+                  >
+                    {self && !canAdminister
+                      ? t("appConsole.collaborators.leave")
+                      : t("appConsole.collaborators.remove")}
+                  </Button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </SettingsSection>
+      {canAdminister ? (
+        <SettingsSection
+          title={t("appConsole.collaborators.add")}
+          description={t("appConsole.collaborators.addHelp")}
+        >
+          <label className="flex flex-col gap-1 text-sm">
+            {t("appConsole.collaborators.search")}
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} />
+          </label>
+          <ul className="divide-y rounded-lg border empty:hidden">
+            {candidates.map((user) => (
+              <li key={user.id} className="flex items-center gap-3 p-3 text-sm">
+                <span className="min-w-0 flex-1 truncate">
+                  {user.display_name}{" "}
+                  <span className="text-xs text-muted-foreground">@{user.user_name}</span>
+                </span>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  aria-label={t("appConsole.collaborators.addNamed", { name: user.display_name })}
+                  onClick={() =>
+                    void run(async () => {
+                      await client.request(`${base}/${encodeURIComponent(user.id)}`, {
+                        method: "PUT",
+                      });
+                      setQuery("");
+                      list.reload();
+                      props.refresh();
+                    })
+                  }
+                >
+                  {t("appConsole.collaborators.add")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {needle && candidates.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t("appConsole.collaborators.noMatch")}</p>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+      <ConfirmActionDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title={t("appConsole.collaborators.removeTitle", {
+          name: removing ? (names.get(removing) ?? removing) : "",
+        })}
+        description={t("appConsole.collaborators.removeHelp")}
+        confirmLabel={t("appConsole.collaborators.remove")}
+        pending={busy}
+        error={error}
+        onConfirm={() =>
+          void run(async () => {
+            if (!removing) return;
+            await client.request(`${base}/${encodeURIComponent(removing)}`, { method: "DELETE" });
+            setRemoving(null);
+            if (removing === currentUserId && !canAdminister) {
+              // A collaborator who leaves can no longer open this app (a draft is hidden from them).
+              await navigate({ to: "/apps" });
+              return;
+            }
+            list.reload();
+            props.refresh();
+          })
+        }
+      />
     </>
   );
 }

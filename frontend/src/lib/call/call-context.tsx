@@ -1,3 +1,11 @@
+import { createVolumeMeter } from "./volume-meter";
+import {
+  defaultVideoSettings,
+  preferMotion,
+  screenConstraints,
+  screenEncoding,
+  type VideoSettings,
+} from "./video-settings";
 import { discardPendingTracks, pendingTrack } from "./pending-track";
 import {
   loadCallAudioProcessing,
@@ -48,6 +56,7 @@ import {
   sendsVideo,
   type SendReason,
   LinkQuality,
+  lowerLevel,
   type BudgetReading,
   QUALITY_POLL_MS,
   sampleLink,
@@ -211,54 +220,6 @@ function withoutVideo<T extends { is_video_on?: boolean; is_screen_sharing?: boo
 
 export const CallContext = createContext<CallContextValue | null>(null);
 
-function createVolumeMeter(
-  stream: MediaStream,
-  onVolume: (isSpeaking: boolean) => void,
-): () => void {
-  try {
-    const AudioContextClass =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextClass) return () => {};
-
-    const audioContext = new AudioContextClass();
-    if (audioContext.state === "suspended") {
-      void audioContext.resume().catch(() => {});
-    }
-
-    const source = audioContext.createMediaStreamSource(stream);
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 256;
-    source.connect(analyser);
-
-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
-    let active = true;
-
-    const intervalId = window.setInterval(() => {
-      if (!active) return;
-      analyser.getByteFrequencyData(dataArray);
-      let sum = 0;
-      for (let i = 0; i < dataArray.length; i++) {
-        sum += dataArray[i];
-      }
-      const avg = sum / dataArray.length;
-      onVolume(avg > 18);
-    }, 200);
-
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-      try {
-        source.disconnect();
-        analyser.disconnect();
-        audioContext.close().catch(() => {});
-      } catch {}
-    };
-  } catch {
-    return () => {};
-  }
-}
-
 export interface CallProviderProps {
   config?: AppConfig;
   children?: ReactNode;
@@ -372,6 +333,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // 最後に適用/要求したマイク ID。保存イベントとの二重切替を防ぐ
   const appliedMicIdRef = useRef(selectedMicId);
   // 通話のマイクに反映済みの音声処理の設定（docs/calls.md の「マイクの音声処理」）
+  const [processingFailed, setProcessingFailed] = useState(false);
   const appliedProcessingRef = useRef(loadCallAudioProcessing());
   const enqueueProcessingRef = useRef<(() => void) | null>(null);
   // 実際に送信へ使われているマイク（切替失敗時に選択値を戻す先）
@@ -404,6 +366,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     screen: null,
   });
   const [remoteVideos, setRemoteVideos] = useState<Map<string, RemoteVideo>>(new Map());
+  const [videoSettings, setVideoSettings] = useState(defaultVideoSettings);
+  const videoSettingsRef = useRef(defaultVideoSettings);
+  const [videoSettingsPending, setVideoSettingsPending] = useState(false);
   const [sendQuality, setSendQuality] = useState<SendQuality | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState(() => loadSelectedDevice("camera"));
   const cameraIdRef = useRef(selectedCameraId);
@@ -714,6 +679,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     roomModeRef.current = "mesh";
     setRoomMode("mesh");
     setCurrentSessionId(null);
+    setProcessingFailed(false);
+    videoSettingsRef.current = defaultVideoSettings;
+    setVideoSettings(defaultVideoSettings);
+    setVideoSettingsPending(false);
     setRemoteVideos(new Map());
     setSendQuality(null);
     cpuLimitedRef.current = false;
@@ -1045,7 +1014,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    */
   const applyPeerEncodings = useCallback((entry: PeerEntry): Promise<void> => {
     const run = async () => {
-      const level = entry.quality?.sendLevel ?? "high";
+      const settings = videoSettingsRef.current;
+      const network = entry.quality?.sendLevel ?? "high";
+      const preference =
+        settings.mode === "voice" ? "low" : settings.mode === "save" ? "medium" : "high";
+      const level = lowerLevel(network, preference);
       let failed = false;
       const audioSender = entry.pc.getSenders().find((s) => s.track?.kind === "audio");
       const audioCap = audioBitrateFor(level);
@@ -1063,7 +1036,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
-      const { reasons } = explainSendLevel(level, count, cpuLimitedRef.current);
+      const { reasons } = explainSendLevel(network, count, cpuLimitedRef.current, preference);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -1075,9 +1048,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const plan = planEncoding(slot, level, count, cpuLimitedRef.current, {
               // 上り回線の予算があれば、上限に予算の割合を掛けた中で、段階の中の細かい刻みを選ぶ
               budgetScale: uplinkBudgetRef.current?.scale,
-              motion: slot === "screen" && screenMotionRef.current,
+              motion: slot === "screen" && preferMotion(settings, screenMotionRef.current),
             });
-            const encoding = plan.encoding;
+            const encoding =
+              slot === "screen"
+                ? screenEncoding(plan.encoding, settings, plan.level !== "high" || plan.budgeted)
+                : plan.encoding;
             // 予算で下げたら、その分を表示に含める（下の段の解像度まで下げたら、その段を出す）
             const shownLevel = plan.level;
             // 下の段階の解像度まで下げても、予算の元になった段階の理由（人数など）は残す
@@ -1518,7 +1494,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         )
           return;
         const ok = await switchMicrophone(deviceId, gen);
-        if (!ok && micRequestSeqRef.current === seq && callGenerationRef.current === gen) {
+        if (micRequestSeqRef.current !== seq || callGenerationRef.current !== gen) return;
+        setProcessingFailed(
+          !ok && !sameCallAudioProcessing(loadCallAudioProcessing(), appliedProcessingRef.current),
+        );
+        if (!ok) {
           appliedMicIdRef.current = activeMicIdRef.current;
           saveSelectedDevice("mic", activeMicIdRef.current);
         }
@@ -1579,7 +1559,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // 失敗したら古い設定のままなので、次の変更で取り直す。
   useEffect(() => {
     const enqueue = () => {
-      if (sameCallAudioProcessing(loadCallAudioProcessing(), appliedProcessingRef.current)) return;
+      if (sameCallAudioProcessing(loadCallAudioProcessing(), appliedProcessingRef.current)) {
+        setProcessingFailed(false);
+        return;
+      }
       if (localStreamRef.current && sessionIdRef.current) {
         void enqueueMicSwitch(appliedMicIdRef.current, callGenerationRef.current, "processing");
       }
@@ -1698,6 +1681,39 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return run;
   }, []);
 
+  // Changes share the video queue with capture and replacement. Never reopen the picker.
+  const changeVideoSettings = useCallback(
+    (patch: Partial<VideoSettings>) => {
+      const gen = callGenerationRef.current;
+      setVideoSettingsPending(true);
+      void enqueueVideo(async () => {
+        if (gen !== callGenerationRef.current || roomModeRef.current !== "mesh") return;
+        const prev = videoSettingsRef.current;
+        const next = { ...prev, ...patch };
+        const track = localVideoRef.current.screen;
+        if (
+          track?.readyState === "live" &&
+          (prev.height !== next.height || prev.fps !== next.fps)
+        ) {
+          await track.applyConstraints(screenConstraints(next));
+          if (gen !== callGenerationRef.current || roomModeRef.current !== "mesh") return;
+        }
+        videoSettingsRef.current = next;
+        setVideoSettings(next);
+        if (track?.readyState === "live")
+          track.contentHint = preferMotion(next, screenMotionRef.current) ? "motion" : "detail";
+        await Promise.all([...peersRef.current.values()].map(applyPeerEncodings));
+      })
+        .catch(() => {
+          if (gen === callGenerationRef.current) toast.error(t("call.qualityChangeFailed"));
+        })
+        .finally(() => {
+          if (gen === callGenerationRef.current) setVideoSettingsPending(false);
+        });
+    },
+    [applyPeerEncodings, enqueueVideo, t],
+  );
+
   /**
    * 映像のオン・オフ。押した時点で、どの通話（世代とセッション）の、どちらの操作かを決めてからキューに積む。
    * 退出して別の通話に入ったあとで、古い操作を新しい通話に当てないため。停止は、キューを待たずにすぐ送信を止める。
@@ -1722,9 +1738,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
       // 画面の選択は、クリックの処理の中で開く（キューを待つと、操作による許可が切れて開けない）。
       // 採用はキューで行う。採用しないと決まったら（停止・退出を含む）、キューを待たずに止める
+      const pickedSettings = videoSettingsRef.current;
       const screenPick =
         slot === "screen" && want
-          ? pendingTrack(acquireScreen(devices), pendingScreenPicksRef.current)
+          ? pendingTrack(acquireScreen(devices, pickedSettings), pendingScreenPicksRef.current)
           : null;
       const discardPick = () => screenPick?.discard();
       const stale = () =>
@@ -1756,7 +1773,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         try {
           acquired =
             slot === "screen"
-              ? await (screenPick?.promise ?? acquireScreen())
+              ? await (screenPick?.promise ?? acquireScreen(undefined, videoSettingsRef.current))
               : await acquireCamera(cameraIdRef.current);
         } catch (err) {
           if (stale()) return;
@@ -1778,15 +1795,44 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           return;
         }
         const track = "track" in acquired ? acquired.track : acquired;
-        screenPick?.adopt();
         if (screenPick?.dropped || stale() || !wantVideoRef.current[slot]) {
+          discardPick();
           track.stop();
           return;
         }
         // 採用を待つ間に、ブラウザーの「共有を停止」などで止まっていた
         if (track.readyState !== "live") {
+          discardPick();
           giveUp();
           return;
+        }
+        if (slot === "screen") {
+          const settings = videoSettingsRef.current;
+          if (settings.height !== pickedSettings.height || settings.fps !== pickedSettings.fps) {
+            try {
+              await track.applyConstraints(screenConstraints(settings));
+            } catch {
+              const cancelled = screenPick?.dropped || stale();
+              discardPick();
+              if (!cancelled) {
+                giveUp();
+                toast.error(t("call.screenShareFailed"));
+              }
+              return;
+            }
+            if (
+              screenPick?.dropped ||
+              stale() ||
+              !wantVideoRef.current.screen ||
+              track.readyState !== "live"
+            ) {
+              if (!screenPick?.dropped && !stale()) giveUp();
+              discardPick();
+              return;
+            }
+          }
+          screenPick?.adopt();
+          track.contentHint = preferMotion(settings, false) ? "motion" : "detail";
         }
         // ブラウザーの「共有を停止」やカメラの取り外しで止まったら、状態も戻す
         track.addEventListener("ended", () => {
@@ -1928,7 +1974,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     screenMotionRef.current = false;
     // 動きの判定で変えた画面の track の種類を、文字の鮮明さを優先する既定（rtc-video.ts）に戻す
     const resetHint = () => {
-      if (motionTrack && motionTrack.readyState === "live") motionTrack.contentHint = "detail";
+      if (motionTrack && motionTrack.readyState === "live")
+        motionTrack.contentHint = preferMotion(videoSettingsRef.current, false)
+          ? "motion"
+          : "detail";
     };
     const tick = async () => {
       // 前の取得が終わる前に次を始めない
@@ -2019,7 +2068,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         }
         if (motionChanged && screen) {
           screenMotionRef.current = motion.motion;
-          screen.contentHint = motion.motion ? "motion" : "detail";
+          screen.contentHint = preferMotion(videoSettingsRef.current, motion.motion)
+            ? "motion"
+            : "detail";
         }
         const all = cpu !== lastCpu || count !== lastCount || budgetChanged || motionChanged;
         lastCpu = cpu;
@@ -2051,7 +2102,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             if (e.remotePause?.[slot]) continue;
             levels.push(e.appliedLevel?.[slot] ?? "high");
           }
-          shown[slot] = summarizeSendLevels(slot, levels);
+          shown[slot] = summarizeSendLevels(slot, levels, { distinguishPaused: true });
         }
         setSendQuality((prev) =>
           prev && prev.camera === shown.camera && prev.screen === shown.screen ? prev : shown,
@@ -2232,6 +2283,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           iceConnectionState: entry.pc.iceConnectionState,
           rttMs: summary?.rttMs ?? null,
           lossRatio: summary?.lossRatio ?? null,
+          outboundLossRatio: summary?.outboundLossRatio ?? null,
           jitterMs: summary?.jitterMs ?? null,
           inboundKbps: summary?.inboundKbps ?? null,
           outboundKbps: summary?.outboundKbps ?? null,
@@ -3243,6 +3295,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         selectedCameraId,
         setCamera,
         sendQuality,
+        videoSettings,
+        changeVideoSettings,
+        videoSettingsPending,
+        processingFailed,
+        retryProcessing: () => enqueueProcessingRef.current?.(),
         setRemoteVideoVisible,
         setVideoDocument,
         receivePausedVideo,

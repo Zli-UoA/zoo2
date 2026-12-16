@@ -5,7 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { hashedDatabaseName } from "../lib/offline/identity";
 import { clearReadPositions, readPositionsNamespace } from "../lib/offline/readPositions";
 import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
-import { READ_STATE_CHANGED, UnreadProvider, useUnread } from "./useUnread";
+import { READ_STATE_CHANGED, UnreadProvider, catchUpConversations, useUnread } from "./useUnread";
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
 const user = vi.hoisted(() => ({ id: "alice" }));
@@ -256,4 +256,11 @@ it("does not roll back a read applied while a slower GET was in flight", async (
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("leaves muted channels out of the catch-up conversations", () => {
+  const read = { ...state("read", null), has_unread: false };
+  const states = [state("b", "2026-01-02T00:00:00Z"), state("muted", "2026-01-01T00:00:00Z"), read];
+  expect(catchUpConversations(states, new Set()).map((s) => s.channel_id)).toEqual(["muted", "b"]);
+  expect(catchUpConversations(states, new Set(["muted"])).map((s) => s.channel_id)).toEqual(["b"]);
 });

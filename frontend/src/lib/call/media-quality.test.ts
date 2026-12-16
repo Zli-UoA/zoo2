@@ -740,6 +740,16 @@ describe("effectiveLevel", () => {
 });
 
 describe("explainSendLevel", () => {
+  it("includes only limits tied for the actual level", () => {
+    expect(explainSendLevel("high", 3, false, "low")).toEqual({
+      level: "low",
+      reasons: ["preference"],
+    });
+    expect(explainSendLevel("low", 3, false, "low")).toEqual({
+      level: "low",
+      reasons: ["link", "preference"],
+    });
+  });
   it("実際に送る段階と、その段階まで下げている理由（回線・人数・CPU）をすべて返す", () => {
     expect(explainSendLevel("high", 1)).toEqual({ level: "high", reasons: [] });
     expect(explainSendLevel("low", 1)).toEqual({ level: "low", reasons: ["link"] });
@@ -1293,4 +1303,42 @@ describe("planEncoding", () => {
       budgeted: false,
     });
   });
+});
+
+it("ignores stale bandwidth and CPU limits on stopped senders and recovers audio and video", () => {
+  const q = new LinkQuality();
+  for (let i = 0; i <= 24; i++) {
+    const sample = sampleLink(
+      [
+        { type: "outbound-rtp", kind: "audio", id: "a", packetsSent: 100 * i, bytesSent: 5000 * i },
+        {
+          type: "remote-inbound-rtp",
+          id: "r",
+          localId: "a",
+          fractionLost: i <= 3 ? 0.15 : 0,
+          roundTripTime: 0.03,
+          reportsReceived: i,
+        },
+        {
+          type: "outbound-rtp",
+          kind: "video",
+          active: i <= 3,
+          qualityLimitationReason: "bandwidth",
+        },
+        { type: "outbound-rtp", kind: "video", active: false, qualityLimitationReason: "cpu" },
+      ],
+      i * 2000,
+    );
+    q.push(sample);
+    if (i === 3) expect(q.sendLevel).toBe("audio");
+    if (i > 3) expect(sample.limitation).toBeNull();
+  }
+  expect(q.sendLevel).toBe("high");
+  expect(audioBitrateFor(q.sendLevel)).toBeNull();
+  expect(summarizeSendLevels("camera", ["paused"])).toBe("paused");
+  expect(summarizeSendLevels("camera", ["paused"], { distinguishPaused: true })).toBe("pausedAll");
+  expect(summarizeSendLevels("camera", ["high", "paused"], { distinguishPaused: true })).toBe(
+    "paused",
+  );
+  expect(summarizeSendLevels("screen", ["paused"])).toBe("paused");
 });

@@ -984,6 +984,7 @@ impl Reminders {
             );
         }
         Ok(render::created(
+            new.kind == TargetKind::Channel,
             number,
             &label,
             &new.content,

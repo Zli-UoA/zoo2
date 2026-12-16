@@ -2,11 +2,21 @@
 
 CI が撮った画像の成果物から、main と違う画像を PR のコメントに貼ります。手元で撮って PR 本文に手で貼る代わりに使います。実装は `.github/workflows/pr-images.yaml` と `.github/scripts/pr-images.mjs`、設定は `.github/pr-images.json` です。
 
+## 対象
+
+| source | 成果物 | 撮影 | 比較元（main の push） |
+| --- | --- | --- | --- |
+| `android` | `zoo-android-test-reports`（`ui-preview/build/reports/android-ui/` と `androidApp/build/reports/ui/`） | `ci-android.yaml` | `CI Android` |
+| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml`（main への push でも `capture` を動かす） |
+| `web` | `zoo-web-screenshots` | `ci-frontend.yaml` の `browser-test`（ビルドした Storybook の `Pages/*` を Playwright の chromium で撮る。`frontend/scripts/capture-storybook-screens.mjs`） | `ci-frontend.yaml`（`baselineWorkflow`） |
+
+Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を呼ぶので、source の `workflow` は `CI` です。`CI` は main の push では動かないため、比較元は `baselineWorkflow`（`ci-frontend.yaml`）の main への push から探します。Web の画像は固定データの Story だけから撮るので、バックエンドは要りません。従来の画像名は `SCREENS` に残し、登録した Story が見つからないときは失敗します。
+
 ## 動き
 
-1. 対象の workflow（今は `CI Android`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
-2. その実行の成果物（`zoo-android-test-reports`）を zip のまま読み、設定の `paths`（`ui-preview/build/reports/android-ui/`）の下の PNG を取り出します。
-3. 既定ブランチへの push で成功した同じ workflow の実行のうち、PR の実行より前に始まった最新のものの成果物を比較元にします。PR の実行は main とのマージ結果を撮るためです。画像の SHA-256 を比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。どちらかで PNG でないか、大きさの上限を超えた画像は「比較対象外」として名前だけを出し、変更・追加・削除には数えません。比較対象外の画像だけがある場合も、コメントで名前を伝えます。撮影の実行が成功していない（テストの失敗など）ときは、撮影が途中で止まった可能性があるため、削除は判定せず、件数を「未判定」と表示します。撮影できた画像に差分がなくても「main との差分はありません」とは書かず、判定したのが撮影できた画像だけであることを示します。
+1. 対象の workflow（`CI Android`、`iOSビルド環境の検証`、`CI`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
+2. その実行の成果物を zip のまま読み、設定の `paths` の下の PNG を取り出します。
+3. 既定ブランチへの push で成功した同じ workflow の実行のうち、PR の実行より前に始まった最新のものの成果物を比較元にします。PR の実行は main とのマージ結果を撮るためです。SHA-256 が違う画像は画素も比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。どちらかで PNG でないか、大きさの上限を超えた画像は「比較対象外」として名前だけを出し、変更・追加・削除には数えません。比較対象外の画像だけがある場合も、コメントで名前を伝えます。撮影の実行が成功していない（テストの失敗など）ときは、撮影が途中で止まった可能性があるため、削除は判定せず、件数を「未判定」と表示します。撮影できた画像に差分がなくても「main との差分はありません」とは書かず、判定したのが撮影できた画像だけであることを示します。
 4. 変更と追加の画像を、上限（`maxImages`、40 枚）まで `ci-pr-images` ブランチの `pr/<PR番号>/<source>/<日付>-<実行ID>-<試行>/` に置きます。変更は main の画像（`before/`）も置きます。
 5. PR に1つのコメント（`<!-- pr-images -->` の付いた `github-actions[bot]` のコメント）を作り、以後の実行はそのコメントを更新します。コメントは source ごとの区切り（`<!-- pr-images:<key>:start -->` 〜 `end`）を持ち、実行した source の部分だけを置き換えます。
 6. コメントを書き換えたあとで、同じ PR・同じ source の前の実行の画像を消します。途中で失敗しても、コメントが参照する画像は残ります。
@@ -51,8 +61,22 @@ PR のコードを変えた `pull_request` の job（`test`）は、権限 `cont
 }
 ```
 
-比較元を作るため、その workflow は既定ブランチへの push でも同じ成果物を出す必要があります。`paths` は成果物の zip の中のパスです。`actions/upload-artifact` は、指定したパスに共通する親ディレクトリを取り除いて保存します。
+比較元を作るため、その workflow は既定ブランチへの push でも同じ成果物を出す必要があります。PR の実行が呼び出し側の workflow に属するときは、`baselineWorkflow` に比較元の workflow ファイル名を書きます。`paths` は成果物の zip の中のパスです。PNG だけを `path: dir/*.png` で上げた成果物は、画像が zip の直下に入るので、`paths` は `[""]`（成果物の直下）にします。`actions/upload-artifact` は、指定したパスに共通する親ディレクトリを取り除いて保存します。
 
 ## 検証
 
 `node --test .github/scripts/pr-images.test.mjs` で、zip の読み取り、差分、コメントの更新、ブランチの更新と掃除を、偽の GitHub API で確かめます。
+
+## 画面を追加するときの設計
+
+固定データで各画面を単独で開けるようにします。iOS は DEBUG 限定の初期遷移と UI テストの撮影一覧、Web は Storybook の Pages、Android は Gradle が自動で見つける撮影テストを使います。新しい画面を追加したのに撮影側の変更がない場合は PR で警告します。部品との区別や既存テストの範囲はファイル名だけでは判定できないため、警告でマージは止めません。
+
+3 種類とも画像の再圧縮や微細な描画差を無視するため、差がある画素が全体の 0.1% 未満なら同じとみなします。小さなアイコンなど、この面積に満たない変更も表示されないことがあります。特権ジョブに外部依存を増やさず、Node 標準の zlib で撮影に使う形式だけを展開します。
+
+非インターレースの 8 bit RGB または RGBA を扱い、どれか 1 成分でも違う画素を 1 個と数えます。辺は 8192 以下、面積は 800 万画素以下、チャンクは 4096 以下、比較 1 回の展開量は全ペア合計 2 GiB 以下です。寸法や成分数が違う場合、上限超過、未対応形式、デコード失敗は変更扱いです。コメントの上限は従来どおり 40 枚です。
+
+- Web は固定データの `Pages/*` を追加します。未登録のタイトルごとに Default、なければ index の先頭を撮影します。既存タイトルの新画面や別状態は Story に `tags: ["capture"]` を付けてください。画像名は Story ID です。自動選択した Story は描画前に globals.viewport と parameters.viewport.options の寸法を反映します。従来の 12 枚は比較元の寸法を維持します。
+- Android は `ui-preview` の `IosParitySamplesTest` などにならい、固定データを表示して描画を待ち、固有の名前で PNG を保存するテストを追加します。アプリへの依存がある画面は `androidApp` の `SettingsChildRailCaptureTest` と同じ出力先を使います。両方のディレクトリーでファイル名が重ならないようにしてください。
+- iOS は [撮影手順](../ios/README.md) に従います。例えば #1053 の ZAP は `ProfileView` が `NativeChatClient` のときだけカタログを開くため、プレビュー用に一覧データを注入し、通信を開始せず同じ一覧を開けるようにします。`09-zap-catalog` でその状態を選び、固定アプリ名が現れるまで待ちます。Web の `Pages/Zap` は Catalog が先頭なら自動対象です。Android は `ZapDialog` を固定データで開く撮影テストを追加します。
+
+警告は読み取り専用の PR ジョブで追加行を調べます。View、Screen、Dialog などの命名や撮影コードの有無を手掛かりにするため、同じ PR の別画面の撮影追加で警告が消えることがあります。撮影した画像は各 CI の成果物で確認してください。

@@ -178,8 +178,7 @@ async fn unarchive_thread(
 }
 
 /// Whether the thread (`$1`) has any participant row, left ones included: the `tracked` of an
-/// answer without the participant list. One index entry, as the reply gate reads it (see
-/// `reply_participation_sql`); shared with the scale test.
+/// answer without the participant list. One index entry; shared with the scale test.
 pub fn thread_tracked_sql() -> &'static str {
     "SELECT json_build_object('tracked',(SELECT true FROM thread_participants WHERE thread_id=$1 ORDER BY user_id LIMIT 1) IS NOT NULL)::text"
 }

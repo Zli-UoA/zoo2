@@ -166,6 +166,14 @@ struct CallVideoQualityTests {
         report["CP-B"] = pair(2_000_000, 0.01, 90, selected: true)
         sample = CallLinkSample.read(report, at: 1_000)
         #expect(sample.pathId == "CP-A")
+        report["T"] = nil
+        report["CP-A"] = pair(300_000, 0.17, 4, selected: true)
+        report["CP-B"] = pair(2_000_000, 0.01, 90)
+        report["V"] = CallStatsEntry(type: "outbound-rtp", values: [
+            "kind": "video", "active": NSNumber(value: false), "qualityLimitationReason": "bandwidth"
+        ])
+        #expect(CallStatsSummary.summarize(report, at: 0, previous: nil).rttMs == 170)
+        #expect(CallLinkSample.read(report, at: 0).bandwidthLimited == false)
     }
 
     @Test("CPU の制限は回線の悪化と数えない。帯域の制限が混ざっていれば悪い")
@@ -203,6 +211,8 @@ struct CallVideoQualityTests {
         #expect(CallVideoQuality.summarize(.camera, levels: [.high, .audio]) == .audioSome)
         #expect(CallVideoQuality.summarize(.camera, levels: [.paused, .audio]) == .level(.audio))
         #expect(CallVideoQuality.summarize(.screen, levels: [.paused, .audio]) == .audioSome)
+        #expect(CallVideoQuality.summarize(.camera, levels: [.paused])?.hidesPreview == true)
+        #expect(CallVideoQuality.summarize(.camera, levels: [.paused, .high])?.hidesPreview == false)
         #expect(CallTileQuality.level(.high).cameraNote == nil)
         #expect(CallTileQuality.audioSome.cameraNote == "回線が不安定な相手には、音声を優先して映像を止めています")
     }

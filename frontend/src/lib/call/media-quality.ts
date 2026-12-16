@@ -1,3 +1,4 @@
+import { selectedPairId } from "./candidate-pair";
 /**
  * Adapts the video a mesh peer sends to the state of that peer's link (docs/calls.md「通信状況に応じた調整」).
  *
@@ -120,11 +121,6 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   // The STUN responses received on the pair, which grow with each new RTT measurement on it
   let pairSeq: number | null = null;
   let available: number | null = null;
-  // The pair in use: the transport's selected pair, else a pair marked `selected` (Firefox), else the
-  // last nominated pair that succeeded
-  let transportPairId: string | null = null;
-  let selectedPairId: string | null = null;
-  let nominatedPairId: string | null = null;
   let limitation: LinkSample["limitation"] = null;
   let bandwidthLimited = false;
   const reports: LinkSample["reports"] = {};
@@ -160,23 +156,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       }
     } else if (s.type === "outbound-rtp") {
       if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
-      if (s.kind !== "video") continue;
+      if (s.kind !== "video" || s.active === false) continue;
       const reason = s.qualityLimitationReason;
       if (reason === "bandwidth") bandwidthLimited = true;
       if (reason === "cpu" || (reason === "bandwidth" && limitation !== "cpu")) limitation = reason;
       else if (limitation === null && typeof reason === "string")
         limitation = reason === "none" ? "none" : "other";
-    } else if (s.type === "transport" && typeof s.selectedCandidatePairId === "string") {
-      transportPairId ??= s.selectedCandidatePairId;
-    } else if (s.type === "candidate-pair" && typeof s.id === "string") {
-      if (s.selected === true) selectedPairId ??= s.id;
-      if (s.nominated && s.state === "succeeded") nominatedPairId = s.id;
     }
   }
-  // Decide the pair first, whatever the order of the stats, then read everything from that one pair:
-  // after a path change the old pair can stay nominated and succeeded, and its estimate and RTT are
-  // not the new path's
-  const pathId = transportPairId ?? selectedPairId ?? nominatedPairId;
+  const pathId = selectedPairId(items);
   const pair = pathId !== null ? byId.get(pathId) : undefined;
   if (pair) {
     if (typeof pair.availableOutgoingBitrate === "number")
@@ -477,14 +465,17 @@ export class LinkQuality {
  * What the sender's own tile shows: the lowest level sent to any peer, or `audioSome` when the audio
  * guard stopped the video to some peers only (the others still receive it).
  */
-export type TileQuality = QualityLevel | "audioSome";
+export type TileQuality = QualityLevel | "audioSome" | "pausedAll";
 
 export function summarizeSendLevels(
   slot: VideoSlot,
   levels: readonly QualityLevel[],
+  { distinguishPaused = false } = {},
 ): TileQuality | null {
   if (levels.length === 0) return null;
   const worst = levels.reduce(lowerLevel);
+  if (distinguishPaused && slot === "camera" && levels.every((level) => level === "paused"))
+    return "pausedAll";
   if (worst !== "audio") return worst;
   // `audioSome` only while some peer still receives this kind of video (a paused camera does not)
   return levels.some((l) => ENCODINGS[slot][l].active) ? "audioSome" : "audio";
@@ -842,7 +833,7 @@ export function effectiveLevel(
 }
 
 /** Why a slot is sent below `high`: the link's level, the number of peers, or the CPU. */
-export type SendReason = "link" | "crowd" | "cpu" | "budget";
+export type SendReason = "link" | "crowd" | "cpu" | "budget" | "preference";
 
 /**
  * The level actually sent and what lowered it, for the status panel. Each cause has its own cap (the
@@ -853,14 +844,16 @@ export function explainSendLevel(
   level: QualityLevel,
   peerCount: number,
   cpuLimited = false,
+  preference: QualityLevel = "high",
 ): { level: QualityLevel; reasons: SendReason[] } {
   const crowded = peerCount >= CROWD_PEERS;
   const caps: [SendReason, QualityLevel][] = [
     ["link", level],
     ["crowd", crowded ? "medium" : "high"],
     ["cpu", cpuLimited ? (crowded ? "low" : "medium") : "high"],
+    ["preference", preference],
   ];
-  const effective = effectiveLevel(level, peerCount, cpuLimited);
+  const effective = effectiveLevel(lowerLevel(level, preference), peerCount, cpuLimited);
   const reasons =
     effective === "high"
       ? []

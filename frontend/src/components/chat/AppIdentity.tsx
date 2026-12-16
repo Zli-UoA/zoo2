@@ -7,6 +7,14 @@ import { authorLabel } from "./messages/messageFormat";
 export function openApp(id: string) {
   window.dispatchEvent(new CustomEvent("zoo:open-app", { detail: id }));
 }
+/**
+ * 画像として読み込んでよい avatar_url。外部は https のみ。Zoo が同梱するアセット（zoobot のアイコンなど）は
+ * 同じオリジンの /icons/ 配下のパスで持つので、それだけを許す（他のパスや `//host` は読み込まない）。
+ */
+export function isAvatarSource(src: string | null | undefined): src is string {
+  return !!src && (src.startsWith("https://") || /^\/icons\/[\w.-]+$/.test(src));
+}
+
 export function AppAvatar({
   label,
   isBot,
@@ -27,9 +35,7 @@ export function AppAvatar({
   const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
   return (
     <Avatar size={size} className={className} title={title} aria-hidden={ariaHidden}>
-      {src?.startsWith("https://") ? (
-        <AvatarImage src={src} alt="" referrerPolicy="no-referrer" />
-      ) : null}
+      {isAvatarSource(src) ? <AvatarImage src={src} alt="" referrerPolicy="no-referrer" /> : null}
       <AvatarFallback>
         {isBot || label === undefined ? (
           <FallbackIcon className="size-4" aria-hidden="true" />

@@ -14,6 +14,8 @@ import {
   LogOutIcon,
   MessagesSquareIcon,
   MoreHorizontalIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -39,6 +41,7 @@ import type {
 } from "../../lib/electric/writes";
 import { localizeApiError } from "../../lib/i18n/apiError";
 import { useShell } from "../layout/shell-context";
+import { sidebarShortcutLabel } from "../layout/paneResize";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -170,7 +173,7 @@ export function ChannelHeader({
   }
 
   return (
-    <PaneHeader className="bg-background/80 backdrop-blur supports-backdrop-filter:bg-background/60">
+    <PaneHeader className="@container/channel-header gap-2 bg-background/80 px-3 backdrop-blur supports-backdrop-filter:bg-background/60 @lg/channel-header:gap-3 @lg/channel-header:px-4">
       <Button
         variant="ghost"
         size="icon-sm"
@@ -180,6 +183,25 @@ export function ChannelHeader({
       >
         <ArrowLeftIcon />
       </Button>
+      {shell.toggleSidebar ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="hidden md:inline-flex"
+          aria-label={t(shell.sidebarCollapsed ? "layout.expandSidebar" : "layout.collapseSidebar")}
+          aria-expanded={!shell.sidebarCollapsed}
+          aria-controls={shell.sidebarId}
+          title={t(
+            shell.sidebarCollapsed
+              ? "layout.expandSidebarShortcut"
+              : "layout.collapseSidebarShortcut",
+            { shortcut: sidebarShortcutLabel() },
+          )}
+          onClick={shell.toggleSidebar}
+        >
+          {shell.sidebarCollapsed ? <PanelLeftOpenIcon /> : <PanelLeftCloseIcon />}
+        </Button>
+      ) : null}
       <div className="relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
         {isDm ? (
           <>
@@ -246,7 +268,7 @@ export function ChannelHeader({
             }
           >
             <HeadphonesIcon aria-hidden="true" />
-            <span className="hidden sm:inline">
+            <span className="hidden @lg/channel-header:inline">
               {isInThisCall ? t("call.inCall") : hasActiveCall ? t("call.join") : t("call.start")}
             </span>
             {hasActiveCall && !isInThisCall ? (
@@ -270,7 +292,7 @@ export function ChannelHeader({
             }
           >
             <UsersIcon aria-hidden="true" />
-            <span className="hidden sm:inline">{t("members.title")}</span>
+            <span className="hidden @lg/channel-header:inline">{t("members.title")}</span>
             {memberCount === undefined ? null : (
               <span className="tabular-nums text-muted-foreground">
                 {memberCount === null ? "…" : memberCount}
