@@ -2427,7 +2427,8 @@ class AndroidSamplesTest {
                 AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
             )
         }
-        ui.onNodeWithTag("call-video-fullscreen").assertIsDisplayed()
+        val frame = ui.onNodeWithTag("call-video-fullscreen").assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(frame.width > frame.height) { "全画面の映像が横向きになっていません: $frame" }
         ui.onNodeWithText("週次ミーティング").assertIsDisplayed()
         capture("call-video-fullscreen-landscape", withSheet = true)
     }
