@@ -786,15 +786,16 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             if pinned {
                 spans.push(Span::styled("★ ", Style::new().fg(Color::Yellow)));
             }
+            // 同じ相手との平文の DM と暗号化 DM は別の行になる（自分自身との DM も）ので、印で分ける。
+            // 幅の狭いサイドバーで名前が切れても見えるよう、名前の前に置く。
+            if channel.is_dm && (channel.encrypted || channel.channel_name.starts_with("edm:")) {
+                spans.push(Span::styled("🔒 ", DIM));
+            }
             spans.push(Span::styled(
                 app.store.channel_label(channel, &app.me.id),
                 style,
             ));
             if channel.is_private && !channel.is_dm {
-                spans.push(Span::styled(" 🔒", DIM));
-            }
-            // 同じ相手との平文の DM と暗号化 DM は別の行になる（自分自身との DM も）ので、印で分ける。
-            if channel.is_dm && (channel.encrypted || channel.channel_name.starts_with("edm:")) {
                 spans.push(Span::styled(" 🔒", DIM));
             }
             if channel.is_nsfw {
