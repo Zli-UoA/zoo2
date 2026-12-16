@@ -112,16 +112,23 @@ try {
   for (const [name, id] of SCREENS) {
     // Story ごとに新しい文脈にして、保存済みの状態（localStorage など）を引き継がない。
     const context = await browser.newContext({
-      // iframe 単体では Story の viewport 指定が効かないので、名前が -mobile の画面は端末の大きさにする。
-      viewport: name.endsWith("-mobile")
-        ? { width: 390, height: 844 }
-        : { width: 1280, height: 800 },
+      viewport: { width: 1280, height: 800 },
       locale: "ja-JP",
       timezoneId: "Asia/Tokyo",
       reducedMotion: "reduce",
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
+    // 既存の比較画像の寸法は維持する。新規 Story は preview の viewport 設定に合わせる。
+    if (known.has(id)) {
+      if (name.endsWith("-mobile")) await page.setViewportSize({ width: 390, height: 844 });
+    } else {
+      await page.exposeFunction("__zooCaptureViewport", async (w, h, rotated) => {
+        const width = Number.parseInt(w, 10);
+        const height = Number.parseInt(h, 10);
+        await page.setViewportSize(rotated ? { width: height, height: width } : { width, height });
+      });
+    }
     // 固定データの日時（2026年1月2日）と同じ年に固定する。撮影日で年の表示が変わらないようにする（タイマーは止めない）。
     await page.clock.setFixedTime(new Date("2026-01-03T00:00:00+09:00"));
     const errors = [];

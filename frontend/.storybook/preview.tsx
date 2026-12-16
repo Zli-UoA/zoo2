@@ -20,7 +20,18 @@ if (typeof window !== "undefined") {
 }
 
 const preview: Preview = {
-  beforeEach: async () => {
+  beforeEach: async ({ globals, parameters }) => {
+    // iframe を直接開く撮影時は、描画前に Story の端末サイズを Playwright に渡す。
+    const resize = (
+      globalThis as {
+        __zooCaptureViewport?: (width: string, height: string, rotated: boolean) => Promise<void>;
+      }
+    ).__zooCaptureViewport;
+    const viewport = globals.viewport;
+    const styles = parameters.viewport?.options?.[viewport?.value]?.styles;
+    if (resize && styles) {
+      await resize(styles.width, styles.height, !!viewport.isRotated);
+    }
     // スタンプ一覧は24時間保持するため、ストーリーごとのMSWの一覧が前のストーリーの保存に隠れないようにする。
     await (globalThis as { __zooResetEmojiCache?: () => Promise<void> }).__zooResetEmojiCache?.();
     // 暗号化チャンネルのストーリーが覚えた「暗号化と見たチャンネル」を、ほかのストーリーに持ち込まない

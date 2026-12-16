@@ -75,7 +75,7 @@ PR のコードを変えた `pull_request` の job（`test`）は、権限 `cont
 
 非インターレースの 8 bit RGB または RGBA を扱い、どれか 1 成分でも違う画素を 1 個と数えます。辺は 8192 以下、面積は 800 万画素以下、チャンクは 4096 以下、比較 1 回の展開量は全ペア合計 2 GiB 以下です。寸法や成分数が違う場合、上限超過、未対応形式、デコード失敗は変更扱いです。コメントの上限は従来どおり 40 枚です。
 
-- Web は固定データの `Pages/*` を追加します。未登録のタイトルごとに Default、なければ index の先頭を撮影します。既存タイトルの新画面や別状態は Story に `tags: ["capture"]` を付けてください。画像名は Story ID です。
+- Web は固定データの `Pages/*` を追加します。未登録のタイトルごとに Default、なければ index の先頭を撮影します。既存タイトルの新画面や別状態は Story に `tags: ["capture"]` を付けてください。画像名は Story ID です。自動選択した Story は描画前に globals.viewport と parameters.viewport.options の寸法を反映します。従来の 12 枚は比較元の寸法を維持します。
 - Android は `ui-preview` の `IosParitySamplesTest` などにならい、固定データを表示して描画を待ち、固有の名前で PNG を保存するテストを追加します。アプリへの依存がある画面は `androidApp` の `SettingsChildRailCaptureTest` と同じ出力先を使います。両方のディレクトリーでファイル名が重ならないようにしてください。
 - iOS は [撮影手順](../ios/README.md) に従います。例えば #1053 の ZAP は `ProfileView` が `NativeChatClient` のときだけカタログを開くため、プレビュー用に一覧データを注入し、通信を開始せず同じ一覧を開けるようにします。`09-zap-catalog` でその状態を選び、固定アプリ名が現れるまで待ちます。Web の `Pages/Zap` は Catalog が先頭なら自動対象です。Android は `ZapDialog` を固定データで開く撮影テストを追加します。
 
