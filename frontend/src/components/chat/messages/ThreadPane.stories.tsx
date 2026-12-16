@@ -320,6 +320,12 @@ export const NotParticipating: Story = {
   args: { replies, membership: "none", participantCount: 2, onJoinThread: fn() },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const canvas = within(canvasElement);
+    // 既定で参加ゲート枠を出さず、通常どおり返信入力欄が使える。
+    await expect(canvas.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
+    await expect(
+      canvas.queryByText("参加するとこのスレッドに返信できます。"),
+    ).not.toBeInTheDocument();
+    // 送信せず参加したい人向けにヘッダーに参加ボタンを出す。
     await userEvent.click(canvas.getByRole("button", { name: "参加する" }));
     await expect(args.onJoinThread).toHaveBeenCalledOnce();
     await expect(canvas.queryByRole("button", { name: "スレッドを開く" })).not.toBeInTheDocument();
@@ -486,14 +492,20 @@ export const ReopenAndJoin: Story = {
     isArchived: true,
     membership: "none",
     participantCount: 2,
+    onReopenThread: fn(),
     onReopenAndJoinThread: fn(),
   },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const canvas = within(canvasElement);
-    await expect(canvas.queryByRole("textbox", { name: "返信を送信" })).not.toBeInTheDocument();
-    // 入力欄が無いので「送信すると再Openして参加します」の注記も出さない。
-    await expect(canvas.queryByText("送信すると再Openします。")).not.toBeInTheDocument();
-    await userEvent.click(canvas.getByRole("button", { name: "再Openして参加する" }));
+    // 既定で通常入力欄を出し、送信時の自動再Open＋参加を注記で伝える。
+    const input = canvas.getByRole("textbox", { name: "返信を送信" });
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveAccessibleDescription("送信すると再Openして参加します。");
+    await expect(canvas.getByText("送信すると再Openして参加します。")).toBeVisible();
+    // ヘッダーは「アーカイブ済み」の代わりに「再Openして参加」の 1 ボタン（2 段目の「再Open」は廃止）。
+    await expect(canvas.queryByText("アーカイブ済み")).not.toBeInTheDocument();
+    await expect(canvas.queryByRole("button", { name: "再Open" })).not.toBeInTheDocument();
+    await userEvent.click(canvas.getByRole("button", { name: "再Openして参加" }));
     await expect(args.onReopenAndJoinThread).toHaveBeenCalledOnce();
   }),
 };
@@ -501,6 +513,7 @@ export const MembershipLoadingBlocksComposer: Story = {
   parameters: { a11y: { test: "error" } },
   args: { replies, membershipLoading: true },
   play: playForImplementation(async ({ canvasElement }) => {
+    // 参加状態が確定するまでは返信欄を止める（旧リンクの正規化で親が切り替わっても、下書きを失わない）。
     await expect(
       await within(canvasElement).findByRole("textbox", { name: "返信を送信" }),
     ).toBeDisabled();
@@ -512,16 +525,16 @@ export const LeftWithNoParticipants: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole("button", { name: "参加する" })).toBeEnabled();
-    await expect(canvas.queryByRole("textbox", { name: "返信を送信" })).not.toBeInTheDocument();
+    await expect(canvas.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
   }),
 };
-// 返信がまだないメッセージも、最初の返信の前に参加する（入力欄の代わりに参加ボタンを出す）。
+// 返信がまだないメッセージも既定で通常入力欄を出し、ヘッダーから参加だけもできる。
 export const NoRepliesYet: Story = {
   parameters: { a11y: { test: "error" } },
   args: { replies: [], membership: "none", participantCount: 0, onJoinThread: fn() },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const canvas = within(canvasElement);
-    await expect(canvas.queryByRole("textbox", { name: "返信を送信" })).not.toBeInTheDocument();
+    await expect(canvas.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
     await userEvent.click(canvas.getByRole("button", { name: "参加する" }));
     await expect(args.onJoinThread).toHaveBeenCalledOnce();
   }),
@@ -557,12 +570,34 @@ export const PostingForbiddenNotJoined: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(canvas.getByText("このチャンネルは管理者のみ投稿できます。")).toBeVisible();
-    // 参加は投稿権限と無関係にできる。返信を促す文は出さない。
-    await expect(canvas.getByRole("button", { name: "参加する" })).toBeEnabled();
     await expect(
-      canvas.queryByText("参加するとこのスレッドに返信できます。"),
-    ).not.toBeInTheDocument();
+      canvas.getByPlaceholderText("このチャンネルは管理者のみ投稿できます。"),
+    ).toBeDisabled();
+    // 参加は投稿権限と無関係にヘッダーからできる。
+    await expect(canvas.getByRole("button", { name: "参加する" })).toBeEnabled();
+  }),
+};
+export const PostingForbiddenArchived: Story = {
+  parameters: { a11y: { test: "error" } },
+  args: {
+    replies,
+    isArchived: true,
+    membership: "none",
+    participantCount: 2,
+    postingForbidden: true,
+    composeDisabledReason: "このチャンネルは管理者のみ投稿できます。",
+    onReopenThread: fn(),
+    onReopenAndJoinThread: fn(),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    // 再Open権限がないときは静的「アーカイブ済み」表記を残し、再Openボタンと送信注記を出さない。
+    await expect(canvas.getByText("アーカイブ済み")).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: /再Open/ })).not.toBeInTheDocument();
+    await expect(canvas.queryByText(/送信すると再Open/)).not.toBeInTheDocument();
+    await expect(
+      canvas.getByPlaceholderText("このチャンネルは管理者のみ投稿できます。"),
+    ).toBeDisabled();
   }),
 };
 export const LeftThread: Story = {
@@ -585,14 +620,78 @@ export const ReopenArchived: Story = {
     replies,
     isArchived: true,
     membership: "joined",
+    participantCount: 2,
     onReopenThread: fn(),
     onLeaveThread: fn(),
   },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const canvas = within(canvasElement);
+    // ヘッダーの「アーカイブ済み」の位置が「再Open」ボタンになり、2 段目の再Openバーは無い。
+    await expect(canvas.queryByText("アーカイブ済み")).not.toBeInTheDocument();
+    await expect(canvas.getAllByRole("button", { name: "再Open" })).toHaveLength(1);
     await userEvent.click(canvas.getByRole("button", { name: "再Open" }));
     await expect(args.onReopenThread).toHaveBeenCalledOnce();
+    const input = canvas.getByRole("textbox", { name: "返信を送信" });
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveAccessibleDescription("送信すると再Openします。");
     await expect(canvas.getByText("送信すると再Openします。")).toBeVisible();
+  }),
+};
+export const DarkNotParticipating: Story = {
+  ...NotParticipating,
+  globals: { theme: "dark" },
+};
+export const DarkReopenArchived: Story = {
+  ...ReopenArchived,
+  globals: { theme: "dark" },
+};
+export const DarkReopenAndJoin: Story = {
+  ...ReopenAndJoin,
+  globals: { theme: "dark" },
+};
+export const MobileNotParticipating: Story = {
+  ...NotParticipating,
+  globals: { viewport: { value: "mobile" } },
+  play: playForImplementation(async ({ args }) => {
+    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
+    await expect(dialog.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
+    await userEvent.click(dialog.getByRole("button", { name: "参加する" }));
+    await expect(args.onJoinThread).toHaveBeenCalledOnce();
+  }),
+};
+export const MobileReopenAndJoin: Story = {
+  ...ReopenAndJoin,
+  globals: { viewport: { value: "mobile" } },
+  play: playForImplementation(async ({ args }) => {
+    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
+    await expect(dialog.getByText("送信すると再Openして参加します。")).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
+    await userEvent.click(dialog.getByRole("button", { name: "再Openして参加" }));
+    await expect(args.onReopenAndJoinThread).toHaveBeenCalledOnce();
+  }),
+};
+export const NarrowPaneReopenAndJoin: Story = {
+  ...ReopenAndJoin,
+  parameters: {
+    a11y: { test: "error" },
+    viewport: {
+      options: {
+        narrowDesktop: {
+          name: "Narrow Desktop (800px)",
+          styles: { width: "800px", height: "720px" },
+          type: "tablet",
+        },
+      },
+    },
+  },
+  globals: { viewport: { value: "narrowDesktop" } },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const pane = canvas.getByRole("complementary", { name: "スレッド" });
+    const header = pane.querySelector("header")!;
+    // sm:w-80（320px）の最狭ペインでもヘッダーが横はみ出ししない。
+    await expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+    await expect(canvas.getByRole("button", { name: "再Openして参加" })).toBeVisible();
   }),
 };
 
