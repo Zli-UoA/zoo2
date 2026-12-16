@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -18,6 +19,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresPermission
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +63,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import io.ktor.http.encodeURLPathPart
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.concurrent.Executor
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -491,15 +495,7 @@ internal fun ZapRuntime(
                 val manager = context.getSystemService(LocationManager::class.java)
                 val provider = LocationManager.NETWORK_PROVIDER
                 val location = if (Build.VERSION.SDK_INT >= 30 && manager.isProviderEnabled(provider)) {
-                    withTimeoutOrNull(10000) {
-                        suspendCancellableCoroutine { result ->
-                            val cancellation = CancellationSignal()
-                            result.invokeOnCancellation { cancellation.cancel() }
-                            manager.getCurrentLocation(provider, cancellation, context.mainExecutor) {
-                                if (result.isActive) result.resume(it)
-                            }
-                        }
-                    }
+                    withTimeoutOrNull(10000) { manager.awaitZapLocation(provider, context.mainExecutor) }
                 } else {
                     manager.getLastKnownLocation(provider)?.takeIf {
                         android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000L
@@ -644,6 +640,17 @@ internal fun ZapRuntime(
         }
     }
 }
+
+@RequiresApi(30)
+@RequiresPermission(anyOf = [Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION])
+private suspend fun LocationManager.awaitZapLocation(provider: String, executor: Executor): Location? =
+    suspendCancellableCoroutine { result ->
+        val cancellation = CancellationSignal()
+        result.invokeOnCancellation { cancellation.cancel() }
+        getCurrentLocation(provider, cancellation, executor) {
+            if (result.isActive) result.resume(it)
+        }
+    }
 
 internal fun readZapPhotoBytes(input: InputStream, maxBytes: Int): ByteArray {
     val output = ByteArrayOutputStream()
