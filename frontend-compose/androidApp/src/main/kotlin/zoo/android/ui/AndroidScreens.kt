@@ -626,7 +626,7 @@ private fun RenderAndroidScreen(
                 PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
                 Text("# ${screen.channelName}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.secondary, fontSize = 13.sp)
+                    color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     historicalWindow = screen.historicalWindow,
