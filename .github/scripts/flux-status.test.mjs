@@ -1502,3 +1502,55 @@ test("delayed recovery between the failure and a later confirmation resumes a wa
   assert.equal(f.deployments.length, 1);
   assert.equal(f.state.workloads["zoo2-migrate"].timestamp, migrationAt(6).client_payload.timestamp);
 });
+
+test("the first migration success can arrive last, regardless of app and reconfirmation order", async () => {
+  const events = [migrationAt(1), release("migrate", 2), migrationAt(3)];
+  for (const order of ["231", "321", "312", "132", "123", "213"]) {
+    const f = releaseFixture("backend_migrate");
+    const seen = new Set();
+    for (const index of order) {
+      seen.add(index);
+      await report(events[Number(index) - 1], f);
+      f.state = parseState(JSON.stringify(f.state));
+      assert.equal(f.deployments.length, seen.has("1") && seen.has("2") ? 1 : 0, order);
+    }
+    assert.equal(badgeState(f), "success", order);
+    assert.equal(f.deployments.length, 1, order);
+    const migration = f.state.workloads["zoo2-migrate"];
+    assert.equal(migration.timestamp, events[2].client_payload.timestamp, order);
+    assert.equal(migration.successSince, events[0].client_payload.timestamp, order);
+    const writes = f.writes.length;
+    for (const notification of events) await report(notification, f);
+    assert.equal(f.writes.length, writes, order);
+  }
+});
+
+test("an earlier success cannot cross a late failure before the first observed success", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(release("migrate", 2), f);
+  await report(migrationAt(4), f);
+  await report(migrationAt(3, true), f);
+  f.state = parseState(JSON.stringify(f.state));
+  await report(migrationAt(1), f);
+  await report(migrationAt(3), f);
+  assert.equal(badgeState(f), "pending");
+  assert.equal(f.deployments.length, 0);
+  await report(release("migrate", 5), f);
+  assert.equal(f.deployments.length, 1);
+});
+
+test("a late first confirmation must match the release tag, digest and verified SHA", async () => {
+  const f = releaseFixture("backend_migrate");
+  await report(release("migrate", 2), f);
+  await report(migrationAt(3), f);
+  await report(migrationAt(1, false, {"release-tag": "1.0.122"}), f);
+  await report(migrationAt(1, false, {digest}), f);
+  const api = async (path, body) => {
+    const values = await f.api(path, body);
+    if (path.startsWith("/orgs/")) values[0].metadata.container.tags[0] = sha2;
+    return values;
+  };
+  await report(migrationAt(1), {...f, api});
+  assert.equal(badgeState(f), "pending");
+  assert.equal(f.deployments.length, 0);
+});

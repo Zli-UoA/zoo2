@@ -562,11 +562,13 @@ export async function report(
   if (previousTime > resultTime) {
     if (result.state === "pending") return { skipped: "older-event" };
     let sha;
+    // The first success can arrive after a periodic confirmation. Only a
+    // known failure bounds how far back this healthy interval can extend.
+    // Record earlier failures too, so a still older success cannot cross one.
     if (result.name === "zoo2-migrate" && previous.state === "success" &&
         previous.verifiedSha && previous.releaseTag === result.releaseTag &&
         previous.digest === result.digest &&
-        (resultTime >= Date.parse(previous.successSince) ||
-         resultTime > Date.parse(previous.lastFailure))) {
+        (previous.lastFailure === undefined || resultTime > Date.parse(previous.lastFailure))) {
       sha = await verifiedSha(api, result);
       if (sha === previous.verifiedSha)
         await reconcileLateMigration({ api, sha, runUrl, messages }, previous, result, state.workloads.zoo2);
