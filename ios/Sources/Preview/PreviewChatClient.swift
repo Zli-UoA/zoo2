@@ -873,7 +873,8 @@ final class PreviewChatClient: ChatClient {
 
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {
         let id = UUID().uuidString.lowercased()
-        let name = userIDs.count == 1 ? "dm:\(currentUser.id):\(userIDs[0])" : "dm:group:\(id)"
+        let prefix = encrypted ? "edm" : "dm"
+        let name = userIDs.count == 1 ? "\(prefix):\(currentUser.id):\(userIDs[0])" : "dm:group:\(id)"
         if let channel = allChannels.first(where: { $0.channel_name == name }) {
             // 暗号化を求めたのに、すでにある DM が平文なら、本番と同じく格下げとして拒む。
             if encrypted, channel.encrypted != true { throw MessageEncryptionError.downgraded }

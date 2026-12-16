@@ -222,9 +222,28 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
+    /// 本人の情報。`/api/users/me` は `avatar_url` を返さないので、同期済みの共有ユーザーを優先する（プロフィール画面と同じ）。
+    var selfPerson: Person { people[user.id] ?? user }
+
+    /// 自分自身との DM（メモ用）を作って（あれば返る）開く。待っている間に別の画面へ移っていたら、移動しない。
+    func openSelfDirectMessage() async {
+        guard active else { return }
+        let epoch = UUID()
+        destinationGeneration = epoch
+        let visit = tabVisit
+        do {
+            let channel = try await client.directMessage(userIDs: [user.id])
+            try Task.checkCancellation()
+            guard active, destinationGeneration == epoch, visit == tabVisit else { return }
+            addAndOpen(channel, members: [user.id])
+        } catch {
+            if destinationGeneration == epoch, visit == tabVisit { report(error) }
+        }
+    }
+
     func name(for channel: Channel) -> String {
         guard channel.is_dm else { return channel.channel_name }
-        if channel.isSelfDM(userID: user.id) { return "\(user.name)（自分）" }
+        if channel.isSelfDM(userID: user.id) { return "\(selfPerson.name)（自分）" }
         if channel.isGroupDM {
             let names = (groupMembers[channel.id] ?? []).filter { $0 != user.id }.compactMap { people[$0]?.name }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -257,7 +276,7 @@ final class WorkspaceStore {
     func directMessagePeer(for channel: Channel) -> Person? {
         guard channel.is_dm, !channel.isGroupDM else { return nil }
         // 自分自身との DM の「相手」は自分。
-        if channel.isSelfDM(userID: user.id) { return people[user.id] ?? user }
+        if channel.isSelfDM(userID: user.id) { return selfPerson }
         let ids = channel.channel_name.split(separator: ":").dropFirst().map(String.init).filter { $0 != user.id }
         guard ids.count == 1 else { return nil }
         return people[ids[0]]

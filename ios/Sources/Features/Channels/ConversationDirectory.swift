@@ -15,7 +15,7 @@ struct ConversationDirectory: View {
     /// 自分自身との DM（メモ用）がまだなければ、作成用の行を常に出す。押すと作って開く（作成は遅延）。
     private var showsSelfDirectMessageRow: Bool {
         guard directMessages, workspace.directoryReady, !unreadOnly else { return false }
-        let me = workspace.user
+        let me = workspace.selfPerson
         let title = "\(me.name)（自分）"
         guard search.isEmpty || title.localizedStandardContains(search) else { return false }
         return !workspace.channels.contains {
@@ -48,8 +48,8 @@ struct ConversationDirectory: View {
             if showsSelfDirectMessageRow {
                 Button { openSelfDirectMessage() } label: {
                     HStack(spacing: 12) {
-                        AvatarView(name: workspace.user.name, url: workspace.user.avatarURL)
-                        Text("\(workspace.user.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
+                        AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
+                        Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
                         Spacer(minLength: 4)
                     }
                     .contentShape(Rectangle())
@@ -161,12 +161,7 @@ struct ConversationDirectory: View {
         openingSelfDirectMessage = true
         Task {
             defer { openingSelfDirectMessage = false }
-            do {
-                let channel = try await workspace.client.directMessage(userIDs: [workspace.user.id])
-                workspace.addAndOpen(channel, members: [workspace.user.id])
-            } catch {
-                workspace.report(error)
-            }
+            await workspace.openSelfDirectMessage()
         }
     }
 
