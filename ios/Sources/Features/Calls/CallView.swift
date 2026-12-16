@@ -69,7 +69,7 @@ struct CallBanner: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, 4)
                 .accessibilityIdentifier("active-call")
-            } else if !calls.invitations.isEmpty {
+            } else if !calls.invitations.isEmpty || !calls.unsupportedInvitations.isEmpty {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     if let invite = calls.invitations.first(where: {
                         (ZooDate.parse($0.expires_at) ?? .distantPast) > context.date &&
@@ -109,6 +109,12 @@ struct CallBanner: View {
                         .font(.callout).padding(AppDesign.horizontalInset)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
                         .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, 4)
+                    } else if calls.unsupportedInvitations.contains(where: {
+                        (ZooDate.parse($0.expires_at) ?? .distantPast) > context.date
+                    }) {
+                        Label(CallInvitation.unsupportedRoomMessage, systemImage: "phone.down")
+                            .font(.callout).padding(AppDesign.horizontalInset)
+                            .accessibilityIdentifier("incoming-call-unsupported")
                     }
                 }
             }
@@ -434,8 +440,14 @@ private struct CallVideoTileView: View {
     let switchCamera: (() -> Void)?
 
     var body: some View {
-        CallVideoRenderer(track: tile.track, fit: tile.kind == .screen)
-            .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+        Group {
+            if tile.hidesPreview {
+                Color.black.overlay { Image(systemName: "video.slash").foregroundStyle(.white).accessibilityHidden(true) }
+            } else {
+                CallVideoRenderer(track: tile.track, fit: tile.kind == .screen)
+                    .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+            }
+        }
             .background(.black)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(alignment: .bottomLeading) {
@@ -519,6 +531,13 @@ private struct CallConnectionSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
+                        if store.videoAvailable {
+                            Picker("映像の送信", selection: Binding(get: { store.qualityLimit }, set: { store.qualityLimit = $0 })) {
+                                Text("自動").tag(CallQualityLevel.high)
+                                Text("通信量を節約").tag(CallQualityLevel.medium)
+                                Text("音声優先").tag(CallQualityLevel.low)
+                            }.pickerStyle(.menu)
+                        }
                         Text("自分").bold()
                         CallDiagnosticsRow(label: "接続状態", value: store.connectionStatus, id: "call-diagnostics-state")
                         CallDiagnosticsRow(label: "ミュート", value: store.muted ? "あり" : "なし", id: "call-diagnostics-muted")
@@ -638,7 +657,8 @@ private struct CallPeerDiagnosticsView: View {
             CallDiagnosticsRow(label: "接続状態", value: "\(peer.state.label) / \(peer.iceState)")
             CallDiagnosticsRow(label: "経路", value: stats.candidateType ?? "-")
             CallDiagnosticsRow(label: "遅延", value: CallDiagnosticsFormat.ms(stats.rttMs))
-            CallDiagnosticsRow(label: "パケットロス", value: CallDiagnosticsFormat.percent(stats.lossRatio))
+            CallDiagnosticsRow(label: "音声ロス（受信・累計）", value: CallDiagnosticsFormat.percent(stats.lossRatio))
+            CallDiagnosticsRow(label: "音声ロス（送信・直近）", value: CallDiagnosticsFormat.percent(stats.outboundLossRatio))
             CallDiagnosticsRow(label: "ジッタ", value: CallDiagnosticsFormat.ms(stats.jitterMs))
             CallDiagnosticsRow(label: "受信", value: CallDiagnosticsFormat.kbps(stats.inboundKbps))
             CallDiagnosticsRow(label: "送信", value: CallDiagnosticsFormat.kbps(stats.outboundKbps))

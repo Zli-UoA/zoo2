@@ -110,7 +110,7 @@ class PhoneService : Service() {
     }
 }
 
-internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: PhoneCall, tag: String? = null) {
+internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: PhoneCall, tag: String? = null, needsMicrophone: Boolean = false) {
     val manager = context.getSystemService(NotificationManager::class.java)
     ensureIncomingChannel(context, host.app.t("sip.status.incoming"))
     val answer = callActivity(context, host, call.id, "ANSWER")
@@ -118,6 +118,10 @@ internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: Ph
     val answerAction = action(host.app.t("sip.answer"), answer)
     val endAction = action(host.app.t("sip.hangup"), end)
     val builder = callNotification(context, host, call, INCOMING_CHANNEL)
+    if (needsMicrophone) {
+        val hint = phoneLabel(context, "androidPhone.answerMicPermission", "Tap to allow microphone access and answer.")
+        builder.setContentIntent(answer).setSubText(hint).setContentText(hint)
+    }
     incomingPresentation(context, builder, tag, call.id, answer, end, endAction.title.toString(),
         callerName = call.label.takeIf { call.kind != "sip" }, nativeSession = host.token, incomingChannel = call.channelLabel)
     if (Build.VERSION.SDK_INT >= 31) {

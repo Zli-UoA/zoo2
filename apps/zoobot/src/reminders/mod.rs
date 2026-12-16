@@ -28,7 +28,7 @@ use crate::metrics::Metrics;
 use crate::schedule::{self, Schedule, ScheduleError};
 use crate::zoo_error::awaiting_approval;
 use command::Command;
-use directory::Membership;
+use directory::{ChannelLookup, Membership};
 use model::{MAX_CONTENT_CHARS, StoredRule, Target, TargetKind, reply_message_id};
 use store::{Created, Limits, NewReminder, ReminderStore, Snoozed};
 
@@ -89,6 +89,8 @@ pub struct Reminders {
     metrics: Metrics,
     /// zoobot の Bot ユーザー（`GET /auth` の `bot_user_id`）。参加済みのチャンネルかを確かめるのに使う。
     bot_user: Mutex<Option<String>>,
+    /// 最後に、`channels:read` の不足で資格情報を更新した時刻（更新のしすぎを防ぐ）。
+    scope_refresh: Mutex<Option<Instant>>,
 }
 
 /// 利用者のタイムゾーンと、その出どころ。
@@ -109,6 +111,7 @@ impl Reminders {
             unsaved_grants: Mutex::default(),
             metrics,
             bot_user: Mutex::default(),
+            scope_refresh: Mutex::default(),
         }
     }
 
@@ -436,7 +439,7 @@ impl Reminders {
         components: Option<&Document>,
     ) -> Result<(), HandleError> {
         match self
-            .post_reply(app, event, user, part, text, components)
+            .post_reply(app, event, user, part, text, components, true)
             .await
         {
             // DM を開けない・送れない（App の権限・相手の状態）。再送しても直らないので、記録して終える
@@ -467,6 +470,7 @@ impl Reminders {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn post_reply(
         &self,
         app: &ZooApp,
@@ -475,6 +479,7 @@ impl Reminders {
         part: &str,
         text: &str,
         components: Option<&Document>,
+        note: bool,
     ) -> Result<(), HandleError> {
         let mut dm = self.dm(app, user).await?;
         // ID は送るチャンネルからも決める（開き直した DM に送った後の再送は、最初から開き直した DM を選ぶので、
@@ -504,7 +509,8 @@ impl Reminders {
         if let Some(document) = components {
             app.set_components(&id, document).await?;
         }
-        if event.channel_id.as_deref() != Some(dm.as_str())
+        if note
+            && event.channel_id.as_deref() != Some(dm.as_str())
             && let Some(path) = event.data_str("response_path")
         {
             let note = render::status("📩 結果を zoobot との DM に送りました。");
@@ -534,6 +540,33 @@ impl Reminders {
             .reminder_commands
             .with_label_values(&[command_label(&command)])
             .inc();
+        // チャンネル宛ての作成（`here`・`#name`）の結果は、実行したチャンネルに、実行した本人だけに見える一時
+        // メッセージで返す（Slack の `/remind #channel …` と同じ）。Bot DM で実行したときは、DM に返す。
+        // 返信先の判定で開いた Bot DM（開けなかった結果も含む）は、作成でも使い回す（同じイベントで 2 回開かない）。
+        let mut opened_dm: Option<Option<String>> = None;
+        let to_channel = match &command {
+            Command::Create {
+                target: Target::Here | Target::Channel(_),
+                ..
+            } => {
+                let stored = self.store.user(actor).await?.dm_channel_id;
+                match (&event.channel_id, stored) {
+                    (None, _) => false,
+                    // 保存した Bot DM があれば、それと比べるだけ（毎回 DM を開き直さない）。
+                    (Some(channel), Some(dm)) => *channel != dm,
+                    // 保存した DM が無いとき（初めて DM で実行したとき）だけ、いまの Bot DM を開いて確かめる。
+                    (Some(channel), None) => {
+                        let dm = self.dm_if_open(app, actor).await?;
+                        let other = dm.as_deref() != Some(channel.as_str());
+                        opened_dm = Some(dm);
+                        other
+                    }
+                }
+            }
+            _ => false,
+        };
+        // 返信先の判定で Bot DM を開けなかったときは、DM にコピーを送らない（返信でもう一度開こうとしない）。
+        let dm_unavailable = matches!(opened_dm, Some(None));
         // 状態を変える操作（作成を含む）は、イベントごとに 1 回だけ行う（再送では状態を変えず、記録した返事を
         // 送り直す）。再送は操作の回数に数えない（済んだ結果を、待つようにという案内で隠さない）。
         let mutating = matches!(
@@ -548,7 +581,9 @@ impl Reminders {
         );
         if mutating && let Some(previous) = self.store.operation_reply(&event.id).await? {
             let text = previous.unwrap_or_else(|| REPLAYED_TEXT.to_owned());
-            return self.reply(app, event, actor, "reply", &text, None).await;
+            return self
+                .answer(app, event, actor, &text, to_channel, dm_unavailable)
+                .await;
         }
         // 作成した後、返事を記録する前に止まった再送。投稿許可を取り直す前に作成の記録を見る（最初の配信から
         // 15 分を過ぎた再送では、イベントから許可を取れず、作成済みなのに失敗と案内してしまう）。
@@ -556,7 +591,9 @@ impl Reminders {
             && let Some(number) = self.store.created_number(&event.id).await?
         {
             let text = created_replay_text(number);
-            return self.reply(app, event, actor, "reply", &text, None).await;
+            return self
+                .answer(app, event, actor, &text, to_channel, dm_unavailable)
+                .await;
         }
         if !self.allow(actor) {
             return self
@@ -667,7 +704,9 @@ impl Reminders {
                 None => reply(format!("⚠️ @{name} が見つかりません。")).await,
             },
             Command::Create { target, rest } => {
-                let text = self.create(app, event, actor, target, &rest, &zone, now).await?;
+                let text = self
+                    .create(app, event, actor, target, &rest, &zone, now, opened_dm)
+                    .await?;
                 // 再送用に記録する返事には本文を入れない（作成の確認は本文の先頭を含む。削除・退会の後も
                 // 記録は 31 日残る）。作れたなら番号だけの文面を、断ったなら理由（本文を含まない）を記録する。
                 let record = match self.store.created_number(&event.id).await? {
@@ -675,7 +714,7 @@ impl Reminders {
                     None => text.clone(),
                 };
                 store.set_operation_reply(&event.id, &record).await?;
-                self.reply(app, event, actor, "reply", &text, None).await
+                self.answer(app, event, actor, &text, to_channel, dm_unavailable).await
             }
         }
     }
@@ -691,6 +730,7 @@ impl Reminders {
         rest: &str,
         zone: &Zone,
         now: Timestamp,
+        opened_dm: Option<Option<String>>,
     ) -> Result<String, HandleError> {
         let parsed = match schedule::parse(rest, now, &zone.tz) {
             Ok(parsed) => parsed,
@@ -705,8 +745,24 @@ impl Reminders {
         // Bot DM。自分宛ては届け先なので、開けない（4xx）なら作らずに理由を返す（発火の時も届かない）。
         // チャンネル・メンバー宛てでは、実行したチャンネルが Bot DM かを見分けるのに使うだけなので、開けなく
         // ても作成を続ける（返事を DM に送れなければ、`reply` が実行したチャンネルの一時メッセージで返す）。
-        let dm = self.dm_if_open(app, actor).await?;
+        let dm = match opened_dm {
+            Some(dm) => dm,
+            None => self.dm_if_open(app, actor).await?,
+        };
         let in_dm = !channel.is_empty() && dm.as_deref() == Some(channel.as_str());
+        // 実行したチャンネルの名前（Zoo がイベントに添える。DM は無い）。`#name` がこの名前なら `here` と同じ
+        // （Bot が参加していないチャンネルでも、名前だけで実行したチャンネルだと分かる）。
+        let event_channel_name = event.data_str("channel_name").map(str::to_owned);
+        let target = match target {
+            Target::Channel(name)
+                if !channel.is_empty()
+                    && !in_dm
+                    && event_channel_name.as_deref() == Some(name.as_str()) =>
+            {
+                Target::Here
+            }
+            other => other,
+        };
         let mut new = NewReminder {
             id: Uuid::new_v4(),
             creator_id: actor.to_owned(),
@@ -803,7 +859,25 @@ impl Reminders {
                 new.target_user_id = None;
                 new.target_channel_id = Some(channel.clone());
                 new.post_grant_id = grant;
-                label = render::target_label(TargetKind::Channel, None);
+                label = render::target_label(TargetKind::Channel, event_channel_name.as_deref());
+            }
+            // 実行したチャンネルと別のチャンネル。zoobot が参加していて、作成者もメンバーのチャンネルだけ
+            // （Bot が参加していないチャンネルへの投稿許可は、実行したチャンネルにしか取れない）。
+            Target::Channel(name) => {
+                let found = match self.named_channel(app, actor, &name).await? {
+                    Ok(found) => found,
+                    Err(refusal) => return Ok(refusal),
+                };
+                new.creator_name = match directory::user_by_id(app, actor).await {
+                    Ok(user) => user.map(|u| u.user_name),
+                    Err(error) if awaiting_approval(&error) => return Err(error.into()),
+                    Err(_) => None,
+                };
+                // Bot が参加しているので、許可なしで Bot として投稿する。
+                new.kind = TargetKind::Channel;
+                new.target_user_id = None;
+                new.target_channel_id = Some(found.id);
+                label = render::target_label(TargetKind::Channel, Some(&found.name));
             }
             Target::User(name) => {
                 let Some(user) = directory::user_by_name(app, &name).await? else {
@@ -910,6 +984,7 @@ impl Reminders {
             );
         }
         Ok(render::created(
+            new.kind == TargetKind::Channel,
             number,
             &label,
             &new.content,
@@ -917,6 +992,145 @@ impl Reminders {
             &zone.name,
             &notes,
         ))
+    }
+
+    /// `#name` で指した、実行したチャンネルと別のチャンネルを引く。zoobot が参加している（`channels` の Shape に
+    /// 載る）チャンネルのうち、作成者もメンバーのものだけを返す。断るときは、その理由の文を返す。
+    async fn named_channel(
+        &self,
+        app: &ZooApp,
+        actor: &str,
+        name: &str,
+    ) -> Result<Result<directory::Channel, String>, HandleError> {
+        let shown = zoo_app_sdk::plain(name);
+        let not_found = format!(
+            "⚠️ #{shown} が見つかりません。zoobot が参加していて、あなたもメンバーのチャンネルだけ指定できます（いま実行しているチャンネルは `here`、または `#` を付けた名前で指せます）。"
+        );
+        let mut lookup = directory::channel_by_name(app, name).await?;
+        if lookup == ChannelLookup::Denied && self.refresh_for_scope(app).await {
+            // 再承認で足された scope は、更新した資格情報から使える。
+            lookup = directory::channel_by_name(app, name).await?;
+        }
+        let found = match lookup {
+            ChannelLookup::Found(found) => found,
+            ChannelLookup::NotFound => return Ok(Err(not_found)),
+            ChannelLookup::Unknown | ChannelLookup::Denied => {
+                return Ok(Err(format!(
+                    "⚠️ zoobot がチャンネルを確かめられないため、#{shown} は指定できません（zoobot の権限が足りません。管理者に相談してください）。いま実行しているチャンネルは `here` で指定できます。"
+                )));
+            }
+        };
+        // 作成者が閲覧できないチャンネルの存在は伝えない。先にメンバーかを確かめ、非公開チャンネルのメンバー
+        // 以外には、見つからないときと同じ返事にする（アーカイブ済み・DM かどうかも、メンバーにだけ伝える）。
+        match directory::members(app, &found.id, &[actor]).await? {
+            Membership::AllMembers => {}
+            Membership::NotAllMembers | Membership::Unknown if found.is_private || found.is_dm => {
+                return Ok(Err(not_found));
+            }
+            Membership::NotAllMembers => {
+                return Ok(Err(format!(
+                    "⚠️ あなたは #{shown} のメンバーではないため、作れません。"
+                )));
+            }
+            Membership::Unknown => {
+                return Ok(Err(format!(
+                    "⚠️ zoobot が #{shown} のメンバーを確かめられないため、作れません（管理者に相談してください）。"
+                )));
+            }
+        }
+        if found.is_dm || found.archived {
+            return Ok(Err(format!(
+                "⚠️ #{shown} には作れません（DM、またはアーカイブ済みのチャンネルです）。"
+            )));
+        }
+        Ok(Ok(found))
+    }
+
+    /// `channels:read` が資格情報に無いとき（再承認の前に発行した、期限内のアクセストークン）、資格情報を更新して
+    /// 新しい scope を取り込む。更新は 10 分に 1 回まで（scope が本当に足りないときに、更新を繰り返さない）。
+    /// 更新できたら `true`。
+    async fn refresh_for_scope(&self, app: &ZooApp) -> bool {
+        {
+            let mut last = self
+                .scope_refresh
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if last.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+                return false;
+            }
+            *last = Some(Instant::now());
+        }
+        match app.refresh_credentials().await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::info!(%error, "zoobot could not refresh its credentials for a new scope");
+                false
+            }
+        }
+    }
+
+    /// チャンネル宛ての作成の結果を、実行したチャンネルの一時メッセージ（実行した本人だけに見える）で返す。
+    /// 一時メッセージを表示できないクライアント（TUI・Android）でも結果が分かるように、Bot DM にも同じ内容を
+    /// 通知なし（`silent`）で残す（ID はイベントから決めるので、再送でも 1 回だけ）。
+    async fn reply_in_channel(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        user: &str,
+        text: &str,
+        dm_unavailable: bool,
+    ) -> Result<(), HandleError> {
+        if let Some(path) = event.data_str("response_path") {
+            match app
+                .respond(
+                    path,
+                    &render::status(&render::fit(text, render::MAX_TEXT_CHARS)),
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(error) => tracing::info!(
+                    status = error.status().unwrap_or(0),
+                    "zoobot could not send an ephemeral reply"
+                ),
+            }
+        }
+        if dm_unavailable {
+            return Ok(());
+        }
+        match self
+            .post_reply(app, event, user, "reply", text, None, false)
+            .await
+        {
+            // DM に送れなくても、一時メッセージで結果は出している（再送しても直らないので、記録して終える）。
+            Err(HandleError::Zoo(error)) if is_permanent(&error) => {
+                tracing::warn!(
+                    status = error.status().unwrap_or(0),
+                    "zoobot could not copy the result to the bot DM"
+                );
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// `/remind` の返事。チャンネル宛ての作成（`to_channel`）は実行したチャンネルの一時メッセージ、それ以外は
+    /// Bot DM。
+    async fn answer(
+        &self,
+        app: &ZooApp,
+        event: &AppEvent,
+        user: &str,
+        text: &str,
+        to_channel: bool,
+        dm_unavailable: bool,
+    ) -> Result<(), HandleError> {
+        if to_channel {
+            self.reply_in_channel(app, event, user, text, dm_unavailable)
+                .await
+        } else {
+            self.reply(app, event, user, "reply", text, None).await
+        }
     }
 
     /// メッセージショートカット: いつ知らせるかの選択肢を Bot DM に出す（本文は受け取らない）。
@@ -1392,7 +1606,7 @@ fn command_label(command: &Command) -> &'static str {
             target: Target::Me, ..
         } => "create_self",
         Command::Create {
-            target: Target::Here,
+            target: Target::Here | Target::Channel(_),
             ..
         } => "create_channel",
         Command::Create {
@@ -1435,6 +1649,23 @@ mod tests {
     async fn links_use_the_public_url_when_set() {
         let r = reminders();
         assert_eq!(r.link("c", "m"), "https://zoo.example/channels/c?message=m");
+    }
+
+    /// 本文にメンションが入っていても、本文はそのまま残り、日時は末尾から読む。
+    #[test]
+    fn mentions_in_the_body_stay_in_the_body() {
+        let tz = TimeZone::get("Asia/Tokyo").unwrap();
+        let now = "2026-12-15T18:37:00+09:00"
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+        for (rest, body) in [
+            ("@kashu test 18:39", "@kashu test"),
+            ("@kashu @alice 資料 明日9時", "@kashu @alice 資料"),
+            ("＠kashu test 18:39", "＠kashu test"),
+        ] {
+            let parsed = schedule::parse(rest, now, &tz).unwrap();
+            assert_eq!(parsed.message, body, "{rest}");
+        }
     }
 
     #[test]

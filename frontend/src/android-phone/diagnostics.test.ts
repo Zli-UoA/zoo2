@@ -104,6 +104,7 @@ describe("collectPeerStats", () => {
         candidate_type: null,
         rtt_ms: null,
         loss_ratio: null,
+        outbound_loss_ratio: null,
         jitter_ms: null,
         inbound_kbps: null,
         outbound_kbps: null,

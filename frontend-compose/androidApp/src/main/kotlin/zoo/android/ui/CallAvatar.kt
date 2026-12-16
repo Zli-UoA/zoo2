@@ -182,6 +182,7 @@ internal data class CallConnection(
     val heartbeatFailures: Int = 0,
     /** `stun`・`turn`・`turns`。 */
     val iceServerKinds: List<String> = emptyList(),
+    val videoQuality: String? = null,
 )
 
 internal enum class CallQuality(val key: String, val fallback: String, val color: Color) {
@@ -567,7 +568,8 @@ private fun ConnectionSheet(
     val rows = listOf(
         "route" to androidLabel("call.diagRoute", "経路"),
         "rtt" to androidLabel("call.diagRtt", "遅延"),
-        "loss" to androidLabel("call.diagLoss", "パケットロス"),
+        "loss" to androidLabel("call.lossIn", "音声ロス（受信・累計）"),
+        "sentLoss" to androidLabel("call.lossOut", "音声ロス（送信・直近）"),
         "jitter" to androidLabel("call.diagJitter", "ジッタ"),
         "inbound" to androidLabel("call.diagInbound", "受信"),
         "outbound" to androidLabel("call.diagOutbound", "送信"),
@@ -576,6 +578,17 @@ private fun ConnectionSheet(
     ActionSheet(colors, close, skipPartial = true) {
         LazyColumn(Modifier.fillMaxWidth().testTag("call-connection-sheet"), contentPadding = PaddingValues(bottom = 16.dp)) {
             item { CallSheetTitle(title, colors, close) }
+            connection.videoQuality?.let { mode ->
+                item {
+                    DiagnosticsHeading(androidLabel("call.videoMode", "映像の送信"), colors)
+                    val modes = listOf("auto" to androidLabel("call.qualityAuto", "自動"),
+                        "save" to androidLabel("call.qualitySave", "通信量を節約"),
+                        "voice" to androidLabel("call.qualityVoice", "音声優先"))
+                    for ((key, label) in modes) MenuOption(label, colors, chosen = mode == key) {
+                        dispatch(AndroidUiAction.SetCallQuality(key))
+                    }
+                }
+            }
             item { DiagnosticsHeading(androidLabel("call.diagMe", "自分"), colors) }
             item { DiagnosticsRow(stateLabel, if (connection.callConnected) connected else connecting, colors) }
             item { DiagnosticsRow(androidLabel("call.diagMuted", "ミュート"), if (muted) yes else no, colors) }
@@ -618,6 +631,7 @@ private fun ConnectionSheet(
                             "route" -> stats?.candidateType ?: "-"
                             "rtt" -> formatCallMs(stats?.rttMs)
                             "loss" -> formatCallPercent(stats?.lossRatio)
+                            "sentLoss" -> formatCallPercent(stats?.outboundLossRatio)
                             "jitter" -> formatCallMs(stats?.jitterMs)
                             "inbound" -> formatCallKbps(stats?.inboundKbps)
                             else -> formatCallKbps(stats?.outboundKbps)

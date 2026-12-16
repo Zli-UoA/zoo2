@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vite-plus/test";
 import type { RefreshRequest } from "./auth-worker-protocol";
-import { requestAuthWorker, supportsAuthWorker } from "./auth-worker-client";
+import { requestAuthWorker, supportsBrowserRefresh } from "./auth-worker-client";
 
-it("rejects all pending calls immediately when the worker script fails to load", async () => {
+it("fails immediately when neither the worker script nor shared storage is available", async () => {
   const instances: FakeWorker[] = [];
   class FakeWorker extends EventTarget {
     readonly port = new MessageChannel().port1;
@@ -25,8 +25,8 @@ it("rejects all pending calls immediately when the worker script fails to load",
     const first = requestAuthWorker(request);
     const second = requestAuthWorker(request);
     const assertions = Promise.all([
-      expect(first).rejects.toThrow("auth_worker_load_failed"),
-      expect(second).rejects.toThrow("auth_worker_load_failed"),
+      expect(first).rejects.toThrow("auth_storage_unavailable"),
+      expect(second).rejects.toThrow("auth_storage_unavailable"),
     ]);
     expect(instances).toHaveLength(1);
     instances[0].dispatchEvent(new Event("error", { cancelable: true }));
@@ -36,15 +36,15 @@ it("rejects all pending calls immediately when the worker script fails to load",
   }
 });
 
-it.each(["SharedWorker", "indexedDB", "locks"])("does not enable refresh without %s", (missing) => {
-  vi.stubGlobal("SharedWorker", class {});
+it.each(["indexedDB", "locks"])("does not enable refresh without %s", (missing) => {
+  vi.stubGlobal("SharedWorker", undefined);
   vi.stubGlobal("indexedDB", { open() {} });
   vi.stubGlobal("navigator", { locks: { request() {} } });
   try {
-    expect(supportsAuthWorker()).toBe(true);
+    expect(supportsBrowserRefresh()).toBe(true);
     if (missing === "locks") vi.stubGlobal("navigator", {});
     else vi.stubGlobal(missing, undefined);
-    expect(supportsAuthWorker()).toBe(false);
+    expect(supportsBrowserRefresh()).toBe(false);
   } finally {
     vi.unstubAllGlobals();
   }

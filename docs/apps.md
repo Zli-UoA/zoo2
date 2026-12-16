@@ -36,17 +36,35 @@ App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に�
 
 設定の変更は新しいリビジョンを作り、再承認までAppを停止します。名前・説明・アイコンだけの変更では再承認しません。再承認時は古いトークンを失効させます（例外は[標準 App](#標準-app) の、scope を狭めない再承認）。「無効化」はトークンを失効させ、Botをチャンネルから外します。投稿履歴とプロフィールは保持します。API・継続中のShape・WebSocketも停止します。チャンネル退出時にも配信とShapeのアクセスを再確認します。
 
-開発者・管理者は `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
+開発者・管理者・コラボレーターは `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
 
 設定の保存（`PATCH /api/apps/{id}`）は名前・説明・アイコン・`bot_username`・manifest の全体を置き換えます。一部の項目だけを送ると、残りは既定値になります。管理画面などで同時編集を防ぐには、`GET /api/apps/{id}` の `updated_at` を `expected_updated_at` として送ります。その後に別の保存があると 409 を返し、上書きしません。応答の `updated_at` を次の保存に使えます。
 
-`GET /api/apps/{id}` は開発者・管理者に `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+`GET /api/apps/{id}` は、呼び出した利用者が開発者・管理者・コラボレーターのどれかかを `can_manage` で返します（一覧 `GET /api/apps` の各行と同じ判定です）。Web の管理画面は、起動時に取った管理者フラグではなくこの値で、設定を開けるか閲覧専用かを決めます。開発者・管理者・コラボレーターには `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+
+### コラボレーター
+
+App は、開発者（作成者）と管理者に加えて、**コラボレーター**にも管理を任せられます。
+
+| 役割 | 判定 | できること |
+| --- | --- | --- |
+| 開発者 | `apps.owner_id` | 承認以外のすべて（App の削除、コラボレーターの追加・削除を含む） |
+| 管理者 | ワークスペース管理者 | すべて（承認は管理者だけ） |
+| コラボレーター | `app_collaborators` の行 | 設定の編集、承認の申請（承認するのは管理者だけ）、無効化、トークン発行・失効、配信の確認・再送、メトリクス、設定・監査の履歴、Webhook の関連付け |
+
+- コラボレーターにできないのは、**App の削除、コラボレーターの追加・削除（自分を外すことだけはできます）、承認（`install`）**です。所有権の移譲はありません。
+- 追加できるのは、停止されていない人間のメンバーです（Bot と開発者自身は不可）。標準 App には付けられません。1 つの App に最大 20 人で、追加は冪等です。
+- API: `GET /api/apps/{id}/collaborators`（開発者・管理者・コラボレーター）、`PUT /api/apps/{id}/collaborators/{user}`（追加。開発者・管理者）、`DELETE /api/apps/{id}/collaborators/{user}`（開発者・管理者。コラボレーター本人は自分だけ）。
+- 監査履歴（`records/audit`）には `collaborator.added` と `collaborator.removed` が、操作した人（`actor_id`）と対象（`target_user_id`）つきで残ります。すでにいる人の追加と、いない人の削除は記録しません。
+- `GET /api/apps` の各行と `GET /api/apps/{id}` は、呼び出した利用者の `can_manage` と `role`（`owner`・`admin`・`collaborator`。管理できなければ `null`）を返します。権限の判定は、バックエンドは `apps::app_role`（一覧の SQL は `ROLE_SQL`）、Web は `appAccess` に集約しています。
+- 管理画面の「コラボレーター」から追加・削除します。App の管理画面は Web 専用なので、ほかのクライアントに変更はありません。
 
 ### 標準 App
 
 Zoo に同梱する App です。`apps.system_key` に固定の名前が入り（一般の App は `null`）、`GET /api/apps` と `GET /api/apps/{id}` の `system_key` で区別できます。今は `zoobot`（Zoo Bot。リマインダー `/remind`。本体は外部 App として別プロセスで動きます）だけです。ヘルプのコマンドは、zoobot が実装してから manifest に足します（後続の PR。実装していないコマンドを候補に出さないため）。
 
 - **登録**: マイグレーション `20261213020000_zoobot_standard_app` が、Bot ユーザー（ユーザー名 `zoobot`、表示名 `Zoo Bot`）と App を**承認待ち（`pending`）**で作ります。強い scope（`messages:read.addressed`・`messages:write.unjoined` など）をマイグレーションが勝手に承認済みにしないため、管理者が App 管理画面で承認してインストールします。ユーザー名 `zoobot` は予約語で、利用者も一般の App の Bot も使えません。**既に `zoobot` という名前の利用者がいると、マイグレーションは明確なエラーで止まります**（黙って名前を奪いません）。その利用者の名前を変えてから適用し直してください。Bot は承認されるまでメンションできません（承認でトリガー `sync_app_profile` が `bot_mentionable` を立てます）。
+- **アイコン**: zoobot のアイコンは Zoo 本体と同じ `frontend/public/icons/icon-192.png`（PWA のアイコン）で、マイグレーション `20261216020000_zoobot_icon` が `apps.icon_url` に相対パス `/icons/icon-192.png` を入れます（Bot ユーザーの `avatar_url` はトリガー `sync_app_profile` が同じ値にします）。外部 URL は使いません。名前・説明・アイコンだけの変更なので、再承認は要らず `revision` と `status` も変えません。`icon_url` が NULL の行だけを更新するので、すでに値があれば上書きしません（標準 App は API から変えられないため、通常は NULL です）。画像は不透明な PNG で、ライト・ダークとも同じ見た目です。クライアントは `/icons/` 配下の相対パスを同じオリジンから読み（Web の `AppAvatar`）、iOS は接続先のサーバーを補います（`Person.resolved(relativeTo:)`）。Android は既存の `timelineImageUrl` が相対パスに接続先を補って表示します（変更なし）。TUI はアバター画像を表示しません。
 - **設定**: 名前・説明・アイコン・manifest は Zoo のマイグレーションが管理し、`PATCH /api/apps/{id}` は 403 です。DB のトリガー `apps_keep_system` も、`system_key` のある行の名前・説明・アイコン・manifest・`revision`・`system_key`・所有者・Bot の変更を拒否し（旧 backend の `PATCH` も止まります）、`users_keep_system_bot` が Bot のユーザー名の変更を拒否します。状態（`status`。承認・無効化）は変えられます。manifest を変えるマイグレーションは、同じトランザクションの先頭で `SET LOCAL zoo.system_app_migration = 'on';` としてから、`manifest` を書き換え、`revision` を 1 つ上げ、`status` を `pending` にします（管理者の再承認までは止まります。Atlas はマイグレーションのファイルを 1 トランザクションで流すので、`SET LOCAL` はそのファイルの中だけで効きます）。
 - **削除と無効化**: 削除（`actions/delete`）は 403 です（DB のトリガー `apps_keep_system` も、`deleted_at` を入れる更新を、`zoo.system_app_migration` の指定があっても拒否します）。無効化はできます。無効化すると、一般の App と同じく、トークンが失効し、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。再び使うには、`submit` → 承認 → トークンの発行（`actions/token`）が要ります。
 - **再承認で資格情報を保つ**: 有効なインストールの scope を**狭めない**（承認済みの scope をすべて含む）manifest を再承認したときは、発行済みの資格情報（と OAuth の code）を失効させません（監査履歴に `install.credentials_kept`）。外部プロセスの Secret を差し替えずに manifest を更新するためです。承認待ちの間は、トークンは使えません。App のトークンで呼ぶ App API（`/api/apps/v1`。OpenAPI の `appBearer`）に期限内のアクセストークンを送ったときと、更新トークンの交換（`POST /api/apps/oauth/token` の `grant_type=refresh_token`）に使用済みでない更新トークンを送ったときだけ、恒久的な拒否（401）と分けて **403 `APP_PENDING_APPROVAL`** を返します（更新トークンは使用済みにしません）。利用者・管理者のトークンで呼ぶ API（App の管理・承認など）の 403 は権限不足で、承認を待っても変わりません。App は資格情報を捨てずに待ち、承認の後に同じ資格情報で使い直せます（期限の切れたアクセストークンは 401 なので、SDK は更新を試み、更新が 403 `APP_PENDING_APPROVAL` になります）。失効・無効化・期限切れの資格情報は、承認待ちでも 401 です。再承認のあと、Bot の資格情報を更新（`grant_type=refresh_token`）すると、足された scope を含む承認済みの scope のトークンになります（一般の App と利用者の委任の資格情報は、元の scope のままです）。scope を狭める再承認では、一般の App と同じく失効させます。投稿グラントは、どの App でも、無効化と `messages:write.unjoined` を外す再承認でだけ失効します。再承認の前に配信したイベントは、これまでどおり未 ACK のものを期限切れにし、イベント文脈にも使えません。
@@ -122,6 +140,7 @@ Appの `redirect_uris` にHTTPSのコールバックURLを登録し、管理者�
 | `actor` | 操作した利用者 `{"id": "...", "is_admin": true}`。`is_admin` はワークスペースの管理者か。App が管理者向けの操作を、Zoo の API で調べ直さずに判断できます（実行時の権限は App 側でも確かめてください） |
 | `client_timezone` | 利用者の端末のタイムゾーン（IANA 名。例 `Asia/Tokyo`）。送らないクライアント（Android・iOS・古い Web・0.24.0 より前の TUI）からは `null` です。TUI は 0.24.0 から OS のタイムゾーン（`TZ` かシステムの設定）を送ります。分からないときは送りません。App は既定のタイムゾーンを持ち、`null` のときは利用者に設定を案内してください |
 | `client_locale` | 利用者の表示言語（BCP 47。例 `ja`）。送らないクライアントからは `null` です。TUI は表示言語の `ja` を送ります |
+| `channel_name` | コマンド・ショートカット・ボタンなどを実行したチャンネルの名前（DM・削除済みは `null`）。`/remind #名前 …` のように、利用者が書いたチャンネル名を、Bot が参加していないチャンネルでも実行したチャンネルと突き合わせるために使います。チャンネルを持たない操作（ホームなど）は `null` です |
 
 クライアントは `POST /api/apps/commands/{name}` と `POST /api/apps/{id}/invoke` の本文に `client_timezone`・`client_locale` を添えます。Web は、コマンドの実行と、すべての種類の `invoke`（ショートカット・ホーム・ボタン・送信・選択肢の問い合わせ）に添えます（端末のタイムゾーンが分からないときは `client_timezone` を省きます）。省略・`null`・空の文字列は「送らなかった」として扱います。サーバーは形（長さと使える文字）だけを確かめ、合わなければ 400 にします。実在するタイムゾーンかどうかは App が確かめてください。
 
@@ -378,7 +397,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 | ファイルの情報・編集・削除 | `GET/PATCH/DELETE /api/apps/v1/files/{id}` | `name`, `description`。削除後はダウンロード・公開リンクとも使用不可 |
 | ファイルの共有先追加・削除 | `POST /api/apps/v1/files/{id}/shares`, `DELETE .../shares/{channel}` | `channel_id`。共有先へのアクセスが必要 |
 | ファイルの公開リンク | `POST /api/apps/v1/files/{id}/public-link` | `public: boolean`。作成時だけ無作為な URL を返し、DB はハッシュだけ保存 |
-| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ。失効・チャンネル退出と論理削除。過去の投稿は保持 |
+| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ（コラボレーターは不可）。失効・チャンネル退出と論理削除。過去の投稿は保持 |
 
 招待申請の承認は Zoo の管理記録です。外部 IdP でのアカウント発行は IdP 側で行います。カスタム絵文字の配信元は既存の App 画像と同様に CSP 設定が必要です。DND はプッシュ送信を抑止し、通知一覧には記録を残します。期限切れ状態とリマインダーはバックエンドのワーカーで処理します。ゲストは未参加の公開チャンネルも閲覧できず、single ゲストは通常チャンネル1件に制限されます。利用停止はキャッシュ済みの認証情報でも拒否します。
 

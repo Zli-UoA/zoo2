@@ -1,3 +1,4 @@
+import { browserAuthState } from "./browser-auth-state";
 import { authWorkerStore } from "./auth-worker-store";
 import type {
   AuthWorkerRequest,
@@ -11,9 +12,10 @@ interface WorkerConnection {
 }
 let worker: WorkerConnection | null = null;
 
-export function supportsAuthWorker(): boolean {
+class WorkerResponseError extends Error {}
+
+export function supportsBrowserRefresh(): boolean {
   return (
-    typeof SharedWorker === "function" &&
     typeof indexedDB !== "undefined" &&
     typeof indexedDB.open === "function" &&
     typeof navigator !== "undefined" &&
@@ -30,6 +32,7 @@ function disconnect(connection: WorkerConnection, error: Error): void {
 export async function requestAuthWorker(
   request: AuthWorkerRequest,
 ): Promise<AuthWorkerResult | null> {
+  if (typeof SharedWorker !== "function") return runInPage(request);
   let connection: WorkerConnection | null = null;
   try {
     if (!worker) {
@@ -54,20 +57,21 @@ export async function requestAuthWorker(
     ) {
       disconnect(connection, error);
     }
-    if (request.kind !== "logout") throw error;
-    // Workerを起動できない環境でも終了状態だけ保存する。更新は代行しない。
-    const end = () => authWorkerStore.put(request.sessionId, { binding: "", state: "ended" });
-    if (typeof navigator.locks?.request === "function") {
-      await navigator.locks.request(
-        `zoo-oidc:${request.sessionId}`,
-        { signal: AbortSignal.timeout(15_000) },
-        end,
-      );
-    } else {
-      await end();
-    }
-    return null;
+    // Workerが処理結果を返した場合は、ページから同じ操作を繰り返さない。
+    if (error instanceof WorkerResponseError && request.kind === "refresh") throw error;
+    return runInPage(request);
   }
+}
+
+async function runInPage(request: AuthWorkerRequest): Promise<AuthWorkerResult | null> {
+  if (supportsBrowserRefresh()) {
+    // 配備後に古いWorkerのURLを読めない場合も、同じロックと保存状態を使う。
+    // 先に送信したWorkerがいれば、その更新結果かpendingをロック内で確認する。
+    return browserAuthState.run(request);
+  }
+  if (request.kind === "refresh") throw new Error("auth_storage_unavailable");
+  await authWorkerStore.put(request.sessionId, { binding: "", state: "ended" });
+  return null;
 }
 
 export function callAuthWorker(
@@ -99,7 +103,7 @@ export function callAuthWorker(
     channel.port1.onmessage = ({ data }: MessageEvent<AuthWorkerResponse>) => {
       finish();
       if (data.ok) resolve(data.body);
-      else reject(new Error(data.code));
+      else reject(new WorkerResponseError(data.code));
     };
     channel.port1.onmessageerror = () => {
       finish();

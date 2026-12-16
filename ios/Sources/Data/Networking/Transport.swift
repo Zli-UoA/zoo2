@@ -189,6 +189,9 @@ final class HTTPTransport: Sendable {
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let fullMessage = json?["message"] as? String ?? json?["error"] as? String ?? ""
             let message = String(fullMessage.prefix(240))
+            if response.statusCode == 403, json?["code"] as? String == ZooError.channelJoinRequiredCode {
+                throw ZooError.channelJoinRequired
+            }
             if response.statusCode == 403,
                ZooError.requiresThreadJoin(code: json?["code"] as? String, message: fullMessage) {
                 throw ZooError.threadJoinRequired(message)

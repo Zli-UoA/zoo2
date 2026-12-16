@@ -1,6 +1,19 @@
 import AVKit
 import XCTest
 
+extension XCUIApplication {
+    /// 設定の末尾は、画面の高さによってはスクロールするまで生成されない。
+    @MainActor
+    func revealLogoutButton() -> XCUIElement {
+        let logout = buttons["logout"]
+        for _ in 0..<5 {
+            if logout.exists && logout.isHittable { break }
+            swipeUp()
+        }
+        return logout
+    }
+}
+
 final class ZooUITests: XCTestCase {
     @MainActor
     func testPDFAttachmentPreview() {
@@ -547,7 +560,10 @@ final class ZooUITests: XCTestCase {
         people.typeText("さくら")
         XCTAssertTrue(aoi.waitForNonExistence(timeout: 5))
         sakura.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(sakura.isSelected)
         app.buttons["clear-people-search"].tap()
+        people.tap()
         people.typeText("あおい")
         XCTAssertTrue(aoi.waitForExistence(timeout: 5))
         XCTAssertTrue(sakura.exists)
@@ -563,8 +579,9 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "ダーク表示のプロフィール")
         app.buttons["workspace-settings"].tap()
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["logout"].exists)
+        XCTAssertTrue(app.buttons["マイクをテスト"].waitForExistence(timeout: 5))
         capture(app, name: "既存の表示を維持した設定画面")
+        XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     @MainActor
@@ -653,6 +670,7 @@ final class ZooUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ここから未読"].waitForExistence(timeout: 10))
         app.buttons["channel-details"].tap()
         XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+        if !app.staticTexts["@sakura"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["@sakura"].waitForExistence(timeout: 5))
         capture(app, name: "チャンネル詳細とメンバー")
         app.buttons["閉じる"].tap()
@@ -663,6 +681,7 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "メンション入力候補")
         app.buttons["mention-sakura"].tap()
         XCTAssertEqual(field.value as? String, "@sakura ")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         field.typeText("確認をお願いします")
         app.buttons["send-message"].tap()
         XCTAssertTrue(app.staticTexts["@sakura 確認をお願いします"].waitForExistence(timeout: 5))
@@ -1062,6 +1081,58 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "スタンプを挿入した入力欄")
         app.buttons["send-message"].tap()
         XCTAssertTrue(app.staticTexts["@sakura ありがとう 🎉"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOutsideTapDismissesKeyboardAndKeepsDraft() {
+        let app = launchWorkspace()
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let field = composer(app)
+        let keyboard = app.keyboards.firstMatch
+        let latest = app.staticTexts["SwiftUI で、いつもの会話がもっと身近に。"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("下書き")
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let format = app.buttons["composer-format-toggle"]
+        format.tap()
+        XCTAssertTrue(keyboard.exists)
+        format.tap()
+        XCTAssertTrue(keyboard.exists)
+
+        latest.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "下書き")
+
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let reaction = app.buttons["reaction-22222222-2222-4222-8222-222222222222-👍"]
+        // 物理キーボードで入力中も、補助バーや画面外のキーボードが検出されることがある。
+        let frame = keyboard.frame
+        let softwareKeyboardVisible = frame.height >= 88 && !frame.intersection(app.frame).isEmpty
+        reaction.tap()
+        XCTAssertEqual(reaction.value as? String, "2人、自分も付けています")
+        XCTAssertEqual(field.value as? String, "下書き")
+        if softwareKeyboardVisible {
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        } else {
+            app.typeText("追記")
+            XCTAssertTrue((field.value as? String)?.contains("追記") == true)
+        }
+    }
+
+    @MainActor
+    func testOutsideTapKeepsSearchText() {
+        let app = launchWorkspace()
+        app.buttons["search-conversation"].tap()
+        let search = app.textFields["conversation-search-input"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("一般")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.firstMatch.staticTexts["チャンネル"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "一般")
     }
 
     @MainActor
@@ -1860,15 +1931,19 @@ final class ZooUITests: XCTestCase {
     func testHistoryRemainsScrollableAfterKeyboardDismissal() {
         let app = launchWorkspace(longHistory: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        // 未読の先頭から最新の投稿に移動し、過去の履歴へドラッグできる位置で入力を始める。
+        let jump = app.buttons["scroll-to-latest"]
+        XCTAssertTrue(jump.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        jump.tap()
         let latest = app.staticTexts["履歴 60"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 10))
+        XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))
         composer(app).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         assertLatestAboveComposer(latest, in: app)
         let list = app.scrollViews["message-list"]
-        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
-        // 端末サイズによらずキーボードを閉じられるよう、十分な移動量を確保する。
-        let distance = min(app.keyboards.firstMatch.frame.height + 300, app.frame.maxY - start.screenPoint.y - 20)
+        // 一覧はステータスバーの下まで広がるため、表示中の投稿から画面下端まで引く。
+        let start = latest.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let distance = app.frame.maxY - start.screenPoint.y - 20
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -2022,8 +2097,7 @@ final class ZooUITests: XCTestCase {
         selectTab("プロフィール", in: app)
         capture(app, name: "プロフィールの外部リンク")
         app.buttons["workspace-settings"].tap()
-        let logout = app.buttons["logout"]
-        if !logout.isHittable { app.swipeUp() }
+        let logout = app.revealLogoutButton()
         XCTAssertTrue(logout.wait(for: \.isHittable, toEqual: true, timeout: 5))
         capture(app, name: "設定の外部リンク")
         let sourceFrame = logout.frame
@@ -2114,7 +2188,8 @@ final class ZooUITests: XCTestCase {
         XCTAssertLessThanOrEqual(latest.frame.maxY, input.frame.minY)
         app.buttons["send-reply"].tap()
         XCTAssertTrue(app.staticTexts[content].wait(for: \.isHittable, toEqual: true, timeout: 5))
-        app.buttons["dismiss-composer-keyboard"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.staticTexts[content].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(parent.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let incoming = app.staticTexts["別の端末からの返信\n追加の確認事項です。\n返信が増えても\n最新の内容を\n入力欄の上に\n表示します。"]

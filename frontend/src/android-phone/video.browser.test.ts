@@ -3,6 +3,14 @@ import { AudioCallMedia } from "../lib/call/audio-media";
 import { probeMeshVideo, unpackSdp } from "../lib/call/rtc-video";
 import { AndroidVideo, parseVideoLabels } from "./video";
 
+it("全員への停止と一部への停止で別の文言を使い、古いアプリでは従来の文言を残す", () => {
+  expect(parseVideoLabels({ quality_paused: "一部", quality_paused_all: "全員" })).toMatchObject({
+    qualityPaused: "一部",
+    qualityPausedAll: "全員",
+  });
+  expect(parseVideoLabels({ quality_paused: "停止" }).qualityPausedAll).toBe("停止");
+});
+
 function canvasTrack() {
   const canvas = document.createElement("canvas");
   canvas.width = 160;

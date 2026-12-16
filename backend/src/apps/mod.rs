@@ -423,6 +423,26 @@ pub async fn audit(
     .await?;
     Ok(())
 }
+/// 対象の利用者がいる監査履歴（コラボレーターの追加・削除）。
+pub async fn audit_target(
+    tx: &mut toasty::Transaction<'_>,
+    app: &str,
+    actor: &str,
+    action: &str,
+    target: &str,
+) -> Result<(), AppError> {
+    toasty::sql::statement(
+        "INSERT INTO app_audit_log(id,app_id,actor_id,action,target_user_id) VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(app)
+    .bind(actor)
+    .bind(action)
+    .bind(target)
+    .exec(tx)
+    .await?;
+    Ok(())
+}
 /// 操作する利用者が人間で、停止されていないか（Bot は 403、停止は受け付けの [`events::active_user_tx`] と同じ 403）。
 /// 管理の要求では受け付けの後にも呼び、設定の変更などはコミットの前にもう一度呼ぶ（ロックを待つ間の停止を拒否する）。
 pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result<(), AppError> {
@@ -508,21 +528,79 @@ pub async fn can_view(
     require_manager(tx, state, actor, &app).await?;
     Ok(app)
 }
+/// 呼び出した利用者の、その App に対する役割。権限判定（`owner_id` の比較を含む）はここに集約し、
+/// 一覧・詳細・各 API・メトリクスで同じ結果になるようにする。一覧の SQL は [`ROLE_SQL`] で同じ順に判定する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppRole {
+    Owner,
+    Admin,
+    Collaborator,
+}
+impl AppRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Admin => "admin",
+            Self::Collaborator => "collaborator",
+        }
+    }
+    /// `can_manage` が `app["role"]` に入れた値から戻す（管理者でないときは到達しない）。
+    pub fn from_str_value(value: &Value) -> Self {
+        match value.as_str() {
+            Some("owner") => Self::Owner,
+            Some("admin") => Self::Admin,
+            _ => Self::Collaborator,
+        }
+    }
+    /// App の削除と、コラボレーターの追加・削除は、開発者と管理者だけができる。
+    /// コラボレーターができるのは設定・トークン・配信・履歴など、日々の管理まで。
+    pub fn can_administer(self) -> bool {
+        self != Self::Collaborator
+    }
+}
+/// [`AppRole`] を一覧の SQL で求める式（`apps` の別名 `a`、`$1`=利用者、`$2`=管理者か）。NULL は役割なし。
+pub const ROLE_SQL: &str = "CASE WHEN a.owner_id=$1 THEN 'owner' WHEN $2::boolean THEN 'admin' WHEN EXISTS(SELECT 1 FROM app_collaborators c WHERE c.app_id=a.id AND c.user_id=$1) THEN 'collaborator' END";
+pub async fn app_role(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    app: &Value,
+) -> Result<Option<AppRole>, AppError> {
+    if app["owner_id"] == actor.id {
+        return Ok(Some(AppRole::Owner));
+    }
+    if crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled).await? {
+        return Ok(Some(AppRole::Admin));
+    }
+    let id = app["id"].as_str().unwrap_or_default();
+    let found = query(
+        tx,
+        "SELECT '{}'::text FROM app_collaborators WHERE app_id=$1 AND user_id=$2",
+        &[id, actor.id.as_str()],
+    )
+    .await?;
+    Ok((!found.is_empty()).then_some(AppRole::Collaborator))
+}
+/// App を管理できるか（開発者・管理者・コラボレーター）。
+pub async fn is_manager(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    app: &Value,
+) -> Result<bool, AppError> {
+    Ok(app_role(tx, state, actor, app).await?.is_some())
+}
 async fn require_manager(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
     actor: &AuthUser,
     app: &Value,
-) -> Result<(), AppError> {
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
-            .await?
-    {
-        return Err(AppError::Forbidden(
-            "Only the developer or an administrator can manage this app".into(),
-        ));
-    }
-    Ok(())
+) -> Result<AppRole, AppError> {
+    app_role(tx, state, actor, app).await?.ok_or_else(|| {
+        AppError::Forbidden(
+            "Only the developer, an administrator or a collaborator can manage this app".into(),
+        )
+    })
 }
 pub async fn can_manage(
     tx: &mut toasty::Transaction<'_>,
@@ -531,13 +609,14 @@ pub async fn can_manage(
     id: &str,
 ) -> Result<Value, AppError> {
     human(tx, actor).await?;
-    let app = one(
+    let mut app = one(
         tx,
         "SELECT row_to_json(a)::text FROM apps a WHERE id=$1 FOR NO KEY UPDATE",
         &[id],
     )
     .await?;
-    require_manager(tx, state, actor, &app).await?;
+    let role = require_manager(tx, state, actor, &app).await?;
+    app["role"] = Value::from(role.as_str());
     let _ = query(
         tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1 FOR NO KEY UPDATE",

@@ -90,6 +90,8 @@ export function CreateDmDialog({
   }));
   const resolvedIndex = candidates.length === 0 ? -1 : Math.min(activeIndex, candidates.length - 1);
   const activeCandidate = resolvedIndex >= 0 ? candidates[resolvedIndex] : undefined;
+  // 自分（メモ用の DM）を選んだら、ほかの人は足せない。検索を止めて、理由を伝える。
+  const selfSelected = currentUserId !== null && selectedIds.includes(currentUserId);
   const inputBusy = submitting || currentUserLoading || createdChannelId !== null;
   const canSubmit = createdChannelId
     ? !submitting && currentUserId !== null
@@ -258,7 +260,7 @@ export function CreateDmDialog({
               autoComplete="off"
               spellCheck={false}
               autoFocus
-              disabled={inputBusy}
+              disabled={inputBusy || selfSelected}
             />
             {query ? (
               <Button
@@ -285,14 +287,15 @@ export function CreateDmDialog({
               <span role="status" aria-live="polite" className="text-xs tabular-nums">
                 {t("dms.selectedCount", {
                   count: selectedIds.length,
-                  max: DM_MAX_TARGETS,
+                  max: selfSelected ? 1 : DM_MAX_TARGETS,
                 })}
               </span>
             </div>
             {selectedUsers.length > 0 ? (
               <ul className="flex flex-wrap gap-1.5" aria-label={t("dms.selected")}>
                 {selectedUsers.map(({ id, user }) => {
-                  const label = user ? userLabel(user) : id;
+                  const base = user ? userLabel(user) : id;
+                  const label = id === currentUserId ? t("dms.selfName", { name: base }) : base;
                   return (
                     <li key={id}>
                       <button
@@ -317,9 +320,11 @@ export function CreateDmDialog({
             ) : (
               <p className="text-xs text-muted-foreground">{t("dms.selectHelp")}</p>
             )}
-            <p className="text-xs text-muted-foreground">
-              {t("dms.memberLimit", { max: DM_MAX_MEMBERS })}
-            </p>
+            {selfSelected ? null : (
+              <p className="text-xs text-muted-foreground">
+                {t("dms.memberLimit", { max: DM_MAX_MEMBERS })}
+              </p>
+            )}
             {limitReached ? (
               <p role="status" className="text-xs text-destructive">
                 {t("dms.limitReached")}
@@ -342,13 +347,20 @@ export function CreateDmDialog({
               </p>
             ) : candidates.length === 0 ? (
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-muted-foreground">
-                {query.trim() ? t("dms.noResults") : t("dms.candidatesEmpty")}
+                {selfSelected
+                  ? t("dms.selfOnlyHelp")
+                  : query.trim()
+                    ? t("dms.noResults")
+                    : t("dms.candidatesEmpty")}
               </p>
             ) : (
               <ScrollArea className="h-full">
                 <ul id={listId} role="listbox" aria-label={t("dms.candidates")} className="pr-2">
                   {candidates.map((user, index) => {
-                    const label = userLabel(user);
+                    const label =
+                      user.id === currentUserId
+                        ? t("dms.selfName", { name: userLabel(user) })
+                        : userLabel(user);
                     const active = index === resolvedIndex;
                     return (
                       <li
@@ -366,7 +378,7 @@ export function CreateDmDialog({
                       >
                         <AppAvatar label={label} src={user?.avatar_url} size="sm" aria-hidden />
                         <span className="min-w-0 flex-1 truncate">{label}</span>
-                        {label !== user.user_name ? (
+                        {userLabel(user) !== user.user_name ? (
                           <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">
                             @{user.user_name}
                           </span>

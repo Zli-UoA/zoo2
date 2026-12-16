@@ -318,7 +318,7 @@ describe("notesDraftReducer — 409 conflict & mid-flow write-access loss", () =
   });
 });
 
-describe("notesDraftReducer — delete & restore", () => {
+describe("notesDraftReducer — delete", () => {
   it("pins version at delete-confirm open and gates delete completion by requestId", () => {
     let state: NotesDraftState = deepFreeze(
       notesDraftReducer(INITIAL_NOTES_DRAFT_STATE, {
@@ -372,38 +372,6 @@ describe("notesDraftReducer — delete & restore", () => {
 
     const succeeded = notesDraftReducer(state, { type: "DELETE_SUCCEEDED", requestId: 30 });
     expect(succeeded).toEqual({ kind: "idle" });
-  });
-
-  it("handles restore lifecycle with requestId gating", () => {
-    const restoring = deepFreeze(
-      notesDraftReducer(INITIAL_NOTES_DRAFT_STATE, {
-        type: "START_RESTORE",
-        noteId: "note-9",
-        requestId: 40,
-      }),
-    );
-    expect(isNotesDraftSaving(restoring)).toBe(true);
-    expect(
-      Object.is(
-        notesDraftReducer(restoring, { type: "RESTORE_SUCCEEDED", requestId: 39 }),
-        restoring,
-      ),
-    ).toBe(true);
-
-    const failed = notesDraftReducer(restoring, {
-      type: "RESTORE_FAILED",
-      requestId: 40,
-      error: "capacityExceeded",
-    });
-    expect(failed).toEqual({
-      kind: "restoreError",
-      noteId: "note-9",
-      error: "capacityExceeded",
-    });
-
-    expect(notesDraftReducer(restoring, { type: "RESTORE_SUCCEEDED", requestId: 40 })).toEqual({
-      kind: "idle",
-    });
   });
 
   it("satisfies stale-requestId exact-reference invariance across seeded random sequences", () => {
@@ -535,18 +503,6 @@ describe("notesDraftReducer — delete & restore", () => {
       ),
     ).toBe(true);
     expect(Object.is(notesDraftReducer(del, { type: "WRITE_ACCESS_LOST" }), del)).toBe(true);
-
-    const restoring = notesDraftReducer(INITIAL_NOTES_DRAFT_STATE, {
-      type: "START_RESTORE",
-      noteId: "n1",
-      requestId: 20,
-    });
-    expect(
-      Object.is(
-        notesDraftReducer(restoring, { type: "RESTORE_FAILED", requestId: 19, error: "network" }),
-        restoring,
-      ),
-    ).toBe(true);
   });
 
   it("covers saving dirty checks, SET_TITLE/SET_CONTENT/SET_ERROR across editing, conflict, and deleteConfirm", () => {

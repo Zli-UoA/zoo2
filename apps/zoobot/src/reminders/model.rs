@@ -18,6 +18,8 @@ pub enum Target {
     Me,
     /// コマンドを実行したチャンネル。
     Here,
+    /// 名前で指したチャンネル（`#name`。`#` は含まない）。実行したチャンネルと同じ名前なら `Here` と同じ。
+    Channel(String),
     /// 同じチャンネルのメンバー（`@user_name`）。
     User(String),
 }

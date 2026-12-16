@@ -64,6 +64,7 @@ struct CallStatsSummary: Sendable, Equatable {
     var rttMs: Double?
     /// 受信パケットロス率 (0-1)
     var lossRatio: Double?
+    var outboundLossRatio: Double? = nil
     /// 受信ジッタ (ms)
     var jitterMs: Double?
     var inboundKbps: Double?
@@ -82,10 +83,8 @@ struct CallStatsSummary: Sendable, Equatable {
     static func summarize(_ report: [String: CallStatsEntry], at: TimeInterval,
                           previous: CallStatsSample?) -> CallStatsSummary {
         // 使用中の候補ペアだけを集計する（成功済みでも未使用のペアは対象外）。
-        var selectedPairID: String?
-        for entry in report.values where entry.type == "transport" {
-            if let id = entry.values["selectedCandidatePairId"] as? String { selectedPairID = id }
-        }
+        let selectedPairID = CallLinkSample.read(report, at: at * 1000).pathId
+        var sentLoss: Double?
         var pairRtt: Double?
         var remoteInboundRtt: Double?
         var candidateType: String?
@@ -98,9 +97,7 @@ struct CallStatsSummary: Sendable, Equatable {
             let values = entry.values
             switch entry.type {
             case "candidate-pair":
-                let isSelected = selectedPairID.map { $0 == id }
-                    ?? (flag(values["selected"]) || flag(values["nominated"]))
-                guard isSelected else { continue }
+                guard selectedPairID == id else { continue }
                 if let rtt = number(values["currentRoundTripTime"]) { pairRtt = rtt * 1000 }
                 let local = (values["localCandidateId"] as? String).flatMap { report[$0] }
                 let remote = (values["remoteCandidateId"] as? String).flatMap { report[$0] }
@@ -115,13 +112,14 @@ struct CallStatsSummary: Sendable, Equatable {
             case "outbound-rtp" where values["kind"] as? String == "audio":
                 bytesSent += bytes(values["bytesSent"])
             case "remote-inbound-rtp":
+                if values["kind"] as? String == "audio" { sentLoss = number(values["fractionLost"]) }
                 if remoteInboundRtt == nil, let rtt = number(values["roundTripTime"]) { remoteInboundRtt = rtt * 1000 }
             default: break
             }
         }
         let sample = CallStatsSample(at: at, bytesReceived: bytesReceived, bytesSent: bytesSent)
         return CallStatsSummary(
-            rttMs: pairRtt ?? remoteInboundRtt, lossRatio: lossRatio, jitterMs: jitterMs,
+            rttMs: pairRtt ?? remoteInboundRtt, lossRatio: lossRatio, outboundLossRatio: sentLoss, jitterMs: jitterMs,
             inboundKbps: previous.flatMap { kbps(from: $0.bytesReceived, to: bytesReceived, seconds: at - $0.at) },
             outboundKbps: previous.flatMap { kbps(from: $0.bytesSent, to: bytesSent, seconds: at - $0.at) },
             candidateType: candidateType, sample: sample)
@@ -144,11 +142,6 @@ struct CallStatsSummary: Sendable, Equatable {
         if let value = value as? UInt64 { return value }
         if let value = value as? Int, value > 0 { return UInt64(value) }
         return 0
-    }
-
-    private static func flag(_ value: Any?) -> Bool {
-        if let value = value as? NSNumber { return value.boolValue }
-        return value as? Bool ?? false
     }
 }
 

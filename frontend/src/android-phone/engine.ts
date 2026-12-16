@@ -384,6 +384,11 @@ window.ZooPhone = {
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();
+      } else if (method === "video.quality") {
+        const mode = value.mode;
+        if (!video || sfuMode || (mode !== "auto" && mode !== "save" && mode !== "voice"))
+          throw new Error("Invalid video mode");
+        await video.setQuality(mode);
       } else if (method === "video.camera") {
         const on = value.on === true;
         if (on && (sfuMode || !media)) throw new Error("Video unavailable");
