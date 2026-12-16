@@ -92,6 +92,8 @@ try {
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
+    // 固定データの日時（2026年1月2日）と同じ年に固定する。撮影日で年の表示が変わらないようにする（タイマーは止めない）。
+    await page.clock.setFixedTime(new Date("2026-01-03T00:00:00+09:00"));
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     try {
