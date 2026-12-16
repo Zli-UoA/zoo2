@@ -1,0 +1,112 @@
+(() => {
+  "use strict";
+  for (const name of [
+    "RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
+    "WebSocket", "WebTransport", "Worker", "SharedWorker", "open",
+  ]) {
+    Object.defineProperty(window, name, { value: undefined, configurable: false });
+  }
+
+  if (window !== window.top) return;
+  const android = window.LimeNative;
+  const ios = window.webkit?.messageHandlers?.lime;
+  const listeners = new Map();
+  const pending = new Map();
+  const token = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, "0")).join("");
+  let sequence = 0;
+  let appearance = {};
+  const current = () => ({
+    page: location.pathname.slice(1),
+    query: Object.fromEntries(new URLSearchParams(location.search)),
+  });
+  const emit = (type, value) => {
+    for (const handler of listeners.get(type) ?? []) handler(value);
+  };
+  Object.defineProperty(window, "limeReceive", {
+    value(message) {
+      if (message.type === "reply") {
+        if (message.token !== token) return;
+        const call = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) call?.reject(new Error(message.error));
+        else call?.resolve(message.result);
+      } else if (message.type === "appearance") {
+        appearance = { theme: message.theme, language: message.language };
+        if (document.documentElement) document.documentElement.dataset.theme = appearance.theme;
+        emit("appearance", appearance);
+      } else if (message.type === "visibility") {
+        emit(message.visible ? "show" : "hide", current());
+      }
+    },
+  });
+
+  function send(message) {
+    const raw = JSON.stringify(message);
+    if (android) android.postMessage(raw);
+    else return ios.postMessage(raw);
+  }
+  function invoke(method, args = {}) {
+    if (pending.size >= 16) return Promise.reject(new Error("LIME_BUSY"));
+    const id = ++sequence;
+    if (ios) {
+      return send({ type: "call", method, args, id, token }).then((raw) => JSON.parse(raw));
+    }
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      try { send({ type: "call", method, args, id, token }); }
+      catch (error) { pending.delete(id); reject(error); }
+    });
+  }
+  function navigate(url, replace) {
+    const target = new URL(url, location.href);
+    if (target.protocol !== location.protocol || target.host !== location.host) {
+      throw new Error("LIME_INVALID_ROUTE");
+    }
+    if (replace) location.replace(target.href);
+    else location.assign(target.href);
+    return true;
+  }
+
+  const lime = {
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      const callbacks = listeners.get(event);
+      callbacks.add(handler);
+      return () => callbacks.delete(handler);
+    },
+    getLaunchOptions: async () => current(),
+    navigateTo: async ({ url }) => navigate(url, false),
+    redirectTo: async ({ url }) => navigate(url, true),
+    reLaunch: async ({ url }) => navigate(url, true),
+    switchTab: async ({ url }) => navigate(url, true),
+    navigateBack: async ({ delta = 1 } = {}) => {
+      if (!Number.isInteger(delta) || delta < 1 || delta > 20) throw new Error("LIME_INVALID_ROUTE");
+      history.go(-delta);
+      return true;
+    },
+    async getSystemInfo() {
+      return {
+        ...(await invoke("getSystemInfo")), ...appearance,
+        width: innerWidth, height: innerHeight, screenWidth: screen.width, screenHeight: screen.height,
+        pixelRatio: devicePixelRatio,
+      };
+    },
+  };
+  for (const method of [
+    "authorize", "getSetting", "setStorage", "getStorage", "removeStorage", "clearStorage",
+    "getStorageInfo", "showModal", "showActionSheet", "showToast", "showLoading", "hideLoading",
+    "stopPullDownRefresh", "setNavigationBarTitle", "setNavigationBarColor", "request", "uploadFile",
+    "downloadFile", "connectSocket", "login", "getUserProfile", "share", "notify", "requestPayment",
+    "setClipboardData", "getClipboardData", "chooseImage", "previewImage", "scanCode", "vibrateShort",
+    "getLocation",
+  ]) {
+    lime[method] = (args) => invoke(method, args);
+  }
+  Object.defineProperty(window, "lime", { value: Object.freeze(lime) });
+  addEventListener("DOMContentLoaded", () => {
+    const sent = send({ type: "ready" });
+    sent?.catch(() => {});
+    emit("launch", current());
+  }, { once: true });
+  addEventListener("popstate", () => emit("page", current()));
+})();
