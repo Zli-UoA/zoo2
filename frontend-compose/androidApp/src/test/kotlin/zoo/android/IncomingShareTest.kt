@@ -141,18 +141,18 @@ class IncomingShareTest {
         assertEquals(true, dms(listOf(encrypted), true).single().encrypted)
     }
 
-    @Test fun detectsExistingPlainOneToOneAndSelfDmBeforeEncrypting() {
+    @Test fun detectsExistingEncryptedOneToOneAndSelfDmLocally() {
         val plainBob = obj("id" to "d1", "channel_name" to "dm:bob:me", "is_dm" to true, "encrypted" to false)
         val encBob = obj("id" to "d2", "channel_name" to "edm:bob:me", "is_dm" to true, "encrypted" to true)
-        val plainSelf = obj("id" to "d3", "channel_name" to "dm:me:me", "is_dm" to true, "encrypted" to false)
-        val deletedPlain = obj("id" to "d4", "channel_name" to "dm:carol:me", "is_dm" to true, "encrypted" to false, "deleted_at" to "2026-12-01")
-        assertTrue(hasExistingPlainOneToOneDm(listOf(plainBob), "me", "bob"))
-        assertTrue(hasExistingPlainOneToOneDm(listOf(plainBob), "bob", "me"))
-        assertFalse(hasExistingPlainOneToOneDm(listOf(plainBob, encBob), "me", "bob"))
-        assertFalse(hasExistingPlainOneToOneDm(listOf(encBob), "me", "bob"))
-        assertTrue(hasExistingPlainOneToOneDm(listOf(plainSelf), "me", "me"))
-        assertFalse(hasExistingPlainOneToOneDm(listOf(deletedPlain), "me", "carol"))
-        assertFalse(hasExistingPlainOneToOneDm(emptyList(), "me", "bob"))
+        val encSelf = obj("id" to "d3", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
+        val deletedEnc = obj("id" to "d4", "channel_name" to "edm:carol:me", "is_dm" to true, "encrypted" to true, "deleted_at" to "2026-12-01")
+        assertFalse(hasExistingEncryptedOneToOneDm(emptyList(), "me", "bob"))
+        assertFalse(hasExistingEncryptedOneToOneDm(listOf(plainBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "bob", "me"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(plainBob, encBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encSelf), "me", "me"))
+        assertFalse(hasExistingEncryptedOneToOneDm(listOf(deletedEnc), "me", "carol"))
     }
 
     @Config(sdk = [26])

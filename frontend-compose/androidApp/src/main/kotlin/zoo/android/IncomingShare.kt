@@ -158,21 +158,16 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
         members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId }
 
 /**
- * 指定した相手（自分自身を含む）との既存の平文 1 対 1 DM があり、暗号化 DM がまだないか。
- * 新規 DM 画面で暗号化を選んだとき、既存 DM の暗号化切替を確認する判定に使う。
+ * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
+ * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できる場合だけ確認を省略する。
  */
-internal fun hasExistingPlainOneToOneDm(channels: List<Row>, userId: String, targetId: String): Boolean {
+internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String, targetId: String): Boolean {
     val (a, b) = if (userId < targetId) userId to targetId else targetId to userId
-    val plainName = "dm:$a:$b"
     val encName = "edm:$a:$b"
-    var hasPlain = false
-    for (channel in channels) {
-        if (!channel.flag("is_dm") || channel.present("deleted_at")) continue
-        val name = channel.text("channel_name")
-        if (name == encName || (name == plainName && channel.flag("encrypted"))) return false
-        if (name == plainName && !channel.flag("encrypted")) hasPlain = true
+    return channels.any { channel ->
+        channel.flag("is_dm") && !channel.present("deleted_at") &&
+            channel.flag("encrypted") && channel.text("channel_name") == encName
     }
-    return hasPlain
 }
 
 @Composable

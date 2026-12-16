@@ -1960,8 +1960,9 @@ internal class ConnectedScreenState(
                 }
                 action.id == "profile-follow" -> toggleProfileFollow()
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
+                    val knownChannels = app.repo.channels.rows.value + pendingDms.values
                     if (encryptedDm && dmTargets.size == 1 &&
-                        hasExistingPlainOneToOneDm(app.repo.channels.rows.value, app.config.userId, dmTargets.single())) {
+                        !hasExistingEncryptedOneToOneDm(knownChannels, app.config.userId, dmTargets.single())) {
                         confirmingEncryptDm = dmTargets
                     } else {
                         request {

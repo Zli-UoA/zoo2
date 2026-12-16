@@ -10,6 +10,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -1583,7 +1585,11 @@ internal fun EncryptDmConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text("$description\n\n${points.joinToString("\n") { "• $it" }}") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("$description\n\n${points.joinToString("\n") { "• $it" }}")
+            }
+        },
         confirmButton = { DialogAction(confirmLabel, UiIcon.Lock, enabled = !busy, click = onConfirm) },
         dismissButton = { DialogAction(cancelLabel, UiIcon.Close, enabled = !busy, click = onDismiss) },
     )
