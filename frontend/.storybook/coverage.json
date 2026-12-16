@@ -526,6 +526,8 @@
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
+        "ZooBotMessage",
+        "ZooBotMessageDark",
         "McpAttribution",
         "McpAttributionDark",
         "CopyOriginalMenu",

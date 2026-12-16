@@ -400,6 +400,35 @@ export const AppMessage: Story = {
   },
 };
 
+// zoobot（標準 App）のアイコンは同梱アセット（/icons/icon-192.png）。ライト・ダークとも同じ不透明な画像で見える。
+export const ZooBotMessage: Story = {
+  decorators: AppMessage.decorators,
+  play: playForImplementation(async ({ canvasElement }) => {
+    const avatar = canvasElement.querySelector<HTMLElement>("[data-zoo-avatar-src]");
+    await expect(avatar?.dataset.zooAvatarSrc).toBe("/icons/icon-192.png");
+  }),
+  parameters: { a11y: { test: "error" } },
+  args: {
+    item: {
+      ...item,
+      message: {
+        ...item.message,
+        is_bot: true,
+        app_id: "7a6f6f62-6f74-4a00-8000-000000000001",
+        display_name: "Zoo Bot",
+        user_name: "zoobot",
+        avatar_url: "/icons/icon-192.png",
+        content: "リマインダーを登録しました。",
+      },
+    },
+  },
+};
+
+export const ZooBotMessageDark: Story = {
+  ...ZooBotMessage,
+  globals: { theme: "dark" },
+};
+
 export const CopyOriginalMenu: Story = {
   parameters: { a11y: { test: "error" } },
   args: {
