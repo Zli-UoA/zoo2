@@ -290,12 +290,15 @@ internal class ConnectedScreenState(
 
     /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
     private suspend fun openDm(selection: DmSelection) {
+        // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
+        val startedAt = app.env.path
         clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
         val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
             // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
             it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
             pendingDms[selection] = it
         }
+        if (app.env.path != startedAt) return
         overlay = null
         platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
     }

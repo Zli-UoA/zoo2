@@ -124,7 +124,7 @@ internal fun channelSections(
         val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
         val selfDm = direct && (channelName == "dm:$userId:$userId" || channelName == "edm:$userId:$userId")
         val title = when {
-            selfDm -> translate("dms.selfName").replace("{{name}}", userName ?: translate("dms.selfNotes"))
+            selfDm -> userName?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes")
             groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
                 .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
                 .joinToString(", ").ifBlank { translate("dms.untitled") }
