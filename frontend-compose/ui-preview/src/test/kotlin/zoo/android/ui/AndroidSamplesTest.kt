@@ -2408,6 +2408,30 @@ class AndroidSamplesTest {
         capture("dm-call-connection-dark", bottomDialog = true)
     }
 
+    // WebView が描く映像は固定フレームに置き換え、実際の全画面ダイアログを撮る。
+    @Test
+    @Config(qualifiers = "ja-rJP-w760dp-h360dp-land-xhdpi")
+    fun captureFullscreenVideoCall() {
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, videoFullscreen = true, video = {
+                    Column(Modifier.fillMaxSize().background(Color(0xff213753)).padding(32.dp)) {
+                        Text("週次ミーティング", color = Color.White, fontSize = 24.sp)
+                        Text("今週の進捗", color = Color.White, fontSize = 16.sp)
+                        listOf(0.8f, 0.6f, 0.9f).forEach { progress ->
+                            Spacer(Modifier.height(16.dp))
+                            Box(Modifier.fillMaxWidth(progress).height(24.dp).background(Color(0xff82c8ff)))
+                        }
+                    }
+                }),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+            )
+        }
+        ui.onNodeWithTag("call-video-fullscreen").assertIsDisplayed()
+        ui.onNodeWithText("週次ミーティング").assertIsDisplayed()
+        capture("call-video-fullscreen-landscape", withSheet = true)
+    }
+
     @Test
     fun connectionSheetShowsSfuFirstAndOmitsUnmeasuredPeers() {
         val sfu = CallPeerStats("connected", "connected", "srflx", 48.0, .0, 4.0, 64.0, 30.0)
