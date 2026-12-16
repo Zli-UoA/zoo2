@@ -53,6 +53,23 @@ class ZapWebBundleTest {
     }
 
     @Test
+    fun separateWebOriginUsesTheBrowserGuideWithoutRelaxingApiOriginChecks() {
+        val app = "96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        val apiOrigin = Uri.parse("https://api.zoo.test")
+        val webOrigin = Uri.parse("https://web.zoo.test")
+        val guide = Uri.parse("https://web.zoo.test:443/zap/$app?page=probe.html%3Fa%3D1&preview=$app")
+        val wrapped = Uri.parse("zoo2-zap://open?url=${Uri.encode(guide.toString())}")
+        assertNull(ZapLaunchLink.parse(guide, apiOrigin))
+        assertNull(ZapLaunchLink.parse(wrapped, apiOrigin))
+        assertEquals(guide, ZapLaunchLink.webGuide(guide, webOrigin))
+        assertNull(ZapLaunchLink.webGuide(wrapped, webOrigin))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://web.zoo.test:8443/zap/$app"), webOrigin))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://untrusted.zoo.test/zap/$app"), webOrigin))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://user@web.zoo.test/zap/$app"), webOrigin))
+        assertNull(ZapLaunchLink.webGuide(Uri.parse("https://web.zoo.test/channels/$app"), webOrigin))
+    }
+
+    @Test
     fun changingAnAssetWithoutUpdatingTheDigestRejectsTheWholeBundle() {
         assertNull(ZapWebBundle.parse(bundle(css = "aDF7Y29sb3I6d2hpdGV9")))
         assertNull(ZapWebBundle.parse(bundle(api = 1)))

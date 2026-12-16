@@ -1,6 +1,8 @@
 package zoo.android
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.Network
 import android.os.Bundle
@@ -60,6 +62,25 @@ class MainActivity : ComponentActivity() {
     private var notificationSettingsVersion by mutableIntStateOf(0)
     private var shared by mutableStateOf<IncomingShare?>(null)
     private var notificationIntent by mutableStateOf<Intent?>(null)
+
+    private fun openZapWebGuide(url: Uri): Boolean {
+        // Resolve a generic browser first. An implicit intent for this specific
+        // URL would hit Zoo's own App Link again.
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val browsers = packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo.packageName }.distinct().filterNot { it == packageName }
+        val preferred = probe.resolveActivity(packageManager)?.packageName?.takeIf { it in browsers }
+        val ordered = if (preferred == null) browsers else listOf(preferred) + (browsers - preferred)
+        return ordered.any { browser ->
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            }
+        }
+    }
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             notificationSettingsVersion++
@@ -372,10 +393,19 @@ class MainActivity : ComponentActivity() {
             if (current != null) {
                 notificationIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
-                        val workspace = android.net.Uri.parse(current.session.config.apiBaseUrl)
+                        val workspace = Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
                             zapLaunch = launch
+                            return@let
+                        }
+                        val guide = intent.data?.let {
+                            ZapLaunchLink.webGuide(it, Uri.parse("https://${works.zli.zoo.BuildConfig.REAUTH_HOST}"))
+                        }
+                        if (guide != null) {
+                            if (!openZapWebGuide(guide)) {
+                                current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
+                            }
                             return@let
                         }
                     }

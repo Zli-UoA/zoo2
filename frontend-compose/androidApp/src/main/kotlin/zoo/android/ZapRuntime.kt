@@ -121,9 +121,20 @@ internal data class ZapLaunchLink(val appId: String, val page: String?, val prev
             val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
                 Uri.parse(incoming.getQueryParameter("url") ?: return null)
             } else incoming
-            if (link.scheme != "https" || link.host != workspace.host ||
-                (if (link.port == -1) 443 else link.port) != (if (workspace.port == -1) 443 else workspace.port) ||
-                link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
+            if (!matchesOrigin(link, workspace)) return null
+            return parsePath(link)
+        }
+
+        fun webGuide(incoming: Uri, trustedWebOrigin: Uri): Uri? =
+            incoming.takeIf { matchesOrigin(it, trustedWebOrigin) && parsePath(it) != null }
+
+        private fun matchesOrigin(link: Uri, origin: Uri): Boolean =
+            link.scheme == "https" && origin.scheme == "https" &&
+                link.host?.equals(origin.host, ignoreCase = true) == true &&
+                (if (link.port == -1) 443 else link.port) == (if (origin.port == -1) 443 else origin.port)
+
+        private fun parsePath(link: Uri): ZapLaunchLink? {
+            if (link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
             val app = link.pathSegments[1]
             if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
             val preview = link.getQueryParameter("preview")
