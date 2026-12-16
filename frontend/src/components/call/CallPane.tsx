@@ -99,6 +99,9 @@ export function CallPane({
         key={key}
         {...tile}
         allowFullscreen={!inWindow}
+        // 大きく出しているタイルだけ拡大できる（一覧の小さいタイルと、通話バーの上の小さいステージでは出さない）
+        zoomable={isFocused}
+        zoomableInFullscreen
         activateLabel={isFocused ? t("call.unfocusTile") : t("call.focusTile", { name: label })}
         // 全画面の間は並べ方を固定しているので、押しても注目を変えない（変えると、全画面を
         // 抜けたときに、押した覚えのない並べ方に替わる）

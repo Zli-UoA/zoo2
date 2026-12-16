@@ -48,7 +48,9 @@
         "QualityReduced",
         "ReceivePaused",
         "LongNames",
-        "Collapse"
+        "Collapse",
+        "ZoomedScreenShare",
+        "ZoomedSelfCamera"
       ]
     },
     {
@@ -1364,8 +1366,12 @@
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰めを確認する。",
-      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰め、ZoomedScreenShare・ZoomedSelfCamera で拡大の操作（画面共有と鏡像の自分のカメラ）を確認する。拡大の計算は useZoomPan.test.ts、ボタン・スライダー・ダブルクリック・ホイール・全画面中の操作は VideoTile.browser.test.tsx で検証する。",
+      "checks": [
+        "src/components/chat/CallBar.browser.test.tsx",
+        "src/components/call/VideoTile.browser.test.tsx",
+        "src/components/call/useZoomPan.test.ts"
+      ]
     },
     {
       "file": "src/components/call/IncomingCallCard.tsx",
@@ -1846,6 +1852,13 @@
     {
       "file": "src/components/ui/control-panel.tsx",
       "story": "src/components/ui/control-panel.stories.tsx"
+    },
+    {
+      "file": "src/components/ui/slider.tsx",
+      "story": "src/components/call/CallStage.stories.tsx",
+      "composed": true,
+      "reason": "通話の映像タイルの倍率で使う 1 つの値のスライダー。Features/Calls/VideoStage の ZoomedScreenShare・ZoomedSelfCamera で表示を、VideoTile.browser.test.tsx でキーボード操作と値の読み上げを検証する。",
+      "checks": ["src/components/call/VideoTile.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/switch.tsx",
