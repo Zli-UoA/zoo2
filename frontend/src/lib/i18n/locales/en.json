@@ -978,6 +978,7 @@
     "selfName": "{{name}} (you)",
     "selfNotes": "Myself (notes)",
     "selfOpenError": "Could not open your notes DM. Try again.",
+    "selfOnlyHelp": "This is a private notes DM. It can't be combined with other people. Remove yourself to choose someone else.",
     "selfNotesHint": "A private space only you can see",
     "title": "Direct messages",
     "createTitle": "New direct message",

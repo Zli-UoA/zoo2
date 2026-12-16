@@ -978,6 +978,7 @@
     "selfName": "{{name}}（自己）",
     "selfNotes": "自己（備忘）",
     "selfOpenError": "開唔到同自己嘅私訊，請再試一次。",
+    "selfOnlyHelp": "呢個係淨係自己睇到嘅備忘私訊，唔可以同其他人一齊揀。想揀其他人，請先取消揀自己。",
     "selfNotesHint": "淨係你自己睇到嘅私訊",
     "title": "私訊",
     "createTitle": "新開私訊",

@@ -90,6 +90,8 @@ export function CreateDmDialog({
   }));
   const resolvedIndex = candidates.length === 0 ? -1 : Math.min(activeIndex, candidates.length - 1);
   const activeCandidate = resolvedIndex >= 0 ? candidates[resolvedIndex] : undefined;
+  // 自分（メモ用の DM）を選んだら、ほかの人は足せない。検索を止めて、理由を伝える。
+  const selfSelected = currentUserId !== null && selectedIds.includes(currentUserId);
   const inputBusy = submitting || currentUserLoading || createdChannelId !== null;
   const canSubmit = createdChannelId
     ? !submitting && currentUserId !== null
@@ -258,7 +260,7 @@ export function CreateDmDialog({
               autoComplete="off"
               spellCheck={false}
               autoFocus
-              disabled={inputBusy}
+              disabled={inputBusy || selfSelected}
             />
             {query ? (
               <Button
@@ -343,7 +345,11 @@ export function CreateDmDialog({
               </p>
             ) : candidates.length === 0 ? (
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-muted-foreground">
-                {query.trim() ? t("dms.noResults") : t("dms.candidatesEmpty")}
+                {selfSelected
+                  ? t("dms.selfOnlyHelp")
+                  : query.trim()
+                    ? t("dms.noResults")
+                    : t("dms.candidatesEmpty")}
               </p>
             ) : (
               <ScrollArea className="h-full">
