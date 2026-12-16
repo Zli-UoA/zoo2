@@ -20,7 +20,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
-            ("14-call-video-zoom", { $0.buttons["call-video-zoom-in"] }),
+            ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -36,7 +36,7 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "14-call-video-zoom" {
                 XCUIDevice.shared.orientation = .landscapeLeft
                 ready(app).tap()
-                XCTAssertTrue(app.buttons["call-video-zoom-out"].isEnabled)
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "縮小")).firstMatch.isEnabled)
             }
             try capture(app, name: name)
             if name == "08-settings" {
