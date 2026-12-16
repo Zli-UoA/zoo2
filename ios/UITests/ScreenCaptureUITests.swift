@@ -19,7 +19,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
-            ("10-attachment-size", { $0.staticTexts["attachment-size-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07"] }),
+            ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
