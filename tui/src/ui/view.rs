@@ -149,6 +149,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Encryption => draw_encryption(frame, app),
         Mode::Devices => super::devices_view::draw(frame, app),
         Mode::Create(form) => draw_create(frame, form),
+        Mode::ConfirmEncryptDm { label, .. } => draw_popup(
+            frame,
+            "この DM を暗号化しますか？",
+            vec![
+                Line::from(format!("既存の DM（{label}）を暗号化に切り替えます。")),
+                Line::from(""),
+                Line::from("・暗号化はあとから解除できません（元に戻せません）。"),
+                Line::from(
+                    "・これまでのメッセージは暗号化されず、「ここから暗号化されています」の区切りより前に平文のまま残ります（編集できなくなります）。",
+                ),
+                Line::from("・これからのメッセージは参加者の検証済みの端末だけが読めます。"),
+                Line::from(""),
+                Line::from("y: 暗号化する / n・Esc: やめる"),
+            ],
+        ),
         Mode::Recipients { scroll } => {
             let scroll = *scroll;
             draw_recipients(frame, app, scroll);
@@ -648,7 +663,7 @@ fn draw_create(frame: &mut Frame, form: &CreateForm) {
                 "メッセージはメンバーの検証済みの端末だけが読めます。暗号化はあとから解除できません。"
             }
             CreateKind::Dm => {
-                "メッセージは参加者の検証済みの端末だけが読めます。暗号化はあとから解除できません。"
+                "メッセージは参加者の検証済みの端末だけが読めます。既存の DM がある場合はその DM が暗号化に切り替わり、あとから解除できません。"
             }
         };
         lines.push(Line::styled(help, DIM));
@@ -7134,6 +7149,21 @@ mod tests {
             app.channel_encryption("c2"),
             crate::ui::e2ee_chat::ChannelEncryption::Downgraded
         );
+
+        // 既存の平文 DM を暗号化へ切り替える確認画面。
+        app.mode = Mode::ConfirmEncryptDm {
+            target_id: "u2".into(),
+            self_dm: false,
+            label: "@bob".into(),
+        };
+        let confirm: String = render_sized(&mut app, 120, 30)
+            .chars()
+            .filter(|&c| c != '\n' && c != '│' && !c.is_whitespace())
+            .collect();
+        assert!(confirm.contains("このDMを暗号化しますか？"), "{confirm}");
+        assert!(confirm.contains("元に戻せません"), "{confirm}");
+        assert!(confirm.contains("ここから暗号化されています"), "{confirm}");
+        assert!(confirm.contains("@bob"), "{confirm}");
     }
 
     #[tokio::test]

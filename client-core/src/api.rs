@@ -874,8 +874,9 @@ impl ApiClient {
         Ok((channel, envelope.txid))
     }
 
-    /// DM を作るか、あれば返す（`POST /api/dms`）。`encrypted` なら暗号化 DM（1 対 1 は `edm:` の名前で、
-    /// 平文の DM とは別の行になる）。エラーは [`crate::http::ApiError`]。
+    /// DM を作るか、あれば返す（`POST /api/dms`）。1 対 1 DM（自分自身との DM を含む）は同じ 2 人で
+    /// 1 つに統一され、既存の平文 DM があれば `encrypted: true` で暗号化へ切り替え、既存の暗号化 DM
+    /// があれば `encrypted: false` でもそれを返す。エラーは [`crate::http::ApiError`]。
     pub async fn create_dm(
         &self,
         target_user_ids: &[String],

@@ -514,7 +514,7 @@ async fn dm(
     if !p.manifest.dm_enabled {
         return Err(AppError::Forbidden("App DMs are disabled".into()));
     }
-    dms::create_or_get_dm(State(s), p.actor(), Json(b)).await
+    dms::create_or_get_dm_for_app(State(s), p.actor(), Json(b)).await
 }
 async fn shape(
     State(s): State<AppState>,

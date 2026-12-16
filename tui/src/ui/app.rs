@@ -335,6 +335,12 @@ pub enum Mode {
     Devices,
     /// チャンネルか DM を作る（#361）。
     Create(CreateForm),
+    /// 既存の平文 1 対 1 DM（セルフ DM を含む）を暗号化へ切り替える前の確認。
+    ConfirmEncryptDm {
+        target_id: String,
+        self_dm: bool,
+        label: String,
+    },
     /// 暗号化チャンネルの配布先の詳細（#361）。`scroll` 行目から出す。
     Recipients {
         scroll: usize,
@@ -1677,15 +1683,17 @@ impl App {
         rows
     }
 
-    /// 自分自身との DM（平文）をまだ持っていないとき、サイドバーに作成用の行を出すか。
+    /// 自分自身との DM（平文・暗号化を問わず）をまだ持っていないとき、サイドバーに作成用の行を出すか。
     /// 一覧の同期が終わってから出す（作成済みなのに、同期前に重複して見えないように）。
     fn needs_self_dm_row(&self) -> bool {
         let me = self.me.id.as_str();
+        let plain = format!("dm:{me}:{me}");
+        let encrypted = format!("edm:{me}:{me}");
         self.store.is_synced(&ShapeId::Channels)
             && self.store.is_synced(&ShapeId::ChannelUsers)
             && !self.store.channels().iter().any(|channel| {
                 channel.is_dm
-                    && channel.channel_name == format!("dm:{me}:{me}")
+                    && (channel.channel_name == plain || channel.channel_name == encrypted)
                     && self.store.is_member(&channel.id, me)
             })
     }
@@ -2043,6 +2051,22 @@ impl App {
                 }
             }
             Mode::Create(form) => self.on_create_key(key, form),
+            Mode::ConfirmEncryptDm {
+                target_id, self_dm, ..
+            } => match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.mode = Mode::Normal;
+                    if self_dm {
+                        self.create_self_dm(true);
+                    } else {
+                        self.start_create_dm(vec![target_id], true);
+                    }
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.mode = Mode::Normal;
+                }
+                _ => {}
+            },
             Mode::Recipients { scroll } => {
                 let last = super::view::recipient_details(self)
                     .map_or(0, |lines| lines.len().saturating_sub(1));
@@ -2178,14 +2202,66 @@ impl App {
         self.mode = Mode::Create(form);
     }
 
-    /// チャンネルか DM を作り、作れたら開く。暗号化を求めたのに、サーバーが暗号化されていない
-    /// チャンネルを返したら、平文では送らない（docs/e2ee.md の「暗号化チャンネル」）。
-    fn create(&mut self, form: CreateForm) {
-        let encrypted = form.encrypted();
+    /// 既存の平文 1 対 1 DM（セルフ DM を含む）があり、暗号化 DM がまだないか。
+    /// 暗号化 DM を始める前の確認ダイアログを出す条件に使う。
+    fn has_existing_plain_1on1_dm(&self, target_id: &str) -> bool {
+        let (a, b) = if self.me.id.as_str() < target_id {
+            (self.me.id.as_str(), target_id)
+        } else {
+            (target_id, self.me.id.as_str())
+        };
+        let plain_name = format!("dm:{a}:{b}");
+        let enc_name = format!("edm:{a}:{b}");
+        let mut has_plain = false;
+        for channel in self.store.channels() {
+            if !channel.is_dm || channel.deleted_at.is_some() {
+                continue;
+            }
+            if channel.channel_name == enc_name
+                || (channel.channel_name == plain_name && channel.encrypted)
+            {
+                return false;
+            }
+            if channel.channel_name == plain_name && !channel.encrypted {
+                has_plain = true;
+            }
+        }
+        has_plain
+    }
+
+    fn dm_confirm_label(&self, target_id: &str, self_dm: bool) -> String {
+        if self_dm {
+            return format!("@{}（自分）", self.me.user_name);
+        }
+        self.store
+            .users()
+            .find(|user| user.id == target_id)
+            .map(|user| format!("@{}", user.user_name))
+            .unwrap_or_else(|| target_id.to_owned())
+    }
+
+    fn start_create_dm(&mut self, ids: Vec<String>, encrypted: bool) {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         self.create_seq += 1;
         let seq = self.create_seq;
+        tokio::spawn(async move {
+            let _ = tx.send(match api.create_dm(&ids, encrypted).await {
+                Ok((channel, _)) => AppEvent::Created {
+                    seq,
+                    channel_id: channel.id,
+                    requested_encryption: encrypted,
+                    encrypted: channel.encrypted,
+                },
+                Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
+            });
+        });
+    }
+
+    /// チャンネルか DM を作り、作れたら開く。暗号化を求めたのに、サーバーが暗号化されていない
+    /// チャンネルを返したら、平文では送らない（docs/e2ee.md の「暗号化チャンネル」）。
+    fn create(&mut self, form: CreateForm) {
+        let encrypted = form.encrypted();
         match form.kind {
             CreateKind::Channel => {
                 let name = form.input.trim().to_owned();
@@ -2193,6 +2269,10 @@ impl App {
                     self.notify("チャンネル名を入れてください");
                     return;
                 }
+                let api = self.api.clone();
+                let tx = self.app_tx.clone();
+                self.create_seq += 1;
+                let seq = self.create_seq;
                 let private = form.visibility != e2ee_chat::Visibility::Public;
                 tokio::spawn(async move {
                     let result = if encrypted {
@@ -2235,23 +2315,31 @@ impl App {
                 if ids.is_empty() {
                     // 自分だけを指定したときは、自分自身との DM（メモ用）。
                     if self_requested {
+                        if encrypted && self.has_existing_plain_1on1_dm(&self.me.id) {
+                            let label = self.dm_confirm_label(&self.me.id, true);
+                            self.mode = Mode::ConfirmEncryptDm {
+                                target_id: self.me.id.clone(),
+                                self_dm: true,
+                                label,
+                            };
+                            return;
+                        }
                         self.create_self_dm(encrypted);
                     } else {
                         self.notify("相手のユーザー名を入れてください");
                     }
                     return;
                 }
-                tokio::spawn(async move {
-                    let _ = tx.send(match api.create_dm(&ids, encrypted).await {
-                        Ok((channel, _)) => AppEvent::Created {
-                            seq,
-                            channel_id: channel.id,
-                            requested_encryption: encrypted,
-                            encrypted: channel.encrypted,
-                        },
-                        Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
-                    });
-                });
+                if ids.len() == 1 && encrypted && self.has_existing_plain_1on1_dm(&ids[0]) {
+                    let label = self.dm_confirm_label(&ids[0], false);
+                    self.mode = Mode::ConfirmEncryptDm {
+                        target_id: ids[0].clone(),
+                        self_dm: false,
+                        label,
+                    };
+                    return;
+                }
+                self.start_create_dm(ids, encrypted);
             }
         }
     }
@@ -6662,6 +6750,149 @@ mod tests {
         let items = app.sidebar_items();
         assert!(!items.contains(&SidebarItem::SelfDm));
         assert!(items.contains(&SidebarItem::Channel("d1".into())));
+
+        // 暗号化されたセルフ DM（edm:u1:u1）だけのときも、未作成用の行は出さない。
+        let (mut enc_app, _rx2) = api_test_app("http://127.0.0.1:1");
+        sync(
+            &mut enc_app,
+            ShapeId::Channels,
+            vec![(
+                "d2",
+                serde_json::json!({"id":"d2","channel_name":"edm:u1:u1","is_private":"t","is_dm":"t","encrypted":"t"}),
+            )],
+        );
+        sync(
+            &mut enc_app,
+            ShapeId::ChannelUsers,
+            vec![(
+                "cu2",
+                serde_json::json!({"id":"cu2","channel_id":"d2","user_id":"u1"}),
+            )],
+        );
+        let items = enc_app.sidebar_items();
+        assert!(!items.contains(&SidebarItem::SelfDm));
+        assert!(items.contains(&SidebarItem::Channel("d2".into())));
+    }
+
+    #[tokio::test]
+    async fn encrypting_existing_plain_dm_requires_confirmation() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/dms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {
+                    "id": "d1",
+                    "channel_name": "edm:u1:u2",
+                    "is_private": true,
+                    "is_dm": true,
+                    "encrypted": true
+                },
+                "txid": "1"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let (mut app, _rx) = api_test_app(&server.uri());
+        let sync = |app: &mut App, shape: ShapeId, rows: Vec<(&str, serde_json::Value)>| {
+            app.on_shape(ShapeEvent::Batch(
+                shape,
+                Batch {
+                    changes: rows
+                        .into_iter()
+                        .map(|(key, row)| electric::Change::Upsert {
+                            key: key.into(),
+                            row: row.as_object().unwrap().clone(),
+                        })
+                        .collect(),
+                    up_to_date: true,
+                    ..Default::default()
+                },
+            ));
+        };
+        sync(
+            &mut app,
+            ShapeId::Users,
+            vec![
+                (
+                    "u1",
+                    serde_json::json!({"id":"u1","user_name":"alice","display_name":"Alice"}),
+                ),
+                (
+                    "u2",
+                    serde_json::json!({"id":"u2","user_name":"bob","display_name":"Bob"}),
+                ),
+            ],
+        );
+        sync(
+            &mut app,
+            ShapeId::Channels,
+            vec![(
+                "d1",
+                serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"}),
+            )],
+        );
+
+        let mut form = CreateForm::dm();
+        form.input = "@bob".into();
+        form.toggle(); // encrypted = true
+        app.create(form.clone());
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm {
+                ref target_id,
+                self_dm: false,
+                ..
+            } if target_id == "u2"
+        ));
+
+        // n でキャンセルすると送信しない。
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('n'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // 再度開いて y で確定すると POST /api/dms が呼ばれる。
+        app.create(form);
+        assert!(matches!(app.mode, Mode::ConfirmEncryptDm { .. }));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.mode, Mode::Normal);
+        let mut sent = false;
+        for _ in 0..100 {
+            if !server.received_requests().await.unwrap().is_empty() {
+                sent = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sent, "confirming with y must call POST /api/dms");
+
+        // 既存の平文セルフ DM がある場合も確認画面に入る。
+        sync(
+            &mut app,
+            ShapeId::Channels,
+            vec![(
+                "self1",
+                serde_json::json!({"id":"self1","channel_name":"dm:u1:u1","is_private":"t","is_dm":"t","encrypted":"f"}),
+            )],
+        );
+        let mut self_form = CreateForm::dm();
+        self_form.input = "@alice".into();
+        self_form.toggle();
+        app.create(self_form);
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm { self_dm: true, .. }
+        ));
     }
 
     #[tokio::test]
