@@ -901,6 +901,44 @@ struct NativeChatTests {
         #expect(!Channel(id: "x", channel_name: "dm:a:b", is_private: true, is_dm: true).isSelfDM(userID: "a"))
     }
 
+    @Test("既存の平文 1 対 1 DM・自分 DM は暗号化で同じ ID のまま切り替わり、平文要求でも暗号化 DM を返す")
+    func oneToOneDirectMessageUnification() async throws {
+        let preview = PreviewChatClient()
+        let workspace = WorkspaceStore(client: preview, user: preview.currentUser)
+        await workspace.refresh()
+        let peerID = "44444444-4444-4444-8444-444444444444"
+        let plain = try await preview.directMessage(userIDs: [peerID], encrypted: false)
+        workspace.addAndOpen(plain, members: [peerID, workspace.user.id])
+        #expect(Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: peerID))
+        #expect(Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: peerID, targetUserID: workspace.user.id))
+
+        let conversation = workspace.conversation(for: plain)
+        #expect(conversation.channel.encrypted != true)
+
+        let encrypted = try await preview.directMessage(userIDs: [peerID], encrypted: true)
+        #expect(encrypted.id == plain.id)
+        #expect(encrypted.encrypted == true)
+        #expect(encrypted.channel_name.hasPrefix("edm:"))
+
+        workspace.addAndOpen(encrypted, members: [peerID, workspace.user.id])
+        #expect(conversation.channel.encrypted == true)
+        #expect(!Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: peerID))
+
+        let reopenedPlainRequest = try await preview.directMessage(userIDs: [peerID], encrypted: false)
+        #expect(reopenedPlainRequest.id == plain.id)
+        #expect(reopenedPlainRequest.encrypted == true)
+
+        // 自分自身との DM も同じ規則で切り替わる。
+        let selfPlain = try await preview.directMessage(userIDs: [workspace.user.id], encrypted: false)
+        workspace.addAndOpen(selfPlain, members: [workspace.user.id])
+        #expect(Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: workspace.user.id))
+        let selfEncrypted = try await preview.directMessage(userIDs: [workspace.user.id], encrypted: true)
+        #expect(selfEncrypted.id == selfPlain.id)
+        #expect(selfEncrypted.encrypted == true)
+        #expect(selfEncrypted.isSelfDM(userID: workspace.user.id))
+        #expect(try await preview.directMessage(userIDs: [workspace.user.id], encrypted: false).id == selfPlain.id)
+    }
+
     @Test("グループDMは宛先全員を送信し、一覧を更新してもメンバーの名前と他タブの履歴を保つ")
     func groupDirectMessage() async throws {
         let preview = PreviewChatClient()

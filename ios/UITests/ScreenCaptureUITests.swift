@@ -80,10 +80,38 @@ final class ScreenCaptureUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(dark: Bool = false) -> XCUIApplication {
+    func testCaptureEncryptDMConfirm() throws {
+        let app = launch(e2ee: true)
+        selectTab("DM", in: app)
+        let newDM = app.buttons["new-dm"]
+        XCTAssertTrue(newDM.waitForExistence(timeout: 5))
+        newDM.tap()
+        let recipient = app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
+        recipient.tap()
+        app.buttons["start-dm"].tap()
+        let bar = app.navigationBars["さくら"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        bar.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(newDM.waitForExistence(timeout: 5))
+        newDM.tap()
+        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
+        recipient.tap()
+        let encryption = app.switches["dm-encrypted"]
+        XCTAssertTrue(encryption.waitForExistence(timeout: 5))
+        encryption.switches.firstMatch.tap()
+        XCTAssertEqual(encryption.value as? String, "1")
+        app.buttons["start-dm"].tap()
+        XCTAssertTrue(app.alerts["このDMを暗号化しますか？"].waitForExistence(timeout: 5))
+        try capture(app, name: "09-encrypt-dm-confirm")
+    }
+
+    @MainActor
+    private func launch(dark: Bool = false, e2ee: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         // 端末の言語に依存せず、README のスクリーンショットと同じ日本語で表示する。
         app.launchArguments = ["--uitesting-workspace", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        if e2ee { app.launchArguments.append("--uitesting-e2ee") }
         // 既定は端末の設定に従うので、ライトの画像もダーク設定の端末でダークにならないように明示する。
         app.launchArguments += ["-zoo.appearance", dark ? "dark" : "light"]
         app.launch()

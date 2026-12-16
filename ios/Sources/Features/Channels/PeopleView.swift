@@ -8,6 +8,7 @@ struct PeopleView: View {
     @State private var recipients: Set<String> = []
     @State private var submitting = false
     @State private var encrypted = false
+    @State private var confirmingEncryptDM = false
     @State private var error: String?
 
     /// 宛先にできるか。Bot は、DM を受け付ける App の Bot（`bot_dm_enabled`）だけを、暗号化しない新規 DM で選べる
@@ -34,6 +35,11 @@ struct PeopleView: View {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    private var willConvertExistingPlainDM: Bool {
+        guard draftContent == nil, encrypted, recipients.count == 1, let targetID = recipients.first else { return false }
+        return Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: targetID)
+    }
+
     var body: some View {
         NavigationStack {
             AppList {
@@ -51,7 +57,7 @@ struct PeopleView: View {
                 if draftContent == nil, workspace.e2ee != nil {
                     Section {
                         Toggle("暗号化", isOn: $encrypted).accessibilityIdentifier("dm-encrypted")
-                    } footer: { Text("暗号化したDMは、あとから暗号化をやめられません。サーバーにも、運営にも本文は読めません。") }
+                    } footer: { Text("暗号化したDMは、あとから暗号化をやめられません。すでに同じ相手とのDMがある場合は、そのDMが暗号化に切り替わります。サーバーにも、運営にも本文は読めません。") }
                 }
                 Section(draftContent == nil ? "宛先（9人まで）" : "宛先") {
                     ForEach(candidates) { person in
@@ -77,9 +83,21 @@ struct PeopleView: View {
             .disabled(submitting)
             .onChange(of: eligibleIDs, initial: true) { _, ids in recipients.formIntersection(ids) }
             .appSearch(text: $search, prompt: "名前を検索", identifier: "people") {
-                Button("開始") { submitting = true }
+                Button("開始") {
+                    if willConvertExistingPlainDM {
+                        confirmingEncryptDM = true
+                    } else {
+                        submitting = true
+                    }
+                }
                     .disabled(recipients.isEmpty || submitting)
                     .accessibilityIdentifier("start-dm")
+            }
+            .alert("このDMを暗号化しますか？", isPresented: $confirmingEncryptDM) {
+                Button("キャンセル", role: .cancel) {}
+                Button("暗号化する", role: .destructive) { submitting = true }
+            } message: {
+                Text("一度暗号化すると、もとの平文には戻せません。\n暗号化する前のメッセージは「ここから暗号化されています」の区切りの前にそのまま残ります（あとから編集できません）。\nこれから送るメッセージは、確認済みの端末だけが読めます。")
             }
             .task { await workspace.loadDirectory() }
             .navigationTitle("新しいDM").navigationBarTitleDisplayMode(.inline)

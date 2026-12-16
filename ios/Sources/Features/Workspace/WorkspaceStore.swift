@@ -990,7 +990,7 @@ final class WorkspaceStore {
         destinationGeneration = UUID()
         channelGeneration = UUID()
         let index = channels.firstIndex(where: { $0.id == channel.id })
-        var channel = channel.retainingPostingPolicy(from: index.map { channels[$0] })
+        var channel = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
         // POST /api/dms は投稿ポリシーを返さない。DM では既定の members から変更できない。
         if joined, channel.is_dm, channel.posting_policy == nil { channel.posting_policy = "members" }
         if let index {
@@ -998,6 +998,7 @@ final class WorkspaceStore {
         } else {
             channels.append(channel)
         }
+        conversations[channel.id]?.update(channel)
         if joined { joinedChannelIDs.insert(channel.id) }
         if let members { groupMembers[channel.id] = members }
         selectedTab = channel.is_dm ? .directMessages : .channels

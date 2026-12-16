@@ -110,7 +110,7 @@ final class ChannelManagementUITests: XCTestCase {
     }
 
     func testEncryptedDMLeaveExplainsHowToReopen() {
-        checkDMLeaveMessage(group: false, expected: "「暗号化」をオンにすると、元の会話を再開できます")
+        checkDMLeaveMessage(group: false, expected: "同じ相手を選ぶと、元の会話を再開できます")
     }
 
     func testGroupDMLeaveExplainsLossOfHistory() {

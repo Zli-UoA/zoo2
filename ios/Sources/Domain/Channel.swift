@@ -46,6 +46,14 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     func isSelfDM(userID: String) -> Bool {
         is_dm && (channel_name == "dm:\(userID):\(userID)" || channel_name == "edm:\(userID):\(userID)")
     }
+    /// 同じ 2 人（自分自身との DM を含む）の平文 1 対 1 DM がすでにあるか。
+    static func hasExistingPlainOneToOneDM(in channels: [Channel], currentUserID: String, targetUserID: String) -> Bool {
+        let pair = [currentUserID, targetUserID].sorted()
+        let plainName = "dm:\(pair[0]):\(pair[1])"
+        return channels.contains {
+            $0.is_dm && $0.deleted_at == nil && $0.encrypted != true && $0.channel_name == plainName
+        }
+    }
     var canPost: Bool { archive_at == nil && deleted_at == nil && encrypted != true }
     var canCall: Bool { archive_at == nil && deleted_at == nil }
     var symbol: String { encrypted == true ? "lock.shield" : is_dm ? "bubble.left.and.bubble.right" : is_private ? "lock" : "number" }

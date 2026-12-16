@@ -37,7 +37,7 @@ if [[ -d "$result" && ! -L "$result" ]]; then
 fi
 # ScreenCaptureUITests が書き出す画像。
 names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
-  06-notifications 07-profile 08-settings)
+  06-notifications 07-profile 08-settings 09-encrypt-dm-confirm)
 
 # Nix のシェルが入れる DEVELOPER_DIR・SDKROOT は macOS 用の SDK なので外し、`xcode-select` の Xcode を使う。
 unset DEVELOPER_DIR SDKROOT
@@ -139,7 +139,7 @@ for name in "${names[@]}"; do
     exit 1
   fi
 done
-# 置き換えは 2 段階で行う。まず 8 枚すべてを出力先の一時ディレクトリーへコピーし、権限を整える。
+# 置き換えは 2 段階で行う。まず全枚数を出力先の一時ディレクトリーへコピーし、権限を整える。
 # ここで失敗・中断しても、出力先の画像は変わらない。
 # 次に、既存の画像（リンクならリンクそのもの）を退避ディレクトリーへ移してから新しい画像を置く。
 # 途中で失敗・中断したら（変更禁止のフラグ、Ctrl-C など）、終了時に restore_output で失敗前の一式に戻す。
