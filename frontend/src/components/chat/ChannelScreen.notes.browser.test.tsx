@@ -591,6 +591,13 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
     expect(screen.getByText("common.loading")).toBeTruthy();
+    // 選択中のタブが指すパネルが表示され、読み込み中はその中に出る。
+    const selectedNotesTab = screen.getByRole("tab", { name: "notes.tab" });
+    const notesPanel = document.getElementById(
+      selectedNotesTab.getAttribute("aria-controls") ?? "",
+    );
+    expect(notesPanel?.hidden).toBe(false);
+    expect(notesPanel?.textContent).toContain("common.loading");
     const messagePaneDuringCheck = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
       | { isActive?: boolean }
       | undefined;
