@@ -87,7 +87,7 @@ export const AppHomeChecklist: Story = {
               owner_id: "user-alice",
               status: "installed",
               revision: 1,
-              manifest,
+              manifest: { ...manifest, events: ["app_home_opened", "action.invoked"] },
             },
           ]),
         ),
