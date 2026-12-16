@@ -1393,6 +1393,7 @@
     "title": "App 管理",
     "back": "App 管理の一覧に戻る",
     "loadError": "App の情報を読み込めませんでした。",
+    "accessLost": "この App を管理する権限がなくなりました。",
     "revision": "リビジョン {{revision}}",
     "readOnly": "この App の設定を変更できるのは、開発者と管理者だけです。",
     "sections": "設定項目",

@@ -1393,6 +1393,7 @@
     "title": "App 관리",
     "back": "App 관리 목록으로 돌아가기",
     "loadError": "App의 정보를 불러오지 못했습니다.",
+    "accessLost": "이 응용프로그람을 관리할 권한이 없어졌습니다.",
     "revision": "개정 {{revision}}",
     "readOnly": "이 App의 설정을 변경할수 있는것은 개발자와 관리자뿐입니다.",
     "sections": "설정항목",

@@ -508,16 +508,26 @@ pub async fn can_view(
     require_manager(tx, state, actor, &app).await?;
     Ok(app)
 }
+/// App を管理できるか（開発者、またはワークスペース管理者）。権限判定はここに集約し、
+/// 一覧・詳細・各 API・メトリクスで同じ結果になるようにする。
+pub async fn is_manager(
+    tx: &mut toasty::Transaction<'_>,
+    state: &AppState,
+    actor: &AuthUser,
+    app: &Value,
+) -> Result<bool, AppError> {
+    if app["owner_id"] == actor.id {
+        return Ok(true);
+    }
+    crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled).await
+}
 async fn require_manager(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
     actor: &AuthUser,
     app: &Value,
 ) -> Result<(), AppError> {
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled)
-            .await?
-    {
+    if !is_manager(tx, state, actor, app).await? {
         return Err(AppError::Forbidden(
             "Only the developer or an administrator can manage this app".into(),
         ));

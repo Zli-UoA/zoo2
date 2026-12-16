@@ -1393,6 +1393,7 @@
     "title": "App management",
     "back": "Back to app management",
     "loadError": "Could not load the app.",
+    "accessLost": "You no longer have access to manage this app.",
     "revision": "Revision {{revision}}",
     "readOnly": "Only the developer and administrators can change this app's settings.",
     "sections": "Settings",

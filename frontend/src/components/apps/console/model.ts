@@ -46,6 +46,8 @@ export type AppDetail = {
   icon_url: string | null;
   bot_user_id: string;
   owner_id: string;
+  /** Decided by the server (developer or administrator); older servers omit it. */
+  can_manage?: boolean;
   status: AppStatus;
   revision: number;
   updated_at: string;

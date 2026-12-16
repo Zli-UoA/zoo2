@@ -1393,6 +1393,7 @@
     "title": "App 管理",
     "back": "返回 App 管理列表",
     "loadError": "无法加载 App 信息。",
+    "accessLost": "你已无权管理此 App。",
     "revision": "修订版 {{revision}}",
     "readOnly": "只有开发者和管理员可以更改此 App 的设置。",
     "sections": "设置项",

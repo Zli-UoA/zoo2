@@ -42,6 +42,8 @@ type App = {
   icon_url: string | null;
   bot_user_id: string;
   owner_id: string;
+  /** Decided by the server; older servers omit it. */
+  can_manage?: boolean;
   revision: number;
   status: "draft" | "pending" | "installed" | "disabled";
   manifest: Manifest;
@@ -121,7 +123,7 @@ function UserAppsDialog({
   const targetChannel = channels.find((channel) => channel.id === targetChannelId);
   const encryptedTarget = Boolean(targetChannel?.encrypted);
   const app = apps.find((a) => a.id === selected);
-  const canManage = app && (app.owner_id === currentUserId || isAdmin);
+  const canManage = app && (app.can_manage ?? (app.owner_id === currentUserId || isAdmin));
   const visibleApps = apps
     .filter((candidate) => {
       if (
@@ -162,7 +164,7 @@ function UserAppsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [client, revision, t, initialId]);
+  }, [client, revision, t, initialId, isAdmin]);
   useEffect(() => {
     setCommandArguments({});
   }, [selected]);
