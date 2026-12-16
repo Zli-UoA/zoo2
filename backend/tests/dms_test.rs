@@ -1931,3 +1931,54 @@ async fn test_self_dm_unifies_plaintext_and_encrypted() -> anyhow::Result<()> {
     assert_eq!(reopened["data"]["membership_epoch"], 3);
     Ok(())
 }
+
+/// Slack 連携移行などで DM 名の 2 人と異なる実メンバーが `channel_user` にいる場合でも、
+/// 実メンバー全員をロックし直して安全に暗号化へ切り替えられる。
+#[tokio::test]
+async fn test_encrypting_dm_locks_actual_migrated_members() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.e2ee_encrypted_channels_enabled = true;
+    let mut db = backend::db::init_db_with_pool(&config.database_url, 4).await?;
+    let state = AppState::new(db.clone(), config);
+    let app = create_router(state.clone());
+
+    let alice = uuid::Uuid::new_v4().to_string();
+    let placeholder = uuid::Uuid::new_v4().to_string();
+    let migrated = uuid::Uuid::new_v4().to_string();
+    create_test_user(&state, &alice, "alice_slack_dm").await?;
+    create_test_user(&state, &placeholder, "placeholder_slack_dm").await?;
+    create_test_user(&state, &migrated, "migrated_slack_dm").await?;
+
+    let (status, plain) = post_dm(&app, &alice, json!({"target_user_ids": [&placeholder]})).await?;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let channel_id = plain["data"]["id"].as_str().unwrap().to_string();
+
+    // Slack 連携移行後を模擬し、dm:{alice}:{placeholder} の所属を placeholder から migrated へ移す。
+    toasty::sql::statement("DELETE FROM channel_user WHERE channel_id = $1 AND user_id = $2")
+        .bind(channel_id.as_str())
+        .bind(placeholder.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement(
+        "INSERT INTO channel_user (channel_id, user_id, joined_at) VALUES ($1, $2, NOW())",
+    )
+    .bind(channel_id.as_str())
+    .bind(migrated.as_str())
+    .exec(&mut db)
+    .await?;
+
+    let (status, enc) = post_dm(
+        &app,
+        &alice,
+        json!({"target_user_ids": [&placeholder], "encrypted": true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{enc}");
+    assert_eq!(enc["data"]["id"], channel_id);
+    assert_eq!(enc["data"]["encrypted"], true);
+    assert_eq!(enc["data"]["membership_epoch"], 1);
+    Ok(())
+}

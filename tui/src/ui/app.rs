@@ -81,8 +81,18 @@ pub enum AppEvent {
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
     Notice(String),
-    /// 自分自身との DM の作成の失敗（作成要求の番号, メッセージ）。
-    SelfDmFailed(u64, String),
+    /// 自分自身との DM の作成の失敗（作成要求の番号, 明確な拒否か, メッセージ）。
+    SelfDmFailed {
+        seq: u64,
+        definite_rejection: bool,
+        message: String,
+    },
+    /// DM 作成の失敗（作成要求の番号, 明確な拒否か, メッセージ）。
+    CreateDmFailed {
+        seq: u64,
+        definite_rejection: bool,
+        message: String,
+    },
     /// 自分自身との DM の作成の成功。選び直しや別のチャンネルを開いたあとの古い応答では開かない。
     SelfDmCreated {
         seq: u64,
@@ -335,12 +345,8 @@ pub enum Mode {
     Devices,
     /// チャンネルか DM を作る（#361）。
     Create(CreateForm),
-    /// 既存の平文 1 対 1 DM（セルフ DM を含む）を暗号化へ切り替える前の確認。
-    ConfirmEncryptDm {
-        target_id: String,
-        self_dm: bool,
-        label: String,
-    },
+    /// 1 対 1 DM（セルフ DM を含む）を暗号化で開く前の確認。
+    ConfirmEncryptDm(EncryptDmConfirm),
     /// 暗号化チャンネルの配布先の詳細（#361）。`scroll` 行目から出す。
     Recipients {
         scroll: usize,
@@ -354,6 +360,28 @@ pub enum Mode {
     Shortcuts(commands::ShortcutPicker),
     /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる。
     ConfirmCommandPost(commands::CommandPostConfirm),
+}
+
+/// 1 対 1 DM を暗号化する前の確認画面の状態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptDmConfirm {
+    pub target_id: String,
+    pub self_dm: bool,
+    pub label: String,
+    /// ローカルで平文 DM を確認できているときのチャンネル ID。
+    pub plain_channel_id: Option<String>,
+    /// 暗号化要求の完了・再確認まで平文送信を止める対象 DM 名（`dm:{a}:{b}`）。
+    pub plain_channel_name: String,
+    /// 確認画面の先頭行（`j` / `k` でスクロールする）。
+    pub scroll: usize,
+    /// 末尾（確定のキー案内）まで表示したか。描画時に更新し、`true` のときだけ `y` を受け付ける。
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingEncryptDm {
+    channel_id: Option<String>,
+    plain_name: String,
 }
 
 /// 入力欄の送り先。
@@ -393,6 +421,13 @@ pub struct App {
     pub store: Store,
     /// 一度 `encrypted = true` を見たチャンネル。Channels の再同期で行が消えても暗号化として扱う。
     known_encrypted_channels: HashSet<String>,
+    /// 暗号化 DM の切替要求を送信中で、応答を待っている対象（要求番号 -> 対象）。
+    in_flight_encrypt_dms: HashMap<u64, PendingEncryptDm>,
+    /// 暗号化 DM の切替要求が通信失敗等で結果不明となり、Channels の再同期で再確認するまで
+    /// 平文送信を止めているチャンネル ID と `dm:` 名。
+    uncertain_encrypt_channels: HashSet<String>,
+    uncertain_encrypt_dm_names: HashSet<String>,
+    channels_resyncing: bool,
     pub(super) subscriptions: HashMap<ShapeId, JoinHandle<()>>,
     shape_tx: mpsc::UnboundedSender<ShapeEvent>,
     app_tx: mpsc::UnboundedSender<AppEvent>,
@@ -564,6 +599,10 @@ impl App {
             me,
             store: Store::default(),
             known_encrypted_channels: HashSet::new(),
+            in_flight_encrypt_dms: HashMap::new(),
+            uncertain_encrypt_channels: HashSet::new(),
+            uncertain_encrypt_dm_names: HashSet::new(),
+            channels_resyncing: false,
             subscriptions: HashMap::new(),
             shape_tx,
             app_tx,
@@ -801,7 +840,36 @@ impl App {
             ShapeEvent::Batch(id, batch) => {
                 let is_channels = matches!(id, ShapeId::Channels);
                 let is_notification_settings = matches!(id, ShapeId::ChannelNotificationSettings);
-                self.store.apply(&id, batch);
+                if is_channels {
+                    let batch_reset = batch.reset;
+                    let batch_up_to_date = batch.up_to_date;
+                    self.store.apply(&id, batch);
+                    if batch_reset {
+                        self.channels_resyncing = true;
+                    }
+                    for channel in self.store.channels() {
+                        if channel.encrypted {
+                            if self.known_encrypted_channels.insert(channel.id.clone()) {
+                                self.record_encrypted(&channel.id);
+                                self.unrecorded_encrypted.insert(channel.id.clone());
+                            }
+                            self.uncertain_encrypt_channels.remove(&channel.id);
+                            if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
+                                self.uncertain_encrypt_dm_names
+                                    .remove(&format!("dm:{rest}"));
+                            }
+                        }
+                    }
+                    if batch_up_to_date && self.channels_resyncing {
+                        self.channels_resyncing = false;
+                        // 最新の Channels スナップショットで再同期し終えたので、通信失敗で保留していた
+                        // 暗号化切替の不明状態を解除する（暗号化されていた行は上で known_encrypted に移した）。
+                        self.uncertain_encrypt_channels.clear();
+                        self.uncertain_encrypt_dm_names.clear();
+                    }
+                } else {
+                    self.store.apply(&id, batch);
+                }
                 if is_notification_settings {
                     // 未完了の PATCH がある間は Store が一致しても選択値を消さない。
                     // 連打で選んだ値が Store の古い値に戻ると、一致を理由に解除され、
@@ -814,16 +882,6 @@ impl App {
                             in_flight.contains_key(channel_id)
                                 || store.notification_level(channel_id, me_id) != *level
                         });
-                }
-                if is_channels {
-                    for channel in self.store.channels() {
-                        if channel.encrypted
-                            && self.known_encrypted_channels.insert(channel.id.clone())
-                        {
-                            self.record_encrypted(&channel.id);
-                            self.unrecorded_encrypted.insert(channel.id.clone());
-                        }
-                    }
                 }
                 if matches!(id, ShapeId::Messages(_)) {
                     self.decryptions.dirty = true;
@@ -1036,9 +1094,17 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
+                self.settle_encrypt_dm_success(seq, &channel_id);
                 // 最後に選んだ作成の応答だけが開く（古い応答で送り先を変えない）。
                 let open = seq == self.create_seq;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
+            }
+            AppEvent::CreateDmFailed {
+                seq,
+                definite_rejection,
+                message,
+            } => {
+                self.settle_encrypt_dm_failure(seq, definite_rejection, message);
             }
             AppEvent::Threads {
                 requested_at,
@@ -1254,13 +1320,18 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
+                self.settle_encrypt_dm_success(seq, &channel_id);
                 // 選び直し（平文→暗号化など）や、待つ間に別のチャンネルを開いたあとの古い応答では開かない。
                 let open = seq == self.create_seq && self.self_dm_pending;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
-            AppEvent::SelfDmFailed(_, message) => {
+            AppEvent::SelfDmFailed {
+                seq,
+                definite_rejection,
+                message,
+            } => {
                 // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
-                self.notify(message);
+                self.settle_encrypt_dm_failure(seq, definite_rejection, message);
             }
             AppEvent::RestoreDraft {
                 channel_id,
@@ -2051,21 +2122,41 @@ impl App {
                 }
             }
             Mode::Create(form) => self.on_create_key(key, form),
-            Mode::ConfirmEncryptDm {
-                target_id, self_dm, ..
-            } => match key.code {
-                KeyCode::Char('y' | 'Y') => {
+            Mode::ConfirmEncryptDm(mut confirm) => match key.code {
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
                     self.mode = Mode::Normal;
-                    if self_dm {
-                        self.create_self_dm(true);
+                }
+                KeyCode::Char('j') | KeyCode::Down => {
+                    confirm.scroll += 1;
+                    confirm.read = false;
+                    self.mode = Mode::ConfirmEncryptDm(confirm);
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    confirm.scroll = confirm.scroll.saturating_sub(1);
+                    confirm.read = false;
+                    self.mode = Mode::ConfirmEncryptDm(confirm);
+                }
+                KeyCode::Char('y' | 'Y') if confirm.read => {
+                    self.mode = Mode::Normal;
+                    let pending = PendingEncryptDm {
+                        channel_id: confirm.plain_channel_id,
+                        plain_name: confirm.plain_channel_name,
+                    };
+                    let seq = if confirm.self_dm {
+                        self.create_self_dm(true)
                     } else {
-                        self.start_create_dm(vec![target_id], true);
-                    }
+                        self.start_create_dm(vec![confirm.target_id], true)
+                    };
+                    self.in_flight_encrypt_dms.insert(seq, pending);
                 }
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    self.mode = Mode::Normal;
+                KeyCode::Enter if !confirm.read => {
+                    confirm.scroll += 1;
+                    confirm.read = false;
+                    self.mode = Mode::ConfirmEncryptDm(confirm);
                 }
-                _ => {}
+                _ => {
+                    self.mode = Mode::ConfirmEncryptDm(confirm);
+                }
             },
             Mode::Recipients { scroll } => {
                 let last = super::view::recipient_details(self)
@@ -2202,31 +2293,89 @@ impl App {
         self.mode = Mode::Create(form);
     }
 
-    /// 既存の平文 1 対 1 DM（セルフ DM を含む）があり、暗号化 DM がまだないか。
-    /// 暗号化 DM を始める前の確認ダイアログを出す条件に使う。
-    fn has_existing_plain_1on1_dm(&self, target_id: &str) -> bool {
+    /// 1 対 1 DM（セルフ DM を含む）の平文名 `dm:{a}:{b}` と暗号化名 `edm:{a}:{b}` を返す。
+    fn one_to_one_dm_names(&self, target_id: &str) -> (String, String) {
         let (a, b) = if self.me.id.as_str() < target_id {
             (self.me.id.as_str(), target_id)
         } else {
             (target_id, self.me.id.as_str())
         };
-        let plain_name = format!("dm:{a}:{b}");
-        let enc_name = format!("edm:{a}:{b}");
-        let mut has_plain = false;
-        for channel in self.store.channels() {
-            if !channel.is_dm || channel.deleted_at.is_some() {
-                continue;
-            }
-            if channel.channel_name == enc_name
-                || (channel.channel_name == plain_name && channel.encrypted)
-            {
-                return false;
-            }
-            if channel.channel_name == plain_name && !channel.encrypted {
-                has_plain = true;
-            }
+        (format!("dm:{a}:{b}"), format!("edm:{a}:{b}"))
+    }
+
+    /// 既存の暗号化 1 対 1 DM（セルフ DM を含む）がローカル一覧で確認できているか。
+    /// 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確定できる場合だけ確認を省略する。
+    fn has_existing_encrypted_1on1_dm(&self, target_id: &str) -> bool {
+        let (_, enc_name) = self.one_to_one_dm_names(target_id);
+        self.store.channels().iter().any(|channel| {
+            channel.is_dm
+                && channel.deleted_at.is_none()
+                && channel.encrypted
+                && channel.channel_name == enc_name
+        })
+    }
+
+    /// ローカル一覧にある平文 1 対 1 DM のチャンネル ID（見つからなければ `None`）。
+    fn existing_plain_1on1_dm_id(&self, target_id: &str) -> Option<String> {
+        let (plain_name, _) = self.one_to_one_dm_names(target_id);
+        self.store
+            .channels()
+            .iter()
+            .find(|channel| {
+                channel.is_dm
+                    && channel.deleted_at.is_none()
+                    && !channel.encrypted
+                    && channel.channel_name == plain_name
+            })
+            .map(|channel| channel.id.clone())
+    }
+
+    fn is_pending_encrypt_dm(&self, channel_id: &str) -> bool {
+        let channel_name = self
+            .store
+            .channel(channel_id)
+            .map(|channel| channel.channel_name.as_str());
+        if self.uncertain_encrypt_channels.contains(channel_id)
+            || channel_name.is_some_and(|name| self.uncertain_encrypt_dm_names.contains(name))
+        {
+            return true;
         }
-        has_plain
+        self.in_flight_encrypt_dms.values().any(|pending| {
+            pending.channel_id.as_deref() == Some(channel_id)
+                || channel_name.is_some_and(|name| pending.plain_name == name)
+        })
+    }
+
+    fn settle_encrypt_dm_success(&mut self, seq: u64, channel_id: &str) {
+        self.uncertain_encrypt_channels.remove(channel_id);
+        if let Some(pending) = self.in_flight_encrypt_dms.remove(&seq) {
+            if let Some(id) = pending.channel_id {
+                self.uncertain_encrypt_channels.remove(&id);
+            }
+            self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
+        }
+    }
+
+    fn settle_encrypt_dm_failure(&mut self, seq: u64, definite_rejection: bool, message: String) {
+        if let Some(pending) = self.in_flight_encrypt_dms.remove(&seq) {
+            if definite_rejection {
+                if let Some(id) = pending.channel_id {
+                    self.uncertain_encrypt_channels.remove(&id);
+                }
+                self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
+                self.notify(message);
+            } else {
+                if let Some(id) = pending.channel_id {
+                    self.uncertain_encrypt_channels.insert(id);
+                }
+                self.uncertain_encrypt_dm_names.insert(pending.plain_name);
+                self.notify(format!(
+                    "{message}（暗号化の切り替え結果を確認できなかったため、再確認するまで平文送信を止めています）"
+                ));
+            }
+        } else {
+            self.notify(message);
+        }
     }
 
     fn dm_confirm_label(&self, target_id: &str, self_dm: bool) -> String {
@@ -2240,7 +2389,22 @@ impl App {
             .unwrap_or_else(|| target_id.to_owned())
     }
 
-    fn start_create_dm(&mut self, ids: Vec<String>, encrypted: bool) {
+    fn open_encrypt_dm_confirm(&mut self, target_id: String, self_dm: bool) {
+        let label = self.dm_confirm_label(&target_id, self_dm);
+        let plain_channel_id = self.existing_plain_1on1_dm_id(&target_id);
+        let (plain_channel_name, _) = self.one_to_one_dm_names(&target_id);
+        self.mode = Mode::ConfirmEncryptDm(EncryptDmConfirm {
+            target_id,
+            self_dm,
+            label,
+            plain_channel_id,
+            plain_channel_name,
+            scroll: 0,
+            read: false,
+        });
+    }
+
+    fn start_create_dm(&mut self, ids: Vec<String>, encrypted: bool) -> u64 {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         self.create_seq += 1;
@@ -2253,9 +2417,15 @@ impl App {
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
                 },
-                Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
+                Err(err) => AppEvent::CreateDmFailed {
+                    seq,
+                    definite_rejection: crate::http::ApiError::status_of(&err)
+                        .is_some_and(|status| status.is_client_error()),
+                    message: e2ee_chat::create_error(&err),
+                },
             });
         });
+        seq
     }
 
     /// チャンネルか DM を作り、作れたら開く。暗号化を求めたのに、サーバーが暗号化されていない
@@ -2315,13 +2485,8 @@ impl App {
                 if ids.is_empty() {
                     // 自分だけを指定したときは、自分自身との DM（メモ用）。
                     if self_requested {
-                        if encrypted && self.has_existing_plain_1on1_dm(&self.me.id) {
-                            let label = self.dm_confirm_label(&self.me.id, true);
-                            self.mode = Mode::ConfirmEncryptDm {
-                                target_id: self.me.id.clone(),
-                                self_dm: true,
-                                label,
-                            };
+                        if encrypted && !self.has_existing_encrypted_1on1_dm(&self.me.id) {
+                            self.open_encrypt_dm_confirm(self.me.id.clone(), true);
                             return;
                         }
                         self.create_self_dm(encrypted);
@@ -2330,13 +2495,8 @@ impl App {
                     }
                     return;
                 }
-                if ids.len() == 1 && encrypted && self.has_existing_plain_1on1_dm(&ids[0]) {
-                    let label = self.dm_confirm_label(&ids[0], false);
-                    self.mode = Mode::ConfirmEncryptDm {
-                        target_id: ids[0].clone(),
-                        self_dm: false,
-                        label,
-                    };
+                if ids.len() == 1 && encrypted && !self.has_existing_encrypted_1on1_dm(&ids[0]) {
+                    self.open_encrypt_dm_confirm(ids[0].clone(), false);
                     return;
                 }
                 self.start_create_dm(ids, encrypted);
@@ -3847,7 +4007,9 @@ impl App {
                 archived,
                 self.thread_failed_append[usize::from(archived)].unwrap_or(true),
             ),
-            Some(SidebarItem::SelfDm) => self.create_self_dm(false),
+            Some(SidebarItem::SelfDm) => {
+                self.create_self_dm(false);
+            }
             None => {}
         }
         self.stop_following_link();
@@ -3878,7 +4040,7 @@ impl App {
     }
 
     /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
-    fn create_self_dm(&mut self, encrypted: bool) {
+    fn create_self_dm(&mut self, encrypted: bool) -> u64 {
         // 選んだ時点で、重複の判定より先に、直前のチャンネルへの入力・送信を止める。
         self.self_dm_pending = true;
         // 要求は毎回送る（サーバーは同じ DM を返す）。最後に選んだ要求の応答だけが開く。
@@ -3895,9 +4057,15 @@ impl App {
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
                 },
-                Err(err) => AppEvent::SelfDmFailed(seq, e2ee_chat::create_error(&err)),
+                Err(err) => AppEvent::SelfDmFailed {
+                    seq,
+                    definite_rejection: crate::http::ApiError::status_of(&err)
+                        .is_some_and(|status| status.is_client_error()),
+                    message: e2ee_chat::create_error(&err),
+                },
             });
         });
+        seq
     }
 
     pub fn open_channel(&mut self, channel_id: String) {
@@ -4495,6 +4663,17 @@ impl App {
         }
         if encryption == ChannelEncryption::Encrypted {
             self.submit_encrypted();
+            return;
+        }
+        // 暗号化への切り替え要求が進行中、または通信失敗で結果を確認できていない DM には平文で送らない。
+        if self
+            .current
+            .as_deref()
+            .is_some_and(|id| self.is_pending_encrypt_dm(id))
+        {
+            self.notify(
+                "この DM は暗号化へ切り替え中または状態確認中です。完了するまで送信できません",
+            );
             return;
         }
         // 暗号化チャンネルの記録を読めなかったあいだは、暗号ストアから読めるまで平文で送らない。
@@ -6645,7 +6824,11 @@ mod tests {
             "must not write into the previous channel"
         );
         // 失敗しても、別のチャンネルを開くまでは書けない。
-        app.on_app_event(AppEvent::SelfDmFailed(0, "x".into()));
+        app.on_app_event(AppEvent::SelfDmFailed {
+            seq: 0,
+            definite_rejection: true,
+            message: "x".into(),
+        });
         assert!(app.self_dm_pending);
         app.start_compose();
         assert_ne!(app.mode, Mode::Insert);
@@ -6843,12 +7026,17 @@ mod tests {
         app.create(form.clone());
         assert!(matches!(
             app.mode,
-            Mode::ConfirmEncryptDm {
-                ref target_id,
-                self_dm: false,
-                ..
-            } if target_id == "u2"
+            Mode::ConfirmEncryptDm(ref confirm)
+                if confirm.target_id == "u2" && !confirm.self_dm && confirm.plain_channel_id.as_deref() == Some("d1")
         ));
+
+        // 末尾まで描画していない状態では y で送信しない。
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+        assert!(matches!(app.mode, Mode::ConfirmEncryptDm(_)));
+        assert!(server.received_requests().await.unwrap().is_empty());
 
         // n でキャンセルすると送信しない。
         app.on_terminal_event(Event::Key(KeyEvent::new(
@@ -6858,14 +7046,30 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         assert!(server.received_requests().await.unwrap().is_empty());
 
-        // 再度開いて y で確定すると POST /api/dms が呼ばれる。
-        app.create(form);
-        assert!(matches!(app.mode, Mode::ConfirmEncryptDm { .. }));
+        // 再度開き、末尾まで表示済みにしてから y で確定すると POST /api/dms が呼ばれ、
+        // 応答前でも対象の平文 DM への平文送信は止まる。
+        app.current = Some("d1".into());
+        app.create(form.clone());
+        if let Mode::ConfirmEncryptDm(ref mut confirm) = app.mode {
+            confirm.read = true;
+        }
         app.on_terminal_event(Event::Key(KeyEvent::new(
             KeyCode::Char('y'),
             KeyModifiers::NONE,
         )));
         assert_eq!(app.mode, Mode::Normal);
+        assert!(
+            app.is_pending_encrypt_dm("d1"),
+            "confirming encryption must block plaintext sends until settled"
+        );
+        app.replace_composer(composer_with("secret draft"));
+        app.submit();
+        assert_eq!(
+            app.composer.lines().join("\n"),
+            "secret draft",
+            "plaintext send must be blocked while encryption switch is in flight"
+        );
+
         let mut sent = false;
         for _ in 0..100 {
             if !server.received_requests().await.unwrap().is_empty() {
@@ -6876,23 +7080,57 @@ mod tests {
         }
         assert!(sent, "confirming with y must call POST /api/dms");
 
-        // 既存の平文セルフ DM がある場合も確認画面に入る。
+        // 通信失敗などで結果が不明な場合は Channels の再同期まで平文送信を止め続ける。
+        let pending_seq = app.create_seq;
+        app.on_app_event(AppEvent::CreateDmFailed {
+            seq: pending_seq,
+            definite_rejection: false,
+            message: "作成に失敗しました: network error".into(),
+        });
+        assert!(app.is_pending_encrypt_dm("d1"));
+        app.submit();
+        assert_eq!(app.composer.lines().join("\n"), "secret draft");
+
+        // Channels のフル再同期で平文のまま確認できたら保留を解除する。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            Batch {
+                changes: vec![electric::Change::Upsert {
+                    key: "d1".into(),
+                    row: serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                reset: true,
+                up_to_date: true,
+            },
+        ));
+        assert!(!app.is_pending_encrypt_dm("d1"));
+
+        // ローカル一覧にない（退出済み・初回同期前の可能性がある）セルフ DM でも確認画面に入る。
+        let mut self_form = CreateForm::dm();
+        self_form.input = "@alice".into();
+        self_form.toggle();
+        app.create(self_form.clone());
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm(ref confirm)
+                if confirm.self_dm && confirm.plain_channel_id.is_none()
+        ));
+        app.mode = Mode::Normal;
+
+        // すでに暗号化済み（edm:）がローカル一覧で確認できる場合は確認画面を省略する。
         sync(
             &mut app,
             ShapeId::Channels,
             vec![(
-                "self1",
-                serde_json::json!({"id":"self1","channel_name":"dm:u1:u1","is_private":"t","is_dm":"t","encrypted":"f"}),
+                "self-enc",
+                serde_json::json!({"id":"self-enc","channel_name":"edm:u1:u1","is_private":"t","is_dm":"t","encrypted":"t"}),
             )],
         );
-        let mut self_form = CreateForm::dm();
-        self_form.input = "@alice".into();
-        self_form.toggle();
         app.create(self_form);
-        assert!(matches!(
-            app.mode,
-            Mode::ConfirmEncryptDm { self_dm: true, .. }
-        ));
+        assert_eq!(app.mode, Mode::Normal);
     }
 
     #[tokio::test]

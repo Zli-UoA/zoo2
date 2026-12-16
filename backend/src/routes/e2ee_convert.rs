@@ -302,7 +302,10 @@ pub(crate) fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
 }
 
 /// チャンネルのメンバーの `user_id`（昇順）。
-async fn member_ids(tx: &mut toasty::Transaction<'_>, id: &str) -> Result<Vec<String>, AppError> {
+pub(crate) async fn member_ids(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<Vec<String>, AppError> {
     Ok(rows(
         tx,
         "SELECT json_build_object('user_id', user_id)::text FROM channel_user

@@ -123,6 +123,7 @@ async fn try_create_or_get_1on1_dm(
     custom_id: Option<String>,
     encrypted: bool,
     from_app: bool,
+    extra_lock_members: &mut Vec<String>,
 ) -> Result<Option<ApiResponse<ChannelResponse>>, AppError> {
     let mut deadlock_retried = false;
     loop {
@@ -136,6 +137,7 @@ async fn try_create_or_get_1on1_dm(
             custom_id.clone(),
             encrypted,
             from_app,
+            extra_lock_members,
         )
         .await
         {
@@ -167,13 +169,21 @@ async fn try_create_or_get_1on1_dm_once(
     custom_id: Option<String>,
     encrypted: bool,
     from_app: bool,
+    extra_lock_members: &mut Vec<String>,
 ) -> Result<Option<ApiResponse<ChannelResponse>>, AppError> {
     let mut tx = db.transaction().await?;
     // 1 対 1 DM は平文要求でも既存の暗号化 DM を返して再参加（epoch 増加）しうるため、
     // 暗号化要求と同じくメンバー単位のロック（users FOR NO KEY UPDATE → advisory）を先に取る。
+    // Slack 連携移行などで実メンバーが DM 名の 2 人と異なる場合は、extra_lock_members も合わせてロックする。
     // これにより、端末削除の一括 epoch 増加・POST /api/channels/{id}/encrypt・同じ 2 人の並行
     // POST /api/dms とも同じロック順（users → advisory → channels）で直列になる。
-    e2ee_channels::lock_members(&mut tx, &[auth_user_id, target_id]).await?;
+    let mut lock_ids: Vec<&str> = Vec::with_capacity(2 + extra_lock_members.len());
+    lock_ids.push(auth_user_id);
+    lock_ids.push(target_id);
+    for id in extra_lock_members.iter() {
+        lock_ids.push(id.as_str());
+    }
+    e2ee_channels::lock_members(&mut tx, &lock_ids).await?;
     // users 行をロックした後に、待機中にゲストへ変更されていないか再確認する（ロック順は users → 読み取り専用 SELECT）。
     // 無効化も同様に、ロック待ちの間に確定していたら 403 にする。
     e2ee_channels::ensure_actor_not_deactivated(&mut tx, auth_user_id).await?;
@@ -324,6 +334,26 @@ async fn try_create_or_get_1on1_dm_once(
                 return Err(AppError::BadRequest(
                     "Cannot encrypt an archived channel".into(),
                 ));
+            }
+            // 実メンバー（Slack 連携移行などで DM 名の 2 人と異なりうる）を channels FOR UPDATE 後に確認する。
+            // ロックしていないメンバーがいれば、全員を ID 順でロックし直すためにやり直す（e2ee_convert と同じ規則）。
+            let actual_members = e2ee_convert::member_ids(&mut tx, &existing_channel.id).await?;
+            let missing_lock = actual_members.iter().any(|m| {
+                m != auth_user_id
+                    && m != target_id
+                    && !extra_lock_members.iter().any(|locked_id| locked_id == m)
+            });
+            if missing_lock {
+                *extra_lock_members = actual_members;
+                let _ = tx.rollback().await;
+                return Ok(None);
+            }
+            let mut final_members: HashSet<&str> =
+                actual_members.iter().map(String::as_str).collect();
+            final_members.insert(auth_user_id);
+            final_members.insert(target_id);
+            if final_members.len() as i64 > e2ee_channels::MAX_ENCRYPTED_CHANNEL_MEMBERS {
+                return Err(e2ee::limit_exceeded("members"));
             }
             let blockers = e2ee_convert::find_conversion_blockers(
                 &mut tx,
@@ -589,7 +619,8 @@ async fn create_or_get_dm_inner(
         let plain_name = format!("dm:{user_a}:{user_b}");
         let enc_name = format!("edm:{user_a}:{user_b}");
 
-        for _ in 0..2 {
+        let mut extra_lock_members = Vec::new();
+        for _ in 0..4 {
             if let Some(resp) = try_create_or_get_1on1_dm(
                 &state,
                 &mut db,
@@ -600,6 +631,7 @@ async fn create_or_get_dm_inner(
                 payload.id.clone(),
                 payload.encrypted,
                 from_app,
+                &mut extra_lock_members,
             )
             .await?
             {

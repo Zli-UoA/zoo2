@@ -149,21 +149,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Encryption => draw_encryption(frame, app),
         Mode::Devices => super::devices_view::draw(frame, app),
         Mode::Create(form) => draw_create(frame, form),
-        Mode::ConfirmEncryptDm { label, .. } => draw_popup(
-            frame,
-            "この DM を暗号化しますか？",
-            vec![
-                Line::from(format!("既存の DM（{label}）を暗号化に切り替えます。")),
-                Line::from(""),
-                Line::from("・暗号化はあとから解除できません（元に戻せません）。"),
-                Line::from(
-                    "・これまでのメッセージは暗号化されず、「ここから暗号化されています」の区切りより前に平文のまま残ります（編集できなくなります）。",
-                ),
-                Line::from("・これからのメッセージは参加者の検証済みの端末だけが読めます。"),
-                Line::from(""),
-                Line::from("y: 暗号化する / n・Esc: やめる"),
-            ],
-        ),
+        Mode::ConfirmEncryptDm(_) => {
+            if let Mode::ConfirmEncryptDm(confirm) = &mut app.mode {
+                draw_confirm_encrypt_dm(frame, confirm);
+            }
+        }
         Mode::Recipients { scroll } => {
             let scroll = *scroll;
             draw_recipients(frame, app, scroll);
@@ -1390,6 +1380,46 @@ fn shortcut_confirm_lines(
         inner,
         height,
     )
+}
+
+/// 1 対 1 DM を暗号化する前の確認画面（[`confirm_page`]）。小さい端末で入りきらないときは
+/// `j` / `k` で末尾まで送らないと `y` を受け付けない。
+fn draw_confirm_encrypt_dm(frame: &mut Frame, confirm: &mut super::app::EncryptDmConfirm) {
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let lead = if confirm.plain_channel_id.is_some() {
+        format!("既存の DM（{}）を暗号化に切り替えます。", confirm.label)
+    } else {
+        format!(
+            "{} との暗号化 DM を開始します。すでに平文の DM がある場合は、その DM が暗号化に切り替わります。",
+            confirm.label
+        )
+    };
+    let paragraphs = [
+        lead,
+        "・暗号化はあとから解除できません（元に戻せません）。".to_owned(),
+        "・これまでのメッセージは暗号化されず、「ここから暗号化されています」の区切りより前に平文のまま残ります（編集できなくなります）。".to_owned(),
+        "・これからのメッセージは参加者の検証済みの端末だけが読めます。".to_owned(),
+    ];
+    let mut doc = Vec::new();
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        if index > 0 {
+            doc.push(Line::from(""));
+        }
+        doc.extend(timeline::wrap(Line::from(paragraph.clone()), inner));
+    }
+    doc.push(Line::from(""));
+    let (lines, scroll, at_end) = confirm_page(
+        doc,
+        "y: 暗号化する / n・Esc: やめる",
+        "y: 暗号化 / Esc: やめる",
+        confirm.scroll,
+        inner,
+        usize::from(frame.area().height),
+    );
+    confirm.scroll = scroll;
+    confirm.read = at_end;
+    draw_popup(frame, "この DM を暗号化しますか？", lines);
 }
 
 /// 暗号化チャンネルで、コマンドの形の本文を本文として投稿してよいか確かめる（[`confirm_page`]）。入り
@@ -7151,11 +7181,15 @@ mod tests {
         );
 
         // 既存の平文 DM を暗号化へ切り替える確認画面。
-        app.mode = Mode::ConfirmEncryptDm {
+        app.mode = Mode::ConfirmEncryptDm(crate::ui::app::EncryptDmConfirm {
             target_id: "u2".into(),
             self_dm: false,
             label: "@bob".into(),
-        };
+            plain_channel_id: Some("d1".into()),
+            plain_channel_name: "dm:u1:u2".into(),
+            scroll: 0,
+            read: false,
+        });
         let confirm: String = render_sized(&mut app, 120, 30)
             .chars()
             .filter(|&c| c != '\n' && c != '│' && !c.is_whitespace())
@@ -7164,6 +7198,41 @@ mod tests {
         assert!(confirm.contains("元に戻せません"), "{confirm}");
         assert!(confirm.contains("ここから暗号化されています"), "{confirm}");
         assert!(confirm.contains("@bob"), "{confirm}");
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm(ref state) if state.read
+        ));
+
+        // 40x8 の小さい端末では全文が収まらず、末尾までスクロールするまで y を受け付けない。
+        app.mode = Mode::ConfirmEncryptDm(crate::ui::app::EncryptDmConfirm {
+            target_id: "u2".into(),
+            self_dm: false,
+            label: "@bob".into(),
+            plain_channel_id: None,
+            plain_channel_name: "dm:u1:u2".into(),
+            scroll: 0,
+            read: false,
+        });
+        let small = render_sized(&mut app, 40, 8);
+        assert!(small.contains("j: 続き"), "{small}");
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm(ref state) if !state.read
+        ));
+        // 末尾まで読んでいない状態で y を押しても確認画面のまま残る。
+        press(&mut app, KeyCode::Char('y'));
+        assert!(matches!(app.mode, Mode::ConfirmEncryptDm(_)));
+        for _ in 0..40 {
+            if matches!(app.mode, Mode::ConfirmEncryptDm(ref state) if state.read) {
+                break;
+            }
+            press(&mut app, KeyCode::Char('j'));
+            let _ = render_sized(&mut app, 40, 8);
+        }
+        assert!(matches!(
+            app.mode,
+            Mode::ConfirmEncryptDm(ref state) if state.read
+        ));
     }
 
     #[tokio::test]
