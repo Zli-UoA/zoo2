@@ -547,7 +547,10 @@ final class ZooUITests: XCTestCase {
         people.typeText("さくら")
         XCTAssertTrue(aoi.waitForNonExistence(timeout: 5))
         sakura.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(sakura.isSelected)
         app.buttons["clear-people-search"].tap()
+        people.tap()
         people.typeText("あおい")
         XCTAssertTrue(aoi.waitForExistence(timeout: 5))
         XCTAssertTrue(sakura.exists)
@@ -653,6 +656,7 @@ final class ZooUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ここから未読"].waitForExistence(timeout: 10))
         app.buttons["channel-details"].tap()
         XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+        if !app.staticTexts["@sakura"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["@sakura"].waitForExistence(timeout: 5))
         capture(app, name: "チャンネル詳細とメンバー")
         app.buttons["閉じる"].tap()
@@ -663,6 +667,7 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "メンション入力候補")
         app.buttons["mention-sakura"].tap()
         XCTAssertEqual(field.value as? String, "@sakura ")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         field.typeText("確認をお願いします")
         app.buttons["send-message"].tap()
         XCTAssertTrue(app.staticTexts["@sakura 確認をお願いします"].waitForExistence(timeout: 5))
@@ -1062,6 +1067,50 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "スタンプを挿入した入力欄")
         app.buttons["send-message"].tap()
         XCTAssertTrue(app.staticTexts["@sakura ありがとう 🎉"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOutsideTapDismissesKeyboardAndKeepsDraft() {
+        let app = launchWorkspace()
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let field = composer(app)
+        let keyboard = app.keyboards.firstMatch
+        let latest = app.staticTexts["SwiftUI で、いつもの会話がもっと身近に。"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("下書き")
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let format = app.buttons["composer-format-toggle"]
+        format.tap()
+        XCTAssertTrue(keyboard.exists)
+        format.tap()
+        XCTAssertTrue(keyboard.exists)
+
+        latest.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "下書き")
+
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let reaction = app.buttons["reaction-22222222-2222-4222-8222-222222222222-👍"]
+        reaction.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(reaction.value as? String, "2人、自分も付けています")
+        XCTAssertEqual(field.value as? String, "下書き")
+    }
+
+    @MainActor
+    func testOutsideTapKeepsSearchText() {
+        let app = launchWorkspace()
+        app.buttons["search-conversation"].tap()
+        let search = app.textFields["conversation-search-input"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("一般")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.firstMatch.staticTexts["チャンネル"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "一般")
     }
 
     @MainActor
@@ -2114,7 +2163,8 @@ final class ZooUITests: XCTestCase {
         XCTAssertLessThanOrEqual(latest.frame.maxY, input.frame.minY)
         app.buttons["send-reply"].tap()
         XCTAssertTrue(app.staticTexts[content].wait(for: \.isHittable, toEqual: true, timeout: 5))
-        app.buttons["dismiss-composer-keyboard"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.staticTexts[content].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(parent.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let incoming = app.staticTexts["別の端末からの返信\n追加の確認事項です。\n返信が増えても\n最新の内容を\n入力欄の上に\n表示します。"]
