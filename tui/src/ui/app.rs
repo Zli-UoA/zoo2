@@ -81,10 +81,11 @@ pub enum AppEvent {
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
     Notice(String),
-    /// 自分自身との DM の作成の失敗。
-    SelfDmFailed(String),
+    /// 自分自身との DM の作成の失敗（作成要求の番号, メッセージ）。
+    SelfDmFailed(u64, String),
     /// 自分自身との DM の作成の成功。選び直しや別のチャンネルを開いたあとの古い応答では開かない。
     SelfDmCreated {
+        seq: u64,
         channel_id: String,
         requested_encryption: bool,
         encrypted: bool,
@@ -207,6 +208,8 @@ pub enum AppEvent {
     PinsVersion(i64),
     /// チャンネルか DM を作った（#361）。開く。`encrypted` は応答の値。
     Created {
+        /// 作成要求の番号。あとから別の作成を選んでいたら、古い応答では開かない。
+        seq: u64,
         channel_id: String,
         requested_encryption: bool,
         encrypted: bool,
@@ -392,8 +395,8 @@ pub struct App {
     /// 自分自身との DM を選んでから、どれかのチャンネルが開くまで。開く先が決まる（失敗を含む）までは、
     /// 直前のチャンネルへ入力・投稿しない。
     self_dm_pending: bool,
-    /// 自分自身との DM の作成要求を送っている間（二重の要求を防ぐ）。
-    self_dm_inflight: bool,
+    /// 最後に選んだ作成（チャンネル・DM・自分自身との DM）の番号。応答はこの番号と一致するときだけ開く。
+    create_seq: u64,
     pub mode: Mode,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
@@ -560,7 +563,7 @@ impl App {
             app_tx,
             focus: Focus::Sidebar,
             self_dm_pending: false,
-            self_dm_inflight: false,
+            create_seq: 0,
             mode: Mode::Normal,
             sidebar_index: 0,
             active_threads: Vec::new(),
@@ -1022,13 +1025,13 @@ impl App {
                 }
             }
             AppEvent::Created {
+                seq,
                 channel_id,
                 requested_encryption,
                 encrypted,
             } => {
-                // 自分自身との DM を選んで待っている間は、ほかの作成の応答で画面を切り替えない
-                // （入力の制限が外れて、直前のチャンネルへメモを書けてしまうため）。
-                let open = !self.self_dm_pending;
+                // 最後に選んだ作成の応答だけが開く（古い応答で送り先を変えない）。
+                let open = seq == self.create_seq;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
             AppEvent::Threads {
@@ -1240,18 +1243,17 @@ impl App {
             }
             AppEvent::Notice(message) => self.notify(message),
             AppEvent::SelfDmCreated {
+                seq,
                 channel_id,
                 requested_encryption,
                 encrypted,
             } => {
-                self.self_dm_inflight = false;
-                // 待っている間に、ほかのチャンネルを開いていたら、現在の画面を変えない。
-                let open = self.self_dm_pending;
+                // 選び直し（平文→暗号化など）や、待つ間に別のチャンネルを開いたあとの古い応答では開かない。
+                let open = seq == self.create_seq && self.self_dm_pending;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
             }
-            AppEvent::SelfDmFailed(message) => {
+            AppEvent::SelfDmFailed(_, message) => {
                 // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
-                self.self_dm_inflight = false;
                 self.notify(message);
             }
             AppEvent::RestoreDraft {
@@ -2182,6 +2184,8 @@ impl App {
         let encrypted = form.encrypted();
         let api = self.api.clone();
         let tx = self.app_tx.clone();
+        self.create_seq += 1;
+        let seq = self.create_seq;
         match form.kind {
             CreateKind::Channel => {
                 let name = form.input.trim().to_owned();
@@ -2198,6 +2202,7 @@ impl App {
                     };
                     let _ = tx.send(match result {
                         Ok((channel, _)) => AppEvent::Created {
+                            seq,
                             channel_id: channel.id,
                             requested_encryption: encrypted,
                             encrypted: channel.encrypted,
@@ -2239,6 +2244,7 @@ impl App {
                 tokio::spawn(async move {
                     let _ = tx.send(match api.create_dm(&ids, encrypted).await {
                         Ok((channel, _)) => AppEvent::Created {
+                            seq,
                             channel_id: channel.id,
                             requested_encryption: encrypted,
                             encrypted: channel.encrypted,
@@ -3787,21 +3793,21 @@ impl App {
     fn create_self_dm(&mut self, encrypted: bool) {
         // 選んだ時点で、重複の判定より先に、直前のチャンネルへの入力・送信を止める。
         self.self_dm_pending = true;
-        if self.self_dm_inflight {
-            return;
-        }
-        self.self_dm_inflight = true;
+        // 要求は毎回送る（サーバーは同じ DM を返す）。最後に選んだ要求の応答だけが開く。
+        self.create_seq += 1;
+        let seq = self.create_seq;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let ids = vec![self.me.id.clone()];
         tokio::spawn(async move {
             let _ = tx.send(match api.create_dm(&ids, encrypted).await {
                 Ok((channel, _)) => AppEvent::SelfDmCreated {
+                    seq,
                     channel_id: channel.id,
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
                 },
-                Err(err) => AppEvent::SelfDmFailed(e2ee_chat::create_error(&err)),
+                Err(err) => AppEvent::SelfDmFailed(seq, e2ee_chat::create_error(&err)),
             });
         });
     }
@@ -6516,36 +6522,54 @@ mod tests {
             "must not write into the previous channel"
         );
         // 失敗しても、別のチャンネルを開くまでは書けない。
-        app.on_app_event(AppEvent::SelfDmFailed("x".into()));
-        assert!(app.self_dm_pending && !app.self_dm_inflight);
+        app.on_app_event(AppEvent::SelfDmFailed(0, "x".into()));
+        assert!(app.self_dm_pending);
         app.start_compose();
         assert_ne!(app.mode, Mode::Insert);
         app.open_channel("other".into());
         assert!(!app.self_dm_pending);
-        // 自分との DM を待つ間に、ほかの作成の応答が届いても、移動せず、入力は止まったまま。
+        // 平文を作っている間に暗号化を選び直したら、最初の応答では開かず、あとの応答で開く。
         app.current = Some("general".into());
-        app.self_dm_pending = true;
-        app.on_app_event(AppEvent::Created {
-            channel_id: "new-channel".into(),
+        app.create_self_dm(false);
+        let first = app.create_seq;
+        app.create_self_dm(true);
+        let second = app.create_seq;
+        assert_ne!(first, second);
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: first,
+            channel_id: "plain".into(),
             requested_encryption: false,
             encrypted: false,
         });
         assert_eq!(app.current.as_deref(), Some("general"));
         assert!(app.self_dm_pending);
-        app.self_dm_pending = false;
-        // 作成中に別のチャンネルを開いてから選び直しても、入力は止まる。
-        app.self_dm_inflight = true;
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: second,
+            channel_id: "enc".into(),
+            requested_encryption: true,
+            encrypted: true,
+        });
+        assert_eq!(app.current.as_deref(), Some("enc"));
+        assert!(!app.self_dm_pending);
+        // 自分との DM を開いたあとに、古い作成の応答が届いても、送り先を変えない。
+        app.on_app_event(AppEvent::Created {
+            seq: first,
+            channel_id: "stale".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("enc"));
+        // 待つ間に別のチャンネルを開いてから届いた応答でも、変えない。
         app.create_self_dm(false);
-        assert!(app.self_dm_pending);
-        // 古い応答では、開いたチャンネルを変えない。
+        let pending = app.create_seq;
         app.open_channel("other".into());
         app.on_app_event(AppEvent::SelfDmCreated {
+            seq: pending,
             channel_id: "late".into(),
             requested_encryption: false,
             encrypted: false,
         });
         assert_eq!(app.current.as_deref(), Some("other"));
-        assert!(!app.self_dm_inflight);
     }
 
     #[tokio::test]
