@@ -849,6 +849,7 @@ describe("App console", () => {
     );
     expect(await screen.findByText("この App を管理する権限がなくなりました。")).toBeVisible();
     expect(screen.queryByDisplayValue("Echo")).toBeNull();
+  });
 
   it("lets the developer add and remove collaborators", async () => {
     open("collaborators");
