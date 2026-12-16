@@ -23,6 +23,7 @@ type Version = {
   label: string;
   status: "draft" | "pending" | "approved" | "rejected";
   published: boolean;
+  release_id: string | null;
 };
 
 type ReviewManifest = {
@@ -46,6 +47,8 @@ export function ZapVersions({
   const [label, setLabel] = useState("");
   const [source, setSource] = useState("");
   const [error, setError] = useState(false);
+  const [listError, setListError] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [preview, setPreview] = useState<Version>();
@@ -58,6 +61,8 @@ export function ZapVersions({
 
   useEffect(() => {
     const controller = new AbortController();
+    setListError(false);
+    setListLoading(true);
     const query = after ? `?after=${encodeURIComponent(after)}` : "";
     void client
       .get<{ items: Version[]; next?: string }>(base + query, { signal: controller.signal })
@@ -66,9 +71,12 @@ export function ZapVersions({
           if (controller.signal.aborted) return;
           setVersions((rows) => (after ? [...rows, ...page.items] : page.items));
           setNext(page.next);
+          setListLoading(false);
         },
         () => {
-          if (!controller.signal.aborted) setError(true);
+          if (controller.signal.aborted) return;
+          setListError(true);
+          setListLoading(false);
         },
       );
     return () => controller.abort();
@@ -211,7 +219,7 @@ export function ZapVersions({
                         try {
                           await client.request(apiPath`/api/zap/${appId}/stop`, {
                             method: "POST",
-                            body: { version_id: version.id },
+                            body: { version_id: version.id, release_id: version.release_id },
                           });
                         } catch (failure) {
                           if (failure instanceof ApiError && failure.status === 409) refresh();
@@ -232,8 +240,16 @@ export function ZapVersions({
           </li>
         ))}
       </ul>
-      {next && (
-        <Button variant="outline" onClick={() => setAfter(next)}>
+      {listError && (
+        <div className="space-y-2">
+          <p role="alert">{t("apps.loadError")}</p>
+          <Button variant="outline" onClick={() => setRevision((value) => value + 1)}>
+            {t("offline.retry")}
+          </Button>
+        </div>
+      )}
+      {next && !listError && (
+        <Button variant="outline" disabled={listLoading} onClick={() => setAfter(next)}>
           {t("zap.more")}
         </Button>
       )}

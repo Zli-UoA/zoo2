@@ -6355,6 +6355,18 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
         STANDARD.encode(css)
     );
 
+    let (_, original_versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    let original_release = original_versions["items"][0]["release_id"]
+        .as_str()
+        .unwrap();
+
     let mut updated = definition.clone();
     updated["label"] = json!("2.0.0");
     updated["definition"]["manifest"]["scopes"] = json!(["network"]);
@@ -6509,7 +6521,19 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
             "POST",
             &format!("{public}/stop"),
             admin,
-            json!({"version_id":candidate})
+            json!({"version_id":candidate,"release_id":original_release})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first,"release_id":original_release}),
         )
         .await
         .0,
@@ -6587,6 +6611,15 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
             .iter()
             .any(|row| { row["id"] == first && row["published"] == true })
     );
+    let latest_release = versions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap()["release_id"]
+        .as_str()
+        .unwrap();
+    assert_ne!(latest_release, original_release);
     let (status, manifest) = req(
         &app,
         "GET",
@@ -6616,7 +6649,7 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
             "POST",
             &format!("{public}/stop"),
             admin,
-            json!({"version_id":first})
+            json!({"version_id":first,"release_id":latest_release})
         )
         .await
         .0,
@@ -6626,5 +6659,53 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
         req(&app, "GET", &public, &reader, Value::Null).await.0,
         StatusCode::NOT_FOUND
     );
+    let versions_path = format!("{public}/versions");
+    // Two versions were registered above. Fill all but the final slot.
+    for _ in 2..63 {
+        let (status, response) =
+            req(&app, "POST", &versions_path, &owner, definition.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    let mut attempts = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (app, path, owner, body) = (
+            app.clone(),
+            versions_path.clone(),
+            owner.clone(),
+            definition.clone(),
+        );
+        attempts.spawn(async move { req(&app, "POST", &path, &owner, body).await });
+    }
+    let mut accepted = 0;
+    while let Some(attempt) = attempts.join_next().await {
+        let (status, response) = attempt?;
+        if status == StatusCode::OK {
+            accepted += 1;
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{response}");
+            assert!(
+                response.to_string().contains("at most 64 versions"),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(accepted, 1);
+    let (status, response) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/actions/delete"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    for (method, path, body) in [
+        ("GET", versions_path.clone(), Value::Null),
+        ("POST", versions_path, definition),
+        ("POST", format!("{version}/preview"), Value::Null),
+    ] {
+        let (status, response) = req(&app, method, &path, &owner, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {response}");
+    }
     Ok(())
 }

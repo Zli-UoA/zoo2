@@ -169,7 +169,7 @@
     },
     {
       "file": "src/components/apps/zap/ZapVersions.stories.tsx",
-      "states": ["Review", "Preview"]
+      "states": ["Review", "Preview", "LoadError", "RegistrationFailure"]
     },
     {
       "file": "src/components/chat/ChannelBrowserDialog.stories.tsx",

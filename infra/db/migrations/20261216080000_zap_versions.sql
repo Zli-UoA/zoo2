@@ -26,6 +26,7 @@ CREATE TABLE "zap_releases" (
   "app_id" text NOT NULL,
   "version_id" text NOT NULL,
   "installation_revision" integer NOT NULL,
+  release_id uuid NOT NULL DEFAULT gen_random_uuid(),
   PRIMARY KEY ("app_id"),
   CONSTRAINT "zap_releases_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "apps" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION,
   CONSTRAINT "zap_releases_app_id_version_id_fkey" FOREIGN KEY ("app_id", "version_id") REFERENCES "zap_versions" ("app_id", "id") ON UPDATE NO ACTION ON DELETE NO ACTION

@@ -688,6 +688,7 @@ erDiagram
       text app_id PK,FK
       text version_id FK
       integer installation_revision
+      uuid release_id
     }
     zap_releases |o--o| apps : zap_releases_app_id_fkey
     zap_releases }o--o| zap_versions : zap_releases_app_id_version_id_fkey

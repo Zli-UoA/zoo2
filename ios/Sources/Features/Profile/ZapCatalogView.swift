@@ -399,7 +399,7 @@ private final class ZapAssetHandler: NSObject, WKURLSchemeHandler {
 
 private func zapScopeLabel(_ scope: String) -> String {
     switch scope {
-    case "network": "確認済みの外部サービスと通信する"
+    case "network": "アプリが宣言した外部サービスと通信する"
     case "profile": "Zoo の表示名を読み取る"
     case "clipboard": "クリップボードにアクセスする"
     case "location": "現在地を取得する"

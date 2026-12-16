@@ -52,6 +52,7 @@ pub fn router() -> Router<AppState> {
 }
 
 const MAX_REGISTRATION_BYTES: usize = 6 * 1024 * 1024;
+const MAX_VERSIONS_PER_APP: i64 = 64;
 const PAGE_SIZE: usize = 50;
 static OUTBOUND: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 static OUTBOUND_COUNTS: LazyLock<Mutex<OutboundCounts>> = LazyLock::new(Mutex::default);
@@ -167,6 +168,7 @@ struct Version {
 #[serde(deny_unknown_fields)]
 struct Stop {
     version_id: String,
+    release_id: String,
 }
 
 fn invalid(message: &str) -> AppError {
@@ -175,6 +177,13 @@ fn invalid(message: &str) -> AppError {
 
 fn unavailable() -> AppError {
     AppError::NotFound("ZAP app unavailable".into())
+}
+
+fn require_existing_app(app: &Value) -> Result<(), AppError> {
+    if !app["deleted_at"].is_null() {
+        return Err(unavailable());
+    }
+    Ok(())
 }
 
 fn identifier(value: &str) -> bool {
@@ -378,12 +387,13 @@ async fn versions(
     let after = cursor(input)?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_view(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&can_view(&mut tx, &s, &actor, &app).await?)?;
     let rows = query(
         &mut tx,
         "SELECT json_build_object('id',v.id,'label',v.label,'status',v.status,
         'published',COALESCE(r.version_id=v.id AND a.status='installed' AND i.active
-            AND i.scopes::jsonb ? 'ui:write' AND i.revision=r.installation_revision,false))::text
+            AND i.scopes::jsonb ? 'ui:write' AND i.revision=r.installation_revision,false),
+        'release_id',CASE WHEN r.version_id=v.id THEN r.release_id END)::text
         FROM zap_versions v
         JOIN apps a ON a.id=v.app_id
         LEFT JOIN app_installations i ON i.app_id=v.app_id
@@ -414,7 +424,24 @@ async fn register(
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_manage(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&can_manage(&mut tx, &s, &actor, &app).await?)?;
+    // can_manage holds the App row lock until commit, including across replicas.
+    let limit = MAX_VERSIONS_PER_APP.to_string();
+    let full = one(
+        &mut tx,
+        "SELECT to_json(count(*) >= $2::text::bigint)::text
+         FROM (SELECT 1 FROM zap_versions WHERE app_id=$1 ORDER BY id LIMIT $2::text::bigint) versions",
+        &[&app, &limit],
+    )
+    .await?;
+    if full
+        .as_bool()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Invalid ZAP version count result")))?
+    {
+        return Err(AppError::Conflict(format!(
+            "A ZAP App can store at most {MAX_VERSIONS_PER_APP} versions"
+        )));
+    }
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement(
         "INSERT INTO zap_versions(app_id,id,label,definition,manifest) VALUES($1,$2,$3,$4,$5::text::jsonb)",
@@ -453,6 +480,7 @@ async fn change(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let zoo_app = can_manage(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&zoo_app)?;
     if operation != "submit" {
         admin(&mut tx, &s, &actor).await?;
     }
@@ -487,7 +515,7 @@ async fn change(
             let installation = one(&mut tx, "SELECT json_build_object('revision',revision)::text FROM app_installations WHERE app_id=$1 AND active AND scopes::jsonb ? 'ui:write'", &[&app]).await?;
             let revision = installation["revision"].as_i64().ok_or_else(unavailable)? as i32;
             toasty::sql::statement("INSERT INTO zap_releases(app_id,version_id,installation_revision) VALUES($1,$2,$3)
-                ON CONFLICT(app_id) DO UPDATE SET version_id=EXCLUDED.version_id,installation_revision=EXCLUDED.installation_revision")
+                ON CONFLICT(app_id) DO UPDATE SET version_id=EXCLUDED.version_id,installation_revision=EXCLUDED.installation_revision,release_id=EXCLUDED.release_id")
                 .bind(&app).bind(&version).bind(revision).exec(&mut tx).await?;
         }
         _ => {
@@ -516,12 +544,12 @@ async fn stop(
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_manage(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&can_manage(&mut tx, &s, &actor, &app).await?)?;
     admin(&mut tx, &s, &actor).await?;
     let deleted = query(
         &mut tx,
-        "DELETE FROM zap_releases WHERE app_id=$1 AND version_id=$2 RETURNING '{}'::text",
-        &[&app, &input.version_id],
+        "DELETE FROM zap_releases WHERE app_id=$1 AND version_id=$2 AND release_id::text=$3 RETURNING '{}'::text",
+        &[&app, &input.version_id, &input.release_id],
     )
     .await?;
     if deleted.is_empty() {
@@ -546,7 +574,7 @@ async fn review_manifest(
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_view(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&can_view(&mut tx, &s, &actor, &app).await?)?;
     Ok(Json(one(&mut tx,
         "SELECT COALESCE(manifest, definition::jsonb -> 'manifest')::text FROM zap_versions WHERE app_id=$1 AND id=$2",
         &[&app, &version],
@@ -565,7 +593,7 @@ async fn preview(
 ) -> Result<Json<Value>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    can_view(&mut tx, &s, &actor, &app).await?;
+    require_existing_app(&can_view(&mut tx, &s, &actor, &app).await?)?;
     let row = one(&mut tx, "SELECT json_build_object('definition',definition)::text FROM zap_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
     let package: Package = decode(&row)?;
     Ok(Json(json!({ "package": package })))

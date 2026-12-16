@@ -5694,6 +5694,7 @@ CREATE TABLE zap_releases (
  app_id text PRIMARY KEY REFERENCES apps(id),
  version_id text NOT NULL,
  installation_revision integer NOT NULL,
+ release_id uuid NOT NULL DEFAULT gen_random_uuid(),
  FOREIGN KEY (app_id,version_id) REFERENCES zap_versions(app_id,id)
 );
 

@@ -2738,7 +2738,7 @@
     "scopes": {
       "notify": "在 Zoo 中显示通知",
       "login": "为小程序签发登录凭证",
-      "network": "连接已审核的外部服务",
+      "network": "连接应用声明的外部服务",
       "profile": "读取你的 Zoo 显示名称",
       "clipboard": "访问剪贴板",
       "location": "获取当前位置",

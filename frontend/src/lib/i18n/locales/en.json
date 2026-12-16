@@ -2738,7 +2738,7 @@
     "scopes": {
       "notify": "Show notifications in Zoo",
       "login": "Issue a sign-in code for the mini app",
-      "network": "Connect to reviewed external services",
+      "network": "Connect to external services declared by the app",
       "profile": "Read your Zoo display name",
       "clipboard": "Access the clipboard",
       "location": "Access your location",

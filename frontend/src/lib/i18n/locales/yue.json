@@ -2738,7 +2738,7 @@
     "scopes": {
       "notify": "喺 Zoo 顯示通知",
       "login": "簽發小程式登入碼",
-      "network": "連接已審核嘅外部服務",
+      "network": "連接應用程式聲明嘅外部服務",
       "profile": "讀取你嘅 Zoo 顯示名稱",
       "clipboard": "存取剪貼簿",
       "location": "取得目前位置",

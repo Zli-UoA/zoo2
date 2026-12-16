@@ -99,7 +99,7 @@ private val operationScopes = mapOf(
 
 @Composable
 internal fun zapScopeLabel(scope: String): String = when (scope) {
-    "network" -> androidLabel("zap.scopes.network", "確認済みの外部サービスと通信する")
+    "network" -> androidLabel("zap.scopes.network", "アプリが宣言した外部サービスと通信する")
     "profile" -> androidLabel("zap.scopes.profile", "Zooの表示名を読み取る")
     "clipboard" -> androidLabel("zap.scopes.clipboard", "クリップボードにアクセスする")
     "location" -> androidLabel("zap.scopes.location", "現在地を取得する")
