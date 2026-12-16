@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "webViewUpdate": "Update Android System WebView to version 152 or later to use LIME.",
     "origins": "Network origins",
     "none": "None",
     "bytes": "Bundle size",

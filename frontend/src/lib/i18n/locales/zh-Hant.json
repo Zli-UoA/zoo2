@@ -2723,6 +2723,7 @@
     }
   },
   "lime": {
+    "webViewUpdate": "請將 Android System WebView 更新至 152 或更新版本以使用 LIME。",
     "origins": "通訊來源",
     "none": "無",
     "bytes": "套件大小",

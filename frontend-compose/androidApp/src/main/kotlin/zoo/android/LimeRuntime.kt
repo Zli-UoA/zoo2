@@ -166,6 +166,14 @@ internal fun LimeRuntime(
     onFailure: () -> Unit,
 ) {
     val context = LocalContext.current
+    if (!remember(context) { limeWebViewCanIsolate(context) }) {
+        Text(
+            androidLabel("lime.webViewUpdate", "LIME を利用するには Android System WebView を 152 以降に更新してください。"),
+            modifier = Modifier.padding(AndroidControlSize.textInset),
+            color = colors.foreground,
+        )
+        return
+    }
     val view = LocalView.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val state by rememberUpdatedState(Triple(dark, language, displayName))

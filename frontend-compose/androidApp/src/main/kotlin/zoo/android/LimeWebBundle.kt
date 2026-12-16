@@ -1,5 +1,6 @@
 package zoo.android
 
+import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import android.webkit.WebResourceRequest
@@ -14,6 +15,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import zoo.Row
 import zoo.nested
 import zoo.text
+
+// The network-layer policy is required even in frames where document-start scripts do not run.
+private const val connectionAllowlistWebViewVersion = 152
+internal fun limeConnectionAllowlistSupported(versionName: String?): Boolean =
+    (versionName?.substringBefore('.')?.toIntOrNull() ?: 0) >= connectionAllowlistWebViewVersion
+
+internal fun limeWebViewCanIsolate(context: Context): Boolean =
+    limeConnectionAllowlistSupported(WebViewCompat.getCurrentWebViewPackage(context)?.versionName) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
 private const val maxBundleBytes = 4 * 1024 * 1024
 private val assetSegment = Regex("[a-zA-Z0-9._-]{1,64}")
@@ -47,6 +58,7 @@ internal class LimeWebBundle private constructor(
             "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         return WebResourceResponse(type, "UTF-8", 200, "OK", mapOf(
             "Content-Security-Policy" to policy,
+            "Connection-Allowlist" to "(response-origin); redirects=block; webrtc=block",
             "Permissions-Policy" to "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
             "X-Content-Type-Options" to "nosniff",
             "X-DNS-Prefetch-Control" to "off",
@@ -94,9 +106,7 @@ internal fun configureLimeBundle(
     onHistory: (Boolean) -> Unit,
     onMessage: (String) -> Unit,
 ): Boolean {
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
-        !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-    ) return false
+    if (!limeWebViewCanIsolate(browser.context)) return false
     browser.settings.apply {
         javaScriptEnabled = true
         allowFileAccess = false
