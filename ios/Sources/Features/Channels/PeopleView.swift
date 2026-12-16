@@ -35,9 +35,16 @@ struct PeopleView: View {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private var willConvertExistingPlainDM: Bool {
-        guard draftContent == nil, encrypted, recipients.count == 1, let targetID = recipients.first else { return false }
+    private var hasExistingPlainDM: Bool {
+        guard recipients.count == 1, let targetID = recipients.first else { return false }
         return Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: targetID)
+    }
+
+    /// 退出済みの平文 DM や同期前の状態では一覧に現れないため、暗号化済みの 1 対 1 DM が
+    /// ローカル一覧で確認できる場合以外は確認ダイアログを挟む。
+    private var needsEncryptConfirm: Bool {
+        guard draftContent == nil, encrypted, recipients.count == 1, let targetID = recipients.first else { return false }
+        return !Channel.hasExistingEncryptedOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: targetID)
     }
 
     var body: some View {
@@ -57,7 +64,7 @@ struct PeopleView: View {
                 if draftContent == nil, workspace.e2ee != nil {
                     Section {
                         Toggle("暗号化", isOn: $encrypted).accessibilityIdentifier("dm-encrypted")
-                    } footer: { Text("暗号化したDMは、あとから暗号化をやめられません。すでに同じ相手とのDMがある場合は、そのDMが暗号化に切り替わります。サーバーにも、運営にも本文は読めません。") }
+                    } footer: { Text("暗号化したDMは、あとから暗号化をやめられません。1対1のDMがすでにある場合は、そのDMが暗号化に切り替わります。サーバーにも、運営にも本文は読めません。") }
                 }
                 Section(draftContent == nil ? "宛先（9人まで）" : "宛先") {
                     ForEach(candidates) { person in
@@ -84,7 +91,7 @@ struct PeopleView: View {
             .onChange(of: eligibleIDs, initial: true) { _, ids in recipients.formIntersection(ids) }
             .appSearch(text: $search, prompt: "名前を検索", identifier: "people") {
                 Button("開始") {
-                    if willConvertExistingPlainDM {
+                    if needsEncryptConfirm {
                         confirmingEncryptDM = true
                     } else {
                         submitting = true
@@ -97,7 +104,9 @@ struct PeopleView: View {
                 Button("キャンセル", role: .cancel) {}
                 Button("暗号化する", role: .destructive) { submitting = true }
             } message: {
-                Text("一度暗号化すると、もとの平文には戻せません。\n暗号化する前のメッセージは「ここから暗号化されています」の区切りの前にそのまま残ります（あとから編集できません）。\nこれから送るメッセージは、確認済みの端末だけが読めます。")
+                Text(hasExistingPlainDM
+                    ? "一度暗号化すると、もとの平文には戻せません。\n暗号化する前のメッセージは「ここから暗号化されています」の区切りの前にそのまま残ります（あとから編集できません）。\nこれから送るメッセージは、確認済みの端末だけが読めます。"
+                    : "同じ相手との平文DMがすでにある場合は、そのDMが暗号化に切り替わり、もとの平文には戻せません。\n暗号化する前のメッセージは「ここから暗号化されています」の区切りの前にそのまま残ります（あとから編集できません）。\nこれから送るメッセージは、確認済みの端末だけが読めます。")
             }
             .task { await workspace.loadDirectory() }
             .navigationTitle("新しいDM").navigationBarTitleDisplayMode(.inline)

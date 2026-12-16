@@ -985,6 +985,19 @@ final class WorkspaceStore {
         }
     }
 
+    /// 画面遷移を行わずに、サーバーから受け取ったチャンネルの暗号化状態と既存 `ConversationStore` を即時反映する。
+    /// ショートカットの送信・下書きが暗号化 DM を検知して早期終了する場合も、開いている平文会話からの送信を防ぐ。
+    @discardableResult
+    func syncObservedChannel(_ channel: Channel) -> Channel {
+        let index = channels.firstIndex(where: { $0.id == channel.id })
+        let checked = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
+        if let index {
+            channels[index] = checked
+        }
+        conversations[checked.id]?.update(checked)
+        return checked
+    }
+
     func addAndOpen(_ channel: Channel, joined: Bool = true, members: [String]? = nil) {
         guard active else { return }
         destinationGeneration = UUID()

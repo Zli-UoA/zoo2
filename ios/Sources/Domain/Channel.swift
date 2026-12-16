@@ -46,8 +46,19 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     func isSelfDM(userID: String) -> Bool {
         is_dm && (channel_name == "dm:\(userID):\(userID)" || channel_name == "edm:\(userID):\(userID)")
     }
-    /// 同じ 2 人（自分自身との DM を含む）の平文 1 対 1 DM がすでにあるか。
+    /// 同じ 2 人（自分自身との DM を含む）の暗号化 1 対 1 DM がローカル一覧にあるか。
+    static func hasExistingEncryptedOneToOneDM(in channels: [Channel], currentUserID: String, targetUserID: String) -> Bool {
+        let pair = [currentUserID, targetUserID].sorted()
+        let encryptedName = "edm:\(pair[0]):\(pair[1])"
+        return channels.contains {
+            $0.is_dm && $0.deleted_at == nil && $0.encrypted == true && $0.channel_name == encryptedName
+        }
+    }
+    /// 同じ 2 人（自分自身との DM を含む）の平文 1 対 1 DM がローカル一覧にあり、暗号化 DM がないか。
     static func hasExistingPlainOneToOneDM(in channels: [Channel], currentUserID: String, targetUserID: String) -> Bool {
+        if hasExistingEncryptedOneToOneDM(in: channels, currentUserID: currentUserID, targetUserID: targetUserID) {
+            return false
+        }
         let pair = [currentUserID, targetUserID].sorted()
         let plainName = "dm:\(pair[0]):\(pair[1])"
         return channels.contains {

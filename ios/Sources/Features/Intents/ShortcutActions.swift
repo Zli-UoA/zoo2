@@ -171,7 +171,7 @@ struct ShortcutActions {
     func send(_ content: String, to recipient: ShortcutRecipient) async throws -> Message {
         try Self.validateMessage(content)
         let generations = workspace.channelRevocationGenerations
-        let channel = workspace.applyingDowngradeCheck(try await directMessage(to: recipient))
+        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
         guard workspace.isChannelAccessCurrent(channel.id, since: generations) else { throw CancellationError() }
         guard channel.canPost else { throw ZooError.auth("暗号化された会話にはSiriから送信できません。") }
         let message: Message
@@ -205,7 +205,7 @@ struct ShortcutActions {
             workspace.presentedSheet = .draftDirectMessage(content)
             return
         }
-        let channel = workspace.applyingDowngradeCheck(try await directMessage(to: recipient))
+        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
         guard channel.canPost else { throw ZooError.auth("この会話には下書きを作成できません。") }
         let conversation = workspace.conversation(for: channel)
         let key = conversation.draftKey(nil)
@@ -223,7 +223,7 @@ struct ShortcutActions {
             throw ZooError.auth("別の通話や着信を終了してから、もう一度お試しください。")
         }
         let generations = workspace.channelRevocationGenerations
-        let channel = workspace.applyingDowngradeCheck(try await directMessage(to: recipient))
+        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
         guard workspace.isChannelAccessCurrent(channel.id, since: generations) else { throw CancellationError() }
         workspace.addAndOpen(channel)
         try await workspace.calls.startAndWait(channel: channel, requiresLiveActivity: requiresLiveActivity)

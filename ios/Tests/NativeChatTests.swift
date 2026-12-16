@@ -920,13 +920,25 @@ struct NativeChatTests {
         #expect(encrypted.encrypted == true)
         #expect(encrypted.channel_name.hasPrefix("edm:"))
 
-        workspace.addAndOpen(encrypted, members: [peerID, workspace.user.id])
+        // 画面遷移を伴わない同期（ショートカットの下書き・送信の早期終了など）でも開いている会話を更新する。
+        workspace.syncObservedChannel(encrypted)
         #expect(conversation.channel.encrypted == true)
+        #expect(!conversation.canPost)
+        #expect(Channel.hasExistingEncryptedOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: peerID))
         #expect(!Channel.hasExistingPlainOneToOneDM(in: workspace.channels, currentUserID: workspace.user.id, targetUserID: peerID))
 
+        // 退出後もプレビューで同じ暗号化 DM を再開できる。
+        try await preview.leaveChannel(id: encrypted.id)
         let reopenedPlainRequest = try await preview.directMessage(userIDs: [peerID], encrypted: false)
         #expect(reopenedPlainRequest.id == plain.id)
         #expect(reopenedPlainRequest.encrypted == true)
+
+        // 移行前の平文・暗号化の両方がある状態では、暗号化 DM 側が優先され平文の退出案内もそれを明示する。
+        let dualChannels = [plain, encrypted]
+        #expect(Channel.hasExistingEncryptedOneToOneDM(in: dualChannels, currentUserID: workspace.user.id, targetUserID: peerID))
+        #expect(!Channel.hasExistingPlainOneToOneDM(in: dualChannels, currentUserID: workspace.user.id, targetUserID: peerID))
+        let peerPerson = Person(id: peerID, user_name: "sakura", display_name: "さくら")
+        #expect(plain.leaveConfirmation(peer: peerPerson, selfUserID: workspace.user.id, hasEncryptedCounterpart: true).contains("この平文の履歴は再開できません"))
 
         // 自分自身との DM も同じ規則で切り替わる。
         let selfPlain = try await preview.directMessage(userIDs: [workspace.user.id], encrypted: false)

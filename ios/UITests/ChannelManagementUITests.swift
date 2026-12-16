@@ -134,6 +134,11 @@ final class ChannelManagementUITests: XCTestCase {
             XCTAssertEqual(encryption.value as? String, "1")
         }
         app.buttons["start-dm"].tap()
+        if !group {
+            let confirm = app.alerts["このDMを暗号化しますか？"].buttons["暗号化する"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            confirm.tap()
+        }
         app.buttons["channel-details"].tap()
         let leave = app.buttons["leave-channel"]
         reveal(leave, in: app)

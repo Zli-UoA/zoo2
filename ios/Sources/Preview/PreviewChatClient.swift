@@ -85,6 +85,8 @@ final class PreviewChatClient: ChatClient {
         Channel(id: "55555555-5555-4555-8555-555555555555", channel_name: "開発", description: "ものづくりの相談はこちら。", is_private: false, is_dm: false),
         Channel(id: "77777777-7777-4777-8777-777777777777", channel_name: "暗号化", description: "暗号化された会話", is_private: true, is_dm: false, encrypted: true)
     ]
+    /// 退出済みの 1 対 1 DM。一覧には出さないが、同じ相手との再開時に元の ID と暗号化状態を復元する。
+    private var leftOneToOneDMs: [Channel] = []
     private var allMessages: [Message] = []
     private var readNotices: Set<String> = []
     private var inboxRefreshCount = 0
@@ -830,6 +832,10 @@ final class PreviewChatClient: ChatClient {
         if let channel = allChannels.first(where: { $0.id == id }), !channel.is_private && !channel.is_dm {
             unjoinedPublicIDs.insert(id)
         } else {
+            if let dm = allChannels.first(where: { $0.id == id && $0.is_dm && !$0.isGroupDM }) {
+                leftOneToOneDMs.removeAll { $0.id == dm.id }
+                leftOneToOneDMs.append(dm)
+            }
             allChannels.removeAll { $0.id == id }
         }
         memberOverrides[id]?.removeAll { $0.user_id == currentUser.id }
@@ -892,6 +898,13 @@ final class PreviewChatClient: ChatClient {
                 ensureMemberships(for: channel.id, participants: participants)
                 return channel
             }
+            if let leftIndex = leftOneToOneDMs.firstIndex(where: { $0.channel_name == encryptedName }) {
+                let restored = leftOneToOneDMs.remove(at: leftIndex)
+                if restored.encrypted != true { throw MessageEncryptionError.downgraded }
+                allChannels.append(restored)
+                ensureMemberships(for: restored.id, participants: participants)
+                return restored
+            }
             if let index = allChannels.firstIndex(where: { $0.channel_name == plainName }) {
                 if encrypted {
                     var converted = allChannels[index]
@@ -903,6 +916,16 @@ final class PreviewChatClient: ChatClient {
                 }
                 ensureMemberships(for: allChannels[index].id, participants: participants)
                 return allChannels[index]
+            }
+            if let leftIndex = leftOneToOneDMs.firstIndex(where: { $0.channel_name == plainName }) {
+                var restored = leftOneToOneDMs.remove(at: leftIndex)
+                if encrypted {
+                    restored.channel_name = encryptedName
+                    restored.encrypted = true
+                }
+                allChannels.append(restored)
+                ensureMemberships(for: restored.id, participants: participants)
+                return restored
             }
             let name = encrypted ? encryptedName : plainName
             let channel = Channel(id: id, channel_name: name, is_private: true, is_dm: true, encrypted: encrypted ? true : nil)
