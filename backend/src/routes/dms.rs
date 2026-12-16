@@ -33,6 +33,10 @@ async fn ensure_guest_can_dm(
 ) -> Result<(), AppError> {
     if crate::apps::events::guest(tx, auth_user_id).await? {
         for target in target_ids {
+            // 自分自身との DM（メモ用）は、共有するチャンネルがなくてもよい。
+            if *target == auth_user_id {
+                continue;
+            }
             crate::apps::one(
                 tx,
                 "SELECT '{}'::text FROM channel_user me \
@@ -148,7 +152,13 @@ async fn try_create_or_get_1on1_dm_once(
 
         // 先に退出済みメンバーを特定する。users は上でロック済み。
         let mut missing_members = Vec::with_capacity(2);
-        for uid in [auth_user_id, target_id] {
+        // 自分自身との DM では auth_user_id と target_id が同じなので、1 人分だけ確認する。
+        let participants: &[&str] = if auth_user_id == target_id {
+            &[auth_user_id]
+        } else {
+            &[auth_user_id, target_id]
+        };
+        for &uid in participants {
             let membership = ChannelUser::filter(
                 ChannelUser::fields()
                     .channel_id()
@@ -265,13 +275,15 @@ async fn try_create_or_get_1on1_dm_once(
         return Err(AppError::from(err));
     }
 
-    if let Err(err) = toasty::create!(ChannelUser {
-        user_id: target_id,
-        channel_id: channel_id.as_str(),
-        joined_at: now,
-    })
-    .exec(&mut tx)
-    .await
+    // 自分自身との DM は、メンバーが自分 1 人だけ。
+    if target_id != auth_user_id
+        && let Err(err) = toasty::create!(ChannelUser {
+            user_id: target_id,
+            channel_id: channel_id.as_str(),
+            joined_at: now,
+        })
+        .exec(&mut tx)
+        .await
     {
         let _ = tx.rollback().await;
         if AppError::is_unique_violation(&err, Some("ChannelUser_pkey")) {
@@ -323,7 +335,8 @@ pub(crate) async fn create_or_get_dm(
         Uuid::parse_str(uid)
             .map_err(|_| AppError::BadRequest(format!("user_id is not a valid UUID: {uid}")))?;
 
-        if uid == &auth_user.id {
+        // 自分自身は、単独で指定したときだけ許す（メモ用の自分との DM）。グループには含められない。
+        if uid == &auth_user.id && payload.target_user_ids.len() > 1 {
             return Err(AppError::BadRequest(
                 "Cannot include yourself in target_user_ids".into(),
             ));
@@ -357,6 +370,12 @@ pub(crate) async fn create_or_get_dm(
         // 暗号化 DM には App（Bot）を入れない（#358）。Webhook のユーザーなどの bot も同じ。
         if target.is_bot && payload.encrypted {
             return Err(e2ee_channels::apps_forbidden());
+        }
+        // Bot 自身との DM（自分自身との DM は人間のメモ用）は作らない。
+        if target.is_bot && uid == &auth_user.id {
+            return Err(AppError::BadRequest(
+                "Cannot start a DM with yourself as an integration user".into(),
+            ));
         }
         if target.is_bot && !crate::apps::bot_can_chat(&mut db, uid).await? {
             return Err(AppError::BadRequest(

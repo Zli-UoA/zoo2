@@ -14,12 +14,17 @@ permissions:
   contents: read
   pull-requests: read
   actions: read
-  packages: write
+  packages: read
 concurrency:
   group: ghcr-cleanup
   queue: max
 jobs:
-  cleanup:
+  preview:
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      packages: write
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
     steps:
       # Never check out the PR head in this privileged workflow.
@@ -40,3 +45,29 @@ jobs:
           script: |
             const {default: cleanup} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-cleanup.mjs`);
             await cleanup({github, context, core});
+  production:
+    if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main'
+    runs-on: zli-kubecamp-no-docker
+    environment: production-images
+    steps:
+      # Never check out the PR head in this privileged workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_PRODUCTION_CLEANUP_TOKEN }}
+          GHCR_PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_CLEANUP_USER }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        with:
+          script: |
+            const {default: cleanup, productionRegistry} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-cleanup.mjs`);
+            if (!process.env.GH_TOKEN) {
+              core.notice("Configure GHCR_PRODUCTION_CLEANUP_TOKEN to enable production cleanup");
+              return;
+            }
+            await cleanup({github, context, core, production: true, registry: productionRegistry(process.env.GH_TOKEN)});

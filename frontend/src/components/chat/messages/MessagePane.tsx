@@ -3,7 +3,11 @@ import {
   THREAD_REPLY_REDIRECTED,
   type ThreadReplyRedirect,
 } from "../../../lib/electric/threads";
-import { isThreadJoinRequired, useThreadMembership } from "../../../hooks/useThreadMembership";
+import {
+  isChannelJoinRequired,
+  isThreadJoinRequired,
+  useThreadMembership,
+} from "../../../hooks/useThreadMembership";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { appClientContext } from "../../../lib/appClientContext";
 import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
@@ -444,6 +448,10 @@ export function MessagePane({
   // 入力欄は隠れるだけなので、下書きは残る。対象のエラーなら true を返す。
   const noticeJoinRequired = useCallback(
     (cause: unknown): boolean => {
+      if (isChannelJoinRequired(cause)) {
+        toast.info(t("threads.joinChannelToReply"), { id: "channel-join-required" });
+        return true;
+      }
       if (!isThreadJoinRequired(cause)) return false;
       void retryMembership?.();
       toast.info(t("threads.joinToReply"), { id: "thread-join-required" });
@@ -1542,7 +1550,11 @@ export function MessagePane({
               isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
-              key={threadPaneRoot.id}
+              key={
+                legacyThreadTarget?.root === threadPaneRoot.id
+                  ? legacyThreadTarget.target
+                  : threadPaneRoot.id
+              }
               readOnly={readOnly || !threadRoot}
               rootDeleted={!threadRoot}
               isArchived={threadIsArchived}
@@ -1554,8 +1566,9 @@ export function MessagePane({
               replies={threadReplies}
               membership={threadMembership.data?.membership}
               membershipPending={threadMembership.pending}
-              membershipError={threadMembership.error}
+              // 取得に失敗しても、再試行で返信先（旧リンクの正規化）が確定するまで止める。
               membershipLoading={!threadMembership.data}
+              membershipError={threadMembership.error}
               participantCount={threadMembership.data?.participant_count}
               participants={threadMembership.data?.participants}
               onMembershipRetry={() => void threadMembership.retry?.()}

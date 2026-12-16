@@ -210,7 +210,7 @@ export function ChannelScreen({
     checkingEncryption: notesEncryptionChecking,
   });
   const notesSupported = notesCapabilities.supported;
-  const hasNotesTabParam = notesTab === "active" || notesTab === "deleted";
+  const hasNotesTabParam = notesTab === "active";
   const canMountNotesNow = !access.isMembershipPending && notesCapabilities.canViewActive;
   const [retainedNotesChannelId, setRetainedNotesChannelId] = useState<string | null>(() =>
     canMountNotesNow && hasNotesTabParam ? channelId : null,
@@ -306,6 +306,7 @@ export function ChannelScreen({
     return {
       title: formatDmDisplayName(resolved, t),
       group: isGroupDm(channel.channel_name),
+      self: resolved.self === true,
     };
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
@@ -435,7 +436,9 @@ export function ChannelScreen({
                   ? access.isLoading
                     ? "…"
                     : t("dms.memberCount", { count: access.members.length })
-                  : t("dms.direct")
+                  : dm.self
+                    ? t("dms.selfNotesHint")
+                    : t("dms.direct")
                 : undefined
             }
             memberCount={
@@ -615,14 +618,13 @@ export function ChannelScreen({
                       userId={currentUserId ?? ""}
                       apiBaseUrl={apiBaseUrl}
                       api={notesApi}
-                      tab={notesTab}
                       selectedNoteId={noteId}
                       canRead={access.canRead}
                       isMember={access.isMember}
                       isMembershipSyncing={access.isSyncing || access.isMembershipPending}
                       isEncryptionChecking={notesEncryptionChecking}
                       isArchived={access.isArchived}
-                      onNavigateTab={async (nextTab, nextNoteId, options) => {
+                      onNavigateNote={async (nextNoteId, options) => {
                         pendingChannelTabFocusRef.current = null;
                         await router?.navigate({
                           to: "/channels/$channelId",
@@ -630,7 +632,7 @@ export function ChannelScreen({
                           replace: options?.replace,
                           search: (prev) => ({
                             ...prev,
-                            notes: nextTab,
+                            notes: "active" as const,
                             note: nextNoteId,
                           }),
                           state: (prev) =>

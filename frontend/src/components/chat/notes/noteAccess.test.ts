@@ -28,11 +28,10 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: true,
       canViewActive: true,
-      canViewDeleted: true,
       canWrite: true,
     });
 
-    // Member in archived channel -> read active + read deleted, NO write
+    // Member in archived channel -> read, NO write
     expect(
       deriveNotesCapabilities({
         channel: { is_dm: false, encrypted: false },
@@ -43,11 +42,10 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: true,
       canViewActive: true,
-      canViewDeleted: true,
       canWrite: false,
     });
 
-    // Non-member viewing public channel -> read active ONLY, no deleted, no write
+    // Non-member viewing public channel -> read ONLY, no write
     expect(
       deriveNotesCapabilities({
         channel: { is_dm: false, encrypted: false },
@@ -58,7 +56,6 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: true,
       canViewActive: true,
-      canViewDeleted: false,
       canWrite: false,
     });
 
@@ -73,7 +70,6 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: true,
       canViewActive: false,
-      canViewDeleted: false,
       canWrite: false,
     });
 
@@ -84,21 +80,21 @@ describe("noteAccess", () => {
         isMember: true,
         isArchived: false,
       }),
-    ).toEqual({ canViewActive: true, canViewDeleted: true, canWrite: true });
+    ).toEqual({ canViewActive: true, canWrite: true });
     expect(
       deriveSupportedChannelNotesCapabilities({
         canRead: true,
         isMember: false,
         isArchived: false,
       }),
-    ).toEqual({ canViewActive: true, canViewDeleted: false, canWrite: false });
+    ).toEqual({ canViewActive: true, canWrite: false });
     expect(
       deriveSupportedChannelNotesCapabilities({
         canRead: true,
         isMember: true,
         isArchived: true,
       }),
-    ).toEqual({ canViewActive: true, canViewDeleted: true, canWrite: false });
+    ).toEqual({ canViewActive: true, canWrite: false });
 
     // DM and encrypted channels -> all false even when member & readable
     for (const unsupported of [
@@ -116,7 +112,6 @@ describe("noteAccess", () => {
       ).toEqual({
         supported: false,
         canViewActive: false,
-        canViewDeleted: false,
         canWrite: false,
       });
     }
@@ -144,7 +139,6 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: false,
       canViewActive: false,
-      canViewDeleted: false,
       canWrite: false,
     });
 
@@ -159,7 +153,6 @@ describe("noteAccess", () => {
     ).toEqual({
       supported: false,
       canViewActive: false,
-      canViewDeleted: false,
       canWrite: false,
     });
   });

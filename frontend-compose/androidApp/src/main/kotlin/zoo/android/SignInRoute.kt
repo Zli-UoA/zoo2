@@ -348,7 +348,8 @@ private fun ColumnScope.CachedChannels(
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
         val initial = remember(channelId, selectedChannel) {
-            AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState())
+            AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState(),
+                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true)
         }
         val conversation by key(channelId, language) {
             produceState(initial, cache, row, users) {

@@ -397,7 +397,7 @@ describe("ThreadPane のダイアログ挙動", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("moves focus to the reply box once joining makes it available", async () => {
+  it("moves focus to the participants button and announces when joining from the header", async () => {
     await page.viewport(1200, 800);
     function JoinHarness() {
       const [membership, setMembership] = useState<"none" | "joined">("none");
@@ -406,7 +406,7 @@ describe("ThreadPane のダイアログ挙動", () => {
           <ThreadPane
             {...paneProps({
               membership,
-              participantCount: 0,
+              participantCount: membership === "joined" ? 1 : 0,
               onJoinThread: () => setMembership("joined"),
             })}
           />
@@ -414,11 +414,51 @@ describe("ThreadPane のダイアログ挙動", () => {
       );
     }
     render(<JoinHarness />);
-    // The reply box is hidden until the thread is joined.
-    expect(screen.queryByRole("textbox", { name: "返信を送信" })).toBeNull();
+    // 既定で通常入力欄が最初から表示・有効になっている。
+    expect(screen.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "参加する" }));
-    const input = await screen.findByRole("textbox", { name: "返信を送信" });
-    await waitFor(() => expect(input).toHaveFocus());
+    const participantsButton = await screen.findByRole("button", { name: "参加者 1人" });
+    await waitFor(() => expect(participantsButton).toHaveFocus());
+    expect(screen.getByText("スレッドに参加しました。")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("button", { name: "参加する" })).toBeNull();
+  });
+
+  it("moves focus and announces when reopening and joining an archived thread from the header", async () => {
+    await page.viewport(390, 844);
+    function ReopenAndJoinHarness() {
+      const [archived, setArchived] = useState(true);
+      const [membership, setMembership] = useState<"none" | "joined">("none");
+      return (
+        <LocaleProvider>
+          <ThreadPane
+            {...paneProps({
+              isArchived: archived,
+              membership,
+              participantCount: membership === "joined" ? 1 : 0,
+              onReopenAndJoinThread: () => {
+                setArchived(false);
+                setMembership("joined");
+              },
+            })}
+          />
+        </LocaleProvider>
+      );
+    }
+    render(<ReopenAndJoinHarness />);
+    const dialog = await screen.findByRole("dialog", { name: "スレッド" });
+    expect(within(dialog).getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
+    expect(within(dialog).getByText("送信すると再Openして参加します。")).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: "再Openして参加" }));
+    const participantsButton = await within(dialog).findByRole("button", { name: "参加者 1人" });
+    await waitFor(() => expect(participantsButton).toHaveFocus());
+    expect(within(dialog).getByText("スレッドを再Openして参加しました。")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: /^(再Open|参加する|再Openして参加)$/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText(/送信すると再Open/)).toBeNull();
   });
 
   // 多くのテストを同時に流す、負荷の高い環境でも安定するよう、ダイアログの開閉・フォーカス復帰を待つ時間を長めにする（既定は1秒）。

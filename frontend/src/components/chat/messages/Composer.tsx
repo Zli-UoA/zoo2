@@ -144,6 +144,7 @@ interface ComposerProps {
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
   /**
    * 下書きの翻訳（Labs の「メッセージ翻訳」）で権限を確かめるチャンネル。未指定なら翻訳ボタンを出さない。
    * 暗号化チャンネルでは、渡しても出さない。
@@ -168,6 +169,7 @@ export function Composer({
   disabled = false,
   placeholder,
   ariaLabel,
+  ariaDescribedBy,
   translationChannelId,
 }: ComposerProps) {
   const { t } = useTranslation();
@@ -740,6 +742,7 @@ export function Composer({
             disabled={disabled}
             placeholder={resolvedPlaceholder}
             aria-label={resolvedAriaLabel}
+            aria-describedby={ariaDescribedBy}
             className={`min-w-0 flex-1 resize-none rounded-none border-0 text-base leading-6 shadow-none focus-visible:ring-0 md:text-sm max-h-[200px] min-h-11 px-2 py-2.5 ${
               value.length === 0
                 ? "field-sizing-fixed overflow-y-hidden"

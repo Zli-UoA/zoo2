@@ -11,7 +11,7 @@ READMEのバッジは、GitHubに記録されたFluxの結果を共用GistのJSO
 | production | 最新production Deploymentの結果と7桁のコミットSHAです。最新mainと一致するとは限りません |
 | checked UTC | 状態を取得した確認時刻です。初期状態ではnot checkedと表示します |
 
-AuthZとzoo2はmigrationとアプリの両方の`flux/*`ステータスでmainを判定します。production Deploymentが未登録の場合や、Deploymentにstatusがまだない場合はproductionをunknownとします。Deploymentがあれば短縮SHAを残すため、未登録の場合と区別できます。infraは設定JSONに列挙したKustomizationを使い、未通知の対象があればpendingにします。対象を追加・廃止した場合は一覧も更新してください。通知workflowの成功だけでは、配備成功にしません。
+AuthZとzoo2はmigrationとアプリの両方の`flux/*`ステータスでmainを判定します。zoo2 の `1.0.N` ではタグと migrate の digest が一致する成功を確認します。公開対象の照合を終えた `app-only` の配備だけは migration を待ちません。production Deploymentが未登録の場合や、Deploymentにstatusがまだない場合はproductionをunknownとします。Deploymentがあれば短縮SHAを残すため、未登録の場合と区別できます。infraは設定JSONに列挙したKustomizationを使い、未通知の対象があればpendingにします。対象を追加・廃止した場合は一覧も更新してください。通知workflowの成功だけでは、配備成功にしません。
 
 バッジをクリックすると、mainのコミット一覧、productionの配備履歴、バッジの更新workflowへ進めます。リソースごとの結果・commit statusの更新時刻・完全なSHAは、更新jobのSummaryで確認できます。この更新時刻はFluxイベントの発生時刻ではなく、同じ結果の再通知では変わらないことがあります。READMEの上部には説明文を追加しません。
 
