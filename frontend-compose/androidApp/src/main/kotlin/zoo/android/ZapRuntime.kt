@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -208,7 +209,8 @@ internal fun ZapRuntime(
     var callsInFlight by remember { mutableStateOf(0) }
     val declared = manifest.array("scopes").mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
     val grants = remember { mutableSetOf<String>() }
-    var started by remember { mutableStateOf(false) }
+    var readyDocuments by remember { mutableIntStateOf(0) }
+    val started = readyDocuments != 0
     var wasBackgrounded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf<String?>(null) }
     var prompt by remember { mutableStateOf<ZapPrompt?>(null) }
@@ -516,7 +518,7 @@ internal fun ZapRuntime(
         }
     }
 
-    LaunchedEffect(dark, language, started) {
+    LaunchedEffect(dark, language, readyDocuments) {
         if (started) controls.send(obj(
             "type" to "appearance", "theme" to if (dark) "dark" else "light", "language" to language,
         ))
@@ -553,12 +555,7 @@ internal fun ZapRuntime(
                         if (controls.webView !== browser) return@post
                         val message = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return@post
                         when (message.text("type")) {
-                            "ready" -> {
-                                started = true
-                                controls.send(obj(
-                                    "type" to "appearance", "theme" to if (state.first) "dark" else "light", "language" to state.second,
-                                ))
-                            }
+                            "ready" -> readyDocuments++
                             "call" -> {
                                 val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@post
                                 val token = message.text("token").take(64)
