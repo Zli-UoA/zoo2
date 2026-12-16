@@ -33,7 +33,7 @@ node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-b
 | --- | --- |
 | ナビゲーション | 同梱 HTML を開く。通常の相対リンクと `navigateTo` は履歴に追加する。`redirectTo`、`reLaunch`、`switchTab` は現在の履歴を置き換える。アプリ内の戻るボタンと端末の戻る操作は WebView の履歴を使う。 |
 | 表示 | タイトル、ナビゲーションバーの色、確認、選択、ローディングをホストで扱う。色・言語と前面状態はイベントで知らせる。 |
-| ストレージ | 接続先・利用者・アプリごとに JSON を最大128 KiB 保存する。公開版をまたいで残る。プレビューは専用のメモリー上に保存する。 |
+| ストレージ | 接続先・利用者・アプリごとに JSON を最大128 KiB 保存する。キーは96 UTF-16コード単位まで。公開版をまたいで残る。プレビューは専用のメモリー上に保存する。 |
 | ネットワーク | `request`、`uploadFile`、`downloadFile` は HTTP を、`connectSocket` は短い WSS の送受信をサーバーに委ねる。HTTP の本文は base64 で最大256 KiB。WSS は最大8件ずつ送受信し、最長10秒で切断する。 |
 | 認証・権限 | 公開版への同意に加え、`authorize` で操作ごとの権限を確認する。`login` は事前登録した HTTPS のコールバックと S256 PKCE に対する短命な OAuth コードを返す。 |
 | Zoo との連携 | `share` はリンク、QR、チャンネル、タイムラインに対応する。投稿前に宛先と本文を確認する。`notify` は Zoo の前面で知らせる。 |
@@ -42,12 +42,14 @@ node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-b
 
 ## 実行時の境界
 
-- Android は起動ごとにランダムな HTTPS 仮想オリジンを割り当てる。WebView のネットワーク、ファイルとコンテンツ URI、混在コンテンツ、複数ウィンドウを無効にする。同じオリジンにある検証済みアセットへの GET だけをネイティブで応答する。Bridge はメインフレームと仮想オリジンを照合する。
+- Android は System WebView 152 以降で起動ごとにランダムな HTTPS 仮想オリジンを割り当てる。ブラウザー層の Connection-Allowlist で同一オリジンだけを許可し、WebRTC とリダイレクトを禁止する。WebView のネットワーク、ファイルとコンテンツ URI、混在コンテンツ、複数ウィンドウを無効にする。同じオリジンにある検証済みアセットへの GET だけをネイティブで応答する。Bridge はメインフレームと仮想オリジンを照合する。
 - iOS は起動ごとにランダムなホストを割り当てる。非永続のデータストア、`WKURLSchemeHandler`、`WKContentRuleList`、ナビゲーションデリゲートを組み合わせる。Bridge はメインフレームと検証済み HTML の URL を照合する。メディアキャプチャは WebView で拒否する。
 - 両 OS はホストが付ける CSP で接続、外部スクリプト、フレーム、フォーム送信、Worker を拒否する。ホストの文書開始スクリプトは WebRTC と WebSocket などのコンストラクターを無効にする。OS と WebView の更新時には境界を再検証する。
-- サーバーは通信前に現行公開版、有効なインストール、利用者本人の版同意、宣言したオリジンを再確認する。外部への接続先には DNS で確認した公開 IP を用いる。リダイレクト、プロキシ、Zoo の認証ヘッダー転送は無効。外部 HTTP と WSS はプロセス内で合計16件まで。同意確認のトランザクションは外部通信前に閉じる。
+- サーバーは通信前に現行公開版、有効なインストール、利用者本人の版同意、宣言したオリジンを再確認する。外部への接続先には DNS で確認した公開 IP を用いる。リダイレクト、プロキシ、Zoo の認証ヘッダー転送は無効。外部 HTTP と WSS はプロセス内で合計16件、同じ利用者または App ではそれぞれ最大4件。同意確認のトランザクションは外部通信前に閉じる。
 - 実行済みのパッケージは復帰時と権限を使う操作の前に公開状態を再確認する。常設接続やポーリングは設けない。配信済みアセットと計算の上限は WebView と OS の管理範囲にある。
 
 ## 開発時の検証
 
 バックエンドは `cargo test --manifest-path backend/Cargo.toml --test apps_test lime_` で版管理、同意、未宣言スコープ、拒否オリジンを検証する。Android は [Android 版](android.md#ビルド) の単体テスト、lint、API 36 エミュレーターを使う。iOS は [iOS 版](../ios/README.md) の Xcode とシミュレーターを使う。Web はカタログ、起動案内、管理画面の Storybook を使う。
+
+Android WebView 133 の確認では、空のサブフレームに文書開始スクリプトが反映されないことがあった。Android ランタイムはこの世代ではバンドルを開かない。macOS WebKit の診断では、空のサブフレームとインラインのサブフレームで Bridge のネットワーク API 無効化を確認した。iOS 実機と WebView 152 以降での端末検証は CI または対応端末で行う。[Chromium の対応状況](https://groups.google.com/a/chromium.org/g/blink-dev/c/rFiZF7fPIv4)
