@@ -83,6 +83,12 @@ pub enum AppEvent {
     Notice(String),
     /// 自分自身との DM の作成の失敗。
     SelfDmFailed(String),
+    /// 自分自身との DM の作成の成功。選び直しや別のチャンネルを開いたあとの古い応答では開かない。
+    SelfDmCreated {
+        channel_id: String,
+        requested_encryption: bool,
+        encrypted: bool,
+    },
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
     AccountProfiles(zoo2_client_core::store::AccountProfiles),
@@ -1020,7 +1026,6 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
-                self.self_dm_inflight = false;
                 if encrypted {
                     if self.known_encrypted_channels.insert(channel_id.clone()) {
                         self.record_encrypted(&channel_id);
@@ -1242,6 +1247,21 @@ impl App {
                 }
             }
             AppEvent::Notice(message) => self.notify(message),
+            AppEvent::SelfDmCreated {
+                channel_id,
+                requested_encryption,
+                encrypted,
+            } => {
+                self.self_dm_inflight = false;
+                // 待っている間に、ほかのチャンネルを開いていたら、現在の画面を変えない。
+                if self.self_dm_pending {
+                    self.on_app_event(AppEvent::Created {
+                        channel_id,
+                        requested_encryption,
+                        encrypted,
+                    });
+                }
+            }
             AppEvent::SelfDmFailed(message) => {
                 // 失敗しても、別のチャンネルを開くか再試行に成功するまでは、直前のチャンネルへ書かせない。
                 self.self_dm_inflight = false;
@@ -3754,17 +3774,18 @@ impl App {
 
     /// 自分自身との DM を作る（あれば返る）。作れたら `AppEvent::Created` で開く。
     fn create_self_dm(&mut self, encrypted: bool) {
+        // 選んだ時点で、重複の判定より先に、直前のチャンネルへの入力・送信を止める。
+        self.self_dm_pending = true;
         if self.self_dm_inflight {
             return;
         }
         self.self_dm_inflight = true;
-        self.self_dm_pending = true;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let ids = vec![self.me.id.clone()];
         tokio::spawn(async move {
             let _ = tx.send(match api.create_dm(&ids, encrypted).await {
-                Ok((channel, _)) => AppEvent::Created {
+                Ok((channel, _)) => AppEvent::SelfDmCreated {
                     channel_id: channel.id,
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
@@ -6490,6 +6511,19 @@ mod tests {
         assert_ne!(app.mode, Mode::Insert);
         app.open_channel("other".into());
         assert!(!app.self_dm_pending);
+        // 作成中に別のチャンネルを開いてから選び直しても、入力は止まる。
+        app.self_dm_inflight = true;
+        app.create_self_dm(false);
+        assert!(app.self_dm_pending);
+        // 古い応答では、開いたチャンネルを変えない。
+        app.open_channel("other".into());
+        app.on_app_event(AppEvent::SelfDmCreated {
+            channel_id: "late".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
+        assert_eq!(app.current.as_deref(), Some("other"));
+        assert!(!app.self_dm_inflight);
     }
 
     #[tokio::test]
