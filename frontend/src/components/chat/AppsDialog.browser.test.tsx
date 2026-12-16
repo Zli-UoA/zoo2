@@ -8,6 +8,7 @@ import "../../styles.css";
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   request: vi.fn(),
+  admin: true,
   selectedChannelId: "general" as string | null,
   navigate: vi.fn(),
   channels: [] as {
@@ -23,7 +24,7 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({ config: {} }),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: "me", isAdmin: true }),
+  useCurrentUser: () => ({ currentUserId: "me", isAdmin: api.admin }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useAllUsers: () => ({ data: [] }),
@@ -54,6 +55,7 @@ const apps = [
   },
 ];
 beforeEach(() => {
+  api.admin = true;
   api.selectedChannelId = "general";
   api.channels = [];
   api.get
@@ -63,7 +65,7 @@ beforeEach(() => {
   api.navigate.mockReset();
 });
 function panel() {
-  render(
+  return render(
     <LocaleProvider>
       <div style={{ width: 900 }}>
         <AppsPanel onClose={() => {}} />
@@ -92,6 +94,41 @@ describe("Apps control panel", () => {
     // The exiting overview panel can coexist during the tab transition.
     const management = screen.getByRole("tabpanel", { name: "管理・開発" });
     await waitFor(() => expect(within(management).getByText("messages:write")).toBeVisible());
+  });
+
+  it("offers the console from the server's can_manage even when the cached admin flag is stale", async () => {
+    api.admin = false;
+    api.get.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/api/apps"
+          ? [
+              { ...apps[0], can_manage: true },
+              { ...apps[1], can_manage: true },
+            ]
+          : [],
+      ),
+    );
+    panel();
+    await userEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
+    await userEvent.click(screen.getByRole("tab", { name: "管理・開発" }));
+    expect(screen.getByRole("button", { name: "App 管理画面を開く" })).toBeVisible();
+  });
+
+  it("fetches the list again when the administrator flag changes", async () => {
+    api.admin = false;
+    const view = panel();
+    await screen.findByRole("button", { name: /Alpha/ });
+    const lists = () => api.get.mock.calls.filter(([path]) => path === "/api/apps").length;
+    const before = lists();
+    api.admin = true;
+    view.rerender(
+      <LocaleProvider>
+        <div style={{ width: 900 }}>
+          <AppsPanel onClose={() => {}} />
+        </div>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
   });
 
   it("sends settings and creation to the app console", async () => {

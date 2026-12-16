@@ -26,6 +26,11 @@ pub fn router() -> Router<AppState> {
             "/api/apps/{id}/authorization",
             axum::routing::delete(revoke_consent),
         )
+        .route("/api/apps/{id}/collaborators", get(collaborators))
+        .route(
+            "/api/apps/{id}/collaborators/{user}",
+            axum::routing::put(add_collaborator).delete(remove_collaborator),
+        )
         .route("/api/apps/metrics", get(metrics))
         .route("/api/apps/{id}/metrics", get(app_metrics))
         .route("/api/apps/{id}/deliveries/{delivery}/retry", post(retry))
@@ -62,7 +67,16 @@ async fn list(State(state): State<AppState>, actor: AuthUser) -> Result<Json<Val
     let admin =
         crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, state.config.dev_auth_enabled)
             .await?;
-    let values=query(&mut tx,"SELECT json_build_object('id',id,'name',name,'description',description,'icon_url',icon_url,'bot_user_id',bot_user_id,'owner_id',owner_id,'status',status,'revision',revision,'manifest',CASE WHEN owner_id=$1 OR $2::boolean THEN manifest::jsonb ELSE manifest::jsonb - 'event_url' END,'can_manage',owner_id=$1 OR $2::boolean,'system_key',system_key)::text FROM apps WHERE status='installed' OR owner_id=$1 OR $2::boolean ORDER BY name,id",&[&actor.id,if admin {"true"}else{"false"}]).await?;
+    let sql = format!(
+        "SELECT json_build_object('id',a.id,'name',a.name,'description',a.description,'icon_url',a.icon_url,'bot_user_id',a.bot_user_id,'owner_id',a.owner_id,'status',a.status,'revision',a.revision,'manifest',CASE WHEN r.role IS NOT NULL THEN a.manifest::jsonb ELSE a.manifest::jsonb - 'event_url' END,'can_manage',r.role IS NOT NULL,'role',r.role,'system_key',a.system_key)::text FROM apps a CROSS JOIN LATERAL(SELECT {}) r(role) WHERE a.status='installed' OR r.role IS NOT NULL ORDER BY a.name,a.id",
+        super::ROLE_SQL
+    );
+    let values = query(
+        &mut tx,
+        &sql,
+        &[&actor.id, if admin { "true" } else { "false" }],
+    )
+    .await?;
     Ok(Json(json!(values)))
 }
 async fn detail(
@@ -76,9 +90,11 @@ async fn detail(
     if app["status"] != "installed" && app["status"] != "disabled" {
         can_manage(&mut tx, &state, &actor, &id).await?;
     }
-    let manager = app["owner_id"] == actor.id
-        || crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, state.config.dev_auth_enabled)
-            .await?;
+    let role = super::app_role(&mut tx, &state, &actor, &app).await?;
+    let manager = role.is_some();
+    // 画面は、起動時に取った管理者フラグではなく、この判定で管理画面を開く。
+    app["can_manage"] = json!(manager);
+    app["role"] = json!(role.map(super::AppRole::as_str));
     if !manager && let Some(manifest) = app["manifest"].as_object_mut() {
         manifest.remove("event_url");
     }
@@ -208,6 +224,11 @@ async fn action(
             .await?;
     if app["deleted_at"].as_str().is_some() {
         return Err(AppError::NotFound("App was deleted".into()));
+    }
+    if action == "delete" && !super::AppRole::from_str_value(&app["role"]).can_administer() {
+        return Err(AppError::Forbidden(
+            "Only the developer or an administrator can delete this app".into(),
+        ));
     }
     let result=match action.as_str(){
  "submit"=>{toasty::sql::statement("UPDATE apps SET status='pending' WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;json!({"status":"pending"})},
@@ -653,14 +674,11 @@ async fn app_metrics(
     // 読み取りだけなので、can_manage のようにロックは取らない。
     let app = one(
         &mut tx,
-        "SELECT json_build_object('owner_id',owner_id)::text FROM apps WHERE id=$1",
+        "SELECT json_build_object('id',id,'owner_id',owner_id)::text FROM apps WHERE id=$1",
         &[id.as_str()],
     )
     .await?;
-    if app["owner_id"] != actor.id
-        && !crate::auth::rbac::is_workspace_admin(&mut tx, &actor.id, s.config.dev_auth_enabled)
-            .await?
-    {
+    if !super::is_manager(&mut tx, &s, &actor, &app).await? {
         return Err(AppError::Forbidden(
             "Only the developer or an administrator can view this app's metrics".into(),
         ));
@@ -761,4 +779,128 @@ async fn keeps_scopes(
     )
     .await?;
     Ok(rows.first().is_some_and(|row| row["keep"] == true))
+}
+
+/// App あたりのコラボレーターの上限。
+const MAX_COLLABORATORS: i64 = 20;
+async fn collaborators(
+    State(state): State<AppState>,
+    actor: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    // 読み取りだけなので can_manage のようにロックは取らない。
+    human(&mut tx, &actor).await?;
+    let app = one(
+        &mut tx,
+        "SELECT json_build_object('id',id,'owner_id',owner_id)::text FROM apps WHERE id=$1",
+        &[id.as_str()],
+    )
+    .await?;
+    require_manager(&mut tx, &state, &actor, &app).await?;
+    let rows = query(
+        &mut tx,
+        "SELECT json_build_object('user_id',user_id,'added_by',added_by,'created_at',created_at)::text FROM app_collaborators WHERE app_id=$1 ORDER BY created_at,user_id LIMIT 100",
+        &[id.as_str()],
+    )
+    .await?;
+    Ok(Json(json!(rows)))
+}
+async fn add_collaborator(
+    State(state): State<AppState>,
+    actor: AuthUser,
+    Path((id, user)): Path<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    // can_manage が App の行をロックするので、上限の確認と追加は同じ App への要求と直列になる。
+    let app = can_manage(&mut tx, &state, &actor, &id).await?;
+    if !AppRole::from_str_value(&app["role"]).can_administer() {
+        return Err(AppError::Forbidden(
+            "Only the developer or an administrator can add collaborators".into(),
+        ));
+    }
+    if app["system_key"].as_str().is_some() {
+        return Err(AppError::BadRequest(
+            "Standard apps have no collaborators".into(),
+        ));
+    }
+    if app["owner_id"] == user.as_str() {
+        return Err(AppError::BadRequest(
+            "The developer already manages this app".into(),
+        ));
+    }
+    let target = one(
+        &mut tx,
+        "SELECT json_build_object('bot',is_bot,'disabled',is_deactivated)::text FROM users WHERE id=$1",
+        &[user.as_str()],
+    )
+    .await
+    .map_err(|_| AppError::NotFound("User not found".into()))?;
+    if target["bot"] == true || target["disabled"] == true {
+        return Err(AppError::BadRequest(
+            "Only active members can be collaborators".into(),
+        ));
+    }
+    let exists = query(
+        &mut tx,
+        "SELECT '{}'::text FROM app_collaborators WHERE app_id=$1 AND user_id=$2",
+        &[id.as_str(), user.as_str()],
+    )
+    .await?;
+    if exists.is_empty() {
+        let count = one(
+            &mut tx,
+            "SELECT json_build_object('n',count(*))::text FROM app_collaborators WHERE app_id=$1",
+            &[id.as_str()],
+        )
+        .await?;
+        if count["n"].as_i64().unwrap_or(0) >= MAX_COLLABORATORS {
+            return Err(AppError::BadRequest(format!(
+                "An app can have at most {MAX_COLLABORATORS} collaborators"
+            )));
+        }
+        toasty::sql::statement(
+            "INSERT INTO app_collaborators(app_id,user_id,added_by) VALUES($1,$2,$3)",
+        )
+        .bind(id.as_str())
+        .bind(user.as_str())
+        .bind(actor.id.as_str())
+        .exec(&mut tx)
+        .await?;
+        audit_target(&mut tx, &id, &actor.id, "collaborator.added", &user).await?;
+    }
+    // ロックを待つ間に操作した利用者が停止されていたら、権限の変更を確定しない。
+    human(&mut tx, &actor).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+async fn remove_collaborator(
+    State(state): State<AppState>,
+    actor: AuthUser,
+    Path((id, user)): Path<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let app = can_manage(&mut tx, &state, &actor, &id).await?;
+    // コラボレーター自身は、自分だけを外せる。
+    if !AppRole::from_str_value(&app["role"]).can_administer() && user != actor.id {
+        return Err(AppError::Forbidden(
+            "Only the developer or an administrator can remove other collaborators".into(),
+        ));
+    }
+    let removed =
+        toasty::sql::statement("DELETE FROM app_collaborators WHERE app_id=$1 AND user_id=$2")
+            .bind(id.as_str())
+            .bind(user.as_str())
+            .exec(&mut tx)
+            .await?;
+    if removed > 0 {
+        audit_target(&mut tx, &id, &actor.id, "collaborator.removed", &user).await?;
+    }
+    // ロックを待つ間に操作した利用者が停止されていたら、権限の変更を確定しない。
+    human(&mut tx, &actor).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
 }

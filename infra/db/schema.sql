@@ -465,8 +465,18 @@ CREATE TABLE app_audit_log (
  app_id text NOT NULL REFERENCES apps(id),
  actor_id text NOT NULL REFERENCES users(id),
  action text NOT NULL,
- created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ target_user_id text REFERENCES users(id)
 );
+-- 開発者・管理者に加えて App を管理できる利用者（docs/apps.md の「コラボレーター」）。
+CREATE TABLE app_collaborators (
+ app_id text NOT NULL REFERENCES apps(id),
+ user_id text NOT NULL REFERENCES users(id),
+ added_by text NOT NULL REFERENCES users(id),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(app_id,user_id)
+);
+CREATE INDEX app_collaborators_user ON app_collaborators(user_id);
 CREATE TABLE app_ui (
  id text PRIMARY KEY,
  installation_id text NOT NULL REFERENCES app_installations(id),

@@ -272,6 +272,24 @@ export const WithReactions: Story = {
   },
 };
 
+/** ミュートしたチャンネルは、未読があってもキューに入れない。 */
+export const MutedExcluded: Story = {
+  parameters: {
+    collections: {
+      ...collections,
+      channelNotificationSettings: [
+        { user_id: "user-alice", channel_id: "catchup-a", notification_level: "mute" },
+        { user_id: "user-alice", channel_id: "catchup-b", notification_level: "mentions" },
+      ],
+    },
+  },
+  play: async () => {
+    await expect(await screen.findByText("週末の予定を確認してください。")).toBeVisible();
+    await expect(screen.getByText("1 / 1")).toBeVisible();
+    await expect(screen.queryByText("今日のリリースは 18:00 です。")).toBeNull();
+  },
+};
+
 export const Dark: Story = { ...Default, globals: { theme: "dark" } };
 
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };

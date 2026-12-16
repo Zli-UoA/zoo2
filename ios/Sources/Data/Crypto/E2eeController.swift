@@ -122,7 +122,7 @@ final class E2eeController: ConversationEncryption {
         let setup = E2eeSetup(api: api, userID: userID, store: { try await manager.waitForStore() })
         let encryption = MessageEncryption(store: { manager.readyStore }, api: api, uploadBackup: {
             setup.scheduleKeyBackup()
-        })
+        }, isReopeningStore: { manager.isReopeningStore })
         let controller = E2eeController(manager: manager, setup: setup, encryption: encryption)
         controller.devicesAPI = api
         controller.files = files

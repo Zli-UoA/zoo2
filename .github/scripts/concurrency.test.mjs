@@ -19,7 +19,10 @@ test('workflows that run on push to main do not cancel in-progress main runs', (
     const cancel = concurrency.match(/^  cancel-in-progress: (.*)$/m)?.[1];
     assert.ok(cancel, `${file}: cancel-in-progress is required`);
     if (cancel === 'false') continue;
-    assert.equal(cancel, "${{ github.ref != 'refs/heads/main' }}", `${file}: cancel-in-progress must exclude main`);
+    assert.ok([
+      "${{ github.ref != 'refs/heads/main' }}",
+      "${{ github.event_name != 'push' }}",
+    ].includes(cancel), `${file}: cancel-in-progress must exclude main`);
   }
 });
 

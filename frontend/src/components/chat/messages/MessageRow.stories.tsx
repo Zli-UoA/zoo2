@@ -400,6 +400,35 @@ export const AppMessage: Story = {
   },
 };
 
+// zoobot（標準 App）のアイコンは同梱アセット（/icons/icon-192.png）。ライト・ダークとも同じ不透明な画像で見える。
+export const ZooBotMessage: Story = {
+  decorators: AppMessage.decorators,
+  play: playForImplementation(async ({ canvasElement }) => {
+    const avatar = canvasElement.querySelector<HTMLElement>("[data-zoo-avatar-src]");
+    await expect(avatar?.dataset.zooAvatarSrc).toBe("/icons/icon-192.png");
+  }),
+  parameters: { a11y: { test: "error" } },
+  args: {
+    item: {
+      ...item,
+      message: {
+        ...item.message,
+        is_bot: true,
+        app_id: "7a6f6f62-6f74-4a00-8000-000000000001",
+        display_name: "Zoo Bot",
+        user_name: "zoobot",
+        avatar_url: "/icons/icon-192.png",
+        content: "リマインダーを登録しました。",
+      },
+    },
+  },
+};
+
+export const ZooBotMessageDark: Story = {
+  ...ZooBotMessage,
+  globals: { theme: "dark" },
+};
+
 export const CopyOriginalMenu: Story = {
   parameters: { a11y: { test: "error" } },
   args: {
@@ -800,6 +829,13 @@ export const EncryptedKeyMissing: Story = {
 
 export const EncryptedLocked: Story = {
   args: { item: encryptedItem },
+  play: playForImplementation(async ({ canvasElement, globals }) => {
+    // 解錠すれば読めるので、暗号化の設定へのリンクを出す（表示言語の訳文で探す）。
+    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
+    await expect(
+      within(canvasElement).getByRole("link", { name: i18n.t("e2ee.undecryptable.unlockLink") }),
+    ).toHaveAttribute("href", "/settings?tab=encryption");
+  }),
 };
 
 export const EncryptedInvalid: Story = {

@@ -202,3 +202,68 @@ export const Collapse: Story = {
     await expect(await screen.findByRole("figure", { name: "Bob" })).toBeInTheDocument();
   }),
 };
+
+/**
+ * 通話の画面（`CallPane`）のタイルは拡大できる（`zoomable`）。「−」「＋」は ×1.25 刻み、スライダーは
+ * 対数で 100%〜800%。拡大中はドラッグでパンし、ダブルクリックで 100% に戻す。通話バーの上のステージ
+ * では `zoomable` を渡さないので、この Story だけタイルに直接渡している。
+ */
+export const ZoomedScreenShare: Story = {
+  args: {
+    tiles: [
+      {
+        ...bob,
+        key: "bs",
+        kind: "screen",
+        zoomable: true,
+        allowFullscreen: true,
+        track: null,
+        paint: ["Slides", 260, 1280, 720],
+      },
+    ],
+  },
+  play: playForImplementation(async () => {
+    const zoomIn = await screen.findByRole("button", { name: "拡大" });
+    await waitFor(() => expect(zoomIn).toBeEnabled());
+    await userEvent.click(zoomIn);
+    await userEvent.click(zoomIn);
+    await userEvent.click(zoomIn);
+    await expect(screen.getByRole("slider", { name: "倍率" })).toHaveAttribute(
+      "aria-valuetext",
+      "195%",
+    );
+  }),
+};
+
+/** 自分のカメラも鏡像のまま拡大できる（object-cover の見え方を 100% とする）。 */
+export const ZoomedSelfCamera: Story = {
+  args: {
+    tiles: [
+      {
+        ...alice,
+        key: "a",
+        kind: "camera",
+        isSelf: true,
+        zoomable: true,
+        allowFullscreen: true,
+        track: null,
+        paint: ["Alice", 200],
+      },
+    ],
+  },
+  play: playForImplementation(async () => {
+    const zoomIn = await screen.findByRole("button", { name: "拡大" });
+    await waitFor(() => expect(zoomIn).toBeEnabled());
+    await userEvent.click(zoomIn);
+    await userEvent.click(zoomIn);
+    await expect(screen.getByRole("slider", { name: "倍率" })).toHaveAttribute(
+      "aria-valuetext",
+      "156%",
+    );
+    await userEvent.dblClick(screen.getByRole("figure", { name: "Alice" }));
+    await expect(screen.getByRole("slider", { name: "倍率" })).toHaveAttribute(
+      "aria-valuetext",
+      "100%",
+    );
+  }),
+};

@@ -30,7 +30,7 @@
 4. Atlas の Job が完了した後に、管理者と一般ユーザー2人を投入します。既存のユーザーは上書きしません。
 5. Electric、backend、frontend を各1 replica で起動し、Ready になると PR に通知します。
 
-イメージタグは3つのコンポーネントとも `pr-<番号>-<head SHA>` です。`Publish images` は PR で変更のあるコンポーネントだけをビルドし、変更のないコンポーネントには、その時点で `latest` が指す main コミットの不変タグ（frontend は Preview 用ビルドの `preview-<SHA>`）を元に同じタグを付けます（[GHCR イメージ](ghcr-images.md)）。Pod の再作成や後続の main 昇格でイメージが変わることはありません。本番の frontend は使いません。タグは全コンポーネントのビルドが成功してから付け、migrate を最後にします。ビルドの一部が失敗した場合はタグが付かないので、マイグレーションも実行されず、Preview は前の head のまま動き続けます。
+各コンポーネントは `ghcr.io/zli-uoa/zoo2-preview-<component>:pr-<番号>-<head SHA>` を使います。`Publish images` は変更があるコンポーネントをビルドし、変更がない場合は公開済みの Preview ベースラインに同じ PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。[GHCR イメージ](ghcr-images.md)
 
 push で head SHA が変わると、マイグレーションを実行し、その完了後にアプリを更新します。マイグレーション中も古いアプリは動き続けます。
 
@@ -83,7 +83,7 @@ DB データは PR の終了やラベルの除去に加え、PostgreSQL Pod の�
 - ラベルを付けた PR で Namespace が作られ、Atlas Job と seed が完了した後に3つの Deployment が Ready になり、PR コメントと commit status が付く。
 - 未ログインのブラウザは Cloudflare Access で拒否される。
 - Preview URL でユーザーを切り替え、チャンネル作成・メッセージ送信・別タブの Shape 同期・権限の差を確認できる。
-- backend だけを変更した PR で、frontend と migrate の `pr-<番号>-<SHA>` が main の同じコミットの digest になる。
+- backend だけを変更した PR で、backend と migrate が同じ PR の head SHA からビルドされる。frontend の `pr-<番号>-<SHA>` は、公開済みの Preview ベースラインと同じ digest になる。
 - push で head SHA が変わると、マイグレーションの後にアプリが更新される。
 - ラベルの除去と PR の close で Namespace が消え、GHCR cleanup の後も main のイメージが残る。
 - 6件目のラベル付き PR で、作成日が最も古い PR の環境が削除される。ラベルのない PR は配備されない。マイグレーションが失敗するとアプリは更新されない。

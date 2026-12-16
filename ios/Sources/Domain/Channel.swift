@@ -42,6 +42,10 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
     }
 
     var isGroupDM: Bool { is_dm && channel_name.hasPrefix("dm:group:") }
+    /// 自分自身との DM（メモ用）。名前は `dm:<自分>:<自分>`（暗号化は `edm:`）。docs/self-dm.md
+    func isSelfDM(userID: String) -> Bool {
+        is_dm && (channel_name == "dm:\(userID):\(userID)" || channel_name == "edm:\(userID):\(userID)")
+    }
     var canPost: Bool { archive_at == nil && deleted_at == nil && encrypted != true }
     var canCall: Bool { archive_at == nil && deleted_at == nil }
     var symbol: String { encrypted == true ? "lock.shield" : is_dm ? "bubble.left.and.bubble.right" : is_private ? "lock" : "number" }

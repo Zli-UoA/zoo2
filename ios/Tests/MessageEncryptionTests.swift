@@ -331,6 +331,36 @@ struct MessageEncryptionTests {
         #expect(reopened.decrypt(row(server)).body == secret)
     }
 
+    @Test func 暗号ストアを使えないときは検証失敗ではなく再試行できる表示にする() async throws {
+        let (server, sender, receiver, encryption, _) = try await makePair()
+        defer { sender.cleanUp(); receiver.cleanUp() }
+        try await encryption.send(channel: channel, id: messageID, parent: nil, body: "本文")
+        _ = try receiver.store.processToDevice(server.delivered, keysQuery: dump(.object(try await server.snapshot())))
+        let reader = MessageEncryption(store: { receiver.store }, api: server)
+        #expect(reader.decrypt(row(server)).body == "本文")
+        // 閉じたストアは読み出せない。検証失敗（E2eeText.invalid）とは別の文言にする。
+        receiver.store.close()
+        let unreadable = reader.decrypt(row(server))
+        #expect(unreadable.body == nil)
+        #expect(unreadable.notice == E2eeText.storeUnreadable)
+        #expect(unreadable.notice != E2eeText.invalid)
+        // 開き直せば、同じメッセージを読める。
+        try receiver.restart()
+        let reopened = MessageEncryption(store: { receiver.store }, api: server)
+        #expect(reopened.decrypt(row(server)).body == "本文")
+    }
+
+    @Test func 暗号ストアがないとき_開き直し中なら再試行を案内し_そうでなければ解錠を案内する() async throws {
+        let (server, sender, receiver, _, _) = try await makePair()
+        defer { sender.cleanUp(); receiver.cleanUp() }
+        var reopening = true
+        let reader = MessageEncryption(store: { nil }, api: server, isReopeningStore: { reopening })
+        #expect(reader.decrypt(row(server)).notice == E2eeText.storeUnreadable)
+        // 初回の準備中や未解錠（開き直しではない）は、これまでどおり解錠を案内する。
+        reopening = false
+        #expect(reader.decrypt(row(server)).notice == E2eeText.locked)
+    }
+
     @Test func 同じ添付IDでも復号情報を取り違えず保存もしない() throws {
         let registry = EncryptedAttachmentFiles.shared
         defer { registry.removeAll() }

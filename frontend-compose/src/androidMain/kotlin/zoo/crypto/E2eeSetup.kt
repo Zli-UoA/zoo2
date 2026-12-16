@@ -231,8 +231,12 @@ class E2eeSetup(
         val status = startupStatus(store, recorded, api.secretStorage())
         if (status is E2eeStatus.Unlocked) {
             uploadKeyBackup()
-            // 解錠のあとの取り込みが途中で止まっていたら、続きを取り込む。
-            importKeyBackup()
+            // 解錠のあとの取り込みが途中で止まっていたら、続きを取り込む。サーバーのページが不正なときは、取り込み済みに
+            // せず今回の取り込みだけをやめる（通信の失敗として何度も読み直さない。次の解錠か起動で試す）。
+            try {
+                importKeyBackup()
+            } catch (_: BackupPageException) {
+            }
         }
         return status
     }
@@ -258,13 +262,11 @@ class E2eeSetup(
                     null
                 } ?: return@withLock 0
             var imported = 0
-            var after: String? = null
-            do {
-                val page = api.backupKeys(version, after)
-                val rows = (page["sessions"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            // 不正なページ（sessions の欠落、next の型違い、循環）は例外で止め、取り込み済みにしない（ロックも離す）。
+            readBackupPages(version, { after -> api.backupKeys(version, after) }) { page ->
+                val rows = page.mapNotNull { it as? JsonObject }
                 imported += withContext(io) { store.importBackupRows(rows) }
-                after = (page["next"] as? JsonPrimitive)?.contentOrNull
-            } while (after != null)
+            }
             withContext(io) { store.backupImported(version) }
             imported
         }

@@ -60,6 +60,40 @@ export const Empty: Story = {
     await expect(canvas.getAllByRole("button")).toHaveLength(2);
   }),
 };
+/** まだ作っていない自分自身との DM（メモ用）。常に出し、開くと作る。 */
+export const SelfNotes: Story = {
+  args: { onOpenSelf: fn() },
+  play: playForImplementation(async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement);
+    const row = await canvas.findByRole("button", { name: "Alice（自分）" });
+    await userEvent.click(row);
+    await expect(args.onOpenSelf).toHaveBeenCalledTimes(1);
+  }),
+};
+/** 自分との DM が空のサイドバーでも、常設の行から始められる。 */
+export const SelfNotesWithoutDms: Story = {
+  args: { channels: [], onOpenSelf: fn() },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByRole("button", { name: "Alice（自分）" });
+    await expect(
+      canvas.queryByText("ダイレクトメッセージはまだありません。"),
+    ).not.toBeInTheDocument();
+  }),
+};
+/** 作成済みなら、常設の行は消えて通常の DM の行（自分の名前に「（自分）」）になる。 */
+export const SelfDmCreated: Story = {
+  args: {
+    channels: [{ ...dm, id: "dm-self", channel_name: "dm:user-alice:user-alice" }],
+    onOpenSelf: fn(),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const link = await canvas.findByRole("link", { name: /Alice（自分）/ });
+    await expect(link).toBeInTheDocument();
+    await expect(canvas.queryByRole("button", { name: "Alice（自分）" })).not.toBeInTheDocument();
+  }),
+};
 export const Loading: Story = { args: { channels: [], loading: true } };
 export const LoadError: Story = { args: { channels: [], error: true } };
 export const UsersError: Story = { args: { usersError: true } };

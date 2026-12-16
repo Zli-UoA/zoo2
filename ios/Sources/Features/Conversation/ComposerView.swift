@@ -118,6 +118,7 @@ struct ComposerView: View {
                 .overlay(alignment: expanded ? .bottomLeading : .leading) { if !showingFormatting { additions } }
                 .padding(expanded ? 8 : CompactComposerInsets.border)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
+                .background { if focused { KeyboardInputArea() } }
                 .overlay(alignment: .top) {
                     if let query = mfmQuery { mfmPanel(query) } else { mentionPanel }
                 }
@@ -341,6 +342,7 @@ struct ComposerView: View {
                     }
                 }
                 .frame(height: height).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+                .background { KeyboardInputArea() }
                 .padding(.horizontal, 12).offset(y: -height - 6)
                 .accessibilityIdentifier("mention-suggestions")
                 .preference(key: ConversationOverlayPresented.self, value: true)
@@ -399,6 +401,7 @@ struct ComposerView: View {
                     .frame(height: height)
                 }
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+                .background { KeyboardInputArea() }
                 .padding(.horizontal, 12).offset(y: -height - headerHeight - 7)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("MFMの候補").accessibilityIdentifier("mfm-suggestions")

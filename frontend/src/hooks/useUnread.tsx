@@ -46,6 +46,20 @@ export function unreadConversations(states: readonly ChannelReadState[]): Channe
   return states.filter((state) => state.has_unread).sort(compareByFirstUnread);
 }
 
+/**
+ * キャッチアップで扱う未読の会話。ミュートしたチャンネルは、サイドバーの未読表示には残し、
+ * キャッチアップのキューと左レールのバッジからは除く。
+ */
+export function catchUpConversations(
+  states: readonly ChannelReadState[],
+  mutedChannelIds: ReadonlySet<string>,
+): ChannelReadState[] {
+  const unread = unreadConversations(states);
+  return mutedChannelIds.size
+    ? unread.filter((state) => !mutedChannelIds.has(state.channel_id))
+    : unread;
+}
+
 function useUnreadFeed() {
   const { config } = useCollections();
   const { currentUserId } = useCurrentUser();
