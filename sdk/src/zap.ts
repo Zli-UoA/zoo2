@@ -1,16 +1,16 @@
-export interface LimeRegistration {
+export interface ZapRegistration {
   label: string;
-  definition: LimeWebBundle;
+  definition: ZapWebBundle;
 }
 
-export type LimeScope = "network" | "profile" | "clipboard" | "location" | "media" | "share" | "notify" | "login";
-export type LimeJson = null | boolean | number | string | LimeJson[] | { [key: string]: LimeJson };
+export type ZapScope = "network" | "profile" | "clipboard" | "location" | "media" | "share" | "notify" | "login";
+export type ZapJson = null | boolean | number | string | ZapJson[] | { [key: string]: ZapJson };
 
-export interface LimeWebBundle {
+export interface ZapWebBundle {
   manifest: {
     api: 2;
     entry: string;
-    scopes?: LimeScope[];
+    scopes?: ZapScope[];
     origins?: string[];
     /** SHA-256 of the sorted path/digest index. */
     sha256: string;
@@ -19,22 +19,22 @@ export interface LimeWebBundle {
   files: Record<string, string>;
 }
 
-export type LimeRoute = { page: string; query: Record<string, string> };
-export type LimeAppearance = { theme: "light" | "dark"; language: string };
-export type LimeImage = { body: string; contentType: "image/png" | "image/jpeg" | "image/webp" };
-export type LimeResponse = { status: number; contentType: string; body: string };
-export interface LimeEvents {
-  launch: LimeRoute;
-  page: LimeRoute;
-  appearance: LimeAppearance;
-  show: LimeRoute;
-  hide: LimeRoute;
+export type ZapRoute = { page: string; query: Record<string, string> };
+export type ZapAppearance = { theme: "light" | "dark"; language: string };
+export type ZapImage = { body: string; contentType: "image/png" | "image/jpeg" | "image/webp" };
+export type ZapResponse = { status: number; contentType: string; body: string };
+export interface ZapEvents {
+  launch: ZapRoute;
+  page: ZapRoute;
+  appearance: ZapAppearance;
+  show: ZapRoute;
+  hide: ZapRoute;
   pullDownRefresh: Record<string, never>;
 }
 
-export interface LimeBridge {
-  on<K extends keyof LimeEvents>(event: K, handler: (data: LimeEvents[K]) => void): () => void;
-  getLaunchOptions(): Promise<LimeRoute>;
+export interface ZapBridge {
+  on<K extends keyof ZapEvents>(event: K, handler: (data: ZapEvents[K]) => void): () => void;
+  getLaunchOptions(): Promise<ZapRoute>;
   navigateTo(options: { url: string }): Promise<boolean>;
   redirectTo(options: { url: string }): Promise<boolean>;
   navigateBack(options?: { delta?: number }): Promise<boolean>;
@@ -49,8 +49,8 @@ export interface LimeBridge {
   setNavigationBarTitle(options: { title: string }): Promise<void>;
   setNavigationBarColor(options: { color: string }): Promise<void>;
   /** Storage keys may contain at most 96 UTF-16 code units. Longer keys are rejected. */
-  setStorage(options: { key: string; data: LimeJson }): Promise<void>;
-  getStorage(options: { key: string }): Promise<LimeJson>;
+  setStorage(options: { key: string; data: ZapJson }): Promise<void>;
+  getStorage(options: { key: string }): Promise<ZapJson>;
   removeStorage(options: { key: string }): Promise<void>;
   clearStorage(): Promise<void>;
   getStorageInfo(): Promise<{ keys: string[]; bytes: number; limit: number }>;
@@ -60,21 +60,21 @@ export interface LimeBridge {
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: string;
     contentType?: string;
-  }): Promise<LimeResponse>;
-  uploadFile(options: { url: string; body: string; contentType: string }): Promise<LimeResponse>;
-  downloadFile(options: { url: string }): Promise<LimeResponse>;
+  }): Promise<ZapResponse>;
+  uploadFile(options: { url: string; body: string; contentType: string }): Promise<ZapResponse>;
+  downloadFile(options: { url: string }): Promise<ZapResponse>;
   /** A short WSS exchange closes after up to eight reply frames. */
   connectSocket(options: { url: string; messages?: string[]; receive?: number }): Promise<{ messages: string[] }>;
   /** Use a registered HTTPS callback and an S256 PKCE challenge. */
   login(options: { redirectUri: string; codeChallenge: string }): Promise<{ code: string }>;
-  authorize(options: { scope: LimeScope }): Promise<boolean>;
-  getSetting(): Promise<Partial<Record<LimeScope, boolean>>>;
+  authorize(options: { scope: ZapScope }): Promise<boolean>;
+  getSetting(): Promise<Partial<Record<ZapScope, boolean>>>;
   getUserProfile(): Promise<{ displayName: string }>;
   share(options: { url: string; target: "qr" }): Promise<{ url: string; qr: boolean[][] }>;
   share(options: { url: string; target?: "link" | "timeline" | "channel"; text?: string }): Promise<{ url: string }>;
   notify(options: { title: string }): Promise<void>;
   requestPayment(options: { intentId: string }): Promise<never>;
-  getSystemInfo(): Promise<LimeAppearance & {
+  getSystemInfo(): Promise<ZapAppearance & {
     platform: "android" | "ios";
     os: string;
     width: number;
@@ -86,19 +86,19 @@ export interface LimeBridge {
   }>;
   setClipboardData(options: { data: string }): Promise<void>;
   getClipboardData(): Promise<string>;
-  chooseImage(): Promise<LimeImage>;
-  previewImage(options: LimeImage): Promise<void>;
+  chooseImage(): Promise<ZapImage>;
+  previewImage(options: ZapImage): Promise<void>;
   scanCode(): Promise<{ result: string }>;
   vibrateShort(): Promise<void>;
   getLocation(): Promise<{ latitude: number; longitude: number; accuracy: number }>;
 }
 
 declare global {
-  const lime: LimeBridge;
+  const zap: ZapBridge;
 }
 
 declare global {
   interface Window {
-    readonly lime: LimeBridge;
+    readonly zap: ZapBridge;
   }
 }

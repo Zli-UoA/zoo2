@@ -88,13 +88,13 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="${reauthHost}" android:pathPrefix="/lime/" />
+                <data android:scheme="https" android:host="${reauthHost}" android:pathPrefix="/zap/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="zoo2-lime" android:host="open" />
+                <data android:scheme="zoo2-zap" android:host="open" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

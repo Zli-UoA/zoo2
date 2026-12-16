@@ -19,7 +19,7 @@ import zoo.android.ui.AndroidScreens
 import zoo.android.ui.TimelineItem
 
 /** ADB-only verification against the loopback development backend through adb reverse. */
-internal fun ComponentActivity.showLimeSample(dark: Boolean) {
+internal fun ComponentActivity.showZapSample(dark: Boolean) {
     val user = "00000000-0000-4000-8000-000000000077"
     enableEdgeToEdge()
     setContent {
@@ -40,11 +40,11 @@ internal fun ComponentActivity.showLimeSample(dark: Boolean) {
             }, http)
         }
         var open by remember { mutableStateOf(false) }
-        val item = TimelineItem("lime-sample", "Zoo", "ホームから LIME を開く", "10:00")
+        val item = TimelineItem("zap-sample", "Zoo", "ホームから ZAP を開く", "10:00")
         AndroidScreens(
-            AndroidScreen.Home(listOf(item), openLime = { open = true }),
+            AndroidScreen.Home(listOf(item), openZap = { open = true }),
             dark, true, dispatch = {}, language = "ja",
         ) { _, _ -> }
-        if (open) LimeDialog(api, dark, "ja") { open = false }
+        if (open) ZapDialog(api, dark, "ja") { open = false }
     }
 }

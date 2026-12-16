@@ -398,4 +398,4 @@ zoo2 TUI (`tui/` 配下) は [MIT License](LICENSE) で配布します。
 
 新規アカウントの自動参加先は、管理者が `zoo2-tui default-channels` で確認し、`zoo2-tui default-channels --set ID1 ID2` で設定できます。ID を省略した `--set` で無効化できます。詳細は [参加チャンネルの設定](../docs/default-channels.md) を参照してください。
 
-`zoo2-tui lime [APP_ID]` は接続先 Zoo の LIME 一覧または指定したミニアプリのモバイル起動案内を既定のブラウザーで開きます。ミニアプリは Android または iOS の Zoo で実行します。ヘッドレス環境では表示された URL をブラウザーで開いてください。
+`zoo2-tui zap [APP_ID]` は接続先 Zoo の ZAP 一覧または指定したミニアプリのモバイル起動案内を既定のブラウザーで開きます。ミニアプリは Android または iOS の Zoo で実行します。ヘッドレス環境では表示された URL をブラウザーで開いてください。

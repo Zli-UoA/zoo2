@@ -214,7 +214,7 @@ internal sealed interface AndroidScreen {
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
         val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
         val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
-        val openLime: (() -> Unit)? = null,
+        val openZap: (() -> Unit)? = null,
     ) : AndroidScreen
     data class Channels(
         val sections: List<ChannelSection>, val moreThreads: Boolean = false,
@@ -832,7 +832,7 @@ internal fun HomePage(
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
-                screen.openLime?.let { UiIconButton(UiIcon.Lime, "LIME", colors.foreground, it) }
+                screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
                 UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
             }

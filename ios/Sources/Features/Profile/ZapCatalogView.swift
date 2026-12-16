@@ -7,7 +7,7 @@ import PhotosUI
 import SwiftUI
 import WebKit
 
-private struct LimeApp: Decodable, Identifiable, Sendable {
+private struct ZapApp: Decodable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let description: String?
@@ -16,17 +16,17 @@ private struct LimeApp: Decodable, Identifiable, Sendable {
     let scopes: [String]?
     let origins: [String]?
 
-    var path: String { "/api/lime/\(id.uuidString.lowercased())" }
+    var path: String { "/api/zap/\(id.uuidString.lowercased())" }
 }
 
-struct LimeLink: Identifiable {
+struct ZapLink: Identifiable {
     let id: UUID
     let preview: UUID?
     let page: String?
 
     init?(_ incoming: URL, server: URL) {
         let url: URL
-        if incoming.scheme == "zoo2-lime", incoming.host == "open",
+        if incoming.scheme == "zoo2-zap", incoming.host == "open",
            let raw = URLComponents(url: incoming, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "url" })?.value,
            let parsed = URL(string: raw) {
@@ -36,7 +36,7 @@ struct LimeLink: Identifiable {
         }
         guard url.scheme == "https", url.host == server.host, url.port == server.port,
               url.user == nil, url.password == nil, url.pathComponents.count == 3,
-              url.pathComponents[1] == "lime", let id = UUID(uuidString: url.pathComponents[2])
+              url.pathComponents[1] == "zap", let id = UUID(uuidString: url.pathComponents[2])
         else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         let preview = query?.first(where: { $0.name == "preview" })?.value
@@ -47,27 +47,27 @@ struct LimeLink: Identifiable {
     }
 }
 
-struct LimeCatalogView: View {
+struct ZapCatalogView: View {
     let api: APIClient
     let user: Person
-    var link: LimeLink?
+    var link: ZapLink?
     var channels: [Channel] = []
     @Environment(\.dismiss) private var dismiss
-    @State private var apps: [LimeApp] = []
+    @State private var apps: [ZapApp] = []
     @State private var next: String?
     @State private var loaded = false
     @State private var busy = false
     @State private var failed = false
 
     private struct Page: Decodable, Sendable {
-        let items: [LimeApp]
+        let items: [ZapApp]
         let next: String?
     }
 
     var body: some View {
         NavigationStack {
             if let link {
-                LimeLaunchView(api: api, user: user, id: link.id, preview: link.preview, page: link.page, channels: channels, close: { dismiss() })
+                ZapLaunchView(api: api, user: user, id: link.id, preview: link.preview, page: link.page, channels: channels, close: { dismiss() })
             } else {
                 List {
                     if failed { Button("再試行") { Task { await load(after: next) } } }
@@ -75,7 +75,7 @@ struct LimeCatalogView: View {
                     else if apps.isEmpty { Text("利用できるミニアプリはありません。") }
                     ForEach(apps) { app in
                         NavigationLink {
-                            LimeLaunchView(api: api, user: user, id: app.id, channels: channels, close: { dismiss() })
+                            ZapLaunchView(api: api, user: user, id: app.id, channels: channels, close: { dismiss() })
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(app.name)
@@ -89,7 +89,7 @@ struct LimeCatalogView: View {
                         Button("さらに表示") { Task { await load(after: next) } }.disabled(busy)
                     }
                 }
-                .navigationTitle("LIME")
+                .navigationTitle("ZAP")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
                 .task { if !loaded { await load() } }
             }
@@ -101,7 +101,7 @@ struct LimeCatalogView: View {
         busy = true
         defer { busy = false }
         do {
-            let data = try await api.data("/api/lime", query: after.map { ["after": $0] } ?? [:])
+            let data = try await api.data("/api/zap", query: after.map { ["after": $0] } ?? [:])
             let page = try JSONDecoder().decode(Page.self, from: data)
             try Task.checkCancellation()
             apps = after == nil ? page.items : apps + page.items
@@ -115,7 +115,7 @@ struct LimeCatalogView: View {
     }
 }
 
-private struct LimeLaunchView: View {
+private struct ZapLaunchView: View {
     let api: APIClient
     let user: Person
     let id: UUID
@@ -125,8 +125,8 @@ private struct LimeLaunchView: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var app: LimeApp?
-    @State private var runtime: LimeHost?
+    @State private var app: ZapApp?
+    @State private var runtime: ZapHost?
     @State private var failed = false
     @State private var busy = false
     @State private var photo: PhotosPickerItem?
@@ -135,7 +135,7 @@ private struct LimeLaunchView: View {
     var body: some View {
         Group {
             if let runtime, !failed {
-                LimeWebView(host: runtime)
+                ZapWebView(host: runtime)
                     .overlay {
                         if let loading = runtime.loading {
                             ProgressView(loading).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -188,7 +188,7 @@ private struct LimeLaunchView: View {
                 List {
                     Section("要求する権限") {
                         Text("ミニアプリ内に画面を表示する")
-                        ForEach(app.scopes ?? [], id: \.self) { Text(limeScopeLabel($0)) }
+                        ForEach(app.scopes ?? [], id: \.self) { Text(zapScopeLabel($0)) }
                         ForEach(app.origins ?? [], id: \.self) { Text($0) }
                     }
                     Button("許可する") { Task { await open(app, consent: true) } }.disabled(busy)
@@ -197,7 +197,7 @@ private struct LimeLaunchView: View {
                 ProgressView("読み込み中…")
             }
         }
-        .navigationTitle(runtime?.title ?? app?.name ?? "LIME")
+        .navigationTitle(runtime?.title ?? app?.name ?? "ZAP")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(runtime?.barColor ?? Color.clear, for: .navigationBar)
         .navigationBarBackButtonHidden(runtime?.canGoBack == true)
@@ -213,10 +213,10 @@ private struct LimeLaunchView: View {
             let appID = id.uuidString.lowercased()
             do {
                 if let preview {
-                    await open(LimeApp(id: id, name: "LIME", description: nil, version: preview,
+                    await open(ZapApp(id: id, name: "ZAP", description: nil, version: preview,
                                        consented: true, scopes: nil, origins: nil))
                 } else {
-                    let detail: LimeApp = try await api.get("/api/lime/\(appID)")
+                    let detail: ZapApp = try await api.get("/api/zap/\(appID)")
                     app = detail
                     if detail.consented { await open(detail) }
                 }
@@ -225,7 +225,7 @@ private struct LimeLaunchView: View {
         }
     }
 
-    private func open(_ app: LimeApp, consent: Bool = false) async {
+    private func open(_ app: ZapApp, consent: Bool = false) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -238,8 +238,8 @@ private struct LimeLaunchView: View {
             } else {
                 data = try await api.data(app.path + "/run", method: "POST", body: ["version": .string(version)])
             }
-            let bundle = try JSONDecoder().decode(LimeBundleResponse.self, from: data).package
-            let host = try LimeHost(api: api, app: app, user: user, bundle: bundle, channels: channels, preview: preview != nil)
+            let bundle = try JSONDecoder().decode(ZapBundleResponse.self, from: data).package
+            let host = try ZapHost(api: api, app: app, user: user, bundle: bundle, channels: channels, preview: preview != nil)
             try await host.prepare(dark: colorScheme == .dark, page: page)
             try Task.checkCancellation()
             runtime = host
@@ -248,9 +248,9 @@ private struct LimeLaunchView: View {
     }
 }
 
-private struct LimeBundleResponse: Decodable, Sendable { let package: LimeBundle }
+private struct ZapBundleResponse: Decodable, Sendable { let package: ZapBundle }
 
-private struct LimeBundle: Decodable, Sendable {
+private struct ZapBundle: Decodable, Sendable {
     struct Manifest: Decodable, Sendable {
         let api: Int
         let entry: String
@@ -272,7 +272,7 @@ private struct LimeBundle: Decodable, Sendable {
 
     func verifiedFiles() throws -> [String: Data] {
         guard manifest.api == 2, (1...256).contains(files.count), manifest.entry.hasSuffix(".html") else {
-            throw LimeError("LIME_INTEGRITY")
+            throw ZapError("ZAP_INTEGRITY")
         }
         var bytes = 0
         var index = ""
@@ -285,14 +285,14 @@ private struct LimeBundle: Decodable, Sendable {
                   Self.types[(path as NSString).pathExtension] != nil,
                   let raw = files[path], raw.utf8.count <= 5_592_408,
                   let data = Data(base64Encoded: raw), data.base64EncodedString() == raw
-            else { throw LimeError("LIME_INTEGRITY") }
+            else { throw ZapError("ZAP_INTEGRITY") }
             bytes += data.count
-            guard bytes <= 4 * 1024 * 1024 else { throw LimeError("LIME_INTEGRITY") }
+            guard bytes <= 4 * 1024 * 1024 else { throw ZapError("ZAP_INTEGRITY") }
             decoded[path] = data
             index += "\(path)\n\(Self.digest(data))\n"
         }
         guard decoded[manifest.entry]?.isEmpty == false, bytes == manifest.bytes,
-              Self.digest(Data(index.utf8)) == manifest.sha256 else { throw LimeError("LIME_INTEGRITY") }
+              Self.digest(Data(index.utf8)) == manifest.sha256 else { throw ZapError("ZAP_INTEGRITY") }
         return decoded
     }
 
@@ -301,19 +301,19 @@ private struct LimeBundle: Decodable, Sendable {
     }
 }
 
-private struct LimeError: Error { let code: String; init(_ code: String) { self.code = code } }
+private struct ZapError: Error { let code: String; init(_ code: String) { self.code = code } }
 
-private struct LimeWebView: UIViewRepresentable {
-    let host: LimeHost
+private struct ZapWebView: UIViewRepresentable {
+    let host: ZapHost
     func makeUIView(context: Context) -> WKWebView { host.webView! }
     func updateUIView(_ view: WKWebView, context: Context) {}
     static func dismantleUIView(_ view: WKWebView, coordinator: Void) {
         view.stopLoading()
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "lime", contentWorld: .page)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "zap", contentWorld: .page)
     }
 }
 
-private final class LimeAssetHandler: NSObject, WKURLSchemeHandler {
+private final class ZapAssetHandler: NSObject, WKURLSchemeHandler {
     let origin: URL
     let files: [String: Data]
 
@@ -321,7 +321,7 @@ private final class LimeAssetHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, task.request.httpMethod == "GET",
-              let path = path(url), let data = files[path], let type = LimeBundle.types[(path as NSString).pathExtension]
+              let path = path(url), let data = files[path], let type = ZapBundle.types[(path as NSString).pathExtension]
         else {
             task.didFailWithError(URLError(.resourceUnavailable))
             return
@@ -352,7 +352,7 @@ private final class LimeAssetHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-private func limeScopeLabel(_ scope: String) -> String {
+private func zapScopeLabel(_ scope: String) -> String {
     switch scope {
     case "network": "確認済みの外部サービスと通信する"
     case "profile": "Zoo の表示名を読み取る"
@@ -367,8 +367,8 @@ private func limeScopeLabel(_ scope: String) -> String {
 }
 
 @MainActor
-private final class LimeMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
-    weak var host: LimeHost?
+private final class ZapMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var host: ZapHost?
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
@@ -376,9 +376,9 @@ private final class LimeMessageHandler: NSObject, WKScriptMessageHandlerWithRepl
               host.assets.path(url)?.hasSuffix(".html") == true,
               message.webView === host.webView,
               let raw = message.body as? String, raw.utf8.count <= 400_000,
-              let call = try? JSONDecoder().decode(LimeHost.Call.self, from: Data(raw.utf8))
+              let call = try? JSONDecoder().decode(ZapHost.Call.self, from: Data(raw.utf8))
         else {
-            replyHandler(nil, "LIME_INVALID_MESSAGE")
+            replyHandler(nil, "ZAP_INVALID_MESSAGE")
             return
         }
         host.receive(call, reply: replyHandler)
@@ -386,7 +386,7 @@ private final class LimeMessageHandler: NSObject, WKScriptMessageHandlerWithRepl
 }
 
 @MainActor @Observable
-private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
+private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     struct Call: Decodable {
         let type: String
         let method: String?
@@ -407,11 +407,11 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         "getLocation": "location", "notify": "notify", "login": "login",
     ]
     private let api: APIClient
-    private let app: LimeApp
+    private let app: ZapApp
     private let user: Person
-    private let bundle: LimeBundle
+    private let bundle: ZapBundle
     private let preview: Bool
-    let assets: LimeAssetHandler
+    let assets: ZapAssetHandler
     private let storageKey: String
     private var local: [String: JSONValue] = [:]
     private var grants: Set<String> = []
@@ -425,7 +425,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     var pickingPhoto = false
     var image: UIImage?
     var loading: String?
-    private let location = LimeLocation()
+    private let location = ZapLocation()
     var barColor: Color?
 
     private(set) var webView: WKWebView?
@@ -433,7 +433,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var prompt: Prompt?
     private(set) var title: String
 
-    init(api: APIClient, app: LimeApp, user: Person, bundle: LimeBundle, channels: [Channel], preview: Bool) throws {
+    init(api: APIClient, app: ZapApp, user: Person, bundle: ZapBundle, channels: [Channel], preview: Bool) throws {
         self.api = api
         self.app = app
         self.user = user
@@ -441,9 +441,9 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         self.preview = preview
         self.channels = channels.filter { !$0.is_dm && $0.encrypted != true && $0.archive_at == nil && $0.deleted_at == nil }
         self.title = app.name
-        let origin = URL(string: "lime-app://\(UUID().uuidString.lowercased())")!
-        assets = LimeAssetHandler(origin: origin, files: try bundle.verifiedFiles())
-        storageKey = "lime." + LimeBundle.digest(try JSONEncoder().encode([api.settings.server, user.id, app.id.uuidString]))
+        let origin = URL(string: "zap-app://\(UUID().uuidString.lowercased())")!
+        assets = ZapAssetHandler(origin: origin, files: try bundle.verifiedFiles())
+        storageKey = "zap." + ZapBundle.digest(try JSONEncoder().encode([api.settings.server, user.id, app.id.uuidString]))
         if !preview, let saved = UserDefaults.standard.data(forKey: storageKey) {
             local = (try? JSONDecoder().decode([String: JSONValue].self, from: saved)) ?? [:]
         }
@@ -453,31 +453,31 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         self.dark = dark
         let rules = [
             ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^lime-app://\(assets.origin.host!)/"],
+            ["trigger": ["url-filter": "^zap-app://\(assets.origin.host!)/"],
              "action": ["type": "ignore-previous-rules"]],
             ["trigger": ["url-filter": "^(data|blob):"], "action": ["type": "ignore-previous-rules"]],
         ]
         let data = try JSONSerialization.data(withJSONObject: rules)
         let store = WKContentRuleListStore.default()!
         guard let ruleList = try await store.compileContentRuleList(
-            forIdentifier: "lime-" + assets.origin.host!, encodedContentRuleList: String(decoding: data, as: UTF8.self)
-        ) else { throw LimeError("LIME_BLOCKER_MISSING") }
+            forIdentifier: "zap-" + assets.origin.host!, encodedContentRuleList: String(decoding: data, as: UTF8.self)
+        ) else { throw ZapError("ZAP_BLOCKER_MISSING") }
         // The installed rule list remains attached to the web view after removing its on-disk entry.
-        try await store.removeContentRuleList(forIdentifier: "lime-" + assets.origin.host!)
+        try await store.removeContentRuleList(forIdentifier: "zap-" + assets.origin.host!)
         try Task.checkCancellation()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
-        configuration.setURLSchemeHandler(assets, forURLScheme: "lime-app")
-        let bridge = LimeMessageHandler()
+        configuration.setURLSchemeHandler(assets, forURLScheme: "zap-app")
+        let bridge = ZapMessageHandler()
         bridge.host = self
-        guard let bridgeURL = Bundle.main.url(forResource: "lime-bridge", withExtension: "js") else {
-            throw LimeError("LIME_BRIDGE_MISSING")
+        guard let bridgeURL = Bundle.main.url(forResource: "zap-bridge", withExtension: "js") else {
+            throw ZapError("ZAP_BRIDGE_MISSING")
         }
         let script = try String(contentsOf: bridgeURL, encoding: .utf8)
         configuration.userContentController.add(ruleList)
-        configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "lime")
+        configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "zap")
         configuration.userContentController.addUserScript(WKUserScript(
             source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false
         ))
@@ -511,7 +511,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func emit(_ value: [String: JSONValue]) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        webView?.callAsyncJavaScript("window.limeReceive(value)", arguments: [
+        webView?.callAsyncJavaScript("window.zapReceive(value)", arguments: [
             "value": (try? JSONSerialization.jsonObject(with: data)) ?? [:],
         ], in: nil, in: .page, completionHandler: nil)
     }
@@ -531,7 +531,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             return
         }
         guard active, call.type == "call", let method = call.method, inFlight < 16 else {
-            reply(nil, "LIME_BUSY")
+            reply(nil, "ZAP_BUSY")
             return
         }
         inFlight += 1
@@ -542,7 +542,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 let value = try await invoke(method, args: call.args ?? [:])
                 reply(String(decoding: try JSONEncoder().encode(value), as: UTF8.self), nil)
             } catch {
-                reply(nil, (error as? LimeError)?.code ?? "LIME_FAILED")
+                reply(nil, (error as? ZapError)?.code ?? "ZAP_FAILED")
             }
         }
     }
@@ -558,8 +558,8 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func check(_ permission: String) async throws {
-        guard active else { throw LimeError("LIME_CANCELLED") }
-        guard !preview else { throw LimeError("LIME_PREVIEW_ONLY") }
+        guard active else { throw ZapError("ZAP_CANCELLED") }
+        guard !preview else { throw ZapError("ZAP_PREVIEW_ONLY") }
         _ = try await api.data(app.path + "/run", method: "POST", body: [
             "version": .string(app.version.uuidString.lowercased()), "check": .string(permission),
         ])
@@ -579,7 +579,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func confirm(_ message: String) async throws {
-        guard await choose(app.name, message, ["許可する"]) == 0 else { throw LimeError("LIME_CANCELLED") }
+        guard await choose(app.name, message, ["許可する"]) == 0 else { throw ZapError("ZAP_CANCELLED") }
     }
 
     func shutdown() {
@@ -605,8 +605,8 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func readPhoto() async throws -> Data {
-        try await confirm(limeScopeLabel("media"))
-        guard photoResult == nil else { throw LimeError("LIME_BUSY") }
+        try await confirm(zapScopeLabel("media"))
+        guard photoResult == nil else { throw ZapError("ZAP_BUSY") }
         let data: Data? = await withCheckedContinuation { result in
             photoResult = result
             pickingPhoto = true
@@ -620,7 +620,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 kCGImageSourceThumbnailMaxPixelSize: 768,
               ] as CFDictionary),
               let jpeg = UIImage(cgImage: reduced).jpegData(compressionQuality: 0.74),
-              jpeg.count <= 256 * 1024 else { throw LimeError("LIME_INVALID_IMAGE") }
+              jpeg.count <= 256 * 1024 else { throw ZapError("ZAP_INVALID_IMAGE") }
         return jpeg
     }
 
@@ -632,16 +632,16 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         let version = JSONValue.string(app.version.uuidString.lowercased())
         let declared = bundle.manifest.scopes ?? []
         if let scope = Self.scopes[method] {
-            guard grants.contains(scope) else { throw LimeError("LIME_PERMISSION_DENIED") }
+            guard grants.contains(scope) else { throw ZapError("ZAP_PERMISSION_DENIED") }
             if scope != "network" { try await check(scope) }
         }
         switch method {
         case "authorize":
             let scope = string("scope")
-            guard declared.contains(scope) else { throw LimeError("LIME_PERMISSION_DENIED") }
+            guard declared.contains(scope) else { throw ZapError("ZAP_PERMISSION_DENIED") }
             try await check(scope)
             let detail = scope == "network" ? "\n" + (bundle.manifest.origins ?? []).joined(separator: "\n") : ""
-            try await confirm(limeScopeLabel(scope) + detail)
+            try await confirm(zapScopeLabel(scope) + detail)
             grants.insert(scope)
             return .bool(true)
         case "getSetting":
@@ -655,18 +655,18 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "setNavigationBarColor":
             let hex = string("color", limit: 8)
             guard hex.count == 7, hex.hasPrefix("#"), let rgb = UInt32(hex.dropFirst(), radix: 16)
-            else { throw LimeError("LIME_INVALID_COLOR") }
+            else { throw ZapError("ZAP_INVALID_COLOR") }
             barColor = Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
         case "showModal":
             let answer = await choose(string("title", limit: 120), string("content", limit: 2000), ["OK"])
             return .object(["confirm": .bool(answer == 0)])
         case "showActionSheet":
-            guard case .array(let items) = args["items"] else { throw LimeError("LIME_INVALID_ARGUMENT") }
+            guard case .array(let items) = args["items"] else { throw ZapError("ZAP_INVALID_ARGUMENT") }
             let labels = items.prefix(8).compactMap { if case .string(let text) = $0 { String(text.prefix(80)) } else { nil } }
             return .object(["tapIndex": .number(Double(await choose(app.name, "", labels)))])
         case "showToast", "notify":
             if method == "notify" {
-                if let previousNotice, Date().timeIntervalSince(previousNotice) < 10 { throw LimeError("LIME_BUSY") }
+                if let previousNotice, Date().timeIntervalSince(previousNotice) < 10 { throw ZapError("ZAP_BUSY") }
                 previousNotice = Date()
             }
             _ = await choose(app.name, string("title", limit: 160), ["OK"])
@@ -679,7 +679,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo":
             let key: String
             if case .string(let value) = args["key"] {
-                guard value.utf16.count <= 96 else { throw LimeError("LIME_INVALID_ARGUMENT") }
+                guard value.utf16.count <= 96 else { throw ZapError("ZAP_INVALID_ARGUMENT") }
                 key = value
             } else {
                 key = ""
@@ -695,12 +695,12 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             else if method == "removeStorage" { entries.removeValue(forKey: key) }
             else { entries.removeAll() }
             let encoded = try JSONEncoder().encode(entries)
-            guard encoded.count <= limit else { throw LimeError("LIME_STORAGE_LIMIT") }
+            guard encoded.count <= limit else { throw ZapError("ZAP_STORAGE_LIMIT") }
             local = entries
             if !preview { UserDefaults.standard.set(encoded, forKey: storageKey) }
         case "request", "uploadFile", "downloadFile", "connectSocket":
             guard case .string(let url) = args["url"], url.utf8.count <= 2_048 else {
-                throw LimeError("LIME_INVALID_ARGUMENT")
+                throw ZapError("ZAP_INVALID_ARGUMENT")
             }
             var body: [String: JSONValue] = ["version": version, "url": .string(url)]
             if method == "connectSocket" {
@@ -720,8 +720,8 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             let redirect = string("redirectUri")
             let challenge = string("codeChallenge", limit: 44)
             guard let url = URL(string: redirect), url.scheme == "https", url.user == nil,
-                  let host = url.host, challenge.count == 43 else { throw LimeError("LIME_INVALID_ARGUMENT") }
-            try await confirm(limeScopeLabel("login") + "\n" + host)
+                  let host = url.host, challenge.count == 43 else { throw ZapError("ZAP_INVALID_ARGUMENT") }
+            try await confirm(zapScopeLabel("login") + "\n" + host)
             try await check("login")
             let state = UUID().uuidString
             let data = try await api.data("/api/apps/oauth/authorize", method: "POST", body: [
@@ -733,29 +733,29 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                   let query = URLComponents(string: issued)?.queryItems,
                   let code = query.first(where: { $0.name == "code" })?.value,
                   query.first(where: { $0.name == "state" })?.value == state
-            else { throw LimeError("LIME_FAILED") }
+            else { throw ZapError("ZAP_FAILED") }
             return .object(["code": .string(code)])
         case "getClipboardData", "setClipboardData":
-            try await confirm(limeScopeLabel("clipboard"))
+            try await confirm(zapScopeLabel("clipboard"))
             try await check("clipboard")
             if method == "getClipboardData" { return .string(String((UIPasteboard.general.string ?? "").prefix(4096))) }
             UIPasteboard.general.string = string("data", limit: 4096)
         case "share":
             let server = try ConnectionSettings.secureURL(api.settings.server)
-            var url = URLComponents(url: server.appending(path: "lime/\(app.id.uuidString.lowercased())"), resolvingAgainstBaseURL: false)!
+            var url = URLComponents(url: server.appending(path: "zap/\(app.id.uuidString.lowercased())"), resolvingAgainstBaseURL: false)!
             let page = string("url")
             if !page.isEmpty {
                 guard let target = URL(string: page, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL,
-                      assets.path(target)?.hasSuffix(".html") == true else { throw LimeError("LIME_INVALID_ROUTE") }
+                      assets.path(target)?.hasSuffix(".html") == true else { throw ZapError("ZAP_INVALID_ROUTE") }
             }
             if !page.isEmpty { url.queryItems = [URLQueryItem(name: "page", value: page)] }
-            guard let href = url.url?.absoluteString else { throw LimeError("LIME_INVALID_ARGUMENT") }
+            guard let href = url.url?.absoluteString else { throw ZapError("ZAP_INVALID_ARGUMENT") }
             switch string("target") {
             case "qr":
                 let filter = CIFilter.qrCodeGenerator()
                 filter.message = Data(href.utf8)
                 guard let image = filter.outputImage,
-                      let cg = CIContext().createCGImage(image, from: image.extent) else { throw LimeError("LIME_FAILED") }
+                      let cg = CIContext().createCGImage(image, from: image.extent) else { throw ZapError("ZAP_FAILED") }
                 let size = cg.width
                 var pixels = [UInt8](repeating: 255, count: size * size)
                 pixels.withUnsafeMutableBytes { memory in
@@ -776,7 +776,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             case "channel":
                 let options = Array(channels.prefix(24))
                 let index = await choose(app.name, "投稿先のチャンネルを選択", options.map(\.channel_name))
-                guard options.indices.contains(index) else { throw LimeError("LIME_CANCELLED") }
+                guard options.indices.contains(index) else { throw ZapError("ZAP_CANCELLED") }
                 let content = string("text", limit: 280) + "\n" + href
                 try await confirm(options[index].channel_name + "\n" + content)
                 try await check("share")
@@ -785,10 +785,10 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                     "content": .string(content),
                 ])
             case "", "link":
-                guard await choose(app.name, href, ["起動リンクをコピー"]) == 0 else { throw LimeError("LIME_CANCELLED") }
+                guard await choose(app.name, href, ["起動リンクをコピー"]) == 0 else { throw ZapError("ZAP_CANCELLED") }
                 try await check("share")
                 UIPasteboard.general.string = href
-            default: throw LimeError("LIME_UNSUPPORTED")
+            default: throw ZapError("ZAP_UNSUPPORTED")
             }
             return .object(["url": .string(href)])
         case "chooseImage":
@@ -799,7 +799,7 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard let image = CIImage(data: jpeg),
                   let scanner = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: nil),
                   let result = (scanner.features(in: image).first as? CIQRCodeFeature)?.messageString
-            else { throw LimeError("LIME_INVALID_IMAGE") }
+            else { throw ZapError("ZAP_INVALID_IMAGE") }
             return .object(["result": .string(result)])
         case "previewImage":
             guard let bytes = Data(base64Encoded: string("body", limit: 350_000)), bytes.count <= 256 * 1024,
@@ -807,10 +807,10 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                   let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: 1024,
-                  ] as CFDictionary) else { throw LimeError("LIME_INVALID_IMAGE") }
+                  ] as CFDictionary) else { throw ZapError("ZAP_INVALID_IMAGE") }
             image = UIImage(cgImage: thumbnail)
         case "getLocation":
-            try await confirm(limeScopeLabel("location"))
+            try await confirm(zapScopeLabel("location"))
             try await check("location")
             let coordinate = try await location.current()
             try await check("location")
@@ -820,22 +820,22 @@ private final class LimeHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "vibrateShort":
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case "requestPayment":
-            throw LimeError("LIME_PAYMENT_UNAVAILABLE")
+            throw ZapError("ZAP_PAYMENT_UNAVAILABLE")
         default:
-            throw LimeError("LIME_UNSUPPORTED")
+            throw ZapError("ZAP_UNSUPPORTED")
         }
         return .null
     }
 }
 
 @MainActor
-private final class LimeLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
+private final class ZapLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var result: CheckedContinuation<CLLocation, any Error>?
     private var timeout: Task<Void, Never>?
 
     func current() async throws -> CLLocation {
-        guard result == nil else { throw LimeError("LIME_BUSY") }
+        guard result == nil else { throw ZapError("ZAP_BUSY") }
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyKilometer
         return try await withCheckedThrowingContinuation { continuation in
@@ -857,7 +857,7 @@ private final class LimeLocation: NSObject, @preconcurrency CLLocationManagerDel
         }
     }
 
-    func cancel() { finish(.failure(LimeError("LIME_LOCATION_UNAVAILABLE"))) }
+    func cancel() { finish(.failure(ZapError("ZAP_LOCATION_UNAVAILABLE"))) }
 
     private func finish(_ value: Result<CLLocation, any Error>) {
         let previous = result

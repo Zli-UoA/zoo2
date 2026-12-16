@@ -2,7 +2,7 @@
 http:
   routers:
     apps:
-      rule: 'PathPrefix(`/api/apps`) || PathPrefix(`/api/app-`) || Path(`/api/lime`) || PathPrefix(`/api/lime/`)'
+      rule: 'PathPrefix(`/api/apps`) || PathPrefix(`/api/app-`) || Path(`/api/zap`) || PathPrefix(`/api/zap/`)'
       priority: 200
       entryPoints: [web]
       middlewares: [app-private-response, strip-dev-headers]

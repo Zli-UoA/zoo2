@@ -5,7 +5,7 @@ import { playForImplementation } from "../../../../.storybook/play-for-implement
 import { createConfiguredApiClient } from "../../../lib/api/client";
 import { useCollections } from "../../../lib/electric/collections-context";
 import { type AppDetail } from "../console/model";
-import { LimeVersions } from "./LimeVersions";
+import { ZapVersions } from "./ZapVersions";
 
 const detail: AppDetail = {
   id: "checklist",
@@ -22,17 +22,17 @@ const detail: AppDetail = {
 
 function Versions() {
   const { config } = useCollections();
-  return <LimeVersions detail={detail} client={createConfiguredApiClient(config)} isAdmin />;
+  return <ZapVersions detail={detail} client={createConfiguredApiClient(config)} isAdmin />;
 }
 
 const meta = {
-  title: "Features/Apps/LimeVersions",
+  title: "Features/Apps/ZapVersions",
   component: Versions,
   parameters: {
     a11y: { test: "error" },
     msw: {
       handlers: [
-        http.get("*/api/lime/checklist/versions/v2/manifest", () =>
+        http.get("*/api/zap/checklist/versions/v2/manifest", () =>
           HttpResponse.json({
             scopes: ["network"],
             origins: ["https://example.org"],
@@ -40,7 +40,7 @@ const meta = {
             bytes: 128,
           }),
         ),
-        http.get("*/api/lime/checklist/versions", () =>
+        http.get("*/api/zap/checklist/versions", () =>
           HttpResponse.json({
             items: [
               { id: "v2", label: "2.0.0", status: "pending" },

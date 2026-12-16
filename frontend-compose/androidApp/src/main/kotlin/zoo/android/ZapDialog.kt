@@ -58,12 +58,12 @@ import zoo.android.ui.UiIconButton
 import zoo.android.ui.androidLabel
 
 @Composable
-internal fun LimeDialog(
+internal fun ZapDialog(
     api: ZooApi,
     dark: Boolean,
     language: String,
     displayName: String = "",
-    launch: LimeLaunchLink? = null,
+    launch: ZapLaunchLink? = null,
     shareChannels: List<Pair<String, String>> = emptyList(),
     close: () -> Unit,
 ) {
@@ -79,14 +79,14 @@ internal fun LimeDialog(
     var retry by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val position = rememberLazyListState()
-    var runtimeControls by remember { mutableStateOf(LimeRuntimeControls()) }
+    var runtimeControls by remember { mutableStateOf(ZapRuntimeControls()) }
 
     LaunchedEffect(api, after, retry, launch) {
         if (opened != null || launch != null) return@LaunchedEffect
         failed = false
         try {
             val suffix = if (after.isEmpty()) "" else "?after=${after.encodeURLPathPart()}"
-            val data = api.request("/api/lime$suffix") as JsonObject
+            val data = api.request("/api/zap$suffix") as JsonObject
             val rows = data.array("items").rows()
             catalog = if (after.isEmpty()) rows else (catalog.orEmpty() + rows).distinctBy { it.text("id") }
             next = data.text("next")
@@ -99,7 +99,7 @@ internal fun LimeDialog(
 
     fun perform(app: Row, consent: Boolean = false) {
         if (busy) return
-        val base = "/api/lime/${app.text("id").encodeURLPathPart()}"
+        val base = "/api/zap/${app.text("id").encodeURLPathPart()}"
         val version = app.text("version")
         val preview = launch?.preview
         busy = true
@@ -135,7 +135,7 @@ internal fun LimeDialog(
         opened = null
         screen = null
         failed = false
-        runtimeControls = LimeRuntimeControls()
+        runtimeControls = ZapRuntimeControls()
     }
 
     fun back() {
@@ -148,8 +148,8 @@ internal fun LimeDialog(
     LaunchedEffect(api, launch, retry) {
         if (launch == null) return@LaunchedEffect
         val row = try {
-            if (launch.preview != null) obj("id" to launch.appId, "name" to "LIME", "version" to launch.preview, "consented" to true)
-            else api.request("/api/lime/${launch.appId.encodeURLPathPart()}") as Row
+            if (launch.preview != null) obj("id" to launch.appId, "name" to "ZAP", "version" to launch.preview, "consented" to true)
+            else api.request("/api/zap/${launch.appId.encodeURLPathPart()}") as Row
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
@@ -164,7 +164,7 @@ internal fun LimeDialog(
     LaunchedEffect(api, pendingDetails) {
         val row = pendingDetails ?: return@LaunchedEffect
         try {
-            val details = api.request("/api/lime/${row.text("id").encodeURLPathPart()}") as Row
+            val details = api.request("/api/zap/${row.text("id").encodeURLPathPart()}") as Row
             if (opened !== row) return@LaunchedEffect
             opened = details
             allowed = details.flag("consented")
@@ -193,16 +193,16 @@ internal fun LimeDialog(
         AndroidShell(selected = null, dark = dark, onSelect = {}, language = language, allowRail = false) { colors ->
             val app = opened
             if (app == null) {
-                PageHeader("LIME", colors, onBack = close)
+                PageHeader("ZAP", colors, onBack = close)
                 LazyColumn(state = position) {
                     if (failed) item {
-                        LimeStatus(colors, androidLabel("apps.loadError", "Appを読み込めませんでした")) { retry++ }
+                        ZapStatus(colors, androidLabel("apps.loadError", "Appを読み込めませんでした")) { retry++ }
                     }
                     if (catalog == null && !failed) item {
-                        LimeStatus(colors, androidLabel("apps.loading", "読み込み中…"))
+                        ZapStatus(colors, androidLabel("apps.loading", "読み込み中…"))
                     }
                     if (catalog?.isEmpty() == true) item {
-                        LimeStatus(colors, androidLabel("apps.ui.empty", "該当するAppはありません。"))
+                        ZapStatus(colors, androidLabel("apps.ui.empty", "該当するAppはありません。"))
                     }
                     items(catalog.orEmpty(), key = { it.text("id") }) { row ->
                         LabeledRow(
@@ -213,12 +213,12 @@ internal fun LimeDialog(
                                 if (allowed) perform(row)
                                 else pendingDetails = row
                             },
-                            leading = { UiGlyph(UiIcon.Lime, colors.foreground) },
+                            leading = { UiGlyph(UiIcon.Zap, colors.foreground) },
                             trailing = { UiGlyph(UiIcon.Next, colors.secondary) },
                         )
                     }
                     if (next.isNotBlank()) item {
-                        LimeStatus(colors, null, androidLabel("lime.more", "さらに表示")) { after = next }
+                        ZapStatus(colors, null, androidLabel("zap.more", "さらに表示")) { after = next }
                     }
                 }
             } else {
@@ -232,7 +232,7 @@ internal fun LimeDialog(
                 val bundle = document?.get("package") as? Row
                 if (bundle != null && !failed) {
                     key(app.text("id"), app.text("version")) {
-                        LimeRuntime(
+                        ZapRuntime(
                             api, app, bundle, runtimeControls, colors, dark, language, displayName, shareChannels,
                             launch?.takeIf { it.appId == app.text("id") }?.page,
                             preview = launch?.preview != null,
@@ -243,7 +243,7 @@ internal fun LimeDialog(
                     verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
                 ) {
                     when {
-                        failed -> LimeStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
+                        failed -> ZapStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
                             closeApp()
                             after = ""
                             retry++
@@ -251,9 +251,9 @@ internal fun LimeDialog(
                         pendingDetails != null -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !allowed -> {
                             Text(androidLabel("apps.permissions", "要求する権限"), color = colors.foreground)
-                            Text(androidLabel("lime.uiPermission", "ミニアプリ内に画面を表示する（ui:write）"), color = colors.foreground)
+                            Text(androidLabel("zap.uiPermission", "ミニアプリ内に画面を表示する（ui:write）"), color = colors.foreground)
                             app.array("scopes").forEach {
-                                Text(limeScopeLabel((it as JsonPrimitive).content), color = colors.foreground)
+                                Text(zapScopeLabel((it as JsonPrimitive).content), color = colors.foreground)
                             }
                             app.array("origins").forEach {
                                 Text((it as JsonPrimitive).content, color = colors.secondary)
@@ -271,7 +271,7 @@ internal fun LimeDialog(
 }
 
 @Composable
-private fun LimeStatus(
+private fun ZapStatus(
     colors: AndroidColors,
     label: String?,
     button: String = androidLabel("offline.retry", "再試行"),

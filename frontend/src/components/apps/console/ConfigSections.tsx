@@ -1,4 +1,4 @@
-import { LimeVersions } from "../lime/LimeVersions";
+import { ZapVersions } from "../zap/ZapVersions";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "../../ui/input";
@@ -466,7 +466,7 @@ export function HomeSection(props: SectionProps) {
           }
         />
       </SettingsSection>
-      <LimeVersions {...props} />
+      <ZapVersions {...props} />
     </>
   );
 }

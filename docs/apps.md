@@ -4,7 +4,7 @@ ZooはAppの認証、操作API、イベント、対話画面を提供します�
 
 API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app-events.schema.json](app-events.schema.json) を参照してください。
 
-Zoo の画面から操作するミニアプリの試作と設計は [LIME](mini-apps.md) を参照してください。
+Zoo の画面から操作するミニアプリの試作と設計は [ZAP](mini-apps.md) を参照してください。
 
 ## 最初のBotを動かす
 

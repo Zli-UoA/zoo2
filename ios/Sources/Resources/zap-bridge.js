@@ -8,8 +8,8 @@
   }
 
   if (window !== window.top) return;
-  const android = window.LimeNative;
-  const ios = window.webkit?.messageHandlers?.lime;
+  const android = window.ZapNative;
+  const ios = window.webkit?.messageHandlers?.zap;
   const listeners = new Map();
   const pending = new Map();
   const token = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, "0")).join("");
@@ -22,7 +22,7 @@
   const emit = (type, value) => {
     for (const handler of listeners.get(type) ?? []) handler(value);
   };
-  Object.defineProperty(window, "limeReceive", {
+  Object.defineProperty(window, "zapReceive", {
     value(message) {
       if (message.type === "reply") {
         if (message.token !== token) return;
@@ -46,13 +46,13 @@
   function send(message) {
     const raw = JSON.stringify(message);
     if (raw.length > maxMessageBytes || encoder.encode(raw).byteLength > maxMessageBytes) {
-      throw new Error("LIME_PAYLOAD_LIMIT");
+      throw new Error("ZAP_PAYLOAD_LIMIT");
     }
     if (android) android.postMessage(raw);
     else return ios.postMessage(raw);
   }
   async function invoke(method, args = {}) {
-    if (pending.size >= 16) throw new Error("LIME_BUSY");
+    if (pending.size >= 16) throw new Error("ZAP_BUSY");
     const id = ++sequence;
     if (ios) {
       return send({ type: "call", method, args, id, token }).then((raw) => JSON.parse(raw));
@@ -66,14 +66,14 @@
   function navigate(url, replace) {
     const target = new URL(url, location.href);
     if (target.protocol !== location.protocol || target.host !== location.host) {
-      throw new Error("LIME_INVALID_ROUTE");
+      throw new Error("ZAP_INVALID_ROUTE");
     }
     if (replace) location.replace(target.href);
     else location.assign(target.href);
     return true;
   }
 
-  const lime = {
+  const zap = {
     on(event, handler) {
       if (!listeners.has(event)) listeners.set(event, new Set());
       const callbacks = listeners.get(event);
@@ -86,7 +86,7 @@
     reLaunch: async ({ url }) => navigate(url, true),
     switchTab: async ({ url }) => navigate(url, true),
     navigateBack: async ({ delta = 1 } = {}) => {
-      if (!Number.isInteger(delta) || delta < 1 || delta > 20) throw new Error("LIME_INVALID_ROUTE");
+      if (!Number.isInteger(delta) || delta < 1 || delta > 20) throw new Error("ZAP_INVALID_ROUTE");
       history.go(-delta);
       return true;
     },
@@ -106,9 +106,9 @@
     "setClipboardData", "getClipboardData", "chooseImage", "previewImage", "scanCode", "vibrateShort",
     "getLocation",
   ]) {
-    lime[method] = (args) => invoke(method, args);
+    zap[method] = (args) => invoke(method, args);
   }
-  Object.defineProperty(window, "lime", { value: Object.freeze(lime) });
+  Object.defineProperty(window, "zap", { value: Object.freeze(zap) });
   addEventListener("DOMContentLoaded", () => {
     const sent = send({ type: "ready" });
     sent?.catch(() => {});

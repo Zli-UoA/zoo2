@@ -2722,9 +2722,9 @@
       "draftChanged": "翻譯期間草稿已變更，因此未取代。"
     }
   },
-  "lime": {
+  "zap": {
     "launchQrUnavailable": "無法為此啟動連結產生 QR Code。",
-    "webViewUpdate": "請將 Android System WebView 更新至 152 或更新版本以使用 LIME。",
+    "webViewUpdate": "請將 Android System WebView 更新至 152 或更新版本以使用 ZAP。",
     "origins": "通訊來源",
     "none": "無",
     "bytes": "套件大小",

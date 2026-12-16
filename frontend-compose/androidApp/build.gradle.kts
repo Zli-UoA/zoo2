@@ -132,14 +132,14 @@ val emojiCatalogs by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/app-assets/emoji"))
 }
 
-val limeBridge by tasks.registering(Sync::class) {
-    from("../../ios/Sources/Resources/lime-bridge.js")
-    into(layout.buildDirectory.dir("generated/app-assets/lime-native"))
+val zapBridge by tasks.registering(Sync::class) {
+    from("../../ios/Sources/Resources/zap-bridge.js")
+    into(layout.buildDirectory.dir("generated/app-assets/zap-native"))
 }
 
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/app-assets"))
 
-tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, limeBridge) }
+tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, zapBridge) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))

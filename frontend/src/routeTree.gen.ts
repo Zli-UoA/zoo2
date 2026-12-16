@@ -17,14 +17,14 @@ import { Route as ShellAppsAuthorizeRouteImport } from './routes/_shell.apps-aut
 import { Route as ShellBubbleRouteImport } from './routes/_shell.bubble'
 import { Route as ShellCatchUpRouteImport } from './routes/_shell.catch-up'
 import { Route as ShellHomeRouteImport } from './routes/_shell.home'
-import { Route as ShellLimeRouteImport } from './routes/_shell.lime'
+import { Route as ShellZapRouteImport } from './routes/_shell.zap'
 import { Route as ShellNotificationsRouteImport } from './routes/_shell.notifications'
 import { Route as ShellSearchRouteImport } from './routes/_shell.search'
 import { Route as ShellSettingsRouteImport } from './routes/_shell.settings'
 import { Route as ShellAppsIndexRouteImport } from './routes/_shell.apps.index'
 import { Route as ShellAppsAppIdRouteImport } from './routes/_shell.apps.$appId'
 import { Route as ShellChannelsChannelIdRouteImport } from './routes/_shell.channels.$channelId'
-import { Route as ShellLimeAppIdRouteImport } from './routes/_shell.lime.$appId'
+import { Route as ShellZapAppIdRouteImport } from './routes/_shell.zap.$appId'
 import { Route as PublicUsersUserIdRouteImport } from './routes/public.users.$userId'
 import { Route as ShellHomePostsPostIdRouteImport } from './routes/_shell.home_.posts.$postId'
 import { Route as ShellHomeUsersActorIdRouteImport } from './routes/_shell.home_.users.$actorId'
@@ -68,9 +68,9 @@ const ShellHomeRoute = ShellHomeRouteImport.update({
   path: '/home',
   getParentRoute: () => ShellRoute,
 } as any)
-const ShellLimeRoute = ShellLimeRouteImport.update({
-  id: '/lime',
-  path: '/lime',
+const ShellZapRoute = ShellZapRouteImport.update({
+  id: '/zap',
+  path: '/zap',
   getParentRoute: () => ShellRoute,
 } as any)
 const ShellNotificationsRoute = ShellNotificationsRouteImport.update({
@@ -103,10 +103,10 @@ const ShellChannelsChannelIdRoute = ShellChannelsChannelIdRouteImport.update({
   path: '/channels/$channelId',
   getParentRoute: () => ShellRoute,
 } as any)
-const ShellLimeAppIdRoute = ShellLimeAppIdRouteImport.update({
+const ShellZapAppIdRoute = ShellZapAppIdRouteImport.update({
   id: '/$appId',
   path: '/$appId',
-  getParentRoute: () => ShellLimeRoute,
+  getParentRoute: () => ShellZapRoute,
 } as any)
 const PublicUsersUserIdRoute = PublicUsersUserIdRouteImport.update({
   id: '/public/users/$userId',
@@ -132,13 +132,13 @@ export interface FileRoutesByFullPath {
   '/bubble': typeof ShellBubbleRoute
   '/catch-up': typeof ShellCatchUpRoute
   '/home': typeof ShellHomeRoute
-  '/lime': typeof ShellLimeRouteWithChildren
+  '/zap': typeof ShellZapRouteWithChildren
   '/notifications': typeof ShellNotificationsRoute
   '/search': typeof ShellSearchRoute
   '/settings': typeof ShellSettingsRoute
   '/apps/$appId': typeof ShellAppsAppIdRoute
   '/channels/$channelId': typeof ShellChannelsChannelIdRoute
-  '/lime/$appId': typeof ShellLimeAppIdRoute
+  '/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/apps/': typeof ShellAppsIndexRoute
   '/home/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -151,14 +151,14 @@ export interface FileRoutesByTo {
   '/bubble': typeof ShellBubbleRoute
   '/catch-up': typeof ShellCatchUpRoute
   '/home': typeof ShellHomeRoute
-  '/lime': typeof ShellLimeRouteWithChildren
+  '/zap': typeof ShellZapRouteWithChildren
   '/notifications': typeof ShellNotificationsRoute
   '/search': typeof ShellSearchRoute
   '/settings': typeof ShellSettingsRoute
   '/': typeof ShellIndexRoute
   '/apps/$appId': typeof ShellAppsAppIdRoute
   '/channels/$channelId': typeof ShellChannelsChannelIdRoute
-  '/lime/$appId': typeof ShellLimeAppIdRoute
+  '/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/apps': typeof ShellAppsIndexRoute
   '/home/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -173,14 +173,14 @@ export interface FileRoutesById {
   '/_shell/bubble': typeof ShellBubbleRoute
   '/_shell/catch-up': typeof ShellCatchUpRoute
   '/_shell/home': typeof ShellHomeRoute
-  '/_shell/lime': typeof ShellLimeRouteWithChildren
+  '/_shell/zap': typeof ShellZapRouteWithChildren
   '/_shell/notifications': typeof ShellNotificationsRoute
   '/_shell/search': typeof ShellSearchRoute
   '/_shell/settings': typeof ShellSettingsRoute
   '/_shell/': typeof ShellIndexRoute
   '/_shell/apps/$appId': typeof ShellAppsAppIdRoute
   '/_shell/channels/$channelId': typeof ShellChannelsChannelIdRoute
-  '/_shell/lime/$appId': typeof ShellLimeAppIdRoute
+  '/_shell/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/_shell/apps/': typeof ShellAppsIndexRoute
   '/_shell/home_/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -196,13 +196,13 @@ export interface FileRouteTypes {
     | '/bubble'
     | '/catch-up'
     | '/home'
-    | '/lime'
+    | '/zap'
     | '/notifications'
     | '/search'
     | '/settings'
     | '/apps/$appId'
     | '/channels/$channelId'
-    | '/lime/$appId'
+    | '/zap/$appId'
     | '/public/users/$userId'
     | '/apps/'
     | '/home/posts/$postId'
@@ -215,14 +215,14 @@ export interface FileRouteTypes {
     | '/bubble'
     | '/catch-up'
     | '/home'
-    | '/lime'
+    | '/zap'
     | '/notifications'
     | '/search'
     | '/settings'
     | '/'
     | '/apps/$appId'
     | '/channels/$channelId'
-    | '/lime/$appId'
+    | '/zap/$appId'
     | '/public/users/$userId'
     | '/apps'
     | '/home/posts/$postId'
@@ -236,14 +236,14 @@ export interface FileRouteTypes {
     | '/_shell/bubble'
     | '/_shell/catch-up'
     | '/_shell/home'
-    | '/_shell/lime'
+    | '/_shell/zap'
     | '/_shell/notifications'
     | '/_shell/search'
     | '/_shell/settings'
     | '/_shell/'
     | '/_shell/apps/$appId'
     | '/_shell/channels/$channelId'
-    | '/_shell/lime/$appId'
+    | '/_shell/zap/$appId'
     | '/public/users/$userId'
     | '/_shell/apps/'
     | '/_shell/home_/posts/$postId'
@@ -314,11 +314,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellHomeRouteImport
       parentRoute: typeof ShellRoute
     }
-    '/_shell/lime': {
-      id: '/_shell/lime'
-      path: '/lime'
-      fullPath: '/lime'
-      preLoaderRoute: typeof ShellLimeRouteImport
+    '/_shell/zap': {
+      id: '/_shell/zap'
+      path: '/zap'
+      fullPath: '/zap'
+      preLoaderRoute: typeof ShellZapRouteImport
       parentRoute: typeof ShellRoute
     }
     '/_shell/notifications': {
@@ -363,12 +363,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellChannelsChannelIdRouteImport
       parentRoute: typeof ShellRoute
     }
-    '/_shell/lime/$appId': {
-      id: '/_shell/lime/$appId'
+    '/_shell/zap/$appId': {
+      id: '/_shell/zap/$appId'
       path: '/$appId'
-      fullPath: '/lime/$appId'
-      preLoaderRoute: typeof ShellLimeAppIdRouteImport
-      parentRoute: typeof ShellLimeRoute
+      fullPath: '/zap/$appId'
+      preLoaderRoute: typeof ShellZapAppIdRouteImport
+      parentRoute: typeof ShellZapRoute
     }
     '/public/users/$userId': {
       id: '/public/users/$userId'
@@ -394,16 +394,16 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface ShellLimeRouteChildren {
-  ShellLimeAppIdRoute: typeof ShellLimeAppIdRoute
+interface ShellZapRouteChildren {
+  ShellZapAppIdRoute: typeof ShellZapAppIdRoute
 }
 
-const ShellLimeRouteChildren: ShellLimeRouteChildren = {
-  ShellLimeAppIdRoute: ShellLimeAppIdRoute,
+const ShellZapRouteChildren: ShellZapRouteChildren = {
+  ShellZapAppIdRoute: ShellZapAppIdRoute,
 }
 
-const ShellLimeRouteWithChildren = ShellLimeRoute._addFileChildren(
-  ShellLimeRouteChildren,
+const ShellZapRouteWithChildren = ShellZapRoute._addFileChildren(
+  ShellZapRouteChildren,
 )
 
 interface ShellRouteChildren {
@@ -412,7 +412,7 @@ interface ShellRouteChildren {
   ShellBubbleRoute: typeof ShellBubbleRoute
   ShellCatchUpRoute: typeof ShellCatchUpRoute
   ShellHomeRoute: typeof ShellHomeRoute
-  ShellLimeRoute: typeof ShellLimeRouteWithChildren
+  ShellZapRoute: typeof ShellZapRouteWithChildren
   ShellNotificationsRoute: typeof ShellNotificationsRoute
   ShellSearchRoute: typeof ShellSearchRoute
   ShellSettingsRoute: typeof ShellSettingsRoute
@@ -430,7 +430,7 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellBubbleRoute: ShellBubbleRoute,
   ShellCatchUpRoute: ShellCatchUpRoute,
   ShellHomeRoute: ShellHomeRoute,
-  ShellLimeRoute: ShellLimeRouteWithChildren,
+  ShellZapRoute: ShellZapRouteWithChildren,
   ShellNotificationsRoute: ShellNotificationsRoute,
   ShellSearchRoute: ShellSearchRoute,
   ShellSettingsRoute: ShellSettingsRoute,

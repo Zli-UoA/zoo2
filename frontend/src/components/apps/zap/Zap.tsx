@@ -9,7 +9,7 @@ import { AppAvatar } from "../../chat/AppIdentity";
 import { ScreenHeader } from "../../layout/PaneHeader";
 import { useShell } from "../../layout/shell-context";
 import { Button } from "../../ui/button";
-import { LimeHome } from "./LimeHome";
+import { ZapHome } from "./ZapHome";
 import { apiPath } from "../../../lib/api/path";
 
 type App = {
@@ -28,12 +28,12 @@ type Props = {
   closeApp: () => void;
 };
 
-export function Lime(props: Props) {
+export function Zap(props: Props) {
   const { currentUserId } = useCurrentUser();
-  return currentUserId ? <UserLime key={currentUserId} {...props} /> : null;
+  return currentUserId ? <UserZap key={currentUserId} {...props} /> : null;
 }
 
-function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
+function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
   const { t } = useTranslation();
   const { config } = useCollections();
   const { showSidebar } = useShell();
@@ -54,7 +54,7 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
     setLoading(true);
     const suffix = after ? `?after=${encodeURIComponent(after)}` : "";
     void client
-      .get<{ items: App[]; next?: string }>(`/api/lime${suffix}`, { signal: controller.signal })
+      .get<{ items: App[]; next?: string }>(`/api/zap${suffix}`, { signal: controller.signal })
       .then(
         (result) => {
           if (controller.signal.aborted) return;
@@ -83,7 +83,7 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
     const controller = new AbortController();
     setApp(undefined);
     setFailed(false);
-    void client.get<App>(apiPath`/api/lime/${appId}`, { signal: controller.signal }).then(
+    void client.get<App>(apiPath`/api/zap/${appId}`, { signal: controller.signal }).then(
       (row) => {
         if (!controller.signal.aborted) setApp(row);
       },
@@ -114,14 +114,14 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
   return (
     <>
       <section
-        aria-labelledby="lime-catalog-title"
+        aria-labelledby="zap-catalog-title"
         hidden={Boolean(appId)}
         className={appId ? "hidden" : "flex min-h-0 flex-1 flex-col"}
       >
         <ScreenHeader
           icon={LayoutGridIcon}
-          title="LIME"
-          titleId="lime-catalog-title"
+          title="ZAP"
+          titleId="zap-catalog-title"
           leading={
             <Button
               variant="ghost"
@@ -167,14 +167,14 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
               ))}
             {next && (
               <Button variant="outline" disabled={loading} onClick={() => setAfter(next)}>
-                {t("lime.more")}
+                {t("zap.more")}
               </Button>
             )}
           </div>
         </div>
       </section>
       {appId && (
-        <section aria-labelledby="lime-app-title" className="flex min-h-0 flex-1 flex-col">
+        <section aria-labelledby="zap-app-title" className="flex min-h-0 flex-1 flex-col">
           <ScreenHeader
             icon={LayoutGridIcon}
             leading={
@@ -182,8 +182,8 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
                 <AppAvatar label={opened.name} isBot src={opened.icon_url} size="sm" />
               ) : undefined
             }
-            title={opened?.name ?? apps?.find((row) => row.id === appId)?.name ?? "LIME"}
-            titleId="lime-app-title"
+            title={opened?.name ?? apps?.find((row) => row.id === appId)?.name ?? "ZAP"}
+            titleId="zap-app-title"
             titleRef={appTitle}
             actions={
               <Button variant="ghost" size="lg" className="min-h-11" onClick={closeApp}>
@@ -196,7 +196,7 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
             <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
               {status ??
                 (opened || previewVersion ? (
-                  <LimeHome appId={appId} previewVersion={previewVersion} page={page} />
+                  <ZapHome appId={appId} previewVersion={previewVersion} page={page} />
                 ) : (
                   <p role="status">{t("apps.ui.empty")}</p>
                 ))}
@@ -208,7 +208,7 @@ function UserLime({ appId, previewVersion, page, openApp, closeApp }: Props) {
   );
 }
 
-export function LimeRoute() {
+export function ZapRoute() {
   const router = useRouter();
   const appId = useParams({ strict: false, select: (params) => params.appId });
   const search = useLocation({ select: (location) => location.searchStr });
@@ -216,22 +216,22 @@ export function LimeRoute() {
   const preview = query.get("preview");
   const page = query.get("page");
   return (
-    <Lime
+    <Zap
       appId={appId}
       previewVersion={preview && /^[a-f0-9-]{36}$/i.test(preview) ? preview : undefined}
       page={page && page.length <= 2048 ? page : undefined}
       openApp={(id) =>
         void router.navigate({
-          to: "/lime/$appId",
+          to: "/zap/$appId",
           params: { appId: id },
-          state: { zooLimeLaunch: true },
+          state: { zooZapLaunch: true },
         })
       }
       closeApp={() => {
-        if (router.state.location.state.zooLimeLaunch && router.history.canGoBack()) {
+        if (router.state.location.state.zooZapLaunch && router.history.canGoBack()) {
           router.history.back();
         } else {
-          void router.navigate({ to: "/lime", replace: true });
+          void router.navigate({ to: "/zap", replace: true });
         }
       }}
     />

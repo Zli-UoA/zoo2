@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SectionProps } from "../console/AppConsole";
-import type { LimeScope } from "../../../../../sdk/src/lime";
+import type { ZapScope } from "../../../../../sdk/src/zap";
 
 import { ApiError } from "../../../lib/api/client";
 import { apiPath } from "../../../lib/api/path";
@@ -16,7 +16,7 @@ import {
 import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { SettingsSection } from "../../ui/control-panel";
-import { LimeHome } from "./LimeHome";
+import { ZapHome } from "./ZapHome";
 
 type Version = {
   id: string;
@@ -26,13 +26,13 @@ type Version = {
 };
 
 type ReviewManifest = {
-  scopes: LimeScope[];
+  scopes: ZapScope[];
   origins: string[];
   sha256: string;
   bytes: number;
 };
 
-export function LimeVersions({
+export function ZapVersions({
   detail,
   client,
   isAdmin,
@@ -54,7 +54,7 @@ export function LimeVersions({
     manifest?: ReviewManifest;
     failed?: boolean;
   }>();
-  const base = apiPath`/api/lime/${appId}/versions`;
+  const base = apiPath`/api/zap/${appId}/versions`;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,7 +79,7 @@ export function LimeVersions({
     const controller = new AbortController();
     const version = preview.id;
     void client
-      .get<ReviewManifest>(apiPath`/api/lime/${appId}/versions/${version}/manifest`, {
+      .get<ReviewManifest>(apiPath`/api/zap/${appId}/versions/${version}/manifest`, {
         signal: controller.signal,
       })
       .then(
@@ -112,7 +112,7 @@ export function LimeVersions({
 
   function change(version: string, operation: string) {
     void perform(async () => {
-      await client.request(apiPath`/api/lime/${appId}/versions/${version}/${operation}`, {
+      await client.request(apiPath`/api/zap/${appId}/versions/${version}/${operation}`, {
         method: "POST",
       });
       setPreview(undefined);
@@ -123,7 +123,7 @@ export function LimeVersions({
   const activeReview = review?.version === preview?.id ? review : undefined;
 
   return (
-    <SettingsSection title="LIME">
+    <SettingsSection title="ZAP">
       {error && <p role="alert">{t("apps.actionError")}</p>}
       <form
         className="space-y-3"
@@ -141,7 +141,7 @@ export function LimeVersions({
         }}
       >
         <label className="block space-y-1">
-          <span>{t("lime.label")}</span>
+          <span>{t("zap.label")}</span>
           <Input
             value={label}
             onChange={(event) => setLabel(event.target.value)}
@@ -150,7 +150,7 @@ export function LimeVersions({
           />
         </label>
         <label className="block space-y-1">
-          <span>{t("lime.definition")}</span>
+          <span>{t("zap.definition")}</span>
           <Textarea
             value={source}
             onChange={(event) => setSource(event.target.value)}
@@ -159,7 +159,7 @@ export function LimeVersions({
           />
         </label>
         <Button type="submit" disabled={busy || readOnly}>
-          {t("lime.register")}
+          {t("zap.register")}
         </Button>
       </form>
       <ul className="space-y-3">
@@ -167,7 +167,7 @@ export function LimeVersions({
           <li key={version.id} className="space-y-2 border-b py-3">
             <p className="break-words font-medium">
               {version.label} ·{" "}
-              {version.published ? t("lime.published") : t(`lime.status.${version.status}`)}
+              {version.published ? t("zap.published") : t(`zap.status.${version.status}`)}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -178,7 +178,7 @@ export function LimeVersions({
                   setPreview(version);
                 }}
               >
-                {t("lime.preview")}
+                {t("zap.preview")}
               </Button>
               {version.status === "draft" && (
                 <Button
@@ -196,7 +196,7 @@ export function LimeVersions({
                     disabled={busy || readOnly}
                     onClick={() => change(version.id, "reject")}
                   >
-                    {t("lime.reject")}
+                    {t("zap.reject")}
                   </Button>
                 </>
               )}
@@ -209,7 +209,7 @@ export function LimeVersions({
                     onClick={() =>
                       void perform(async () => {
                         try {
-                          await client.request(apiPath`/api/lime/${appId}/stop`, {
+                          await client.request(apiPath`/api/zap/${appId}/stop`, {
                             method: "POST",
                             body: { version_id: version.id },
                           });
@@ -221,11 +221,11 @@ export function LimeVersions({
                       })
                     }
                   >
-                    {t("lime.stop")}
+                    {t("zap.stop")}
                   </Button>
                 ) : (
                   <Button disabled={busy || readOnly} onClick={() => change(version.id, "publish")}>
-                    {t("lime.publish")}
+                    {t("zap.publish")}
                   </Button>
                 ))}
             </div>
@@ -234,7 +234,7 @@ export function LimeVersions({
       </ul>
       {next && (
         <Button variant="outline" onClick={() => setAfter(next)}>
-          {t("lime.more")}
+          {t("zap.more")}
         </Button>
       )}
       {preview && (
@@ -247,7 +247,7 @@ export function LimeVersions({
           <DialogContent className="max-h-[85dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{preview.label}</DialogTitle>
-              <DialogDescription>{t("lime.preview")}</DialogDescription>
+              <DialogDescription>{t("zap.preview")}</DialogDescription>
             </DialogHeader>
             {activeReview?.manifest ? (
               <dl className="space-y-2 break-words">
@@ -257,16 +257,16 @@ export function LimeVersions({
                     {activeReview.manifest.scopes.length ? (
                       <ul className="list-inside list-disc">
                         {activeReview.manifest.scopes.map((scope) => (
-                          <li key={scope}>{t(`lime.scopes.${scope}`)}</li>
+                          <li key={scope}>{t(`zap.scopes.${scope}`)}</li>
                         ))}
                       </ul>
                     ) : (
-                      t("lime.none")
+                      t("zap.none")
                     )}
                   </dd>
                 </div>
                 <div>
-                  <dt className="font-medium">{t("lime.origins")}</dt>
+                  <dt className="font-medium">{t("zap.origins")}</dt>
                   <dd>
                     {activeReview.manifest.origins.length ? (
                       <ul className="list-inside list-disc">
@@ -275,7 +275,7 @@ export function LimeVersions({
                         ))}
                       </ul>
                     ) : (
-                      t("lime.none")
+                      t("zap.none")
                     )}
                   </dd>
                 </div>
@@ -286,7 +286,7 @@ export function LimeVersions({
                   </dd>
                 </div>
                 <div>
-                  <dt className="font-medium">{t("lime.bytes")}</dt>
+                  <dt className="font-medium">{t("zap.bytes")}</dt>
                   <dd>{activeReview.manifest.bytes.toLocaleString()} B</dd>
                 </div>
               </dl>
@@ -295,13 +295,13 @@ export function LimeVersions({
             ) : (
               <p role="status">{t("apps.loading")}</p>
             )}
-            <LimeHome appId={appId} previewVersion={preview.id} />
+            <ZapHome appId={appId} previewVersion={preview.id} />
             {isAdmin && preview.status === "pending" && (
               <Button
                 disabled={busy || readOnly || !activeReview?.manifest}
                 onClick={() => change(preview.id, "approve")}
               >
-                {t("lime.approve")}
+                {t("zap.approve")}
               </Button>
             )}
           </DialogContent>

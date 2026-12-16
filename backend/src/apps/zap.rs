@@ -1,4 +1,4 @@
-//! LIME runs versioned native WebView bundles under a Zoo App installation.
+//! ZAP runs versioned native WebView bundles under a Zoo App installation.
 use super::{audit, can_manage, can_view, hash, human, one, query};
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 use axum::{
@@ -18,27 +18,27 @@ use std::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/lime", get(catalog))
-        .route("/api/lime/{app}", get(detail))
+        .route("/api/zap", get(catalog))
+        .route("/api/zap/{app}", get(detail))
         .route(
-            "/api/lime/{app}/versions",
+            "/api/zap/{app}/versions",
             get(versions)
                 .merge(post(register).layer(DefaultBodyLimit::max(MAX_REGISTRATION_BYTES))),
         )
-        .route("/api/lime/{app}/versions/{version}/preview", post(preview))
+        .route("/api/zap/{app}/versions/{version}/preview", post(preview))
         .route(
-            "/api/lime/{app}/versions/{version}/manifest",
+            "/api/zap/{app}/versions/{version}/manifest",
             get(review_manifest),
         )
         .route(
-            "/api/lime/{app}/versions/{version}/{operation}",
+            "/api/zap/{app}/versions/{version}/{operation}",
             post(change),
         )
-        .route("/api/lime/{app}/stop", post(stop))
-        .route("/api/lime/{app}/run", post(run))
-        .route("/api/lime/{app}/request", post(network))
-        .route("/api/lime/{app}/socket", post(socket))
-        .route("/api/lime/{app}/consent", post(consent).delete(revoke))
+        .route("/api/zap/{app}/stop", post(stop))
+        .route("/api/zap/{app}/run", post(run))
+        .route("/api/zap/{app}/request", post(network))
+        .route("/api/zap/{app}/socket", post(socket))
+        .route("/api/zap/{app}/consent", post(consent).delete(revoke))
         .route_layer(middleware::from_fn(
             |req: axum::extract::Request, next: middleware::Next| async move {
                 let mut response = next.run(req).await;
@@ -174,7 +174,7 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn unavailable() -> AppError {
-    AppError::NotFound("LIME app unavailable".into())
+    AppError::NotFound("ZAP app unavailable".into())
 }
 
 fn identifier(value: &str) -> bool {
@@ -224,7 +224,7 @@ impl Package {
                 https_url(origin).is_none_or(|url| url.origin().ascii_serialization() != *origin)
             })
         {
-            return Err(invalid("Invalid LIME package manifest or script integrity"));
+            return Err(invalid("Invalid ZAP package manifest or script integrity"));
         }
         Ok(())
     }
@@ -296,7 +296,7 @@ impl Manifest {
         if self.scopes.iter().any(|declared| declared == scope) {
             Ok(())
         } else {
-            Err(AppError::Forbidden("LIME scope was not declared".into()))
+            Err(AppError::Forbidden("ZAP scope was not declared".into()))
         }
     }
 }
@@ -335,12 +335,12 @@ async fn catalog(
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
     let candidates = query(&mut tx, "WITH candidates AS MATERIALIZED (
-        SELECT app_id,version_id,installation_revision FROM lime_releases WHERE app_id>$1 ORDER BY app_id LIMIT 51
+        SELECT app_id,version_id,installation_revision FROM zap_releases WHERE app_id>$1 ORDER BY app_id LIMIT 51
     ) SELECT json_build_object('id',c.app_id,'version',c.version_id,'name',a.name,'description',a.description,'icon_url',a.icon_url,
         'available',a.status='installed' AND COALESCE(i.active AND i.scopes::jsonb ? 'ui:write' AND i.revision=c.installation_revision,false),
         'consented',u.user_id IS NOT NULL)::text
     FROM candidates c INNER JOIN apps a ON a.id=c.app_id LEFT JOIN app_installations i ON i.app_id=c.app_id
-    LEFT JOIN lime_consents u ON u.app_id=c.app_id AND u.version_id=c.version_id AND u.user_id=$2 ORDER BY c.app_id",
+    LEFT JOIN zap_consents u ON u.app_id=c.app_id AND u.version_id=c.version_id AND u.user_id=$2 ORDER BY c.app_id",
         &[&after,&actor.id]).await?;
     let result = page(candidates, "id");
     let items = result["items"]
@@ -363,9 +363,9 @@ async fn detail(
     Ok(Json(one(&mut tx, "SELECT json_build_object('id',a.id,'name',a.name,'description',a.description,'icon_url',a.icon_url,'version',r.version_id,'consented',c.user_id IS NOT NULL,
         'scopes',COALESCE(v.manifest, v.definition::jsonb -> 'manifest') -> 'scopes',
         'origins',COALESCE(v.manifest, v.definition::jsonb -> 'manifest') -> 'origins')::text
-        FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN lime_releases r ON r.app_id=a.id
-        JOIN lime_versions v ON v.app_id=r.app_id AND v.id=r.version_id
-        LEFT JOIN lime_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id AND c.user_id=$2
+        FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN zap_releases r ON r.app_id=a.id
+        JOIN zap_versions v ON v.app_id=r.app_id AND v.id=r.version_id
+        LEFT JOIN zap_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id AND c.user_id=$2
         WHERE a.id=$1 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND r.installation_revision=i.revision", &[&app,&actor.id]).await?))
 }
 
@@ -384,10 +384,10 @@ async fn versions(
         "SELECT json_build_object('id',v.id,'label',v.label,'status',v.status,
         'published',COALESCE(r.version_id=v.id AND a.status='installed' AND i.active
             AND i.scopes::jsonb ? 'ui:write' AND i.revision=r.installation_revision,false))::text
-        FROM lime_versions v
+        FROM zap_versions v
         JOIN apps a ON a.id=v.app_id
         LEFT JOIN app_installations i ON i.app_id=v.app_id
-        LEFT JOIN lime_releases r ON r.app_id=v.app_id
+        LEFT JOIN zap_releases r ON r.app_id=v.app_id
         WHERE v.app_id=$1 AND v.id>$2 ORDER BY v.id LIMIT 51",
         &[&app, &after],
     )
@@ -410,14 +410,14 @@ async fn register(
     let definition =
         serde_json::to_string(&input.definition).map_err(|e| AppError::Internal(e.into()))?;
     if definition.len() > MAX_REGISTRATION_BYTES {
-        return Err(invalid("LIME version exceeds its encoded size limit"));
+        return Err(invalid("ZAP version exceeds its encoded size limit"));
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     can_manage(&mut tx, &s, &actor, &app).await?;
     let id = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement(
-        "INSERT INTO lime_versions(app_id,id,label,definition,manifest) VALUES($1,$2,$3,$4,$5::text::jsonb)",
+        "INSERT INTO zap_versions(app_id,id,label,definition,manifest) VALUES($1,$2,$3,$4,$5::text::jsonb)",
     )
     .bind(&app)
     .bind(id.as_str())
@@ -427,7 +427,7 @@ async fn register(
     .exec(&mut tx)
     .await?;
     human(&mut tx, &actor).await?;
-    audit(&mut tx, &app, &actor.id, &format!("lime.register:{id}")).await?;
+    audit(&mut tx, &app, &actor.id, &format!("zap.register:{id}")).await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
@@ -456,12 +456,12 @@ async fn change(
     if operation != "submit" {
         admin(&mut tx, &s, &actor).await?;
     }
-    let row = one(&mut tx, "SELECT json_build_object('status',status)::text FROM lime_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
+    let row = one(&mut tx, "SELECT json_build_object('status',status)::text FROM zap_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
     let status = row["status"].as_str().unwrap_or_default();
     match (operation.as_str(), status) {
         ("submit", "draft") => {
             toasty::sql::statement(
-                "UPDATE lime_versions SET status='pending' WHERE app_id=$1 AND id=$2",
+                "UPDATE zap_versions SET status='pending' WHERE app_id=$1 AND id=$2",
             )
             .bind(&app)
             .bind(&version)
@@ -475,7 +475,7 @@ async fn change(
                 "rejected"
             };
             toasty::sql::statement(
-                "UPDATE lime_versions SET status=$3,reviewed_at=now() WHERE app_id=$1 AND id=$2",
+                "UPDATE zap_versions SET status=$3,reviewed_at=now() WHERE app_id=$1 AND id=$2",
             )
             .bind(&app)
             .bind(&version)
@@ -486,13 +486,13 @@ async fn change(
         ("publish", "approved") if zoo_app["status"] == "installed" => {
             let installation = one(&mut tx, "SELECT json_build_object('revision',revision)::text FROM app_installations WHERE app_id=$1 AND active AND scopes::jsonb ? 'ui:write'", &[&app]).await?;
             let revision = installation["revision"].as_i64().ok_or_else(unavailable)? as i32;
-            toasty::sql::statement("INSERT INTO lime_releases(app_id,version_id,installation_revision) VALUES($1,$2,$3)
+            toasty::sql::statement("INSERT INTO zap_releases(app_id,version_id,installation_revision) VALUES($1,$2,$3)
                 ON CONFLICT(app_id) DO UPDATE SET version_id=EXCLUDED.version_id,installation_revision=EXCLUDED.installation_revision")
                 .bind(&app).bind(&version).bind(revision).exec(&mut tx).await?;
         }
         _ => {
             return Err(AppError::Conflict(
-                "LIME version is not eligible for this operation".into(),
+                "ZAP version is not eligible for this operation".into(),
             ));
         }
     }
@@ -501,7 +501,7 @@ async fn change(
         &mut tx,
         &app,
         &actor.id,
-        &format!("lime.{operation}:{version}"),
+        &format!("zap.{operation}:{version}"),
     )
     .await?;
     tx.commit().await?;
@@ -520,19 +520,19 @@ async fn stop(
     admin(&mut tx, &s, &actor).await?;
     let deleted = query(
         &mut tx,
-        "DELETE FROM lime_releases WHERE app_id=$1 AND version_id=$2 RETURNING '{}'::text",
+        "DELETE FROM zap_releases WHERE app_id=$1 AND version_id=$2 RETURNING '{}'::text",
         &[&app, &input.version_id],
     )
     .await?;
     if deleted.is_empty() {
-        return Err(AppError::Conflict("LIME publication changed".into()));
+        return Err(AppError::Conflict("ZAP publication changed".into()));
     }
     human(&mut tx, &actor).await?;
     audit(
         &mut tx,
         &app,
         &actor.id,
-        &format!("lime.stop:{}", input.version_id),
+        &format!("zap.stop:{}", input.version_id),
     )
     .await?;
     tx.commit().await?;
@@ -548,7 +548,7 @@ async fn review_manifest(
     let mut tx = db.transaction().await?;
     can_view(&mut tx, &s, &actor, &app).await?;
     Ok(Json(one(&mut tx,
-        "SELECT COALESCE(manifest, definition::jsonb -> 'manifest')::text FROM lime_versions WHERE app_id=$1 AND id=$2",
+        "SELECT COALESCE(manifest, definition::jsonb -> 'manifest')::text FROM zap_versions WHERE app_id=$1 AND id=$2",
         &[&app, &version],
     ).await?))
 }
@@ -566,12 +566,12 @@ async fn preview(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     can_view(&mut tx, &s, &actor, &app).await?;
-    let row = one(&mut tx, "SELECT json_build_object('definition',definition)::text FROM lime_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
+    let row = one(&mut tx, "SELECT json_build_object('definition',definition)::text FROM zap_versions WHERE app_id=$1 AND id=$2", &[&app,&version]).await?;
     let package: Package = decode(&row)?;
     Ok(Json(json!({ "package": package })))
 }
 
-const LIVE: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN lime_releases r ON r.app_id=a.id
+const LIVE: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN zap_releases r ON r.app_id=a.id
     WHERE a.id=$1 AND r.version_id=$2 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND r.installation_revision=i.revision";
 
 async fn run(
@@ -614,8 +614,8 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     };
     let row = one(
         &mut tx,
-        &format!("SELECT json_build_object('definition',(SELECT {projection} FROM lime_versions v WHERE v.app_id=$1 AND v.id=$2 AND v.status='approved'))::text
-            {LIVE} AND EXISTS (SELECT 1 FROM lime_consents c WHERE c.app_id=$1 AND c.version_id=$2 AND c.user_id=$3)"),
+        &format!("SELECT json_build_object('definition',(SELECT {projection} FROM zap_versions v WHERE v.app_id=$1 AND v.id=$2 AND v.status='approved'))::text
+            {LIVE} AND EXISTS (SELECT 1 FROM zap_consents c WHERE c.app_id=$1 AND c.version_id=$2 AND c.user_id=$3)"),
         &[&app, &version, &actor.id],
     ).await?;
     decode(&row)
@@ -652,7 +652,7 @@ async fn network(
         .contains(&url.origin().ascii_serialization())
     {
         return Err(AppError::Forbidden(
-            "LIME destination was not approved".into(),
+            "ZAP destination was not approved".into(),
         ));
     }
     let method = match input.method.as_str() {
@@ -695,10 +695,10 @@ async fn network(
         if let Some(body) = body {
             request = request.header("content-type", content_type).body(body);
         }
-        let upstream = || AppError::BadGateway("LIME upstream request failed".into());
+        let upstream = || AppError::BadGateway("ZAP upstream request failed".into());
         let mut reply = request.send().await.map_err(|_| upstream())?;
         if reply.status().is_redirection() {
-            return Err(AppError::BadGateway("LIME redirects are disabled".into()));
+            return Err(AppError::BadGateway("ZAP redirects are disabled".into()));
         }
         let status = reply.status().as_u16();
         let content_type = reply.headers().get("content-type")
@@ -706,12 +706,12 @@ async fn network(
         let mut bytes = Vec::new();
         while let Some(chunk) = reply.chunk().await.map_err(|_| upstream())? {
             if bytes.len() + chunk.len() > MAX_BYTES {
-                return Err(AppError::BadGateway("LIME response exceeds 256 KiB".into()));
+                return Err(AppError::BadGateway("ZAP response exceeds 256 KiB".into()));
             }
             bytes.extend_from_slice(&chunk);
         }
         Ok(Json(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) })))
-    }).await.map_err(|_| AppError::BadGateway("LIME upstream request timed out".into()))??;
+    }).await.map_err(|_| AppError::BadGateway("ZAP upstream request timed out".into()))??;
     Ok(response)
 }
 
@@ -750,14 +750,14 @@ async fn socket(
         .contains(&secure.origin().ascii_serialization())
     {
         return Err(AppError::Forbidden(
-            "LIME destination was not approved".into(),
+            "ZAP destination was not approved".into(),
         ));
     }
     if !(1..=8).contains(&input.receive)
         || input.messages.len() > 8
         || input.messages.iter().any(|text| text.len() > FRAME_BYTES)
     {
-        return Err(invalid("LIME socket message limit exceeded"));
+        return Err(invalid("ZAP socket message limit exceeded"));
     }
     let _slot = outbound_slot(&actor.id, &app)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
@@ -765,7 +765,7 @@ async fn socket(
             .domain()
             .ok_or_else(|| invalid("A DNS hostname is required"))?;
         let addresses = crate::activitypub::transport::resolve_public_https(host).await?;
-        let gateway = || AppError::BadGateway("LIME upstream socket failed".into());
+        let gateway = || AppError::BadGateway("ZAP upstream socket failed".into());
         let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
             .await
             .map_err(|_| gateway())?;
@@ -801,7 +801,7 @@ async fn socket(
         Ok(Json(json!({ "messages": messages })))
     })
     .await
-    .map_err(|_| AppError::BadGateway("LIME upstream socket timed out".into()))??;
+    .map_err(|_| AppError::BadGateway("ZAP upstream socket timed out".into()))??;
     Ok(result)
 }
 
@@ -828,7 +828,7 @@ async fn consent(
         &[&app, &input.version],
     )
     .await?;
-    toasty::sql::statement("INSERT INTO lime_consents(app_id,version_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+    toasty::sql::statement("INSERT INTO zap_consents(app_id,version_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(app).bind(input.version).bind(&actor.id).exec(&mut tx).await?;
     human(&mut tx, &actor).await?;
     tx.commit().await?;
@@ -845,7 +845,7 @@ async fn revoke(
     let mut tx = db.transaction().await?;
     human(&mut tx, &actor).await?;
     toasty::sql::statement(
-        "DELETE FROM lime_consents WHERE app_id=$1 AND version_id=$2 AND user_id=$3",
+        "DELETE FROM zap_consents WHERE app_id=$1 AND version_id=$2 AND user_id=$3",
     )
     .bind(app)
     .bind(input.version)

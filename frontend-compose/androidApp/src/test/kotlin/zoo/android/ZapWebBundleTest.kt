@@ -16,8 +16,8 @@ import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
-class LimeWebBundleTest {
-    private val origin = "https://test-session.lime-runtime.invalid"
+class ZapWebBundleTest {
+    private val origin = "https://test-session.zap-runtime.invalid"
 
     private fun bundle(css: String = "aDF7Y29sb3I6Z3JlZW59", api: Int = 2) = obj(
         "manifest" to obj(
@@ -34,30 +34,30 @@ class LimeWebBundleTest {
 
     @Test
     fun onlyBundleHtmlOnThisLaunchOriginCanBeOpened() {
-        val verified = assertNotNull(LimeWebBundle.parse(bundle()))
+        val verified = assertNotNull(ZapWebBundle.parse(bundle()))
         assertTrue(verified.page(Uri.parse("$origin/index.html?tab=overview"), origin))
         assertFalse(verified.page(Uri.parse("$origin/missing.html"), origin))
         assertFalse(verified.page(Uri.parse("$origin/assets/theme.css"), origin))
-        assertFalse(verified.page(Uri.parse("https://previous-session.lime-runtime.invalid/index.html"), origin))
+        assertFalse(verified.page(Uri.parse("https://previous-session.zap-runtime.invalid/index.html"), origin))
         assertFalse(verified.page(Uri.parse("file:///index.html"), origin))
     }
 
     @Test
     fun changingAnAssetWithoutUpdatingTheDigestRejectsTheWholeBundle() {
-        assertNull(LimeWebBundle.parse(bundle(css = "aDF7Y29sb3I6d2hpdGV9")))
-        assertNull(LimeWebBundle.parse(bundle(api = 1)))
+        assertNull(ZapWebBundle.parse(bundle(css = "aDF7Y29sb3I6d2hpdGV9")))
+        assertNull(ZapWebBundle.parse(bundle(api = 1)))
     }
     @Test
     fun opensOnlyWithAWebViewThatEnforcesConnectionAllowlists() {
-        assertFalse(limeConnectionAllowlistSupported(null))
-        assertFalse(limeConnectionAllowlistSupported("133.0.6943.137"))
-        assertFalse(limeConnectionAllowlistSupported("151.0.0.0"))
-        assertTrue(limeConnectionAllowlistSupported("152.0.0.0"))
+        assertFalse(zapConnectionAllowlistSupported(null))
+        assertFalse(zapConnectionAllowlistSupported("133.0.6943.137"))
+        assertFalse(zapConnectionAllowlistSupported("151.0.0.0"))
+        assertTrue(zapConnectionAllowlistSupported("152.0.0.0"))
     }
 
     @Test
     fun packagedDocumentsBlockWebRTCAndPermitOnlyTheirOwnOrigin() {
-        val verified = assertNotNull(LimeWebBundle.parse(bundle()))
+        val verified = assertNotNull(ZapWebBundle.parse(bundle()))
         val request = object : WebResourceRequest {
             override fun getUrl(): Uri = Uri.parse("$origin/index.html")
             override fun isForMainFrame(): Boolean = true

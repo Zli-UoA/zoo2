@@ -18,7 +18,7 @@ export function nextJumpNonce(): number {
 declare module "@tanstack/react-router" {
   interface HistoryState {
     zooThreadParent?: string;
-    zooLimeLaunch?: boolean;
+    zooZapLaunch?: boolean;
     zooMessageJump?: ZooMessageJumpState;
   }
 }

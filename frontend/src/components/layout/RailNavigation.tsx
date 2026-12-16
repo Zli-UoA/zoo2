@@ -38,7 +38,7 @@ function RailLink({
     | "/bubble"
     | "/realtime"
     | "/settings"
-    | "/lime";
+    | "/zap";
   icon: LucideIcon;
   label: string;
   title?: string;
@@ -180,7 +180,7 @@ export function RailNavigation({
         disabled={disabled}
         exact
       />
-      <RailLink to="/lime" icon={LayoutGridIcon} label="LIME" disabled={disabled} />
+      <RailLink to="/zap" icon={LayoutGridIcon} label="ZAP" disabled={disabled} />
       {/* 同期の状態（/realtime）は開発時の確認用。本番ビルドでは出さない。 */}
       {import.meta.env.DEV ? (
         <RailLink

@@ -14,7 +14,7 @@ function launchQr(url: string) {
   }
 }
 
-export function LimeHome({
+export function ZapHome({
   appId,
   previewVersion,
   page,
@@ -24,22 +24,22 @@ export function LimeHome({
   page?: string;
 }) {
   const { t } = useTranslation();
-  const url = new URL(`/lime/${encodeURIComponent(appId)}`, window.location.origin);
+  const url = new URL(`/zap/${encodeURIComponent(appId)}`, window.location.origin);
   if (previewVersion) url.searchParams.set("preview", previewVersion);
   if (page) url.searchParams.set("page", page);
-  const launch = `zoo2-lime://open?url=${encodeURIComponent(url.href)}`;
+  const launch = `zoo2-zap://open?url=${encodeURIComponent(url.href)}`;
   const qr = launchQr(url.href);
 
   return (
     <section className="space-y-4">
       <a href={launch} className={buttonVariants({ size: "lg" })}>
         <SmartphoneIcon />
-        {t("lime.openMobile")}
+        {t("zap.openMobile")}
       </a>
       {qr ? (
-        <img src={qr.src} alt={t("lime.launchQr")} width={qr.size} height={qr.size} />
+        <img src={qr.src} alt={t("zap.launchQr")} width={qr.size} height={qr.size} />
       ) : (
-        <p className="text-sm text-muted-foreground">{t("lime.launchQrUnavailable")}</p>
+        <p className="text-sm text-muted-foreground">{t("zap.launchQrUnavailable")}</p>
       )}
     </section>
   );

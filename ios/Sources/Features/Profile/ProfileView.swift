@@ -18,7 +18,7 @@ enum ProfileDestination: Hashable { case settings }
 struct ProfileView: View {
     let workspace: WorkspaceStore
     let session: AppSession
-    @State private var showLime = false
+    @State private var showZap = false
 
     private var profile: PublicProfile? { workspace.publicProfile }
     private var loadError: String? { workspace.profileLoadError }
@@ -61,10 +61,10 @@ struct ProfileView: View {
             }
             Section {
                 if workspace.client is NativeChatClient {
-                    Button { showLime = true } label: {
-                        Label("LIME", systemImage: "square.grid.2x2")
+                    Button { showZap = true } label: {
+                        Label("ZAP", systemImage: "square.grid.2x2")
                     }
-                    .accessibilityIdentifier("workspace-lime")
+                    .accessibilityIdentifier("workspace-zap")
                 }
                 NavigationLink(value: ProfileDestination.settings) {
                     Label("設定", systemImage: "gearshape")
@@ -78,8 +78,8 @@ struct ProfileView: View {
             ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
                 .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
-        .fullScreenCover(isPresented: $showLime) {
-            if let client = workspace.client as? NativeChatClient { LimeCatalogView(api: client.api, user: user, channels: workspace.channels) }
+        .fullScreenCover(isPresented: $showZap) {
+            if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, channels: workspace.channels) }
         }
         .task { await load() }
         .refreshable { await load() }
@@ -164,7 +164,7 @@ struct ProfileEditor: View {
 
 private struct ProfileSettingsView: View {
     let session: AppSession
-    @State private var showLime = false
+    @State private var showZap = false
     let webSettings: URL?
     @State private var confirmingLogout = false
     @State private var enabling = false

@@ -320,30 +320,6 @@ erDiagram
       text post_id PK
       bigint n
     }
-    lime_consents {
-      text app_id PK,FK
-      text version_id PK,FK
-      text user_id PK,FK
-    }
-    lime_consents }o--o| lime_versions : lime_consents_app_id_version_id_fkey
-    lime_consents }o--o| users : lime_consents_user_id_fkey
-    lime_releases {
-      text app_id PK,FK
-      text version_id FK
-      integer installation_revision
-    }
-    lime_releases |o--o| apps : lime_releases_app_id_fkey
-    lime_releases }o--o| lime_versions : lime_releases_app_id_version_id_fkey
-    lime_versions {
-      text app_id PK,FK
-      text id PK
-      text label
-      text definition
-      text status
-      timestamptz reviewed_at
-      jsonb manifest
-    }
-    lime_versions }o--o| apps : lime_versions_app_id_fkey
     mcp_oauth_clients {
       text id PK
       text redirect_uris
@@ -701,4 +677,28 @@ erDiagram
       jsonb theme_topics
       boolean apps_unjoined_posts
     }
+    zap_consents {
+      text app_id PK,FK
+      text version_id PK,FK
+      text user_id PK,FK
+    }
+    zap_consents }o--o| zap_versions : zap_consents_app_id_version_id_fkey
+    zap_consents }o--o| users : zap_consents_user_id_fkey
+    zap_releases {
+      text app_id PK,FK
+      text version_id FK
+      integer installation_revision
+    }
+    zap_releases |o--o| apps : zap_releases_app_id_fkey
+    zap_releases }o--o| zap_versions : zap_releases_app_id_version_id_fkey
+    zap_versions {
+      text app_id PK,FK
+      text id PK
+      text label
+      text definition
+      text status
+      timestamptz reviewed_at
+      jsonb manifest
+    }
+    zap_versions }o--o| apps : zap_versions_app_id_fkey
 ```

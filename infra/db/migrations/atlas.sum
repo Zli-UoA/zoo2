@@ -1,4 +1,4 @@
-h1:LQDwZIM02llApoDKhz5qX7utvuTQ9SfFgxIKO13IQOg=
+h1:jNnJ6+W/DE8xO7BmbSVnNTe1s/cGG/9IWQqhyAeTCDA=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -164,5 +164,5 @@ h1:LQDwZIM02llApoDKhz5qX7utvuTQ9SfFgxIKO13IQOg=
 20261213050000_zoobot_remind_only.sql h1:bbDBskfQUXtgcgNlpWqFNBHmdeOjky4jJopnfRBgSSI=
 20261215010000_zoobot_channels_read.sql h1:hFhFa9MS5kWOMzyZ0xOYNG/NNWelpnbccrGZu1fMpBQ=
 20261216010000_app_collaborators.sql h1:GjO8hHCOOsF0soV+QFdGJQAnVlD+GtskWO2kNbNi1RM=
-20261216080000_lime_versions.sql h1:sr0PGoDbS/0SM+bzbACf8pX0gkSHQrurNvvnPiTLrR8=
-20261216135617_lime_version_manifest.sql h1:edFWgJZCJIUR77r3lObHGSlE/BfBVc1TlsYl84bpUUU=
+20261216080000_zap_versions.sql h1:8hYA1anCDz4OWEAEFvN7eLhciylUHfZapl6EG4AA7xE=
+20261216135617_zap_version_manifest.sql h1:KJ0jery145+bF3xoTo8YGiHiKXEdRqtJMBxQScSwy9M=

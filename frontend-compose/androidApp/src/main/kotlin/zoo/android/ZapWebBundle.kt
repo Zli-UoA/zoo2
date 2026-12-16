@@ -18,11 +18,11 @@ import zoo.text
 
 // The network-layer policy is required even in frames where document-start scripts do not run.
 private const val connectionAllowlistWebViewVersion = 152
-internal fun limeConnectionAllowlistSupported(versionName: String?): Boolean =
+internal fun zapConnectionAllowlistSupported(versionName: String?): Boolean =
     (versionName?.substringBefore('.')?.toIntOrNull() ?: 0) >= connectionAllowlistWebViewVersion
 
-internal fun limeWebViewCanIsolate(context: Context): Boolean =
-    limeConnectionAllowlistSupported(WebViewCompat.getCurrentWebViewPackage(context)?.versionName) &&
+internal fun zapWebViewCanIsolate(context: Context): Boolean =
+    zapConnectionAllowlistSupported(WebViewCompat.getCurrentWebViewPackage(context)?.versionName) &&
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
@@ -36,7 +36,7 @@ private val mimeTypes = mapOf(
     "mp4" to "video/mp4", "wasm" to "application/wasm",
 )
 
-internal class LimeWebBundle private constructor(
+internal class ZapWebBundle private constructor(
     val entry: String,
     private val files: Map<String, ByteArray>,
 ) {
@@ -68,7 +68,7 @@ internal class LimeWebBundle private constructor(
     }
 
     companion object {
-        fun parse(bundle: Row): LimeWebBundle? = runCatching {
+        fun parse(bundle: Row): ZapWebBundle? = runCatching {
             val manifest = bundle.nested("manifest")
             require(manifest.text("api") == "2")
 
@@ -90,7 +90,7 @@ internal class LimeWebBundle private constructor(
             }
             require(files[entry]?.isNotEmpty() == true && bytes.toString() == manifest.text("bytes"))
             require(sha256(index.toString().toByteArray()) == manifest.text("sha256"))
-            LimeWebBundle(entry, files)
+            ZapWebBundle(entry, files)
         }.getOrNull()
 
         private fun sha256(bytes: ByteArray): String =
@@ -99,14 +99,14 @@ internal class LimeWebBundle private constructor(
 }
 
 @android.annotation.SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-internal fun configureLimeBundle(
+internal fun configureZapBundle(
     browser: WebView,
     origin: String,
-    bundle: LimeWebBundle,
+    bundle: ZapWebBundle,
     onHistory: (Boolean) -> Unit,
     onMessage: (String) -> Unit,
 ): Boolean {
-    if (!limeWebViewCanIsolate(browser.context)) return false
+    if (!zapWebViewCanIsolate(browser.context)) return false
     browser.settings.apply {
         javaScriptEnabled = true
         allowFileAccess = false
@@ -132,10 +132,10 @@ internal fun configureLimeBundle(
                 "text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(byteArrayOf()),
             )
     }
-    WebViewCompat.addWebMessageListener(browser, "LimeNative", setOf(origin)) { _, message, source, main, _ ->
+    WebViewCompat.addWebMessageListener(browser, "ZapNative", setOf(origin)) { _, message, source, main, _ ->
         if (main && source.toString() == origin) message.data?.let(onMessage)
     }
-    val bridge = browser.context.assets.open("lime-native/lime-bridge.js").bufferedReader().use { it.readText() }
+    val bridge = browser.context.assets.open("zap-native/zap-bridge.js").bufferedReader().use { it.readText() }
     WebViewCompat.addDocumentStartJavaScript(browser, bridge, setOf("*"))
     return true
 }

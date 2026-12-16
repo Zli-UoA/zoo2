@@ -2722,9 +2722,9 @@
       "draftChanged": "翻译期间草稿已更改，因此未替换。"
     }
   },
-  "lime": {
+  "zap": {
     "launchQrUnavailable": "无法为此启动链接生成二维码。",
-    "webViewUpdate": "请将 Android System WebView 更新到 152 或更高版本以使用 LIME。",
+    "webViewUpdate": "请将 Android System WebView 更新到 152 或更高版本以使用 ZAP。",
     "origins": "通信源",
     "none": "无",
     "bytes": "包大小",

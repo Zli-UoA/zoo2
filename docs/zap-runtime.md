@@ -1,14 +1,14 @@
-# LIME のネイティブ実行基盤
+# ZAP のネイティブ実行基盤
 
-Android と iOS の Zoo は、公開版の HTML、CSS、JavaScript、SVG、Canvas、WebGL を専用 WebView で実行する。事前にビルドした React や Vue のファイルも同じ形式で登録できる。Web では版管理とモバイルへの起動案内を提供する。TUI の `lime [APP_ID]` は Web の案内を開く。
+Android と iOS の Zoo は、公開版の HTML、CSS、JavaScript、SVG、Canvas、WebGL を専用 WebView で実行する。事前にビルドした React や Vue のファイルも同じ形式で登録できる。Web では版管理とモバイルへの起動案内を提供する。TUI の `zap [APP_ID]` は Web の案内を開く。
 
 ## パッケージ形式
 
-`sdk/pack-lime.mjs` にマニフェスト、ビルド成果物のディレクトリ、版のラベル、出力先を渡す。
+`sdk/pack-zap.mjs` にマニフェスト、ビルド成果物のディレクトリ、版のラベル、出力先を渡す。
 
 ```sh
-node sdk/pack-lime.mjs examples/lime-field-atlas/manifest.json examples/lime-field-atlas/bundle 1.0.0 /tmp/field-atlas.json
-node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-budget-studio/bundle 1.0.0 /tmp/budget-studio.json
+node sdk/pack-zap.mjs examples/zap-field-atlas/manifest.json examples/zap-field-atlas/bundle 1.0.0 /tmp/field-atlas.json
+node sdk/pack-zap.mjs examples/zap-budget-studio/manifest.json examples/zap-budget-studio/bundle 1.0.0 /tmp/budget-studio.json
 ```
 
 | フィールド | 内容 |
@@ -23,11 +23,11 @@ node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-b
 
 個々のパス要素は ASCII 英数字と `.`、`_`、`-` で最大64文字。パス全体は240文字まで。`.` と `..` はパス要素に使えない。登録要求は最大6 MiB。ファイルの MIME 型は拡張子から決める。WebView は同梱の HTML、CSS、JS、JSON、SVG、画像、フォント、MP3、MP4、Wasm を扱う。HTML から参照するアセットはアプリのビルド時に同梱し、相対 URL を指定する。サーバーは登録時、各端末は起動時に全ファイルとハッシュを照合する。保存する版は作成後に変更できない。
 
-[野外観測アトラス](../examples/lime-field-atlas) は SVG の等高線地図、Canvas のアニメーション付き観測地点、調査区タブ、端末への記録、起動 QR を備える。[会議予算スタジオ](../examples/lime-budget-studio) は参加人数と会場プランに連動する SVG の内訳、見積もりの保存、Zoo の表示名とタイムライン共有、Lilac 決済の案内を備える。どちらもホストのライト・ダークに追従する。
+[野外観測アトラス](../examples/zap-field-atlas) は SVG の等高線地図、Canvas のアニメーション付き観測地点、調査区タブ、端末への記録、起動 QR を備える。[会議予算スタジオ](../examples/zap-budget-studio) は参加人数と会場プランに連動する SVG の内訳、見積もりの保存、Zoo の表示名とタイムライン共有、Lilac 決済の案内を備える。どちらもホストのライト・ダークに追従する。
 
 ## Bridge
 
-`window.lime` の [TypeScript 型](../sdk/src/lime.ts) を SDK が提供する。各操作は Promise を返し、`on` は購読解除関数を返す。
+`window.zap` の [TypeScript 型](../sdk/src/zap.ts) を SDK が提供する。各操作は Promise を返し、`on` は購読解除関数を返す。
 
 | 操作 | 契約 |
 | --- | --- |
@@ -38,7 +38,7 @@ node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-b
 | 認証・権限 | 公開版への同意に加え、`authorize` で操作ごとの権限を確認する。`login` は事前登録した HTTPS のコールバックと S256 PKCE に対する短命な OAuth コードを返す。 |
 | Zoo との連携 | `share` はリンク、QR、チャンネル、タイムラインに対応する。投稿前に宛先と本文を確認する。`notify` は Zoo の前面で知らせる。 |
 | 端末 | 画像を選ぶ、表示する、選んだ画像からコードを読む、端末情報を得る、現在地を得る、クリップボードにアクセスする、短く振動させる。権限が必要な操作には OS の許可も適用する。 |
-| Lilac | `requestPayment({ intentId })` は接続先を構成するまで `LIME_PAYMENT_UNAVAILABLE` を返す。金額、通貨、受取先は支払い意図の作成時にサーバーで決定する。接続後は Zoo が承認画面を表示し、冪等キーで支払いを実行する。 |
+| Lilac | `requestPayment({ intentId })` は接続先を構成するまで `ZAP_PAYMENT_UNAVAILABLE` を返す。金額、通貨、受取先は支払い意図の作成時にサーバーで決定する。接続後は Zoo が承認画面を表示し、冪等キーで支払いを実行する。 |
 
 ## 実行時の境界
 
@@ -50,6 +50,6 @@ node sdk/pack-lime.mjs examples/lime-budget-studio/manifest.json examples/lime-b
 
 ## 開発時の検証
 
-バックエンドは `cargo test --manifest-path backend/Cargo.toml --test apps_test lime_` で版管理、同意、未宣言スコープ、拒否オリジンを検証する。Android は [Android 版](android.md#ビルド) の単体テスト、lint、API 36 エミュレーターを使う。iOS は [iOS 版](../ios/README.md) の Xcode とシミュレーターを使う。Web はカタログ、起動案内、管理画面の Storybook を使う。
+バックエンドは `cargo test --manifest-path backend/Cargo.toml --test apps_test zap_` で版管理、同意、未宣言スコープ、拒否オリジンを検証する。Android は [Android 版](android.md#ビルド) の単体テスト、lint、API 36 エミュレーターを使う。iOS は [iOS 版](../ios/README.md) の Xcode とシミュレーターを使う。Web はカタログ、起動案内、管理画面の Storybook を使う。
 
 Android WebView 133 の確認では、空のサブフレームに文書開始スクリプトが反映されないことがあった。Android ランタイムはこの世代ではバンドルを開かない。macOS WebKit の診断では、空のサブフレームとインラインのサブフレームで Bridge のネットワーク API 無効化を確認した。iOS 実機と WebView 152 以降での端末検証は CI または対応端末で行う。[Chromium の対応状況](https://groups.google.com/a/chromium.org/g/blink-dev/c/rFiZF7fPIv4)

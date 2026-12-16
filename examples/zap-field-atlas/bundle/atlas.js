@@ -46,7 +46,7 @@ function update() {
 }
 
 async function save() {
-  try { await lime.setStorage({ key: "points", data: points }); }
+  try { await zap.setStorage({ key: "points", data: points }); }
   catch { status.textContent = "記録を保存できませんでした。"; }
 }
 
@@ -67,8 +67,8 @@ document.querySelector("#undo").onclick = () => {
 };
 document.querySelector("#share").onclick = async () => {
   try {
-    if (!(await lime.getSetting()).share) await lime.authorize({ scope: "share" });
-    const { qr } = await lime.share({ url: "index.html", target: "qr" });
+    if (!(await zap.getSetting()).share) await zap.authorize({ scope: "share" });
+    const { qr } = await zap.share({ url: "index.html", target: "qr" });
     const target = document.querySelector("#qr");
     target.width = target.height = qr.length + 8;
     const drawing = target.getContext("2d");
@@ -79,12 +79,12 @@ document.querySelector("#share").onclick = async () => {
     target.hidden = false;
   } catch { status.textContent = "起動 QR コードを表示できませんでした。"; }
 };
-lime.getStorage({ key: "points" }).then((saved) => {
+zap.getStorage({ key: "points" }).then((saved) => {
   if (Array.isArray(saved)) points = saved;
   update();
 }).catch(() => {});
-lime.on("hide", stop);
-lime.on("show", start);
+zap.on("hide", stop);
+zap.on("show", start);
 window.addEventListener("pagehide", stop);
 window.addEventListener("pageshow", start);
 start();

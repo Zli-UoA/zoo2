@@ -78,7 +78,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const hideRail = useRouterState({
     select: ({ location, matches }) =>
       location.pathname === "/settings" ||
-      matches.some((match) => match.routeId === "/_shell/lime/$appId"),
+      matches.some((match) => match.routeId === "/_shell/zap/$appId"),
   });
   const isHome = useRouterState({ select: (state) => state.location.pathname === "/" });
   const selectedChannelId = useRouterState({

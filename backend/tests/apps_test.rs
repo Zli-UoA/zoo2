@@ -6195,7 +6195,7 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
 }
 
 #[tokio::test]
-async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
+async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
@@ -6205,7 +6205,7 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
     let admin = backend::auth::DEFAULT_DEV_USER_ID;
     for actor in [owner.as_str(), reader.as_str(), admin] {
         let (status, _) = req(&app, "POST", "/api/users", actor, json!({
-            "id":actor,"user_name":format!("lime_{}",Uuid::new_v4().simple()),"display_name":"LIME tester"
+            "id":actor,"user_name":format!("zap_{}",Uuid::new_v4().simple()),"display_name":"ZAP tester"
         })).await;
         assert!(status.is_success() || actor == admin);
     }
@@ -6216,17 +6216,17 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
         "/api/apps",
         &owner,
         json!({
-            "name": "LIME checklist test",
+            "name": "ZAP checklist test",
             "manifest": {"scopes":["ui:write"],"events":[],"transport":"websocket"}
         }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["id"].as_str().unwrap();
-    let public = format!("/api/lime/{id}");
+    let public = format!("/api/zap/{id}");
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
-    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>LIME</h1>";
+    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>ZAP</h1>";
     let css = "h1 { color: green }";
     let file_hash = |bytes: &[u8]| {
         Sha256::digest(bytes)
@@ -6522,7 +6522,7 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
         &settings,
         &owner,
         json!({
-            "name":"Updated LIME App",
+            "name":"Updated ZAP App",
             "manifest":{"scopes":["ui:write","users:write"],"events":[],"transport":"websocket"}
         }),
     )

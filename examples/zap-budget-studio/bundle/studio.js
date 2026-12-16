@@ -24,7 +24,7 @@ function update() {
 }
 
 function save() {
-  lime.setStorage({ key: "estimate", data: { guests: Number(range.value), plan } }).catch(() => {
+  zap.setStorage({ key: "estimate", data: { guests: Number(range.value), plan } }).catch(() => {
     status.textContent = "見積もりを保存できませんでした。";
   });
 }
@@ -32,30 +32,30 @@ for (const button of buttons) button.onclick = () => { plan = button.dataset.pla
 range.oninput = update;
 range.onchange = save;
 update();
-lime.getStorage({ key: "estimate" }).then((saved) => {
+zap.getStorage({ key: "estimate" }).then((saved) => {
   if (saved && Object.hasOwn(plans, saved.plan)) { plan = saved.plan; range.value = saved.guests; update(); }
 }).catch(() => {});
 
 async function authorize(scope) {
-  if (!(await lime.getSetting())[scope]) await lime.authorize({ scope });
+  if (!(await zap.getSetting())[scope]) await zap.authorize({ scope });
 }
 document.querySelector("#profile").onclick = async () => {
   try {
     await authorize("profile");
-    const { displayName } = await lime.getUserProfile();
+    const { displayName } = await zap.getUserProfile();
     document.querySelector("#owner").textContent = `見積担当 · ${displayName}`;
   } catch { status.textContent = "担当者を表示するにはプロフィールの許可が必要です。"; }
 };
 document.querySelector("#publish").onclick = async () => {
   try {
     await authorize("share");
-    await lime.share({ url: "index.html", target: "timeline", text: `会議の見積もり ${yen.format(total)} / ${range.value} 人` });
+    await zap.share({ url: "index.html", target: "timeline", text: `会議の見積もり ${yen.format(total)} / ${range.value} 人` });
     status.textContent = "Zoo に見積もりを共有しました。";
   } catch { status.textContent = "見積もりを共有できませんでした。"; }
 };
 document.querySelector("#pay").onclick = async () => {
-  const { confirm } = await lime.showModal({ title: "Lilac 決済", content: `見積総額 ${yen.format(total)} の決済に進みますか？` });
+  const { confirm } = await zap.showModal({ title: "Lilac 決済", content: `見積総額 ${yen.format(total)} の決済に進みますか？` });
   if (!confirm) return;
-  try { await lime.requestPayment({ intentId: "meeting-estimate" }); }
+  try { await zap.requestPayment({ intentId: "meeting-estimate" }); }
   catch { status.textContent = "この会議では Lilac 決済を利用できません。"; }
 };

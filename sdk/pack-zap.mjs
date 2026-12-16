@@ -4,7 +4,7 @@ import { resolve, join } from "node:path";
 
 const [manifestPath, bundlePath, label, output] = process.argv.slice(2);
 if (!manifestPath || !bundlePath || !label || !output) {
-  throw new Error("Usage: node sdk/pack-lime.mjs manifest.json bundle-directory version output.json");
+  throw new Error("Usage: node sdk/pack-zap.mjs manifest.json bundle-directory version output.json");
 }
 
 const maxBytes = 4 * 1024 * 1024;
@@ -31,14 +31,14 @@ async function collect(directory, prefix = "") {
     }
     const data = await readFile(source);
     bytes += data.length;
-    if (bytes > maxBytes || files.size >= 256) throw new Error("LIME bundle exceeds 4 MiB or 256 files");
+    if (bytes > maxBytes || files.size >= 256) throw new Error("ZAP bundle exceeds 4 MiB or 256 files");
     files.set(path, data);
   }
 }
 
 await collect(root);
 if (!bytes || !manifest.entry?.endsWith(".html") || !files.get(manifest.entry)?.length) {
-  throw new Error("LIME requires a nonempty HTML entry file");
+  throw new Error("ZAP requires a nonempty HTML entry file");
 }
 const paths = [...files.keys()].sort();
 const sha256 = digest(paths.map((path) => `${path}\n${digest(files.get(path))}\n`).join(""));

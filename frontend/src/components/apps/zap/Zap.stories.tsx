@@ -3,7 +3,7 @@ import { http, HttpResponse } from "msw";
 import { expect, screen, userEvent } from "storybook/test";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../../.storybook/shell";
-import { LimeRoute } from "./Lime";
+import { ZapRoute } from "./Zap";
 const app = {
   id: "96f706ae-daa2-41b9-b35d-14eaf3c8c340",
   name: "会議の予算見積もり",
@@ -11,15 +11,15 @@ const app = {
   version: "1",
 };
 const meta = {
-  title: "Pages/Lime",
-  component: LimeRoute,
+  title: "Pages/Zap",
+  component: ZapRoute,
   parameters: {
     a11y: { test: "error" },
-    router: { initialEntries: ["/lime"] },
+    router: { initialEntries: ["/zap"] },
     msw: {
       handlers: [
-        http.get("*/api/lime", () => HttpResponse.json({ items: [app] })),
-        http.get(`*/api/lime/${app.id}`, () => HttpResponse.json(app)),
+        http.get("*/api/zap", () => HttpResponse.json({ items: [app] })),
+        http.get(`*/api/zap/${app.id}`, () => HttpResponse.json(app)),
       ],
     },
   },
@@ -32,7 +32,7 @@ const meta = {
       </StoryShell>
     ),
   ],
-} satisfies Meta<typeof LimeRoute>;
+} satisfies Meta<typeof ZapRoute>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -40,12 +40,12 @@ type Story = StoryObj<typeof meta>;
 export const Catalog: Story = {};
 export const Empty: Story = {
   parameters: {
-    msw: { handlers: [http.get("*/api/lime", () => HttpResponse.json({ items: [] }))] },
+    msw: { handlers: [http.get("*/api/zap", () => HttpResponse.json({ items: [] }))] },
   },
 };
 export const LoadError: Story = {
   parameters: {
-    msw: { handlers: [http.get("*/api/lime", () => new HttpResponse(null, { status: 500 }))] },
+    msw: { handlers: [http.get("*/api/zap", () => new HttpResponse(null, { status: 500 }))] },
   },
 };
 export const OpenAndClose: Story = {
@@ -53,7 +53,7 @@ export const OpenAndClose: Story = {
     await userEvent.click(await screen.findByRole("button", { name: new RegExp(app.name) }));
     await expect(await screen.findByRole("heading", { name: app.name })).toBeVisible();
     const open = await screen.findByRole("link", { name: "Android / iOS アプリで開く" });
-    await expect(open).toHaveAttribute("href", expect.stringMatching(/^zoo2-lime:\/\/open/));
+    await expect(open).toHaveAttribute("href", expect.stringMatching(/^zoo2-zap:\/\/open/));
     await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "閉じる" }));
     await expect(await screen.findByRole("button", { name: new RegExp(app.name) })).toHaveFocus();
@@ -62,7 +62,7 @@ export const OpenAndClose: Story = {
 export const Mobile: Story = { ...OpenAndClose, globals: { viewport: { value: "mobile" } } };
 
 export const MobileLaunch: Story = {
-  parameters: { router: { initialEntries: [`/lime/${app.id}`] } },
+  parameters: { router: { initialEntries: [`/zap/${app.id}`] } },
   play: playForImplementation(async () => {
     await expect(
       await screen.findByRole("link", { name: "Android / iOS アプリで開く" }),
@@ -74,7 +74,7 @@ export const MobileLaunch: Story = {
 const longPage = `notes.html?title=${"会議".repeat(750)}`;
 export const LaunchWithoutQr: Story = {
   parameters: {
-    router: { initialEntries: [`/lime/${app.id}?page=${encodeURIComponent(longPage)}`] },
+    router: { initialEntries: [`/zap/${app.id}?page=${encodeURIComponent(longPage)}`] },
   },
   play: playForImplementation(async () => {
     const link = await screen.findByRole("link", { name: "Android / iOS アプリで開く" });

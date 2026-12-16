@@ -98,43 +98,43 @@ private val operationScopes = mapOf(
 )
 
 @Composable
-internal fun limeScopeLabel(scope: String): String = when (scope) {
-    "network" -> androidLabel("lime.scopes.network", "確認済みの外部サービスと通信する")
-    "profile" -> androidLabel("lime.scopes.profile", "Zooの表示名を読み取る")
-    "clipboard" -> androidLabel("lime.scopes.clipboard", "クリップボードにアクセスする")
-    "location" -> androidLabel("lime.scopes.location", "現在地を取得する")
-    "media" -> androidLabel("lime.scopes.media", "画像の選択・表示・コードの読み取り")
-    "share" -> androidLabel("lime.scopes.share", "このミニアプリの起動リンクを共有する")
-    "notify" -> androidLabel("lime.scopes.notify", "Zoo 内に通知を表示する")
-    "login" -> androidLabel("lime.scopes.login", "ミニアプリ用のサインインコードを発行する")
+internal fun zapScopeLabel(scope: String): String = when (scope) {
+    "network" -> androidLabel("zap.scopes.network", "確認済みの外部サービスと通信する")
+    "profile" -> androidLabel("zap.scopes.profile", "Zooの表示名を読み取る")
+    "clipboard" -> androidLabel("zap.scopes.clipboard", "クリップボードにアクセスする")
+    "location" -> androidLabel("zap.scopes.location", "現在地を取得する")
+    "media" -> androidLabel("zap.scopes.media", "画像の選択・表示・コードの読み取り")
+    "share" -> androidLabel("zap.scopes.share", "このミニアプリの起動リンクを共有する")
+    "notify" -> androidLabel("zap.scopes.notify", "Zoo 内に通知を表示する")
+    "login" -> androidLabel("zap.scopes.login", "ミニアプリ用のサインインコードを発行する")
     else -> scope
 }
 
-internal data class LimeLaunchLink(val appId: String, val page: String?, val preview: String? = null) {
+internal data class ZapLaunchLink(val appId: String, val page: String?, val preview: String? = null) {
     companion object {
-        fun parse(incoming: Uri, workspace: Uri): LimeLaunchLink? {
-            val link = if (incoming.scheme == "zoo2-lime" && incoming.host == "open") {
+        fun parse(incoming: Uri, workspace: Uri): ZapLaunchLink? {
+            val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
                 Uri.parse(incoming.getQueryParameter("url") ?: return null)
             } else incoming
             if (link.scheme != "https" || link.host != workspace.host || link.port != workspace.port ||
-                link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "lime") return null
+                link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
             val app = link.pathSegments[1]
             if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
             val preview = link.getQueryParameter("preview")
             if (preview != null && !preview.matches(Regex("[a-fA-F0-9-]{36}"))) return null
-            return LimeLaunchLink(app.lowercase(), link.getQueryParameter("page")?.takeIf { it.length <= 2048 }, preview?.lowercase())
+            return ZapLaunchLink(app.lowercase(), link.getQueryParameter("page")?.takeIf { it.length <= 2048 }, preview?.lowercase())
         }
     }
 }
 
-private data class LimePrompt(
+private data class ZapPrompt(
     val title: String,
     val description: String,
     val alternatives: List<String>,
     val complete: (Int) -> Unit,
 )
 
-internal class LimeRuntimeControls {
+internal class ZapRuntimeControls {
     var canGoBack by mutableStateOf(false)
     var title by mutableStateOf("")
     var barColor by mutableStateOf<Color?>(null)
@@ -142,7 +142,7 @@ internal class LimeRuntimeControls {
 
     fun send(value: Row) {
         // Quote the JSON as data. Untrusted strings cannot become JavaScript tokens.
-        webView?.evaluateJavascript("globalThis.limeReceive(JSON.parse(${JsonPrimitive(value.toString())}))", null)
+        webView?.evaluateJavascript("globalThis.zapReceive(JSON.parse(${JsonPrimitive(value.toString())}))", null)
     }
 
     fun back() {
@@ -151,11 +151,11 @@ internal class LimeRuntimeControls {
 }
 
 @Composable
-internal fun LimeRuntime(
+internal fun ZapRuntime(
     api: ZooApi,
     app: Row,
     bundle: Row,
-    controls: LimeRuntimeControls,
+    controls: ZapRuntimeControls,
     colors: AndroidColors,
     dark: Boolean,
     language: String,
@@ -166,9 +166,9 @@ internal fun LimeRuntime(
     onFailure: () -> Unit,
 ) {
     val context = LocalContext.current
-    if (!remember(context) { limeWebViewCanIsolate(context) }) {
+    if (!remember(context) { zapWebViewCanIsolate(context) }) {
         Text(
-            androidLabel("lime.webViewUpdate", "LIME を利用するには Android System WebView を 152 以降に更新してください。"),
+            androidLabel("zap.webViewUpdate", "ZAP を利用するには Android System WebView を 152 以降に更新してください。"),
             modifier = Modifier.padding(AndroidControlSize.textInset),
             color = colors.foreground,
         )
@@ -180,12 +180,12 @@ internal fun LimeRuntime(
     val eligibleChannels by rememberUpdatedState(shareChannels)
     val failure by rememberUpdatedState(onFailure)
     val scope = rememberCoroutineScope()
-    val base = "/api/lime/${app.text("id").encodeURLPathPart()}"
+    val base = "/api/zap/${app.text("id").encodeURLPathPart()}"
     val version = app.text("version")
     val storageKey = JsonArray(listOf(api.config.apiBaseUrl, api.config.userId, app.text("id")).map(::JsonPrimitive)).toString()
-    val preferences = remember(context) { context.getSharedPreferences("lime-storage", Context.MODE_PRIVATE) }
+    val preferences = remember(context) { context.getSharedPreferences("zap-storage", Context.MODE_PRIVATE) }
     val manifest = bundle.nested("manifest")
-    val verified = remember(bundle) { LimeWebBundle.parse(bundle) }
+    val verified = remember(bundle) { ZapWebBundle.parse(bundle) }
     var previewStorage by remember { mutableStateOf("{}") }
     var callsInFlight by remember { mutableStateOf(0) }
     val declared = manifest.array("scopes").mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
@@ -193,7 +193,7 @@ internal fun LimeRuntime(
     var started by remember { mutableStateOf(false) }
     var wasBackgrounded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf<String?>(null) }
-    var prompt by remember { mutableStateOf<LimePrompt?>(null) }
+    var prompt by remember { mutableStateOf<ZapPrompt?>(null) }
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var previousNotice by remember { mutableStateOf(-10000L) }
     var photoResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
@@ -209,19 +209,19 @@ internal fun LimeRuntime(
 
     val allow = androidLabel("apps.allow", "許可する")
     val ok = androidLabel("common.ok", "OK")
-    val copy = androidLabel("lime.copyLink", "起動リンクをコピー")
-    val timeline = androidLabel("lime.timeline", "Zoo のタイムライン")
-    val pickChannel = androidLabel("lime.chooseChannel", "投稿先のチャンネルを選択")
-    val post = androidLabel("lime.post", "投稿する")
+    val copy = androidLabel("zap.copyLink", "起動リンクをコピー")
+    val timeline = androidLabel("zap.timeline", "Zoo のタイムライン")
+    val pickChannel = androidLabel("zap.chooseChannel", "投稿先のチャンネルを選択")
+    val post = androidLabel("zap.post", "投稿する")
     val translations = mapOf(
-        "network" to limeScopeLabel("network"), "profile" to limeScopeLabel("profile"),
-        "clipboard" to limeScopeLabel("clipboard"), "location" to limeScopeLabel("location"),
-        "media" to limeScopeLabel("media"), "share" to limeScopeLabel("share"), "notify" to limeScopeLabel("notify"),
-        "login" to limeScopeLabel("login"),
+        "network" to zapScopeLabel("network"), "profile" to zapScopeLabel("profile"),
+        "clipboard" to zapScopeLabel("clipboard"), "location" to zapScopeLabel("location"),
+        "media" to zapScopeLabel("media"), "share" to zapScopeLabel("share"), "notify" to zapScopeLabel("notify"),
+        "login" to zapScopeLabel("login"),
     )
 
     suspend fun check(permission: String) {
-        if (preview) error("LIME_PREVIEW_ONLY")
+        if (preview) error("ZAP_PREVIEW_ONLY")
         api.request("$base/run", "POST", obj("version" to version, "check" to permission))
     }
 
@@ -230,7 +230,7 @@ internal fun LimeRuntime(
             if (prompt != null) {
                 result.resume(-1)
             } else {
-                prompt = LimePrompt(title, description, alternatives) {
+                prompt = ZapPrompt(title, description, alternatives) {
                     prompt = null
                     if (result.isActive) result.resume(it)
                 }
@@ -238,11 +238,11 @@ internal fun LimeRuntime(
         }
 
     suspend fun confirm(title: String) {
-        if (choose(app.text("name"), title, listOf(allow)) != 0) error("LIME_CANCELLED")
+        if (choose(app.text("name"), title, listOf(allow)) != 0) error("ZAP_CANCELLED")
     }
 
     fun limited(value: String, size: Int): String {
-        require(value.length <= size) { "LIME_INVALID_ARGUMENT" }
+        require(value.length <= size) { "ZAP_INVALID_ARGUMENT" }
         return value
     }
 
@@ -254,11 +254,11 @@ internal fun LimeRuntime(
                 photoResult = { if (result.isActive) result.resume(it) }
                 pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
-        } ?: error("LIME_CANCELLED")
+        } ?: error("ZAP_CANCELLED")
         check("media")
         return withContext(Dispatchers.IO) {
             val type = context.contentResolver.getType(uri)
-            if (type !in imageTypes) error("LIME_INVALID_IMAGE")
+            if (type !in imageTypes) error("ZAP_INVALID_IMAGE")
             val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 val buffer = ByteArray(mediaBytes + 1)
                 var count = 0
@@ -268,21 +268,21 @@ internal fun LimeRuntime(
                     count += read
                 }
                 buffer.copyOf(count)
-            } ?: error("LIME_INVALID_IMAGE")
-            if (bytes.size > mediaBytes) error("LIME_PAYLOAD_LIMIT")
+            } ?: error("ZAP_INVALID_IMAGE")
+            if (bytes.size > mediaBytes) error("ZAP_PAYLOAD_LIMIT")
             bytes to requireNotNull(type)
         }
     }
 
     suspend fun invoke(method: String, args: Row): JsonElement {
         operationScopes[method]?.let { required ->
-            if (required !in grants) error("LIME_PERMISSION_DENIED")
+            if (required !in grants) error("ZAP_PERMISSION_DENIED")
             if (required != "network") check(required)
         }
         return when (method) {
             "authorize" -> {
                 val requested = args.text("scope")
-                if (requested !in declared) error("LIME_PERMISSION_DENIED")
+                if (requested !in declared) error("ZAP_PERMISSION_DENIED")
                 check(requested)
                 val hosts = if (requested == "network") manifest.array("origins")
                     .joinToString(", ") { (it as JsonPrimitive).content } else ""
@@ -297,7 +297,7 @@ internal fun LimeRuntime(
             }
             "setNavigationBarColor" -> {
                 val color = args.text("color")
-                if (!color.matches(Regex("#[0-9a-fA-F]{6}"))) error("LIME_INVALID_COLOR")
+                if (!color.matches(Regex("#[0-9a-fA-F]{6}"))) error("ZAP_INVALID_COLOR")
                 controls.barColor = Color(android.graphics.Color.parseColor(color))
                 JsonNull
             }
@@ -343,7 +343,7 @@ internal fun LimeRuntime(
                             else -> entries.clear()
                         }
                         val encoded = JsonObject(entries).toString()
-                        if (encoded.toByteArray().size > storageBytes) error("LIME_STORAGE_LIMIT")
+                        if (encoded.toByteArray().size > storageBytes) error("ZAP_STORAGE_LIMIT")
                         if (preview) previewStorage = encoded else preferences.edit().putString(storageKey, encoded).apply()
                         JsonNull
                     }
@@ -366,7 +366,7 @@ internal fun LimeRuntime(
             "login" -> {
                 val redirect = limited(args.text("redirectUri"), 2048)
                 val uri = Uri.parse(redirect)
-                if (uri.scheme != "https" || uri.userInfo != null || uri.host.isNullOrBlank()) error("LIME_INVALID_ARGUMENT")
+                if (uri.scheme != "https" || uri.userInfo != null || uri.host.isNullOrBlank()) error("ZAP_INVALID_ARGUMENT")
                 val challenge = limited(args.text("codeChallenge"), 43)
                 confirm("${translations.getValue("login")}\nhttps://${uri.authority}")
                 check("login")
@@ -376,17 +376,17 @@ internal fun LimeRuntime(
                     "scopes" to JsonArray(emptyList()), "state" to nonce,
                 )) as Row
                 val issued = Uri.parse(response.text("redirect_uri"))
-                val code = issued.getQueryParameter("code") ?: error("LIME_FAILED")
-                if (issued.getQueryParameter("state") != nonce) error("LIME_FAILED")
+                val code = issued.getQueryParameter("code") ?: error("ZAP_FAILED")
+                if (issued.getQueryParameter("state") != nonce) error("ZAP_FAILED")
                 obj("code" to code)
             }
             "share" -> {
                 val route = limited(args.text("url"), 2048)
-                if (verified == null || !verified.page(Uri.parse("https://shared.lime.invalid/${route.removePrefix("/")}"), "https://shared.lime.invalid")) {
-                    error("LIME_INVALID_ROUTE")
+                if (verified == null || !verified.page(Uri.parse("https://shared.zap.invalid/${route.removePrefix("/")}"), "https://shared.zap.invalid")) {
+                    error("ZAP_INVALID_ROUTE")
                 }
                 val url = Uri.parse(api.config.assetsBaseUrl.ifBlank { api.config.apiBaseUrl }).buildUpon()
-                    .appendPath("lime").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
+                    .appendPath("zap").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
                 when (args.text("target")) {
                     "qr" -> {
                         val matrix = QRCodeWriter().encode(limited(url, 512), BarcodeFormat.QR_CODE, 0, 0)
@@ -401,12 +401,12 @@ internal fun LimeRuntime(
                             .filter(String::isNotBlank).joinToString("\n\n")
                         val options = eligibleChannels
                         val channel = if (args.text("target") == "channel") {
-                            if (options.isEmpty()) error("LIME_NO_DESTINATION")
+                            if (options.isEmpty()) error("ZAP_NO_DESTINATION")
                             val index = choose(app.text("name"), pickChannel, options.map { it.second })
-                            options.getOrNull(index) ?: error("LIME_CANCELLED")
+                            options.getOrNull(index) ?: error("ZAP_CANCELLED")
                         } else null
                         val destination = channel?.let { "#${it.second}" } ?: timeline
-                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post)) != 0) error("LIME_CANCELLED")
+                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post)) != 0) error("ZAP_CANCELLED")
                         check("share")
                         if (channel == null) api.request("/api/home", "POST", obj(
                             "visibility" to "local", "apub" to false, "content" to content,
@@ -417,9 +417,9 @@ internal fun LimeRuntime(
                         obj("url" to url)
                     }
                     else -> {
-                        if (choose(app.text("name"), url, listOf(copy)) != 0) error("LIME_CANCELLED")
+                        if (choose(app.text("name"), url, listOf(copy)) != 0) error("ZAP_CANCELLED")
                         check("share")
-                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LIME", url))
+                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ZAP", url))
                         obj("url" to url)
                     }
                 }
@@ -431,7 +431,7 @@ internal fun LimeRuntime(
                 if (method == "getClipboardData") {
                     JsonPrimitive(clipboard.primaryClip?.getItemAt(0)?.text?.take(4096)?.toString().orEmpty())
                 } else {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("LIME", limited(args.text("data"), 4096)))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("ZAP", limited(args.text("data"), 4096)))
                     JsonNull
                 }
             }
@@ -442,7 +442,7 @@ internal fun LimeRuntime(
             "scanCode" -> {
                 val (bytes) = readPhoto()
                 withContext(Dispatchers.Default) {
-                    val bitmap = decodeLimeImage(bytes)
+                    val bitmap = decodeZapImage(bytes)
                     try {
                         val pixels = IntArray(bitmap.width * bitmap.height)
                         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
@@ -454,9 +454,9 @@ internal fun LimeRuntime(
                 }
             }
             "previewImage" -> {
-                if (args.text("contentType") !in imageTypes) error("LIME_INVALID_IMAGE")
+                if (args.text("contentType") !in imageTypes) error("ZAP_INVALID_IMAGE")
                 val bytes = Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT)
-                image = withContext(Dispatchers.Default) { decodeLimeImage(bytes) }
+                image = withContext(Dispatchers.Default) { decodeZapImage(bytes) }
                 JsonNull
             }
             "vibrateShort" -> {
@@ -465,7 +465,7 @@ internal fun LimeRuntime(
             }
             "notify" -> {
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (now - previousNotice < 10000) error("LIME_BUSY")
+                if (now - previousNotice < 10000) error("ZAP_BUSY")
                 previousNotice = now
                 Toast.makeText(context, "${app.text("name")}\n${limited(args.text("title"), 160)}", Toast.LENGTH_SHORT).show()
                 JsonNull
@@ -481,7 +481,7 @@ internal fun LimeRuntime(
                             locationPermission.launch(permission)
                         }
                     }
-                if (!allowed) error("LIME_PERMISSION_DENIED")
+                if (!allowed) error("ZAP_PERMISSION_DENIED")
                 check("location")
                 val manager = context.getSystemService(LocationManager::class.java)
                 val provider = LocationManager.NETWORK_PROVIDER
@@ -499,12 +499,12 @@ internal fun LimeRuntime(
                     manager.getLastKnownLocation(provider)?.takeIf {
                         android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000L
                     }
-                } ?: error("LIME_LOCATION_UNAVAILABLE")
+                } ?: error("ZAP_LOCATION_UNAVAILABLE")
                 check("location")
                 obj("latitude" to location.latitude, "longitude" to location.longitude, "accuracy" to location.accuracy)
             }
-            "requestPayment" -> error("LIME_PAYMENT_UNAVAILABLE")
-            else -> error("LIME_UNSUPPORTED")
+            "requestPayment" -> error("ZAP_PAYMENT_UNAVAILABLE")
+            else -> error("ZAP_UNSUPPORTED")
         }
     }
 
@@ -544,7 +544,7 @@ internal fun LimeRuntime(
             modifier = Modifier.fillMaxSize(),
             factory = { owner ->
                 val browser = WebView(owner)
-                val runtimeOrigin = "https://${UUID.randomUUID()}.lime-runtime.invalid"
+                val runtimeOrigin = "https://${UUID.randomUUID()}.zap-runtime.invalid"
                 controls.webView = browser
                 val handle: (String) -> Unit = message@{ raw ->
                     if (raw.length > 400000) return@message
@@ -562,7 +562,7 @@ internal fun LimeRuntime(
                                 val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@post
                                 val token = message.text("token").take(64)
                                 if (callsInFlight >= 16) {
-                                    controls.send(obj("type" to "reply", "id" to id, "token" to token, "error" to "LIME_BUSY"))
+                                    controls.send(obj("type" to "reply", "id" to id, "token" to token, "error" to "ZAP_BUSY"))
                                     return@post
                                 }
                                 callsInFlight++
@@ -572,7 +572,7 @@ internal fun LimeRuntime(
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (error: Exception) {
-                                        val code = error.message?.takeIf { it.matches(Regex("LIME_[A-Z_]+")) } ?: "LIME_FAILED"
+                                        val code = error.message?.takeIf { it.matches(Regex("ZAP_[A-Z_]+")) } ?: "ZAP_FAILED"
                                         obj("type" to "reply", "id" to id, "token" to token, "error" to code)
                                     } finally {
                                         callsInFlight--
@@ -583,7 +583,7 @@ internal fun LimeRuntime(
                         }
                     }
                 }
-                if (verified != null && configureLimeBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
+                if (verified != null && configureZapBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
                     val target = launchUrl?.let { Uri.parse("$runtimeOrigin/${it.removePrefix("/")}") }
                     browser.loadUrl(if (target != null && verified.page(target, runtimeOrigin)) target.toString() else "$runtimeOrigin/${verified.entry}")
                 } else browser.post { failure() }
@@ -645,15 +645,15 @@ internal fun LimeRuntime(
     }
 }
 
-private fun decodeLimeImage(bytes: ByteArray): Bitmap {
-    if (bytes.size > mediaBytes) error("LIME_PAYLOAD_LIMIT")
+private fun decodeZapImage(bytes: ByteArray): Bitmap {
+    if (bytes.size > mediaBytes) error("ZAP_PAYLOAD_LIMIT")
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-    if (options.outWidth <= 0 || options.outHeight <= 0 || options.outMimeType !in imageTypes) error("LIME_INVALID_IMAGE")
+    if (options.outWidth <= 0 || options.outHeight <= 0 || options.outMimeType !in imageTypes) error("ZAP_INVALID_IMAGE")
     options.inSampleSize = 1
     while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1024) {
         options.inSampleSize *= 2
     }
     options.inJustDecodeBounds = false
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("LIME_INVALID_IMAGE")
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("ZAP_INVALID_IMAGE")
 }

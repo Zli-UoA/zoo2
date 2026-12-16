@@ -2722,9 +2722,9 @@
       "draftChanged": "The draft changed while translating, so it wasn't replaced."
     }
   },
-  "lime": {
+  "zap": {
     "launchQrUnavailable": "A QR code could not be created for this launch link.",
-    "webViewUpdate": "Update Android System WebView to version 152 or later to use LIME.",
+    "webViewUpdate": "Update Android System WebView to version 152 or later to use ZAP.",
     "origins": "Network origins",
     "none": "None",
     "bytes": "Bundle size",
