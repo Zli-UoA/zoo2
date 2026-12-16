@@ -12,7 +12,7 @@
       "label": "Android",
       "workflow": "CI Android",
       "artifact": "zoo-android-test-reports",
-      "paths": ["ui-preview/build/reports/android-ui/"]
+      "paths": ["ui-preview/build/reports/android-ui/", "androidApp/build/reports/ui/"]
     },
     {
       "key": "ios",
