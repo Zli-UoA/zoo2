@@ -35,10 +35,7 @@ if [[ -d "$result" && ! -L "$result" ]]; then
     dir="$(dirname "$dir")"
   done
 fi
-# ScreenCaptureUITests が書き出す画像。
-names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
-  06-notifications 07-profile 08-settings)
-
+names=()
 # Nix のシェルが入れる DEVELOPER_DIR・SDKROOT は macOS 用の SDK なので外し、`xcode-select` の Xcode を使う。
 unset DEVELOPER_DIR SDKROOT
 
@@ -122,6 +119,12 @@ if [[ "$status" -ne 0 ]]; then
   echo "画面の撮影に失敗しました（xcodebuild の終了コード ${status}）。結果: $result" >&2
   exit "$status"
 fi
+# テストが全画面の撮影を終えたときだけ一覧を書き出す。
+while IFS= read -r name; do
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,119}$ ]] || exit 1
+  names+=("$name")
+done < "$stage/screens.txt"
+[[ ${#names[@]} -gt 0 ]] || exit 1
 missing=()
 for name in "${names[@]}"; do
   [[ -s "$stage/$name.png" ]] || missing+=("$name.png")

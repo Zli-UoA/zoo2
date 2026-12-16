@@ -7,6 +7,10 @@
 - ユーザーが言語や出力形式を明示した場合は、その指定を優先する。
 - 通常の実装依頼を、レビューだけの依頼として扱わない。
 
+# PR の画面撮影
+
+- 画面を追加する PR は、同じ PR で固定データの撮影用の入り口も追加する。Web は Pages の Story、Android は ui-preview または androidApp の撮影テスト、iOS は DEBUG の初期遷移と ScreenCaptureUITests の一覧に追加する。詳細は docs/pr-images.md を参照し、CI の画像を確認する。
+
 # Storybook
 
 - Storybookの追加・整理、またはUI変更に伴うStoryの要否を判断するときは `.agents/skills/storybook-coverage/SKILL.md` に従う。

@@ -1,33 +1,37 @@
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import { isAndroidFrontendOnly } from './frontend-test-selection-paths.mjs';
 
 // Publish images（cd-images.yaml）の plan ジョブから呼ぶ。ビルドするコンポーネントと、付けるイメージタグを決める。
 // sfu-bridge は通話の SFU の中継（docs/calls-sfu.md）、zoobot はワークスペース標準 App（apps/zoobot/README.md）。
-// どちらもほかと同じリリースタグで Flux が配る。
-export const components = ['frontend', 'backend', 'migrate', 'sfu-bridge', 'zoobot'];
+export const components = ["frontend", "backend", "migrate", "sfu-bridge", "zoobot"];
+// 旧 ResourceSet が追う 0.0.N は切り替えまでレジストリに残す。
+export const releaseTag = runNumber => `1.0.${runNumber}`;
+export const isReleaseTag = tag => /^1\.0\.[1-9][0-9]*$/.test(tag);
+export const image = (component, preview = false) =>
+  `ghcr.io/zli-uoa/zoo2-${preview ? "preview-" : ""}${component}`;
+export const baselineTag = (component, sha) => component === "frontend" ? `preview-${sha}` : sha;
 
-// main の昇格ですべてのイメージに共通して付けるリリースタグ。zoo2-infra の Flux Operator が semver で最新を選ぶので、
-// ワークフローの実行番号を patch に入れる。実行番号は実行ごとに増え、同じ実行の再実行では変わらない。
-export const releaseTag = runNumber => `0.0.${runNumber}`;
-
-// リリースタグの形。Flux が追従するタグと同じ形（^0\.0\.[1-9][0-9]*$）だけを許す。
-export const isReleaseTag = tag => /^0\.0\.[1-9][0-9]*$/.test(tag);
-
-// 昇格で付けるタグを、付ける順に返す。各要素は [イメージ, 付けるタグ, 元のタグ]。
-// latest・preview を先に付け替え、リリースタグは最後に付ける。zoo2-infra は migrate のリリースタグだけを見るので、
-// migrate を最後にして、そのタグが見えた時点でほかのイメージにも同じタグが付いているようにする。
-// Flux はすべてに同じタグを使うため、すべてをビルドした場合だけリリースタグを付ける。
-export function promotionAliases(selected, sha, release) {
-  const image = component => `ghcr.io/zli-uoa/zoo2-${component}`;
-  const aliases = selected.flatMap(component => [
-    [image(component), 'latest', sha],
-    ...(component === 'frontend' ? [[image(component), 'preview', `preview-${sha}`]] : []),
-  ]);
-  if (release && !isReleaseTag(release)) throw new Error(`Unexpected release tag: ${release}`);
-  if (release && components.every(component => selected.includes(component))) {
-    const ordered = [...selected].sort((a, b) => Number(a === 'migrate') - Number(b === 'migrate'));
-    aliases.push(...ordered.map(component => [image(component), release, sha]));
+function includeDatabasePair(selected) {
+  if (selected.includes("migrate") || selected.includes("backend")) {
+    return components.filter(component => selected.includes(component) || component === "backend" || component === "migrate");
   }
-  return aliases;
+  return selected;
+}
+
+export function promotionAliases(selected, sha, release) {
+  if (!isReleaseTag(release)) throw new Error(`Unexpected release tag: ${release}`);
+  if (selected.includes("migrate") !== selected.includes("backend")) throw new Error("Publish backend and migrate together");
+  const order = components.filter(component => component !== "migrate").concat("migrate");
+  // Publish the plan before Flux can see this component's release tag.
+  // zoobot has its own ResourceSet and database.
+  const app = components.filter(c => c !== "zoobot" && selected.includes(c));
+  const plan = `plan-${release}-${app.join("_")}`;
+  return order.filter(component => selected.includes(component)).flatMap(component => [
+    ...(component === "zoobot" ? [] : [[image(component), plan, sha]]),
+    [image(component), "latest", sha],
+    [image(component), release, sha],
+  ]);
 }
 
 // 変更されたファイルの一覧から、ビルドが必要なコンポーネントを返す。
@@ -85,63 +89,73 @@ export function hadPreviewChanges(files) {
   return files.length >= 300 || wantsPreview(files);
 }
 
-// 現在 latest が指している main コミットの SHA を GHCR から取得する。
-// latest は `<SHA>` タグと同じバージョンを指すため、そのバージョンに付いている40桁のタグを読む。
-// 昇格は全コンポーネントのビルド成功後に行われるので、backend だけ見れば他のコンポーネントにも同じ SHA のイメージがある。
-export async function promotedMainSha(github, org) {
-  const versions = await github.paginate(github.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {org, package_type: 'container', package_name: 'zoo2-backend', per_page: 100});
-  const tags = versions.find(v => v.metadata?.container?.tags?.includes('latest'))?.metadata.container.tags ?? [];
-  const sha = tags.find(t => /^[a-f0-9]{40}$/.test(t));
-  if (!sha) throw new Error('zoo2-backend:latest has no main commit tag');
-  return sha;
-}
-
-export async function mainRequiresImages(github, repo, sha) {
-  let promoted;
+// Flux と同じタグを調べる。タグを発行する前のビルドは配備済みとして扱わない。
+async function releases(github, org, component) {
   try {
-    const latest = await Promise.all(components.map(async component => {
-      const versions = await github.paginate(github.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {
-        org: repo.owner, package_type: 'container', package_name: `zoo2-${component}`, per_page: 100,
-      });
-      return versions.find(v => v.metadata?.container?.tags?.includes('latest'))?.metadata.container.tags ?? [];
-    }));
-    const common = latest[0].filter(tag => latest.every(tags => tags.includes(tag)));
-    // latest aliases move before the terminal migrate release tag. An
-    // interrupted promotion must not become a checkpoint for a later push.
-    // Require every latest manifest to share a completed release and SHA.
-    if (!common.some(isReleaseTag)) return true;
-    promoted = common.find(tag => /^[a-f0-9]{40}$/.test(tag));
-    if (!promoted) return true;
-  }
-  catch (error) {
-    if (error.status === 404) return true;
+    const versions = await github.paginate(github.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {
+      org, package_type: "container", package_name: `zoo2-${component}`, per_page: 100,
+    });
+    return versions.flatMap(version => {
+      const tags = version.metadata?.container?.tags ?? [];
+      const shas = tags.filter(tag => /^[a-f0-9]{40}$/.test(tag));
+      return tags.filter(isReleaseTag).map(tag => ({tag, sha: shas.length === 1 ? shas[0] : null}));
+    }).sort((a, b) => Number(b.tag.slice(4)) - Number(a.tag.slice(4)));
+  } catch (error) {
+    if (error.status === 404) return [];
     throw error;
   }
-  if (promoted === sha) return false;
-  const { data } = await github.rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${promoted}...${sha}`, per_page: 100 });
-  // Compare truncates its file list at 300. Unknown/diverged history and
-  // truncated diffs must build, rather than hide an unpromoted application.
-  if (!['ahead', 'identical'].includes(data.status) || !Array.isArray(data.files) || data.files.length >= 300) return true;
-  return pullRequestComponents(data.files).length > 0;
 }
 
-// ビルド計画を作り、ジョブの出力に渡す。
-// - main への push・手動実行: 全コンポーネントをビルドし、タグは `<SHA>`
-// - PR: 変更のあるコンポーネントだけをビルドする。タグは全コンポーネントで `pr-<番号>-<SHA>` にそろえ、
-//   変更のないコンポーネントには、昇格済み main コミットの不変タグ（frontend は Preview 用ビルドの `preview-<SHA>`）を元に別名を付ける。
-//   site1 の Flux は PR 番号と head SHA だけからタグを組み立てるため、3つのタグがそろっている必要がある。
-//   可変タグの latest・preview を元にしないのは、別名の付与と main の昇格が前後しても3つを同じコミットにそろえるため。
-// fork の PR、close 済みの PR、すでに新しいコミットが push された PR、ビルド対象のコンポーネントを変更しない PR は `enabled=false` にしてビルドしない。
-export default async function plan({github, context, core}) {
+export async function mainReleases(github, org) {
+  return Object.fromEntries(await Promise.all(components.map(async component => [component, (await releases(github, org, component))[0]])));
+}
+
+const git = promisify(execFile);
+
+export async function changedGitPaths(base, sha, cwd = process.cwd()) {
+  if (![base, sha].every(value => /^[a-f0-9]{40}$/.test(value))) throw new Error("Invalid release SHA");
+  // A rename can affect both components. With rename detection off Git emits both paths.
+  const {stdout} = await git("git", ["diff", "--no-renames", "--name-only", "-z", base, sha, "--"], {
+    cwd, maxBuffer: 32 * 1024 * 1024,
+  });
+  return stdout.split("\0").filter(Boolean);
+}
+
+export async function mainComponents(sha, deployed, changedPaths = changedGitPaths) {
+  const comparisons = new Map();
+  async function diff(base) {
+    if (base === sha) return [];
+    if (!base) return components;
+    return changedComponents((await changedPaths(base, sha)).filter(path => path !== "frontend/README.md"));
+  }
+  const changed = await Promise.all(components.map(async component => {
+    const base = deployed[component]?.sha;
+    if (!comparisons.has(base)) comparisons.set(base, diff(base));
+    return (await comparisons.get(base)).includes(component) ? component : null;
+  }));
+  if (deployed.backend?.tag !== deployed.migrate?.tag || deployed.backend?.sha !== deployed.migrate?.sha) {
+    changed.push("backend", "migrate");
+  }
+  return includeDatabasePair(changed.filter(Boolean));
+}
+
+export default async function plan({github, context, core, changedPaths = changedGitPaths}) {
   const pr = context.payload.pull_request;
   if (pr && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
     core.setOutput('enabled', 'false');
     return;
   }
   let selected = components;
-  if (!pr && context.eventName === 'push' && !await mainRequiresImages(github, context.repo, context.sha)) {
-    core.setOutput('enabled', 'false');
-    return;
+  let aliases = [];
+  if (!pr) {
+    const deployed = await mainReleases(github, context.repo.owner);
+    const changed = await mainComponents(context.sha, deployed, changedPaths);
+    // A fresh dispatch after partial promotion has a different run number.
+    // Retag the already published members too: Flux may still use older digests.
+    const continuingApp = changed.some(c => c !== "zoobot");
+    selected = components.filter(c => changed.includes(c) ||
+      (deployed[c]?.sha === context.sha &&
+       (deployed[c].tag === releaseTag(context.runNumber) || (continuingApp && c !== "zoobot"))));
   }
   if (pr) {
     // イベントの発生後に PR が close・更新されていれば、古いコミットはビルドしない。
@@ -152,18 +166,25 @@ export default async function plan({github, context, core}) {
     }
     const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
     selected = pullRequestComponents(files);
-    // ドキュメントなどだけの PR は、イメージも Preview も要らない。タグを付けないので、Preview label もラベルを付けない。
-    if (selected.length === 0) {
-      core.setOutput('enabled', 'false');
-      return;
+    if (selected.length && selected.length < components.length) {
+      selected = includeDatabasePair(selected);
+      const deployed = await mainReleases(github, context.repo.owner);
+      if (deployed.backend?.tag !== deployed.migrate?.tag || deployed.backend?.sha !== deployed.migrate?.sha) {
+        selected = includeDatabasePair([...selected, "backend"]);
+      }
+      // 初回の本番公開前はベースラインがないため、必要なイメージを PR で作る。
+      selected = components.filter(component => selected.includes(component) || !deployed[component]?.sha);
+      selected = includeDatabasePair(selected);
+      aliases = components.filter(component => !selected.includes(component)).map(component =>
+        ({component, source: baselineTag(component, deployed[component].sha)}));
     }
+  }
+  if (!selected.length) {
+    core.setOutput("enabled", "false");
+    return;
   }
   const sha = pr?.head.sha ?? context.sha;
   const tags = Object.fromEntries(components.map(c => [c, pr ? `pr-${pr.number}-${sha}` : sha]));
-  // 変更のないコンポーネントと、別名の元にするタグ。main では全コンポーネントをビルドするので空になる。
-  const unchanged = components.filter(c => !selected.includes(c));
-  const mainSha = unchanged.length ? await promotedMainSha(github, context.repo.owner) : null;
-  const aliases = unchanged.map(component => ({component, source: component === 'frontend' ? `preview-${mainSha}` : mainSha}));
   core.setOutput('enabled', 'true');
   core.setOutput('matrix', JSON.stringify({include: selected.map(component => ({component}))}));
   core.setOutput('has_images', String(selected.length > 0));
