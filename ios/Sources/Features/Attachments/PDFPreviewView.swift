@@ -93,7 +93,7 @@ final class AttachmentPDFView: PDFView {
         }
         NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: self, queue: .main) { [weak self, weak pages] _ in
             MainActor.assumeIsolated {
-                guard let self, let pages, let document, let page = currentPage else { return }
+                guard let self, let pages, let document = self.document, let page = self.currentPage else { return }
                 pages.show(document.index(for: page) + 1)
             }
         }
