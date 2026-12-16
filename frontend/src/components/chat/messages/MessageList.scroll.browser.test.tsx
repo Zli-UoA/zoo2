@@ -2539,4 +2539,73 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("shows the jump-to-latest button only after scrolling up 100 or more messages", async () => {
+    const messages = Array.from({ length: 300 }, (_, index) =>
+      makeMessage(`far-${index}`, index, 1, "chan-far"),
+    );
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList {...listProps("chan-far", messages, { unreadBoundaryId: null })} />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    const jumpButton = () =>
+      screen.queryByRole("button", { name: /最新のメッセージへ|Jump to latest messages/ });
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+    });
+    expect(jumpButton()).toBeNull();
+
+    const lastVisibleIndex = () => {
+      const bottom = scroller.getBoundingClientRect().bottom;
+      return Math.max(
+        ...Array.from(scroller.querySelectorAll<HTMLElement>("[data-index]"))
+          .filter((row) => row.getBoundingClientRect().top < bottom)
+          .map((row) => Number(row.dataset.index)),
+      );
+    };
+    const scrollToIndex = async (index: number) => {
+      const row = () => scroller.querySelector<HTMLElement>(`[data-index="${index}"]`);
+      // 仮想スクロールの未描画行は推定位置へ移ってから合わせる。
+      for (let attempt = 0; attempt < 5 && !row(); attempt += 1) {
+        await act(async () => {
+          scroller.scrollTop = (index / messages.length) * scroller.scrollHeight;
+          fireEvent.scroll(scroller);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+      }
+      await act(async () => {
+        const target = row()!;
+        scroller.scrollTop +=
+          target.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+        fireEvent.scroll(scroller);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    };
+
+    // 下に 100 件未満しか隠れていなければ出さない。
+    await scrollToIndex(250);
+    expect(messages.length - 1 - lastVisibleIndex()).toBeLessThan(100);
+    expect(jumpButton()).toBeNull();
+
+    // 100 件以上隠れたら出す。
+    await scrollToIndex(150);
+    expect(messages.length - 1 - lastVisibleIndex()).toBeGreaterThanOrEqual(100);
+    await waitFor(() => expect(jumpButton()).not.toBeNull());
+
+    fireEvent.click(jumpButton()!);
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+      expect(jumpButton()).toBeNull();
+    });
+
+    view.unmount();
+  });
 });

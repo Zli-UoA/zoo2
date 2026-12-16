@@ -1251,6 +1251,13 @@ private fun ChannelThreadRow(
 
 private const val ConversationEndKey = "conversation:end"
 
+/** 「最新のメッセージへ」を出す、画面の下に隠れたメッセージの件数。Web・TUI と同じ値。 */
+internal const val ReturnToLatestThreshold = 100
+
+/** 画面の下端にある行の位置から、最新までに隠れている件数がしきい値以上かを返す。 */
+internal fun isFarFromLatest(lastVisibleIndex: Int, count: Int, threshold: Int = ReturnToLatestThreshold): Boolean =
+    lastVisibleIndex >= 0 && count > 0 && count - 1 - lastVisibleIndex >= threshold
+
 @Composable
 private fun ConversationJumpButton(
     label: String,
@@ -1385,6 +1392,14 @@ internal fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
+    // 下端の行から最新までの件数は、描画中の行だけで求める（一覧全体を走査しない）。
+    val entryIndexByKey = remember(entries) { entries.withIndex().associate { it.value.entryKey to it.index } }
+    val farFromLatest by remember(scroll, entryIndexByKey) {
+        derivedStateOf {
+            val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
+            isFarFromLatest((lastVisible?.key as? String)?.let(entryIndexByKey::get) ?: -1, entryIndexByKey.size)
+        }
+    }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
@@ -1592,6 +1607,17 @@ internal fun ColumnScope.TimelineWithInput(
                             else scrollScope.launch {
                                 followEnd = false
                                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                            }
+                        }
+                    }
+                }
+                // 履歴の窓では読み込んだ末尾が最新ではないため出さない。
+                if (!historicalWindow && !overlayInput && farFromLatest) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
+                        ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
+                            scrollScope.launch {
+                                followEnd = true
+                                scroll.scrollToItem(endIndex)
                             }
                         }
                     }

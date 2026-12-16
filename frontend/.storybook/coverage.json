@@ -491,6 +491,7 @@
         "UnreadHistory",
         "UnreadHistoryFetchError",
         "LongMessages",
+        "FarFromLatest",
         "DelayedLinkPreview",
         "Mobile"
       ]

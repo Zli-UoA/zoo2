@@ -218,6 +218,40 @@ export const LongMessages: Story = {
   },
 };
 
+// 最新から 100 件以上さかのぼると「最新のメッセージへ」を出し、押すと末尾へ戻る。
+export const FarFromLatest: Story = {
+  args: {
+    channelId: "00000000-0000-4000-8000-000000000098",
+    unreadBoundaryId: null,
+    messages: Array.from({ length: 300 }, (_, index) => ({
+      id: `message-far-${index}`,
+      user_id: index % 2 === 0 ? "user-bob" : "user-carol",
+      content: `Message ${index + 1}`,
+      created_at: new Date(Date.UTC(2026, 0, 2, 0, index))
+        .toISOString()
+        .replace("T", " ")
+        .replace("Z", ""),
+      parent_id: null,
+      user_name: index % 2 === 0 ? "bob" : "carol",
+      display_name: index % 2 === 0 ? "Bob" : "Carol",
+    })),
+  },
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ canvasElement, userEvent }) => {
+    const scroller = await within(canvasElement).findByTestId("message-scroll");
+    await expect(
+      screen.queryByRole("button", { name: "最新のメッセージへ" }),
+    ).not.toBeInTheDocument();
+    scroller.scrollTop = 0;
+    const button = await screen.findByRole("button", { name: "最新のメッセージへ" });
+    await userEvent.click(button);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "最新のメッセージへ" })).not.toBeInTheDocument();
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThan(2);
+    });
+  }),
+};
+
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   args: {

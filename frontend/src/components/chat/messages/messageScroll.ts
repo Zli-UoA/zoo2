@@ -92,6 +92,26 @@ export function isNearBottom(
 }
 
 /** スクロール復元の基準にする行の id と、ビューポート上端からの距離。 */
+/**
+ * 「最新のメッセージへ」ボタンを出す、画面の下に隠れたメッセージの件数。
+ * Discord の「Jump To Present」の目安（約 200 件）より早く、まずは 100 件で出す。
+ * Android・TUI も同じ値を使う（iOS は末尾からの距離で出す既存のボタンを使う）。
+ */
+export const RETURN_TO_LATEST_THRESHOLD = 100;
+
+/**
+ * 画面の下端にある行の位置から、最新までに隠れている件数がしきい値以上かを返す。
+ * `lastVisibleIndex` が負（行がない）なら false。
+ */
+export function isFarFromLatest(
+  lastVisibleIndex: number,
+  count: number,
+  threshold = RETURN_TO_LATEST_THRESHOLD,
+): boolean {
+  if (lastVisibleIndex < 0 || count <= 0) return false;
+  return count - 1 - lastVisibleIndex >= threshold;
+}
+
 export interface ScrollAnchor {
   id: string;
   offset: number;

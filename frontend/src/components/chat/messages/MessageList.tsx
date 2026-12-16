@@ -40,6 +40,7 @@ import {
   getAnchorScrollDelta,
   getChannelMeasurementCache,
   getChannelMeasurementCacheGeneration,
+  isFarFromLatest,
   isNearBottom,
   recordLastViewportRect,
   resolveScrollBehavior,
@@ -697,6 +698,8 @@ function MessageScrollViewport({
     if (editingId !== null) atBottomRef.current = false;
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
+  // 画面の下に最新までのメッセージが多く隠れているか（「最新のメッセージへ」ボタンを出す）。
+  const [farFromLatest, setFarFromLatest] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
   const previousHistoryEdge = useRef(historyNewerEdgeId);
   const pendingHiddenNewMessageIdsRef = useRef<Set<string>>(new Set());
@@ -766,6 +769,37 @@ function MessageScrollViewport({
     [items.length, virtualizer, prefersReducedMotion],
   );
 
+  // 最新まで遠いときの移動。smooth だと数百件ぶんの未計測行を描画しながら進むため、即時に移る。
+  // scrollToIndex は実測で末尾がずれても合わせ直す。
+  const jumpToLatest = useCallback(() => {
+    setFarFromLatest(false);
+    scrollToBottom("auto");
+    if (items.length > 0) {
+      virtualizer.scrollToIndex(items.length - 1, { align: "end" });
+    }
+  }, [items.length, scrollToBottom, virtualizer]);
+
+  // 下端の行から、最新までに隠れている件数を数える。仮想スクロールの計測済みの位置だけを使い、
+  // DOM を走査しない。
+  const updateFarFromLatest = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element || element.clientHeight <= 0) return;
+    if (isNearBottom(element.scrollTop, element.scrollHeight, element.clientHeight)) {
+      setFarFromLatest(false);
+      return;
+    }
+    const bottomItem = virtualizer.getVirtualItemForOffset(
+      Math.max(0, element.scrollTop + element.clientHeight - 1),
+    );
+    setFarFromLatest(isFarFromLatest(bottomItem?.index ?? -1, items.length));
+  }, [items.length, virtualizer]);
+
+  // 新着で件数だけ増えたときも判定し直す（スクロールイベントは起きない）。
+  useEffect(() => {
+    if (!isActive || settlingRef.current) return;
+    updateFarFromLatest();
+  }, [isActive, updateFarFromLatest]);
+
   const totalSize = virtualizer.getTotalSize();
 
   // `display_data` のリアクション集計はスクロールのたびに走らせない。
@@ -796,6 +830,7 @@ function MessageScrollViewport({
       return;
     }
     captureScrollAnchor();
+    updateFarFromLatest();
     const near = isNearBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
     atBottomRef.current = near && editingId === null;
     if (near) {
@@ -818,6 +853,7 @@ function MessageScrollViewport({
   }, [
     isActive,
     captureScrollAnchor,
+    updateFarFromLatest,
     editingId,
     markRead,
     readStatePending,
@@ -845,6 +881,7 @@ function MessageScrollViewport({
     scrollToBottom,
     alignIndexSync,
     captureScrollAnchor,
+    updateFarFromLatest,
     initialPlan,
   });
   useLayoutEffect(() => {
@@ -859,6 +896,7 @@ function MessageScrollViewport({
       scrollToBottom,
       alignIndexSync,
       captureScrollAnchor,
+      updateFarFromLatest,
       initialPlan,
     };
   });
@@ -1002,6 +1040,8 @@ function MessageScrollViewport({
       realignWhileSettlingRef.current = null;
       const deps = latestMountDepsRef.current;
       deps.captureScrollAnchor();
+      // 未読の先頭やリンク先へ初回配置したとき、最新から遠ければボタンを出す。
+      deps.updateFarFromLatest();
       const el = scrollRef.current;
       if (el && el.clientWidth > 0 && el.clientHeight > 0) {
         latestMetricsRef.current = { width: el.clientWidth, height: el.clientHeight };
@@ -1701,9 +1741,21 @@ function MessageScrollViewport({
 
       {hasNewBelow ? (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
-          <Button shape="circle" size="sm" onClick={() => scrollToBottom("smooth")}>
+          <Button
+            shape="circle"
+            size="sm"
+            onClick={() => (farFromLatest ? jumpToLatest() : scrollToBottom("smooth"))}
+          >
             <ArrowDownIcon />
             {t("messages.new")}
+          </Button>
+        </div>
+      ) : farFromLatest && !historyNewerEdgeId ? (
+        // 履歴の表示中は、読み込んだ末尾が最新ではない。一覧の下の「最新のメッセージへ」を使う。
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
+          <Button shape="circle" size="sm" variant="outline" onClick={jumpToLatest}>
+            <ArrowDownIcon />
+            {t("messages.returnToLatest")}
           </Button>
         </div>
       ) : null}

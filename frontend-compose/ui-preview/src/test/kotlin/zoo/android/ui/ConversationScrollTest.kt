@@ -350,6 +350,32 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun farFromLatestOffersAShortcutBackToTheEnd() {
+        val many = (1..300).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
+        ui.setContent { AndroidScreens(channel.copy(entries = many), false, true, dispatch = {}) { _, _ -> } }
+        val timeline = ui.onNodeWithTag("conversation-timeline")
+        ui.onNodeWithTag("timeline-entry-e300").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+
+        // 下に 100 件未満しか隠れていなければ出さない。
+        timeline.performScrollToIndex(250)
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+
+        timeline.performScrollToIndex(150)
+        ui.onNodeWithText("最新のメッセージへ").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("timeline-entry-e300").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+    }
+
+    @Test
+    fun farFromLatestIsCountedInMessages() {
+        assertEquals(100, ReturnToLatestThreshold)
+        assertTrue(!isFarFromLatest(900, 1000))
+        assertTrue(isFarFromLatest(899, 1000))
+        assertTrue(!isFarFromLatest(-1, 1000))
+    }
+
+    @Test
     fun olderUnreadHistoryOffersAFloatingShortcutWithoutBlockingTheTimeline() {
         var jumpRequests = 0
         ui.setContent {
