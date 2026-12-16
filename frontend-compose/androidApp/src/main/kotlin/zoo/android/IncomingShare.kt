@@ -144,7 +144,7 @@ internal fun channelSections(
     val selfDmRow = if (includeSelfDmRow && !hasPlainSelfDm) {
         val me = users[userId]
         val name = me?.let(::author)?.takeIf { it.isNotBlank() }
-        listOf(ChannelItem(SelfDmPendingId, translate("dms.selfName").replace("{{name}}", name ?: translate("dms.selfNotes")),
+        listOf(ChannelItem(SelfDmPendingId, name?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes"),
             direct = true, isUserName = name != null, handle = me?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = me?.let { timelineAvatarUrl(apiBaseUrl, it) }, isPrivate = true))
     } else emptyList()
