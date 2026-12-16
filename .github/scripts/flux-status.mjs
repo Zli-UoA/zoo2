@@ -2,7 +2,8 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 const repository = "Zli-UoA/zoo2";
-const packagePath = "/orgs/Zli-UoA/packages/container/zoo2-migrate/versions";
+const releaseTagPattern = /^[01]\.0\.[1-9][0-9]{0,14}$/;
+const releaseComponents = ["migrate", "frontend", "sfu-bridge"];
 const environment = "production";
 
 export function parseEvent(event) {
@@ -35,6 +36,10 @@ export function parseEvent(event) {
     return null;
   const releaseTag = payload.metadata?.["release-tag"];
   const digest = payload.metadata?.digest;
+  const component = payload.metadata?.["release-component"] ?? "migrate";
+  if (!releaseComponents.includes(component) || (object.name === "zoo2-migrate" && component !== "migrate")) {
+    throw new Error("Invalid release component");
+  }
   const validTimestamp =
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
       payload.timestamp ?? "",
@@ -42,12 +47,12 @@ export function parseEvent(event) {
   // A progress event whose release is not identifiable yet is just noise.
   if (
     progressing &&
-    (!/^0\.0\.[1-9][0-9]{0,14}$/.test(releaseTag ?? "") ||
+    (!releaseTagPattern.test(releaseTag ?? "") ||
       !/^sha256:[a-f0-9]{64}$/.test(digest ?? "") ||
       !validTimestamp)
   )
     return null;
-  if (!/^0\.0\.[1-9][0-9]{0,14}$/.test(releaseTag ?? ""))
+  if (!releaseTagPattern.test(releaseTag ?? ""))
     throw new Error("Invalid release tag");
   if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? ""))
     throw new Error("Invalid image digest");
@@ -55,6 +60,7 @@ export function parseEvent(event) {
   return {
     name: object.name,
     releaseTag,
+    ...(component === "migrate" ? {} : { component }),
     digest,
     timestamp: payload.timestamp,
     state: progressing
@@ -99,7 +105,8 @@ async function* pages(api, path) {
   }
 }
 
-export async function resolveSha(api, digest, releaseTag) {
+export async function resolveSha(api, digest, releaseTag, component = "migrate") {
+  const packagePath = `/orgs/Zli-UoA/packages/container/zoo2-${component}/versions`;
   for await (const version of pages(api, packagePath)) {
     if (version.name !== digest) continue;
     const tags = version.metadata?.container?.tags ?? [];
@@ -131,7 +138,7 @@ export function parseState(text) {
       (value.digest !== undefined &&
         !/^sha256:[a-f0-9]{64}$/.test(value.digest)) ||
       (value.releaseTag !== undefined &&
-        !/^0\.0\.[1-9][0-9]{0,14}$/.test(value.releaseTag))
+        !releaseTagPattern.test(value.releaseTag))
     )
       throw new Error("Invalid Flux watermark");
   }
@@ -401,7 +408,7 @@ export async function closeStaleCheckRun(
 }
 
 async function verifiedSha(api, result) {
-  const sha = await resolveSha(api, result.digest, result.releaseTag);
+  const sha = await resolveSha(api, result.digest, result.releaseTag, result.component);
   if (!sha) return null;
   // A SHA tag is not necessarily a commit in this repository.
   const commit = await api(`/repos/${repository}/commits/${sha}`);
@@ -482,7 +489,7 @@ export async function report(
       digest: result.digest,
     };
   };
-  const sha = await resolveSha(api, result.digest, result.releaseTag);
+  const sha = await resolveSha(api, result.digest, result.releaseTag, result.component);
   if (!sha) {
     remember();
     warn(

@@ -70,27 +70,25 @@ test('release tags follow the main generation they were promoted with', () => {
   assert.deepEqual(candidates([version(1, ['0.0.1', 'latest'])], new Map()), []);
   assert.deepEqual(candidates([version(1, ['0.0.1-rc'])], new Map()), []);
 });
-test('promotion tags migrate with the release tag last', () => {
-  const all = promotionAliases(['frontend', 'backend', 'migrate', 'sfu-bridge', 'zoobot'], sha(1), '0.0.5');
-  const image = c => `ghcr.io/zli-uoa/zoo2-${c}`;
-  assert.deepEqual(all, [
-    [image('frontend'), 'latest', sha(1)], [image('frontend'), 'preview', `preview-${sha(1)}`],
-    [image('backend'), 'latest', sha(1)], [image('migrate'), 'latest', sha(1)], [image('sfu-bridge'), 'latest', sha(1)],
-    [image('zoobot'), 'latest', sha(1)],
-    [image('frontend'), '0.0.5', sha(1)], [image('backend'), '0.0.5', sha(1)], [image('sfu-bridge'), '0.0.5', sha(1)],
-    [image('zoobot'), '0.0.5', sha(1)], [image('migrate'), '0.0.5', sha(1)],
+test("only selected components get a release tag; migrate follows backend", () => {
+  const sha1 = sha(1);
+  assert.deepEqual(promotionAliases(["frontend"], sha1, "1.0.5"), [
+    ["ghcr.io/zli-uoa/zoo2-frontend", "latest", sha1],
+    ["ghcr.io/zli-uoa/zoo2-frontend", "1.0.5", sha1],
   ]);
-  // Flux はすべてに同じタグを使うので、1つでも欠けていればリリースタグを付けない。
-  assert.ok(promotionAliases(['migrate', 'backend'], sha(1), '0.0.5').every(([, tag]) => tag === 'latest'));
-  assert.ok(promotionAliases(['frontend', 'backend', 'migrate', 'sfu-bridge'], sha(1), '0.0.5').every(([, tag]) => tag === 'latest' || tag === 'preview'));
-  assert.ok(promotionAliases(['frontend', 'backend', 'migrate', 'sfu-bridge', 'zoobot'], sha(1), '').every(([, tag]) => tag !== '0.0.5'));
-  // matrix の順に関係なく migrate を最後にする。
-  assert.deepEqual(promotionAliases(['migrate', 'zoobot', 'sfu-bridge', 'backend', 'frontend'], sha(1), '0.0.5').at(-1), [image('migrate'), '0.0.5', sha(1)]);
+  const pair = promotionAliases(["migrate", "backend"], sha1, "1.0.5");
+  assert.deepEqual(pair.filter(([, tag]) => tag === "1.0.5").map(([name]) => name),
+    ["ghcr.io/zli-uoa/zoo2-backend", "ghcr.io/zli-uoa/zoo2-migrate"]);
+  assert.throws(() => promotionAliases(["backend"], sha1, "1.0.5"), /together/);
+  assert.throws(() => promotionAliases(["frontend"], sha1, "0.0.5"), /Unexpected release tag/);
+  assert.ok(isReleaseTag("1.0.999999"));
+  assert.ok(["1.0.0", "1.0.01", "1.0.1-rc", "latest"].every(tag => !isReleaseTag(tag)));
 });
-test('release tags must match the form Flux follows', () => {
-  assert.ok(['0.0.1', '0.0.999999'].every(isReleaseTag));
-  assert.ok(['0.0.0', '0.0.01', '0.1.1', '0.0.1-rc', 'latest', ' 0.0.1'].every(t => !isReleaseTag(t)));
-  assert.throws(() => promotionAliases(['frontend', 'backend', 'migrate'], sha(1), '0.0.0'), /Unexpected release tag/);
+test("production keeps released digests and Preview keeps the current baseline", () => {
+  const old = version(16, [sha(16), "0.0.16", "1.0.16"]);
+  const newer = Array.from({length: 15}, (_, i) => version(i + 1, [sha(i + 1)]));
+  assert.deepEqual(candidates([...newer, old], new Map(), {production: true}), []);
+  assert.deepEqual(candidates([...newer, old], new Map(), {baseline: sha(16)}), []);
 });
 test('untagged grace period', () => {
   assert.deepEqual(candidates([version(1, [], 0.5), version(2, [], 2)], new Map()).map(v => v.id), [2]);
@@ -105,7 +103,7 @@ test('only missing versions are ignored', async () => {
   await assert.rejects(ignoreMissing(async () => {throw new Error('403');}));
 });
 
-import plan, {promotedMainSha, pullRequestComponents, wantsPreview, hadPreviewChanges, mainRequiresImages} from './image-plan.mjs';
+import plan, {pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents} from './image-plan.mjs';
 import {readFileSync} from 'node:fs';
 function planFixture({files = [], fork = false, state = 'open', currentSha = sha(1)} = {}) {
   const outputs = {};
@@ -116,7 +114,7 @@ function planFixture({files = [], fork = false, state = 'open', currentSha = sha
   const github = {rest: {pulls: {get: async () => ({data: {state, head: {sha: currentSha}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
     assert.equal(params.per_page, 100);
     // latest は main の SHA 98 を指す。より新しいバージョンがあっても昇格済みの SHA を使う。
-    if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '0.0.10'])]; }
+    if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '1.0.10'])]; }
     assert.equal(method, 'listFiles'); requestedPages = true; return files;
   }};
   return {github, context, core, outputs, paginated: () => requestedPages, readVersions: () => requestedVersions};
@@ -129,21 +127,13 @@ test('PR plan uses head SHA, paginated whole-PR diff, and aliases unchanged comp
   assert.equal(fixture.outputs.pr, '7');
   assert.equal(fixture.outputs.release, '');
   assert.deepEqual(JSON.parse(fixture.outputs.tags), {frontend: `pr-7-${sha(1)}`, backend: `pr-7-${sha(1)}`, migrate: `pr-7-${sha(1)}`, 'sfu-bridge': `pr-7-${sha(1)}`, zoobot: `pr-7-${sha(1)}`});
-  assert.deepEqual(JSON.parse(fixture.outputs.aliases), [{component: 'frontend', source: `preview-${sha(98)}`}, {component: 'migrate', source: sha(98)}, {component: 'sfu-bridge', source: sha(98)}, {component: 'zoobot', source: sha(98)}]);
-  assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: 'backend'}]});
-});
-test('the promoted main commit comes from the latest alias, not the newest version', async () => {
-  const github = {rest: {packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (_, params) => {
-    assert.deepEqual(params, {org: 'Zli-UoA', package_type: 'container', package_name: 'zoo2-backend', per_page: 100});
-    return [version(2, [sha(97)]), version(1, ['latest', sha(98)])];
-  }};
-  assert.equal(await promotedMainSha(github, 'Zli-UoA'), sha(98));
-  await assert.rejects(promotedMainSha({...github, paginate: async () => [version(1, ['latest'])]}, 'Zli-UoA'));
+  assert.deepEqual(JSON.parse(fixture.outputs.aliases), [{component: 'frontend', source: `preview-${sha(98)}`}, {component: 'sfu-bridge', source: sha(98)}, {component: 'zoobot', source: sha(98)}]);
+  assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: 'backend'}, {component: 'migrate'}]});
 });
 test('renames include the original path; huge diffs build all images', async () => {
   const rename = planFixture({files: [{filename: 'docs/old.rs', previous_filename: 'backend/src/old.rs'}]});
   await plan(rename);
-  assert.deepEqual(JSON.parse(rename.outputs.matrix).include, [{component: 'backend'}]);
+  assert.deepEqual(JSON.parse(rename.outputs.matrix).include, [{component: 'backend'}, {component: 'migrate'}]);
   const huge = planFixture({files: Array.from({length: 3000}, () => ({filename: 'docs/a.md'}))});
   await plan(huge);
   assert.equal(JSON.parse(huge.outputs.matrix).include.length, 5);
@@ -203,60 +193,32 @@ test('hadPreviewChanges treats a truncated Compare diff as already previewed', (
   assert.equal(hadPreviewChanges(truncated), true);
   assert.equal(hadPreviewChanges(truncated.slice(0, 299)), false);
 });
-test('main plans all images with full SHA tags', async () => {
-  const fixture = planFixture(); fixture.context.payload = {}; fixture.context.runNumber = 42;
-  await plan(fixture);
-  assert.equal(JSON.parse(fixture.outputs.matrix).include.length, 5);
-  assert.deepEqual(Object.values(JSON.parse(fixture.outputs.tags)), [sha(99), sha(99), sha(99), sha(99), sha(99)]);
-  assert.deepEqual(JSON.parse(fixture.outputs.aliases), []);
-  assert.equal(fixture.outputs.pr, '');
-  assert.equal(fixture.outputs.release, '0.0.42');
-});
-
-test('main compares against the last promotion so a later docs push retains pending application changes', async () => {
-  const fixture = planFixture(); fixture.context.payload = {}; fixture.context.eventName = 'push'; fixture.context.runNumber = 42;
-  fixture.github.rest.repos = { compareCommitsWithBasehead: async params => {
-    assert.equal(params.basehead, `${sha(98)}...${sha(99)}`);
-    return { data: { status: 'ahead', files: [{ filename: 'backend/src/main.rs' }, { filename: 'docs/later.md' }] } };
-  } };
-  await plan(fixture);
-  assert.equal(fixture.outputs.enabled, 'true');
-  assert.equal(JSON.parse(fixture.outputs.matrix).include.length, 5);
-  fixture.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'ahead', files: [{ filename: 'docs/later.md' }] } });
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), false);
-});
-
-test('truncated main comparisons and new registries build; API permission errors fail', async () => {
+test("main selects only frontend for a frontend-only diff", async () => {
   const fixture = planFixture();
-  fixture.github.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: 'ahead', files: Array.from({ length: 300 }, () => ({ filename: 'docs/a.md' })) } }) };
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), true);
-  fixture.github.paginate = async () => [];
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), true);
-  fixture.github.paginate = async () => { throw Object.assign(new Error('forbidden'), { status: 403 }); };
-  await assert.rejects(mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), /forbidden/);
+  fixture.context.payload = {};
+  fixture.context.runNumber = 42;
+  fixture.github.rest.repos = {compareCommitsWithBasehead: async ({basehead}) => {
+    assert.equal(basehead, `${sha(98)}...${sha(99)}`);
+    return {data: {status: "ahead", files: [{filename: "frontend/src/main.tsx"}]}};
+  }};
+  await plan(fixture);
+  assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: "frontend"}]});
+  assert.equal(fixture.outputs.release, "1.0.42");
 });
-
-test('an interrupted promotion cannot hide application changes on a rerun or later docs push', async () => {
+test("main checks each component since its own release and repairs an interrupted pair", async () => {
   const fixture = planFixture();
-  const tags = {
-    frontend: ['latest', sha(99), '0.0.11'],
-    // Reused backend bytes retain the old release and multiple commit tags.
-    backend: ['latest', sha(98), sha(99), '0.0.10', '0.0.11'],
-    'sfu-bridge': ['latest', sha(98), sha(99), '0.0.10', '0.0.11'],
-    zoobot: ['latest', sha(98), sha(99), '0.0.10', '0.0.11'],
-    migrate: ['latest', sha(98), sha(99), '0.0.10'],
-  };
-  fixture.github.paginate = async (_, params) => [version(1, tags[params.package_name.replace('zoo2-', '')])];
-  fixture.github.rest.repos = { compareCommitsWithBasehead: async () => { throw new Error('Unfinished release must not become a checkpoint'); } };
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), true);
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(100)), true);
-  tags.migrate.push('0.0.11');
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(99)), false);
-  fixture.github.rest.repos.compareCommitsWithBasehead = async params => {
-    assert.equal(params.basehead, `${sha(99)}...${sha(100)}`);
-    return { data: { status: 'ahead', files: [{ filename: 'docs/later.md' }] } };
-  };
-  assert.equal(await mainRequiresImages(fixture.github, fixture.context.repo, sha(100)), false);
+  const old = {tag: "1.0.10", sha: sha(98)};
+  const latest = {tag: "1.0.11", sha: sha(99)};
+  const deployed = {frontend: latest, backend: latest, migrate: old, "sfu-bridge": old, zoobot: old};
+  fixture.github.rest.repos = {compareCommitsWithBasehead: async ({basehead}) => {
+    const files = basehead.startsWith(sha(98)) ? [{filename: "sfu-bridge/main.go"}] : [];
+    return {data: {status: "ahead", files}};
+  }};
+  assert.deepEqual(await mainComponents(fixture.github, fixture.context.repo, sha(100), deployed),
+    ["backend", "migrate", "sfu-bridge"]);
+  assert.equal((await mainComponents(fixture.github, fixture.context.repo, sha(100), {})).length, 5);
+  fixture.github.rest.repos.compareCommitsWithBasehead = async () => ({data: {status: "ahead", files: Array(300).fill({filename: "README.md"})}});
+  assert.equal((await mainComponents(fixture.github, fixture.context.repo, sha(100), deployed)).length, 5);
 });
 
 test('image planning cannot be excluded by GitHub path truncation', () => {
@@ -303,7 +265,7 @@ function cleanupFixture({dryRun = false, changedTags = false, denied = false, re
     paginate: async (method, params) => {
       assert.equal(params.per_page, 100);
       if (method === 'pulls') { calls.pulls++; return []; }
-      if (params.package_name !== 'zoo2-frontend') throw {status: 404};
+      if (params.package_name !== 'zoo2-preview-frontend') throw {status: 404};
       return versions;
     },
   };
@@ -344,8 +306,8 @@ test('tag changes and reopened PRs keep the version and its children without abo
   assert.deepEqual((await runCleanupFixture({changedTags: true})).deleted, [2]);
   assert.deepEqual((await runCleanupFixture({reopened: true})).deleted, [2]);
 });
-test('running publication defers untagged deletion only', async () => {
-  assert.deepEqual((await runCleanupFixture({publishing: true})).deleted, [1]);
+test('running publication defers scheduled cleanup', async () => {
+  assert.deepEqual((await runCleanupFixture({publishing: true})).deleted, []);
 });
 test('a missing retained manifest protects nothing', async () => {
   assert.deepEqual((await runCleanupFixture({missingManifest: true})).deleted, [1, 2, 4, 6]);

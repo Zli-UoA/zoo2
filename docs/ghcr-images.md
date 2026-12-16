@@ -1,67 +1,20 @@
 # GHCR イメージ
 
-Issue #73 の範囲は、アプリケーションイメージの公開までです。k3s へのデプロイと Preview 用 namespace の管理は、後続のデプロイ関連 Issue で扱います。既存の Compose 構成も引き続き使えます。
+## パッケージと公開タグ
 
-## イメージの仕様
+| 用途 | パッケージ | タグ |
+|---|---|---|
+| 本番 | `ghcr.io/zli-uoa/zoo2-<component>` | `<SHA>`、`latest`、`1.0.<実行番号>` |
+| Preview のベースライン | `ghcr.io/zli-uoa/zoo2-preview-<component>` | `<SHA>`。frontend は開発用認証でビルドした `preview-<SHA>` |
+| PR の Preview | `ghcr.io/zli-uoa/zoo2-preview-<component>` | `pr-<番号>-<head SHA>` |
 
-イメージ名は `ghcr.io/zli-uoa/zoo2-<component>`、プラットフォームは `linux/amd64` に統一しています。コンポーネントは frontend・backend・migrate・sfu-bridge・zoobot（[ワークスペース標準 App](../apps/zoobot/README.md)）で、一覧は `.github/scripts/image-plan.mjs` の `components` です。sfu-bridge と zoobot のタグは backend / migrate と同じです。
+コンポーネントは frontend、backend、migrate、sfu-bridge、zoobot です。イメージは `linux/amd64` 用です。
 
-| イベント | frontend | backend / migrate |
-| --- | --- | --- |
-| main への push | 本番 OIDC 設定: `<40 文字の SHA>`、`latest`、`0.0.<実行番号>`<br>開発用認証: `preview-<SHA>` と `preview` | `<SHA>`、`latest`、`0.0.<実行番号>` |
-| 同一リポジトリの PR の opened / synchronized / reopened、`preview` ラベルの labeled | `pr-<番号>-<head SHA>`<br>変更があれば開発用認証でビルドし、なければ `preview-<main の SHA>` に別名を付ける | `pr-<番号>-<head SHA>`<br>変更があればビルドし、なければ `<main の SHA>` に別名を付ける |
-| フォークからの PR | 公開しない | 公開しない |
+main の公開では、コンポーネントごとに前回発行したリリースタグのコミットから差分を調べます。変更があったイメージをビルドし、Preview のベースラインを公開してから本番用のリリースタグを付けます。backend と migrate のどちらかに変更があれば、両方を同じコミットからビルドし、migrate に最後にタグを付けます。
 
-PR では、3 つのコンポーネントすべてに同じ `pr-<番号>-<head SHA>` が付きます。site1 の Preview（[手順](preview-environments.md)）は PR 番号と head SHA だけからタグを組み立てるためです。変更のないコンポーネントは再ビルドせず、`docker buildx imagetools create` で別名を付けます。別名の元は、plan の時点で `zoo2-backend:latest` が指す main コミットの不変タグです。可変タグの `latest` / `preview` は元にしないので、昇格と前後しても 3 つのコンポーネントは同じ main コミットにそろいます。別名は同じ digest に付くため、GHCR では main のバージョンにタグが増えるだけです。
+Flux は本番パッケージごとに最新のリリースタグを引き、digest で配備します。migrate と backend のタグがそろってから migration を実行し、その成功後に backend、dispatcher、slack-worker を更新します。frontend、sfu-bridge、zoobot のタグは、それぞれの変更時に進みます。[zoo2-infra の配備手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)
 
-plan ジョブの出力は次の 7 つです。参照するタグと別名の元は Actions のサマリに記録されます。
-
-- `enabled`: 公開するかどうか。フォークからの PR、閉じた PR、古くなった PR では `false` になり、ほかの出力は設定されない
-- `has_images`: ビルドするコンポーネントがあるかどうか。ドキュメントだけの PR などでは `false` になり、build ジョブは実行されない
-- `sha`
-- `tags`（コンポーネント名からタグへの JSON オブジェクト）
-- `matrix`（ビルド matrix）
-- `aliases`（別名を付けるコンポーネントと元のタグの JSON 配列。main では空）
-- `pr`（PR 番号。main では空）
-
-PR のビルドはタグを付けず、digest だけで push します。`pr-*` タグは publish ジョブが、build がすべて成功した（またはビルド対象がない）場合だけ付けます。ビルドしたコンポーネントは build から受け取った digest に、変更のないものは main の不変タグに付けます。順番は frontend、backend、migrate で、migrate を最後にします。Preview は migrate のタグができた時点でマイグレーションを実行するため、一部のビルドが失敗したまま DB のスキーマだけが進むことを防ぎます。publish ジョブは実行前に PR が open で head が同じ SHA かを確認し、すでにあるタグは上書きしません。タグが付かなかった digest は、タグなしのバージョンとして日次のクリーンアップで回収されます。
-
-この仕組みより前に作られた PR には、変更のないコンポーネントの `pr-*` タグがありません。`preview` ラベルを付けると（labeled）同じ計画で実行し直し、足りないタグだけを付けます。ほかのラベルでは実行しません。
-
-どのコンポーネントをビルドするかは、base からの累積差分で判定します。リネームされたファイルは元のパスも判定に含めます。
-
-| 変更されたファイル | ビルド対象 |
-| --- | --- |
-| ソースファイル、コンポーネントの Dockerfile・ignore ファイル | そのコンポーネント |
-| nginx 設定 | frontend |
-| データベース定義 | migrate |
-| イメージ用の共通スクリプト・アクション、公開ワークフロー、ルートの Docker ignore | 全コンポーネント |
-
-差分が GitHub の上限である 3,000 ファイルに達した場合も、全コンポーネントをビルドします。
-
-変更のないコンポーネントは main のイメージに別名を付けるので、使い始める前に main のイメージをすべて一度ビルドし、`latest` を昇格させておいてください。
-
-`<SHA>`、`preview-<SHA>`、`pr-<番号>-<head SHA>` は不変のタグで、一度公開したら上書きしません。
-
-- 同じコミットで再実行や手動実行をした場合、そのタグがすでにあるコンポーネントはビルドせず、公開済みのイメージをそのまま使います。
-- `VITE_OIDC_*` の Repository Variables やベースイメージの更新を反映したいときは、新しいコミットを作ってビルドしてください。
-
-`latest` と `preview` は書き換わるエイリアスです。デプロイ用のコントローラは、リリースを記録するときに digest に解決してください。昇格の流れは次のとおりです。
-
-- 全コンポーネントのビルドが成功したあと、単一の promote ジョブが main の head を 1 回だけ確認し、エイリアスを順番に更新します。
-- 途中で失敗した場合は、更新済みのエイリアスを元の digest に戻します。
-- レジストリのタグはパッケージをまたいで一度に動かせないため、昇格中は一時的にエイリアスが別々のコミットを指すことがあります。
-
-組み合わせの一貫性が必要なコントローラは、どれか 1 つのエイリアスから `org.opencontainers.image.revision` を読み、全コンポーネントをその `<SHA>` タグでデプロイしてください。
-
-zoo2-infra の本番の自動更新（[zoo2-infra の説明](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)）向けに、昇格の最後に 3 つのコンポーネントすべてへ同じリリースタグ `0.0.<実行番号>`（`github.run_number`）を付けます。
-
-- リリースタグは `latest` と `preview` の更新がすべて終わってから、frontend、backend、migrate の順に付けます。zoo2-infra は migrate のリリースタグを semver で見て、最新のタグを 3 つすべてに使います。migrate を最後にするので、migrate にタグが見えた時点で、ほかの 2 つにも同じタグが付いています。
-- 3 つすべてをビルドした実行だけがリリースタグを付けます。main への push では常に 3 つともビルドします。
-- 実行番号は実行ごとに増え、同じ実行を再実行しても変わりません。古い main の実行は昇格しないので、新しいタグが古いコミットを指すことはありません。`workflow_dispatch` で main を実行し直すと、同じコミットに新しい番号のタグが付き、zoo2-infra はそのコミットを配備し直します。
-- 昇格が途中で失敗すると、frontend や backend にだけリリースタグが残ることがあります。migrate には付かないので、そのタグは配備されません。
-
-古い main の実行は、現在のエイリアスを上書きしません。古くなった PR や閉じた PR の実行は、イメージを公開しません。PR を閉じた時点で実行中だったビルドが push したイメージは、日次のクリーンアップで回収されます。
+PR では変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
 
 ## リポジトリの設定
 
@@ -85,22 +38,28 @@ zoo2-infra の本番の自動更新（[zoo2-infra の説明](https://github.com/
 - frontendを変更しないPRのPreviewで昇格済みmainのイメージを再利用する場合は、そのイメージのビルド元コミットが表示されます。
 - 本番デプロイの前には、既存の認証まわりの準備要件も満たしてください。
 
-公開とクリーンアップには、`packages: write` 権限を付けたリポジトリの `GITHUB_TOKEN` を使います。イメージには 2 つのラベルを付けます。
+### GHCR の権限
 
-- `org.opencontainers.image.source`: リポジトリ
-- `org.opencontainers.image.revision`: コミット
+1. GitHub Settings → Environments で `production-images` を作成し、Deployment branches and tags を Selected branches and tags に設定します。許可するブランチは `main` のみです。自動配備のため Required reviewers は設定しません。
+2. 同 Environment に `GHCR_PRODUCTION_USER`（変数）と `GHCR_PRODUCTION_TOKEN`（Secret）を設定します。5つの本番パッケージへの Write 権限を持つ専用アカウントと、`write:packages` の classic PAT を使います。未設定の場合、本番の公開は認証エラーで止まります。
+3. 本番の5パッケージでリポジトリからの権限継承を無効にし、Manage Actions access の `Zli-UoA/zoo2` を Read にします。Preview の5パッケージでは同リポジトリに Admin を付けます。Preview のビルドと公開には `GITHUB_TOKEN` の Write、古い Preview の削除には Admin が必要です。[GHCR のパッケージ権限](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+4. 本番も自動掃除する場合は、同 Environment に Admin 権限の専用アカウントを `GHCR_PRODUCTION_CLEANUP_USER`（変数）、`read:packages` と `delete:packages` の classic PAT を `GHCR_PRODUCTION_CLEANUP_TOKEN`（Secret）として登録します。未設定の場合は本番の掃除だけをスキップします。公開用の資格情報に削除権限は要りません。
 
-既存のパッケージは、パッケージ設定で次の 3 点を確認してください。
+## Phase 0 の切り替え
 
-- ソースリポジトリがリンクされている
-- このリポジトリの Actions からのアクセスが許可されている
-- 削除のために、このリポジトリに **Admin** 権限が付与されている
+切り替え中はほかの main マージ、Preview ラベルの追加、ラベル付き PR への push を保留します。実行中の旧 `Publish images` が終わってから上記の権限設定を反映します。既存の本番タグと Preview タグは切り替えが終わるまで保持してください。
 
-イメージを公開できるかは Organization のポリシーにも左右されます。パッケージが存在しない場合はスキップし、権限エラーの場合は実行を失敗させます。
+ラベル付き PR の現在の head について、旧パッケージにある PR タグを新パッケージへ事前にコピーします。GHCR へログイン済みの管理者が、同じタグ名で `docker buildx imagetools create --prefer-index=false -t ghcr.io/zli-uoa/zoo2-preview-<component>:<tag> ghcr.io/zli-uoa/zoo2-<component>:<tag>` を実行します。既に新パッケージにタグがある場合はコピーを省きます。各 PR で frontend、backend、migrate のタグがそろっていることを確認します。sfu-bridge と zoobot にも同じタグをコピーします。
 
-パッケージの公開範囲と k3s の pull 用認証情報は、別途設定してください。イメージを公開しても、private パッケージが誰でも pull できるようになるわけではありません。
+`zoo2-preview-ghcr` の資格情報で新パッケージを pull でき、`zoo2-ghcr-read` で本番5パッケージのタグを取得できることを確認します。資格情報を更新する場合は zoo2-infra の Git 管理に移し、sops で暗号化します。
+
+推奨順序は、zoo2 を先にマージし、main の `Publish images` で全パッケージの初回公開を確認してから zoo2-infra をマージする順です。事前コピー済みなら逆順も可能です。旧 CI が公開した各コンポーネントの最新 `0.0.N` が同じリリースを指すことを確かめてから zoo2-infra を先にマージすると、Flux はその digest を使い、zoo2 の初回公開後に `1.0.N` へ移ります。どちらの順序でも、本番と既存 Preview の pull と Ready を確認してから保留を解除します。
+
+切り替え後、frontend のみを変更したときは frontend の本番 digest だけが進みます。初回の切り替えでは、タグ参照から digest 参照に変わるため、既存の Pod が一度入れ替わります。zoobot は Recreate で入れ替わります。
 
 ## 保持ルールと運用
+
+本番のリリースタグ付きイメージは、稼働中の Pod や切り戻しが digest を参照するため保持します。リリースタグのない main のビルドと Preview のベースラインはそれぞれ15世代を保持します。公開済みの本番リリースに対応する Preview ベースラインと、main の head のイメージも保持します。
 
 `Clean up images` が実行されるのは次の 3 つの場合です。
 
@@ -111,7 +70,6 @@ zoo2-infra の本番の自動更新（[zoo2-infra の説明](https://github.com/
 手動実行の既定値は `dry_run: true` です。`false` にする前に Actions のサマリを確認してください。PR が閉じられたときと定期実行では、削除候補を自動で削除します。
 
 - 開いている PR については、コンポーネントごとに新しい順に 2 バージョンを保持します。PR の現在の head SHA に一致するイメージは、古いコミットに force-push で戻した場合でも必ず保持します。
-- 本番用の SHA バージョンと、共有の Preview 用 SHA バージョンは、コンポーネントごとに作成日時の新しい順に 15 ずつ保持します。リリースタグ `0.0.<実行番号>` は `<SHA>` と同じバージョンに付くので、その `<SHA>` と一緒に保持・削除します。main の現在の head SHA のイメージ（`<SHA>` と `preview-<SHA>`）は、すでに公開済みの古いコミットに main を戻した場合でも必ず保持します。
 - 閉じた PR のイメージは、すべての世代を削除します。close イベントではその PR だけを対象にし、取りこぼした close イベントは日次の実行で拾います。
   - ただし、変更のないコンポーネントに付けた別名の `pr-<番号>-<SHA>` は main のバージョンに付いているため、PR を閉じても残ります。GHCR はタグ単体を削除できないので、main のバージョンが保持世代を外れたときに一緒に削除されます。
 - 次のバージョンは保持します。1 つのバージョンが複数のタグを持つ場合、すべてのタグが削除対象のときだけ削除します。
@@ -136,14 +94,7 @@ zoo2-infra の本番の自動更新（[zoo2-infra の説明](https://github.com/
 
 どちらも `queue: max` を指定しているので、待機中の実行が置き換えられることはありません。GitHub が待機させられる実行は最大 100 件です。
 
-新しい index が既存のタグなしマニフェストを参照する可能性があるため、`Publish images` の実行が queued か in_progress の間は、タグなしバージョンの削除を次回に回します。タグ付きバージョンは 1 件ずつ確認し直すので、そのまま削除を進めます。
-
-この確認はアトミックなロックではありませんが、次の理由で十分です。
-
-- BuildKit はビルドのたびに、タイムスタンプ入りの新しい image config と provenance を作ります。
-- 昇格で参照するのは、その実行でタグを付けたマニフェストだけです。
-
-そのため、新しい index が 24 時間以上前のタグなしマニフェストを参照することはありません。`Publish images` 以外からこれらのパッケージにイメージを公開しないでください。
+定期クリーンアップは、`Publish images` の実行中に候補の削除を次回へ回します。PR が閉じられたときは、その PR だけに付いたタグを削除し、タグなしの候補は次回へ回します。削除の直前にはタグや PR の状態を確認し直します。
 
 ### ビルドキャッシュ
 
@@ -155,61 +106,13 @@ zoo2-infra の本番の自動更新（[zoo2-infra の説明](https://github.com/
 
 ## 検証と受け入れ
 
-2026-10-20 にローカルで次のことを確認しました。
-
-- ポリシーと API のテストはすべて通過しました（2026-10-22 時点で21件）。
-- 次の 4 つのビルドが成功しました。
-  - backend
-  - migrate
-  - Preview 用 frontend
-  - 仮の OIDC ビルド引数を渡した frontend
-- backend の実行ファイルは約 14 MiB で、`file` の結果は `stripped` でした。
-- backend は Distroless 上で起動し、データベース接続の初期化まで進みました。このスモークテストではデータベースを用意していません。
-- `git diff --check` は通過しました。
-- actionlint は、対応していない `concurrency.queue` キーだけを除外して通過しました。このキーは GitHub の公式ドキュメントで確認済みです。
-
-次の項目はまだ確認できていません。
-
-- GHCR への実際の push と削除
-- Actions でのキャッシュの復元
-- 本番の Kanidm の値
-- k3s での受け入れ
-
-計画段階で確認したときは Repository Variables は空でした。本番の値やパッケージの設定は変更していません。
-
-ポリシーのテストは次のコマンドで実行します。
+公開計画、Preview ラベル、保持ルール、Flux 通知のテストを次のコマンドで実行します。
 
 ```sh
-node .github/scripts/images.test.mjs
+node --test .github/scripts/images.test.mjs .github/scripts/preview-label.test.mjs .github/scripts/flux-status.test.mjs
+actionlint -ignore "unexpected key \"queue\" for \"concurrency\" section"
 ```
 
-テストで確認している内容は次のとおりです。両方のワークフローとも、処理の前にこのテストを実行します。
+切り替え後は frontend のみの変更で本番の frontend だけが更新され、PR のタグは5つとも Preview パッケージから取得できることを確認します。クリーンアップは最初に dry run で実行し、稼働中のイメージと OCI index の参照先が残ることを確認します。
 
-- コンポーネントの選択と、head SHA でのタグ付け
-- 変更のないコンポーネントの別名の元（`latest` が指す main コミット）と、別名を付けた main のバージョンを PR の close で削除しないこと
-- フォーク・古い PR・閉じた PR のスキップ
-- リネームを含む差分と、上限で打ち切られた差分
-- 保持数の境界、複数タグを持つバージョンの保護、タグなしバージョンの経過時間
-- マニフェストの参照の保護
-- API エラーの扱い
-
-コンテナの出力を確認するときは、リポジトリのルートで 3 つの Dockerfile をビルドしてください。本番用 frontend のビルドを受け入れ確認するときは、実際に設定した OIDC のビルド引数を渡してください。引数を空にしたビルドで確認できるのは Preview 用の出力だけです。
-
-マージしてリポジトリを設定したあと、GitHub 上で次のことを別途確認してください。
-
-1. main への push で、すべての不変タグと現在のエイリアスが公開されること。本番 OIDC 用と Preview 開発認証用の各ビルドも確認する。
-2. 同一リポジトリの PR で 1 つのコンポーネントだけを変更したとき、そのイメージだけがビルドされ、3 つとも `pr-<番号>-<head SHA>` で取得できること。変更のないコンポーネントの digest が main の `<SHA>`（frontend は `preview-<SHA>`）と一致すること。フォークからの PR では公開されないこと。
-3. backend を繰り返しビルドしたとき、Docker のレイヤーと Rust のキャッシュマウントの両方が復元されることを Actions のログで確認する。
-4. クリーンアップを dry run で実行し、選ばれたバージョンと保護された参照を確認する。そのあと、削除してよい PR のイメージで実際の削除を試す。
-5. テスト用の PR を閉じて、そのイメージが消えることを確認する。日次のクリーンアップで、設定した世代数と参照先のマニフェストが残ることも確認する。
-
-ローカルのテストとビルドでは、次の点は確かめられません。上の確認を GitHub 上で行う必要があります。
-
-- GHCR の権限
-- 実際の push と削除
-- Actions ランナー間でのキャッシュの復元
-- k3s での pull とデプロイの受け入れ
-
-参考: [GitHub のパッケージ削除](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)、[Docker の GitHub Actions キャッシュ](https://docs.docker.com/build/ci/github-actions/cache/)、[GitHub Actions の concurrency のキュー](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
-
-本番の共通リリースタグと migrate の digest は、[Flux の通知](flux-status.md)でもコミットと配備履歴の特定に使います。
+参考資料は [GitHub のパッケージ削除](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)、[Docker の GitHub Actions キャッシュ](https://docs.docker.com/build/ci/github-actions/cache/)、[GitHub Actions の concurrency のキュー](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)です。

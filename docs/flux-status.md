@@ -10,16 +10,17 @@
 | --- | --- |
 | `involvedObject.kind`、`name`、`namespace` | 本番の両 Kustomization に限定する |
 | `reportingController` | `kustomize-controller` であることを確認する |
-| `metadata.release-tag` | 3イメージに共通の `0.0.<実行番号>` |
-| `metadata.digest` | そのリリースの `zoo2-migrate` イメージの digest |
+| `metadata.release-tag` | 公開時のリリースタグ `1.0.<実行番号>`（移行前は `0.0.<実行番号>`） |
+| `metadata.digest` | 通知が指すコンポーネントの digest |
+| `metadata.release-component` | `migrate`、`frontend`、`sfu-bridge`。省略時は `migrate` |
 | `severity`、`reason` | 完了・失敗・途中経過を判定する |
 | `timestamp` | 古いイベントの上書きを抑制する |
 
 `info` かつ `ReconciliationSucceeded` を成功、`error` を失敗として扱います。`Progressing`、`ProgressingWithRetry` は Check Run だけに記録します（[進行中の表示](#進行中の表示check-run)）。完了以外の info は結果を投稿しません。不正な対象・リリースタグ・digest・timestamp は、完了・失敗のイベントでは workflow を失敗させます。進行中のイベントは、リリースタグ・digest・timestamp のいずれかが不正なら記録せず無視します。
 
-GHCR `zoo2-migrate` package のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
+GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
 
-`Publish images` は main の3イメージを同じ SHA から公開し、migrate に共通リリースタグを最後に付けます。このため、migrate のタグと digest をリリースの識別に使います。通知の追加に伴うビルド・昇格方法の変更はありません。[イメージ公開の仕様](ghcr-images.md)も参照してください。
+migrate と backend の更新は migrate のタグと digest で識別します。frontend または sfu-bridge の更新がより新しい場合、`zoo2` の通知はそのコンポーネントのタグと digest を使います。[イメージ公開の仕様](ghcr-images.md)
 
 コミットステータス名は `flux/zoo2-migrate` と `flux/zoo2`、詳細リンクは受信 Actions の実行です。アプリのヘルスチェック完了時だけ、environment `production`、URL `https://zli.chat` の Deployment を成功として記録します。migration 失敗時はアプリの成功を記録せず、アプリ失敗時も新たな成功 Deployment は作りません。過去の成功 Deployment は履歴に残ります。
 
@@ -40,7 +41,7 @@ artifact がすべて削除・期限切れになると過去の処理時刻を�
 workflow は `GITHUB_TOKEN` の `contents: read`、`packages: read`、`statuses: write`、`deployments: write`、Check Run 用の `checks: write`、状態の復元・古い artifact の削除用の `actions: write` を使います。artifact に保存するのは、処理済み時刻・結果・直前のリリースタグと digest だけです。専用 PAT や App 秘密鍵を zoo2 の Actions Secret に保存する必要はありません。
 
 1. この受信 workflow を zoo2 の main に反映します。
-2. GHCR `zoo2-migrate` package の「Manage Actions access」で zoo2 から読み取れることを確認します。
+2. GHCR の対象コンポーネントのパッケージ の「Manage Actions access」で zoo2 から読み取れることを確認します。
 3. 組織所有の専用 App を zoo2 のみにインストールし、Contents: write を与えます。
 4. infra 側で `flux-zoo2-dispatch` と `flux-zoo2-relay` を準備してから通知を有効化します。[infra の通知運用手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/github-notifications.md)を参照してください。
 

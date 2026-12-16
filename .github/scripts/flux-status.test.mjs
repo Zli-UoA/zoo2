@@ -644,7 +644,7 @@ test("release tags are mandatory production release identifiers", () => {
     "pr-1-abc",
     "0.0.0",
     "0.0.01",
-    "1.0.123",
+    "2.0.123",
     "0.0.123;echo x",
   ]) {
     assert.throws(
@@ -1264,4 +1264,17 @@ test("an earlier rollback progress arriving first is not duplicated by the later
     f,
   );
   assert.equal(f.checkRuns.length, 3);
+});
+
+
+test("independent frontend releases resolve commits from the frontend package", async () => {
+  const result = parseEvent(event("zoo2", {metadata: {
+    digest, "release-tag": "1.0.123", "release-component": "frontend",
+  }}));
+  assert.equal(result.component, "frontend");
+  const api = async path => {
+    assert.match(path, /\/container\/zoo2-frontend\/versions/);
+    return [{name: digest, metadata: {container: {tags: [sha, "1.0.123"]}}}];
+  };
+  assert.equal(await resolveSha(api, result.digest, result.releaseTag, result.component), sha);
 });
