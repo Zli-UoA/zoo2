@@ -2721,5 +2721,43 @@
       "messageTooLong": "This message is too long to translate.",
       "draftChanged": "The draft changed while translating, so it wasn't replaced."
     }
+  },
+  "lime": {
+    "openMobile": "Open in the Android or iOS app",
+    "launchQr": "QR code to open the mini app",
+    "chooseChannel": "Choose a channel",
+    "timeline": "Zoo timeline",
+    "post": "Post",
+    "back": "Back",
+    "copyLink": "Copy launch link",
+    "scopes": {
+      "notify": "Show notifications in Zoo",
+      "login": "Issue a sign-in code for the mini app",
+      "network": "Connect to reviewed external services",
+      "profile": "Read your Zoo display name",
+      "clipboard": "Access the clipboard",
+      "location": "Access your location",
+      "media": "Select and view images or scan a code",
+      "share": "Share a link to this mini app"
+    },
+    "uiPermission": "Display screens inside the mini app (ui:write)",
+    "restart": "Restart",
+    "more": "Show more",
+    "register": "Register version",
+    "definition": "Package (JSON)",
+    "preview": "Preview",
+    "publish": "Publish",
+    "stop": "Unpublish",
+    "published": "Published",
+    "rollback": "Roll back",
+    "label": "Version label",
+    "approve": "Approve",
+    "reject": "Reject",
+    "status": {
+      "draft": "Draft",
+      "pending": "In review",
+      "approved": "Approved",
+      "rejected": "Rejected"
+    }
   }
 }

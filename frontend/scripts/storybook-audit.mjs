@@ -85,6 +85,7 @@ function importsFrom(file) {
   const { ast, ts } = parseSource(file, read(file));
   for (const node of ast.statements) {
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) continue;
+    if (node.importClause?.isTypeOnly) continue;
     const specifier = node.moduleSpecifier.text;
     const base = specifier.startsWith(".")
       ? path.posix.join(path.posix.dirname(file), specifier)

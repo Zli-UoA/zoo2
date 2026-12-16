@@ -2721,5 +2721,43 @@
       "messageTooLong": "이 메시지는 너무 길어서 번역할 수 없습니다.",
       "draftChanged": "번역하는 동안 초안이 바뀌어 바꾸지 않았습니다."
     }
+  },
+  "lime": {
+    "openMobile": "Android / iOS 앱에서 열기",
+    "launchQr": "미니앱 실행 QR 코드",
+    "chooseChannel": "채널을 선택하세요",
+    "timeline": "Zoo 타임라인",
+    "post": "게시",
+    "back": "뒤로",
+    "copyLink": "실행 링크 복사",
+    "scopes": {
+      "notify": "Zoo에 알림 표시",
+      "login": "미니앱 로그인 코드 발급",
+      "network": "검토된 외부 서비스에 연결",
+      "profile": "Zoo 표시 이름 읽기",
+      "clipboard": "클립보드에 접근",
+      "location": "현재 위치 가져오기",
+      "media": "이미지 선택 및 보기 또는 코드 읽기",
+      "share": "이 미니앱의 실행 링크 공유"
+    },
+    "uiPermission": "미니 앱에서 화면 표시 (ui:write)",
+    "restart": "다시 열기",
+    "more": "더 보기",
+    "register": "버전 등록",
+    "definition": "패키지(JSON)",
+    "preview": "미리보기",
+    "publish": "게시",
+    "stop": "게시 중지",
+    "published": "게시됨",
+    "rollback": "이전 버전으로 복원",
+    "label": "버전 라벨",
+    "approve": "승인",
+    "reject": "반려",
+    "status": {
+      "draft": "초안",
+      "pending": "검토 대기",
+      "approved": "승인됨",
+      "rejected": "반려됨"
+    }
   }
 }

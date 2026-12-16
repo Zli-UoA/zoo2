@@ -1,0 +1,72 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { http, HttpResponse } from "msw";
+import { expect, screen, userEvent } from "storybook/test";
+import { playForImplementation } from "../../../../.storybook/play-for-implementation";
+import { StoryShell } from "../../../../.storybook/shell";
+import { LimeRoute } from "./Lime";
+const app = {
+  id: "96f706ae-daa2-41b9-b35d-14eaf3c8c340",
+  name: "会議の予算見積もり",
+  description: "会場と参加人数から予算を見積もる",
+  version: "1",
+};
+const meta = {
+  title: "Pages/Lime",
+  component: LimeRoute,
+  parameters: {
+    a11y: { test: "error" },
+    router: { initialEntries: ["/lime"] },
+    msw: {
+      handlers: [
+        http.get("*/api/lime", () => HttpResponse.json({ items: [app] })),
+        http.get(`*/api/lime/${app.id}`, () => HttpResponse.json(app)),
+      ],
+    },
+  },
+  decorators: [
+    (Story) => (
+      <StoryShell>
+        <main className="flex h-dvh min-h-0 flex-col">
+          <Story />
+        </main>
+      </StoryShell>
+    ),
+  ],
+} satisfies Meta<typeof LimeRoute>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+export const Catalog: Story = {};
+export const Empty: Story = {
+  parameters: {
+    msw: { handlers: [http.get("*/api/lime", () => HttpResponse.json({ items: [] }))] },
+  },
+};
+export const LoadError: Story = {
+  parameters: {
+    msw: { handlers: [http.get("*/api/lime", () => new HttpResponse(null, { status: 500 }))] },
+  },
+};
+export const OpenAndClose: Story = {
+  play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(app.name) }));
+    await expect(await screen.findByRole("heading", { name: app.name })).toBeVisible();
+    const open = await screen.findByRole("link", { name: "Android / iOS アプリで開く" });
+    await expect(open).toHaveAttribute("href", expect.stringMatching(/^zoo2-lime:\/\/open/));
+    await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "閉じる" }));
+    await expect(await screen.findByRole("button", { name: new RegExp(app.name) })).toHaveFocus();
+  }),
+};
+export const Mobile: Story = { ...OpenAndClose, globals: { viewport: { value: "mobile" } } };
+
+export const MobileLaunch: Story = {
+  parameters: { router: { initialEntries: [`/lime/${app.id}`] } },
+  play: playForImplementation(async () => {
+    await expect(
+      await screen.findByRole("link", { name: "Android / iOS アプリで開く" }),
+    ).toBeVisible();
+    await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
+  }),
+};

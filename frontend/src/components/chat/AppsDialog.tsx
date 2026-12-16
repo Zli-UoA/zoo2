@@ -27,6 +27,7 @@ import { type AppRole, appAccess } from "../apps/console/model";
 
 type Manifest = {
   scopes?: string[];
+  events?: string[];
   user_connections?: boolean;
   transport?: string;
   event_url?: string | null;
@@ -119,12 +120,17 @@ function UserAppsDialog({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [commandArguments, setCommandArguments] = useState<Record<string, string>>({});
-  const [surfaces, setSurfaces] = useState<Surface[]>([]);
+  const [home, setHome] = useState<{ appId: string; surface: Surface } | null>(null);
   const [consent, setConsent] = useState<{ pending: boolean; error: string } | null>(null);
   const people = useAllUsers().data ?? [];
   const targetChannel = channels.find((channel) => channel.id === targetChannelId);
   const encryptedTarget = Boolean(targetChannel?.encrypted);
   const app = apps.find((a) => a.id === selected);
+  const homeAppId =
+    !messageId && app?.status === "installed" && app.manifest.scopes?.includes("ui:write")
+      ? app.id
+      : null;
+  const homeSurface = home && home.appId === homeAppId ? home.surface : null;
   const canManage = app && appAccess(app, currentUserId, isAdmin).canManage;
   const visibleApps = apps
     .filter((candidate) => {
@@ -171,18 +177,16 @@ function UserAppsDialog({
     setCommandArguments({});
   }, [selected]);
   useEffect(() => {
-    if (!selected || app?.status !== "installed") {
-      setSurfaces([]);
-      return;
-    }
+    if (!homeAppId) return;
     let watchUntil = 0;
     const polling = visiblePoll(
       async (signal) => {
-        const rows = await client.get<Surface[]>(apiPath`/api/apps/${selected}/surfaces`, {
+        const rows = await client.get<Surface[]>(apiPath`/api/apps/${homeAppId}/surfaces`, {
           signal,
         });
-        if (!signal.aborted) setSurfaces(rows);
-        return rows.length > 0 || Date.now() < watchUntil;
+        const surface = rows.find((row) => row.kind === "home");
+        if (!signal.aborted) setHome(surface ? { appId: homeAppId, surface } : null);
+        return Boolean(surface) || Date.now() < watchUntil;
       },
       { interval: 2000, maxInterval: 30000 },
     );
@@ -194,16 +198,16 @@ function UserAppsDialog({
     return () => {
       window.removeEventListener(APP_SURFACES_CHANGED, changed);
       polling.dispose();
-      setSurfaces([]);
+      setHome(null);
     };
-  }, [client, selected, app?.status]);
-  async function run(fn: () => Promise<unknown>) {
+  }, [client, homeAppId]);
+  async function run(fn: () => Promise<unknown>, reload = true) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
       await fn();
-      setRevision((v) => v + 1);
+      if (reload) setRevision((v) => v + 1);
     } catch {
       setError(t("apps.actionError"));
     } finally {
@@ -244,18 +248,20 @@ function UserAppsDialog({
       });
   }
   async function invoke(kind: string, command?: string) {
-    await run(() =>
-      client.request(apiPath`/api/apps/${selected}/invoke`, {
-        method: "POST",
-        body: {
-          kind,
-          name: command,
-          values: kind === "command" ? { text: commandArguments[command ?? ""] ?? "" } : {},
-          message_id: kind === "shortcut" ? messageId : undefined,
-          channel_id: kind === "home" ? null : targetChannelId || null,
-          ...appClientContext(i18n.language),
-        },
-      }),
+    await run(
+      () =>
+        client.request(apiPath`/api/apps/${selected}/invoke`, {
+          method: "POST",
+          body: {
+            kind,
+            name: command,
+            values: kind === "command" ? { text: commandArguments[command ?? ""] ?? "" } : {},
+            message_id: kind === "shortcut" ? messageId : undefined,
+            channel_id: kind === "home" ? null : targetChannelId || null,
+            ...appClientContext(i18n.language),
+          },
+        }),
+      kind !== "home",
     );
     refreshAppSurfaces();
   }
@@ -543,28 +549,25 @@ function UserAppsDialog({
                         </Button>
                       ),
                     )}
-                  {app.status === "installed" ? (
+                  {homeAppId && app.manifest.events?.includes("home.opened") ? (
                     <Button variant="ghost" disabled={busy} onClick={() => void invoke("home")}>
                       {t("apps.openHome")}
                     </Button>
                   ) : null}
-                  {surfaces
-                    .filter((surface) => surface.kind === "home")
-                    .map((surface) => (
-                      <section
-                        key={surface.id}
-                        className="rounded-lg border p-3"
-                        aria-label={t(surface.kind === "modal" ? "apps.form" : "apps.home")}
-                      >
-                        <AppBlocks
-                          blocks={surface.document}
-                          appId={app.id}
-                          surfaceId={surface.id}
-                          channelId={surface.channel_id}
-                          submit={surface.kind === "modal"}
-                        />
-                      </section>
-                    ))}
+                  {homeSurface ? (
+                    <section
+                      key={homeSurface.id}
+                      className="rounded-lg border p-3"
+                      aria-label={t("apps.home")}
+                    >
+                      <AppBlocks
+                        blocks={homeSurface.document}
+                        appId={app.id}
+                        surfaceId={homeSurface.id}
+                        channelId={homeSurface.channel_id}
+                      />
+                    </section>
+                  ) : null}
                   <AppPermissions scopes={app.manifest.scopes} />
                 </Tabs.Panel>
                 {canManage ? (

@@ -100,6 +100,8 @@ export function StoryRouter({
         searchRoute,
         catchUpRoute,
         appRoute,
+        createRoute({ getParentRoute: () => rootRoute, path: "lime" }),
+        createRoute({ getParentRoute: () => rootRoute, path: "lime/$appId" }),
         consentRoute,
       ]),
       history: createMemoryHistory({ initialEntries: entriesKey.split("\n") }),

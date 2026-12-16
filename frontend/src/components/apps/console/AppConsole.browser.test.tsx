@@ -114,6 +114,7 @@ beforeEach(async () => {
   api.navigate.mockReset();
   api.get.mockReset().mockImplementation((path: string) => {
     if (path === "/api/apps/echo") return Promise.resolve(current);
+    if (path === "/api/lime/echo/versions") return Promise.resolve({ items: [] });
     if (path === "/api/apps/events") return Promise.resolve(catalog);
     if (path === "/api/apps/echo/collaborators")
       return Promise.resolve([
@@ -973,6 +974,7 @@ describe("App console", () => {
     );
     api.get.mockImplementation((path: string) => {
       if (path === "/api/apps/echo") return Promise.resolve(current);
+      if (path === "/api/lime/echo/versions") return Promise.resolve({ items: [] });
       if (path === "/api/apps/events") return Promise.resolve(catalog);
       if (path === "/api/apps/echo/records/audit")
         return Promise.resolve([entry("admin", "app.installed", 0)]);

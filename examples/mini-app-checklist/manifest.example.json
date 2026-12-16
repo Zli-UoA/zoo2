@@ -1,0 +1,5 @@
+{
+  "scopes": ["ui:write"],
+  "events": ["home.opened", "action.invoked"],
+  "transport": "websocket"
+}
