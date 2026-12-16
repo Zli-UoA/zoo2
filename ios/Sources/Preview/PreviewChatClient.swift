@@ -460,6 +460,9 @@ final class PreviewChatClient: ChatClient {
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
         if let members = memberOverrides[channelID] { return members }
+        // このプレビューで作った DM（自分だけのメモを含む）は、作成時のメンバーをそのまま返す。
+        let created = memberships.filter { $0.channel_id == channelID }
+        if !created.isEmpty, allChannels.contains(where: { $0.id == channelID && $0.is_dm }) { return created }
         let people = ProcessInfo.processInfo.arguments.contains("--uitesting-member-management")
             ? [currentUser, colleague] : try await people()
         return people.filter { !unjoinedPublicIDs.contains(channelID) || $0.id != currentUser.id }
