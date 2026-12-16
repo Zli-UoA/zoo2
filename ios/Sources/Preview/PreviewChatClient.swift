@@ -843,7 +843,7 @@ final class PreviewChatClient: ChatClient {
         memberOverrides[id] = try await members(channelID: id).filter { $0.user_id != userID }
     }
 
-    func threadDetails(id: String) async throws -> ThreadDetails {
+    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails {
         guard let root = allMessages.first(where: { $0.id == id }),
               let channel = allChannels.first(where: { $0.id == root.channel_id }) else { throw ZooError.rejected(404, "スレッドがありません。") }
         let membership = threadMemberships[id] ?? (ProcessInfo.processInfo.arguments.contains("--uitesting-thread-management") ? "none" : "joined")
@@ -860,7 +860,7 @@ final class PreviewChatClient: ChatClient {
         case .leave: threadMemberships[id] = "left"
         case .unarchive: reopenedThreads.insert(id)
         }
-        return try await threadDetails(id: id)
+        return try await threadDetails(id: id, participants: true)
     }
 
     func joinChannel(id: String) async throws {

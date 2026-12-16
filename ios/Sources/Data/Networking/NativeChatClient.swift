@@ -569,8 +569,9 @@ struct NativeChatClient: ChatClient {
         _ = try await api.data("api/channels/\(try segment(id))/users/\(try segment(userID))", method: "DELETE")
     }
 
-    func threadDetails(id: String) async throws -> ThreadDetails {
-        let response: Envelope<ThreadDetails> = try await api.get("api/threads/\(try segment(id))")
+    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails {
+        let bytes = try await api.data("api/threads/\(try segment(id))", query: participants ? [:] : ["participants": "none"])
+        let response = try JSONDecoder().decode(Envelope<ThreadDetails>.self, from: bytes)
         return response.data
     }
 

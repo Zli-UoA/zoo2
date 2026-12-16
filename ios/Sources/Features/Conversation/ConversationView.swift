@@ -19,11 +19,18 @@ struct ConversationView: View {
     @State private var showingThreadDetails = false
     @State private var overlayPresented = false
     @State private var threadStore: ThreadDetailsStore?
+    @State private var threadActionError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
         return nil
+    }
+
+    /// 開いているスレッドの返信数。チャンネルの親投稿や、無関係なスレッドの投稿では変わらない。
+    private var threadReplyCount: Int {
+        guard let parentID else { return 0 }
+        return store.messages.reduce(0) { $0 + ($1.parent_id == parentID ? 1 : 0) }
     }
 
     private var isVisible: Bool { workspace.path.last == route }
@@ -143,7 +150,11 @@ struct ConversationView: View {
                     if let threadStore, let headerAction = threadStore.headerAction {
                         Button(headerAction.title) {
                             composerFocused = false
-                            Task { await threadStore.change(headerAction.action) }
+                            Task {
+                                await threadStore.change(headerAction.action)
+                                // 再Openだけ成功して参加に失敗した場合も、状態を読み直したうえで理由を示す。
+                                if let message = threadStore.error { threadActionError = message }
+                            }
                         }
                         .disabled(threadStore.loading || threadStore.pending != nil)
                         .accessibilityIdentifier(headerAction.identifier)
@@ -189,13 +200,21 @@ struct ConversationView: View {
         }
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
         // 返信の送信で自動参加・再Openされるため、開いたとき・前面に戻ったとき・返信が増えたとき・詳細を閉じたときに読み直す。
-        .task(id: "\(scenePhase == .active)|\(store.messages.count)|\(showingThreadDetails)") {
+        // 対象スレッドの返信数・チャンネルへの参加状態が変わったときだけ読む（無関係な投稿では取得しない）。
+        .task(id: "\(scenePhase == .active)|\(threadReplyCount)|\(store.isPublicPreview)|\(showingThreadDetails)") {
             guard let parentID, scenePhase == .active, !showingThreadDetails else { return }
             if threadStore?.threadID != parentID {
-                threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace)
+                threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace,
+                                                 includesParticipants: false)
             }
             await threadStore?.load()
         }
+        .alert("スレッドを更新できませんでした", isPresented: Binding(
+            get: { threadActionError != nil },
+            set: { if !$0 { threadActionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { threadActionError = nil }
+        } message: { Text(threadActionError ?? "") }
         .sheet(isPresented: $showingThreadDetails) {
             if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
         }

@@ -55,8 +55,13 @@ final class ThreadDetailsStore {
     private(set) var pending: ThreadAction?
     private(set) var error: String?
     private var generation = UUID()
+    /// 取得中に読み直しを求められたら、完了後に 1 回だけ読み直す。
+    private var reloadRequested = false
+    /// 参加者一覧を付けるか。ヘッダーの操作は参加状態だけでよく、参加行に比例する読み取りを避ける。
+    let includesParticipants: Bool
 
-    init(threadID: String, conversation: ConversationStore, workspace: WorkspaceStore) {
+    init(threadID: String, conversation: ConversationStore, workspace: WorkspaceStore, includesParticipants: Bool = true) {
+        self.includesParticipants = includesParticipants
         self.threadID = threadID
         self.conversation = conversation
         self.workspace = workspace
@@ -73,13 +78,23 @@ final class ThreadDetailsStore {
     /// 参加状態が確定するまでは nil（未確定のまま再Openと参加を別々に押させない）。
     var headerAction: ThreadHeaderAction? {
         guard canParticipate, let details else { return nil }
-        if details.thread_archive_at != nil { return details.membership == "joined" ? .reopen : .reopenAndJoin }
+        if details.thread_archive_at != nil {
+            // 再Openには投稿権限が要る（管理者のみ投稿のチャンネルでは、作成者と管理者だけ）。
+            guard canReopen else { return nil }
+            return details.membership == "joined" ? .reopen : .reopenAndJoin
+        }
         return details.membership == "joined" ? nil : .join
+    }
+
+    /// 再Openして返信できる権限。`posting_policy` が `managers` のチャンネルは、管理できる人だけ。
+    var canReopen: Bool {
+        let channel = conversation.channel
+        return channel.posting_policy != "managers" || channel.canAdminister(by: workspace.user)
     }
 
     /// 返信欄の上に出す注記。アーカイブ済みのスレッドへ送ると、再Open（未参加なら参加も）する。
     var sendNotice: String? {
-        guard canParticipate, let details, details.thread_archive_at != nil else { return nil }
+        guard canParticipate, canReopen, let details, details.thread_archive_at != nil else { return nil }
         return details.membership == "joined" ? "送信すると再Openします。" : "送信すると再Openして参加します。"
     }
 
@@ -90,13 +105,21 @@ final class ThreadDetailsStore {
     }
 
     func load() async {
-        guard available, !loading, pending == nil, !Task.isCancelled else { return }
+        guard available, pending == nil else { return }
+        if loading { reloadRequested = true; return }
+        guard !Task.isCancelled else { return }
         let request = generation
         let access = conversation.accessGeneration
         loading = true
-        defer { if generation == request { loading = false } }
         error = nil
         await refreshDetails(request, access: access, failureMessage: "スレッドの参加状況を読み込めませんでした。")
+        if generation == request { loading = false }
+        // 取得中に求められた読み直しは、完了後に 1 回行う（取得中の更新を取りこぼさない）。
+        if reloadRequested {
+            reloadRequested = false
+            // 呼び出しのタスクがキャンセルされていても読み直せるよう、別のタスクで行う。
+            if generation == request { Task { await self.load() } }
+        }
     }
 
     func change(_ action: ThreadAction) async {
@@ -146,7 +169,7 @@ final class ThreadDetailsStore {
 
     private func refreshDetails(_ request: UUID, access: UUID, failureMessage: String) async {
         do {
-            let result = try await workspace.client.threadDetails(id: threadID)
+            let result = try await workspace.client.threadDetails(id: threadID, participants: includesParticipants)
             guard isCurrent(request, access: access) else { return }
             guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
             details = result
