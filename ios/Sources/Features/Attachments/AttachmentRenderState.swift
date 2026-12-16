@@ -54,7 +54,9 @@ final class AttachmentRenderState {
                     thumbnail = try await AttachmentThumbnail.image(data)
                 } else {
                     result = try await client.attachmentURL(id: attachment.id)
-                    if attachment.isVideo, let result {
+                    // 暗号化した添付の署名付き URL は暗号文（`encrypted.bin`）を指し、先頭フレームを作れない。
+                    // 再生時に復号して取得するので、ここでは取得しない。
+                    if attachment.isVideo, attachment.encryptedFileID == nil, let result {
                         // 先頭フレームを取得できなくても、再生ボタンは利用できるようにする。
                         thumbnail = try? await AttachmentVideoThumbnail.image(from: result)
                     }
