@@ -4619,14 +4619,14 @@ impl App {
                         });
                         return;
                     }
-                    let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+                    let reason = send_failure_notice(&target, &err);
                     let _ = tx.send(AppEvent::RestoreDraft {
                         channel_id,
                         target,
                         content,
                         edit_base,
                         command: None,
-                        reason: None,
+                        reason: Some(reason),
                     });
                 }
             }
@@ -4656,14 +4656,14 @@ async fn send_plain(
         Target::Edit(message_id) => api.edit_message(message_id, &content).await,
     };
     if let Err(err) = result {
-        let _ = tx.send(AppEvent::Notice(send_failure_notice(&target, &err)));
+        let reason = send_failure_notice(&target, &err);
         let _ = tx.send(AppEvent::RestoreDraft {
             channel_id,
             target,
             content,
             edit_base: None,
             command: None,
-            reason: None,
+            reason: Some(reason),
         });
     } else {
         let reopened = match target {
@@ -4688,12 +4688,11 @@ async fn send_plain(
 /// 参加（`J`）すれば送れることを伝える。投稿権限がないなど、ほかの失敗は原因をそのまま出す。
 fn send_failure_notice(target: &Target, err: &anyhow::Error) -> String {
     if matches!(target, Target::Reply(_)) && zoo2_client_core::http::is_channel_join_required(err) {
-        "スレッドに返信するには、先にチャンネルに参加してください（下書きは残しています）"
-            .to_string()
+        "スレッドに返信するには、先にチャンネルに参加してください".to_string()
     } else if matches!(target, Target::Reply(_))
         && zoo2_client_core::http::is_thread_join_required(err)
     {
-        "このスレッドに参加していません。Esc で入力を終え、J で参加してから返信してください（アーカイブ済みなら、先に u で再Openします。下書きは残しています）"
+        "このスレッドに参加していません。Esc で入力を終え、J で参加してから返信してください（アーカイブ済みなら、先に u で再Openします）"
             .to_string()
     } else {
         format!("送信に失敗しました: {err}")
