@@ -28,6 +28,23 @@ struct ThreadDetails: Decodable, Sendable {
     let participants: [ThreadParticipant]?
 }
 
+/// ヘッダーに出す 1 つの操作。送信しなくても、参加・再Open・再Openして参加ができる。
+enum ThreadHeaderAction: Equatable {
+    case join, reopen, reopenAndJoin
+
+    var title: String {
+        switch self {
+        case .join: "参加する"
+        case .reopen: "再Open"
+        case .reopenAndJoin: "再Openして参加"
+        }
+    }
+
+    /// `unarchive` は、参加していなければ続けて参加する（`ThreadDetailsStore.change`）。
+    var action: ThreadAction { self == .join ? .join : .unarchive }
+    var identifier: String { self == .join ? "join-thread-header" : "reopen-thread-header" }
+}
+
 @Observable @MainActor
 final class ThreadDetailsStore {
     let threadID: String
@@ -49,6 +66,21 @@ final class ThreadDetailsStore {
     var canParticipate: Bool {
         available && conversation.canCall && !workspace.user.is_deactivated &&
         details?.can_participate == true && details?.root_deleted == false
+    }
+
+    var isArchived: Bool { details?.thread_archive_at != nil }
+
+    /// 参加状態が確定するまでは nil（未確定のまま再Openと参加を別々に押させない）。
+    var headerAction: ThreadHeaderAction? {
+        guard canParticipate, let details else { return nil }
+        if details.thread_archive_at != nil { return details.membership == "joined" ? .reopen : .reopenAndJoin }
+        return details.membership == "joined" ? nil : .join
+    }
+
+    /// 返信欄の上に出す注記。アーカイブ済みのスレッドへ送ると、再Open（未参加なら参加も）する。
+    var sendNotice: String? {
+        guard canParticipate, let details, details.thread_archive_at != nil else { return nil }
+        return details.membership == "joined" ? "送信すると再Openします。" : "送信すると再Openして参加します。"
     }
 
     func stop() {

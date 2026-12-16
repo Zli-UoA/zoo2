@@ -18,6 +18,8 @@ struct ConversationView: View {
     @State private var navigationContentWidth: CGFloat?
     @State private var showingThreadDetails = false
     @State private var overlayPresented = false
+    @State private var threadStore: ThreadDetailsStore?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -138,6 +140,19 @@ struct ConversationView: View {
             }
             if let parentID {
                 ToolbarItem(placement: .topBarTrailing) {
+                    if let threadStore, let headerAction = threadStore.headerAction {
+                        Button(headerAction.title) {
+                            composerFocused = false
+                            Task { await threadStore.change(headerAction.action) }
+                        }
+                        .disabled(threadStore.loading || threadStore.pending != nil)
+                        .accessibilityIdentifier(headerAction.identifier)
+                    } else if threadStore?.isArchived == true {
+                        Text("アーカイブ済み").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("thread-archived-label")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu("スレッドの操作", systemImage: "ellipsis") {
                         Button("参加状況と参加者", systemImage: "person.2") {
                             composerFocused = false
@@ -164,10 +179,23 @@ struct ConversationView: View {
             VStack(spacing: 0) {
                 // アプリの一時の返信（あなただけに表示）。前面の会話（チャンネルとスレッド）に、同じチャンネル宛てのものを出す。
                 if isVisible { AppEphemeralView(channelID: store.channel.id, workspace: workspace) }
+                if let notice = threadStore?.sendNotice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 6)
+                        .accessibilityIdentifier("thread-send-notice")
+                }
                 ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
             }
         }
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        // 返信の送信で自動参加・再Openされるため、開いたとき・前面に戻ったとき・返信が増えたとき・詳細を閉じたときに読み直す。
+        .task(id: "\(scenePhase == .active)|\(store.messages.count)|\(showingThreadDetails)") {
+            guard let parentID, scenePhase == .active, !showingThreadDetails else { return }
+            if threadStore?.threadID != parentID {
+                threadStore = ThreadDetailsStore(threadID: parentID, conversation: store, workspace: workspace)
+            }
+            await threadStore?.load()
+        }
         .sheet(isPresented: $showingThreadDetails) {
             if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
         }
