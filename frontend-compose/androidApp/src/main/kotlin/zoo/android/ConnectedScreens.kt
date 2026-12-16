@@ -814,11 +814,7 @@ internal fun ConnectedScreens(
         if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
             section.channels.firstOrNull { it.id == channelId }?.title
         } ?: name else name
-    }.orEmpty().let { title ->
-        // 暗号化 DM は、見出しにも印を付ける（一覧の行と同じ。セルフ DM は一覧の名前に含まれる）。
-        val badge = session.t("e2ee.badge")
-        if (channel?.flag("is_dm") == true && encrypted && !title.endsWith(badge)) "$title · $badge" else title
-    }
+    }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -974,6 +970,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
+            lockedTitle = channel.flag("is_dm") && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
@@ -986,6 +983,7 @@ internal fun ConnectedScreens(
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+            lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
