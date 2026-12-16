@@ -16,6 +16,10 @@ BEGIN
  OR has_any_column_privilege(current_user,'messages','UPDATE')
  OR has_any_column_privilege(current_user,'app_credentials','SELECT')
  OR has_column_privilege(current_user,'apub_actors','blocked','UPDATE')
+ OR has_column_privilege(current_user,'channels','channel_name','SELECT')
+ OR has_column_privilege(current_user,'home_posts','content','SELECT')
+ OR has_column_privilege(current_user,'attachments','storage_key','SELECT')
+ OR has_any_column_privilege(current_user,'attachments','UPDATE')
  OR has_schema_privilege(current_user,'public','CREATE') THEN
    RAISE EXCEPTION 'federation role has excess privileges';
  END IF;

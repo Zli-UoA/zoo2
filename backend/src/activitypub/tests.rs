@@ -690,3 +690,70 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
     connection.await??;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires migrated PostgreSQL, CREATEROLE and ACTIVITYPUB_BASE_URL"]
+async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<()> {
+    let mut db = crate::db::init_db(&crate::config::database_url_from_env()).await?;
+    let mut tx = db.transaction().await?;
+    let role = format!("citadel_test_{}", uuid::Uuid::new_v4().simple());
+    toasty::sql::statement(format!("CREATE ROLE {role} NOLOGIN"))
+        .exec(&mut tx)
+        .await?;
+    let grants = include_str!("../../sql/federation-grants.sql")
+        .split_once("BEGIN;")
+        .unwrap()
+        .1
+        .trim_end()
+        .strip_suffix("COMMIT;")
+        .unwrap();
+    for grant in grants.split_terminator(';') {
+        toasty::sql::statement(grant.replace("zoo_federation_worker", &role))
+            .exec(&mut tx)
+            .await?;
+    }
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES('fed-test','fed-test','Test')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_nsfw) VALUES('fed-test','fed-test','fed-test',false,true)",
+        "INSERT INTO home_posts(id,user_id,content,channel_id,visibility,apub) VALUES('plain','fed-test','test','fed-test','public',true),('image','fed-test','test','fed-test','public',true)",
+        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key) VALUES('photo','image','fed-test','fed-test','photo.png',1,'image/png','unused')",
+    ] {
+        toasty::sql::statement(sql).exec(&mut tx).await?;
+    }
+    toasty::sql::statement(format!("SET LOCAL ROLE {role}"))
+        .exec(&mut tx)
+        .await?;
+    for kind in ["Create", "Update", "Delete"] {
+        for (id, media, expected) in [
+            ("plain", json!([]), None),
+            ("image", json!([]), Some("photo")),
+            (
+                "image",
+                json!([{"url":"/api/home/images/snapshot","media_type":"image/png"}]),
+                Some("snapshot"),
+            ),
+        ] {
+            let post = json!({"id":id,"user_id":"fed-test","channel_id":"fed-test","visibility":"public","content":"test","media":media});
+            let post = with_workspace_emojis(&mut tx, &post).await?;
+            assert_eq!(post["sensitive"], true);
+            let activity =
+                delivery_activity(&json!({"activity_id":"event","type":kind,"zoo_post":post}))?;
+            assert_eq!(activity["type"], kind);
+            let object = &activity["object"];
+            if kind == "Delete" {
+                assert_eq!(object["type"], "Tombstone");
+                assert!(object.get("attachment").is_none());
+            } else if let Some(image) = expected {
+                assert_eq!(
+                    object["attachment"][0]["url"],
+                    format!("{}/api/home/images/{image}", base_url()?)
+                );
+                assert_eq!(object["attachment"][0]["sensitive"], true);
+            } else {
+                assert!(object.get("attachment").is_none());
+            }
+        }
+    }
+    // Dropping the transaction removes fixtures, role and grants.
+    Ok(())
+}

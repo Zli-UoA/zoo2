@@ -13,6 +13,37 @@ WRITE = re.compile(
 )
 
 
+INCLUDE_SQL = re.compile(
+    r'\binclude_str\s*!\s*[(\[{]\s*(?:r#*)?"([^"]+\.sql)"', re.I
+)
+TABLE_DDL = re.compile(
+    r'^(CREATE|DROP|ALTER)\s+TABLE\s+(?:IF (?:NOT )?EXISTS\s+)?(?:public\.)?(\w+)'
+    r'(?:\s+RENAME\s+TO\s+(\w+))?', re.I | re.M
+)
+
+
+def schema_tables(schema):
+    tables = set()
+    for action, name, renamed in TABLE_DDL.findall(schema.lower()):
+        if action == "create":
+            tables.add(name)
+        elif action == "drop":
+            tables.discard(name)
+        elif renamed:
+            tables.remove(name)
+            tables.add(renamed)
+    return tables
+
+
+def writes(path):
+    # Resolve relative to the Rust source, including shared SQL for each caller.
+    source = path.read_text()
+    yield from WRITE.findall(source.lower())
+    for relative in INCLUDE_SQL.findall(source):
+        sql = path.parent / relative
+        yield from WRITE.findall(sql.read_text().lower())
+
+
 def source_domain(path):
     name = str(path.relative_to("src"))
     for domain, pattern in {
@@ -33,7 +64,7 @@ def violations(owners):
     counts = Counter()
     for path in Path("src").rglob("*.rs"):
         domain = source_domain(path)
-        for op, table in WRITE.findall(path.read_text().lower()):
+        for op, table in writes(path):
             if table in owners and owners[table] != domain:
                 counts[f"{path} {op.split()[0]} {table}"] += 1
     return counts
@@ -45,8 +76,7 @@ def check():
     ))
     packages = {p["name"]: p for p in metadata["packages"]}
     schema = Path("../infra/db/schema.sql").read_text()
-    tables = set(re.findall(r"^CREATE TABLE (\w+)", schema, re.M))
-    tables -= set(re.findall(r"^DROP TABLE (\w+)", schema, re.M))
+    tables = schema_tables(schema)
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]
@@ -60,7 +90,7 @@ def check():
                 sys.exit(f"{table}: multiple owners")
             owners[table] = domain
         for path in Path("domains", domain).rglob("*.rs"):
-            for _, table in WRITE.findall(path.read_text().lower()):
+            for _, table in writes(path):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:
                         sys.exit(f"{path}: cannot write {table}")

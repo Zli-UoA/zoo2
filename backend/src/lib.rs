@@ -33,7 +33,7 @@ pub mod roles;
 fn domain_dependencies_and_write_ownership() {
     let status = std::process::Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .arg("check_domains.py")
+        .args(["-B", "test_check_domains.py"])
         .status()
         .expect("python3 is required for domain ownership checks");
     assert!(status.success(), "domain ownership check failed");

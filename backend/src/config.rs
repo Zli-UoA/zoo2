@@ -704,6 +704,12 @@ impl Config {
         if self.phone_gateway.enabled() && self.sip_encryption_key.is_none() {
             return Err("SIP_ENCRYPTION_KEY is required with SIP_GATEWAY_URL".into());
         }
+        if self.environment == "production" && self.oidc.is_none() {
+            return Err(
+                "OIDC configuration (OIDC_ISSUER and OIDC_AUDIENCE) is required when ENVIRONMENT is 'production'".into(),
+            );
+        }
+
         self.s3.validate(&self.environment)?;
         if self.slack.import_max_zip_size == 0
             || self.slack.import_max_zip_size > DEFAULT_SLACK_IMPORT_MAX_ZIP_SIZE
@@ -713,13 +719,6 @@ impl Config {
             ));
         }
         self.slack.validate(&self.environment)?;
-
-        if self.environment == "production" && self.oidc.is_none() {
-            return Err(
-                    "OIDC configuration (OIDC_ISSUER and OIDC_AUDIENCE) is required when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-        }
 
         // WebRTC ICE サーバー設定の JSON 検証
         let parsed: serde_json::Value = serde_json::from_str(&self.webrtc_ice_servers_json)
@@ -959,7 +958,14 @@ mod tests {
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
-        assert!(prod_no_oidc.validate().is_err());
+        let mut missing = prod_no_oidc.clone();
+        missing.s3.endpoint = "http://localhost:9000".into();
+        assert!(
+            missing
+                .validate()
+                .unwrap_err()
+                .contains("OIDC configuration")
+        );
 
         // 開発環境なら OIDC 設定なしでも OK
         let dev_no_oidc = Config {
@@ -1036,7 +1042,7 @@ mod tests {
     #[test]
     fn test_production_validate_rejects_empty_oidc_values() {
         // compose が空文字を渡しても from_env と同じ組み立て結果になり、本番では起動できない。
-        let config = Config {
+        let mut config = Config {
             database_url: "test".to_string(),
             host: "127.0.0.1".to_string(),
             port: 8080,
@@ -1056,7 +1062,13 @@ mod tests {
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
-        assert!(config.validate().is_err());
+        config.s3.endpoint.clear();
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .contains("OIDC configuration")
+        );
     }
 
     #[test]

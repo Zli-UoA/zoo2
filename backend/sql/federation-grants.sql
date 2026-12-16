@@ -3,6 +3,11 @@
 BEGIN;
 GRANT USAGE ON SCHEMA public TO zoo_federation_worker;
 GRANT SELECT (id, user_name, display_name, avatar_url, is_bot) ON public.users TO zoo_federation_worker;
+-- routes::home_images::decorate checks channel sensitivity and resolves missing media.
+GRANT SELECT (id, is_nsfw, is_private, is_dm, deleted_at) ON public.channels TO zoo_federation_worker;
+GRANT SELECT (id, channel_id, deleted_at) ON public.home_posts TO zoo_federation_worker;
+GRANT SELECT (id, message_id, file_name, content_type, created_at, width, height, blurhash, is_sensitive)
+    ON public.attachments TO zoo_federation_worker;
 GRANT SELECT ON public.display_workspace_emojis, public.apub_profiles, public.apub_follows TO zoo_federation_worker;
 GRANT SELECT, DELETE, UPDATE (queued_at) ON public.apub_actor_updates TO zoo_federation_worker;
 GRANT SELECT, INSERT ON public.apub_keys TO zoo_federation_worker;
