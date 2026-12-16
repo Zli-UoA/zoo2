@@ -40,13 +40,19 @@
     },
   });
 
+  const maxMessageBytes = 400_000;
+  const encoder = new TextEncoder();
+
   function send(message) {
     const raw = JSON.stringify(message);
+    if (raw.length > maxMessageBytes || encoder.encode(raw).byteLength > maxMessageBytes) {
+      throw new Error("LIME_PAYLOAD_LIMIT");
+    }
     if (android) android.postMessage(raw);
     else return ios.postMessage(raw);
   }
-  function invoke(method, args = {}) {
-    if (pending.size >= 16) return Promise.reject(new Error("LIME_BUSY"));
+  async function invoke(method, args = {}) {
+    if (pending.size >= 16) throw new Error("LIME_BUSY");
     const id = ++sequence;
     if (ios) {
       return send({ type: "call", method, args, id, token }).then((raw) => JSON.parse(raw));
