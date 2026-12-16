@@ -441,9 +441,11 @@ describe("CallBar の映像", () => {
     mockCallState.roomMode = "sfu";
     mockCallState.participants = [{ ...bob, is_video_on: true }];
     renderCallBar();
-    const buttons = screen.getAllByRole("button", { name: "大人数の通話では映像を使えません" });
-    expect(buttons).toHaveLength(2);
-    for (const b of buttons) expect(b).toBeDisabled();
+    for (const name of ["カメラをオンにする", "画面を共有する"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("aria-description", "大人数の通話では映像を使えません");
+    }
     // SFU の部屋では映像を出さない
     expect(screen.queryByRole("region", { name: "映像" })).toBeNull();
   });

@@ -192,8 +192,16 @@ internal class AndroidPhoneHost(
     override fun valid(id: String) = matches(token, id)
     override fun answer(id: String) {
         if (!valid(id)) return
-        // The notification can open the Activity to request permission while the invite is ringing.
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        // Telecom may answer before we have microphone permission. Use the notification's
+        // activity path so MainActivity can request permission and recheck the call ID.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                callActivity(context, this, id, "ANSWER").send()
+            } catch (_: android.app.PendingIntent.CanceledException) {
+                showIncoming(id)
+            }
+            return
+        }
         controller.answer()
     }
     override fun end(id: String) { if (valid(id)) controller.hangup() }

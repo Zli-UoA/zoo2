@@ -1,3 +1,4 @@
+import AVFAudio
 import SwiftUI
 
 enum AppearancePreference: String {
@@ -168,6 +169,10 @@ private struct ProfileSettingsView: View {
                     Text("ダーク").tag(AppearancePreference.dark)
                 }
             }
+            if let workspace = session.workspace, workspace.calls.channel == nil,
+               workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                MicrophoneTestSection(workspace: workspace).id(workspace.user.id)
+            }
             Section("プッシュ通知") {
                 Text(session.notifications.status)
                 if session.notifications.enabled {
@@ -234,6 +239,63 @@ private struct ProfileSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: enabling) {
             if enabling { await session.notifications.enable(); enabling = false }
+        }
+    }
+}
+
+/// マイク入力のピークだけを表示し、録音や送信はしない。
+private struct MicrophoneTestSection: View {
+    let workspace: WorkspaceStore
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var testing = false
+    @State private var level: Float = 0
+    @State private var error: String?
+
+    var body: some View {
+        Section("通話") {
+            Button(testing ? "テストを終了" : "マイクをテスト") {
+                level = 0
+                error = nil
+                testing.toggle()
+            }
+            if testing { ProgressView("マイクの入力レベル", value: level, total: 1) }
+            if let error { Text(error).foregroundStyle(.secondary) }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { testing = false } }
+        .task(id: testing) {
+            guard testing else { return }
+            defer { if !Task.isCancelled { testing = false } }
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            guard !Task.isCancelled, workspace.calls.channel == nil else { return }
+            guard allowed else { error = "設定でマイクの使用を許可してください。"; return }
+            let session = AVAudioSession.sharedInstance()
+            let category = session.category, mode = session.mode, options = session.categoryOptions
+            let (values, levels) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let audio = NativeCallWaitingAudio(onLevel: { levels.yield($0) })
+            defer {
+                audio.stop()
+                levels.finish()
+                if workspace.calls.channel == nil && workspace.systemCalls?.isManagingCall != true {
+                    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                    try? session.setCategory(category, mode: mode, options: options)
+                }
+            }
+            do {
+                try session.setCategory(.playAndRecord, mode: .voiceChat)
+                try session.setActive(true)
+                try audio.start { levels.finish() }
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(30))
+                    levels.finish()
+                }
+                defer { timeout.cancel() }
+                for await value in values {
+                    level = value
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch {
+                if !Task.isCancelled { error = "マイクを使用できませんでした。端末の設定を確認してください。" }
+            }
         }
     }
 }

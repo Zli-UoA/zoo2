@@ -12,6 +12,7 @@ struct CallVideoTile: Identifiable {
     let name: String
     let kind: Kind
     var note: String?
+    var hidesPreview = false
 }
 
 @Observable @MainActor
@@ -53,6 +54,12 @@ final class CallStore {
     private(set) var speakerEnabled = false
     private(set) var changingMute = false
     private(set) var invitations: [CallInvitation] = []
+    private(set) var unsupportedInvitations: [CallInvitation] = []
+    @ObservationIgnored private var checks: [String: Task<Void, Never>] = [:]
+    private enum IncomingMode { case supported, unsupported, unavailable }
+    @ObservationIgnored private var checkedModes: [String: IncomingMode] = [:]
+    @ObservationIgnored private var pendingIncoming: [CallInvitation] = []
+
     private(set) var outgoingInvitations: [CallInvitation] = []
     private var submittedInvitations: [CallInvitation] = []
     private var invitationsSeenWhileSending: Set<String> = []
@@ -161,11 +168,10 @@ final class CallStore {
             $0.channel_id == id && $0.status == "pending" && (ZooDate.parse($0.expires_at) ?? .distantPast) > .now
         }
         withheldInvitations.removeAll { $0.channel_id == id }
-        invitations.append(contentsOf: restored.filter { $0.invitee_id == userID })
+        updateIncoming(pendingIncoming + restored.filter { $0.invitee_id == userID })
         outgoingInvitations.append(contentsOf: restored.filter {
             $0.inviter_id == userID && cancelledInvitationExpirations[$0.id] == nil
         })
-        onInvitationsChanged?(invitations)
     }
 
     func revokeChannel(_ id: String) {
@@ -173,7 +179,7 @@ final class CallStore {
         activeCallsGeneration = UUID()
         activeCallParticipantCounts[id] = nil
         if retryChannel?.id == id { retryChannel = nil }
-        invitations.removeAll { $0.channel_id == id }
+        updateIncoming(pendingIncoming.filter { $0.channel_id != id })
         outgoingInvitations.removeAll { $0.channel_id == id }
         submittedInvitations.removeAll { $0.channel_id == id }
         withheldInvitations.removeAll { $0.channel_id == id }
@@ -181,7 +187,6 @@ final class CallStore {
             finish()
             error = "この会話にアクセスできなくなったため、通話を終了しました。"
         }
-        onInvitationsChanged?(invitations)
     }
 
     func refreshActiveCalls() async {
@@ -381,6 +386,9 @@ final class CallStore {
 
     // MARK: - 映像（docs/calls.md「ビデオと画面共有」）
 
+    var qualityLimit: CallQualityLevel = .high {
+        didSet { media?.setQualityLimit(qualityLimit) }
+    }
     /// カメラのボタンを使えるか。mesh の部屋で、映像に対応した通話だけ。
     var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
 
@@ -402,7 +410,7 @@ final class CallStore {
         }
         if cameraOn, let track = media.localCamera {
             tiles.append(CallVideoTile(id: "own", track: track, name: "自分", kind: .own,
-                                       note: media.cameraTileQuality?.cameraNote))
+                                       note: media.cameraTileQuality?.cameraNote, hidesPreview: media.cameraTileQuality?.hidesPreview == true))
         }
         // 画面共有を先に、自分のカメラを最後に並べる。
         return tiles.filter { $0.kind == .screen } + tiles.filter { $0.kind == .camera } + tiles.filter { $0.kind == .own }
@@ -652,6 +660,7 @@ final class CallStore {
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
         lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
         cameraTask?.cancel(); cameraTask = nil
+        qualityLimit = .high
         roomMode = "mesh"; cameraOn = false; cameraFront = true; cameraSwitchFailed = false; changingCamera = false; cameraError = nil
         pendingVideoState = nil; sendingVideoState = false
         retryMuted = false; retrySpeaker = false
@@ -750,14 +759,61 @@ final class CallStore {
         if case ZooError.expiredSession = error { onExpiredSession?() }
     }
 
+    private func publishIncoming() {
+        invitations = pendingIncoming.filter { checkedModes[$0.id] == .supported }
+        unsupportedInvitations = pendingIncoming.filter { checkedModes[$0.id] == .unsupported }
+        if active { onInvitationsChanged?(invitations) }
+    }
+
+    private func updateIncoming(_ rows: [CallInvitation]) {
+        pendingIncoming = rows
+        let ids = Set(rows.map(\.id))
+        checkedModes = checkedModes.filter { ids.contains($0.key) }
+        for id in Array(checks.keys) where !ids.contains(id) {
+            checks.removeValue(forKey: id)?.cancel()
+        }
+        for row in rows where checks[row.id] == nil && checkedModes[row.id] == nil {
+            guard let checker = client as? any CallInvitationModeChecking else {
+                checkedModes[row.id] = .supported
+                continue
+            }
+            guard (ZooDate.parse(row.expires_at) ?? .distantPast) > .now else { continue }
+            checks[row.id] = Task { [weak self] in
+                let mode: IncomingMode
+                do {
+                    mode = try await checker.isSFURoom(channelID: row.channel_id) ? .unsupported : .supported
+                } catch ZooError.expiredSession {
+                    guard let self, active, !Task.isCancelled else { return }
+                    checks[row.id] = nil
+                    checkedModes[row.id] = .unavailable
+                    onExpiredSession?()
+                    return
+                } catch ZooError.rejected(let status, _) where status == 403 || status == 404 {
+                    mode = .unavailable
+                } catch {
+                    // 一時的に判定できない場合は着信を残し、接続時の応答で案内する。
+                    mode = .supported
+                }
+                guard let self, active, !Task.isCancelled else { return }
+                checks[row.id] = nil
+                checkedModes[row.id] = mode
+                publishIncoming()
+            }
+        }
+        publishIncoming()
+    }
+
     func runInvitations() async {
+        defer {
+            for check in checks.values { check.cancel() }
+            checks.removeAll()
+        }
         while active, !Task.isCancelled {
             do {
                 try await client.observeCallInvitations { [weak self] values in
                     guard let self, active, !Task.isCancelled else { return }
                     withheldInvitations = values.filter { revokedChannelIDs.contains($0.channel_id) }
-                    invitations = values.filter { $0.invitee_id == userID && $0.status == "pending" && !revokedChannelIDs.contains($0.channel_id) }
-                    onInvitationsChanged?(invitations)
+                    updateIncoming(values.filter { $0.invitee_id == userID && $0.status == "pending" && !revokedChannelIDs.contains($0.channel_id) })
                     cancelledInvitationExpirations = cancelledInvitationExpirations.filter { $0.value > .now }
                     outgoingInvitations = values.filter {
                         $0.inviter_id == userID && $0.status == "pending" && cancelledInvitationExpirations[$0.id] == nil
@@ -769,7 +825,7 @@ final class CallStore {
                 }
             } catch {
                 guard active, !Task.isCancelled else { return }
-                invitations = []
+                updateIncoming([])
                 withheldInvitations = []
                 outgoingInvitations.removeAll { (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
@@ -785,7 +841,7 @@ final class CallStore {
             do {
                 try await client.answerCallInvitation(id: invitation.id, accept: false)
                 guard active, !Task.isCancelled else { return }
-                invitations.removeAll { $0.id == invitation.id }
+                updateIncoming(pendingIncoming.filter { $0.id != invitation.id })
                 withheldInvitations.removeAll { $0.id == invitation.id }
                 return
             } catch {
@@ -880,7 +936,7 @@ final class CallStore {
 
     func shutdown() {
         recovery?.cancel()
-        active = false; finish(); invitations = []; outgoingInvitations = []; cancelledInvitationExpirations = [:]
+        active = false; finish(); updateIncoming([]); outgoingInvitations = []; cancelledInvitationExpirations = [:]
         withheldInvitations = []
         activeCallParticipantCounts = [:]
         error = nil; showingCall = false

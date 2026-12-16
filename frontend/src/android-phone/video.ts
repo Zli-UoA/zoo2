@@ -9,6 +9,7 @@ import { callStatsCache, type StatsSnapshot } from "../lib/call/stats-cache";
 import type { AudioCallMedia } from "../lib/call/audio-media";
 import {
   planEncoding,
+  lowerLevel,
   UplinkBudget,
   LinkQuality,
   type BudgetReading,
@@ -109,6 +110,13 @@ export class AndroidVideo {
   private lastCount = -1;
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight = false;
+  private modeLimit: QualityLevel = "high";
+
+  async setQuality(mode: "auto" | "save" | "voice") {
+    this.modeLimit = mode === "voice" ? "low" : mode === "save" ? "medium" : "high";
+    if (this.camera) await this.media.refreshVideoEncodings();
+  }
+
   private sendLevel: TileQuality | null = null;
   private stage: HTMLDivElement | null = null;
   private tiles = new Map<string, Tile>();
@@ -239,7 +247,7 @@ export class AndroidVideo {
 
   private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
-    const level = this.qualityOf(id)?.sendLevel ?? "high";
+    const level = lowerLevel(this.qualityOf(id)?.sendLevel ?? "high", this.modeLimit);
     const count = this.encodingPeerCount();
     // 予算があれば、上限に予算の割合を掛けた中で、段階の中の細かい刻みを選ぶ（Web と同じ）
     const plan = planEncoding(slot, level, count, this.cpuLimited, {
@@ -479,7 +487,7 @@ export class AndroidVideo {
           ? this.labels.qualityMedium
           : this.sendLevel === "low"
             ? this.labels.qualityLow
-            : this.sendLevel === "paused"
+            : this.sendLevel === "paused" || this.sendLevel === "pausedAll"
               ? this.labels.qualityPaused
               : this.sendLevel === "audio"
                 ? this.labels.qualityAudioOnly

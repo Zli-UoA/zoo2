@@ -159,3 +159,33 @@ describe("summarizeOutboundVideo", () => {
     expect(formatVideoSize(v[1])).toBe("-");
   });
 });
+
+it("経路の切替後は古い nominated ペアより selected を優先し、送信ロスを別に集計する", () => {
+  const items = [
+    {
+      type: "candidate-pair",
+      id: "now",
+      selected: true,
+      currentRoundTripTime: 0.03,
+      localCandidateId: "l",
+    },
+    {
+      type: "candidate-pair",
+      id: "old",
+      nominated: true,
+      state: "succeeded",
+      currentRoundTripTime: 0.65,
+      localCandidateId: "r",
+    },
+    { type: "local-candidate", id: "l", candidateType: "host" },
+    { type: "local-candidate", id: "r", candidateType: "relay" },
+    { type: "remote-inbound-rtp", kind: "audio", fractionLost: 0.04 },
+  ];
+  for (const report of [items, [...items].reverse()])
+    expect(summarizeStats(report, 0)).toMatchObject({
+      rttMs: 30,
+      candidateType: "host",
+      outboundLossRatio: 0.04,
+      lossRatio: null,
+    });
+});

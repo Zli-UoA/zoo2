@@ -280,7 +280,7 @@ class TelecomIntegrationTest {
         }
     }
 
-    @Test fun headsetAnswerWithoutMicrophoneLeavesTheNotificationAvailableForAnswering() = runTest {
+    @Test fun headsetAnswerWithoutMicrophoneOpensPermissionFlowAndKeepsNotification() = runTest {
         Fixture(backgroundScope).use {
             it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
             runCurrent()
@@ -294,7 +294,11 @@ class TelecomIntegrationTest {
             val answer = it.notifications.activeNotifications.single().notification.actions.single { action ->
                 shadowOf(action.actionIntent).savedIntent.action == "zoo.phone.ANSWER"
             }
-            assertTrue(it.host.open(shadowOf(answer.actionIntent).savedIntent))
+            val permissionIntent = requireNotNull(it.shadow.nextStartedActivity)
+            assertTrue(permissionIntent.filterEquals(shadowOf(answer.actionIntent).savedIntent))
+            assertEquals(it.host.token, permissionIntent.getStringExtra(PHONE_SESSION))
+            assertEquals(it.host.controller.call?.id, permissionIntent.getStringExtra(PHONE_CALL))
+            assertTrue(it.host.open(permissionIntent))
             runCurrent()
             assertNotNull(it.shadow.nextStartedService)
         }
