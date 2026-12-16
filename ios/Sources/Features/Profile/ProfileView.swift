@@ -79,7 +79,7 @@ struct ProfileView: View {
                 .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
         .fullScreenCover(isPresented: $showZap) {
-            if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, channels: workspace.channels) }
+            if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }
         .task { await load() }
         .refreshable { await load() }

@@ -41,7 +41,7 @@ struct WorkspaceView: View {
         }
         .fullScreenCover(item: $zapLink) { link in
             if let client = workspace.client as? NativeChatClient {
-                ZapCatalogView(api: client.api, user: workspace.user, link: link, channels: workspace.channels)
+                ZapCatalogView(api: client.api, user: workspace.user, link: link, workspace: workspace)
             }
         }
         // 相手から検証の要求が届いたら、ほかのシートを開いていなければ、検証の画面を出す。

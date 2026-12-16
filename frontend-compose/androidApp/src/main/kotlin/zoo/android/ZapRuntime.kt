@@ -325,7 +325,6 @@ internal fun ZapRuntime(
                 loading = null
                 JsonNull
             }
-            "stopPullDownRefresh" -> JsonNull
             "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo" -> {
                 val stored = if (preview) previewStorage else preferences.getString(storageKey, "{}") ?: "{}"
                 val entries = (Json.parseToJsonElement(stored) as JsonObject).toMutableMap()

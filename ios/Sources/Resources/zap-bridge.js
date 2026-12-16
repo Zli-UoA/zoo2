@@ -101,7 +101,7 @@
   for (const method of [
     "authorize", "getSetting", "setStorage", "getStorage", "removeStorage", "clearStorage",
     "getStorageInfo", "showModal", "showActionSheet", "showToast", "showLoading", "hideLoading",
-    "stopPullDownRefresh", "setNavigationBarTitle", "setNavigationBarColor", "request", "uploadFile",
+    "setNavigationBarTitle", "setNavigationBarColor", "request", "uploadFile",
     "downloadFile", "connectSocket", "login", "getUserProfile", "share", "notify", "requestPayment",
     "setClipboardData", "getClipboardData", "chooseImage", "previewImage", "scanCode", "vibrateShort",
     "getLocation",

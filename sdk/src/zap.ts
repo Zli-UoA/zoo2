@@ -29,7 +29,6 @@ export interface ZapEvents {
   appearance: ZapAppearance;
   show: ZapRoute;
   hide: ZapRoute;
-  pullDownRefresh: Record<string, never>;
 }
 
 export interface ZapBridge {
@@ -45,7 +44,6 @@ export interface ZapBridge {
   showActionSheet(options: { items: string[] }): Promise<{ tapIndex: number }>;
   showLoading(options: { title: string }): Promise<void>;
   hideLoading(): Promise<void>;
-  stopPullDownRefresh(): Promise<void>;
   setNavigationBarTitle(options: { title: string }): Promise<void>;
   setNavigationBarColor(options: { color: string }): Promise<void>;
   /** Storage keys may contain at most 96 UTF-16 code units. Longer keys are rejected. */

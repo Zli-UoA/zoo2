@@ -34,7 +34,7 @@ struct ZapLink: Identifiable {
         } else {
             url = incoming
         }
-        guard url.scheme == "https", url.host == server.host, url.port == server.port,
+        guard url.scheme == "https", url.host == server.host, (url.port ?? 443) == (server.port ?? 443),
               url.user == nil, url.password == nil, url.pathComponents.count == 3,
               url.pathComponents[1] == "zap", let id = UUID(uuidString: url.pathComponents[2])
         else { return nil }
@@ -51,7 +51,7 @@ struct ZapCatalogView: View {
     let api: APIClient
     let user: Person
     var link: ZapLink?
-    var channels: [Channel] = []
+    let workspace: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
     @State private var apps: [ZapApp] = []
     @State private var next: String?
@@ -67,15 +67,15 @@ struct ZapCatalogView: View {
     var body: some View {
         NavigationStack {
             if let link {
-                ZapLaunchView(api: api, user: user, id: link.id, preview: link.preview, page: link.page, channels: channels, close: { dismiss() })
+                ZapLaunchView(api: api, user: user, id: link.id, preview: link.preview, page: link.page, workspace: workspace, close: { dismiss() })
             } else {
                 List {
                     if failed { Button("再試行") { Task { await load(after: next) } } }
                     else if !loaded { ProgressView("読み込み中…") }
-                    else if apps.isEmpty { Text("利用できるミニアプリはありません。") }
+                    else if apps.isEmpty && next == nil { Text("利用できるミニアプリはありません。") }
                     ForEach(apps) { app in
                         NavigationLink {
-                            ZapLaunchView(api: api, user: user, id: app.id, channels: channels, close: { dismiss() })
+                            ZapLaunchView(api: api, user: user, id: app.id, workspace: workspace, close: { dismiss() })
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(app.name)
@@ -121,7 +121,7 @@ private struct ZapLaunchView: View {
     let id: UUID
     var preview: UUID?
     var page: String?
-    let channels: [Channel]
+    let workspace: WorkspaceStore
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -168,6 +168,18 @@ private struct ZapLaunchView: View {
                                 Image(uiImage: image).resizable().scaledToFit().padding()
                                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { runtime.image = nil } } }
                             }
+                        }
+                    }
+                    .sheet(isPresented: Binding(get: { runtime.choosingChannel }, set: { runtime.choosingChannel = $0 }),
+                           onDismiss: { runtime.finishChannelSelection() }) {
+                        ZapChannelPicker(workspace: workspace) { channel in
+                            runtime.selectChannel(channel)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let toast = runtime.toast {
+                            Text(toast).padding().background(.regularMaterial, in: Capsule()).padding()
+                                .allowsHitTesting(false)
                         }
                     }
                     .onDisappear { runtime.shutdown() }
@@ -239,12 +251,45 @@ private struct ZapLaunchView: View {
                 data = try await api.data(app.path + "/run", method: "POST", body: ["version": .string(version)])
             }
             let bundle = try JSONDecoder().decode(ZapBundleResponse.self, from: data).package
-            let host = try ZapHost(api: api, app: app, user: user, bundle: bundle, channels: channels, preview: preview != nil)
+            let host = try ZapHost(api: api, app: app, user: user, bundle: bundle, workspace: workspace, preview: preview != nil)
             try await host.prepare(dark: colorScheme == .dark, page: page)
             try Task.checkCancellation()
             runtime = host
         } catch is CancellationError {
         } catch { failed = true }
+    }
+}
+
+private struct ZapChannelPicker: View {
+    let workspace: WorkspaceStore
+    let selection: (Channel?) -> Void
+    @State private var search = ""
+
+    private var destinations: [Channel] {
+        workspace.channels.filter { channel in
+            !channel.is_dm && workspace.canForward(to: channel) &&
+            (search.isEmpty || workspace.name(for: channel).localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(destinations) { channel in
+                Button { selection(channel) } label: {
+                    Label(workspace.name(for: channel), systemImage: channel.symbol)
+                }
+            }
+            .overlay {
+                if destinations.isEmpty {
+                    Text(search.isEmpty ? "投稿できるチャンネルがありません" : "一致するチャンネルがありません")
+                }
+            }
+            .navigationTitle("投稿先")
+            .searchable(text: $search, prompt: "チャンネルを検索")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { selection(nil) } }
+            }
+        }
     }
 }
 
@@ -418,10 +463,15 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var dark = false
     private var inFlight = 0
     private var previousNotice: Date?
-    private let channels: [Channel]
+    private let workspace: WorkspaceStore
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var active = true
     private var photoResult: CheckedContinuation<Data?, Never>?
+    private var channelResult: CheckedContinuation<Channel?, Never>?
+    private var selectedChannel: Channel?
+    var choosingChannel = false
+    private(set) var toast: String?
+    private var toastRemoval: Task<Void, Never>?
     var pickingPhoto = false
     var image: UIImage?
     var loading: String?
@@ -433,13 +483,13 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var prompt: Prompt?
     private(set) var title: String
 
-    init(api: APIClient, app: ZapApp, user: Person, bundle: ZapBundle, channels: [Channel], preview: Bool) throws {
+    init(api: APIClient, app: ZapApp, user: Person, bundle: ZapBundle, workspace: WorkspaceStore, preview: Bool) throws {
         self.api = api
         self.app = app
         self.user = user
         self.bundle = bundle
         self.preview = preview
-        self.channels = channels.filter { !$0.is_dm && $0.encrypted != true && $0.archive_at == nil && $0.deleted_at == nil }
+        self.workspace = workspace
         self.title = app.name
         let origin = URL(string: "zap-app://\(UUID().uuidString.lowercased())")!
         assets = ZapAssetHandler(origin: origin, files: try bundle.verifiedFiles())
@@ -552,8 +602,12 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         do {
             try await check("runtime")
             return true
-        } catch {
+        } catch ZooError.rejected(let status, _) {
+            return status != 401 && status != 403 && status != 404 && status != 409
+        } catch ZooError.expiredSession {
             return false
+        } catch {
+            return true
         }
     }
 
@@ -563,10 +617,12 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ = try await api.data(app.path + "/run", method: "POST", body: [
             "version": .string(app.version.uuidString.lowercased()), "check": .string(permission),
         ])
+        guard active else { throw ZapError("ZAP_CANCELLED") }
+        try Task.checkCancellation()
     }
 
     private func choose(_ title: String, _ message: String, _ choices: [String]) async -> Int {
-        guard active, prompt == nil else { return -1 }
+        guard active, prompt == nil, channelResult == nil else { return -1 }
         return await withCheckedContinuation { continuation in
             prompt = Prompt(title: title, message: message, choices: choices, continuation: continuation)
         }
@@ -582,8 +638,24 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard await choose(app.name, message, ["許可する"]) == 0 else { throw ZapError("ZAP_CANCELLED") }
     }
 
+    func selectChannel(_ channel: Channel?) {
+        selectedChannel = channel
+        choosingChannel = false
+    }
+
+    func finishChannelSelection() {
+        let result = channelResult
+        let channel = selectedChannel
+        channelResult = nil
+        selectedChannel = nil
+        result?.resume(returning: channel)
+    }
+
     func shutdown() {
         active = false
+        selectChannel(nil)
+        finishChannelSelection()
+        toastRemoval?.cancel()
         completePrompt(-1)
         cancelPhoto()
         location.cancel()
@@ -606,6 +678,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func readPhoto() async throws -> Data {
         try await confirm(zapScopeLabel("media"))
+        try await check("media")
         guard photoResult == nil else { throw ZapError("ZAP_BUSY") }
         let data: Data? = await withCheckedContinuation { result in
             photoResult = result
@@ -642,6 +715,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             try await check(scope)
             let detail = scope == "network" ? "\n" + (bundle.manifest.origins ?? []).joined(separator: "\n") : ""
             try await confirm(zapScopeLabel(scope) + detail)
+            try await check(scope)
             grants.insert(scope)
             return .bool(true)
         case "getSetting":
@@ -664,18 +738,23 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard case .array(let items) = args["items"] else { throw ZapError("ZAP_INVALID_ARGUMENT") }
             let labels = items.prefix(8).compactMap { if case .string(let text) = $0 { String(text.prefix(80)) } else { nil } }
             return .object(["tapIndex": .number(Double(await choose(app.name, "", labels)))])
-        case "showToast", "notify":
-            if method == "notify" {
-                if let previousNotice, Date().timeIntervalSince(previousNotice) < 10 { throw ZapError("ZAP_BUSY") }
-                previousNotice = Date()
+        case "showToast":
+            toastRemoval?.cancel()
+            toast = string("title", limit: 160)
+            toastRemoval = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                self?.toast = nil
             }
+        case "notify":
+            guard prompt == nil, channelResult == nil else { throw ZapError("ZAP_BUSY") }
+            if let previousNotice, Date().timeIntervalSince(previousNotice) < 10 { throw ZapError("ZAP_BUSY") }
+            previousNotice = Date()
             _ = await choose(app.name, string("title", limit: 160), ["OK"])
         case "showLoading":
             loading = string("title", limit: 120)
         case "hideLoading":
             loading = nil
-        case "stopPullDownRefresh":
-            break
         case "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo":
             let key: String
             if case .string(let value) = args["key"] {
@@ -743,7 +822,14 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "share":
             let server = try ConnectionSettings.secureURL(api.settings.server)
             var url = URLComponents(url: server.appending(path: "zap/\(app.id.uuidString.lowercased())"), resolvingAgainstBaseURL: false)!
-            let page = string("url")
+            let page: String
+            if let argument = args["url"] {
+                guard case .string(let value) = argument, value.utf8.count <= 2048
+                else { throw ZapError("ZAP_INVALID_ARGUMENT") }
+                page = value
+            } else {
+                page = ""
+            }
             if !page.isEmpty {
                 guard let target = URL(string: page, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL,
                       assets.path(target)?.hasSuffix(".html") == true else { throw ZapError("ZAP_INVALID_ROUTE") }
@@ -768,20 +854,28 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 return .object(["url": .string(href), "qr": .array(qr)])
             case "timeline":
                 let content = string("text", limit: 500) + "\n" + href
+                guard content.unicodeScalars.count <= 1000, !content.contains("\0")
+                else { throw ZapError("ZAP_INVALID_ARGUMENT") }
                 try await confirm("Zoo のタイムラインに投稿\n\n" + content)
                 try await check("share")
                 _ = try await api.data("/api/home", method: "POST", body: [
                     "visibility": .string("local"), "apub": .bool(false), "content": .string(content),
                 ])
             case "channel":
-                let options = Array(channels.prefix(24))
-                let index = await choose(app.name, "投稿先のチャンネルを選択", options.map(\.channel_name))
-                guard options.indices.contains(index) else { throw ZapError("ZAP_CANCELLED") }
+                guard active, prompt == nil, channelResult == nil else { throw ZapError("ZAP_BUSY") }
+                let destination: Channel? = await withCheckedContinuation { result in
+                    channelResult = result
+                    choosingChannel = true
+                }
+                guard let destination else { throw ZapError("ZAP_CANCELLED") }
                 let content = string("text", limit: 280) + "\n" + href
-                try await confirm(options[index].channel_name + "\n" + content)
+                try await confirm(workspace.name(for: destination) + "\n" + content)
                 try await check("share")
+                guard let current = workspace.channels.first(where: { $0.id == destination.id }),
+                      !current.is_dm, workspace.canForward(to: current)
+                else { throw ZapError("ZAP_PERMISSION_DENIED") }
                 _ = try await api.data("/api/messages", method: "POST", body: [
-                    "id": .string(UUID().uuidString.lowercased()), "channel_id": .string(options[index].id),
+                    "id": .string(UUID().uuidString.lowercased()), "channel_id": .string(current.id),
                     "content": .string(content),
                 ])
             case "", "link":
