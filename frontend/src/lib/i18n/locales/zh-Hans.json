@@ -980,6 +980,11 @@
     }
   },
   "dms": {
+    "selfName": "{{name}}（自己）",
+    "selfNotes": "自己（备忘）",
+    "selfOpenError": "无法打开与自己的私信，请重试。",
+    "selfOnlyHelp": "这是仅自己可见的备忘私信，不能与其他人组合。要选择其他人，请先取消选择自己。",
+    "selfNotesHint": "只有你自己能看到的私信",
     "title": "私信",
     "createTitle": "新建私信",
     "createDescription": "选择用户开始对话。选一位是一对一，选多位是群组。",

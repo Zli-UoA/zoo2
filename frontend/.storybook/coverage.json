@@ -269,6 +269,7 @@
       "states": [
         "Default",
         "Selected",
+        "SelfNotes",
         "SearchEmpty",
         "Empty",
         "Mobile",
@@ -301,6 +302,9 @@
         "UsersError",
         "Unread",
         "Group",
+        "SelfNotes",
+        "SelfNotesWithoutDms",
+        "SelfDmCreated",
         "PinFromMenu",
         "UserAvatar"
       ]
