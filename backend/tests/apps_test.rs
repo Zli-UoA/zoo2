@@ -6452,6 +6452,33 @@ async fn lime_separates_preview_publication_and_version_consent() -> anyhow::Res
         let (status, result) = req(&app, method, &format!("{public}/{path}"), &reader, body).await;
         assert_eq!(status, expected, "{method} {path}: {result}");
     }
+    // The approved origin is checked first. A malformed body then fails before
+    // dialing the origin, proving WebP passed the same media type check as PNG.
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/consent"),
+        &reader,
+        json!({"version":candidate}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/request"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "https://example.org/upload",
+            "method": "POST",
+            "content_type": "image/webp",
+            "body": "not base64"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "Invalid request body or size");
     assert_eq!(
         req(
             &app,
