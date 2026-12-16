@@ -298,7 +298,7 @@ export function ThreadPane({
   const headerAction: { kind: HeaderActionKind; label: string; onClick: () => void } | null =
     !readOnly && isMember
       ? isArchived
-        ? !postingForbidden
+        ? !postingForbidden && membership !== undefined
           ? isNotJoined && joinThread
             ? {
                 kind: "reopenAndJoin",
@@ -341,15 +341,20 @@ export function ThreadPane({
             : t("threads.joinedAnnouncement"),
       );
       // 押したボタンが消滅するため、狭幅ダイアログのフォーカストラップが崩れないよう隣接コントロールへ移す。
-      const nextFocus = participantsButtonRef.current ?? closeButtonRef.current ?? paneRef.current;
-      nextFocus?.focus();
+      // すでに別の要素（返信欄など）へ移っているときは、入力を妨げないよう動かさない。
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        const nextFocus =
+          participantsButtonRef.current ?? closeButtonRef.current ?? paneRef.current;
+        nextFocus?.focus();
+      }
     } else if (clicked === "reopen" && headerActionKind !== "reopen") {
       lastHeaderActionRef.current = null;
       setHeaderAnnouncement(t("threads.reopenedAnnouncement"));
     }
   }, [headerActionKind, membershipError, t]);
   const archivedSendNotice =
-    !readOnly && isMember && isArchived && !postingForbidden
+    !readOnly && isMember && isArchived && !postingForbidden && membership !== undefined
       ? isNotJoined
         ? t("threads.reopenAndJoinOnSend")
         : t("threads.reopenOnSend")

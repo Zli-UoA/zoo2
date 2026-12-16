@@ -1550,7 +1550,11 @@ export function MessagePane({
               isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
-              key={threadPaneRoot.id}
+              key={
+                legacyThreadTarget?.root === threadPaneRoot.id
+                  ? legacyThreadTarget.target
+                  : threadPaneRoot.id
+              }
               readOnly={readOnly || !threadRoot}
               rootDeleted={!threadRoot}
               isArchived={threadIsArchived}
