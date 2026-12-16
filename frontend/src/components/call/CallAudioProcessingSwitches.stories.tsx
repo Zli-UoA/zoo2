@@ -106,3 +106,11 @@ export const AllOff: Story = {
     await expect(screen.queryByText(/AI ノイズ除去を使えません/)).not.toBeInTheDocument();
   }),
 };
+
+export const Retry: Story = {
+  args: { variant: "panel", retry: fn() },
+  play: playForImplementation(async ({ args }) => {
+    await userEvent.click(screen.getByRole("button", { name: "もう一度反映する" }));
+    await expect(args.retry).toHaveBeenCalled();
+  }),
+};
