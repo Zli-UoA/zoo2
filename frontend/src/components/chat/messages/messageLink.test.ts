@@ -163,9 +163,10 @@ describe("parseChannelLink", () => {
       channelId: "c1",
       search: { notes: "active", note: "n1" },
     });
+    // 削除済みノートの一覧は廃止した。以前のリンクはノート一覧を開く。
     expect(parseChannelLink(`${origin}/channels/c1?notes=deleted&note=n2`, origin)).toEqual({
       channelId: "c1",
-      search: { notes: "deleted", note: "n2" },
+      search: { notes: "active" },
     });
     expect(parseChannelLink(`${origin}/channels/c1?note=n1`, origin)).toEqual({
       channelId: "c1",

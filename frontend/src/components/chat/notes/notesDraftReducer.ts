@@ -66,16 +66,6 @@ export type NotesDraftState =
       readonly submitting: boolean;
       readonly requestId: number | null;
       readonly error: NotesDraftError | null;
-    }
-  | {
-      readonly kind: "restoring";
-      readonly noteId: string;
-      readonly requestId: number;
-    }
-  | {
-      readonly kind: "restoreError";
-      readonly noteId: string;
-      readonly error: NotesDraftError;
     };
 
 export type NotesDraftAction =
@@ -99,10 +89,7 @@ export type NotesDraftAction =
   | { type: "OPEN_DELETE_CONFIRM"; noteId: string; version: number; title: string }
   | { type: "SUBMIT_DELETE"; requestId: number }
   | { type: "DELETE_SUCCEEDED"; requestId: number }
-  | { type: "DELETE_FAILED"; requestId: number; error: NotesDraftError }
-  | { type: "START_RESTORE"; noteId: string; requestId: number }
-  | { type: "RESTORE_SUCCEEDED"; requestId: number }
-  | { type: "RESTORE_FAILED"; requestId: number; error: NotesDraftError };
+  | { type: "DELETE_FAILED"; requestId: number; error: NotesDraftError };
 
 export const INITIAL_NOTES_DRAFT_STATE: NotesDraftState = { kind: "idle" };
 
@@ -127,11 +114,7 @@ export function isNotesDraftDirty(state: NotesDraftState): boolean {
 }
 
 export function isNotesDraftSaving(state: NotesDraftState): boolean {
-  return (
-    state.kind === "saving" ||
-    (state.kind === "deleteConfirm" && state.submitting) ||
-    state.kind === "restoring"
-  );
+  return state.kind === "saving" || (state.kind === "deleteConfirm" && state.submitting);
 }
 
 export function canSubmitConflictOverwrite(state: NotesDraftState): state is ConflictReadyState {
@@ -372,17 +355,6 @@ export function notesDraftReducer(
         return state;
       }
       return { ...state, submitting: false, requestId: null, error: action.error };
-
-    case "START_RESTORE":
-      return { kind: "restoring", noteId: action.noteId, requestId: action.requestId };
-
-    case "RESTORE_SUCCEEDED":
-      if (state.kind !== "restoring" || state.requestId !== action.requestId) return state;
-      return { kind: "idle" };
-
-    case "RESTORE_FAILED":
-      if (state.kind !== "restoring" || state.requestId !== action.requestId) return state;
-      return { kind: "restoreError", noteId: state.noteId, error: action.error };
 
     case "CANCEL":
     case "RESET":

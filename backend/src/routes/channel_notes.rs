@@ -30,15 +30,11 @@ pub struct NoteResponse {
     pub created_user_id: String,
     pub created_at: String,
     pub updated_at: String,
-    /// 削除済み一覧でのみ設定する。次ページのカーソルにも使う。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deleted_at: Option<String>,
 }
 
 impl From<ChannelNote> for NoteResponse {
     fn from(note: ChannelNote) -> Self {
         Self {
-            deleted_at: None,
             id: note.id,
             channel_id: note.channel_id,
             title: note.title,
@@ -54,7 +50,7 @@ impl From<ChannelNote> for NoteResponse {
 
 /// 有効ノート一覧の項目。本文は含まず、取得 API (`GET /notes/{id}`) で別途読む。
 /// `order_token` はチャンネルの有効ノート全体の `(position, id)` に対するハッシュで、
-/// 追加・削除・復元・並べ替えのいずれでも変化する。ページ継続カーソルに使う。
+/// 追加・削除・並べ替えのいずれでも変化する。ページ継続カーソルに使う。
 #[derive(Debug, Serialize)]
 pub struct NoteSummaryResponse {
     pub id: String,
@@ -67,22 +63,6 @@ pub struct NoteSummaryResponse {
     pub created_at: String,
     pub updated_at: String,
     pub order_token: String,
-}
-
-/// 削除済みノート一覧の項目。本文は含まず、`GET /notes/deleted/{note_id}` で別途読む。
-#[derive(Debug, Serialize)]
-pub struct DeletedNoteSummaryResponse {
-    pub id: String,
-    pub channel_id: String,
-    pub title: String,
-    /// 表示順。有効ノート一覧と同じ値。
-    pub position: i32,
-    pub version: i32,
-    pub created_user_id: String,
-    pub created_at: String,
-    pub updated_at: String,
-    /// 次ページのカーソルに使う。UTC の `YYYY-MM-DDTHH:MM:SS.mmm` 固定形式。
-    pub deleted_at: String,
 }
 
 #[derive(Deserialize)]
@@ -113,24 +93,12 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/channels/{channel_id}/notes", get(list).post(create))
         .route(
-            "/api/channels/{channel_id}/notes/deleted",
-            get(list_deleted),
-        )
-        .route(
-            "/api/channels/{channel_id}/notes/deleted/{note_id}",
-            get(get_deleted),
-        )
-        .route(
             "/api/channels/{channel_id}/notes/order",
             axum::routing::patch(reorder),
         )
         .route(
             "/api/channels/{channel_id}/notes/{note_id}",
             get(show).patch(update).delete(remove),
-        )
-        .route(
-            "/api/channels/{channel_id}/notes/{note_id}/restore",
-            axum::routing::post(restore),
         )
         .layer(middleware::map_response(
             |mut response: Response| async move {
@@ -143,6 +111,9 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Delete only expired tombstones, in bounded batches shared safely by workers.
+///
+/// ノートの削除は物理削除になったため、新しい論理削除の行は作られない。旧バージョンの
+/// バックエンドがデプロイ中に残した行と既存の行を片付けるために残す。
 pub async fn purge_expired_notes(db: &toasty::Db) -> Result<u64, AppError> {
     let db = db.clone();
     let mut cleanup_db = db.clone();
@@ -511,46 +482,26 @@ async fn ensure_note_capacity(
 
 /// 有効ノートの `position` を `(position, id)` 順の連番 `0, 1, 2, ...` に詰め直す。
 /// ノートロック契約に従う直接 SQL は任意の `position` を書けるため、
-/// `MAX(position)` が `i32::MAX` に達すると作成 (`+ 1`) や復元の位置ずらしが
+/// `MAX(position)` が `i32::MAX` に達すると作成 (`+ 1`) が
 /// integer オーバーフローで 500 になる。詰め直しは相対順序を変えないため、
 /// 並び替え結果と一覧の表示順は保たれたまま、以後の挿入・ずらしの余地を作る。
 /// 戻り値は詰め直した行数 (= 新しい末尾位置)。
 async fn compact_active_note_positions(
     tx: &mut toasty::Transaction<'_>,
     channel_id: &str,
-    prioritize_note_id: Option<&str>,
 ) -> Result<i32, AppError> {
-    let rows = match prioritize_note_id {
-        Some(restored_id) => {
-            toasty::sql::query(
-                "WITH compacted AS (\
-                     SELECT id, (ROW_NUMBER() OVER (ORDER BY position, (id <> $2), id) - 1)::int AS position \
-                     FROM channel_notes WHERE channel_id = $1 AND deleted_at IS NULL\
-                 ) \
-                 UPDATE channel_notes SET position = compacted.position \
-                 FROM compacted WHERE channel_notes.id = compacted.id \
-                 RETURNING compacted.position",
-            )
-            .bind(channel_id)
-            .bind(restored_id)
-            .exec(tx)
-            .await?
-        }
-        None => {
-            toasty::sql::query(
-                "WITH compacted AS (\
-                     SELECT id, (ROW_NUMBER() OVER (ORDER BY position, id) - 1)::int AS position \
-                     FROM channel_notes WHERE channel_id = $1 AND deleted_at IS NULL\
-                 ) \
-                 UPDATE channel_notes SET position = compacted.position \
-                 FROM compacted WHERE channel_notes.id = compacted.id \
-                 RETURNING compacted.position",
-            )
-            .bind(channel_id)
-            .exec(tx)
-            .await?
-        }
-    };
+    let rows = toasty::sql::query(
+        "WITH compacted AS (\
+             SELECT id, (ROW_NUMBER() OVER (ORDER BY position, id) - 1)::int AS position \
+             FROM channel_notes WHERE channel_id = $1 AND deleted_at IS NULL\
+         ) \
+         UPDATE channel_notes SET position = compacted.position \
+         FROM compacted WHERE channel_notes.id = compacted.id \
+         RETURNING compacted.position",
+    )
+    .bind(channel_id)
+    .exec(tx)
+    .await?;
     // 行数 = 連番の個数 = 新しい末尾位置 + 1。上限 500 件のため i32 に収まる。
     // position 列は integer だが、::int を付けない window 関数の結果は bigint で
     // 返り得るため、両方の表現を受け付ける。
@@ -610,7 +561,7 @@ struct ActiveNotesQuery {
 
 /// 有効ノート一覧のページ継続カーソルを検証する。戻り値は
 /// `(前ページ取得時の order_token, position, id)`。トークンは最初のページでは不要で、
-/// 指定された場合のみ並び替え・追加・削除・復元の競合検出に使う。
+/// 指定された場合のみ並び替え・追加・削除の競合検出に使う。
 ///
 /// 直接 SQL はノートロック契約に従えば任意の text id を書けるため、区切りの空白が
 /// 存在する限り `id` は空文字 (`""`) を許す (`after = "<token> <position> "`)。
@@ -765,262 +716,6 @@ async fn list(
     Ok(Json(ApiResponse::new(result, None::<String>)))
 }
 
-#[derive(Deserialize)]
-struct DeletedNotesQuery {
-    limit: Option<i64>,
-    /// `"<deleted_at> <id>"`。前ページの最後の項目から継続する。
-    after: Option<String>,
-}
-
-/// 削除済み一覧のカーソル `deleted_at` 部分の形式検証。API はこの一覧の `deleted_at` を
-/// UTC の `YYYY-MM-DDTHH:MM:SS.mmm` (23 文字、ミリ秒固定) で返すため、カーソルも同じ
-/// 形式に限る。文字単位の検証のあと jiff で実在する日時か確認し、不正なら SQL の前に
-/// 400 を返す (キャスト失敗を 500 にしない)。
-fn is_deleted_at_cursor_datetime(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 23
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            4 | 7 => *byte == b'-',
-            10 => *byte == b'T',
-            13 | 16 => *byte == b':',
-            19 => *byte == b'.',
-            _ => byte.is_ascii_digit(),
-        })
-        && jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.3f", value).is_ok()
-}
-
-async fn list_deleted(
-    State(state): State<AppState>,
-    actor: AuthUser,
-    Path(channel_id): Path<String>,
-    Query(query): Query<DeletedNotesQuery>,
-) -> Result<Json<ApiResponse<Vec<DeletedNoteSummaryResponse>>>, AppError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 200) as i32;
-    let (after_deleted_at, after_id) = match query.after.as_deref() {
-        None | Some("") => (String::new(), String::new()),
-        Some(cursor) => match cursor.split_once(' ') {
-            // 区切りの空白があれば id は空文字を許す。直接 SQL が空 id を書き得るため。
-            Some((deleted_at, id)) if !deleted_at.is_empty() => {
-                if !is_deleted_at_cursor_datetime(deleted_at) || id.contains('\0') {
-                    return Err(AppError::BadRequest("Invalid deleted note cursor".into()));
-                }
-                (deleted_at.to_string(), id.to_string())
-            }
-            _ => return Err(AppError::BadRequest("Invalid deleted note cursor".into())),
-        },
-    };
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    authorize(&mut tx, &actor.id, &channel_id, false).await?;
-    ensure_channel_member(&mut tx, &actor.id, &channel_id).await?;
-    // The eligibility predicate and response body must share one PostgreSQL
-    // statement snapshot. Separate SELECTs under READ COMMITTED can combine a
-    // pre-delete body with a post-delete eligibility check.
-    // 先頭ページと継続ページの SQL を分ける。CASE の内側に置いた行比較は generic plan で
-    // 索引の開始条件にならないため、継続ページでは `(deleted_at, id) > (...)` を直接
-    // WHERE に置いてカーソル位置から索引走査を開始させる。
-    // 一覧は本文を返さない。本文は `GET /notes/deleted/{note_id}` で取得する。
-    let rows = if after_deleted_at.is_empty() {
-        toasty::sql::query(
-            "SELECT id, channel_id, title, position, version, created_user_id, \
-                    to_char(created_at, 'YYYY-MM-DD') || 'T' || to_char(created_at, 'HH24:MI:SS.MS'), \
-                    to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS'), \
-                    to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-             FROM channel_notes \
-             WHERE channel_id = $1 AND deleted_at IS NOT NULL \
-               AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours' \
-             ORDER BY deleted_at, id LIMIT $2",
-        )
-        .bind(channel_id.as_str())
-        .bind(limit)
-        .exec(&mut tx)
-        .await?
-    } else {
-        toasty::sql::query(
-            "SELECT id, channel_id, title, position, version, created_user_id, \
-                    to_char(created_at, 'YYYY-MM-DD') || 'T' || to_char(created_at, 'HH24:MI:SS.MS'), \
-                    to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS'), \
-                    to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-             FROM channel_notes \
-             WHERE channel_id = $1 AND deleted_at IS NOT NULL \
-               AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours' \
-               AND (deleted_at, id) > ($2::timestamp(3), $3) \
-             ORDER BY deleted_at, id LIMIT $4",
-        )
-        .bind(channel_id.as_str())
-        .bind(after_deleted_at.as_str())
-        .bind(after_id.as_str())
-        .bind(limit)
-        .exec(&mut tx)
-        .await?
-    };
-    let result: Vec<DeletedNoteSummaryResponse> = rows
-        .into_iter()
-        .map(|row| {
-            let toasty::stmt::Value::Record(record) = row else {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "Unexpected deleted channel note row"
-                )));
-            };
-            let mut fields = record.fields.into_iter();
-            let (
-                Some(toasty::stmt::Value::String(id)),
-                Some(toasty::stmt::Value::String(channel_id)),
-                Some(toasty::stmt::Value::String(title)),
-                Some(toasty::stmt::Value::I32(position)),
-                Some(toasty::stmt::Value::I32(version)),
-                Some(toasty::stmt::Value::String(created_user_id)),
-                Some(toasty::stmt::Value::String(created_at)),
-                Some(toasty::stmt::Value::String(updated_at)),
-                Some(toasty::stmt::Value::String(deleted_at)),
-            ) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            )
-            else {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "Unexpected deleted channel note columns"
-                )));
-            };
-            let created_at = created_at
-                .parse::<jiff::civil::DateTime>()
-                .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?
-                .to_string();
-            let updated_at = updated_at
-                .parse::<jiff::civil::DateTime>()
-                .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?
-                .to_string();
-            // deleted_at はページ継続カーソルの素材で、ミリ秒 3 桁固定の正規形を
-            // そのまま返す (jiff の表示整形は末尾の 0 を落とし、カーソル検証が
-            // 受け付ける形式と一致しなくなる)。
-            Ok(DeletedNoteSummaryResponse {
-                id,
-                channel_id,
-                title,
-                position,
-                version,
-                created_user_id,
-                created_at,
-                updated_at,
-                deleted_at,
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Json(ApiResponse::new(result, None::<String>)))
-}
-
-async fn get_deleted(
-    State(state): State<AppState>,
-    actor: AuthUser,
-    Path((channel_id, note_id)): Path<(String, String)>,
-) -> Result<Json<ApiResponse<NoteResponse>>, AppError> {
-    note_path(&channel_id, &note_id)?;
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    authorize(&mut tx, &actor.id, &channel_id, false).await?;
-    ensure_channel_member(&mut tx, &actor.id, &channel_id).await?;
-    // 削除済み本文の取得も、24 時間の期限判定と本文を同じステートメントの
-    // スナップショットで読む。有効なノート・期限切れ・存在しない場合はすべて 404。
-    let rows = toasty::sql::query(
-        "SELECT id, channel_id, title, content, position, version, created_user_id, \
-                to_char(created_at, 'YYYY-MM-DD') || 'T' || to_char(created_at, 'HH24:MI:SS.MS'), \
-                to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS'), \
-                to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-         FROM channel_notes \
-         WHERE id = $1 AND channel_id = $2 AND deleted_at IS NOT NULL \
-           AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours'",
-    )
-    .bind(note_id.as_str())
-    .bind(channel_id.as_str())
-    .exec(&mut tx)
-    .await?;
-    let Some(toasty::stmt::Value::Record(record)) = rows.into_iter().next() else {
-        return Err(AppError::NotFound("Channel note not found".into()));
-    };
-    let mut fields = record.fields.into_iter();
-    let (
-        Some(toasty::stmt::Value::String(id)),
-        Some(toasty::stmt::Value::String(channel_id)),
-        Some(toasty::stmt::Value::String(title)),
-        Some(toasty::stmt::Value::String(content)),
-        Some(toasty::stmt::Value::I32(position)),
-        Some(toasty::stmt::Value::I32(version)),
-        Some(toasty::stmt::Value::String(created_user_id)),
-        Some(toasty::stmt::Value::String(created_at)),
-        Some(toasty::stmt::Value::String(updated_at)),
-        Some(toasty::stmt::Value::String(deleted_at)),
-    ) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    )
-    else {
-        return Err(AppError::Internal(anyhow::anyhow!(
-            "Unexpected deleted channel note columns"
-        )));
-    };
-    let created_at = created_at
-        .parse::<jiff::civil::DateTime>()
-        .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?
-        .to_string();
-    let updated_at = updated_at
-        .parse::<jiff::civil::DateTime>()
-        .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?
-        .to_string();
-    Ok(Json(ApiResponse::new(
-        NoteResponse {
-            id,
-            channel_id,
-            title,
-            content,
-            position,
-            version,
-            created_user_id,
-            created_at,
-            updated_at,
-            deleted_at: Some(deleted_at),
-        },
-        None::<String>,
-    )))
-}
-
-async fn ensure_channel_member(
-    tx: &mut toasty::Transaction<'_>,
-    actor: &str,
-    channel_id: &str,
-) -> Result<(), AppError> {
-    let is_member = ChannelUser::filter(
-        ChannelUser::fields()
-            .channel_id()
-            .eq(channel_id)
-            .and(ChannelUser::fields().user_id().eq(actor)),
-    )
-    .first()
-    .exec(tx)
-    .await?
-    .is_some();
-    if !is_member {
-        return Err(AppError::Forbidden(
-            "Join the channel to view deleted notes".into(),
-        ));
-    }
-    Ok(())
-}
-
 async fn show(
     State(state): State<AppState>,
     actor: AuthUser,
@@ -1127,78 +822,6 @@ async fn reorder(
     )))
 }
 
-async fn restore(
-    State(state): State<AppState>,
-    actor: AuthUser,
-    Path((channel_id, note_id)): Path<(String, String)>,
-) -> Result<Json<ApiResponse<NoteResponse>>, AppError> {
-    note_path(&channel_id, &note_id)?;
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    authorize(&mut tx, &actor.id, &channel_id, true).await?;
-    ensure_note_capacity(&mut tx, &channel_id).await?;
-    let rows = toasty::sql::query(
-        "UPDATE channel_notes          SET deleted_at = NULL, version = version + 1, updated_at = statement_timestamp() AT TIME ZONE 'UTC'          WHERE id = $2 AND channel_id = $1 AND deleted_at IS NOT NULL            AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours'          RETURNING position",
-    )
-    .bind(channel_id.as_str())
-    .bind(note_id.as_str())
-    .exec(&mut tx)
-    .await?;
-    let Some(toasty::stmt::Value::Record(record)) = rows.first() else {
-        return Err(AppError::NotFound("Restorable note not found".into()));
-    };
-    let Some(toasty::stmt::Value::I32(restored_position)) = record.fields.first() else {
-        return Err(AppError::Internal(anyhow::anyhow!(
-            "Unexpected restored channel note position"
-        )));
-    };
-    // 位置ずらし (`position + 1`) で i32 を溢れさせる行があるか確認する。復元対象
-    // 自身はずらしの対象外 (`id <> $3`) なので、復元位置以降の `i32::MAX` 行だけが
-    // 該当する。あれば全有効ノート (復元済みノートを含む) を連番に詰め直す。
-    // `(position, id)` 順に振り直すため復元ノートの相対位置は保たれ、ずらしも不要になる。
-    let overflow_rows = toasty::sql::query(
-        "SELECT EXISTS (SELECT 1 FROM channel_notes \
-          WHERE channel_id = $1 AND deleted_at IS NULL \
-            AND position >= $2 AND id <> $3 AND position = 2147483647)",
-    )
-    .bind(channel_id.as_str())
-    .bind(*restored_position)
-    .bind(note_id.as_str())
-    .exec(&mut tx)
-    .await?;
-    let position_overflow = match overflow_rows.first() {
-        Some(toasty::stmt::Value::Record(record)) => match record.fields.first() {
-            Some(toasty::stmt::Value::Bool(overflow)) => *overflow,
-            _ => {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "Unexpected channel note position overflow check"
-                )));
-            }
-        },
-        _ => {
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "Missing channel note position overflow check"
-            )));
-        }
-    };
-    if position_overflow {
-        compact_active_note_positions(&mut tx, &channel_id, Some(&note_id)).await?;
-    } else {
-        toasty::sql::query(
-            "UPDATE channel_notes SET position = position + 1          WHERE channel_id = $1 AND deleted_at IS NULL AND position >= $2 AND id <> $3",
-        )
-        .bind(channel_id.as_str())
-        .bind(*restored_position)
-        .bind(note_id.as_str())
-        .exec(&mut tx)
-        .await?;
-    }
-    let note = find(&mut tx, &channel_id, &note_id).await?;
-    let txid = get_current_txid(&mut tx).await?;
-    tx.commit().await?;
-    Ok(Json(ApiResponse::new(NoteResponse::from(note), txid)))
-}
-
 async fn create(
     State(state): State<AppState>,
     actor: AuthUser,
@@ -1239,7 +862,7 @@ async fn create(
     };
     let position = match max_position.checked_add(1) {
         Some(next) => next,
-        None => compact_active_note_positions(&mut tx, &channel_id, None).await?,
+        None => compact_active_note_positions(&mut tx, &channel_id).await?,
     };
     let note = toasty::create!(ChannelNote {
         id: id.as_str(),
@@ -1325,7 +948,8 @@ async fn remove(
     let mut tx = db.transaction().await?;
     authorize(&mut tx, &actor.id, &channel_id, true).await?;
     let rows = toasty::sql::query(
-        "UPDATE channel_notes SET deleted_at = statement_timestamp() AT TIME ZONE 'UTC', version = version + 1, updated_at = statement_timestamp() AT TIME ZONE 'UTC' WHERE id = $1 AND channel_id = $2 AND version = $3 AND deleted_at IS NULL RETURNING id",
+        // 削除済みは保持しない。主キーで 1 行だけを物理削除する。
+        "DELETE FROM channel_notes WHERE id = $1 AND channel_id = $2 AND version = $3 AND deleted_at IS NULL RETURNING id",
     )
     .bind(note_id.as_str())
     .bind(channel_id.as_str())

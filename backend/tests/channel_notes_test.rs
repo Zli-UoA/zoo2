@@ -1171,8 +1171,8 @@ async fn concurrent_creates_by_different_members_get_distinct_positions() -> any
 }
 
 #[tokio::test]
-async fn concurrent_restore_create_and_reorder_delete_keep_active_order_consistent()
--> anyhow::Result<()> {
+async fn concurrent_creates_and_reorder_delete_keep_active_order_consistent() -> anyhow::Result<()>
+{
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
@@ -1228,22 +1228,15 @@ async fn concurrent_restore_create_and_reorder_delete_keep_active_order_consiste
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(
+
+    let (created_by_owner, created) = tokio::join!(
         request(
             &app,
-            "DELETE",
-            &format!("{notes}/{item_a}"),
+            "POST",
+            &notes,
             &owner,
-            json!({"version":1}),
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-
-    let restore_path = format!("{notes}/{item_a}/restore");
-    let (restored, created) = tokio::join!(
-        request(&app, "POST", &restore_path, &owner, Value::Null,),
+            json!({"title":"D","content":""}),
+        ),
         request(
             &app,
             "POST",
@@ -1252,7 +1245,7 @@ async fn concurrent_restore_create_and_reorder_delete_keep_active_order_consiste
             json!({"title":"C","content":""}),
         ),
     );
-    assert_eq!(restored.0, StatusCode::OK, "{}", restored.1);
+    assert_eq!(created_by_owner.0, StatusCode::OK, "{}", created_by_owner.1);
     assert_eq!(created.0, StatusCode::OK, "{}", created.1);
 
     let (status, list) = request(&app, "GET", &notes, &owner, Value::Null).await;
@@ -1263,10 +1256,13 @@ async fn concurrent_restore_create_and_reorder_delete_keep_active_order_consiste
         .iter()
         .map(|note| note["id"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.len(), 4);
     let created_id = created.1["data"]["id"].as_str().unwrap().to_owned();
-    let restored_id = restored.1["data"]["id"].as_str().unwrap().to_owned();
-    let requested_order = vec![item_b.clone(), created_id, restored_id];
+    let owner_created_id = created_by_owner.1["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let requested_order = vec![item_b.clone(), created_id, owner_created_id, item_a];
     let order_path = format!("{notes}/order");
     let delete_path = format!("{notes}/{item_b}");
     let (reordered, deleted) = tokio::join!(
@@ -3055,7 +3051,8 @@ async fn channel_creation_rechecks_guest_kind_after_waiting_for_user_lock() -> a
 }
 
 #[tokio::test]
-async fn channel_note_deleted_at_is_utc_in_non_utc_sessions() -> anyhow::Result<()> {
+async fn channel_note_timestamps_are_utc_and_delete_is_physical_in_non_utc_sessions()
+-> anyhow::Result<()> {
     let _cleanup_guard = CLEANUP_TEST_LOCK.lock().await;
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
@@ -3087,192 +3084,49 @@ async fn channel_note_deleted_at_is_utc_in_non_utc_sessions() -> anyhow::Result<
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let note_id = created["data"]["id"].as_str().unwrap();
-    let first_delete_started = tokio::time::Instant::now();
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{note_id}"),
-            &owner,
-            json!({"version":1})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-
     let (mut connection, driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(driver);
-    let rows = connection.query(
-        "SELECT current_setting('TimeZone'), EXTRACT(EPOCH FROM (statement_timestamp() - (deleted_at AT TIME ZONE 'UTC')))::double precision, EXTRACT(EPOCH FROM (statement_timestamp() - (updated_at AT TIME ZONE 'UTC')))::double precision FROM channel_notes WHERE id = $1",
-        &[&note_id],
-    ).await?;
-    assert_eq!(rows[0].get::<_, String>(0), "Asia/Tokyo");
-    let age_seconds: f64 = rows[0].get(1);
-    let max_age_seconds = first_delete_started.elapsed().as_secs_f64() + 0.1;
-    assert!(
-        (0.0..=max_age_seconds).contains(&age_seconds),
-        "deleted_at must be stored as UTC, age={age_seconds}"
-    );
-    let updated_age_seconds: f64 = rows[0].get(2);
-    assert!(
-        (0.0..=max_age_seconds).contains(&updated_age_seconds),
-        "remove updated_at must be stored as UTC, age={updated_age_seconds}"
-    );
-    let restore_started = tokio::time::Instant::now();
-    let (status, restored) = request(
-        &app,
-        "POST",
-        &format!("{collection}/{note_id}/restore"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{restored}");
-    let rows = connection.query(
-        "SELECT EXTRACT(EPOCH FROM (statement_timestamp() - (updated_at AT TIME ZONE 'UTC')))::double precision FROM channel_notes WHERE id = $1",
-        &[&note_id],
-    ).await?;
-    let age_seconds: f64 = rows[0].get(0);
-    assert!(
-        (0.0..=restore_started.elapsed().as_secs_f64() + 0.1).contains(&age_seconds),
-        "restore updated_at must be stored as UTC, age={age_seconds}"
-    );
     let update_started = tokio::time::Instant::now();
     let (status, updated) = request(
         &app,
         "PATCH",
         &format!("{collection}/{note_id}"),
         &owner,
-        json!({"title":"changed","content":"body","version":3}),
+        json!({"title":"changed","content":"body","version":1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
     let rows = connection.query(
-        "SELECT EXTRACT(EPOCH FROM (statement_timestamp() - (updated_at AT TIME ZONE 'UTC')))::double precision FROM channel_notes WHERE id = $1",
+        "SELECT current_setting('TimeZone'), EXTRACT(EPOCH FROM (statement_timestamp() - (updated_at AT TIME ZONE 'UTC')))::double precision FROM channel_notes WHERE id = $1",
         &[&note_id],
     ).await?;
-    let age_seconds: f64 = rows[0].get(0);
+    assert_eq!(rows[0].get::<_, String>(0), "Asia/Tokyo");
+    let age_seconds: f64 = rows[0].get(1);
     assert!(
         (0.0..=update_started.elapsed().as_secs_f64() + 0.1).contains(&age_seconds),
         "update updated_at must be stored as UTC, age={age_seconds}"
     );
 
+    // 削除済みは保持しない。削除 API は行を物理削除する。
     assert_eq!(
         request(
             &app,
             "DELETE",
             &format!("{collection}/{note_id}"),
             &owner,
-            json!({"version":4})
+            json!({"version":2})
         )
         .await
         .0,
         StatusCode::OK
     );
-    connection.execute(
-        "UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '23 hours 59 minutes' WHERE id = $1",
-        &[&note_id],
-    ).await?;
-    let (status, listed) = request(
-        &app,
-        "GET",
-        &format!("{collection}/deleted"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert!(
-        listed["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["id"] == note_id),
-        "a note still inside the 24-hour window must appear in the deleted list"
-    );
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{collection}/{note_id}/restore"),
-            &owner,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::OK,
-        "a note inside the 24-hour window must restore"
-    );
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{note_id}"),
-            &owner,
-            json!({"version":6})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    connection.execute(
-        "UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours 1 second' WHERE id = $1",
-        &[&note_id],
-    ).await?;
-    let (status, listed) = request(
-        &app,
-        "GET",
-        &format!("{collection}/deleted"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert!(
-        !listed["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["id"] == note_id),
-        "a note outside the 24-hour window must not appear in the deleted list"
-    );
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{collection}/{note_id}/restore"),
-            &owner,
-            Value::Null,
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND,
-        "an expired tombstone must not restore before cleanup"
-    );
-    connection
-        .execute(
-            "UPDATE channel_notes_cleanup_cursor SET last_channel_id = (SELECT max(id) FROM channels WHERE id < $1) WHERE id = true",
-            &[&channel],
-        )
-        .await?;
-    for _ in 0..100 {
-        backend::routes::channel_notes::purge_expired_notes(&db).await?;
-        if connection
-            .query_opt("SELECT id FROM channel_notes WHERE id = $1", &[&note_id])
-            .await?
-            .is_none()
-        {
-            break;
-        }
-    }
     assert!(
         connection
             .query_opt("SELECT id FROM channel_notes WHERE id = $1", &[&note_id])
             .await?
             .is_none(),
-        "expired tombstones must be physically purged"
+        "deleting a note must remove the row instead of keeping a tombstone"
     );
     let cleanup = connection.transaction().await?;
     cleanup
@@ -3306,117 +3160,6 @@ async fn channel_note_deleted_at_is_utc_in_non_utc_sessions() -> anyhow::Result<
         .execute("DELETE FROM users WHERE id = $1", &[&owner])
         .await?;
     cleanup.commit().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn deleted_note_window_uses_database_clock_when_application_clock_disagrees()
--> anyhow::Result<()> {
-    let mut config = Config::from_env();
-    config.dev_auth_enabled = true;
-    let (setup, setup_driver) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(setup_driver);
-    setup
-        .batch_execute(
-            "CREATE SCHEMA IF NOT EXISTS notes_clock_test; \
-             CREATE OR REPLACE FUNCTION notes_clock_test.statement_timestamp() RETURNS timestamptz \
-             LANGUAGE sql STABLE AS $$ SELECT pg_catalog.statement_timestamp() + interval '26 hours' $$;",
-        )
-        .await?;
-
-    let separator = if config.database_url.contains('?') {
-        '&'
-    } else {
-        '?'
-    };
-    config.database_url = format!(
-        "{}{}options=-c%20search_path%3Dnotes_clock_test%2Cpublic%2Cpg_catalog",
-        config.database_url, separator
-    );
-    let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db, config.clone()));
-    let owner = Uuid::new_v4().to_string();
-    create_user(&app, &owner).await;
-    let channel = Uuid::new_v4().to_string();
-    let created = request(&app, "POST", "/api/channels", &owner, json!({
-        "id":channel,"channel_name":format!("notes_clock_{}", Uuid::new_v4().simple()),"is_private":false
-    })).await;
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-    let collection = format!("/api/channels/{channel}/notes");
-    let (status, note) = request(
-        &app,
-        "POST",
-        &collection,
-        &owner,
-        json!({"title":"clock-skew","content":"body"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{note}");
-    let note_id = note["data"]["id"].as_str().unwrap();
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{note_id}"),
-            &owner,
-            json!({"version":1}),
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-
-    let (connection, driver) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(driver);
-    let skew_hours: f64 = connection
-        .query_one(
-            "SELECT (EXTRACT(EPOCH FROM (statement_timestamp() - pg_catalog.statement_timestamp())) / 3600.0)::double precision",
-            &[],
-        )
-        .await?
-        .get(0);
-    assert_eq!(skew_hours, 26.0, "the test DB clock is 26 hours ahead");
-    connection
-        .execute(
-            "UPDATE channel_notes SET deleted_at = \
-             (pg_catalog.statement_timestamp() + interval '1 hour') AT TIME ZONE 'UTC' \
-             WHERE id = $1",
-            &[&note_id],
-        )
-        .await?;
-
-    let (status, listed) = request(
-        &app,
-        "GET",
-        &format!("{collection}/deleted"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert!(
-        !listed["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == note_id),
-        "DB time sees the tombstone as 25 hours old even though app time sees it one hour in the future"
-    );
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{collection}/{note_id}/restore"),
-            &owner,
-            Value::Null,
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND,
-        "restore must use the same database cutoff as listing"
-    );
     Ok(())
 }
 
@@ -3793,7 +3536,6 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
             .0,
         StatusCode::CONFLICT
     );
-    let current_version = 2;
     let created_second = request(
         &app,
         "POST",
@@ -3804,135 +3546,80 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
     .await
     .1;
     let second_id = created_second["data"]["id"].as_str().unwrap();
-    // Deletion is recoverable, omitted from the active list, and restores for members only.
+    // Deletion is permanent: the row is removed and no deleted list or restore exists.
+    let third_id = request(
+        &app,
+        "POST",
+        &collection,
+        &owner,
+        json!({"title":"Third","content":"gone"}),
+    )
+    .await
+    .1["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let third_item = format!("{collection}/{third_id}");
     assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &item,
-            &member,
-            json!({"version":current_version})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    let (timestamp_connection, timestamp_driver) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(timestamp_driver);
-    // `updated_at::text` は DateStyle 表示に依存するため、API と同じ to_char 形式で
-    // 読んで jiff の正規化 (末尾の 0 落とし) を通す。
-    let deleted_updated_at_raw: String = timestamp_connection
-        .query_one(
-            "SELECT to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS') FROM channel_notes WHERE id = $1",
-            &[&note_id],
-        )
-        .await?
-        .get(0);
-    let deleted_updated_at = deleted_updated_at_raw
-        .parse::<jiff::civil::DateTime>()?
-        .to_string();
-    assert_eq!(
-        request(&app, "GET", &collection, &member, Value::Null)
-            .await
-            .1["data"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let deleted = format!("{collection}/deleted");
-    assert_eq!(
-        request(&app, "GET", &deleted, &outsider, Value::Null)
-            .await
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    let deleted_list = request(&app, "GET", &deleted, &member, Value::Null).await.1;
-    assert_eq!(deleted_list["data"][0]["id"], note_id);
-    assert_eq!(deleted_list["data"][0]["title"], updated["data"]["title"]);
-    assert!(
-        deleted_list["data"][0].get("content").is_none(),
-        "the deleted list must omit content: {deleted_list}"
-    );
-    assert!(deleted_list["data"][0]["deleted_at"].is_string());
-    assert_eq!(
-        deleted_list["data"][0]["created_at"],
-        created["data"]["created_at"]
-    );
-    assert_eq!(deleted_list["data"][0]["updated_at"], deleted_updated_at);
-
-    // The body of a deleted note is available to members from the dedicated
-    // endpoint within the 24-hour window, but not to channel outsiders.
-    let deleted_item = format!("{deleted}/{note_id}");
-    let (status, deleted_body) = request(&app, "GET", &deleted_item, &member, Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{deleted_body}");
-    assert_eq!(deleted_body["data"]["id"], note_id);
-    assert_eq!(deleted_body["data"]["content"], updated["data"]["content"]);
-    assert_eq!(
-        deleted_body["data"]["deleted_at"],
-        deleted_list["data"][0]["deleted_at"]
-    );
-    assert_eq!(
-        request(&app, "GET", &deleted_item, &outsider, Value::Null)
+        request(&app, "DELETE", &third_item, &outsider, json!({"version":1}))
             .await
             .0,
         StatusCode::FORBIDDEN,
-        "non-members must not read a deleted note body"
+        "non-members must not delete notes"
     );
     assert_eq!(
-        request(
-            &app,
-            "GET",
-            &format!("{deleted}/{second_id}"),
-            &member,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND,
-        "active notes are not returned by the deleted-note endpoint"
-    );
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{item}/restore"),
-            &outsider,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{item}/restore"),
-            &member,
-            Value::Null
-        )
-        .await
-        .0,
+        request(&app, "DELETE", &third_item, &member, json!({"version":1}))
+            .await
+            .0,
         StatusCode::OK
     );
-    assert_eq!(
-        request(&app, "GET", &collection, &member, Value::Null)
-            .await
-            .1["data"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+    let (deleted_connection, deleted_driver) =
+        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
+    tokio::spawn(deleted_driver);
+    assert!(
+        deleted_connection
+            .query_opt("SELECT id FROM channel_notes WHERE id = $1", &[&third_id])
+            .await?
+            .is_none(),
+        "deleted notes must not be kept as tombstones"
     );
     assert_eq!(
-        request(&app, "GET", &collection, &member, Value::Null)
+        request(&app, "GET", &third_item, &member, Value::Null)
             .await
-            .1["data"][0]["id"],
-        note_id,
-        "restored notes retain their original position when possible"
+            .0,
+        StatusCode::NOT_FOUND
     );
+    assert_eq!(
+        request(&app, "DELETE", &third_item, &member, json!({"version":2}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
+        "deleting an already deleted note reports not found"
+    );
+    for removed in [
+        ("GET", format!("{collection}/deleted")),
+        ("POST", format!("{third_item}/restore")),
+    ] {
+        let status = request(&app, removed.0, &removed.1, &member, Value::Null)
+            .await
+            .0;
+        assert!(
+            [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED].contains(&status),
+            "{} {} must no longer be served: {status}",
+            removed.0,
+            removed.1
+        );
+    }
+    let listed = request(&app, "GET", &collection, &member, Value::Null)
+        .await
+        .1;
+    let listed_ids = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(listed_ids, vec![note_id, second_id]);
 
     // Order is shared state and must include all active notes exactly once.
     assert_eq!(
@@ -3966,63 +3653,6 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
             .1["data"][0]["id"],
         second_id
     );
-    let expired = request(
-        &app,
-        "POST",
-        &collection,
-        &owner,
-        json!({"title":"Expired","content":""}),
-    )
-    .await
-    .1;
-    let expired_id = expired["data"]["id"].as_str().unwrap();
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{expired_id}"),
-            &owner,
-            json!({"version":1})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    let mut expiry_db = db.clone();
-    let mut expiry_tx = expiry_db.transaction().await?;
-    toasty::sql::query(
-        "UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '25 hours' WHERE id = $1",
-    )
-    .bind(expired_id)
-    .exec(&mut expiry_tx)
-    .await?;
-    expiry_tx.commit().await?;
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{collection}/{expired_id}/restore"),
-            &owner,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            &format!("{deleted}/{expired_id}"),
-            &owner,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND,
-        "deleted notes older than 24 hours are no longer readable"
-    );
-
     // Private-channel visibility is hidden from non-members even for direct note URLs.
     let private_channel = Uuid::new_v4().to_string();
     assert_eq!(request(&app, "POST", "/api/channels", &owner, json!({"id":private_channel,"channel_name":format!("private_notes_{}", Uuid::new_v4().simple()),"is_private":true})).await.0, StatusCode::OK);
@@ -4151,8 +3781,7 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
 }
 
 #[tokio::test]
-async fn channel_note_update_ignores_soft_deleted_note_with_post_delete_version()
--> anyhow::Result<()> {
+async fn channel_note_update_after_delete_returns_not_found() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
@@ -4206,142 +3835,9 @@ async fn channel_note_update_ignores_soft_deleted_note_with_post_delete_version(
         StatusCode::NOT_FOUND
     );
 
-    let (status, restored) = request(
-        &app,
-        "POST",
-        &format!("{item}/restore"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{restored}");
-    assert_eq!(restored["data"]["title"], "Original");
-    assert_eq!(restored["data"]["content"], "Before delete");
-    assert_eq!(restored["data"]["version"], 3);
-
     let (mut connection, driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(driver);
-    let cleanup = connection.transaction().await?;
-    cleanup
-        .execute("SET LOCAL zoo.suppress_app_events = 'on'", &[])
-        .await?;
-    cleanup
-        .execute(
-            "DELETE FROM channel_user WHERE channel_id = $1",
-            &[&channel],
-        )
-        .await?;
-    cleanup
-        .execute(
-            "DELETE FROM app_deliveries WHERE channel_id = $1",
-            &[&channel],
-        )
-        .await?;
-    cleanup
-        .execute("DELETE FROM channels WHERE id = $1", &[&channel])
-        .await?;
-    cleanup
-        .execute("DELETE FROM channel_user WHERE user_id = $1", &[&owner])
-        .await?;
-    cleanup
-        .execute("DELETE FROM users WHERE id = $1", &[&owner])
-        .await?;
-    cleanup.commit().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn channel_note_restore_expired_does_not_shift_active_positions() -> anyhow::Result<()> {
-    let mut config = Config::from_env();
-    config.dev_auth_enabled = true;
-    let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db, config.clone()));
-    let owner = Uuid::new_v4().to_string();
-    create_user(&app, &owner).await;
-    let channel = Uuid::new_v4().to_string();
-    let created = request(
-        &app,
-        "POST",
-        "/api/channels",
-        &owner,
-        json!({
-            "id": channel,
-            "channel_name": format!("notes_expired_pos_{}", Uuid::new_v4().simple()),
-            "is_private": true
-        }),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-
-    let collection = format!("/api/channels/{channel}/notes");
-    let (status, first) = request(
-        &app,
-        "POST",
-        &collection,
-        &owner,
-        json!({"title":"First","content":"1"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{first}");
-    let first_id = first["data"]["id"].as_str().unwrap();
-
-    let (status, second) = request(
-        &app,
-        "POST",
-        &collection,
-        &owner,
-        json!({"title":"Second","content":"2"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{second}");
-    let second_id = second["data"]["id"].as_str().unwrap();
-
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{first_id}"),
-            &owner,
-            json!({"version":1})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-
-    let (mut connection, driver) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(driver);
-    connection
-        .execute(
-            "UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '25 hours' WHERE id = $1",
-            &[&first_id],
-        )
-        .await?;
-
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            &format!("{collection}/{first_id}/restore"),
-            &owner,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-
-    let second_pos: i32 = connection
-        .query_one(
-            "SELECT position FROM channel_notes WHERE id = $1",
-            &[&second_id],
-        )
-        .await?
-        .get(0);
-    assert_eq!(second_pos, 1);
-
     let cleanup = connection.transaction().await?;
     cleanup
         .execute("SET LOCAL zoo.suppress_app_events = 'on'", &[])
@@ -4480,7 +3976,7 @@ async fn channel_note_duplicate_positions_tie_break_deterministically() -> anyho
 }
 
 #[tokio::test]
-async fn active_notes_per_channel_are_limited_on_create_and_restore() -> anyhow::Result<()> {
+async fn active_notes_per_channel_are_limited_on_create() -> anyhow::Result<()> {
     use backend::routes::channel_notes::MAX_ACTIVE_NOTES_PER_CHANNEL;
 
     let mut config = Config::from_env();
@@ -4504,7 +4000,7 @@ async fn active_notes_per_channel_are_limited_on_create_and_restore() -> anyhow:
     .await;
     assert_eq!(created.0, StatusCode::OK, "{}", created.1);
 
-    let (mut client, connection) =
+    let (client, connection) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(connection);
     let seed_prefix = format!("seed-{}-", Uuid::new_v4().simple());
@@ -4541,31 +4037,7 @@ async fn active_notes_per_channel_are_limited_on_create_and_restore() -> anyhow:
     .await;
     assert_eq!(rejected.0, StatusCode::CONFLICT, "{}", rejected.1);
 
-    // A restorable note does not count while deleted; restoring it at the
-    // active limit must be rejected before it changes any rows.
-    let deleted = Uuid::new_v4().to_string();
-    client
-        .execute(
-            "INSERT INTO channel_notes(id,channel_id,title,content,position,deleted_at,version,created_user_id,created_at,updated_at) \
-             VALUES($1,$2,'deleted','body',0,now() AT TIME ZONE 'UTC' - interval '1 hour',1,$3,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC')",
-            &[&deleted, &channel, &owner],
-        )
-        .await?;
-    let restore_rejected = request(
-        &app,
-        "POST",
-        &format!("/api/channels/{channel}/notes/{deleted}/restore"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(
-        restore_rejected.0,
-        StatusCode::CONFLICT,
-        "{}",
-        restore_rejected.1
-    );
-
+    // Deleting a note frees capacity immediately because nothing is kept.
     let removed = request(
         &app,
         "DELETE",
@@ -4576,154 +4048,15 @@ async fn active_notes_per_channel_are_limited_on_create_and_restore() -> anyhow:
     .await;
     assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
 
-    let restored = request(
+    let refilled = request(
         &app,
         "POST",
-        &format!("/api/channels/{channel}/notes/{deleted}/restore"),
+        &format!("/api/channels/{channel}/notes"),
         &owner,
-        Value::Null,
+        json!({"title":"refill","content":"body"}),
     )
     .await;
-    assert_eq!(restored.0, StatusCode::OK, "{}", restored.1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn deleted_notes_list_is_paginated_by_deleted_at_and_id() -> anyhow::Result<()> {
-    let mut config = Config::from_env();
-    config.dev_auth_enabled = true;
-    let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db.clone(), config.clone()));
-    let owner = Uuid::new_v4().to_string();
-    create_user(&app, &owner).await;
-    let channel = Uuid::new_v4().to_string();
-    let created = request(
-        &app,
-        "POST",
-        "/api/channels",
-        &owner,
-        json!({
-            "id": channel,
-            "channel_name": format!("notes_deleted_page_{}", Uuid::new_v4().simple()),
-            "is_private": true
-        }),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-
-    let (mut client, driver) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(driver);
-    let prefix = format!("deleted-page-{}-", Uuid::new_v4().simple());
-    client
-        .execute(
-            "INSERT INTO channel_notes (id, channel_id, title, content, position, deleted_at, version, created_user_id, created_at, updated_at) \
-             SELECT $1 || n, $2, 'title', 'content', n, \
-               now() AT TIME ZONE 'UTC' - interval '1 hour' + n * interval '1 second', \
-               1, $3, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC' \
-             FROM generate_series(0, 59) n",
-            &[&prefix, &channel, &owner],
-        )
-        .await?;
-
-    let collection = format!("/api/channels/{channel}/notes/deleted");
-    let (status, body) = request(&app, "GET", &collection, &owner, Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let page1 = body["data"].as_array().unwrap();
-    assert_eq!(page1.len(), 50, "the default page is 50 notes");
-    assert!(
-        page1.iter().all(|item| item.get("content").is_none()),
-        "the deleted list must omit content: {body}"
-    );
-    let last = page1.last().unwrap();
-    let last_id = last["id"].as_str().unwrap().to_owned();
-    let last_deleted_at = last["deleted_at"].as_str().unwrap().to_owned();
-    assert_eq!(
-        last_id,
-        format!("{prefix}49"),
-        "items arrive in (deleted_at, id) order"
-    );
-
-    let (status, body) = request(
-        &app,
-        "GET",
-        &format!("{collection}?limit=200"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["data"].as_array().unwrap().len(),
-        60,
-        "limit=200 returns every restorable note"
-    );
-
-    let (status, body) = request(
-        &app,
-        "GET",
-        &format!("{collection}?after={last_deleted_at}%20{last_id}"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let page2 = body["data"].as_array().unwrap();
-    assert_eq!(
-        page2.len(),
-        10,
-        "the cursor continues after the last page item"
-    );
-    assert_eq!(
-        page2[0]["id"].as_str().unwrap(),
-        format!("{prefix}50"),
-        "the second page starts at the first note after the cursor"
-    );
-
-    // カーソルの deleted_at は API が出力するミリ秒固定形式に限る。SQL キャストの
-    // 失敗 (500) ではなく、SQL の前に 400 として拒否する。
-    for bad in [
-        "not-a-cursor",
-        "%20id",
-        "2026-11-19%20id",
-        // 23 文字だが実在しない日時。
-        "2026-13-01T00:00:00.000%20id",
-        "2026-02-30T00:00:00.000%20id",
-        "2026-11-19T24:00:00.000%20id",
-        "2026-11-19T10:61:00.000%20id",
-        // 形式の違い (ミリ秒欠落・区切り文字・数字でない文字)。
-        "2026-11-19T10:00:00%20id",
-        "2026-11-19T10:00:00.12%20id",
-        "20261119T100000000%20id",
-        "2026-11-19X10:00:00.000%20id",
-        "2026-aa-19T10:00:00.000%20id",
-        "2026-11-19T10:00:00.00a%20id",
-        "9999-99-99T99:99:99.999%20id",
-    ] {
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{collection}?after={bad}"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "after={bad}: {body}");
-    }
-    // 空ページを返すだけの未来点のカーソルは 400 ではなく 200 で完了する。
-    let (status, body) = request(
-        &app,
-        "GET",
-        &format!("{collection}?after=2999-01-01T00:00:00.000%20zzz"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body["data"].as_array().unwrap().is_empty(),
-        "a valid cursor past every deleted note returns an empty page: {body}"
-    );
+    assert_eq!(refilled.0, StatusCode::OK, "{}", refilled.1);
     Ok(())
 }
 
@@ -5129,7 +4462,7 @@ async fn active_notes_pagination_returns_409_when_order_changes_mid_walk() -> an
     );
     let added_id = added.1["data"]["id"].as_str().unwrap().to_owned();
 
-    // 削除も同様。復元も位置ずらしで並びを変えるため、以降の古いカーソルは 409 になる。
+    // 削除も構成を変えるため、削除前の古いカーソルは 409 になる。
     let stale = cursor_after_page(2).await;
     let (status, body) = request(
         &app,
@@ -5154,30 +4487,6 @@ async fn active_notes_pagination_returns_409_when_order_changes_mid_walk() -> an
         "continuing with a pre-delete cursor must return 409: {body}"
     );
 
-    let stale = cursor_after_page(2).await;
-    let (status, body) = request(
-        &app,
-        "POST",
-        &format!("{collection}/{}/restore", ids[3]),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{}", body);
-    let (status, body) = request(
-        &app,
-        "GET",
-        &format!("{collection}?limit=2&after={stale}"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "continuing with a pre-restore cursor must return 409: {body}"
-    );
-
     // 変更後の現在順から作ったカーソルは継続できる。
     let (status, body) = request(
         &app,
@@ -5189,7 +4498,7 @@ async fn active_notes_pagination_returns_409_when_order_changes_mid_walk() -> an
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let final_page = body["data"].as_array().unwrap();
-    assert_eq!(final_page.len(), 5, "{body}");
+    assert_eq!(final_page.len(), 4, "{body}");
     assert!(
         final_page.iter().any(|note| note["id"] == added_id),
         "the added note is part of the final order: {body}"
@@ -5524,7 +4833,7 @@ async fn empty_id_notes_continue_across_page_boundaries() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
-async fn extreme_positions_are_compacted_on_create_and_restore() -> anyhow::Result<()> {
+async fn extreme_positions_are_compacted_on_create() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
@@ -5592,66 +4901,6 @@ async fn extreme_positions_are_compacted_on_create_and_restore() -> anyhow::Resu
             (2, appended_id.clone()),
         ],
         "create compacts extreme positions to 0..2 preserving relative order: {body}"
-    );
-
-    // 復元: 位置ずらし (position + 1) が i32::MAX 行に当たるときも連番へ詰め直す。
-    // 同じ position に既存の有効ノートがある場合、復元対象ノート (ID が大きくても) を先に置く。
-    let restore_channel = Uuid::new_v4().to_string();
-    let created = request(
-        &app,
-        "POST",
-        "/api/channels",
-        &owner,
-        json!({
-            "id": restore_channel,
-            "channel_name": format!("notes_max_pos_restore_{}", Uuid::new_v4().simple()),
-            "is_private": true
-        }),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-    let first_id = format!("a-active-at-zero-{}", Uuid::new_v4().simple());
-    let restored_at_zero_id = format!("z-restored-at-zero-{}", Uuid::new_v4().simple());
-    let last_id = format!("m-last-at-max-{}", Uuid::new_v4().simple());
-    client
-        .batch_execute(&format!(
-            "INSERT INTO channel_notes (id, channel_id, title, content, position, deleted_at, version, created_user_id, created_at, updated_at) \
-             VALUES ('{first_id}', '{restore_channel}', 'first', 'body', 0, NULL, 1, '{owner}', now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC'), \
-                    ('{restored_at_zero_id}', '{restore_channel}', 'restored', 'body', 0, now() AT TIME ZONE 'UTC' - interval '1 hour', 1, '{owner}', now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC'), \
-                    ('{last_id}', '{restore_channel}', 'last', 'body', 2147483647, NULL, 1, '{owner}', now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC');"
-        ))
-        .await?;
-    let restore_collection = format!("/api/channels/{restore_channel}/notes");
-    let (status, body) = request(
-        &app,
-        "POST",
-        &format!("{restore_collection}/{restored_at_zero_id}/restore"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{}", body);
-    assert_eq!(
-        body["data"]["position"], 0,
-        "the restored note precedes the existing note at the same position even when compaction runs: {body}"
-    );
-    let (status, body) = request(&app, "GET", &restore_collection, &owner, Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let order: Vec<(i64, String)> = body["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|note| {
-            (
-                note["position"].as_i64().unwrap(),
-                note["id"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        order,
-        vec![(0, restored_at_zero_id), (1, first_id), (2, last_id)],
-        "restore compacts the whole active set placing the restored note before existing notes at the same position: {body}"
     );
     Ok(())
 }

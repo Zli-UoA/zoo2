@@ -9,15 +9,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { cn } from "cn";
 
 import {
   NOTE_CONTENT_MAX_CHARS,
   NOTE_TITLE_MAX_CHARS,
   countCodePoints,
-  getDeletedNoteExpiresAt,
   trimRustWhitespace,
   validateNoteInput,
   type ChannelNotesApi,
@@ -30,9 +29,9 @@ import { Button } from "../../ui/button";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
 import { Input } from "../../ui/input";
 import { Skeleton } from "../../ui/skeleton";
+import { sidebarItemClassName } from "../../ui/sidebar-row-styles";
 import { Textarea } from "../../ui/textarea";
 import { MfmContent } from "../messages/MfmContent";
-import type { ChannelNotesTab } from "./channelSearch";
 import {
   acquireNotesCreateGuard,
   type NotesScopeKey,
@@ -65,15 +64,14 @@ export interface ChannelNotesScreenProps {
   userId: string;
   apiBaseUrl: string;
   api: ChannelNotesApi;
-  tab: ChannelNotesTab;
   selectedNoteId?: string;
   canRead: boolean;
   isMember: boolean;
   isMembershipSyncing?: boolean;
   isEncryptionChecking?: boolean;
   isArchived: boolean;
-  onNavigateTab: (
-    tab: ChannelNotesTab,
+  /** 指定したノートの詳細へ移動する。`noteId` を省くと一覧へ戻る。 */
+  onNavigateNote: (
     noteId?: string,
     options?: { internal?: boolean; replace?: boolean },
   ) => void | Promise<void>;
@@ -147,16 +145,6 @@ function mapDeleteError(error: unknown): NotesDraftError {
   if (error.status === 403) return "forbidden";
   if (error.status === 404) return "notFound";
   if (error.status === 409) return "conflict";
-  if (error.status === 408) return "network";
-  if (error.status >= 500) return "network";
-  return "unknown";
-}
-
-function mapRestoreError(error: unknown): NotesDraftError {
-  if (!(error instanceof ApiError)) return "network";
-  if (error.status === 403) return "forbidden";
-  if (error.status === 404) return "notFound";
-  if (error.status === 409) return "capacityExceeded";
   if (error.status === 408) return "network";
   if (error.status >= 500) return "network";
   return "unknown";
@@ -576,18 +564,17 @@ export function ChannelNotesScreen({
   userId,
   apiBaseUrl,
   api,
-  tab,
   selectedNoteId,
   canRead,
   isMember,
   isMembershipSyncing = false,
   isEncryptionChecking = false,
   isArchived,
-  onNavigateTab,
+  onNavigateNote,
   onDirtyChange,
   onNavigationCancel,
 }: ChannelNotesScreenProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const authSessionGeneration = useSyncExternalStore(
     subscribeAuthSessionEnded,
     getAuthSessionGeneration,
@@ -621,45 +608,28 @@ export function ChannelNotesScreen({
   const [reorder, dispatchReorder] = useReducer(notesReorderReducer, INITIAL_NOTES_REORDER_STATE);
   const [createConfirmResult, setCreateConfirmResult] = useState<CreateConfirmResult | null>(null);
 
-  const { canViewDeleted, canWrite } = deriveSupportedChannelNotesCapabilities({
+  const { canWrite } = deriveSupportedChannelNotesCapabilities({
     canRead,
     isMember,
     isArchived,
   });
   const effectiveCanWrite = canWrite && !snapshot.accessRevoked;
-  const effectiveCanRestore = effectiveCanWrite && !snapshot.deletedAccessRevoked;
   const canSubmitWrite = effectiveCanWrite && !isEncryptionChecking;
-  const canSubmitRestore = effectiveCanRestore && !isEncryptionChecking;
   const saving = isNotesDraftSaving(draft) || isNotesReorderSaving(reorder);
   const dirty = isNotesDraftDirty(draft) || isNotesReorderDirty(reorder);
   const navGuard = useNotesNavigationGuard({ canRead, saving, dirty });
 
   const requestIdRef = useRef<number>(1);
   const mountedRef = useRef(true);
-  const redirectedDeletedRef = useRef(false);
   const confirmNavigationRef = useRef(false);
   const reorderPrepareAbortRef = useRef<AbortController | null>(null);
-  const selectionRef = useRef<{ tab: ChannelNotesTab; noteId: string | undefined }>({
-    tab,
-    noteId: selectedNoteId,
-  });
-  const tabsIdPrefix = useId();
-  const activeTabId = `${tabsIdPrefix}-active-tab`;
-  const deletedTabId = `${tabsIdPrefix}-deleted-tab`;
-  const tabPanelId = `${tabsIdPrefix}-panel`;
-  const activeTabRef = useRef<HTMLButtonElement | null>(null);
-  const deletedTabRef = useRef<HTMLButtonElement | null>(null);
-  const pendingTabFocusRef = useRef<ChannelNotesTab | null>(null);
+  const selectionRef = useRef<string | undefined>(selectedNoteId);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const detailBackButtonRef = useRef<HTMLButtonElement | null>(null);
   const noteItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const prevFocusSelectionRef = useRef<{ tab: ChannelNotesTab; noteId: string | undefined }>({
-    tab,
-    noteId: selectedNoteId,
-  });
+  const prevFocusNoteIdRef = useRef<string | undefined>(selectedNoteId);
   const pendingFocusRef = useRef<
-    | { kind: "detail"; noteId: string }
-    | { kind: "list"; tab: ChannelNotesTab; noteId: string }
-    | null
+    { kind: "detail"; noteId: string } | { kind: "list"; noteId: string } | null
   >(null);
 
   const allocateRequestId = () => {
@@ -699,65 +669,42 @@ export function ChannelNotesScreen({
   }, [dirty, onDirtyChange]);
 
   useEffect(() => {
-    if (pendingTabFocusRef.current === tab) {
-      pendingTabFocusRef.current = null;
-      (tab === "active" ? activeTabRef : deletedTabRef).current?.focus();
-    }
-  }, [tab]);
-
-  useEffect(() => {
     if (draft.kind !== "creating") {
       setCreateConfirmResult(null);
     }
   }, [draft.kind]);
 
   useEffect(() => {
-    const prev = selectionRef.current;
-    if (prev.tab === tab && prev.noteId === selectedNoteId) return;
-    selectionRef.current = { tab, noteId: selectedNoteId };
+    if (selectionRef.current === selectedNoteId) return;
+    selectionRef.current = selectedNoteId;
     if (!saving) {
       dispatchDraft({ type: "RESET" });
       cancelReorder();
     }
-  }, [tab, selectedNoteId, saving, cancelReorder]);
+  }, [selectedNoteId, saving, cancelReorder]);
 
   useEffect(() => {
     if (!canRead || isEncryptionChecking) return;
-    if (tab === "active") {
-      void store.refreshActive();
-      return;
-    }
-    if (canViewDeleted) void store.refreshDeleted();
-  }, [store, canRead, isEncryptionChecking, tab, canViewDeleted]);
+    void store.refreshActive();
+  }, [store, canRead, isEncryptionChecking]);
 
   const autoReloadedDetailVersionRef = useRef<{ noteId: string; version: number } | null>(null);
   const activeSummaryVersion =
-    tab === "active" && selectedNoteId !== undefined
-      ? store.activeSummaries.get(selectedNoteId)?.version
-      : undefined;
+    selectedNoteId !== undefined ? store.activeSummaries.get(selectedNoteId)?.version : undefined;
   const activeDetailVersion =
-    tab === "active" && selectedNoteId !== undefined
-      ? store.activeDetails.get(selectedNoteId)?.version
-      : undefined;
+    selectedNoteId !== undefined ? store.activeDetails.get(selectedNoteId)?.version : undefined;
   const activeDetailLoadStatus =
-    tab === "active" && selectedNoteId !== undefined
-      ? snapshot.activeDetailStates[selectedNoteId]?.status
-      : undefined;
+    selectedNoteId !== undefined ? snapshot.activeDetailStates[selectedNoteId]?.status : undefined;
 
   useEffect(() => {
     if (!canRead || isEncryptionChecking || selectedNoteId === undefined) return;
-    if (tab === "active") {
-      void store.loadActiveDetail(selectedNoteId);
-      return;
-    }
-    if (canViewDeleted) void store.loadDeletedDetail(selectedNoteId);
-  }, [store, canRead, isEncryptionChecking, tab, selectedNoteId, canViewDeleted]);
+    void store.loadActiveDetail(selectedNoteId);
+  }, [store, canRead, isEncryptionChecking, selectedNoteId]);
 
   useEffect(() => {
     if (
       !canRead ||
       isEncryptionChecking ||
-      tab !== "active" ||
       selectedNoteId === undefined ||
       draft.kind !== "idle" ||
       isNotesReorderActive(reorder) ||
@@ -786,7 +733,6 @@ export function ChannelNotesScreen({
     store,
     canRead,
     isEncryptionChecking,
-    tab,
     selectedNoteId,
     draft.kind,
     reorder,
@@ -803,7 +749,6 @@ export function ChannelNotesScreen({
   const viewedActiveNoteId =
     canRead &&
     !isEncryptionChecking &&
-    tab === "active" &&
     selectedNoteId !== undefined &&
     draft.kind === "idle" &&
     !isNotesReorderActive(reorder)
@@ -814,10 +759,9 @@ export function ChannelNotesScreen({
 
   useEffect(() => {
     return store.attachVisibilityRefresh({
-      canReadDeleted: () => isMember,
       getViewedActiveNoteId: () => viewedActiveNoteIdRef.current,
     });
-  }, [store, isMember]);
+  }, [store]);
 
   useEffect(() => {
     const paused = isNotesReorderActive(reorder) || isEncryptionChecking;
@@ -825,73 +769,14 @@ export function ChannelNotesScreen({
     return () => store.setVisibilityRefreshPaused(false);
   }, [store, reorder, isEncryptionChecking]);
 
-  useEffect(() => {
-    if (tab !== "deleted" || canViewDeleted || isMembershipSyncing || isEncryptionChecking) {
-      redirectedDeletedRef.current = false;
-      return;
-    }
-    if (redirectedDeletedRef.current) return;
-    redirectedDeletedRef.current = true;
-    void navGuard.runInternalNavigation(() =>
-      onNavigateTab("active", undefined, { internal: true, replace: true }),
-    );
-  }, [
-    tab,
-    canViewDeleted,
-    isMembershipSyncing,
-    isEncryptionChecking,
-    navGuard.runInternalNavigation,
-    onNavigateTab,
-  ]);
-
   const openNote = (noteId: string) => {
     if (saving) return;
-    void navGuard.runInternalNavigation(() => onNavigateTab(tab, noteId, { internal: true }));
+    void navGuard.runInternalNavigation(() => onNavigateNote(noteId, { internal: true }));
   };
 
   const closeDetail = () => {
     if (saving) return;
-    void navGuard.runInternalNavigation(() => onNavigateTab(tab, undefined, { internal: true }));
-  };
-
-  const selectTab = (nextTab: ChannelNotesTab) => {
-    if (nextTab === tab || saving) return;
-    if (dirty) {
-      void onNavigateTab(nextTab, undefined);
-      return;
-    }
-    dispatchDraft({ type: "RESET" });
-    cancelReorder();
-    void navGuard.runInternalNavigation(() =>
-      onNavigateTab(nextTab, undefined, { internal: true }),
-    );
-  };
-
-  const handleNotesTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!canViewDeleted) return;
-    let target: ChannelNotesTab | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      target = tab === "active" ? "deleted" : "active";
-    } else if (event.key === "Home") {
-      target = "active";
-    } else if (event.key === "End") {
-      target = "deleted";
-    }
-    if (!target) return;
-    event.preventDefault();
-    if (target === tab) {
-      pendingTabFocusRef.current = null;
-      (target === "active" ? activeTabRef : deletedTabRef).current?.focus();
-      return;
-    }
-    if (saving) return;
-    if (dirty) {
-      pendingTabFocusRef.current = target;
-    } else {
-      pendingTabFocusRef.current = null;
-      (target === "active" ? activeTabRef : deletedTabRef).current?.focus();
-    }
-    selectTab(target);
+    void navGuard.runInternalNavigation(() => onNavigateNote(undefined, { internal: true }));
   };
 
   const startCreate = () => {
@@ -975,9 +860,7 @@ export function ChannelNotesScreen({
       }
       dispatchDraft({ type: "SAVE_SUCCEEDED", requestId });
       if (mountedRef.current) {
-        await navGuard.runInternalNavigation(() =>
-          onNavigateTab("active", created.id, { internal: true }),
-        );
+        await navGuard.runInternalNavigation(() => onNavigateNote(created.id, { internal: true }));
       }
       return;
     }
@@ -1058,14 +941,8 @@ export function ChannelNotesScreen({
           return;
         }
         dispatchDraft({ type: "DELETE_SUCCEEDED", requestId });
-        if (
-          mountedRef.current &&
-          selectionRef.current.tab === "active" &&
-          selectionRef.current.noteId === noteId
-        ) {
-          await navGuard.runInternalNavigation(() =>
-            onNavigateTab("active", undefined, { internal: true }),
-          );
+        if (mountedRef.current && selectionRef.current === noteId) {
+          await navGuard.runInternalNavigation(() => onNavigateNote(undefined, { internal: true }));
         }
         return;
       }
@@ -1088,67 +965,7 @@ export function ChannelNotesScreen({
     store.applyDeletedNote(noteId);
     dispatchDraft({ type: "DELETE_SUCCEEDED", requestId });
     if (mountedRef.current) {
-      await navGuard.runInternalNavigation(() =>
-        onNavigateTab("active", undefined, { internal: true }),
-      );
-    }
-  };
-
-  const restoreNote = async () => {
-    if (!canSubmitRestore || selectedNoteId === undefined) return;
-    const detail = store.deletedDetails.get(selectedNoteId);
-    if (!detail) return;
-    const noteId = detail.id;
-    const requestId = allocateRequestId();
-    dispatchDraft({ type: "START_RESTORE", noteId, requestId });
-    let restored: NoteDetail;
-    try {
-      restored = await api.restoreNote(channelId, noteId, {});
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        try {
-          const existingActive = await api.getNote(channelId, noteId, {});
-          store.applyRestoredNote(existingActive);
-          dispatchDraft({ type: "RESTORE_SUCCEEDED", requestId });
-          const selection = selectionRef.current;
-          if (mountedRef.current && selection.tab === "deleted" && selection.noteId === noteId) {
-            await navGuard.runInternalNavigation(() =>
-              onNavigateTab("active", existingActive.id, { internal: true }),
-            );
-          }
-          return;
-        } catch (probeError) {
-          if (probeError instanceof ApiError && probeError.status === 404) {
-            store.applyDeletedNoteNotFound(noteId);
-            dispatchDraft({
-              type: "RESTORE_FAILED",
-              requestId,
-              error: "notFound",
-            });
-          } else {
-            dispatchDraft({
-              type: "RESTORE_FAILED",
-              requestId,
-              error: mapSaveError(probeError),
-            });
-          }
-          return;
-        }
-      }
-      dispatchDraft({
-        type: "RESTORE_FAILED",
-        requestId,
-        error: mapRestoreError(error),
-      });
-      return;
-    }
-    store.applyRestoredNote(restored);
-    dispatchDraft({ type: "RESTORE_SUCCEEDED", requestId });
-    const selection = selectionRef.current;
-    if (mountedRef.current && selection.tab === "deleted" && selection.noteId === noteId) {
-      await navGuard.runInternalNavigation(() =>
-        onNavigateTab("active", restored.id, { internal: true }),
-      );
+      await navGuard.runInternalNavigation(() => onNavigateNote(undefined, { internal: true }));
     }
   };
 
@@ -1234,7 +1051,7 @@ export function ChannelNotesScreen({
   const openExistingNote = (noteId: string) => {
     setCreateConfirmResult(null);
     dispatchDraft({ type: "RESET" });
-    void navGuard.runInternalNavigation(() => onNavigateTab("active", noteId, { internal: true }));
+    void navGuard.runInternalNavigation(() => onNavigateNote(noteId, { internal: true }));
   };
 
   const createBlocked =
@@ -1245,26 +1062,18 @@ export function ChannelNotesScreen({
     draft.kind === "creating" || draft.kind === "editing" || isNotesDraftSaving(draft);
 
   const activeDetail =
-    tab === "active" && selectedNoteId !== undefined
-      ? store.activeDetails.get(selectedNoteId)
-      : undefined;
-  const deletedDetail =
-    tab === "deleted" && selectedNoteId !== undefined
-      ? store.deletedDetails.get(selectedNoteId)
-      : undefined;
+    selectedNoteId !== undefined ? store.activeDetails.get(selectedNoteId) : undefined;
   const activeDetailState =
     selectedNoteId !== undefined ? snapshot.activeDetailStates[selectedNoteId] : undefined;
-  const deletedDetailState =
-    selectedNoteId !== undefined ? snapshot.deletedDetailStates[selectedNoteId] : undefined;
 
   useEffect(() => {
-    const prev = prevFocusSelectionRef.current;
-    if (prev.tab !== tab || prev.noteId !== selectedNoteId) {
-      prevFocusSelectionRef.current = { tab, noteId: selectedNoteId };
+    const prevNoteId = prevFocusNoteIdRef.current;
+    if (prevNoteId !== selectedNoteId) {
+      prevFocusNoteIdRef.current = selectedNoteId;
       if (selectedNoteId !== undefined) {
         pendingFocusRef.current = { kind: "detail", noteId: selectedNoteId };
-      } else if (prev.noteId !== undefined && prev.tab === tab) {
-        pendingFocusRef.current = { kind: "list", tab, noteId: prev.noteId };
+      } else if (prevNoteId !== undefined) {
+        pendingFocusRef.current = { kind: "list", noteId: prevNoteId };
       } else {
         pendingFocusRef.current = null;
       }
@@ -1286,33 +1095,22 @@ export function ChannelNotesScreen({
     }
 
     const listStillLoading =
-      pending.tab === "active"
-        ? !snapshot.accessRevoked &&
-          snapshot.activeOrderIds.length === 0 &&
-          (snapshot.activeStatus === "loading" || snapshot.activeStatus === "idle")
-        : !snapshot.deletedAccessRevoked &&
-          snapshot.deletedOrderIds.length === 0 &&
-          (snapshot.deletedStatus === "loading" || snapshot.deletedStatus === "idle");
+      !snapshot.accessRevoked &&
+      snapshot.activeOrderIds.length === 0 &&
+      (snapshot.activeStatus === "loading" || snapshot.activeStatus === "idle");
     if (listStillLoading) return;
 
-    const target =
-      noteItemRefs.current.get(pending.noteId) ??
-      (pending.tab === "deleted" ? deletedTabRef.current : activeTabRef.current);
+    // 戻り先のノートが一覧から消えていたら、ノートの領域へフォーカスを戻す。
+    const target = noteItemRefs.current.get(pending.noteId) ?? contentRef.current;
     target?.focus();
     pendingFocusRef.current = null;
   }, [
-    tab,
     selectedNoteId,
     activeDetail,
     activeDetailState?.status,
-    deletedDetail,
-    deletedDetailState?.status,
     snapshot.accessRevoked,
-    snapshot.deletedAccessRevoked,
     snapshot.activeOrderIds,
-    snapshot.deletedOrderIds,
     snapshot.activeStatus,
-    snapshot.deletedStatus,
     draft.kind,
     reorder,
   ]);
@@ -1477,139 +1275,6 @@ export function ChannelNotesScreen({
     );
   };
 
-  const renderDeletedDetail = () => {
-    if (selectedNoteId === undefined) return null;
-    if (snapshot.deletedAccessRevoked) {
-      return (
-        <div className="flex flex-col gap-3 p-4">
-          <Button
-            ref={detailBackButtonRef}
-            variant="ghost"
-            size="sm"
-            className="self-start"
-            onClick={closeDetail}
-            disabled={saving}
-          >
-            <ArrowLeftIcon aria-hidden="true" />
-            {t("notes.backToList")}
-          </Button>
-          <p role="alert" className="text-sm text-destructive">
-            {t("notes.deletedAccessRevoked")}
-          </p>
-        </div>
-      );
-    }
-    if (!deletedDetail) {
-      if (deletedDetailState?.status === "notFound") {
-        return (
-          <div className="flex flex-col gap-3 p-4">
-            <Button
-              ref={detailBackButtonRef}
-              variant="ghost"
-              size="sm"
-              className="self-start"
-              onClick={closeDetail}
-              disabled={saving}
-            >
-              <ArrowLeftIcon aria-hidden="true" />
-              {t("notes.backToList")}
-            </Button>
-            <p className="text-sm text-muted-foreground">{t("notes.notFound")}</p>
-          </div>
-        );
-      }
-      if (deletedDetailState?.status === "error") {
-        return (
-          <div className="flex flex-col gap-3 p-4">
-            <Button
-              ref={detailBackButtonRef}
-              variant="ghost"
-              size="sm"
-              className="self-start"
-              onClick={closeDetail}
-              disabled={saving}
-            >
-              <ArrowLeftIcon aria-hidden="true" />
-              {t("notes.backToList")}
-            </Button>
-            <p role="alert" className="text-sm text-destructive">
-              {notesStoreErrorText(t, deletedDetailState.error ?? "unknown")}
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              disabled={isEncryptionChecking}
-              onClick={() => {
-                if (!isEncryptionChecking)
-                  void store.loadDeletedDetail(selectedNoteId, { force: true });
-              }}
-            >
-              {t("notes.retry")}
-            </Button>
-          </div>
-        );
-      }
-      return (
-        <div className="flex flex-col gap-2 p-4">
-          <Skeleton className="h-5 w-48" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      );
-    }
-    const expiresAt = deletedDetail.deleted_at
-      ? getDeletedNoteExpiresAt(deletedDetail.deleted_at)
-      : null;
-    return (
-      <div className="flex flex-col gap-4 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            ref={detailBackButtonRef}
-            variant="ghost"
-            size="sm"
-            onClick={closeDetail}
-            disabled={saving}
-          >
-            <ArrowLeftIcon aria-hidden="true" />
-            {t("notes.backToList")}
-          </Button>
-          {effectiveCanRestore ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void restoreNote()}
-              disabled={saving || isEncryptionChecking}
-            >
-              {draft.kind === "restoring" && draft.noteId === deletedDetail.id
-                ? t("notes.restoring")
-                : t("notes.restore")}
-            </Button>
-          ) : null}
-        </div>
-        <h2 className="break-words text-lg font-semibold">{deletedDetail.title}</h2>
-        {expiresAt ? (
-          <p className="text-sm text-muted-foreground">
-            {t("notes.deletedExpires", {
-              date: expiresAt.toLocaleString(i18n.language, {
-                dateStyle: "medium",
-                timeStyle: "short",
-              }),
-            })}
-          </p>
-        ) : null}
-        <div className="mfm-body whitespace-pre-wrap break-words text-sm leading-relaxed">
-          <MfmContent content={deletedDetail.content} interactive={false} />
-        </div>
-        {readOnlyHint ? <p className="text-sm text-muted-foreground">{readOnlyHint}</p> : null}
-        {draft.kind === "restoreError" && draft.noteId === deletedDetail.id ? (
-          <p role="alert" className="text-sm text-destructive">
-            {notesDraftErrorText(t, draft.error)}
-          </p>
-        ) : null}
-      </div>
-    );
-  };
-
   const renderActiveList = () => {
     const showLoading =
       !snapshot.accessRevoked &&
@@ -1665,22 +1330,29 @@ export function ChannelNotesScreen({
             <p className="text-sm text-muted-foreground">{t("notes.empty")}</p>
           )
         ) : (
-          <ul className="flex flex-col gap-1">
+          <ul aria-label={t("notes.listLabel")} className="flex flex-col gap-0.5">
             {snapshot.activeOrderIds.map((id) => {
               const summary = store.activeSummaries.get(id);
               return (
                 <li key={id}>
-                  <Button
+                  {/* チャンネル一覧の行と同じ見た目で「📒 タイトル」と並べる。 */}
+                  <button
                     ref={(el) => {
                       if (el) noteItemRefs.current.set(id, el);
                       else noteItemRefs.current.delete(id);
                     }}
-                    variant="ghost"
-                    className="h-auto w-full justify-start"
+                    type="button"
+                    className={cn(sidebarItemClassName(false, false), "w-full text-left")}
                     onClick={() => openNote(id)}
                   >
-                    <span className="min-w-0 truncate">{summary?.title ?? id}</span>
-                  </Button>
+                    <span
+                      aria-hidden="true"
+                      className="flex size-4 shrink-0 items-center justify-center leading-none"
+                    >
+                      📒
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{summary?.title ?? id}</span>
+                  </button>
                 </li>
               );
             })}
@@ -1704,94 +1376,6 @@ export function ChannelNotesScreen({
               }
               onClick={() => {
                 if (!isEncryptionChecking) void store.loadMoreActive();
-              }}
-            >
-              {t("notes.loadMore")}
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    );
-  };
-
-  const renderDeletedList = () => {
-    const showLoading =
-      !snapshot.deletedAccessRevoked &&
-      snapshot.deletedOrderIds.length === 0 &&
-      (snapshot.deletedStatus === "loading" || snapshot.deletedStatus === "idle");
-    const showLoadMore =
-      !snapshot.deletedAccessRevoked &&
-      snapshot.deletedStatus !== "error" &&
-      !showLoading &&
-      snapshot.deletedHasMore;
-    return (
-      <div className="flex flex-col gap-3 p-4">
-        {snapshot.deletedAccessRevoked ? (
-          <p role="alert" className="text-sm text-destructive">
-            {t("notes.deletedAccessRevoked")}
-          </p>
-        ) : snapshot.deletedStatus === "error" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <p role="alert" className="min-w-0 flex-1 text-sm text-destructive">
-              {notesStoreErrorText(t, snapshot.deletedError ?? "unknown")}
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isEncryptionChecking}
-              onClick={() => {
-                if (!isEncryptionChecking) void store.refreshDeleted();
-              }}
-            >
-              {t("notes.retry")}
-            </Button>
-          </div>
-        ) : showLoading ? (
-          <NotesListSkeleton />
-        ) : snapshot.deletedOrderIds.length === 0 ? (
-          snapshot.deletedHasMore ? null : (
-            <p className="text-sm text-muted-foreground">{t("notes.deletedEmpty")}</p>
-          )
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {snapshot.deletedOrderIds.map((id) => {
-              const summary = store.deletedSummaries.get(id);
-              return (
-                <li key={id}>
-                  <Button
-                    ref={(el) => {
-                      if (el) noteItemRefs.current.set(id, el);
-                      else noteItemRefs.current.delete(id);
-                    }}
-                    variant="ghost"
-                    className="h-auto w-full justify-start"
-                    onClick={() => openNote(id)}
-                  >
-                    <span className="min-w-0 truncate">{summary?.title ?? id}</span>
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {showLoadMore ? (
-          <div className="flex flex-col gap-2">
-            {snapshot.deletedLoadMoreError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {notesStoreErrorText(t, snapshot.deletedLoadMoreError)}
-              </p>
-            ) : null}
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              disabled={
-                snapshot.deletedLoadingMore ||
-                snapshot.deletedStatus === "loading" ||
-                isEncryptionChecking
-              }
-              onClick={() => {
-                if (!isEncryptionChecking) void store.loadMoreDeleted();
               }}
             >
               {t("notes.loadMore")}
@@ -1916,25 +1500,8 @@ export function ChannelNotesScreen({
         </p>
       );
     }
-    if (tab === "deleted" && !canViewDeleted) {
-      if (isMembershipSyncing) {
-        return selectedNoteId !== undefined ? (
-          <div className="flex flex-col gap-2 p-4">
-            <Skeleton className="h-5 w-48" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3 p-4">
-            <NotesListSkeleton />
-          </div>
-        );
-      }
-      return null;
-    }
-    if (selectedNoteId !== undefined) {
-      return tab === "active" ? renderActiveDetail() : renderDeletedDetail();
-    }
-    return tab === "active" ? renderActiveList() : renderDeletedList();
+    if (selectedNoteId !== undefined) return renderActiveDetail();
+    return renderActiveList();
   };
 
   const deleteConfirm = draft.kind === "deleteConfirm" ? draft : null;
@@ -1946,47 +1513,6 @@ export function ChannelNotesScreen({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
-        role="tablist"
-        aria-label={t("notes.tabsLabel")}
-        className="flex gap-1 border-b border-border px-4 py-2"
-        onKeyDown={handleNotesTabKeyDown}
-      >
-        <Button
-          ref={activeTabRef}
-          id={activeTabId}
-          role="tab"
-          aria-selected={tab === "active"}
-          aria-controls={tabPanelId}
-          tabIndex={tab === "active" || !canViewDeleted ? 0 : -1}
-          variant={tab === "active" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => {
-            pendingTabFocusRef.current = null;
-            selectTab("active");
-          }}
-        >
-          {t("notes.tabActive")}
-        </Button>
-        {canViewDeleted ? (
-          <Button
-            ref={deletedTabRef}
-            id={deletedTabId}
-            role="tab"
-            aria-selected={tab === "deleted"}
-            aria-controls={tabPanelId}
-            tabIndex={tab === "deleted" ? 0 : -1}
-            variant={tab === "deleted" ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => {
-              pendingTabFocusRef.current = null;
-              selectTab("deleted");
-            }}
-          >
-            {t("notes.tabDeleted")}
-          </Button>
-        ) : null}
-      </div>
       <CreateGuardBanner
         snapshot={createGuardSnapshot}
         confirmResult={createConfirmResult}
@@ -1994,12 +1520,7 @@ export function ChannelNotesScreen({
         onConfirm={confirmFullPageList}
         onOpenExistingNote={openExistingNote}
       />
-      <div
-        id={tabPanelId}
-        role="tabpanel"
-        aria-labelledby={tab === "deleted" && canViewDeleted ? deletedTabId : activeTabId}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
+      <div ref={contentRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
         {renderContent()}
       </div>
       <ConfirmActionDialog
@@ -2013,7 +1534,6 @@ export function ChannelNotesScreen({
             confirmNavigationRef.current = false;
             return;
           }
-          pendingTabFocusRef.current = null;
           navGuard.reset();
           onNavigationCancel?.();
         }}

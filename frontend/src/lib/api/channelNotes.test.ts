@@ -1,19 +1,15 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  DELETED_NOTE_RETENTION_MS,
   NOTE_CONTENT_MAX_CHARS,
   NOTE_TITLE_MAX_CHARS,
   buildActiveCursor,
-  buildDeletedCursor,
   countCodePoints,
   createChannelNotesApi,
-  getDeletedNoteExpiresAt,
   isAbortError,
   parseNoteTimestamp,
   trimRustWhitespace,
   validateNoteInput,
-  type DeletedNoteSummary,
   type NoteDetail,
   type NoteSummary,
 } from "./channelNotes";
@@ -75,21 +71,6 @@ function makeSummary(overrides: Partial<NoteSummary> = {}): NoteSummary {
     created_at: "2026-12-06T10:00:00",
     updated_at: "2026-12-06T10:00:00",
     order_token: "abc123",
-    ...overrides,
-  };
-}
-
-function makeDeletedSummary(overrides: Partial<DeletedNoteSummary> = {}): DeletedNoteSummary {
-  return {
-    id: "note-1",
-    channel_id: "ch-1",
-    title: "Deleted Runbook",
-    position: 0,
-    version: 2,
-    created_user_id: "user-1",
-    created_at: "2026-12-06T10:00:00",
-    updated_at: "2026-12-06T11:00:00",
-    deleted_at: "2026-12-06T12:00:00.123",
     ...overrides,
   };
 }
@@ -278,18 +259,6 @@ describe("cursors & timestamps", () => {
     );
   });
 
-  it("builds deleted cursor preserving trailing space when id is empty and spaces inside id", () => {
-    expect(buildDeletedCursor({ deleted_at: "2026-12-06T12:00:00.000", id: "note-1" })).toBe(
-      "2026-12-06T12:00:00.000 note-1",
-    );
-    expect(buildDeletedCursor({ deleted_at: "2026-12-06T12:00:00.000", id: "" })).toBe(
-      "2026-12-06T12:00:00.000 ",
-    );
-    expect(
-      buildDeletedCursor({ deleted_at: "2026-12-06T12:00:00.000", id: "id with spaces" }),
-    ).toBe("2026-12-06T12:00:00.000 id with spaces");
-  });
-
   it("round-trips cursors with Rust split_once(' ') semantics across random IDs", () => {
     const rng = mulberry32(0x12345678);
     const idAlphabet = ["a", "0", " ", "-", "_", "日本語", "😀"];
@@ -308,12 +277,6 @@ describe("cursors & timestamps", () => {
       expect(activeCursor.slice(0, firstSpace)).toBe(token);
       expect(Number(activeCursor.slice(firstSpace + 1, secondSpace))).toBe(pos);
       expect(activeCursor.slice(secondSpace + 1)).toBe(id);
-
-      const deletedAt = "2026-12-06T03:04:05.678";
-      const deletedCursor = buildDeletedCursor({ deleted_at: deletedAt, id });
-      const dSpace = deletedCursor.indexOf(" ");
-      expect(deletedCursor.slice(0, dSpace)).toBe(deletedAt);
-      expect(deletedCursor.slice(dSpace + 1)).toBe(id);
     }
   });
 
@@ -330,20 +293,6 @@ describe("cursors & timestamps", () => {
     expect(parseNoteTimestamp("2026-12-06T21:34:56+09:00").toISOString()).toBe(
       "2026-12-06T12:34:56.000Z",
     );
-  });
-
-  it("computes deleted note expiry as exact UTC +24h (DST-invariant) and null on invalid input", () => {
-    // Spanning US DST spring-forward date (2026-03-08)
-    const deletedAt = "2026-03-08T01:30:00.250";
-    const expiresAt = getDeletedNoteExpiresAt(deletedAt);
-    expect(expiresAt).not.toBeNull();
-    expect(expiresAt!.getTime() - parseNoteTimestamp(deletedAt).getTime()).toBe(
-      DELETED_NOTE_RETENTION_MS,
-    );
-    expect(expiresAt!.toISOString()).toBe("2026-03-09T01:30:00.250Z");
-
-    expect(getDeletedNoteExpiresAt("not-a-timestamp")).toBeNull();
-    expect(getDeletedNoteExpiresAt("")).toBeNull();
   });
 });
 
@@ -363,7 +312,7 @@ describe("isAbortError", () => {
 });
 
 describe("createChannelNotesApi", () => {
-  it("calls all 8 endpoints with properly encoded paths, methods, queries, bodies, and AbortSignal", async () => {
+  it("calls all 6 endpoints with properly encoded paths, methods, queries, bodies, and AbortSignal", async () => {
     const calls: Array<{
       url: string;
       method: string;
@@ -372,13 +321,10 @@ describe("createChannelNotesApi", () => {
     }> = [];
     const responses: Response[] = [
       jsonResponse({ data: [makeSummary()], txid: null }),
-      jsonResponse({ data: [makeDeletedSummary()], txid: null }),
       jsonResponse({ data: makeDetail(), txid: null }),
-      jsonResponse({ data: makeDetail({ deleted_at: "2026-12-06T12:00:00.000" }), txid: null }),
       jsonResponse({ data: makeDetail({ id: "created-1" }), txid: "tx-1" }),
       jsonResponse({ data: makeDetail({ version: 2 }), txid: "tx-2" }),
       jsonResponse({ data: { deleted: true }, txid: "tx-3" }),
-      jsonResponse({ data: makeDetail({ version: 3 }), txid: "tx-4" }),
       jsonResponse({ data: { updated: true }, txid: "tx-5" }),
     ];
 
@@ -410,20 +356,8 @@ describe("createChannelNotesApi", () => {
     });
     expect(list).toHaveLength(1);
 
-    const deleted = await api.listDeletedNotes("ch/1", {
-      limit: 25,
-      after: "2026-12-06T12:00:00.000 note-1",
-      signal: controller.signal,
-    });
-    expect(deleted).toHaveLength(1);
-
     const detail = await api.getNote("ch/1", "note/with space#1", { signal: controller.signal });
     expect(detail.id).toBe("note-1");
-
-    const deletedDetail = await api.getDeletedNote("ch/1", "note/with space#1", {
-      signal: controller.signal,
-    });
-    expect(deletedDetail.deleted_at).toBe("2026-12-06T12:00:00.000");
 
     const created = await api.createNote(
       "ch/1",
@@ -448,9 +382,6 @@ describe("createChannelNotesApi", () => {
     );
     expect(removed).toEqual({ deleted: true });
 
-    const restored = await api.restoreNote("ch/1", "note/1", { signal: controller.signal });
-    expect(restored.version).toBe(3);
-
     const reordered = await api.reorderNotes(
       "ch/1",
       { expected_note_ids: ["a", "b"], note_ids: ["b", "a"] },
@@ -460,23 +391,17 @@ describe("createChannelNotesApi", () => {
 
     expect(calls.map((c) => [c.method, c.url])).toEqual([
       ["GET", "https://zoo.example/api/channels/ch%2F1/notes?limit=50&after=tok+10+note+1"],
-      [
-        "GET",
-        "https://zoo.example/api/channels/ch%2F1/notes/deleted?limit=25&after=2026-12-06T12%3A00%3A00.000+note-1",
-      ],
       ["GET", "https://zoo.example/api/channels/ch%2F1/notes/note%2Fwith%20space%231"],
-      ["GET", "https://zoo.example/api/channels/ch%2F1/notes/deleted/note%2Fwith%20space%231"],
       ["POST", "https://zoo.example/api/channels/ch%2F1/notes"],
       ["PATCH", "https://zoo.example/api/channels/ch%2F1/notes/note%2F1"],
       ["DELETE", "https://zoo.example/api/channels/ch%2F1/notes/note%2F1"],
-      ["POST", "https://zoo.example/api/channels/ch%2F1/notes/note%2F1/restore"],
       ["PATCH", "https://zoo.example/api/channels/ch%2F1/notes/order"],
     ]);
 
-    expect(JSON.parse(calls[4]!.body!)).toEqual({ title: "New", content: "Body" });
-    expect(JSON.parse(calls[5]!.body!)).toEqual({ title: "Up", content: "Body2", version: 1 });
-    expect(JSON.parse(calls[6]!.body!)).toEqual({ version: 2 });
-    expect(JSON.parse(calls[8]!.body!)).toEqual({
+    expect(JSON.parse(calls[2]!.body!)).toEqual({ title: "New", content: "Body" });
+    expect(JSON.parse(calls[3]!.body!)).toEqual({ title: "Up", content: "Body2", version: 1 });
+    expect(JSON.parse(calls[4]!.body!)).toEqual({ version: 2 });
+    expect(JSON.parse(calls[5]!.body!)).toEqual({
       expected_note_ids: ["a", "b"],
       note_ids: ["b", "a"],
     });
@@ -500,13 +425,11 @@ describe("createChannelNotesApi", () => {
     await api.listNotes("ch-1");
     await api.listNotes("ch-1", { limit: 10 });
     await api.listNotes("ch-1", { after: "tok 1 n1" });
-    await api.listDeletedNotes("ch-1");
 
     expect(urls).toEqual([
       "https://zoo.example/api/channels/ch-1/notes",
       "https://zoo.example/api/channels/ch-1/notes?limit=10",
       "https://zoo.example/api/channels/ch-1/notes?after=tok+1+n1",
-      "https://zoo.example/api/channels/ch-1/notes/deleted",
     ]);
   });
 

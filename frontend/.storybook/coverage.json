@@ -222,7 +222,7 @@
         "LoadError",
         "CreateValidationError",
         "EditConflict",
-        "DeletedAndRestore",
+        "DeleteNote",
         "Reorder",
         "ReadOnlyArchived",
         "ReadOnlyNonMember",

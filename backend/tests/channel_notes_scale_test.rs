@@ -270,12 +270,11 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
         std::fs::create_dir_all(dir)?;
     }
     let active_note = format!("note-{target_active}-0");
-    let deleted_note = format!("note-{target_deleted}-0");
     let mut metrics = serde_json::Map::new();
     // Probes bind the target ids as parameters, exactly like the production
     // statements: custom samples (concurrency 1) plan with the bound values and
-    // generic samples (concurrency 8) plan without them. All 15 conditions
-    // (including the 2 deep-page conditions) are recorded per plan mode in
+    // generic samples (concurrency 8) plan without them. All 12 conditions
+    // (including the deep-page condition) are recorded per plan mode in
     // work.json so compare-channel-notes-work.py compares both plans and
     // deep-page conditions across scales.
     // The active list returns metadata only; the ordering CTE computes the
@@ -329,60 +328,6 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
         &mut metrics,
     )
     .await?;
-    let list_deleted_first = "SELECT id, channel_id, title, position, version, created_user_id, \
-                to_char(created_at, 'YYYY-MM-DD') || 'T' || to_char(created_at, 'HH24:MI:SS.MS'), \
-                to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS'), \
-                to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-         FROM channel_notes \
-         WHERE channel_id = $1 AND deleted_at IS NOT NULL \
-           AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours' \
-         ORDER BY deleted_at, id LIMIT $2::integer";
-    measure(
-        &url,
-        "notes_list_deleted",
-        list_deleted_first,
-        &[target_deleted.as_str(), "50"],
-        256.,
-        &output,
-        &mut metrics,
-    )
-    .await?;
-    // The deleted-list deep page continues after the 46th of the 50 in-window
-    // tombstones using the dedicated continuation SQL (`(deleted_at, id) > (...)`
-    // directly in WHERE without a CASE wrapper).
-    let list_deleted_after = "SELECT id, channel_id, title, position, version, created_user_id, \
-                to_char(created_at, 'YYYY-MM-DD') || 'T' || to_char(created_at, 'HH24:MI:SS.MS'), \
-                to_char(updated_at, 'YYYY-MM-DD') || 'T' || to_char(updated_at, 'HH24:MI:SS.MS'), \
-                to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-         FROM channel_notes \
-         WHERE channel_id = $1 AND deleted_at IS NOT NULL \
-           AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours' \
-           AND (deleted_at, id) > ($2::timestamp(3), $3) \
-         ORDER BY deleted_at, id LIMIT $4::integer";
-    let deleted_note_45 = format!("note-{target_deleted}-45");
-    let deep_deleted_at: String = client
-        .query_one(
-            "SELECT to_char(deleted_at, 'YYYY-MM-DD') || 'T' || to_char(deleted_at, 'HH24:MI:SS.MS') \
-             FROM channel_notes WHERE channel_id = $1 AND id = $2",
-            &[&target_deleted, &deleted_note_45],
-        )
-        .await?
-        .get(0);
-    measure(
-        &url,
-        "notes_list_deleted_deep",
-        list_deleted_after,
-        &[
-            target_deleted.as_str(),
-            deep_deleted_at.as_str(),
-            deleted_note_45.as_str(),
-            "10",
-        ],
-        256.,
-        &output,
-        &mut metrics,
-    )
-    .await?;
     let show = "SELECT id, channel_id, title, content, position, deleted_at, version, created_user_id, created_at, updated_at \
          FROM channel_notes \
          WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL";
@@ -421,35 +366,14 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
         &mut metrics,
     )
     .await?;
-    let delete = "UPDATE channel_notes SET deleted_at = statement_timestamp() AT TIME ZONE 'UTC', \
-         version = version + 1, updated_at = statement_timestamp() AT TIME ZONE 'UTC' \
+    // 削除は物理削除。主キーで 1 行だけを消す。
+    let delete = "DELETE FROM channel_notes \
          WHERE id = $1 AND channel_id = $2 AND version = $3::integer AND deleted_at IS NULL RETURNING id";
     measure(
         &url,
         "notes_delete",
         delete,
         &[active_note.as_str(), target_active.as_str(), "1"],
-        256.,
-        &output,
-        &mut metrics,
-    )
-    .await?;
-    // The production restore runs a second UPDATE that shifts later active
-    // notes. Measure both statements through one data-modifying CTE.
-    let restore = "WITH restored AS (\
-         UPDATE channel_notes SET deleted_at = NULL, version = version + 1, \
-         updated_at = statement_timestamp() AT TIME ZONE 'UTC' \
-         WHERE id = $1 AND channel_id = $2 AND deleted_at IS NOT NULL \
-           AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours' \
-         RETURNING id, position\
-     ) UPDATE channel_notes n SET position = n.position + 1 \
-         FROM restored r WHERE n.channel_id = $2 AND n.deleted_at IS NULL \
-         AND n.position >= r.position AND n.id <> r.id";
-    measure(
-        &url,
-        "notes_restore",
-        restore,
-        &[deleted_note.as_str(), target_deleted.as_str()],
         256.,
         &output,
         &mut metrics,
@@ -644,35 +568,40 @@ async fn bench_update(
     Ok(())
 }
 
-async fn bench_delete_restore(
+async fn bench_create_delete(
     app: &axum::Router,
     actor: &str,
     writes: &str,
-    ids: &[String],
-    offset: usize,
     concurrency: usize,
     api: &mut serde_json::Map<String, Value>,
 ) -> anyhow::Result<()> {
     let mut times = Vec::new();
-    for round in 0..30 {
+    for _ in 0..30 {
         let mut tasks = tokio::task::JoinSet::new();
-        for worker in 0..concurrency {
+        for _ in 0..concurrency {
             let app = app.clone();
             let actor = actor.to_owned();
-            // Use notes 8..15 here; notes 0..7 are updated by bench_update.
-            let path = format!("/api/channels/{writes}/notes/{}", ids[offset + worker]);
-            let version = round * 2 + 1;
+            let path = format!("/api/channels/{writes}/notes");
             tasks.spawn(async move {
-                let started = std::time::Instant::now();
-                let (status, value) =
-                    api_request(&app, "DELETE", &path, &actor, json!({"version":version})).await;
-                assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+                // 削除は物理削除で復元できないので、作成した直後のノートを消す。有効ノート数は変わらない。
                 let (status, value) = api_request(
                     &app,
                     "POST",
-                    &format!("{path}/restore"),
+                    &path,
                     &actor,
-                    Value::Null,
+                    json!({"title":"bench","content":"bench"}),
+                )
+                .await;
+                assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+                let id = value["data"]["id"].as_str().unwrap().to_owned();
+                let version = value["data"]["version"].as_i64().unwrap();
+                let started = std::time::Instant::now();
+                let (status, value) = api_request(
+                    &app,
+                    "DELETE",
+                    &format!("{path}/{id}"),
+                    &actor,
+                    json!({"version":version}),
                 )
                 .await;
                 assert_eq!(status, axum::http::StatusCode::OK, "{value}");
@@ -684,8 +613,8 @@ async fn bench_delete_restore(
         }
     }
     let summary = stats(times);
-    eprintln!("API notes_delete_restore c={concurrency}: {summary}");
-    api.insert(format!("notes_delete_restore/c{concurrency}"), summary);
+    eprintln!("API notes_delete c={concurrency}: {summary}");
+    api.insert(format!("notes_delete/c{concurrency}"), summary);
     Ok(())
 }
 
@@ -783,13 +712,6 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
         )
         .await?
         .get(0);
-    let deleted: String = client
-        .query_one(
-            "SELECT id FROM channels WHERE channel_name LIKE 'notes_scale_deleted_%' LIMIT 1",
-            &[],
-        )
-        .await?
-        .get(0);
     let writes: String = client
         .query_one(
             "SELECT id FROM channels WHERE channel_name LIKE 'notes_scale_writes_%' LIMIT 1",
@@ -819,7 +741,7 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
     // API-created notes have UUID ids accepted by the note path parser; the
     // fixture's readable ids are only for SQL plan measurements.
     let mut note_ids = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..8 {
         let (status, value) = api_request(
             &app,
             "POST",
@@ -835,7 +757,7 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
     for concurrency in [1, 8] {
         client
             .execute(
-                "UPDATE channel_notes SET version=1, deleted_at=NULL \
+                "UPDATE channel_notes SET version=1 \
                  WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb))",
                 &[&serde_json::json!(note_ids).to_string()],
             )
@@ -866,17 +788,6 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
             &app,
             &owner,
             "GET",
-            &format!("/api/channels/{deleted}/notes/deleted"),
-            Value::Null,
-            concurrency,
-            "notes_list_deleted",
-            &mut api,
-        )
-        .await?;
-        bench_static(
-            &app,
-            &owner,
-            "GET",
             &format!("/api/channels/{writes}/notes/{}", note_ids[0]),
             Value::Null,
             concurrency,
@@ -896,7 +807,7 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
         )
         .await?;
         bench_update(&app, &owner, &writes, &note_ids, 0, concurrency, &mut api).await?;
-        bench_delete_restore(&app, &owner, &writes, &note_ids, 8, concurrency, &mut api).await?;
+        bench_create_delete(&app, &owner, &writes, concurrency, &mut api).await?;
         bench_cleanup(db.clone(), concurrency, &mut api).await?;
     }
     bench_reorder(&app, &owner, &active, &mut api).await?;
