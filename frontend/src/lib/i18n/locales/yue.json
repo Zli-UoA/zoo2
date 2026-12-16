@@ -1749,7 +1749,7 @@
     "encryptChannelHelp": "只有成員已驗證嘅裝置先睇到訊息。加密之後唔可以取消。",
     "encryptChannelPrivateOnly": "只有私人頻道先可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。加密之後唔可以取消。唔可以加入機械人（App）。",
+    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。如果同呢個人已經有私訊，嗰個私訊會切換做加密。加密之後唔可以取消。唔可以加入機械人（App）。",
     "undecryptable": {
       "unlockLink": "開啟加密設定",
       "keyMissing": "解密呢條訊息嘅鑰匙仲未到。",
@@ -1965,7 +1965,7 @@
       "description": "開啟加密之後：",
       "points": {
         "future": "之後嘅訊息同附件，淨係成員已驗證嘅裝置先讀到。",
-        "earlier": "之前嘅訊息唔會加密，會原封不動留喺伺服器，之後唔可以再編輯（仍然可以刪除）。",
+        "earlier": "之前嘅訊息唔會加密，會以明文留喺「由呢度開始已經加密」分隔線之前，之後唔可以再編輯（仍然可以刪除）。",
         "published": "已經發佈去 Home 或者 ActivityPub 嘅帖文唔會撤回。",
         "integrations": "Slack 匯入同同步會停止。請先移除應用程式（機械人）同 Incoming Webhook。",
         "irreversible": "加密之後唔可以關閉。"

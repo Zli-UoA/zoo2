@@ -275,7 +275,8 @@
         "Mobile",
         "UserAvatar",
         "Encrypted",
-        "BotCandidate"
+        "BotCandidate",
+        "ConfirmEncryptExistingDm"
       ]
     },
     {
@@ -305,6 +306,7 @@
         "SelfNotes",
         "SelfNotesWithoutDms",
         "SelfDmCreated",
+        "SelfDmEncrypted",
         "PinFromMenu",
         "UserAvatar"
       ]

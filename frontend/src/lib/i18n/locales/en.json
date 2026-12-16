@@ -1749,7 +1749,7 @@
     "encryptChannelHelp": "Only members' verified devices can read messages. Encryption can't be turned off later.",
     "encryptChannelPrivateOnly": "Only private channels can be encrypted.",
     "encryptDm": "Encrypt end-to-end",
-    "encryptDmHelp": "Only participants' verified devices can read messages. Encryption can't be turned off later. Bots (apps) can't be added.",
+    "encryptDmHelp": "Only participants' verified devices can read messages. If you already have a DM with this person, it will be switched to encrypted. Encryption can't be turned off later. Bots (apps) can't be added.",
     "undecryptable": {
       "unlockLink": "Open encryption settings",
       "keyMissing": "Waiting for the key to decrypt this message.",
@@ -1965,7 +1965,7 @@
       "description": "After you turn on encryption:",
       "points": {
         "future": "New messages and attachments can be read only by members' verified devices.",
-        "earlier": "Earlier messages stay unencrypted on the server and can no longer be edited (you can still delete them).",
+        "earlier": "Earlier messages stay unencrypted on the server above the \"Messages below are encrypted\" divider and can no longer be edited (you can still delete them).",
         "published": "Posts already shared to Home or ActivityPub are not withdrawn.",
         "integrations": "Slack imports and sync stop. Remove apps (bots) and incoming webhooks first.",
         "irreversible": "Encryption can't be turned off later."

@@ -1749,7 +1749,7 @@
     "encryptChannelHelp": "只有成员已验证的设备才能读取消息。加密之后无法取消。",
     "encryptChannelPrivateOnly": "只有私密频道可以加密。",
     "encryptDm": "端到端加密",
-    "encryptDmHelp": "只有参与者已验证的设备才能读取消息。加密之后无法取消。无法添加机器人（App）。",
+    "encryptDmHelp": "只有参与者已验证的设备才能读取消息。如果与此人已有私信，该私信将切换为加密。加密之后无法取消。无法添加机器人（App）。",
     "undecryptable": {
       "unlockLink": "打开加密设置",
       "keyMissing": "解密此消息的密钥尚未送达。",
@@ -1965,7 +1965,7 @@
       "description": "开启加密后：",
       "points": {
         "future": "之后的消息和附件只有成员已验证的设备可以读取。",
-        "earlier": "之前的消息不会加密，会原样保留在服务器上，并且无法再编辑（仍可删除）。",
+        "earlier": "之前的消息不会加密，会以明文形式保留在「以下消息已加密」分隔线之前，并且无法再编辑（仍可删除）。",
         "published": "已发布到 Home 或 ActivityPub 的帖子不会撤回。",
         "integrations": "Slack 导入和同步将停止。请先移除应用（机器人）和 Incoming Webhook。",
         "irreversible": "加密之后无法关闭。"
