@@ -619,7 +619,7 @@ struct MessageList: View {
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
         }
-        let person = workspace.people[message.user_id] ?? message.display_data?.author
+        let person = workspace.people[message.user_id] ?? workspace.resolvedAuthor(message.display_data?.author)
         let name = person?.name ?? "ユーザー"
         let showActions = {
             guard hasActions(for: message) else { return }

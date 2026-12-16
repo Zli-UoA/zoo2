@@ -28,6 +28,15 @@ const mentionUsers: UserRow[] = [
     created_at: "2026-01-01 00:00:00.000",
     updated_at: null,
   },
+  {
+    id: "user-zoobot",
+    user_name: "zoobot",
+    display_name: "Zoo Bot",
+    is_bot: true,
+    avatar_url: "/icons/icon-192.png",
+    created_at: "2026-01-01 00:00:00.000",
+    updated_at: null,
+  },
 ];
 
 const meta = {
@@ -45,7 +54,7 @@ const meta = {
     onSend: fn(async () => true),
     commands: storyCommands,
     mentionUsers,
-    mentionMemberIds: new Set(["user-alice", "user-bob"]),
+    mentionMemberIds: new Set(["user-alice", "user-bob", "user-zoobot"]),
   },
   // 書式ツールバーの開閉は localStorage に残るので、Story ごとに閉じた状態から始める。
   beforeEach: () => {
@@ -134,6 +143,19 @@ export const MentionSuggestions: Story = {
     const canvas = within(canvasElement);
     await userEvent.type(await canvas.findByRole("textbox"), "@al");
     await expect(canvas.getByRole("listbox", { name: "メンション候補" })).toBeVisible();
+  }),
+};
+
+// zoobot（標準 App）の候補には、Zoo 本体と同じ同梱アイコンを出す。
+export const MentionZooBot: Story = {
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.type(await canvas.findByRole("textbox"), "@zoo");
+    const option = await canvas.findByRole("option", { name: /@zoobot/ });
+    await expect(
+      option.querySelector("[data-zoo-avatar-src]")?.getAttribute("data-zoo-avatar-src"),
+    ).toBe("/icons/icon-192.png");
   }),
 };
 
