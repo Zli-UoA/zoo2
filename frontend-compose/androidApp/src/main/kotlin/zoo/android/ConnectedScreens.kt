@@ -810,10 +810,16 @@ internal fun ConnectedScreens(
         derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
     }
     // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
+    // 作成直後で一覧にまだ届いていないセルフ DM も、一覧と同じ表示名にする。
+    fun selfDmFallbackTitle(name: String): String? {
+        val me = session.config.userId
+        if (name != "dm:$me:$me" && name != "edm:$me:$me") return null
+        return session.t("dms.selfName", "name" to (usersById[me]?.let(::author)?.takeIf { it.isNotBlank() } ?: session.t("dms.selfNotes")))
+    }
     val conversationTitle = channel?.text("channel_name")?.let { name ->
         if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
             section.channels.firstOrNull { it.id == channelId }?.title
-        } ?: name else name
+        } ?: selfDmFallbackTitle(name) ?: name else name
     }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
