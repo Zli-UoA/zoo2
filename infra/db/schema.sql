@@ -1694,6 +1694,7 @@ CREATE TABLE attachments (
 
 CREATE INDEX idx_attachments_message_id ON attachments (message_id);
 CREATE INDEX idx_attachments_channel_id ON attachments (channel_id);
+CREATE INDEX idx_attachments_channel_unattached ON attachments (channel_id) WHERE message_id IS NULL;
 CREATE INDEX idx_attachments_uploader_id ON attachments (uploader_id);
 
 -- Shared ephemeral bubble chat state; the database clock is authoritative for expiry.

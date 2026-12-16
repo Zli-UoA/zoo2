@@ -2036,7 +2036,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 
 ### DM
 
-- 【決定】1 対 1 の平文の DM（`dm:{user_a}:{user_b}`）を切り替えると、名前を暗号化 DM の `edm:{user_a}:{user_b}` に変える。切り替え後の `POST /api/dms` は、平文（`encrypted: false`）を求めても切り替え済みの `edm:` を返し、新しい平文の DM は作らない。また、平文の DM がある状態で `POST /api/dms` に `encrypted: true` を渡すと、新規作成せず既存の平文 DM をそのまま暗号化に切り替えて返す（[暗号化チャンネル](#暗号化チャンネル357)）。既存データで同じ 2 人の暗号化 DM がすでにある場合は、409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。名前の `edm:` は、クライアントの格下げの検出にも使う（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。
+- 【決定】1 対 1 の平文の DM（`dm:{user_a}:{user_b}`）を切り替えると、名前を暗号化 DM の `edm:{user_a}:{user_b}` に変える。切り替え後の `POST /api/dms` は、平文（`encrypted: false`）を求めても切り替え済みの `edm:` を返し、新しい平文の DM は作らない。また、平文の DM がある状態で `POST /api/dms` に `encrypted: true` を渡すと、新規作成せず既存の平文 DM をそのまま暗号化に切り替えて返す（[暗号化チャンネル](#暗号化チャンネル357)）。既存データで同じ 2 人の暗号化 DM がすでにある場合、`POST /api/dms` はその `edm:` を返す。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。名前の `edm:` は、クライアントの格下げの検出にも使う（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。
 - 【決定】新規 DM 画面を持つクライアント（Web・Android・iOS・TUI）は、1 対 1 の暗号化 DM（自分自身との DM を含む）を始めようとしたとき、すでに暗号化済みの `edm:` がローカルで確認できる場合を除き（退出済みの平文 DM や初回同期前を含む）、元に戻せないことと、過去の平文メッセージが「ここから暗号化されています」の区切りより前に残ること（編集できなくなること）を確認ダイアログで示してから `POST /api/dms` を呼ぶ。
 - 【決定】グループ DM（`dm:group:{UUID}`）は名前を変えない。
 
@@ -2121,7 +2121,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 
 【決定】この設定は、zoo2-infra の base の `kubernetes/apps/zoo2/base/app/backend.yaml` の `env` に置き、Git で管理します（[Zli-UoA/zoo2-infra#194](https://github.com/Zli-UoA/zoo2-infra/pull/194)）。production と preview の両方で `"true"` です。機能の切り替えなので、`APP_HTTP_DELIVERY_WORKER` などと同じく `env` に置き、手動で作る ConfigMap `zoo2-oidc` には入れません。Flux が配備すると backend が入れ替わり、新しい値を読みます。
 
-- 戻すときは、zoo2-infra の PR で `"false"` にする。false に戻しても、すでに作られた暗号化チャンネルは暗号化のまま残る。新しい暗号化チャンネルと DM の作成は 403 `E2EE_DISABLED` になる。`POST /api/dms`（`encrypted: true`）は、既存の DM を探す前にこの設定を確かめるので、既存の暗号化 DM を開く要求と、退出したメンバーがこの経路で DM に戻る要求も 403 `E2EE_DISABLED` になる。すでにメンバーの人の送受信、`POST /api/dms` 以外でのメンバーの変更、鍵の配布は続けられる。
+- 戻すときは、zoo2-infra の PR で `"false"` にする。false に戻しても、すでに作られた暗号化チャンネルは暗号化のまま残る。新しい暗号化チャンネルと DM の作成は 403 `E2EE_DISABLED` になる。`POST /api/dms` は、`encrypted: true` では既存の DM を探す前に、`encrypted: false` / 省略でも既存の暗号化 DM（`edm:`）に当たった時点でこの設定を確かめるので、既存の暗号化 DM を開く要求と退出したメンバーがこの経路で戻る要求も 403 `E2EE_DISABLED` になる。すでにメンバーの人の送受信、`POST /api/dms` 以外でのメンバーの変更、鍵の配布は続けられる。
 - 急ぎで止めるときも、`kubectl set env` などでクラスタを直接変えない。Flux の次の reconcile で Git の値に戻るため。
 - `ciphertext` を扱えない旧イメージ（#357 より前）にはロールバックしない。旧 backend は暗号化チャンネルへの送信を DB のトリガーに拒否され、受信は `content` が空のまま表示される。データは失われないが、使えなくなる。設定を false に戻すのは、#358 以降のイメージのあいだで行う。
 - 止め方と注意は、zoo2-infra の `docs/zoo2-app.md` の「E2EE の暗号化チャンネル」にも書いた。

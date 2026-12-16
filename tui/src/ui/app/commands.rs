@@ -795,6 +795,11 @@ impl App {
             ChannelEncryption::Encrypted => return Some(encrypted),
             ChannelEncryption::Plain => {}
         }
+        if self.is_pending_encrypt_dm(channel_id) {
+            return Some(
+                "この DM は暗号化へ切り替え中または状態確認中です。完了するまで送信できません",
+            );
+        }
         (self.store.channel(channel_id).is_none()
             || (self.known_encrypted_unreadable && !self.known_encrypted_loaded))
             .then_some(CHECKING_ENCRYPTION)

@@ -428,6 +428,9 @@ pub struct App {
     uncertain_encrypt_channels: HashSet<String>,
     uncertain_encrypt_dm_names: HashSet<String>,
     channels_resyncing: bool,
+    channels_sync_gen: u64,
+    channels_shape_tx: mpsc::UnboundedSender<(u64, ShapeEvent)>,
+    channels_shape_rx: mpsc::UnboundedReceiver<(u64, ShapeEvent)>,
     pub(super) subscriptions: HashMap<ShapeId, JoinHandle<()>>,
     shape_tx: mpsc::UnboundedSender<ShapeEvent>,
     app_tx: mpsc::UnboundedSender<AppEvent>,
@@ -588,6 +591,7 @@ impl App {
         let encryption =
             super::encryption::Encryption::new(api.clone(), http.clone(), app_tx.clone());
         let devices = super::devices::Devices::new(api.clone(), http.clone(), app_tx.clone());
+        let (channels_shape_tx, channels_shape_rx) = mpsc::unbounded_channel();
         let mut app = Self {
             encryption,
             devices,
@@ -603,6 +607,9 @@ impl App {
             uncertain_encrypt_channels: HashSet::new(),
             uncertain_encrypt_dm_names: HashSet::new(),
             channels_resyncing: false,
+            channels_sync_gen: 0,
+            channels_shape_tx,
+            channels_shape_rx,
             subscriptions: HashMap::new(),
             shape_tx,
             app_tx,
@@ -708,6 +715,19 @@ impl App {
         {
             return;
         }
+        if id == ShapeId::Channels {
+            if self.subscriptions.contains_key(&ShapeId::Channels) {
+                self.store.apply(
+                    &ShapeId::Channels,
+                    Batch {
+                        reset: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            self.spawn_channels_subscription();
+            return;
+        }
         if let ShapeId::Messages(channel_id) = &id {
             self.begin_message_resync(channel_id);
             // 本同期が同じ行を持つので、リンク先を取る購読は閉じる。取得できた結果は、同期が
@@ -724,6 +744,19 @@ impl App {
                     ..Default::default()
                 },
             );
+        }
+        if id == ShapeId::Channels {
+            if self.subscriptions.contains_key(&ShapeId::Channels) {
+                self.store.apply(
+                    &ShapeId::Channels,
+                    Batch {
+                        reset: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            self.spawn_channels_subscription();
+            return;
         }
         if let ShapeId::Messages(channel_id) = &id {
             self.sync_waits
@@ -900,6 +933,19 @@ impl App {
             }
             ShapeEvent::Failed(id, err) => {
                 let mut notice = format!("同期を停止しました ({id:?}): {err}");
+                if id == ShapeId::Channels {
+                    if self.subscriptions.contains_key(&ShapeId::Channels) {
+                        self.store.apply(
+                            &ShapeId::Channels,
+                            Batch {
+                                reset: true,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    self.spawn_channels_subscription();
+                    return;
+                }
                 if let ShapeId::Messages(channel_id) = &id {
                     self.sync_waits
                         .insert(channel_id.clone(), SyncWait::Stopped);
@@ -2367,12 +2413,77 @@ impl App {
         }
     }
 
-    /// 通信失敗で暗号化の切り替え結果が不明になったとき、Channels の購読を最初からやり直して
-    /// 最新のスナップショットで暗号化状態を確認する。
-    fn resync_channels(&mut self) {
+    pub async fn recv_channels_shape(&mut self) -> Option<(u64, ShapeEvent)> {
+        self.channels_shape_rx.recv().await
+    }
+
+    pub fn try_recv_channels_shape(
+        &mut self,
+    ) -> Result<(u64, ShapeEvent), mpsc::error::TryRecvError> {
+        self.channels_shape_rx.try_recv()
+    }
+
+    pub fn on_channels_shape(&mut self, generation: u64, event: ShapeEvent) {
+        if generation != self.channels_sync_gen {
+            return;
+        }
+        self.on_shape(event);
+    }
+
+    fn spawn_channels_subscription(&mut self) {
         if let Some(task) = self.subscriptions.remove(&ShapeId::Channels) {
             task.abort();
         }
+        self.channels_sync_gen += 1;
+        let generation = self.channels_sync_gen;
+        let (path, params) = ShapeId::Channels.path_and_params();
+        let url = format!(
+            "{}/api/shapes/{path}",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let mut stream =
+            electric::ShapeStream::new(self.http.clone(), url, params, self.credentials.clone());
+        let channels_tx = self.channels_shape_tx.clone();
+        let task = tokio::spawn(async move {
+            let mut backoff = Duration::from_millis(500);
+            loop {
+                match stream.next_batch().await {
+                    Ok(batch) => {
+                        backoff = Duration::from_millis(500);
+                        if channels_tx
+                            .send((generation, ShapeEvent::Batch(ShapeId::Channels, batch)))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let fatal = match err.downcast_ref::<crate::http::HttpError>() {
+                            Some(crate::http::HttpError::Unauthorized) => true,
+                            Some(crate::http::HttpError::Status { status, .. }) => {
+                                status.is_client_error()
+                            }
+                            None => false,
+                        };
+                        if fatal {
+                            let _ = channels_tx.send((
+                                generation,
+                                ShapeEvent::Failed(ShapeId::Channels, err.to_string()),
+                            ));
+                            return;
+                        }
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                    }
+                }
+            }
+        });
+        self.subscriptions.insert(ShapeId::Channels, task);
+    }
+
+    /// 通信失敗で暗号化の切り替え結果が不明になったとき、Channels の購読を新しい世代で最初から
+    /// やり直して最新のスナップショットで暗号化状態を確認する（古い世代のバッチは捨てる）。
+    fn resync_channels(&mut self) {
         self.channels_resyncing = true;
         self.store.apply(
             &ShapeId::Channels,
@@ -2381,14 +2492,7 @@ impl App {
                 ..Default::default()
             },
         );
-        let task = electric::spawn(
-            self.http.clone(),
-            &self.api_base_url,
-            self.credentials.clone(),
-            ShapeId::Channels,
-            self.shape_tx.clone(),
-        );
-        self.subscriptions.insert(ShapeId::Channels, task);
+        self.spawn_channels_subscription();
     }
 
     fn settle_encrypt_dm_failure(&mut self, seq: u64, definite_rejection: bool, message: String) {
@@ -4123,6 +4227,19 @@ impl App {
             for id in previous {
                 if let Some(task) = self.subscriptions.remove(&id) {
                     task.abort();
+                }
+                if id == ShapeId::Channels {
+                    if self.subscriptions.contains_key(&ShapeId::Channels) {
+                        self.store.apply(
+                            &ShapeId::Channels,
+                            Batch {
+                                reset: true,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    self.spawn_channels_subscription();
+                    return;
                 }
                 if let ShapeId::Messages(channel_id) = &id {
                     self.message_resync_counts.remove(channel_id);
@@ -7131,7 +7248,8 @@ mod tests {
         }
         assert!(sent, "confirming with y must call POST /api/dms");
 
-        // 通信失敗などで結果が不明な場合は Channels の再同期を開始し、完了まで平文送信・転送を止め続ける。
+        // 通信失敗などで結果が不明な場合は Channels の再同期を開始し、完了まで平文送信・転送・コマンド 404 を止め続ける。
+        let stale_gen = app.channels_sync_gen;
         let pending_seq = app.create_seq;
         app.on_app_event(AppEvent::CreateDmFailed {
             seq: pending_seq,
@@ -7139,36 +7257,51 @@ mod tests {
             message: "作成に失敗しました: network error".into(),
         });
         assert!(app.channels_resyncing);
+        assert!(app.channels_sync_gen > stale_gen);
         assert!(app.is_pending_encrypt_dm("d1"));
         app.submit();
         assert_eq!(app.composer.lines().join("\n"), "secret draft");
 
-        // 中断した古い購読からの空の up_to_date バッチでは保留を解除しない。
-        app.on_shape(ShapeEvent::Batch(
-            ShapeId::Channels,
-            Batch {
-                changes: vec![],
-                reset: false,
-                up_to_date: true,
-            },
-        ));
+        // 古い世代の Channels バッチ（平文行 + up_to_date を含んでいても）は破棄され、保留を解除しない。
+        app.on_channels_shape(
+            stale_gen,
+            ShapeEvent::Batch(
+                ShapeId::Channels,
+                Batch {
+                    changes: vec![electric::Change::Upsert {
+                        key: "d1".into(),
+                        row: serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    }],
+                    reset: false,
+                    up_to_date: true,
+                },
+            ),
+        );
         assert!(app.is_pending_encrypt_dm("d1"));
+        assert!(app.store.channel("d1").is_none());
 
-        // 再購読した Channels の新しいスナップショット（reset: false, up_to_date: true）で平文のまま確認できたら解除する。
-        app.on_shape(ShapeEvent::Batch(
-            ShapeId::Channels,
-            Batch {
-                changes: vec![electric::Change::Upsert {
-                    key: "d1".into(),
-                    row: serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                }],
-                reset: false,
-                up_to_date: true,
-            },
-        ));
+        // 現在の世代の新しいスナップショットで平文のまま確認できたら保留を解除する。
+        let current_gen = app.channels_sync_gen;
+        app.on_channels_shape(
+            current_gen,
+            ShapeEvent::Batch(
+                ShapeId::Channels,
+                Batch {
+                    changes: vec![electric::Change::Upsert {
+                        key: "d1".into(),
+                        row: serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    }],
+                    reset: false,
+                    up_to_date: true,
+                },
+            ),
+        );
         assert!(!app.is_pending_encrypt_dm("d1"));
         assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
 

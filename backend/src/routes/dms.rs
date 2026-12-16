@@ -211,6 +211,11 @@ async fn try_create_or_get_1on1_dm_once(
         if from_app {
             return Err(e2ee_channels::apps_forbidden());
         }
+        // E2EE_ENCRYPTED_CHANNELS_ENABLED が false の間は、encrypted の指定にかかわらず
+        // POST /api/dms 経路での暗号化 DM の取得・再参加（epoch 増加）を止める（docs/e2ee.md）。
+        if !state.config.e2ee_encrypted_channels_enabled {
+            return Err(e2ee_channels::disabled());
+        }
         // 暗号化 DM の復帰も、並行する退出（leave_channel の channels FOR UPDATE）と直列にする。
         toasty::sql::query("SELECT id FROM channels WHERE id = $1 FOR NO KEY UPDATE")
             .bind(existing_channel.id.as_str())
@@ -259,6 +264,9 @@ async fn try_create_or_get_1on1_dm_once(
         if existing_channel.encrypted {
             if from_app {
                 return Err(e2ee_channels::apps_forbidden());
+            }
+            if !state.config.e2ee_encrypted_channels_enabled {
+                return Err(e2ee_channels::disabled());
             }
             toasty::sql::query("SELECT id FROM channels WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(existing_channel.id.as_str())
