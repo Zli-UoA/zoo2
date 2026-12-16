@@ -824,3 +824,230 @@ async fn persisted_channel_notes_api_budget() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+async fn database_deadlocks(client: &tokio_postgres::Client) -> anyhow::Result<i64> {
+    Ok(client
+        .query_one(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+/// 削除 API の時間を、接続待ち・SQL（回数・DB 時間・ロック待ち）・計画と実行・SQL 往復に分けて記録する。
+/// `docs/query-design.md` の「準備・計画・実行、接続待ち、SQL 往復、API 時間を別に残す」に対応する。
+#[tokio::test]
+#[ignore = "measure the note delete breakdown on the committed channel_notes_scale_test fixture"]
+async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
+    use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let (client, connection) = tokio_postgres::connect(&config.database_url, NoTls).await?;
+    tokio::spawn(connection);
+    let row = client
+        .query_one(
+            "SELECT id, created_user_id FROM channels WHERE channel_name LIKE 'notes_scale_writes_%' LIMIT 1",
+            &[],
+        )
+        .await?;
+    let writes: String = row.get(0);
+    let owner: String = row.get(1);
+    // compose と CI は pg_stat_statements を preload する。リクエストごとの SQL の回数と DB 時間に使う。
+    client
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+        .await?;
+    let db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config.clone()));
+    let path = format!("/api/channels/{writes}/notes");
+    let stat_filter = "dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%pg_stat_database%'";
+    let mut out = serde_json::Map::new();
+    for concurrency in [1usize, 8] {
+        let deadlocks_before = database_deadlocks(&client).await?;
+        let mut api_times = Vec::new();
+        let mut acquire_times = Vec::new();
+        let mut statements_per_request = Vec::new();
+        let mut db_ms_per_request = Vec::new();
+        let mut lock_wait_max = Vec::new();
+        let mut delete_exec_max = Vec::new();
+        // 書き込みの認可は実行者のメンバーシップ行を FOR UPDATE する。同じ実行者の同時書き込みはここで待つ。
+        let mut membership_lock_max = Vec::new();
+        for _ in 0..30 {
+            // 接続待ち: API と同じプール (`toasty::Db`) から同じ同時数で接続を取り出す時間。
+            let mut tasks = tokio::task::JoinSet::new();
+            for _ in 0..concurrency {
+                let mut db = db.clone();
+                tasks.spawn(async move {
+                    let started = std::time::Instant::now();
+                    let tx = db.transaction().await?;
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.;
+                    tx.rollback().await?;
+                    Ok::<_, anyhow::Error>(elapsed)
+                });
+            }
+            while let Some(value) = tasks.join_next().await {
+                acquire_times.push(value??);
+            }
+            // 対象は先にすべて作成し、作成の SQL を統計に混ぜない。
+            let mut targets = Vec::new();
+            for _ in 0..concurrency {
+                let (status, value) = api_request(
+                    &app,
+                    "POST",
+                    &path,
+                    &owner,
+                    json!({"title":"bench","content":"bench"}),
+                )
+                .await;
+                assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+                targets.push((
+                    value["data"]["id"].as_str().unwrap().to_owned(),
+                    value["data"]["version"].as_i64().unwrap(),
+                ));
+            }
+            client
+                .batch_execute("SELECT pg_stat_statements_reset()")
+                .await?;
+            let mut tasks = tokio::task::JoinSet::new();
+            for (id, version) in targets {
+                let app = app.clone();
+                let actor = owner.clone();
+                let item = format!("{path}/{id}");
+                tasks.spawn(async move {
+                    let started = std::time::Instant::now();
+                    let (status, value) = api_request(
+                        &app,
+                        "DELETE",
+                        &item,
+                        &actor,
+                        json!({"permanent":true,"version":version}),
+                    )
+                    .await;
+                    assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+                    Ok::<_, anyhow::Error>(started.elapsed().as_secs_f64() * 1000.)
+                });
+            }
+            while let Some(value) = tasks.join_next().await {
+                api_times.push(value??);
+            }
+            let row = client
+                .query_one(
+                    &format!(
+                        "SELECT COALESCE(sum(calls), 0)::float8, COALESCE(sum(total_exec_time), 0)::float8, \
+                           COALESCE(max(max_exec_time) FILTER (WHERE query LIKE '%pg_advisory_xact_lock%'), 0)::float8, \
+                           COALESCE(max(max_exec_time) FILTER (WHERE query LIKE 'DELETE FROM channel_notes%'), 0)::float8, \
+                           COALESCE(max(max_exec_time) FILTER (WHERE query LIKE 'SELECT user_id FROM channel_user%FOR UPDATE'), 0)::float8 \
+                         FROM pg_stat_statements WHERE {stat_filter}"
+                    ),
+                    &[],
+                )
+                .await?;
+            let calls: f64 = row.get(0);
+            let total: f64 = row.get(1);
+            statements_per_request.push(calls / concurrency as f64);
+            db_ms_per_request.push(total / concurrency as f64);
+            lock_wait_max.push(row.get(2));
+            delete_exec_max.push(row.get(3));
+            membership_lock_max.push(row.get(4));
+        }
+        let deadlocks_after = database_deadlocks(&client).await?;
+        let summary = json!({
+            "api": stats(api_times),
+            "connection_wait": stats(acquire_times),
+            "statements_per_request": stats(statements_per_request),
+            "db_exec_ms_per_request": stats(db_ms_per_request),
+            "advisory_lock_wait_max_ms": stats(lock_wait_max),
+            "membership_lock_wait_max_ms": stats(membership_lock_max),
+            "delete_statement_exec_max_ms": stats(delete_exec_max),
+            "deadlocks": deadlocks_after - deadlocks_before,
+        });
+        eprintln!("DELETE breakdown c={concurrency}: {summary}");
+        out.insert(format!("c{concurrency}"), summary);
+    }
+
+    // 準備・計画・実行と SQL 往復: 新しい接続（準備）で、削除の SQL を初回と再実行で 30 回ずつ測る。
+    // 計画と実行は EXPLAIN ANALYZE の Planning/Execution Time、往復はクライアントから見た DELETE 1 文の時間。
+    // どちらも ROLLBACK して、対象のノートは消さない。
+    let note: (String, i32) = {
+        let (status, value) = api_request(
+            &app,
+            "POST",
+            &path,
+            &owner,
+            json!({"title":"bench","content":"bench"}),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+        (
+            value["data"]["id"].as_str().unwrap().to_owned(),
+            value["data"]["version"].as_i64().unwrap() as i32,
+        )
+    };
+    let delete_sql = "DELETE FROM channel_notes WHERE id = $1 AND channel_id = $2 AND version = $3 AND deleted_at IS NULL RETURNING id";
+    let started = std::time::Instant::now();
+    let (probe, connection) = tokio_postgres::connect(&config.database_url, NoTls).await?;
+    tokio::spawn(connection);
+    let connect_ms = started.elapsed().as_secs_f64() * 1000.;
+    // EXPLAIN の結果は json 型なので、文字列で受け取れる simple_query に値を埋め込んで実行する。
+    let explain = format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) DELETE FROM channel_notes WHERE id = {} AND channel_id = {} \
+         AND version = {} AND deleted_at IS NULL RETURNING id",
+        quoted(&note.0),
+        quoted(&writes),
+        note.1
+    );
+    let statement = probe.prepare(delete_sql).await?;
+    let mut planning = Vec::new();
+    let mut execution = Vec::new();
+    let mut round_trip = Vec::new();
+    let mut first = serde_json::Map::new();
+    for run in 0..30 {
+        probe.batch_execute("BEGIN").await?;
+        let raw = probe.simple_query(&explain).await?;
+        probe.batch_execute("ROLLBACK").await?;
+        let plan: Value = serde_json::from_str(
+            raw.iter()
+                .find_map(|message| match message {
+                    tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0),
+                    _ => None,
+                })
+                .expect("EXPLAIN row"),
+        )?;
+        let plan_ms = plan[0]["Planning Time"].as_f64().unwrap_or(0.);
+        let exec_ms = plan[0]["Execution Time"].as_f64().unwrap_or(0.);
+        probe.batch_execute("BEGIN").await?;
+        let started = std::time::Instant::now();
+        let deleted = probe
+            .query(&statement, &[&note.0, &writes, &note.1])
+            .await?;
+        let trip_ms = started.elapsed().as_secs_f64() * 1000.;
+        probe.batch_execute("ROLLBACK").await?;
+        assert_eq!(deleted.len(), 1);
+        if run == 0 {
+            first.insert("planning_ms".into(), json!(plan_ms));
+            first.insert("execution_ms".into(), json!(exec_ms));
+            first.insert("round_trip_ms".into(), json!(trip_ms));
+        }
+        planning.push(plan_ms);
+        execution.push(exec_ms);
+        round_trip.push(trip_ms);
+    }
+    let sql = json!({
+        "connect_ms": connect_ms,
+        "first": first,
+        "planning": stats(planning),
+        "execution": stats(execution),
+        "round_trip": stats(round_trip),
+    });
+    eprintln!("DELETE sql: {sql}");
+    out.insert("sql".into(), sql);
+    if let Some(dir) = std::env::var_os("SCALE_PLAN_DIR").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("delete_breakdown.json"),
+            serde_json::to_vec_pretty(&out)?,
+        )?;
+    }
+    Ok(())
+}

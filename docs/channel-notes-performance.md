@@ -110,6 +110,32 @@ Execution Time: 0.474 ms
 
 書き込みはチャンネル単位の `pg_advisory_xact_lock(hashtextextended('channel-notes:' || channel_id, 0))` で直列化される。8 同時の作成・更新・削除の p95 は 66〜101ms で、ロック待ちを含む。削除の p50・p95 は作成・更新より小さく、30 万件と 100 万件でほぼ同じだった。8 同時の一覧は p95 が約 51〜52ms で、最大は 546〜640ms だった。最大は 240 サンプル中の外れ値で、読み取り専用のためロック待ちは含まない。期限切れ削除は cleanup カーソル行の `FOR UPDATE` と削除バッチで 8 同時が競合し、p95 は約 685〜708ms、最大は 975.769ms だった。100ms は参考値であり、これらの最大値も隠さず記録する。デッドロック・タイムアウト・ディスク退避は全条件で 0。N が 3.3 倍になっても、どの API も p50/p95 はほぼ変わらない。
 
+### 削除 API の内訳
+
+`persisted_channel_notes_delete_breakdown` で、削除 API の時間を分けて測った。各条件 30 回（8 同時は 240 要求）で、初回を含む。値は p50 / p95 / 最大（ms）。
+
+- 接続待ち: API と同じプール（`toasty::Db`、既定の上限 10）から、同じ同時数で接続を取り出す時間。
+- SQL の回数・DB 時間・ロック待ち: 削除の要求だけを流している間の `pg_stat_statements`（回ごとにリセット）。DB 時間は 1 要求あたりのサーバー側の実行時間の合計。ロック待ちは各文の `max_exec_time` で、待ち時間を含む。
+- デッドロック: `pg_stat_database.deadlocks` の増分。
+
+| 規模 | 同時 | API 全体 | 接続待ち | SQL 回数 / 要求 | DB 時間 / 要求 | メンバーシップ行のロック待ち | advisory lock の待ち | DELETE 文の実行 | デッドロック |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | 1 | 10.871 / 18.008 / 24.304 | 0.424 / 1.054 / 249.332 | 14 | 0.189 / 0.303 / 0.360 | 0.013 / 0.024 / 0.030 | 0.008 / 0.020 / 0.034 | 0.030 / 0.073 / 0.103 | 0 |
+| 30 万 | 8 | 41.914 / 72.492 / 86.895 | 0.918 / 1.840 / 468.612 | 14 | 23.620 / 30.588 / 32.782 | 46.526 / 60.241 / 62.591 | 0.027 / 0.034 / 0.037 | 0.051 / 0.102 / 0.128 | 0 |
+| 100 万 | 1 | 11.648 / 22.122 / 23.714 | 0.461 / 0.595 / 294.783 | 14 | 0.208 / 0.347 / 0.369 | 0.012 / 0.060 / 0.075 | 0.008 / 0.027 / 0.028 | 0.030 / 0.087 / 0.115 | 0 |
+| 100 万 | 8 | 41.318 / 84.481 / 167.614 | 0.910 / 1.685 / 505.804 | 14 | 22.319 / 30.612 / 43.705 | 43.991 / 56.962 / 87.040 | 0.029 / 0.037 / 0.065 | 0.052 / 0.105 / 0.414 | 0 |
+
+削除 1 要求の SQL は 14 文（トランザクションの開始と確定、認証と認可でのユーザー・チャンネル・メンバーシップの確認とロック、advisory lock、`DELETE`、txid の取得など）で、規模によらず同じだった。DELETE 文そのものは両規模とも 0.1ms 前後で、N に依存しない。8 同時の DB 時間のほとんどは、書き込みの認可が実行者のメンバーシップ行に取る `SELECT ... FROM channel_user ... FOR UPDATE` の待ちだった。この計測は 8 要求とも同じ実行者・同じチャンネルなので、同じ行で直列になる。作成・更新も同じ認可を通るので、削除に限った待ちではない。advisory lock は、メンバーシップ行の待ちで直列になった後に取るので、ほとんど待たない。接続待ちの最大（249〜506ms）は、プールが新しい接続を開く初回で、p95 は 2ms 以内だった。
+
+準備・計画・実行と SQL 往復は、新しい接続で削除の SQL を 30 回ずつ測った（`BEGIN` … `ROLLBACK`。EXPLAIN ANALYZE の Planning/Execution Time と、クライアントから見た DELETE 1 文の時間）。
+
+| 規模 | 接続の準備 | 初回の計画 / 実行 / 往復 | 計画（p50 / p95 / 最大） | 実行（p50 / p95 / 最大） | 往復（p50 / p95 / 最大） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | 105.130 | 0.674 / 0.146 / 0.574 | 0.068 / 0.119 / 0.674 | 0.036 / 0.113 / 0.146 | 0.540 / 0.672 / 0.677 |
+| 100 万 | 123.190 | 0.910 / 0.213 / 1.111 | 0.094 / 0.221 / 0.910 | 0.058 / 0.213 / 0.329 | 0.613 / 1.205 / 1.430 |
+
+計画・実行とも初回が最大で、再実行では 0.1ms 前後に下がる。往復は 1ms 前後で、そのほとんどは Docker（WSL2）との通信だった。
+
 ## 再実行
 
 空の使い捨て DB を規模ごとに用意し、全 migration を適用してから実行する。fixture は COMMIT するため、同じ DB で再実行しない。fixture の大量投入は `session_replication_role=replica` を使うため、計測ロールにはこの設定（スーパーユーザー、または該当設定を GRANT されたロール）が必要である。
@@ -126,7 +152,11 @@ DATABASE_URL="postgres://.../notes_scale_300k?sslmode=disable" \
   SCALE_PLAN_DIR=performance-results/notes-300000 \
   cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
   persisted_channel_notes_api_budget -- --ignored --nocapture
-# 100 万件は別の空 DB を作り、SCALE_NOTES=1000000 で同じ 2 コマンドを実行する。
+DATABASE_URL="postgres://.../notes_scale_300k?sslmode=disable" \
+  SCALE_PLAN_DIR=performance-results/notes-300000 \
+  cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
+  persisted_channel_notes_delete_breakdown -- --ignored --nocapture
+# 100 万件は別の空 DB を作り、SCALE_NOTES=1000000 で同じ 3 コマンドを実行する。
 ```
 
 `channel_notes_work_is_bounded_by_channel_notes_not_history` は対象チャンネルと無関係履歴を作り、SQL の走査行数・中間行・ソート入力・論理バッファを検証して `work.json` に全 12 条件（deep page の 1 条件を含む）× 2 plan（`custom` と `generic`）の計 24 エントリを保存する（`deep.json` は作らない）。各条件の絶対上限（ノート系 256 行、cleanup page 2,048 行）と `Temp Written Blocks == 0` を超えるサンプルが 1 つでもあれば失敗する。`persisted_channel_notes_api_budget` は同じ DB の fixture を使い、単独 30 回・8 同時 240 回の API 時間と cleanup の実行時間を `api.json` に保存する。API 側の合否は応答が 200 OK であることだけで、時間は記録するだけで合否に使わない。
