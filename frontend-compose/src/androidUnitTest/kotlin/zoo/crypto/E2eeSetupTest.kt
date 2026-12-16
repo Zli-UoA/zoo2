@@ -453,6 +453,8 @@ class E2eeSetupTest {
             listOf<(String?) -> JsonObject>(
                 { buildJsonObject { put("next", JsonNull) } },
                 { buildJsonObject { put("sessions", JsonNull); put("next", JsonNull) } },
+                // next の欠落は終端ではない。
+                { buildJsonObject { put("sessions", JsonArray(emptyList())) } },
                 { buildJsonObject { put("sessions", JsonArray(emptyList())); put("next", JsonPrimitive(1)) } },
                 { buildJsonObject { put("sessions", JsonArray(emptyList())); put("next", buildJsonObject {}) } },
                 // 同じ位置に戻る循環。
@@ -464,6 +466,10 @@ class E2eeSetupTest {
             assertFailsWith<BackupPageException> { second.setup.importKeyBackup() }
             assertEquals(0, second.store.inboundSessionCount)
         }
+        // 起動時の確認は、不正なページを通信の失敗として投げず、取り込み済みにもしない。
+        server.backupPageOverride = { buildJsonObject { put("sessions", JsonNull); put("next", JsonNull) } }
+        assertIs<E2eeStatus.Unlocked>(second.setup.runStartupCheck())
+        assertEquals(0, second.store.inboundSessionCount)
         // 正しいページに戻れば、続きから取り込める。
         server.backupPageOverride = null
         assertEquals(1, second.setup.importKeyBackup())

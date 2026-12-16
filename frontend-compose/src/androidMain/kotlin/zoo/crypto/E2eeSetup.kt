@@ -231,8 +231,12 @@ class E2eeSetup(
         val status = startupStatus(store, recorded, api.secretStorage())
         if (status is E2eeStatus.Unlocked) {
             uploadKeyBackup()
-            // 解錠のあとの取り込みが途中で止まっていたら、続きを取り込む。
-            importKeyBackup()
+            // 解錠のあとの取り込みが途中で止まっていたら、続きを取り込む。サーバーのページが不正なときは、取り込み済みに
+            // せず今回の取り込みだけをやめる（通信の失敗として何度も読み直さない。次の解錠か起動で試す）。
+            try {
+                importKeyBackup()
+            } catch (_: BackupPageException) {
+            }
         }
         return status
     }

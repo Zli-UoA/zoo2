@@ -608,6 +608,7 @@ class RevocationTest {
     fun invalidBackupNextCursorStopsTheMigrationWithoutDeletingTheOldVersion() = runBlocking<Unit> {
         val pages =
             listOf<(String?) -> JsonObject>(
+                { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())) } },
                 { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", JsonPrimitive(1)) } },
                 { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", buildJsonObject {}) } },
                 { buildJsonObject { put("sessions", kotlinx.serialization.json.JsonArray(emptyList())); put("next", JsonPrimitive("loop")) } },
