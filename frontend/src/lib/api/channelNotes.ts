@@ -224,7 +224,7 @@ export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
         apiPath`/api/channels/${channelId}/notes/${noteId}`,
         {
           method: "DELETE",
-          body: { version: input.version },
+          body: { version: input.version, permanent: true },
           signal: options?.signal,
         },
       );

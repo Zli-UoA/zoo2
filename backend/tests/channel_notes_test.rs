@@ -1278,7 +1278,7 @@ async fn concurrent_creates_and_reorder_delete_keep_active_order_consistent() ->
             "DELETE",
             &delete_path,
             &second_member,
-            json!({"version":1}),
+            json!({"permanent":true,"version":1}),
         ),
     );
     assert!(
@@ -1589,23 +1589,11 @@ async fn expired_notes_are_purged_without_touching_live_recent_or_locked_notes()
         assert_eq!(status, StatusCode::OK, "{value}");
         ids.push(value["data"]["id"].as_str().unwrap().to_owned());
     }
-    for id in &ids[1..] {
-        assert_eq!(
-            request(
-                &app,
-                "DELETE",
-                &format!("{collection}/{id}"),
-                &owner,
-                json!({"version":1})
-            )
-            .await
-            .0,
-            StatusCode::OK
-        );
-    }
     let (mut connection, driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(driver);
+    // API の削除は物理削除になった。cleanup が片付けるのは旧版が論理削除で残した行なので、SQL で用意する。
+    connection.execute("UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '1 hour', version = version + 1 WHERE id = $1", &[&ids[1]]).await?;
     connection.execute("UPDATE channel_notes SET deleted_at = (statement_timestamp() AT TIME ZONE 'UTC') - interval '25 hours' WHERE id = ANY($1)", &[&&ids[2..]]).await?;
     connection
         .execute(
@@ -2489,7 +2477,7 @@ async fn expired_note_cleanup_rotates_across_a_persistent_backlog() -> anyhow::R
 }
 
 #[tokio::test]
-async fn deleted_note_timestamp_format_ignores_postgres_datestyle() -> anyhow::Result<()> {
+async fn note_timestamp_format_ignores_postgres_datestyle() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let separator = if config.database_url.contains('?') {
@@ -2566,44 +2554,8 @@ async fn deleted_note_timestamp_format_ignores_postgres_datestyle() -> anyhow::R
         active_created_at = active_note["created_at"].clone();
         active_updated_at = active_note["updated_at"].clone();
     }
-
-    assert_eq!(
-        request(
-            &app,
-            "DELETE",
-            &format!("{collection}/{note_id}"),
-            &owner,
-            json!({"version":1})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    connection
-        .execute(
-            "UPDATE channel_notes SET updated_at = timestamp '2026-11-15 12:34:57.123' WHERE id = $1",
-            &[&note_id],
-        )
-        .await?;
-    let (status, deleted) = request(
-        &app,
-        "GET",
-        &format!("{collection}/deleted"),
-        &owner,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{deleted}");
-    let deleted_note = deleted["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == note_id)
-        .context("deleted note missing from deleted list")?;
-    assert_eq!(deleted_note["created_at"], active_created_at);
-    assert_eq!(deleted_note["updated_at"], active_updated_at);
-    assert_eq!(deleted_note["created_at"], "2026-11-15T12:34:56.123");
-    assert_eq!(deleted_note["updated_at"], "2026-11-15T12:34:57.123");
+    assert_eq!(active_created_at, "2026-11-15T12:34:56.123");
+    assert_eq!(active_updated_at, "2026-11-15T12:34:57.123");
 
     let cleanup = connection.transaction().await?;
     cleanup
@@ -3115,7 +3067,7 @@ async fn channel_note_timestamps_are_utc_and_delete_is_physical_in_non_utc_sessi
             "DELETE",
             &format!("{collection}/{note_id}"),
             &owner,
-            json!({"version":2})
+            json!({"permanent":true,"version":2})
         )
         .await
         .0,
@@ -3242,8 +3194,6 @@ async fn channel_note_paths_and_cursors_reject_nul() -> anyhow::Result<()> {
     for path in [
         format!("{collection}/%00"),
         format!("{collection}/bad%00id"),
-        format!("{collection}/deleted/%00"),
-        format!("{collection}/deleted/bad%00id"),
     ] {
         let (status, body) = request(&app, "GET", &path, &owner, Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
@@ -3262,18 +3212,6 @@ async fn channel_note_paths_and_cursors_reject_nul() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::BAD_REQUEST, "after id={id}: {body}");
     }
 
-    // Same for the deleted list cursor.
-    for id in ["%00", "bad%00id"] {
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{collection}/deleted?after=2026-11-19T10:00:00.000%20{id}"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "after id={id}: {body}");
-    }
     Ok(())
 }
 
@@ -3531,10 +3469,27 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
         StatusCode::CONFLICT
     );
     assert_eq!(
-        request(&app, "DELETE", &item, &member, json!({"version":1}))
+        request(
+            &app,
+            "DELETE",
+            &item,
+            &member,
+            json!({"permanent":true,"version":1})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    // 旧版の画面は復元できると案内したまま `version` だけを送る。物理削除への同意がなければ消さない。
+    assert_eq!(
+        request(&app, "DELETE", &item, &member, json!({"version":2}))
             .await
             .0,
-        StatusCode::CONFLICT
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&app, "GET", &item, &member, Value::Null).await.0,
+        StatusCode::OK
     );
     let created_second = request(
         &app,
@@ -3561,16 +3516,28 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
         .to_owned();
     let third_item = format!("{collection}/{third_id}");
     assert_eq!(
-        request(&app, "DELETE", &third_item, &outsider, json!({"version":1}))
-            .await
-            .0,
+        request(
+            &app,
+            "DELETE",
+            &third_item,
+            &outsider,
+            json!({"permanent":true,"version":1})
+        )
+        .await
+        .0,
         StatusCode::FORBIDDEN,
         "non-members must not delete notes"
     );
     assert_eq!(
-        request(&app, "DELETE", &third_item, &member, json!({"version":1}))
-            .await
-            .0,
+        request(
+            &app,
+            "DELETE",
+            &third_item,
+            &member,
+            json!({"permanent":true,"version":1})
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     let (deleted_connection, deleted_driver) =
@@ -3590,9 +3557,15 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        request(&app, "DELETE", &third_item, &member, json!({"version":2}))
-            .await
-            .0,
+        request(
+            &app,
+            "DELETE",
+            &third_item,
+            &member,
+            json!({"permanent":true,"version":2})
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND,
         "deleting an already deleted note reports not found"
     );
@@ -3708,9 +3681,15 @@ async fn channel_notes_enforce_access_and_compare_versions_atomically() -> anyho
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        request(&app, "DELETE", &item, &member, json!({"version":2}))
-            .await
-            .0,
+        request(
+            &app,
+            "DELETE",
+            &item,
+            &member,
+            json!({"permanent":true,"version":2})
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
 
@@ -3817,9 +3796,15 @@ async fn channel_note_update_after_delete_returns_not_found() -> anyhow::Result<
     let item = format!("{collection}/{note_id}");
 
     assert_eq!(
-        request(&app, "DELETE", &item, &owner, json!({"version":1}))
-            .await
-            .0,
+        request(
+            &app,
+            "DELETE",
+            &item,
+            &owner,
+            json!({"permanent":true,"version":1})
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     assert_eq!(
@@ -4043,7 +4028,7 @@ async fn active_notes_per_channel_are_limited_on_create() -> anyhow::Result<()> 
         "DELETE",
         &format!("/api/channels/{channel}/notes/{last_id}"),
         &owner,
-        json!({"version": 1}),
+        json!({"permanent":true,"version": 1}),
     )
     .await;
     assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
@@ -4469,7 +4454,7 @@ async fn active_notes_pagination_returns_409_when_order_changes_mid_walk() -> an
         "DELETE",
         &format!("{collection}/{}", ids[3]),
         &owner,
-        json!({"version":1}),
+        json!({"permanent":true,"version":1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{}", body);
@@ -4552,8 +4537,6 @@ async fn empty_id_notes_continue_across_page_boundaries() -> anyhow::Result<()> 
     // 空の id は DB 全体で 1 つだけなので、このテストの入力としてだけ使う。
     let z_id = format!("z_{channel}");
     let m_id = format!("m_{channel}");
-    let dm_id = format!("dm_{channel}");
-    let dz_id = format!("dz_{channel}");
 
     // 予期しない panic でも後片付けを必ず走らせ、空 id の行を残さない。
     let outcome = std::panic::AssertUnwindSafe(async {
@@ -4658,99 +4641,6 @@ async fn empty_id_notes_continue_across_page_boundaries() -> anyhow::Result<()> 
         .await;
         anyhow::ensure!(status == StatusCode::BAD_REQUEST, "{body}");
 
-        // 削除済み一覧も同じ扱いにする。id は主キーで空文字は DB 全体に 1 つしか置けない
-        // ため、このノートを削除済みへ移して再利用し、同じ deleted_at の 2 件を追加する。
-        // 1 つの batch_execute は単一トランザクションで実行されるため、3 件の deleted_at
-        // (now() 基準) が一致し、(deleted_at, id) 順は id の比較で決まる。
-        client
-            .batch_execute(&format!(
-                "UPDATE channel_notes SET deleted_at = now() AT TIME ZONE 'UTC' - interval '1 hour', version = version + 1, updated_at = now() AT TIME ZONE 'UTC' \
-                   WHERE id = '' AND channel_id = '{channel}'; \
-                 INSERT INTO channel_notes (id, channel_id, title, content, position, deleted_at, version, created_user_id, created_at, updated_at) \
-                 VALUES ('{dm_id}', '{channel}', 'dm', 'body', 0, now() AT TIME ZONE 'UTC' - interval '1 hour', 1, '{owner}', now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC'), \
-                        ('{dz_id}', '{channel}', 'dz', 'body', 0, now() AT TIME ZONE 'UTC' - interval '1 hour', 1, '{owner}', now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC');"
-            ))
-            .await?;
-        let deleted_collection = format!("{collection}/deleted");
-        let (status, body) = request(&app, "GET", &deleted_collection, &owner, Value::Null).await;
-        anyhow::ensure!(status == StatusCode::OK, "{body}");
-        let page = page_ids(&body)?;
-        anyhow::ensure!(page.len() == 3, "{body}");
-        anyhow::ensure!(
-            page.first().is_some_and(String::is_empty),
-            "the empty id sorts first in the deleted list: {body}"
-        );
-        anyhow::ensure!(
-            page.get(1).is_some_and(|id| id == &dm_id),
-            "the dm note sorts second: {body}"
-        );
-        anyhow::ensure!(
-            page.get(2).is_some_and(|id| id == &dz_id),
-            "the dz note sorts last: {body}"
-        );
-        let deleted_at = body["data"]
-            .as_array()
-            .and_then(|page| page.first())
-            .and_then(|note| note["deleted_at"].as_str())
-            .ok_or_else(|| anyhow::anyhow!("missing deleted_at on the first deleted note: {body}"))?
-            .to_owned();
-        anyhow::ensure!(
-            deleted_at.len() == 23,
-            "the deleted list emits the fixed millisecond deleted_at used by cursors"
-        );
-
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{deleted_collection}?limit=1"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        anyhow::ensure!(status == StatusCode::OK, "{body}");
-        anyhow::ensure!(
-            page_ids(&body)?.first().is_some_and(String::is_empty),
-            "the first deleted page starts with the empty id: {body}"
-        );
-        // カーソル "<deleted_at> " (空 id) で次ページに継続する。
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{deleted_collection}?limit=1&after={deleted_at}%20"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        anyhow::ensure!(status == StatusCode::OK, "{body}");
-        anyhow::ensure!(
-            page_ids(&body)?.first().is_some_and(|id| id == &dm_id),
-            "the empty-id deleted cursor continues at the next id: {body}"
-        );
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{deleted_collection}?limit=1&after={deleted_at}%20dm_{channel}"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        anyhow::ensure!(status == StatusCode::OK, "{body}");
-        anyhow::ensure!(
-            page_ids(&body)?.first().is_some_and(|id| id == &dz_id),
-            "the deleted cursor continues at the last id: {body}"
-        );
-        let (status, body) = request(
-            &app,
-            "GET",
-            &format!("{deleted_collection}?limit=1&after={deleted_at}"),
-            &owner,
-            Value::Null,
-        )
-        .await;
-        anyhow::ensure!(
-            status == StatusCode::BAD_REQUEST,
-            "a deleted cursor without the id separator is rejected: {body}"
-        );
         Ok::<(), anyhow::Error>(())
     })
     .catch_unwind()

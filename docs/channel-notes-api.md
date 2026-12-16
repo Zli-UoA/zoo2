@@ -8,12 +8,12 @@
 | POST | `/api/channels/{channel_id}/notes` | `title`、`content` を指定して作成 |
 | GET | `/api/channels/{channel_id}/notes/{note_id}` | ノートを取得 |
 | PATCH | `/api/channels/{channel_id}/notes/{note_id}` | `title`、`content`、`version` を指定して更新 |
-| DELETE | `/api/channels/{channel_id}/notes/{note_id}` | JSON の `version` を指定して削除（物理削除。元に戻せない） |
+| DELETE | `/api/channels/{channel_id}/notes/{note_id}` | JSON の `version` と `"permanent": true` を指定して削除（物理削除。元に戻せない） |
 | PATCH | `/api/channels/{channel_id}/notes/order` | `expected_note_ids` と新しい `note_ids` を指定して並べ替え |
 
 公開チャンネルの閲覧は通常のユーザーに許可し、ゲストと非公開チャンネル・DM は参加者に限定する。作成・変更・削除・並べ替えは参加者のみ可能。アーカイブ済みチャンネルは閲覧のみ可能。
 
-削除したノートは保持しない。`DELETE` は対象の 1 行を主キーで DB から物理削除し、削除済みの一覧・取得・復元の API はない。
+削除したノートは保持しない。`DELETE` は対象の 1 行を主キーで DB から物理削除し、削除済みの一覧・取得・復元の API はない。要求には物理削除への同意として `"permanent": true` が必要で、ない場合は削除せずに `400 Bad Request` を返す。旧版の画面は「24 時間以内なら復元できる」と案内したまま `version` だけを送るため、その要求で共有ノートを消さないようにしている。
 
 `channel_notes.deleted_at` 列と、削除から 24 時間を過ぎた行を消す cleanup ワーカーは、旧版の API が論理削除で残した行を片付けるためだけに残している。cleanup ワーカーは 60 秒ごとに、対象を最大 100 行のバッチで物理削除する。旧版の行は API から読めず、24 時間後に消える。列・索引・ワーカーは、この版が本番に出て旧版の行がなくなってから、別の PR で削除する（マイグレーションを後方互換に保つため）。
 

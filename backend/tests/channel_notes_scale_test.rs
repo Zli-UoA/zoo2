@@ -575,33 +575,40 @@ async fn bench_create_delete(
     concurrency: usize,
     api: &mut serde_json::Map<String, Value>,
 ) -> anyhow::Result<()> {
+    let path = format!("/api/channels/{writes}/notes");
     let mut times = Vec::new();
     for _ in 0..30 {
-        let mut tasks = tokio::task::JoinSet::new();
+        // 削除は物理削除で復元できないので、各回の対象を先にすべて作成する。作成の待ち時間を
+        // 削除の計測に混ぜないため、作成が終わってから削除をまとめて始める。有効ノート数は変わらない。
+        let mut targets = Vec::new();
         for _ in 0..concurrency {
+            let (status, value) = api_request(
+                app,
+                "POST",
+                &path,
+                actor,
+                json!({"title":"bench","content":"bench"}),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{value}");
+            targets.push((
+                value["data"]["id"].as_str().unwrap().to_owned(),
+                value["data"]["version"].as_i64().unwrap(),
+            ));
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for (id, version) in targets {
             let app = app.clone();
             let actor = actor.to_owned();
-            let path = format!("/api/channels/{writes}/notes");
+            let item = format!("{path}/{id}");
             tasks.spawn(async move {
-                // 削除は物理削除で復元できないので、作成した直後のノートを消す。有効ノート数は変わらない。
-                let (status, value) = api_request(
-                    &app,
-                    "POST",
-                    &path,
-                    &actor,
-                    json!({"title":"bench","content":"bench"}),
-                )
-                .await;
-                assert_eq!(status, axum::http::StatusCode::OK, "{value}");
-                let id = value["data"]["id"].as_str().unwrap().to_owned();
-                let version = value["data"]["version"].as_i64().unwrap();
                 let started = std::time::Instant::now();
                 let (status, value) = api_request(
                     &app,
                     "DELETE",
-                    &format!("{path}/{id}"),
+                    &item,
                     &actor,
-                    json!({"version":version}),
+                    json!({"permanent":true,"version":version}),
                 )
                 .await;
                 assert_eq!(status, axum::http::StatusCode::OK, "{value}");

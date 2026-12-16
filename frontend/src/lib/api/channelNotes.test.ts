@@ -400,7 +400,7 @@ describe("createChannelNotesApi", () => {
 
     expect(JSON.parse(calls[2]!.body!)).toEqual({ title: "New", content: "Body" });
     expect(JSON.parse(calls[3]!.body!)).toEqual({ title: "Up", content: "Body2", version: 1 });
-    expect(JSON.parse(calls[4]!.body!)).toEqual({ version: 2 });
+    expect(JSON.parse(calls[4]!.body!)).toEqual({ version: 2, permanent: true });
     expect(JSON.parse(calls[5]!.body!)).toEqual({
       expected_note_ids: ["a", "b"],
       note_ids: ["b", "a"],

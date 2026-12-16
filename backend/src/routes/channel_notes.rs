@@ -81,6 +81,10 @@ pub struct UpdateNoteInput {
 #[derive(Deserialize)]
 pub struct DeleteNoteInput {
     version: i32,
+    /// 物理削除への同意。旧版の画面は「24 時間以内なら復元できる」と案内したまま `version` だけを送るため、
+    /// この値がない要求では削除しない。
+    #[serde(default)]
+    permanent: bool,
 }
 
 #[derive(Deserialize)]
@@ -943,6 +947,11 @@ async fn remove(
     note_path(&channel_id, &note_id)?;
     if input.version < 1 {
         return Err(AppError::BadRequest("Invalid note version".into()));
+    }
+    if !input.permanent {
+        return Err(AppError::BadRequest(
+            "Note deletion is permanent; reload the app and confirm again".into(),
+        ));
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
