@@ -195,6 +195,8 @@ final class ThreadDetailsStore {
     }
 
     private func refreshDetails(_ request: UUID, access: UUID, failureMessage: String) async {
+        // 画面を閉じたあとは、結果を捨てるだけの取得を始めない（開始済みの書き込みは続ける）。
+        guard isCurrent(request, access: access) else { return }
         do {
             let result = try await workspace.client.threadDetails(id: threadID, participants: includesParticipants)
             guard isCurrent(request, access: access) else { return }

@@ -29,6 +29,12 @@ struct ConversationView: View {
         return nil
     }
 
+    /// 開いているスレッドの最新の返信の作成日時。過去の返信を読み込んでも変わらず、新着で進む。
+    private var latestThreadReplyAt: String? {
+        guard let parentID else { return nil }
+        return store.messages.lazy.filter { $0.parent_id == parentID }.map(\.created_at).max()
+    }
+
     private var isVisible: Bool { workspace.path.last == route }
 
     private var focusComposerOnAppear: Bool {
@@ -211,9 +217,14 @@ struct ConversationView: View {
             await threadStore?.load()
         }
         .onDisappear { threadStore?.stop() }
-        // 参加状態が変わるのは、自分の送信（自動参加・再Open）のあとだけ。他人の返信や履歴の読み込みでは取得しない。
+        // 参加状態が変わるのは、自分の送信（自動参加・再Open）のあと、と、他人の新着返信（個別メンションによる自動参加・
+        // アーカイブ済みの再Open）のとき。履歴の読み込みでは最新の返信が変わらないので、取得しない。
         .onChange(of: store.sending.isEmpty) { _, idle in
             guard idle, scenePhase == .active, !showingThreadDetails else { return }
+            threadStore?.requestReload()
+        }
+        .onChange(of: latestThreadReplyAt) { old, new in
+            guard old != nil, new != old, scenePhase == .active, !showingThreadDetails else { return }
             threadStore?.requestReload()
         }
         .alert(threadActionApplied ? "操作は反映されました" : threadActionPartial ? "再Openしましたが、参加できませんでした" : "スレッドを更新できませんでした", isPresented: Binding(
