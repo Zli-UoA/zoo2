@@ -9,6 +9,7 @@ const buttons = [...document.querySelectorAll("[data-plan]")];
 const status = document.querySelector("#status");
 let plan = "workshop";
 let total;
+let edited = false;
 
 function update() {
   const guests = Number(range.value);
@@ -28,12 +29,12 @@ function save() {
     status.textContent = "見積もりを保存できませんでした。";
   });
 }
-for (const button of buttons) button.onclick = () => { plan = button.dataset.plan; update(); save(); };
-range.oninput = update;
+for (const button of buttons) button.onclick = () => { edited = true; plan = button.dataset.plan; update(); save(); };
+range.oninput = () => { edited = true; update(); };
 range.onchange = save;
 update();
 zap.getStorage({ key: "estimate" }).then((saved) => {
-  if (saved && Object.hasOwn(plans, saved.plan)) { plan = saved.plan; range.value = saved.guests; update(); }
+  if (!edited && saved && Object.hasOwn(plans, saved.plan)) { plan = saved.plan; range.value = saved.guests; update(); }
 }).catch(() => {});
 
 async function authorize(scope) {

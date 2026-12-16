@@ -43,14 +43,15 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
   const [after, setAfter] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [app, setApp] = useState<App>();
-  const [failed, setFailed] = useState(false);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [detailFailure, setDetailFailure] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const lastLaunch = useRef<HTMLButtonElement>(null);
   const appTitle = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (appId) return;
     const controller = new AbortController();
-    setFailed(false);
+    setCatalogFailed(false);
     setLoading(true);
     const suffix = after ? `?after=${encodeURIComponent(after)}` : "";
     void client
@@ -71,7 +72,7 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
         },
         () => {
           if (controller.signal.aborted) return;
-          setFailed(true);
+          setCatalogFailed(true);
           setLoading(false);
         },
       );
@@ -82,13 +83,13 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
     if (!appId || previewVersion || apps?.some((row) => row.id === appId)) return;
     const controller = new AbortController();
     setApp(undefined);
-    setFailed(false);
+    setDetailFailure(undefined);
     void client.get<App>(apiPath`/api/zap/${appId}`, { signal: controller.signal }).then(
       (row) => {
         if (!controller.signal.aborted) setApp(row);
       },
       () => {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) setDetailFailure(appId);
       },
     );
     return () => controller.abort();
@@ -100,16 +101,15 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
   }, [appId]);
 
   const opened = app?.id === appId ? app : apps?.find((row) => row.id === appId);
-  const status = failed ? (
+  const loadError = (
     <div role="alert" className="space-y-3">
       <p>{t("apps.loadError")}</p>
       <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
         {t("offline.retry")}
       </Button>
     </div>
-  ) : !(appId ? opened || previewVersion : apps) ? (
-    <p role="status">{t("apps.loading")}</p>
-  ) : null;
+  );
+  const loadingLabel = <p role="status">{t("apps.loading")}</p>;
 
   return (
     <>
@@ -136,35 +136,39 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
         />
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-8">
-            {(!apps || (!appId && failed) ? status : null) ??
-              (apps?.length ? (
-                <ul className="grid gap-3 sm:grid-cols-2">
-                  {apps.map((candidate) => (
-                    <li key={candidate.id}>
-                      <button
-                        type="button"
-                        className="flex min-h-16 w-full items-center gap-3 rounded-lg border px-4 py-3 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={(event) => {
-                          lastLaunch.current = event.currentTarget;
-                          openApp(candidate.id);
-                        }}
-                      >
-                        <AppAvatar label={candidate.name} isBot src={candidate.icon_url} />
-                        <span className="min-w-0 break-words">
-                          <span className="block font-semibold">{candidate.name}</span>
-                          {candidate.description && (
-                            <span className="block text-xs font-normal text-muted-foreground">
-                              {candidate.description}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p>{t("apps.ui.empty")}</p>
-              ))}
+            {catalogFailed && loadError}
+            {!apps ? (
+              catalogFailed ? null : (
+                loadingLabel
+              )
+            ) : apps.length ? (
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {apps.map((candidate) => (
+                  <li key={candidate.id}>
+                    <button
+                      type="button"
+                      className="flex min-h-16 w-full items-center gap-3 rounded-lg border px-4 py-3 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={(event) => {
+                        lastLaunch.current = event.currentTarget;
+                        openApp(candidate.id);
+                      }}
+                    >
+                      <AppAvatar label={candidate.name} isBot src={candidate.icon_url} />
+                      <span className="min-w-0 break-words">
+                        <span className="block font-semibold">{candidate.name}</span>
+                        {candidate.description && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            {candidate.description}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : !next ? (
+              <p>{t("apps.ui.empty")}</p>
+            ) : null}
             {next && (
               <Button variant="outline" disabled={loading} onClick={() => setAfter(next)}>
                 {t("zap.more")}
@@ -186,7 +190,7 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
             titleId="zap-app-title"
             titleRef={appTitle}
             actions={
-              <Button variant="ghost" size="lg" className="min-h-11" onClick={closeApp}>
+              <Button variant="ghost" size="lg-touch" onClick={closeApp}>
                 <XIcon />
                 {t("apps.close")}
               </Button>
@@ -194,12 +198,13 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
           />
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
-              {status ??
-                (opened || previewVersion ? (
-                  <ZapHome appId={appId} previewVersion={previewVersion} page={page} />
-                ) : (
-                  <p role="status">{t("apps.ui.empty")}</p>
-                ))}
+              {opened || previewVersion ? (
+                <ZapHome appId={appId} previewVersion={previewVersion} page={page} />
+              ) : detailFailure === appId ? (
+                loadError
+              ) : (
+                loadingLabel
+              )}
             </div>
           </div>
         </section>

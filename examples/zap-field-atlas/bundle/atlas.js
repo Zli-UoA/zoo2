@@ -2,9 +2,13 @@ const canvas = document.querySelector(".map canvas");
 const context = canvas.getContext("2d");
 const status = document.querySelector("#status");
 const zones = [...document.querySelectorAll("[data-zone]")];
+const undo = document.querySelector("#undo");
 let zone = zones[0].dataset.zone;
 let points = [];
 let animation;
+let loaded = false;
+undo.disabled = true;
+canvas.setAttribute("aria-disabled", "true");
 
 function paint(now) {
   const width = canvas.clientWidth;
@@ -52,13 +56,14 @@ async function save() {
 
 for (const button of zones) button.onclick = () => { zone = button.dataset.zone; update(); };
 canvas.onclick = (event) => {
+  if (!loaded) return;
   const box = canvas.getBoundingClientRect();
   points.push({ x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height, zone });
   points = points.slice(-250);
   update();
   void save();
 };
-document.querySelector("#undo").onclick = () => {
+undo.onclick = () => {
   const index = points.findLastIndex((point) => point.zone === zone);
   if (index < 0) return;
   points.splice(index, 1);
@@ -81,8 +86,13 @@ document.querySelector("#share").onclick = async () => {
 };
 zap.getStorage({ key: "points" }).then((saved) => {
   if (Array.isArray(saved)) points = saved;
+  loaded = true;
+  undo.disabled = false;
+  canvas.removeAttribute("aria-disabled");
   update();
-}).catch(() => {});
+}).catch(() => {
+  status.textContent = "保存した記録を読み込めませんでした。";
+});
 zap.on("hide", stop);
 zap.on("show", start);
 window.addEventListener("pagehide", stop);
