@@ -12,6 +12,7 @@ const peer = (over: Partial<PeerDiagnostics>): PeerDiagnostics => ({
   iceConnectionState: "connected",
   rttMs: 40,
   lossRatio: 0,
+  outboundLossRatio: null,
   jitterMs: 5,
   inboundKbps: 30,
   outboundKbps: 300,
@@ -33,6 +34,7 @@ const diagnostics: CallDiagnostics = {
   peers: [
     peer({
       sessionId: "a",
+      outboundLossRatio: 0.04,
       userId: "alice",
       sending: {
         mode: "mesh",
@@ -119,6 +121,7 @@ it("相手ごとに、送信をどれだけ・なぜ下げているかを出す"
   );
   // 音声の保護: 映像を止め、Opus に上限をかけている
   expect(await screen.findByText("16 kbps に制限（音声を優先）")).toBeDefined();
+  expect(screen.getByText("4.0%")).toBeDefined();
   expect(screen.getByText("音声を優先して止めています（回線）")).toBeDefined();
   // 回線と人数で、画面共有の画質を下げている
   expect(screen.getByText("1280×720 · 5 fps")).toBeDefined();

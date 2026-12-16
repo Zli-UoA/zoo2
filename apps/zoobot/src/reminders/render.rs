@@ -17,7 +17,8 @@ pub const HELP: &str = "\
 **/remind の使い方**
 日時は本文の後ろ（末尾）に書きます。
 - `/remind me 資料を送る 明日 9時` … 自分に（Bot との DM に届きます。`me` は省けます）
-- `/remind here 水やり 毎日 9時` … このチャンネルに
+- `/remind here 水やり 毎日 9時` … このチャンネルに（結果はこのチャンネルの、あなただけに見えるメッセージで返します）
+- `/remind #general 朝会 平日 9時` … `#チャンネル` に（zoobot が参加していて、あなたもメンバーのチャンネル、または今いるチャンネル。本文の `@alice` などはそのまま本文になります）
 - `/remind @alice 日報を出す 金曜 17時` … このチャンネルのメンバーに（相手は止められます。zoobot がチャンネルのメンバーを確かめられるときだけ作れます。いまの標準の設定では作れないことがあります）
 - `/remind list` … 一覧（番号付き。長いときは `/remind list 2` で続き）
 - `/remind done 3` / `/remind delete 3` … 完了・削除
@@ -29,7 +30,10 @@ pub const HELP: &str = "\
 pub fn target_label(kind: TargetKind, target_name: Option<&str>) -> String {
     match kind {
         TargetKind::SelfDm => "自分".into(),
-        TargetKind::Channel => "このチャンネル".into(),
+        TargetKind::Channel => match target_name {
+            Some(name) => format!("#{}", plain(name)),
+            None => "このチャンネル".into(),
+        },
         TargetKind::User => match target_name {
             Some(name) => format!("@{name}"),
             None => "メンバー".into(),
@@ -39,6 +43,7 @@ pub fn target_label(kind: TargetKind, target_name: Option<&str>) -> String {
 
 /// 作成の確認。
 pub fn created(
+    channel: bool,
     number: i32,
     label: &str,
     content: &str,
@@ -46,11 +51,30 @@ pub fn created(
     tz_name: &str,
     notes: &[String],
 ) -> String {
-    let mut lines = vec![
-        format!("⏰ リマインダー #{number} を作りました（宛先: {label}）"),
-        format!("内容: {}", plain(&summary(content, 200))),
-    ];
-    lines.extend(schedule_lines.iter().cloned());
+    let first = schedule_lines
+        .first()
+        .and_then(|line| line.strip_prefix("日時: "));
+    let mut lines = match first {
+        // チャンネル宛ては、Slack の `/remind #channel …` と同じ 1 文で知らせる（実行したチャンネルの一時メッセージ
+        // と、Bot DM に同じ内容を出す）。
+        Some(when) if channel => vec![
+            format!(
+                "👍 {when} に {label} でこれをリマインドします : “{}”",
+                plain(&summary(content, 200))
+            ),
+            format!("リマインダー #{number}"),
+        ],
+        _ => vec![
+            format!("⏰ リマインダー #{number} を作りました（宛先: {label}）"),
+            format!("内容: {}", plain(&summary(content, 200))),
+        ],
+    };
+    lines.extend(
+        schedule_lines
+            .iter()
+            .skip(usize::from(channel && first.is_some()))
+            .cloned(),
+    );
     lines.push(format!("タイムゾーン: {tz_name}"));
     lines.extend(notes.iter().cloned());
     lines.push(format!(
@@ -157,9 +181,9 @@ fn list_line(r: &Reminder, tz: &TimeZone, now: &Zoned) -> String {
 /// 発火の本文（確定時に決めて保存する）。
 pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String {
     let mut text = match r.kind {
-        TargetKind::SelfDm => format!("⏰ リマインダー: {}", r.content),
+        TargetKind::SelfDm => r.content.clone(),
         TargetKind::User => format!(
-            "⏰ {} さんからのリマインダー: {}",
+            "{} さんからのリマインダー: {}",
             r.creator_name
                 .as_deref()
                 .map(|n| format!("@{n}"))
@@ -168,13 +192,7 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
         ),
         // チャンネル宛ての @channel・@here はメンバー全員への通知になる（参加していない人でも作れる）ので、
         // 効かないようにする。
-        TargetKind::Channel => match &r.creator_name {
-            Some(name) => format!(
-                "⏰ リマインダー（{name} さんから）: {}",
-                quiet_broadcasts(&r.content)
-            ),
-            None => format!("⏰ リマインダー: {}", quiet_broadcasts(&r.content)),
-        },
+        TargetKind::Channel => quiet_broadcasts(&r.content),
     };
     if now.as_second() - fire_at.as_second() > LATE_NOTICE_SECONDS {
         let tz = TimeZone::get(&r.time_zone).unwrap_or(TimeZone::UTC);
@@ -409,7 +427,7 @@ fn button(custom_id: &str, label: &str, style: u8) -> Component {
 }
 
 /// 作成の例（日時は末尾）。
-pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind @alice 資料を送る 30分後`";
+pub const CREATE_EXAMPLES: &str = "例: `/remind me 資料を送る 明日 9時`、`/remind me MTG 21:00`、`/remind here 水やり 毎日 9時`、`/remind #general 朝会 平日 9時`、`/remind @alice 資料を送る 30分後`";
 
 /// 作成で、本文と日時を読めなかったときの説明。
 pub fn schedule_error(error: &ScheduleError, tz: &TimeZone) -> String {
@@ -714,7 +732,7 @@ mod tests {
         let r = reminder(TargetKind::User);
         assert_eq!(
             fire_content(&r, at, at),
-            "⏰ @alice さんからのリマインダー: 資料を送る"
+            "@alice さんからのリマインダー: 資料を送る"
         );
         let late = at.checked_add(jiff::SignedDuration::from_hours(2)).unwrap();
         assert!(

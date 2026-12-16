@@ -74,10 +74,14 @@ struct CallVideoEncoding: Equatable, Sendable {
 enum CallTileQuality: Equatable, Sendable {
     case level(CallQualityLevel)
     case audioSome
+    case pausedAll
+
+    var hidesPreview: Bool { self == .pausedAll || self == .level(.audio) }
 
     /// 自分のカメラのタイルに出す文言（Web の `call.quality*`）。`high` では出さない。
     var cameraNote: String? {
         switch self {
+        case .pausedAll: "回線の回復を待っています。カメラ映像は誰にも送信していません。"
         case .level(.high): nil
         case .level(.medium): "映像の画質を下げて送っています"
         case .level(.low): "映像の画質を大きく下げて送っています"
@@ -132,6 +136,7 @@ enum CallVideoQuality {
     /// 自分のタイルの表示。相手ごとに実際に設定できた段階のうち、いちばん低いもの。
     static func summarize(_ slot: CallVideoSlot, levels: [CallQualityLevel]) -> CallTileQuality? {
         guard let worst = levels.max() else { return nil }
+        if slot == .camera, levels.allSatisfy({ $0 == .paused }) { return .pausedAll }
         guard worst == .audio else { return .level(worst) }
         // その種類の映像がまだ届いている相手がいるときだけ `audioSome`（`paused` のカメラは届いていない）。
         return levels.contains { encodings[slot]![$0]!.active } ? .audioSome : .level(.audio)
@@ -201,7 +206,7 @@ struct CallLinkSample: Equatable, Sendable {
                 }
             case "outbound-rtp":
                 sample.bytesSent += number(v["bytesSent"]) ?? 0
-                guard v["kind"] as? String == "video" else { continue }
+                guard v["kind"] as? String == "video", (v["active"] as? NSNumber)?.boolValue != false else { continue }
                 let reason = v["qualityLimitationReason"] as? String
                 if reason == "bandwidth" { bandwidthLimited = true }
                 if reason == "cpu" { sample.limitation = .cpu }

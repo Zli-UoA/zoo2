@@ -2,7 +2,7 @@
 //! 操作（一覧・完了など）と宛先を切り出すだけにする。
 //!
 //! ```text
-//! /remind [me|here|@user] <本文> <日時> 作成（日時は末尾。宛先を省くと自分）
+//! /remind [me|here|#channel|@user] <本文> <日時> 作成（日時は末尾。宛先を省くと自分）
 //! /remind list [ページ]                 一覧
 //! /remind done <番号>                    完了
 //! /remind snooze <番号> <日時>           スヌーズ（次の 1 回だけ）
@@ -94,6 +94,17 @@ pub fn parse_mention(word: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
+/// Zoo のチャンネル名の最大の長さ（`backend/src/validation.rs` の `MAX_CHANNEL_NAME_LENGTH`）。
+pub const MAX_CHANNEL_NAME_CHARS: usize = 80;
+
+/// `#channel_name`（全角の `＃` も可）からチャンネル名を取り出す。名前は空白を含められないものだけ（空白で
+/// 区切った先頭の 1 語として読む）。`#3` のような数字だけの語も、作成では名前として読む（操作の番号は、完了・
+/// 削除・スヌーズだけで、先に読まれる）。
+pub fn parse_channel(word: &str) -> Option<String> {
+    let name = word.strip_prefix('#').or_else(|| word.strip_prefix('＃'))?;
+    (!name.is_empty() && name.chars().count() <= MAX_CHANNEL_NAME_CHARS).then(|| name.to_owned())
+}
+
 pub fn parse(text: &str) -> Command {
     let text = text.trim();
     if text.is_empty() {
@@ -157,6 +168,13 @@ pub fn parse(text: &str) -> Command {
     }
     if is(word, HERE) && !rest.is_empty() {
         return create(Target::Here, rest);
+    }
+    // 宛先は先頭の 1 語だけ。その後ろの `@name` や `#name` は本文（`/remind #general @alice 資料 18:00` は、
+    // #general 宛てで、本文は `@alice 資料`）。
+    if let Some(name) = parse_channel(word)
+        && !rest.is_empty()
+    {
+        return create(Target::Channel(name), rest);
     }
     if let Some(name) = parse_mention(word)
         && !rest.is_empty()
@@ -285,6 +303,66 @@ mod tests {
                 rest: "here".into()
             }
         );
+    }
+
+    #[test]
+    fn reads_a_channel_target_and_keeps_later_mentions_in_the_body() {
+        // 宛先は先頭の 1 語だけ。後ろの `@name` は本文（Slack と同じ）。
+        assert_eq!(
+            parse("#z_kashu @kashu test 18:39"),
+            Command::Create {
+                target: Target::Channel("z_kashu".into()),
+                rest: "@kashu test 18:39".into()
+            }
+        );
+        // 全角の `＃` も同じ。
+        assert_eq!(
+            parse("＃general 朝会 毎日9時"),
+            Command::Create {
+                target: Target::Channel("general".into()),
+                rest: "朝会 毎日9時".into()
+            }
+        );
+        // 宛先がユーザーでも、その後ろのメンションは本文。
+        assert_eq!(
+            parse("@alice @bob 資料 明日"),
+            Command::Create {
+                target: Target::User("alice".into()),
+                rest: "@bob 資料 明日".into()
+            }
+        );
+        // `me` や宛先なしでも、本文の先頭のメンションは本文のまま。
+        assert_eq!(
+            parse("me @kashu test 18:39"),
+            Command::Create {
+                target: Target::Me,
+                rest: "@kashu test 18:39".into()
+            }
+        );
+        // 本文の途中の `#name` は宛先にしない。
+        assert_eq!(
+            parse("資料 #general を確認 明日"),
+            Command::Create {
+                target: Target::Me,
+                rest: "資料 #general を確認 明日".into()
+            }
+        );
+        // 宛先の語だけでは作成にならない（本文として読む）。`#` だけ・長すぎる名前も宛先にしない。
+        assert_eq!(
+            parse("#general"),
+            Command::Create {
+                target: Target::Me,
+                rest: "#general".into()
+            }
+        );
+        assert_eq!(parse_channel("#"), None);
+        assert_eq!(parse_channel(&format!("#{}", "a".repeat(81))), None);
+        assert_eq!(
+            parse_channel(&format!("#{}", "あ".repeat(80))),
+            Some("あ".repeat(80))
+        );
+        // 操作の番号（`#12`）は、完了・削除・スヌーズで先に読まれる。
+        assert_eq!(parse("done #12"), Command::Done(12));
     }
 
     #[test]

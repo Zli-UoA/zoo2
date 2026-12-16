@@ -36,7 +36,15 @@
     },
     {
       "file": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
-      "states": ["Settings", "Panel", "Unavailable", "AllOff"]
+      "states": ["Settings", "Panel", "Unavailable", "AllOff", "Retry"]
+    },
+    {
+      "file": "src/components/call/CallSettingsDevices.stories.tsx",
+      "states": ["Denied", "StopDuringPermission"]
+    },
+    {
+      "file": "src/components/call/CallStatusPanel.stories.tsx",
+      "states": ["ScreenTargets"]
     },
     {
       "file": "src/components/call/CallStage.stories.tsx",
@@ -48,7 +56,9 @@
         "QualityReduced",
         "ReceivePaused",
         "LongNames",
-        "Collapse"
+        "Collapse",
+        "ZoomedScreenShare",
+        "ZoomedSelfCamera"
       ]
     },
     {
@@ -320,13 +330,14 @@
         "LoadError",
         "Complete",
         "WithReactions",
+        "MutedExcluded",
         "Dark",
         "Mobile"
       ]
     },
     {
       "file": "src/components/chat/CatchUpButton.stories.tsx",
-      "states": ["Unread", "AllRead"]
+      "states": ["Unread", "AllRead", "MutedExcluded"]
     },
     {
       "file": "src/components/chat/NotificationsButton.stories.tsx",
@@ -700,7 +711,13 @@
         "DarkHome",
         "EmptyHome",
         "MobileEmptyHome",
-        "FederatedUnread"
+        "FederatedUnread",
+        "ResizedPanes",
+        "DarkResizedPanes",
+        "SidebarCollapsed",
+        "SidebarCollapsedWelcome",
+        "NarrowDesktopWithThread",
+        "MobileChannelWithThread"
       ]
     },
     {
@@ -887,6 +904,19 @@
     {
       "file": "src/components/ui/input.stories.tsx",
       "states": ["Default", "Disabled", "Invalid", "LongValue", "KeyboardInput"]
+    },
+    {
+      "file": "src/components/ui/pane-resize-handle.stories.tsx",
+      "states": [
+        "Default",
+        "Hover",
+        "Focus",
+        "Dragging",
+        "SnapCollapse",
+        "Collapsed",
+        "DarkFocus",
+        "Disabled"
+      ]
     },
     {
       "file": "src/components/ui/scroll-area.stories.tsx",
@@ -1364,8 +1394,12 @@
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰めを確認する。",
-      "checks": ["src/components/chat/CallBar.browser.test.tsx"]
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰め、ZoomedScreenShare・ZoomedSelfCamera で拡大の操作（画面共有と鏡像の自分のカメラ）を確認する。拡大の計算は useZoomPan.test.ts、ボタン・スライダー・ダブルクリック・ホイール・全画面中の操作は VideoTile.browser.test.tsx で検証する。",
+      "checks": [
+        "src/components/chat/CallBar.browser.test.tsx",
+        "src/components/call/VideoTile.browser.test.tsx",
+        "src/components/call/useZoomPan.test.ts"
+      ]
     },
     {
       "file": "src/components/call/IncomingCallCard.tsx",
@@ -1380,11 +1414,13 @@
     },
     {
       "file": "src/components/call/CallSettingsDevices.tsx",
-      "reason": "設定の通話タブで CallDeviceSelects を通話コンテキストへ接続する薄い層。選択値の保存は call-devices.test.ts で検証する。",
+      "story": "src/components/call/CallSettingsDevices.stories.tsx",
+      "reason": "マイクのテスト開始・終了と権限拒否を検証する。選択値の保存は call-devices.test.ts で検証する。",
       "checks": ["src/lib/call/call-devices.test.ts"]
     },
     {
       "file": "src/components/call/CallStatusPanel.tsx",
+      "story": "src/components/call/CallStatusPanel.stories.tsx",
       "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
       "checks": [
         "src/lib/call/call-diagnostics.test.ts",
@@ -1508,7 +1544,7 @@
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
-      "reason": "通常・長い未読・空・読込中・読込失敗・完了・リアクション操作・ダーク・モバイルを確認する。既読書き込みの失敗とアーカイブ時の読み取り専用切替は CatchUpScreen.test.ts で検証する。"
+      "reason": "通常・長い未読・空・読込中・読込失敗・完了・リアクション操作・ミュートの除外・ダーク・モバイルを確認する。既読書き込みの失敗とアーカイブ時の読み取り専用切替は CatchUpScreen.test.ts で検証する。"
     },
     {
       "file": "src/components/chat/NotificationsButton.tsx",
@@ -1848,6 +1884,13 @@
       "story": "src/components/ui/control-panel.stories.tsx"
     },
     {
+      "file": "src/components/ui/slider.tsx",
+      "story": "src/components/call/CallStage.stories.tsx",
+      "composed": true,
+      "reason": "通話の映像タイルの倍率で使う 1 つの値のスライダー。Features/Calls/VideoStage の ZoomedScreenShare・ZoomedSelfCamera で表示を、VideoTile.browser.test.tsx でキーボード操作と値の読み上げを検証する。",
+      "checks": ["src/components/call/VideoTile.browser.test.tsx"]
+    },
+    {
       "file": "src/components/ui/switch.tsx",
       "story": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
       "composed": true,
@@ -1864,6 +1907,10 @@
     {
       "file": "src/components/ui/input.tsx",
       "story": "src/components/ui/input.stories.tsx"
+    },
+    {
+      "file": "src/components/ui/pane-resize-handle.tsx",
+      "story": "src/components/ui/pane-resize-handle.stories.tsx"
     },
     {
       "file": "src/components/ui/scroll-area.tsx",

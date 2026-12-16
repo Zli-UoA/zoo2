@@ -1,3 +1,4 @@
+import type { VideoSettings } from "./video-settings";
 import type { CallDiagnostics } from "./call-diagnostics";
 import type { TileQuality } from "./media-quality";
 
@@ -78,6 +79,11 @@ export interface ActiveCallSummary {
 export type CallConnectionState = "idle" | "connecting" | "connected" | "error";
 
 export interface CallContextValue {
+  videoSettings?: VideoSettings;
+  changeVideoSettings?: (patch: Partial<VideoSettings>) => void;
+  videoSettingsPending?: boolean;
+  processingFailed?: boolean;
+  retryProcessing?: () => void;
   currentChannelId: string | null;
   connectionState: CallConnectionState;
   error: string | null;

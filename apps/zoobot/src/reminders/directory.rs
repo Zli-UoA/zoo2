@@ -24,6 +24,29 @@ pub struct User {
     pub deactivated: bool,
 }
 
+/// チャンネル（`channels` の Shape の 1 行。Bot が参加している公開・非公開チャンネルだけが入る）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub is_private: bool,
+    pub is_dm: bool,
+    pub archived: bool,
+}
+
+/// 名前でチャンネルを引いた結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelLookup {
+    Found(Channel),
+    /// 無い。Shape は Bot が参加しているチャンネルだけを返すので、Bot が参加していないチャンネルもここに入る。
+    NotFound,
+    /// 確かめられない（Shape が使えない）。
+    Unknown,
+    /// Zoo が 403 で断った（`channels:read` が資格情報に無い。再承認の後でも、期限内の古いアクセストークンは scope が
+    /// 古いままなので、資格情報を更新すると使えるようになる）。
+    Denied,
+}
+
 /// チャンネルのメンバーの確認の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
@@ -173,6 +196,52 @@ pub fn name_candidates(name: &str) -> Vec<String> {
 pub async fn user_by_id(app: &ZooApp, id: &str) -> Result<Option<User>, SdkError> {
     let rows = subset(app, Shape::Users, "id", &[], "id = $1", &[id], 1).await?;
     Ok(rows.iter().find_map(user))
+}
+
+fn channel(row: &Map<String, Value>) -> Option<Channel> {
+    Some(Channel {
+        id: text(row, "id")?,
+        name: text(row, "channel_name")?,
+        is_private: flag(row, "is_private"),
+        is_dm: flag(row, "is_dm"),
+        archived: text(row, "archive_at").is_some(),
+    })
+}
+
+/// チャンネル名（`#` なし）から、Bot が参加しているチャンネルを引く。名前は一意キー
+/// （`channels_channel_name_key`）で、行は最大 1 行。`channels` の Shape は Bot が参加しているチャンネルだけを
+/// 返すので、参加していないチャンネルは [`ChannelLookup::NotFound`] になる。App の再承認待ち（403
+/// `APP_PENDING_APPROVAL`）だけはエラーで返す。
+pub async fn channel_by_name(app: &ZooApp, name: &str) -> Result<ChannelLookup, SdkError> {
+    match subset(
+        app,
+        Shape::Channels,
+        "id",
+        &[],
+        "channel_name = $1",
+        &[name],
+        1,
+    )
+    .await
+    {
+        Ok(rows) => Ok(rows
+            .iter()
+            .find_map(channel)
+            .map_or(ChannelLookup::NotFound, ChannelLookup::Found)),
+        Err(error) if crate::zoo_error::awaiting_approval(&error) => Err(error),
+        Err(error) if error.status() == Some(403) => {
+            tracing::info!("zoobot was denied the channel lookup");
+            Ok(ChannelLookup::Denied)
+        }
+        Err(error) if matches!(error.status(), Some(400 | 404)) => {
+            tracing::info!(
+                status = error.status().unwrap_or(0),
+                "zoobot could not look up the channel"
+            );
+            Ok(ChannelLookup::Unknown)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// `users` が全員 `channel` のメンバーか。確かめられなければ `Unknown`。App の再承認待ち（403
@@ -331,6 +400,68 @@ mod tests {
         assert_eq!(
             members(&app, "c", &["u1", "u2"]).await.unwrap(),
             Membership::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_a_joined_channel_by_name() {
+        let server = MockServer::start().await;
+        mount_start(&server, "channels").await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("handle", "h1"))
+            .and(query_param("subset__where", "channel_name = $1"))
+            .and(query_param("subset__params", r#"{"1":"z_kashu"}"#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"key": "k", "headers": {"operation": "insert"},
+                          "value": {"id": "c1", "channel_name": "z_kashu", "is_private": "false",
+                                    "is_dm": "false", "archive_at": null}}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        assert_eq!(
+            channel_by_name(&app, "z_kashu").await.unwrap(),
+            ChannelLookup::Found(Channel {
+                id: "c1".into(),
+                name: "z_kashu".into(),
+                is_private: false,
+                is_dm: false,
+                archived: false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_channel_the_bot_has_not_joined_is_not_found() {
+        let server = MockServer::start().await;
+        mount_start(&server, "channels").await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .and(query_param("subset__where", "channel_name = $1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        assert_eq!(
+            channel_by_name(&app, "nobody").await.unwrap(),
+            ChannelLookup::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn the_channel_lookup_is_denied_without_the_scope() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/apps/v1/shapes/channels"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error": "scope"})))
+            .mount(&server)
+            .await;
+        let app = ZooApp::new(server.uri(), Credentials::new("a", "r")).unwrap();
+        assert_eq!(
+            channel_by_name(&app, "general").await.unwrap(),
+            ChannelLookup::Denied
         );
     }
 
