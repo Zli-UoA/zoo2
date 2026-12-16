@@ -231,13 +231,20 @@ final class WorkspaceStore {
         let epoch = UUID()
         destinationGeneration = epoch
         let visit = tabVisit
+        // NavigationLink は destinationGeneration を変えずに path を更新するので、経路も比べる。
+        let startedDMPath = dmPath
+        let startedChannelPath = channelPath
+        func unchanged() -> Bool {
+            destinationGeneration == epoch && visit == tabVisit
+                && dmPath == startedDMPath && channelPath == startedChannelPath
+        }
         do {
             let channel = try await client.directMessage(userIDs: [user.id])
             try Task.checkCancellation()
-            guard active, destinationGeneration == epoch, visit == tabVisit else { return }
+            guard active, unchanged() else { return }
             addAndOpen(channel, members: [user.id])
         } catch {
-            if destinationGeneration == epoch, visit == tabVisit { report(error) }
+            if unchanged() { report(error) }
         }
     }
 
