@@ -350,6 +350,17 @@ struct MessageEncryptionTests {
         #expect(reopened.decrypt(row(server)).body == "本文")
     }
 
+    @Test func 暗号ストアがないとき_開き直し中なら再試行を案内し_そうでなければ解錠を案内する() async throws {
+        let (server, sender, receiver, _, _) = try await makePair()
+        defer { sender.cleanUp(); receiver.cleanUp() }
+        var reopening = true
+        let reader = MessageEncryption(store: { nil }, api: server, isReopeningStore: { reopening })
+        #expect(reader.decrypt(row(server)).notice == E2eeText.storeUnreadable)
+        // 初回の準備中や未解錠（開き直しではない）は、これまでどおり解錠を案内する。
+        reopening = false
+        #expect(reader.decrypt(row(server)).notice == E2eeText.locked)
+    }
+
     @Test func 同じ添付IDでも復号情報を取り違えず保存もしない() throws {
         let registry = EncryptedAttachmentFiles.shared
         defer { registry.removeAll() }
