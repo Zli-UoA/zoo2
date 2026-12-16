@@ -396,7 +396,7 @@ pub struct App {
     /// 直前のチャンネルへ入力・投稿しない。
     self_dm_pending: bool,
     /// 最後に選んだ作成（チャンネル・DM・自分自身との DM）の番号。応答はこの番号と一致するときだけ開く。
-    create_seq: u64,
+    pub(crate) create_seq: u64,
     pub mode: Mode,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
