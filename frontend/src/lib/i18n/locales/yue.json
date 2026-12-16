@@ -1395,7 +1395,7 @@
     "loadError": "載入唔到 App 資料。",
     "accessLost": "你已經冇權限管理呢個 App。",
     "revision": "修訂版 {{revision}}",
-    "readOnly": "只有開發者同管理員可以改呢個 App 嘅設定。",
+    "readOnly": "只有開發者、管理員同協作者可以變更呢個 App 嘅設定。",
     "sections": "設定項目",
     "unsaved": "未儲存嘅變更",
     "unsavedSections": "{{sections}} 有未儲存嘅變更。儲存嗰陣會一齊儲存。",
@@ -1575,7 +1575,7 @@
     },
     "collaborators": {
       "title": "協作者",
-      "help": "協作者可以像開發者一樣編輯設定、發行權杖、查看投遞與歷史。只有開發者和管理員可以新增或移除協作者、刪除 App 或核准 App。",
+      "help": "協作者可以好似開發者一樣編輯設定、申請核准、發行權杖、查看投遞同歷史。只有開發者同管理員可以新增或者移除協作者、刪除 App；只有管理員可以核准。",
       "developer": "開發者：",
       "empty": "還沒有協作者。",
       "addedBy": "{{name}} 新增 · {{time}}",

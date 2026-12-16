@@ -853,7 +853,7 @@ describe("App console", () => {
 
   it("lets the developer add and remove collaborators", async () => {
     open("collaborators");
-    expect(await screen.findByText("Kai Kato")).toBeVisible();
+    expect(await screen.findByText("Kai Kato (@kai)")).toBeVisible();
     await userEvent.type(screen.getByRole("textbox", { name: "メンバーを検索" }), "sam");
     await userEvent.click(
       await screen.findByRole("button", { name: "Sam Sato をコラボレーターに追加" }),
@@ -870,10 +870,32 @@ describe("App console", () => {
     );
   });
 
+  it("returns to the list when a collaborator leaves the app", async () => {
+    current = { ...current, owner_id: "someone-else", can_manage: true, role: "collaborator" };
+    api.get.mockImplementation((path: string) =>
+      path === "/api/apps/echo"
+        ? Promise.resolve(current)
+        : path === "/api/apps/echo/collaborators"
+          ? Promise.resolve([
+              { user_id: "me", added_by: "kai", created_at: "2026-12-01T00:00:00Z" },
+            ])
+          : Promise.resolve([]),
+    );
+    open("collaborators");
+    await userEvent.click(await screen.findByRole("button", { name: "抜ける" }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "外す" }),
+    );
+    await waitFor(() => expect(api.navigate).toHaveBeenCalledWith({ to: "/apps" }));
+    expect(api.request).toHaveBeenCalledWith("/api/apps/echo/collaborators/me", {
+      method: "DELETE",
+    });
+  });
+
   it("shows collaborators who cannot add anyone or delete the app", async () => {
     current = { ...current, owner_id: "someone-else", can_manage: true, role: "collaborator" };
     open("collaborators");
-    expect(await screen.findByText("Kai Kato")).toBeVisible();
+    expect(await screen.findByText("Kai Kato (@kai)")).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "メンバーを検索" })).toBeNull();
     expect(screen.queryByRole("button", { name: "外す" })).toBeNull();
   });

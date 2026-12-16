@@ -1395,7 +1395,7 @@
     "loadError": "无法加载 App 信息。",
     "accessLost": "你已无权管理此 App。",
     "revision": "修订版 {{revision}}",
-    "readOnly": "只有开发者和管理员可以更改此 App 的设置。",
+    "readOnly": "只有开发者、管理员和协作者可以更改此 App 的设置。",
     "sections": "设置项",
     "unsaved": "未保存的更改",
     "unsavedSections": "{{sections}} 有未保存的更改。保存时会一并保存。",
@@ -1575,7 +1575,7 @@
     },
     "collaborators": {
       "title": "协作者",
-      "help": "协作者可以像开发者一样编辑设置、签发令牌、查看投递和历史。只有开发者和管理员可以添加或移除协作者、删除 App 或批准 App。",
+      "help": "协作者可以像开发者一样编辑设置、申请批准、签发令牌、查看投递和历史。只有开发者和管理员可以添加或移除协作者、删除 App；只有管理员可以批准。",
       "developer": "开发者：",
       "empty": "还没有协作者。",
       "addedBy": "{{name}} 添加 · {{time}}",

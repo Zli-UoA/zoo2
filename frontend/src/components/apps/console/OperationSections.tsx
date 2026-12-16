@@ -546,7 +546,8 @@ function AuditList({ entries }: { entries: AuditEntry[] }) {
   const people = useAllUsers().data;
   // Each row looks its author up by ID (the post records grow page by page).
   const names = useMemo(
-    () => new Map((people ?? []).map((user) => [user.id, user.display_name])),
+    () =>
+      new Map((people ?? []).map((user) => [user.id, `${user.display_name} (@${user.user_name})`])),
     [people],
   );
   return (
@@ -685,12 +686,20 @@ type Collaborator = { user_id: string; added_by: string; created_at: string };
 export function CollaboratorsSection(props: SectionProps) {
   const { t, i18n } = useTranslation();
   const { currentUserId } = useCurrentUser();
+  const navigate = useNavigate();
   const { detail, client, canAdminister } = props;
   const base = `/api/apps/${encodeURIComponent(detail.id)}/collaborators`;
   const list = useAppResource<Collaborator[]>(props, base, []);
   const people = useAllUsers().data;
+  // The display name is not unique; the user name is, so both are shown to tell people apart.
   const names = useMemo(
-    () => new Map((people ?? []).map((user) => [user.id, user.display_name || user.user_name])),
+    () =>
+      new Map(
+        (people ?? []).map((user) => [
+          user.id,
+          `${user.display_name || user.user_name} (@${user.user_name})`,
+        ]),
+      ),
     [people],
   );
   const [query, setQuery] = useState("");
@@ -818,8 +827,12 @@ export function CollaboratorsSection(props: SectionProps) {
             if (!removing) return;
             await client.request(`${base}/${encodeURIComponent(removing)}`, { method: "DELETE" });
             setRemoving(null);
+            if (removing === currentUserId && !canAdminister) {
+              // A collaborator who leaves can no longer open this app (a draft is hidden from them).
+              await navigate({ to: "/apps" });
+              return;
+            }
             list.reload();
-            // Someone who removes themselves loses access; reload the detail to show it.
             props.refresh();
           })
         }

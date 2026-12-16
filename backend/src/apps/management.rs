@@ -871,6 +871,8 @@ async fn add_collaborator(
         .await?;
         audit_target(&mut tx, &id, &actor.id, "collaborator.added", &user).await?;
     }
+    // ロックを待つ間に操作した利用者が停止されていたら、権限の変更を確定しない。
+    human(&mut tx, &actor).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -897,6 +899,8 @@ async fn remove_collaborator(
     if removed > 0 {
         audit_target(&mut tx, &id, &actor.id, "collaborator.removed", &user).await?;
     }
+    // ロックを待つ間に操作した利用者が停止されていたら、権限の変更を確定しない。
+    human(&mut tx, &actor).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }

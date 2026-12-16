@@ -1575,7 +1575,7 @@
     },
     "collaborators": {
       "title": "Collaborators",
-      "help": "Collaborators can edit settings, issue tokens, and view deliveries and history, like the developer. Only the developer and administrators can add or remove collaborators, delete the app, or approve it.",
+      "help": "Collaborators can edit settings, request approval, issue tokens, and view deliveries and history, like the developer. Only the developer and administrators can add or remove collaborators or delete the app, and only administrators can approve it.",
       "developer": "Developer:",
       "empty": "No collaborators yet.",
       "addedBy": "Added by {{name}} · {{time}}",
