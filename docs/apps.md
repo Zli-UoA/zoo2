@@ -347,7 +347,7 @@ HTTP App へのイベント送信は、backend から独立した `zoo-dispatche
 
 - 手順 5 のあとに dispatcher が 0 台だと、`actions/verify-endpoint` は 503 を返します（backend 自身には切り替えません）。
 - 配信には有効期限（作成から 24 時間）があり、それを過ぎた配信は取り直されず、`zoo_dispatch_queue_depth` にも数えられません。24 時間を超えて dispatcher を止めないでください（配信履歴の削除も止まります。API 側の期限切れ行の削除は backend が続けます）。期限切れの配信は、App の開発者・管理者が `POST /api/apps/{id}/deliveries/{delivery}/retry`（期限を 24 時間延ばして送り直す）で再送でき、`/api/apps/metrics` では `failed` に数えられます。
-- API は削除済み投稿の未配信イベントを 256 件ずつ確認し、期限切れとして履歴に残します。再送時にも現在の公開状態と権限を確認します。削除通知に本文は含めません。メタデータだけを削除した場合、投稿が残っていて `metadata:read` が有効な間は `message.metadata_deleted` に `previous_metadata` を含めます。暗号化投稿の削除通知は [E2EE の契約](e2ee.md) に従い、暗号文を null にします。
+- API は未 ACK の配信を期限順に 256 件ずつ確認し、期限切れの配信と削除済み投稿の配信を取得対象から外します。履歴は残り、手動再送で取得対象に戻ります。再送時にも現在の公開状態と権限を確認します。削除通知に本文は含めません。メタデータだけを削除した場合、投稿が残っていて `metadata:read` が有効な間は `message.metadata_deleted` に `previous_metadata` を含めます。暗号化投稿の削除通知は [E2EE の契約](e2ee.md) に従い、暗号文を null にします。
 
 配信は at-least-once で順序保証なし、署名は従来どおり `v1:<timestamp>:<raw body>` の HMAC-SHA256 です。dispatcher は SIGTERM を受けると、新しいリースを取らなくなり（実行中のバッチも、送信枠の待ちの後も claim の前に打ち切ります）、取得済みの送信を最大 8 秒待ちます（Pod の `terminationGracePeriodSeconds` はこれより長くしてください）。待ちきれなかった配信は HTTP のリース（5 秒。送信の 3 秒タイムアウトに ACK の余裕を足したもの）が切れますが、再送は失敗時のバックオフ（試行回数に応じて 2 秒から最大 1 時間）が明けてからです。
 

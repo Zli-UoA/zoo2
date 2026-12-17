@@ -3647,7 +3647,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     assert!(!deletion.to_string().contains("fixture"));
     let mut cursor = None;
     loop {
-        cursor = apps::delivery::expire_deleted_messages(&db, cursor).await?;
+        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
         if cursor.is_none() {
             break;
         }
@@ -3854,5 +3854,47 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
     let original = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(original["attempt"], 1);
     assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let id = first["delivery_id"].as_str().unwrap();
+    let mut tx = db.transaction().await?;
+    let before=apps::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
+    tx.commit().await?;
+    let mut cursor = None;
+    loop {
+        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let history=apps::one(&mut tx,"SELECT json_build_object('expiry',expires_at,'removed',available_at='infinity','error',last_error,'attempts',attempts,'ack',acked_at,'token',lease_token)::text FROM app_deliveries WHERE id=$1",&[id]).await?;
+    assert_eq!(
+        history,
+        json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
+    );
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/deliveries/{id}/retry", f.id),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["delivery_id"], id);
+    assert_eq!(retry["attempt"], 2);
+    assert_ne!(retry["ack_token"], first["ack_token"]);
+    assert!(apps::delivery::can_send(&db, &retry, None).await?);
     Ok(())
 }

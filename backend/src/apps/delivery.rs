@@ -655,7 +655,7 @@ pub async fn maintenance_loop(db: toasty::Db) {
     let prune = async {
         let mut cursor = None;
         loop {
-            match expire_deleted_messages(&db, cursor.take()).await {
+            match prune_delivery_queue(&db, cursor.take()).await {
                 Ok(next) => cursor = next,
                 Err(e) => tracing::warn!(error=%e,"App delivery expiry failed"),
             }
@@ -670,9 +670,9 @@ pub async fn maintenance_loop(db: toasty::Db) {
     tokio::join!(maintain, expiry, prune);
 }
 
-/// API ロールで未 ACK の有効行を期限順に最大 256 件確認。ACK や再送との競合は次の巡回に任せる。
-/// 期限と available_at をともに変え、backlog と ready の両方の検索範囲から外す。
-pub async fn expire_deleted_messages(
+/// 未 ACK 行を期限順に最大 256 件確認。自然期限切れは履歴と遅着 ACK 用のリースを残す。
+/// 回収済みの行は取得と巡回の両索引から外し、手動再送で available_at が戻れば再び対象にする。
+pub async fn prune_delivery_queue(
     db: &toasty::Db,
     cursor: Option<(String, String)>,
 ) -> Result<Option<(String, String)>, AppError> {
@@ -684,17 +684,21 @@ pub async fn expire_deleted_messages(
     let (expiry, id) = cursor.unwrap_or_else(|| ("-infinity".into(), String::new()));
     let row = one(&mut tx,r#"WITH page AS MATERIALIZED (
  SELECT expires_at,id FROM app_deliveries
- WHERE acked_at IS NULL AND expires_at>now() AND (expires_at,id)>($1::text::timestamptz,$2)
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz AND (expires_at,id)>($1::text::timestamptz,$2)
  ORDER BY expires_at,id LIMIT 256
 ), stale AS MATERIALIZED (
  SELECT d.id FROM page p CROSS JOIN LATERAL (
   SELECT id FROM app_deliveries q WHERE q.id=p.id AND q.acked_at IS NULL
-   AND q.expires_at=p.expires_at AND NOT app_delivery_source_exists(q)
+   AND q.expires_at=p.expires_at AND q.available_at<'infinity'::timestamptz
+   AND CASE WHEN q.expires_at<=now() THEN true ELSE NOT app_delivery_source_exists(q) END
   FOR UPDATE SKIP LOCKED
  ) d
 ), expired AS (
- UPDATE app_deliveries d SET expires_at=now(),available_at='infinity',lease_token=NULL,lease_until=NULL,
- last_error='Message no longer available' FROM stale WHERE d.id=stale.id
+ UPDATE app_deliveries d SET available_at='infinity',expires_at=LEAST(d.expires_at,now()),
+ lease_token=CASE WHEN d.expires_at<=now() THEN d.lease_token END,
+ lease_until=CASE WHEN d.expires_at<=now() THEN d.lease_until END,
+ last_error=CASE WHEN d.expires_at<=now() THEN d.last_error ELSE 'Message no longer available' END
+ FROM stale WHERE d.id=stale.id
 )
 SELECT json_build_object('expiry',max(expires_at),'id',max(id))::text FROM page
  WHERE expires_at=(SELECT max(expires_at) FROM page) AND (SELECT count(*) FROM page)=256"#,&[&expiry,&id]).await?;

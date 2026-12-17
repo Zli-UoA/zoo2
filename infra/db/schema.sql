@@ -5575,7 +5575,8 @@ $$;
 CREATE INDEX app_deliveries_claim_order ON app_deliveries
  (installation_id,(CASE WHEN event_type='app.uninstalled' THEN 0 ELSE 1 END),created_at,id)
  WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz;
-CREATE INDEX app_deliveries_expiry_cursor ON app_deliveries(expires_at,id) WHERE acked_at IS NULL;
+CREATE INDEX app_deliveries_expiry_cursor ON app_deliveries(expires_at,id)
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz;
 
 DO $$
 BEGIN
