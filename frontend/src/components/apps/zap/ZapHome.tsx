@@ -3,6 +3,7 @@ import qrcode from "qrcode-generator";
 import { useTranslation } from "react-i18next";
 import { useCollections } from "../../../lib/electric/collections-context";
 import { buttonVariants } from "../../ui/button";
+import { zapLaunchLinks } from "./zapLaunchLinks";
 
 function launchQr(url: string) {
   try {
@@ -26,13 +27,14 @@ export function ZapHome({
 }) {
   const { t } = useTranslation();
   const { config } = useCollections();
-  const url = new URL(`/zap/${encodeURIComponent(appId)}`, window.location.origin);
-  if (previewVersion) url.searchParams.set("preview", previewVersion);
-  if (page) url.searchParams.set("page", page);
-  const workspace = new URL(config.apiBaseUrl || window.location.origin, window.location.origin);
-  const destination = new URL(url.pathname + url.search, workspace.origin);
-  const launch = `zoo2-zap://open?url=${encodeURIComponent(destination.href)}`;
-  const qr = launchQr(url.href);
+  const { launch, publicUrl } = zapLaunchLinks(
+    window.location.origin,
+    config.apiBaseUrl,
+    appId,
+    previewVersion,
+    page,
+  );
+  const qr = launchQr(publicUrl);
 
   return (
     <section className="space-y-4">
