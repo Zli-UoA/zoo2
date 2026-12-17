@@ -24,13 +24,33 @@ function update() {
   buttons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.plan === plan)));
 }
 
-function save() {
-  zap.setStorage({ key: "estimate", data: { guests: Number(range.value), plan } }).catch(() => {
+let saving = false;
+async function save() {
+  if (saving) return;
+  saving = true;
+  const controls = [...buttons, range, document.querySelector("#publish"), document.querySelector("#pay")];
+  for (const control of controls) control.disabled = true;
+  try {
+    await zap.setStorage({ key: "estimate", data: { guests: Number(range.value), plan } });
+  } catch {
     status.textContent = "見積もりを保存できませんでした。";
-  });
+  } finally {
+    saving = false;
+    for (const control of controls) control.disabled = false;
+  }
 }
-for (const button of buttons) button.onclick = () => { edited = true; plan = button.dataset.plan; update(); save(); };
-range.oninput = () => { edited = true; update(); };
+for (const button of buttons) button.onclick = () => {
+  if (saving) return;
+  edited = true;
+  plan = button.dataset.plan;
+  update();
+  void save();
+};
+range.oninput = () => {
+  if (saving) return;
+  edited = true;
+  update();
+};
 range.onchange = save;
 update();
 zap.getStorage({ key: "estimate" }).then((saved) => {
@@ -38,7 +58,7 @@ zap.getStorage({ key: "estimate" }).then((saved) => {
 }).catch(() => {});
 
 async function authorize(scope) {
-  if (!(await zap.getSetting())[scope]) await zap.authorize({ scope });
+  if (!(await zap.getSetting())[scope] && !await zap.authorize({ scope })) throw new Error("Permission denied");
 }
 document.querySelector("#profile").onclick = async () => {
   try {

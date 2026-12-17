@@ -7,6 +7,7 @@ let zone = zones[0].dataset.zone;
 let points = [];
 let animation;
 let loaded = false;
+const cursor = { x: 0.5, y: 0.5 };
 undo.disabled = true;
 canvas.setAttribute("aria-disabled", "true");
 
@@ -31,6 +32,11 @@ function paint(now) {
     context.strokeStyle = "#0c3a2b";
     context.stroke();
   });
+  if (canvas.matches(":focus-visible")) {
+    context.strokeStyle = "#fff";
+    context.lineWidth = 3;
+    context.strokeRect(cursor.x * width - 12, cursor.y * height - 12, 24, 24);
+  }
   animation = requestAnimationFrame(paint);
 }
 
@@ -55,13 +61,32 @@ async function save() {
 }
 
 for (const button of zones) button.onclick = () => { zone = button.dataset.zone; update(); };
-canvas.onclick = (event) => {
+function addPoint(x, y) {
   if (!loaded) return;
-  const box = canvas.getBoundingClientRect();
-  points.push({ x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height, zone });
+  points.push({ x, y, zone });
   points = points.slice(-250);
   update();
   void save();
+}
+canvas.onclick = (event) => {
+  const box = canvas.getBoundingClientRect();
+  if (!event.detail) addPoint(cursor.x, cursor.y);
+  else addPoint((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+};
+canvas.onkeydown = (event) => {
+  if (!loaded) return;
+  const clamp = (n) => Math.min(1, Math.max(0, n));
+  switch (event.key) {
+    case "ArrowLeft": cursor.x = clamp(cursor.x - 0.05); break;
+    case "ArrowRight": cursor.x = clamp(cursor.x + 0.05); break;
+    case "ArrowUp": cursor.y = clamp(cursor.y - 0.05); break;
+    case "ArrowDown": cursor.y = clamp(cursor.y + 0.05); break;
+    case "Enter": case " ":
+      if (!event.repeat) addPoint(cursor.x, cursor.y);
+      break;
+    default: return;
+  }
+  event.preventDefault();
 };
 undo.onclick = () => {
   const index = points.findLastIndex((point) => point.zone === zone);
@@ -72,7 +97,7 @@ undo.onclick = () => {
 };
 document.querySelector("#share").onclick = async () => {
   try {
-    if (!(await zap.getSetting()).share) await zap.authorize({ scope: "share" });
+    if (!(await zap.getSetting()).share && !await zap.authorize({ scope: "share" })) return;
     const { qr } = await zap.share({ url: "index.html", target: "qr" });
     const target = document.querySelector("#qr");
     target.width = target.height = qr.length + 8;
