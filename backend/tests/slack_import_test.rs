@@ -3682,7 +3682,16 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
                  "files":[{"id":"FBIG","name":"huge.bin","size":999999999999i64,"url_private_download":"https://files.slack.com/files-pri/T1-FBIG/huge.bin"}]}
             ]),
         ),
-        ("general/2024-01-02.json".into(), json!([reply])),
+        (
+            "general/2024-01-02.json".into(),
+            json!([
+                reply,
+                {"ts":"1704160001","user":"U1","text":"new reply","thread_ts":"1704070001"},
+                {"ts":"1704160002","user":"U1","text":"wrong time","thread_ts":"1704070002"},
+                {"ts":"1704160003","user":"U1","text":"wrong source","thread_ts":"1704070003"},
+                {"ts":"1704160004","user":"U1","text":"known source","thread_ts":"1704070004"}
+            ]),
+        ),
     ]);
 
     // 同じ Slack チャンネルを別々の取り込み先へ入れるジョブを、どちらも開始してしまう
@@ -3781,10 +3790,22 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
         "the reply is a root until its parent arrives"
     );
 
-    // 旧 ZIP は版がなく、親の replies にも載っていない。返信の thread_ts だけでつなぐ。
+    // 移行直後の旧親は由来の3列がすべて NULL。作成日時が違う行と由来が一部残る行は除外する。
+    let mid = |ts| backend::slack::message_id(&team, "C1", ts);
+    for (ts, created, source) in [
+        ("1704070001", "1704070001", ""),
+        ("1704070002", "1704070099", ""),
+        ("1704070003", "1704070003", "OTHER"),
+        ("1704070004", "1704070004", "C1"),
+    ] {
+        sql(&state, "INSERT INTO messages(id,channel_id,user_id,content,created_at,import_channel_id,import_team_id)
+            VALUES($1,$2,$3,'old parent',to_timestamp($4::numeric) AT TIME ZONE 'UTC',NULLIF($5,''),CASE WHEN $5='C1' THEN $6 END) RETURNING '{}'::text",
+            &[&mid(ts),&general,&admin,created,source,&team]).await?;
+    }
+    // 親の replies にも載っていない旧返信を thread_ts だけでつなぐ。
     sql(
         &state,
-        "UPDATE messages SET import_version=NULL WHERE id=$1 RETURNING '{}'::text",
+        "UPDATE messages SET import_version=NULL,import_team_id=NULL,import_channel_id=NULL WHERE id=$1 RETURNING '{}'::text",
         &[&reply_id],
     )
     .await?;
@@ -3816,6 +3837,21 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
         parent_of(rows),
         json!(backend::slack::message_id(&team, "C1", "1704070000.000100"))
     );
+
+    for (ts, expected) in [
+        ("1704160001", json!(mid("1704070001"))),
+        ("1704160002", Value::Null),
+        ("1704160003", Value::Null),
+        ("1704160004", json!(mid("1704070004"))),
+    ] {
+        let rows = sql(
+            &state,
+            "SELECT json_build_object('parent_id',parent_id)::text FROM messages WHERE id=$1",
+            &[&mid(ts)],
+        )
+        .await?;
+        assert_eq!(parent_of(rows), expected, "{ts}");
+    }
 
     // attachments だけの bot 投稿も取り込まれ、部品と本文が保存される (リンクの展開は除く)
     let card = sql(
@@ -4089,6 +4125,17 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     let mention = rows[0]["content"].as_str().unwrap();
     assert!(mention.starts_with("hi @slack-carol"), "{mention}");
 
+    // 旧親と旧返信は版も由来も持たない。親の replies だけで照合し、本文は上書きしない。
+    sql(&state,"INSERT INTO messages(id,channel_id,user_id,content,created_at)
+         SELECT $1,channel_id,user_id,'legacy',to_timestamp($2::numeric) AT TIME ZONE 'UTC' FROM messages
+         WHERE id=$3 RETURNING '{}'::text",&[&message(parent_ts),parent_ts,&message(reply_ts)]).await?;
+    sql(
+        &state,
+        "UPDATE messages SET import_version=NULL,import_team_id=NULL,import_channel_id=NULL
+         WHERE id=$1 RETURNING '{}'::text",
+        &[&message(reply_ts)],
+    )
+    .await?;
     // 親だけの ZIP を後から取り込んでも、replies に挙がっている返信がスレッドに戻る
     let parent_only = build_zip(&[
         ("users.json".into(), users),
@@ -4127,6 +4174,9 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     )
     .await?;
     assert_eq!(rows[0]["parent_id"], json!(message(parent_ts)));
+
+    let stored = sql(&state,"SELECT json_build_object('content',content,'version',import_version)::text FROM messages WHERE id=$1",&[&message(parent_ts)]).await?;
+    assert_eq!(stored[0], json!({"content":"legacy","version":null}));
 
     // 公開で取り込んだ後に Slack 側で非公開になったチャンネルは、create で指定しても公開先へ入れない
     let users = json!([{"id":"U1","team_id":team,"name":"alice"}]);

@@ -91,8 +91,8 @@ def replay_and_lookup(total):
     file_setup = """INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,in_content)
                     VALUES ('T','F','72a3b9ac-6d01-147e-70c4-a1a599ece2d4','test','probe','test','text/plain',true);"""
     cases = [
-        ("advance", f"PREPARE op(text,text,text,text,text) AS {advance};",
-         "EXECUTE op('hit','2','@slack-probe','','')", 4),
+        ("advance", f"PREPARE op(text,text,text,text,text,text,text) AS {advance};",
+         "EXECUTE op('hit','2','@slack-probe','','','T','C')", 4),
         ("edit_file", f"PREPARE seed({params}) AS {BODY}; EXECUTE seed{orphan}; {file_setup} PREPARE op(text,text,text) AS {refresh};",
          "EXECUTE op('T','72a3b9ac-6d01-147e-70c4-a1a599ece2d4','{}')", 1),
         ("edit", f"PREPARE op({params}) AS {BODY}; EXECUTE op{orphan};",

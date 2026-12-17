@@ -750,7 +750,15 @@ pub(super) async fn edit(
             if !query(
                 tx,
                 crate::core_import::advance_version(),
-                &[id, version, content, components, &forwarded_json],
+                &[
+                    id,
+                    version,
+                    content,
+                    components,
+                    &forwarded_json,
+                    &ctx.team,
+                    slack_channel,
+                ],
             )
             .await?
             .is_empty()

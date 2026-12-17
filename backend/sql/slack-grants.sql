@@ -36,6 +36,11 @@ DROP FUNCTION IF EXISTS slack_private.forwards(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.fill_forwards(text,text,text);
 DROP FUNCTION IF EXISTS slack_private.fill_edited(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.restore_replies(text,text,text);
+DROP FUNCTION IF EXISTS slack_private.epoch(text,text);
+DROP FUNCTION IF EXISTS slack_private.move_members(text,text);
+DROP FUNCTION IF EXISTS slack_private.remove_members(text,text);
+DROP FUNCTION IF EXISTS slack_private.advance_version(text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.restore_replies(text,text,text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
 \ir ../domains/slack/src/import.sql

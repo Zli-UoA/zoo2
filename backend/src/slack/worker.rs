@@ -2760,7 +2760,7 @@ pub(super) async fn insert_message(
     let mut parent_ts = "";
     let parent = match message.parent_ts() {
         Some(ts) => match mapped(tx, &ctx.team, slack_channel, ts).await? {
-            Some((id, _)) => {
+            Some((id, origin)) => {
                 // 対応先を付け替えたあとに、古い対応先の投稿を親にしない (親なしとして取り込む)
                 let in_channel = !query(
                     tx,
@@ -2770,6 +2770,9 @@ pub(super) async fn insert_message(
                 .await?
                 .is_empty();
                 if in_channel {
+                    if origin == "slack" {
+                        parent_ts = ts;
+                    }
                     id
                 } else {
                     parent_ts = ts;
@@ -2867,6 +2870,33 @@ pub(super) async fn insert_message(
         );
         return Ok(());
     }
+    // 親だけを後から取り込んだときも、先に入っていた返信をスレッドに戻す
+    // 旧行は Core が ID・日時・現在の対応を照合できた場合だけ返信を戻す。他の補完はしない。
+    if (saved["verified"] == true || saved["legacy"] == true)
+        && parent.is_empty()
+        && !message.replies.is_empty()
+    {
+        let replies: Vec<serde_json::Value> = message
+            .replies
+            .iter()
+            .filter(|r| r.ts != message.ts && super::is_valid_ts(&r.ts))
+            .map(|r| serde_json::json!({"id": super::message_id(&ctx.team, slack_channel, &r.ts), "ts": r.ts}))
+            .collect();
+        exec(
+            tx,
+            crate::core_import::restore_replies(),
+            &[
+                &id,
+                channel_id,
+                &serde_json::to_string(&replies).unwrap_or_default(),
+                &ctx.team,
+                slack_channel,
+                &message.ts,
+            ],
+        )
+        .await?;
+    }
+
     if saved["verified"] != true {
         return Ok(());
     }
@@ -2904,28 +2934,6 @@ pub(super) async fn insert_message(
             tx,
             super::record_map(crate::core_import::restricted()),
             &[&ctx.team, slack_channel, &message.ts, &id],
-        )
-        .await?;
-    }
-
-    // 親だけを後から取り込んだときも、先に入っていた返信をスレッドに戻す
-    if parent.is_empty() && !message.replies.is_empty() {
-        let replies: Vec<serde_json::Value> = message
-            .replies
-            .iter()
-            .filter(|r| r.ts != message.ts && super::is_valid_ts(&r.ts))
-            .map(|r| serde_json::json!({"id": super::message_id(&ctx.team, slack_channel, &r.ts), "ts": r.ts}))
-            .collect();
-        exec(
-            tx,
-            crate::core_import::restore_replies(),
-            &[
-                &id,
-                channel_id,
-                &serde_json::to_string(&replies).unwrap_or_default(),
-                &ctx.team,
-                slack_channel,
-            ],
         )
         .await?;
     }

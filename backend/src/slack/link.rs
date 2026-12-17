@@ -607,11 +607,6 @@ pub async fn move_content(
         return Ok(());
     }
     let guest = prepare_move(tx, from, to).await?;
-    if !guest {
-        // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
-        // membership_epoch を増やす (ロックは `prepare_move` が取った)
-        exec(tx, crate::core_import::epoch(), &[from, to]).await?;
-    }
     let mut statements = vec![
         crate::core_import::move_messages(),
         // 本人が同じ絵文字を付けていれば重複を消してから移す
@@ -622,8 +617,7 @@ pub async fn move_content(
         statements.extend([
             // 本人連携時刻と取り込み元を照合し、保存済みの履歴までを既読にする。
             crate::core_import::move_reads(),
-            crate::core_import::move_members(),
-            crate::core_import::remove_members(),
+            crate::core_import::transfer_members(),
             // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
             // ゲストはチャンネルを作れないので、ゲストには移さない。本人がメンバーのときだけ (上で参加を移した後。
             // 公開・非公開とも。メンバーでない人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、

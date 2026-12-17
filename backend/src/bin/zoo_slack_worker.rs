@@ -117,7 +117,13 @@ async fn main() -> anyhow::Result<()> {
                AND to_regprocedure('slack_private.placeholder(text,text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.profile(text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.profile(text,text,text,text,text,text)') IS NOT NULL
-               AND to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.advance_version(text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.restore_replies(text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.transfer_members(text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.move_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.remove_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.epoch(text,text)') IS NULL
                AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",
             &[],
         ).await?;

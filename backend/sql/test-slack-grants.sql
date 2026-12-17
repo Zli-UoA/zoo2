@@ -66,9 +66,9 @@ BEGIN
   PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','');
   PERFORM slack_private.create_private('test','existing','','normal','true','0','T','NEW','');
   PERFORM slack_private.move_messages('stopped','linked');
-  PERFORM slack_private.move_members('stopped','linked');
+  PERFORM slack_private.transfer_members('stopped','linked');
   PERFORM slack_private.move_files('stopped','linked');
-  PERFORM slack_private.move_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal');
+  PERFORM slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal');
   PERFORM slack_private.move_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal');
   PERFORM slack_private.move_messages('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal');
   IF EXISTS(SELECT FROM channel_user WHERE user_id IN ('linked','normal')) THEN
@@ -108,12 +108,12 @@ END $$;
 RESET ROLE;
 UPDATE users SET guest_kind='multi' WHERE id='linked';
 SET LOCAL ROLE zoo_slack_worker;
-SELECT slack_private.move_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
 DO $$ BEGIN IF EXISTS(SELECT FROM channel_user WHERE user_id='linked') THEN RAISE EXCEPTION 'Guest joined'; END IF; END $$;
 RESET ROLE;
 UPDATE users SET guest_kind='none' WHERE id='linked';
 SET LOCAL ROLE zoo_slack_worker;
-SELECT slack_private.move_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_messages('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_messages('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
 RESET ROLE;
 DO $$ BEGIN
   IF NOT EXISTS(SELECT FROM channels WHERE id='test' AND slack_import_kind='existing' AND created_user_id='probe')
@@ -455,10 +455,10 @@ DO $$ BEGIN
  PERFORM slack_private.fill_edited('m','["old"]','2.000002','current','','T','C');
  PERFORM slack_private.forwards('m','["current"]','test','','2.000003','T','C');
  PERFORM slack_private.forwards('m','["old"]','test','','1','T','C');
- IF EXISTS(SELECT FROM slack_private.advance_version('m','3','previous','','["current"]'))
-    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','changed','["current"]'))
-    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','',''))
-    OR NOT EXISTS(SELECT FROM slack_private.advance_version('m','3','current','','["current"]')) THEN
+ IF EXISTS(SELECT FROM slack_private.advance_version('m','3','previous','','["current"]','T','C'))
+    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','changed','["current"]','T','C'))
+    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','','','T','C'))
+    OR NOT EXISTS(SELECT FROM slack_private.advance_version('m','3','current','','["current"]','T','C')) THEN
    RAISE EXCEPTION 'Version advance ignored the current message';
  END IF;
 END $$;
@@ -952,9 +952,9 @@ BEGIN
    PERFORM slack_private.fill_forwards('parent','["bad"]','1',r.team,r.src);
    PERFORM slack_private.fill_edited('parent','["bad"]','5','parent','',r.team,r.src);
  END LOOP;
- PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','C');
- PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','D');
- PERFORM slack_private.restore_replies('native','ch','[{"id":"alien","ts":"3"}]','T','D');
+ PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','C','1');
+ PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','D','1');
+ PERFORM slack_private.restore_replies('native','ch','[{"id":"alien","ts":"3"}]','T','D','4');
  PERFORM slack_private.add_name('T','child','bad');
  PERFORM slack_private.remove_name('B','alien','bad');
 END $$;
@@ -965,7 +965,7 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'Changed unrelated message'; END IF;
 END $$;
 SET LOCAL ROLE zoo_slack_worker;
-SELECT slack_private.restore_replies('native','ch','[{"id":"child","ts":"2"}]','T','C');
+SELECT slack_private.restore_replies('native','ch','[{"id":"child","ts":"2"}]','T','C','4');
 SELECT slack_private.fill_forwards('parent','["child"]','1','T','C');
 SELECT slack_private.add_name('T','child','good');
 RESET ROLE;
@@ -973,5 +973,76 @@ DO $$ BEGIN
  IF NOT EXISTS(SELECT FROM messages WHERE id='child' AND parent_id='native' AND content='file')
  OR NOT EXISTS(SELECT FROM messages WHERE id='parent' AND forwarded_message_ids='["child"]'::jsonb)
  THEN RAISE EXCEPTION 'Missed verified update'; END IF;
+END $$;
+ROLLBACK;
+
+-- 旧関数を直接呼んで参加者だけを入れ替える経路を残さない。
+BEGIN;
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES
+ ('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-user','Placeholder','deactivated'),
+ ('person','person','Person','none'),('owner','owner','Owner','none');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('person','T','U','dummy');
+INSERT INTO channels(id,channel_name,created_user_id,is_private,encrypted,membership_epoch)
+ VALUES('secure','secure','owner',true,true,7),('joined','joined','owner',true,true,8),('plain','plain','owner',false,false,0);
+INSERT INTO channel_user(user_id,channel_id,joined_at)
+ SELECT 'ccdbce9c-6020-be7d-0adf-2d9d980719af',id,now() FROM channels WHERE id IN ('secure','joined','plain');
+INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES('person','joined',to_timestamp(1));
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','D','plain');
+INSERT INTO messages(id,user_id,channel_id,content,import_team_id,import_channel_id,import_version,import_local_edited_at)
+ VALUES('versioned','person','plain','same','T','C',1,to_timestamp(2));
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF to_regprocedure('slack_private.epoch(text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.move_members(text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.remove_members(text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.restore_replies(text,text,text,text,text)') IS NOT NULL
+    OR has_any_column_privilege('channel_user','INSERT,UPDATE')
+    OR has_table_privilege('channel_user','DELETE') OR has_column_privilege('channels','membership_epoch','UPDATE')
+ THEN RAISE EXCEPTION 'Split membership or old import commands still available'; END IF;
+END $$;
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','owner');
+SAVEPOINT before_transfer;
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','person');
+ROLLBACK TO before_transfer;
+DO $$ BEGIN
+ IF (SELECT count(*) FROM channel_user WHERE user_id='ccdbce9c-6020-be7d-0adf-2d9d980719af')<>3
+    OR EXISTS(SELECT FROM channel_user WHERE user_id='owner')
+    OR NOT EXISTS(SELECT FROM channels WHERE id='secure' AND membership_epoch=7)
+ THEN RAISE EXCEPTION 'Partial transfer on rollback or wrong identity'; END IF;
+END $$;
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','person');
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','person');
+-- 同じ取り込み先に D だけ残っていても、C の版を進めてはならない。
+SELECT slack_private.advance_version('versioned','10','same','','','T','C');
+SELECT slack_private.advance_version('versioned','10','same','','','T','D');
+RESET ROLE;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM channel_user WHERE user_id='ccdbce9c-6020-be7d-0adf-2d9d980719af')
+    OR (SELECT count(*) FROM channel_user WHERE user_id='person')<>3
+    OR NOT EXISTS(SELECT FROM channel_user WHERE user_id='person' AND channel_id='joined' AND joined_at=to_timestamp(1))
+    OR NOT EXISTS(SELECT FROM channels WHERE id='secure' AND membership_epoch=8)
+    OR NOT EXISTS(SELECT FROM channels WHERE id='joined' AND membership_epoch=9)
+    OR NOT EXISTS(SELECT FROM channels WHERE id='plain' AND membership_epoch=0)
+ THEN RAISE EXCEPTION 'Membership and epoch differ'; END IF;
+ IF NOT EXISTS(SELECT FROM messages WHERE id='versioned' AND import_version=1 AND import_local_edited_at=to_timestamp(2))
+ THEN RAISE EXCEPTION 'Missing mapping discarded a local edit'; END IF;
+END $$;
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','plain'),('B','C','plain');
+INSERT INTO messages(id,user_id,channel_id,content,created_at)
+ VALUES ('4865df11-921d-8503-a4d1-dfe0175de1c9','person','plain','parent',to_timestamp(1704069999)),
+        ('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','person','plain','child',to_timestamp(1704070000));
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.advance_version('versioned','10','same','','','B','C');
+SELECT slack_private.edit_message('versioned','restored','','3','','1','T','C');
+SELECT slack_private.advance_version('versioned','4','restored','','','T','C');
+SELECT slack_private.advance_version('versioned','4','restored','','','T','C');
+SELECT slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','person','plain','child','1704070000','','4865df11-921d-8503-a4d1-dfe0175de1c9','','1704069999','1','off','','T','C','U');
+SELECT slack_private.restore_replies('4865df11-921d-8503-a4d1-dfe0175de1c9','plain','[{"id":"75b2b88a-6ff7-d80e-dc8d-a5073bebc377","ts":"1704070000"}]','T','C','1704069999');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM messages WHERE id='versioned' AND import_version=4 AND content='restored' AND import_local_edited_at IS NULL)
+    OR EXISTS(SELECT FROM messages WHERE channel_id='plain' AND parent_id IS NOT NULL)
+ THEN RAISE EXCEPTION 'Restored edit failed or unverified reply moved'; END IF;
 END $$;
 ROLLBACK;
