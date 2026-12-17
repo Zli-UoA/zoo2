@@ -775,6 +775,16 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
 
 /// ゲストの参加チャンネルは管理者が決めるため、連携しても投稿だけを移し、参加チャンネルは移さない。
 /// 1 チャンネルだけのゲストも、2 つ目のチャンネルに入れようとして連携が失敗することはない。
+async fn linked_identity(
+    state: &AppState,
+    team: &str,
+    slack: &str,
+    user: &str,
+) -> anyhow::Result<()> {
+    exec_quiet(state,"INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[user,team,slack]).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_slack_link_does_not_add_guests_to_channels() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -842,6 +852,7 @@ async fn test_slack_link_does_not_add_guests_to_channels() -> anyhow::Result<()>
         {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
+            linked_identity(&state, &team, slack_user, &guest).await?;
             backend::slack::link::reassign(&mut tx, &team, slack_user, "guest", &guest).await?;
             tx.commit().await?;
         }
@@ -935,6 +946,7 @@ async fn slack_reassignment_rechecks_guest_kind_after_waiting_for_user_lock() ->
     )
     .await?;
 
+    linked_identity(&state,&team,"UG-RACE",&user).await?;
     let (mut transition_connection, transition_driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(transition_driver);
@@ -1232,6 +1244,8 @@ async fn reconcile_team_user_row_locks_in_sorted_order_do_not_deadlock_with_lock
             &[&team, second_slack, &low],
         )
         .await?;
+    linked_identity(&state,&team,first_slack,&high).await?;
+    linked_identity(&state,&team,second_slack,&low).await?;
         let arranged = sql(
             &state,
             "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text FROM slack_users WHERE team_id=$1 AND linked",
@@ -2126,6 +2140,8 @@ async fn test_slack_link_serializes_across_workspaces_sharing_a_channel() -> any
         messages.push((team, message));
     }
 
+    linked_identity(&state, &messages[0].0, "U1", &alice).await?;
+    linked_identity(&state, &messages[1].0, "U1", &bob).await?;
     let mut db1 = state.db.clone();
     let mut tx1 = db1.transaction().await?;
     backend::slack::link::reassign(&mut tx1, &messages[0].0, "U1", "a", &alice).await?;
@@ -2461,6 +2477,7 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
         &[&team, &channel],
     )
     .await?;
+    linked_identity(&state, &team, "U1", &alice).await?;
     // 1 回に移す件数 (1,000) の 2 倍を超える件数
     exec(
         &state,
@@ -2561,6 +2578,7 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
             &[&team, slack_user, user],
         )
         .await?;
+        linked_identity(&state, &team, slack_user, user).await?;
         placeholders.push(placeholder);
     }
     // 対応付けたチャンネル (同期の項目はない)。アリスは参加していない

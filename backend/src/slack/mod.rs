@@ -313,3 +313,12 @@ WHERE NOT viewer.is_deactivated
       ELSE true
     END
   )";
+
+// Zoo が作った対応は専用ロールから追加・削除できない。
+fn writable_map() -> &'static str {
+    if crate::core_import::restricted() {
+        "slack_private.import_map"
+    } else {
+        "slack_message_map"
+    }
+}

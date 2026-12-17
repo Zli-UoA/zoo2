@@ -636,7 +636,7 @@ fn map_sync(error: SyncError) -> AppError {
 }
 
 /// 一覧を返せない理由 (画面に出す)。`channels` は空
-fn unavailable(linked: bool, reason: &str) -> Json<Value> {
+pub(super) fn unavailable(linked: bool, reason: &str) -> Json<Value> {
     Json(json!({"linked": linked, "reason": reason, "channels": []}))
 }
 
@@ -650,7 +650,7 @@ fn valid_slack_id(id: &str) -> bool {
 
 async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     key(&s)?;
-    call(&s, Command::List(user.id)).await
+    call(&s, Command::List(user.id, s.config.slack.team_id.clone())).await
 }
 pub(super) async fn list_for(
     s: super::WorkerState,
@@ -886,7 +886,11 @@ async fn start(
     Json(body): Json<StartRequest>,
 ) -> Result<Json<Value>, AppError> {
     key(&s)?;
-    call(&s, Command::Start(user.id, body)).await
+    call(
+        &s,
+        Command::Start(user.id, body, s.config.slack.team_id.clone()),
+    )
+    .await
 }
 pub(super) async fn start_for(
     s: super::WorkerState,

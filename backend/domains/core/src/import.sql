@@ -20,7 +20,9 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.join_member(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $1,$2,CURRENT_TIMESTAMP
-  WHERE EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=$2)
+  WHERE EXISTS(SELECT 1 FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id
+    WHERE sc.channel_id=$2 AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
+      AND (NOT c.is_private OR false /* embedded */))
   AND NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND guest_kind IN ('single','multi'))
   ON CONFLICT DO NOTHING
 $command$;
@@ -29,9 +31,10 @@ CREATE OR REPLACE FUNCTION slack_private.remove_history(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages m SET deleted_at=CURRENT_TIMESTAMP
   FROM jsonb_to_recordset($1::jsonb) AS s(id text,ts text)
-  WHERE m.id=s.id AND m.channel_id=$2 AND m.deleted_at IS NULL
-
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=m.id AND sm.origin='zoo')
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.id=s.id AND m.channel_id=$2 AND m.deleted_at IS NULL
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=$2)
   AND m.created_at=(to_timestamp(s.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
 $command$;
 
@@ -40,7 +43,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   SELECT cu.user_id,cu.channel_id,m.latest FROM channel_user cu JOIN users u ON u.id=cu.user_id
   CROSS JOIN (SELECT (to_timestamp(last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) AS latest
-  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND last_ts IS NOT NULL) m
+  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1 AND last_ts IS NOT NULL) m
   WHERE cu.channel_id=$1 AND NOT u.is_deactivated
   ON CONFLICT (user_id,channel_id) DO UPDATE
   SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)
@@ -58,17 +61,26 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.create_channel(text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-INSERT INTO channels(id,channel_name,description,created_user_id,is_private,created_at)
-  VALUES($1,$2,NULLIF($3,''),$4,$5::boolean,
-  CASE WHEN $6::bigint>0 THEN (to_timestamp($6::bigint) AT TIME ZONE 'UTC')::timestamp(3) ELSE CURRENT_TIMESTAMP END)
-  ON CONFLICT DO NOTHING RETURNING json_build_object('id',id)::text
+-- 非公開チャンネルを新設した場合だけ、この INSERT が返した作成者を参加させる。
+WITH created AS (
+  INSERT INTO channels(id,channel_name,description,created_user_id,is_private,created_at)
+  SELECT $1,$2,NULLIF($3,''),$4,$5::boolean,
+  CASE WHEN $6::bigint>0 THEN (to_timestamp($6::bigint) AT TIME ZONE 'UTC')::timestamp(3) ELSE CURRENT_TIMESTAMP END
+  WHERE EXISTS(SELECT FROM users WHERE id=$4 AND guest_kind='none')
+  ON CONFLICT DO NOTHING RETURNING id,created_user_id,is_private
+), joined AS (
+  INSERT INTO channel_user(user_id,channel_id,joined_at)
+    SELECT created_user_id,id,CURRENT_TIMESTAMP FROM created WHERE is_private
+  ON CONFLICT DO NOTHING
+)
+SELECT json_build_object('id',id)::text FROM created
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.join_creator(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO channel_user(user_id,channel_id,joined_at)
   SELECT $1,$2,CURRENT_TIMESTAMP WHERE EXISTS(
-    SELECT 1 FROM channels WHERE id=$2 AND (created_user_id=$1 OR slack_import_kind='created')
+    SELECT 1 FROM channels WHERE id=$2 AND created_user_id=$1 AND NOT is_private AND NOT encrypted AND deleted_at IS NULL AND NOT is_dm AND EXISTS(SELECT FROM users WHERE id=$1 AND guest_kind='none')
   ) ON CONFLICT DO NOTHING
 $command$;
 
@@ -76,53 +88,62 @@ CREATE OR REPLACE FUNCTION slack_private.react(text,text,text,text,text) RETURNS
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
   SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3)
-  WHERE EXISTS(SELECT 1 FROM messages WHERE id=$2) ON CONFLICT DO NOTHING
+  WHERE EXISTS(SELECT 1 FROM messages WHERE id=$2 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) ON CONFLICT DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) AS v)
-  INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids)
-  SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3),
-  CASE WHEN $6='' THEN NULL ELSE (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
-  (SELECT m.id FROM messages m WHERE m.id=NULLIF($7,'') AND m.channel_id=$3 AND m.parent_id IS NULL
-  AND ($9='' OR m.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3))),
-  NULLIF($8,''),
-  NULLIF($12,'')::jsonb
-  FROM live
+WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) AS v
   WHERE EXISTS(SELECT 1 FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id
     WHERE sc.team_id=$13 AND sc.slack_channel_id=$14 AND sc.channel_id=$3
       AND NOT c.encrypted AND c.deleted_at IS NULL AND NOT c.is_dm)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map sm
     WHERE sm.team_id=$13 AND sm.slack_channel_id=$14 AND sm.ts=$5
       AND (sm.origin='zoo' OR sm.message_id<>$1))
-  AND ($1=substr(encode(sha256(convert_to('slack-message:'||$13||':'||$14||':'||$5,'UTF8')),'hex'),1,32)::uuid::text
-    OR EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.team_id=$13 AND sm.slack_channel_id=$14
-      AND sm.ts=$5 AND sm.origin='slack' AND sm.message_id=$1))
+  AND ($1=substr(encode(sha256(convert_to('slack-message:'||$13||':'||$14||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
+), edited AS (
+  UPDATE messages SET content=$4,components=NULLIF($8,''),card=NULL,forwarded_message_ids=NULLIF($12,'')::jsonb,
+    updated_at=(to_timestamp(NULLIF($6,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3),
+    revision=revision+1,import_version=NULLIF($6,'')::numeric
+  FROM live WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL
+    AND import_version<NULLIF($6,'')::numeric
+  RETURNING id
+)
+  INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version)
+  SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3),
+  CASE WHEN $6='' THEN NULL ELSE (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
+  (SELECT m.id FROM messages m WHERE m.id=NULLIF($7,'') AND m.channel_id=$3 AND m.parent_id IS NULL
+  AND ($9='' OR m.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3))),
+  NULLIF($8,''),
+  NULLIF($12,'')::jsonb,COALESCE(NULLIF($6,''),$5)::numeric
+  FROM live
+  WHERE NOT EXISTS(SELECT FROM edited)
   AND NOT EXISTS(SELECT 1 FROM messages existing WHERE existing.id=$1 AND existing.parent_id IS NOT NULL)
   ON CONFLICT (id) DO UPDATE SET parent_id=EXCLUDED.parent_id
-  WHERE messages.parent_id IS NULL AND EXCLUDED.parent_id IS NOT NULL
-  AND messages.channel_id=EXCLUDED.channel_id
-  AND (messages.created_at=EXCLUDED.created_at OR ($10='' AND EXISTS(
-    SELECT 1 FROM slack_message_map sm WHERE sm.message_id=messages.id AND sm.origin='slack')))
+  WHERE messages.import_version IS NOT NULL AND messages.deleted_at IS NULL
+  AND messages.parent_id IS NULL AND EXCLUDED.parent_id IS NOT NULL
+  AND messages.channel_id=EXCLUDED.channel_id AND messages.created_at=EXCLUDED.created_at
   AND NOT EXISTS(SELECT 1 FROM messages r WHERE r.parent_id=messages.id)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.forwards(text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND channel_id=$3 AND deleted_at IS NULL
   AND forwarded_message_ids IS NULL
   AND ($4='' OR created_at=(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3))
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.restore_replies(text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages m SET parent_id=$1 FROM jsonb_to_recordset($3::jsonb) AS r(id text,ts text)
-  WHERE m.id=r.id AND m.channel_id=$2 AND m.parent_id IS NULL AND m.id<>$1
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.id=r.id AND m.channel_id=$2 AND m.parent_id IS NULL AND m.id<>$1
   AND m.created_at=(to_timestamp(r.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
   AND EXISTS(SELECT 1 FROM messages p WHERE p.id=$1 AND p.channel_id=$2 AND p.parent_id IS NULL)
   AND NOT EXISTS(SELECT 1 FROM messages c WHERE c.parent_id=m.id)
@@ -132,7 +153,9 @@ CREATE OR REPLACE FUNCTION slack_private.add_name(text,text,text) RETURNS SETOF 
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages m SET content=CASE WHEN m.content='' THEN f.name ELSE m.content||E'\n'||f.name END,
   updated_at=m.updated_at FROM slack_files f
-  WHERE f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND NOT f.in_content AND m.id=$2
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND NOT f.in_content AND m.id=$2
   AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted)
   AND (m.content='' OR EXISTS(SELECT 1 FROM slack_files o WHERE o.team_id=$1 AND o.message_id=$2 AND o.in_content))
   RETURNING json_build_object('ok',true)::text
@@ -145,7 +168,9 @@ UPDATE messages m SET content=COALESCE((SELECT array_to_string(array_agg(t.l ORD
   WHERE t.n<>COALESCE((SELECT min(u.n) FROM unnest(string_to_array(m.content,E'\n')) WITH ORDINALITY AS u(l,n)
   WHERE u.l=f.name),0)),''),
   updated_at=m.updated_at FROM slack_files f
-  WHERE f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND f.in_content AND m.id=$2
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND f.in_content AND m.id=$2
   AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted)
 $command$;
 
@@ -169,7 +194,7 @@ INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   COALESCE((SELECT max(x.created_at) FROM messages x WHERE x.channel_id=$1 AND x.deleted_at IS NULL
   AND x.created_at<(SELECT (t.created_at AT TIME ZONE 'UTC') FROM slack_channel_syncs t
   WHERE t.team_id=$2 AND t.slack_channel_id=$3)),'-infinity'::timestamp)) AS latest
-  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND last_ts IS NOT NULL AND last_ts<>'0') m
+  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1 AND last_ts IS NOT NULL AND last_ts<>'0') m
   WHERE cu.channel_id=$1 AND NOT u.is_deactivated
   ON CONFLICT (user_id,channel_id) DO UPDATE
   SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)
@@ -178,7 +203,7 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.unreact(text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-DELETE FROM message_reactions WHERE message_id=$1 AND user_id IN ($2,$4) AND emoji=$3
+DELETE FROM message_reactions WHERE EXISTS(SELECT FROM messages WHERE id=$1 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) AND message_id=$1 AND user_id IN ($2,$4) AND emoji=$3
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -186,30 +211,33 @@ CREATE OR REPLACE FUNCTION slack_private.remove_message(text,text) RETURNS SETOF
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET deleted_at=(now() AT TIME ZONE 'UTC')::timestamp(3),
   updated_at=(now() AT TIME ZONE 'UTC')::timestamp(3)
-  WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND channel_id=$2 AND deleted_at IS NULL
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
   RETURNING json_build_object('ok',true)::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.fill_forwards(text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
   RETURNING json_build_object('ok',true)::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.fill_edited(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
-  AND ($3='' OR updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
+  AND ($3='' OR import_version<=NULLIF($3,'')::numeric OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -218,12 +246,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 UPDATE messages SET content=$2,components=NULLIF($3,''),card=NULL,forwarded_message_ids=NULLIF($5,'')::jsonb,
   updated_at=CASE WHEN $4='' THEN (now() AT TIME ZONE 'UTC')::timestamp(3)
   ELSE (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
-  revision=revision+1
-  WHERE id=$1 AND deleted_at IS NULL
-  AND ($4='' OR updated_at IS NULL OR updated_at<(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3))
+  revision=revision+1, import_version=CASE WHEN import_version IS NULL OR $4='' THEN import_version ELSE $4::numeric END
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND deleted_at IS NULL
+  AND ($4='' OR import_version<NULLIF($4,'')::numeric OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -238,31 +267,43 @@ SELECT json_build_object('id',id)::text FROM channels
   ORDER BY id FOR NO KEY UPDATE
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.epoch(text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.epoch(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE channels SET membership_epoch=membership_epoch+1
   WHERE encrypted AND deleted_at IS NULL
   AND id IN (SELECT channel_id FROM channel_user WHERE user_id=$1)
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_messages(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET user_id=$2 WHERE user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.merge_reactions(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 DELETE FROM message_reactions r WHERE r.user_id=$1 AND EXISTS(SELECT 1 FROM message_reactions x
   WHERE x.message_id=r.message_id AND x.user_id=$2 AND x.emoji=r.emoji)
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_reactions(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE message_reactions SET user_id=$2 WHERE user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_reads(text,text) RETURNS void
@@ -281,20 +322,29 @@ INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END
   AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id)
 
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated') ON CONFLICT (user_id,channel_id) DO NOTHING
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text) ON CONFLICT (user_id,channel_id) DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_members(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at
   FROM channel_user WHERE user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated') ON CONFLICT DO NOTHING
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text) ON CONFLICT DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.remove_members(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 DELETE FROM channel_user WHERE user_id=$1 AND $1<>$2
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_owner(text,text) RETURNS void
@@ -302,27 +352,39 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created'
   AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id)
   AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 
 CREATE OR REPLACE FUNCTION slack_private.move_posts(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE home_posts SET user_id=$2 WHERE user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_replies(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE home_posts SET reply_user_id=$2 WHERE reply_user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_batch(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 WITH moved AS (UPDATE messages SET user_id=$2 WHERE id IN
   (SELECT id FROM messages WHERE user_id=$1
-  AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated') LIMIT $3::bigint FOR UPDATE) RETURNING 1)
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text) LIMIT $3::bigint FOR UPDATE) RETURNING 1)
   SELECT json_build_object('moved',count(*))::text FROM moved
 $command$;
 
@@ -330,9 +392,11 @@ CREATE OR REPLACE FUNCTION slack_private.pin_mentions(text,text,text) RETURNS SE
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT json_build_object('id',m.id,'content',m.content,'card',m.card,'components',m.components)::text FROM messages m
   JOIN channels c ON c.id=m.channel_id
-  WHERE m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1)
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1)
   AND NOT c.encrypted
-  AND (strpos(m.content,$2)>0 OR strpos(COALESCE(m.components,''),$2)>0)
+  AND (m.content || E'\n' || COALESCE(m.components,'')) LIKE '%' || $2 || '%'
   AND EXISTS(SELECT 1 FROM json_array_elements_text($3::json) AS n(name)
   WHERE strpos(m.content,'@'||n.name)>0 OR strpos(COALESCE(m.components,''),'@'||n.name)>0)
   FOR UPDATE OF m FOR KEY SHARE OF c
@@ -340,7 +404,9 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.rewrite_mentions(text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE messages SET content=COALESCE(NULLIF($2,''),content),components=COALESCE(NULLIF($3,''),components),card=COALESCE(NULLIF($4,''),card) WHERE id=$1
+UPDATE messages SET content=COALESCE(NULLIF($2,''),content),components=COALESCE(NULLIF($3,''),components),card=COALESCE(NULLIF($4,''),card) WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
 $command$;
 
@@ -413,7 +479,9 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.lookup_message(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT json_build_object('deleted',deleted_at IS NOT NULL,'content',content,'card',COALESCE(card,''),'components',COALESCE(components,''),'forwarded_message_ids',forwarded_message_ids)::text
-  FROM messages WHERE id=$1 AND channel_id=$2
+  FROM messages WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND id=$1 AND channel_id=$2
   AND ($3='' OR created_at=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))
   AND EXISTS(SELECT 1 FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id WHERE sc.channel_id=$2 AND NOT c.encrypted AND c.deleted_at IS NULL)
 $command$;
@@ -422,7 +490,9 @@ CREATE OR REPLACE FUNCTION slack_private.lookup_page(text,text) RETURNS SETOF te
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT json_build_object('id',m.id,'content',m.content,'card',COALESCE(m.card,''),'components',COALESCE(m.components,''),'forwarded_message_ids',m.forwarded_message_ids,'deleted',m.deleted_at IS NOT NULL)::text
   FROM messages m JOIN jsonb_to_recordset($1::jsonb) AS x(id text,ts text) ON x.id=m.id
-  WHERE m.channel_id=$2
+  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.channel_id=$2
   AND (x.ts='' OR m.created_at=(to_timestamp(x.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3))
   AND EXISTS(SELECT 1 FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id WHERE sc.channel_id=$2 AND NOT c.encrypted AND c.deleted_at IS NULL)
 $command$;

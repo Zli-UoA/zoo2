@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Command {
-    List(String),
-    Start(String, api_import::StartRequest),
+    List(String, Option<String>),
+    UserName(String, String),
+    Start(String, api_import::StartRequest, Option<String>),
     Verify(String, i64),
     Delete(String),
     HasBot,
@@ -25,8 +26,17 @@ async fn execute(
     Json(cmd): Json<Command>,
 ) -> Result<Json<Value>, AppError> {
     match cmd {
-        Command::List(id) => api_import::list_for(s, id).await,
-        Command::Start(id, body) => api_import::start_for(s, id, body).await,
+        Command::List(_, team) if team != s.config.slack.team_id => {
+            Ok(api_import::unavailable(true, "team_mismatch"))
+        }
+        Command::Start(_, _, team) if team != s.config.slack.team_id => {
+            Err(AppError::Forbidden("team_mismatch".into()))
+        }
+        Command::UserName(token, user) => Ok(Json(json!(
+            super::link::user_name(&s.config.slack.api_base_url, &token, &user).await
+        ))),
+        Command::List(id, _) => api_import::list_for(s, id).await,
+        Command::Start(id, body, _) => api_import::start_for(s, id, body).await,
         Command::HasBot => Ok(Json(json!(s.config.slack.import_bot_token.is_some()))),
         Command::Verify(id, size) => {
             crate::storage::verify_uploaded_object(
@@ -145,4 +155,50 @@ pub async fn serve(s: WorkerState) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    #[tokio::test]
+    async fn rejects_mismatched_team_before_calling_slack() -> anyhow::Result<()> {
+        let mock = MockServer::start().await;
+        let mut config = crate::config::Config::from_env();
+        config.slack.api_base_url = mock.uri();
+        config.slack.team_id = None;
+        let db = crate::db::init_db(&config.database_url).await?;
+        let mut worker = AppState::new(db, config).worker_state().into_owned();
+        for team in [None, Some("old".to_owned())] {
+            worker.config.slack.team_id = team;
+            let list = Command::List("user".into(), Some("new".into()));
+            let listed = execute(State(worker.clone()), Json(list)).await?;
+            assert_eq!(listed.0["reason"], "team_mismatch");
+            let start = Command::Start(
+                "user".into(),
+                serde_json::from_value(json!({"slack_channel_id":"C","name":"test"}))?,
+                Some("new".into()),
+            );
+            assert!(matches!(
+                execute(State(worker.clone()), Json(start)).await,
+                Err(AppError::Forbidden(_))
+            ));
+        }
+        assert!(mock.received_requests().await.unwrap().is_empty());
+        Mock::given(path("/users.info"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok":true,"user":{"name":"alice"}})),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+        let result = execute(
+            State(worker),
+            Json(Command::UserName("dummy".into(), "U".into())),
+        )
+        .await?;
+        assert_eq!(result.0, "alice");
+        Ok(())
+    }
 }

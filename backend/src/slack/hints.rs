@@ -570,7 +570,10 @@ async fn load_message_state(
         Some((id, origin)) => (id, origin == "zoo", true),
         None => (super::message_id(team, slack_channel, ts), false, false),
     };
-    let existing = query(
+    // Zoo 側の本文は取り込まない。返信とリアクションには削除状態だけを使う。
+    let existing = if zoo_origin {
+        query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL)::text FROM messages WHERE id=$1 AND channel_id=$2",&[&id,zoo_channel]).await?
+    }else{query(
         tx,
         crate::core_import::lookup_message(),
         &[
@@ -583,7 +586,7 @@ async fn load_message_state(
             },
         ],
     )
-    .await?
+    .await?}
     .into_iter()
     .next();
     Ok(MessageState {

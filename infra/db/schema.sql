@@ -37,6 +37,7 @@ CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
+  import_version numeric,
   display_data jsonb NOT NULL DEFAULT '{}',
   id text NOT NULL,
   user_id text NOT NULL,
@@ -5919,3 +5920,7 @@ BEGIN
      OR r.revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes';
 END $$;
 REVOKE ALL ON FUNCTION notify_private.invalidate(text,text,timestamp) FROM PUBLIC;
+
+CREATE INDEX idx_messages_import_mentions ON messages USING gin (
+  (content || E'\n' || COALESCE(components,'')) public.gin_bigm_ops
+) WHERE import_version IS NOT NULL;

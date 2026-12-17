@@ -726,8 +726,11 @@ async fn plaintext_writes_wait_for_the_switch() {
 async fn moving_a_slack_placeholder_into_an_encrypted_channel_bumps_the_epoch() {
     let env = env().await;
     let alice = env.user().await;
-    let placeholder = env.user().await;
+    let team = Uuid::new_v4().to_string();
+    let placeholder = backend::slack::user_id(&team, "U1");
     let person = env.user().await;
+    env.exec("INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$1,'Slack','deactivated')", &[&placeholder]).await.unwrap();
+    env.exec("INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES($1,$2,'U1','dummy')",&[&person,&team]).await.unwrap();
     let channel = env.channel(&alice, true, &[&placeholder]).await;
     assert_eq!(env.encrypt(&channel, &alice).await.0, StatusCode::OK);
     let epoch = |rows: Vec<Value>| rows[0].as_i64().unwrap();

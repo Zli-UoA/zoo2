@@ -2010,6 +2010,7 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
         ),
     ])?;
 
+    let zip_size = zip_bytes.len().to_string();
     let storage_key = format!("slack-imports/{}.zip", Uuid::new_v4());
     Mock::given(method("GET"))
         .and(path(format!("/test-bucket/{storage_key}")))
@@ -2033,17 +2034,17 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     sql_exec(
         &state,
         "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id) \
-         VALUES($1, $2, 'ready', 'reimport.zip', 100, $3, $4) \
+         VALUES($1, $2, 'ready', 'reimport.zip', $5::bigint, $3, $4) \
          RETURNING json_build_object('ok', true)::text",
-        &[&src_job, &alice, &storage_key, &team],
+        &[&src_job, &alice, &storage_key, &team, &zip_size],
     )
     .await?;
     sql_exec(
         &state,
         "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id, source_id, mappings) \
-         VALUES($1, $2, 'importing', 'reimport.zip', 100, $3, $4, $5, $6) \
+         VALUES($1, $2, 'importing', 'reimport.zip', $7::bigint, $3, $4, $5, $6) \
          RETURNING json_build_object('ok', true)::text",
-        &[&run_job, &alice, &storage_key, &team, &src_job, &mappings],
+        &[&run_job, &alice, &storage_key, &team, &src_job, &mappings, &zip_size],
     )
     .await?;
 

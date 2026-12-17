@@ -3,15 +3,28 @@
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS slack_private;
 REVOKE ALL ON SCHEMA slack_private FROM PUBLIC;
+-- 古い引数の関数にも権限が残らないようにする。
+DROP FUNCTION IF EXISTS slack_private.epoch(text);
+DROP FUNCTION IF EXISTS slack_private.attach(text,text,text,text,text,text,text,text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA slack_private FROM PUBLIC;
 GRANT USAGE ON SCHEMA public, slack_private TO zoo_slack_worker;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA slack_private TO zoo_slack_worker;
-GRANT SELECT,UPDATE ON slack_import_jobs TO zoo_slack_worker;
+REVOKE UPDATE ON slack_import_jobs FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(status,storage_key,team_id,analysis,total_messages,processed_messages,
+  total_files,processed_files,error,attempts,lease_until,lease_token,available_at,updated_at,
+  finished_at,import_progress,handoffs) ON slack_import_jobs TO zoo_slack_worker;
 GRANT SELECT,INSERT,UPDATE ON slack_channels,slack_files,slack_users,slack_channel_syncs TO zoo_slack_worker;
 GRANT SELECT,INSERT ON slack_forward_targets TO zoo_slack_worker;
-GRANT SELECT,INSERT,DELETE ON slack_channel_wakes,slack_message_map TO zoo_slack_worker;
+GRANT SELECT,INSERT,DELETE ON slack_channel_wakes TO zoo_slack_worker;
+-- Zoo 由来の対応は API だけが作る。ワーカーには Slack 由来の行だけを書けるビューを渡す。
+REVOKE INSERT,UPDATE,DELETE ON slack_message_map FROM zoo_slack_worker;
+GRANT SELECT ON slack_message_map TO zoo_slack_worker;
+CREATE OR REPLACE VIEW slack_private.import_map AS
+  SELECT * FROM public.slack_message_map WHERE origin='slack' WITH CASCADED CHECK OPTION;
+REVOKE ALL ON slack_private.import_map FROM PUBLIC;
+GRANT SELECT,INSERT,DELETE ON slack_private.import_map TO zoo_slack_worker;
 GRANT UPDATE ON slack_channel_wakes TO zoo_slack_worker;
 GRANT SELECT,UPDATE,DELETE ON slack_link_moves,slack_message_hints TO zoo_slack_worker;
 GRANT SELECT(user_id,team_id,slack_user_id,access_token_enc,scopes,updated_at) ON slack_user_links TO zoo_slack_worker;

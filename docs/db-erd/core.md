@@ -366,6 +366,7 @@ erDiagram
     message_reactions }o--o| messages : message_reactions_message_id_fkey
     message_reactions }o--o| users : message_reactions_user_id_fkey
     messages {
+      numeric import_version
       jsonb display_data
       text id PK
       text user_id FK

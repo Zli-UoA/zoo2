@@ -92,10 +92,10 @@ pub async fn worker(s: WorkerState) {
                 // 取り込めずに残った合図 (同期の対象にならないチャンネルなど) は、1 日で捨てる
                 query(
                     &mut tx,
-                    "WITH w AS (DELETE FROM slack_channel_wakes WHERE last_at<now()-interval '1 day' RETURNING 1), \
+                    &format!("WITH w AS (DELETE FROM slack_channel_wakes WHERE last_at<now()-interval '1 day' RETURNING 1), \
                      h AS (DELETE FROM slack_message_hints WHERE created_at<now()-interval '1 day' OR attempts>=5 RETURNING 1), \
-                     m AS (DELETE FROM slack_message_map WHERE origin='slack' AND created_at<now()-interval '3 days' RETURNING 1) \
-                     SELECT json_build_object('ok',true)::text",
+                     m AS (DELETE FROM {} WHERE origin='slack' AND created_at<now()-interval '3 days' RETURNING 1) \
+                     SELECT json_build_object('ok',true)::text",super::writable_map()),
                     &[],
                 )
                 .await?;

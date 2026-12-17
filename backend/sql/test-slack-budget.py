@@ -60,6 +60,24 @@ def sample(_):
                call[0]["Planning Time"], call[0]["Execution Time"])
 
 
+def mentions(total):
+    body = COMMAND.split("FUNCTION slack_private.pin_mentions(")[1].split("$command$")[1]
+    for needle, expected in [("@missing", 0), ("@slack-probe", 1)]:
+        sql = f"""
+        BEGIN;
+        SET LOCAL plan_cache_mode=force_generic_plan;
+        PREPARE lookup(text,text,text) AS {body};
+        {EXPLAIN} EXECUTE lookup('T','{needle}','["{needle[1:]}"]');
+        ROLLBACK;
+        """
+        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+        plan = result["Plan"]
+        rows = visits(plan)
+        print("mentions", total, needle, rows, result["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if plan["Actual Rows"] != expected or rows > 10 or "idx_messages_import_mentions" not in json.dumps(plan):
+            raise RuntimeError(plan)
+
+
 def measure():
     run("""
     DO $$ BEGIN
@@ -71,14 +89,17 @@ def measure():
     INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
     INSERT INTO messages(id,channel_id,user_id,content) VALUES ('root','test','probe','test');
     """)
+    run("""INSERT INTO messages(id,channel_id,user_id,content,import_version)
+           VALUES ('hit','test','probe','@slack-probe',1);""")
     baseline = {}
     for start, total in [(1, 300000), (300001, 1000000)]:
         run(f"""
         SET session_replication_role=replica;
-        INSERT INTO messages(id,channel_id,user_id,content)
-          SELECT 'load'||i,'other','probe','' FROM generate_series({start},{total}) i;
+        INSERT INTO messages(id,channel_id,user_id,content,import_version)
+          SELECT 'load'||i,'other','probe','unrelated',1 FROM generate_series({start},{total}) i;
         ANALYZE messages;
         """)
+        mentions(total)
         for count in [1, 8]:
             with ThreadPoolExecutor(count) as pool:
                 rows = [row for group in pool.map(lambda i: list(sample(i)), range(count))

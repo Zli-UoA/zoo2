@@ -321,7 +321,12 @@ async fn store_link(
     // 同じ Slack アカウントの解除や、ほかの連携の失敗による失効と直列にする。ロックを取ってから
     // トークンが有効か確かめ、交換から保存までの間に失効した同じトークンを保存しない
     lock_account(&mut tx, &team.id, &authed.id).await?;
-    let Some(slack_user_name) = user_name(s, token, &authed.id).await else {
+    let response = super::local::call(
+        s,
+        super::local::Command::UserName(token.to_string(), authed.id.clone()),
+    )
+    .await?;
+    let Some(slack_user_name) = response.0.as_str() else {
         return Err(AppError::BadGateway(
             "The Slack token was revoked while linking; try again".into(),
         ));
@@ -331,7 +336,7 @@ async fn store_link(
         &user.id,
         team,
         &authed.id,
-        &slack_user_name,
+        slack_user_name,
         &encrypt(key, token)?,
         &authed.scope,
     )
@@ -357,12 +362,12 @@ const INVALID_TOKEN_ERRORS: &[&str] = &[
 ];
 
 /// Slack の表示名 (取れなければ空)。トークンが無効 (失効済みなど) なら None
-async fn user_name(s: &AppState, token: &str, slack_user: &str) -> Option<String> {
+pub(super) async fn user_name(base: &str, token: &str, slack_user: &str) -> Option<String> {
     let Ok(client) = http() else {
         return Some(String::new());
     };
     let Ok(response) = client
-        .get(format!("{}/users.info", s.config.slack.api_base_url))
+        .get(format!("{base}/users.info"))
         .query(&[("user", slack_user)])
         .bearer_auth(token)
         .send()
@@ -604,7 +609,7 @@ pub async fn move_content(
     if !guest {
         // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
         // membership_epoch を増やす (ロックは `prepare_move` が取った)
-        exec(tx, crate::core_import::epoch(), &[from]).await?;
+        exec(tx, crate::core_import::epoch(), &[from, to]).await?;
     }
     let mut statements = vec![
         crate::core_import::move_messages(),

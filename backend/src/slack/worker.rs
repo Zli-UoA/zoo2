@@ -2456,6 +2456,39 @@ pub(super) async fn resolve_forwarded_ids(
     Ok(resolved)
 }
 
+fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage) {
+    if first.thread_ts.is_none() {
+        first.thread_ts.clone_from(&next.thread_ts);
+    }
+    for reply in &next.replies {
+        if !first.replies.iter().any(|r| r.ts == reply.ts) {
+            first.replies.push(reply.clone());
+        }
+    }
+    for file in &next.files {
+        if !first.files.iter().any(|f| f.id == file.id) {
+            first.files.push(file.clone());
+        }
+    }
+}
+
+#[test]
+fn duplicate_revision_keeps_late_thread_and_files() {
+    let mut first: SlackMessage =
+        serde_json::from_value(serde_json::json!({"ts":"2","text":"first"})).unwrap();
+    let next = serde_json::from_value(
+        serde_json::json!({"ts":"2","thread_ts":"1","replies":[{"ts":"3"}],"files":[{"id":"F"}]}),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        merge_message_parts(&mut first, &next);
+    }
+    assert_eq!(first.thread_ts.as_deref(), Some("1"));
+    assert_eq!(first.replies.len(), 1);
+    assert_eq!(first.files.len(), 1);
+    assert_eq!(first.text, "first");
+}
+
 pub(super) async fn apply_batch(
     tx: &mut toasty::Transaction<'_>,
     ctx: &mut Context,
@@ -2478,9 +2511,9 @@ pub(super) async fn apply_batch(
             ts: &m.ts,
             revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
         },
-    )
-    .collect();
-    for message in page {
+        merge_message_parts,
+    );
+    for message in &page {
         insert_message(tx, ctx, conversation, channel, job, live, message).await?;
     }
     Ok(())
@@ -2674,8 +2707,8 @@ pub(super) async fn insert_message(
     if job_id.is_empty() && message.parent_ts().is_none() {
         exec(
             tx,
-            "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin) \
-             SELECT $1,$2,$3,$4,'slack' WHERE EXISTS(SELECT 1 FROM messages WHERE id=$4) ON CONFLICT DO NOTHING",
+            &format!("INSERT INTO {}(team_id,slack_channel_id,ts,message_id,origin) \
+             SELECT $1,$2,$3,$4,'slack' WHERE EXISTS(SELECT 1 FROM messages WHERE id=$4) ON CONFLICT DO NOTHING",super::writable_map()),
             &[&ctx.team, slack_channel, &message.ts, &id],
         )
         .await?;
@@ -2767,16 +2800,16 @@ struct PendingFile {
     size: i64,
     url: Option<String>,
     attempts: i64,
-    /// 行単位の取得で、取ったときの `job_id` (ジョブの取得では使わない)
+    /// 取得時点のジョブ。再取り込みでの付け替えを検出する。
     #[serde(default)]
     job_id: Option<String>,
-    /// 行単位の取得で、リースの持ち主 (ジョブの取得では使わない)
+    /// 行のリースの持ち主。ジョブの取得も同じ条件で確定する。
     #[serde(default)]
     lease_token: String,
 }
 
 enum FileOutcome {
-    Done(String),
+    Done(String, Option<usize>),
     Skipped(String),
     /// Slack が 429 を返した。試行回数に数えず、この秒数だけ待って取り直す (行単位の取得だけが扱う)
     RetryLater(u64),
@@ -2896,6 +2929,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                     continue;
                 }
                 file.lease_token = lease_token;
+                file.job_id = Some(job.id.clone());
                 let outcome = fetch_one(s, &client, &[token.to_string()], &file).await;
                 let mut tx = db.transaction().await?;
                 // 投稿の編集 (messages → slack_files の順) と同じ順にロックして、行き違いのデッドロックを避ける
@@ -2918,7 +2952,21 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                     other => other,
                 };
                 let (status, attachment, error) = match outcome {
-                    Ok(FileOutcome::Done(attachment)) => ("done", attachment, String::new()),
+                    Ok(FileOutcome::Done(attachment, size)) => {
+                        if let Some(size) = size {
+                            if !commit_attachment(&mut tx, &file, &attachment, size).await? {
+                                (
+                                    "skipped",
+                                    String::new(),
+                                    "Message unavailable or lease lost".to_string(),
+                                )
+                            } else {
+                                ("done", attachment, String::new())
+                            }
+                        } else {
+                            ("done", attachment, String::new())
+                        }
+                    }
                     Ok(FileOutcome::Skipped(reason)) => ("skipped", String::new(), reason),
                     Ok(FileOutcome::RetryLater(_) | FileOutcome::Denied) => {
                         unreachable!("mapped to an error above")
@@ -2951,7 +2999,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 )
                 .await?;
                 if updated.is_empty() {
-                    tx.commit().await?;
+                    tx.rollback().await?;
                     continue;
                 }
                 record_file_result(&mut tx, &file, status).await?;
@@ -3323,13 +3371,17 @@ async fn orphan_files_step(
             return Ok(FileStep::Stopped);
         }
     };
+    let mut stored_size = None;
     let (status, attachment, error) = match outcome {
         Ok(FileOutcome::RetryLater(secs)) => {
             release_file(s, &file, true, secs, "").await?;
             tracing::info!(secs, "Slack file download rate limited");
             return Ok(FileStep::Wait(secs));
         }
-        Ok(FileOutcome::Done(attachment)) => ("done", attachment, String::new()),
+        Ok(FileOutcome::Done(attachment, size)) => {
+            stored_size = size;
+            ("done", attachment, String::new())
+        }
         Ok(FileOutcome::Skipped(reason)) => ("skipped", String::new(), reason),
         // どのトークンにも見えなかった。ユーザーのトークンを使える行で、ワークスペースに `files:read` を持つ連携がまだ
         // 1 人もいないなら (再連携が進むまで)、試行に数えず待つ。連携がある (ユーザーも試した、またはこのチャンネルの
@@ -3351,7 +3403,7 @@ async fn orphan_files_step(
         Err(e) => ("pending", String::new(), e.to_string()),
     };
     // 結果の書き込みで失敗しても、試行に数えず、行を手放して取り直す
-    match write_file_result(s, &file, status, &attachment, &error).await {
+    match write_file_result(s, &file, status, &attachment, &error, stored_size).await {
         Ok(()) => {
             if status == "failed" {
                 tracing::warn!(
@@ -3378,6 +3430,7 @@ async fn write_file_result(
     status: &str,
     attachment: &str,
     error: &str,
+    stored_size: Option<usize>,
 ) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
@@ -3398,6 +3451,13 @@ async fn write_file_result(
         )
         .await?;
     }
+    let (status, attachment, error) = if let Some(size) = stored_size
+        && !commit_attachment(&mut tx, file, attachment, size).await?
+    {
+        ("skipped", "", "Message unavailable or lease lost")
+    } else {
+        (status, attachment, error)
+    };
     // 取得中に再取り込みが行を別のジョブへ移していたら (リースも消える)、古い結果は書かない。
     // 失敗して再試行するときは、リースの期限を「次に試す時刻」にして、短い間に使い切らないようにする
     let updated = query(
@@ -3431,6 +3491,10 @@ async fn write_file_result(
             )
             .await?;
         }
+    }
+    if updated.is_empty() {
+        tx.rollback().await?;
+        return Ok(());
     }
     tx.commit().await?;
     Ok(())
@@ -3686,7 +3750,7 @@ async fn fetch_one(
         .is_empty();
         tx.rollback().await?;
         if registered {
-            return Ok(FileOutcome::Done(attachment));
+            return Ok(FileOutcome::Done(attachment, None));
         }
         if let Err(e) = s
             .s3_client
@@ -3703,11 +3767,23 @@ async fn fetch_one(
         }
         return Ok(FileOutcome::Skipped("Encrypted channel".into()));
     }
-    exec(
-        &mut tx,
+    tx.commit().await?;
+    Ok(FileOutcome::Done(attachment, Some(size)))
+}
+
+// 取得後のリース確認、添付と取得結果の保存を同じトランザクションで行う。
+async fn commit_attachment(
+    tx: &mut toasty::Transaction<'_>,
+    file: &PendingFile,
+    attachment: &str,
+    size: usize,
+) -> Result<bool, AppError> {
+    let key = format!("attachments/{}/{attachment}", file.channel_id);
+    let saved = query(
+        tx,
         crate::core_import::attach(),
         &[
-            &attachment,
+            attachment,
             &file.message_id,
             &file.uploader_id,
             &file.channel_id,
@@ -3717,11 +3793,12 @@ async fn fetch_one(
             &key,
             &file.team_id,
             &file.slack_file_id,
+            &file.lease_token,
+            file.job_id.as_deref().unwrap_or(""),
         ],
     )
     .await?;
-    tx.commit().await?;
-    Ok(FileOutcome::Done(attachment))
+    Ok(!saved.is_empty())
 }
 
 #[cfg(test)]
@@ -4698,6 +4775,7 @@ mod tests {
         }
         {
             let mut tx = db.transaction().await?;
+            exec(&mut tx,"INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[&real_user,&team,&slack_id]).await?;
             super::super::link::reassign(&mut tx, &team, &slack_id, "linked", &real_user).await?;
             tx.commit().await?;
         }
@@ -4737,6 +4815,12 @@ mod tests {
         let cleanup_result: anyhow::Result<()> = async {
             let mut cleanup_db = db.clone();
             let mut tx = cleanup_db.transaction().await?;
+            exec(
+                &mut tx,
+                "DELETE FROM slack_user_links WHERE user_id=$1",
+                &[&real_user],
+            )
+            .await?;
             exec(
                 &mut tx,
                 "DELETE FROM channel_user WHERE channel_id=$1",

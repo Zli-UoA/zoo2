@@ -1,15 +1,25 @@
-CREATE OR REPLACE FUNCTION slack_private.attach(text,text,text,text,text,text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.attach(text,text,text,text,text,text,text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,created_at,is_sensitive)
   SELECT $1,m.id,COALESCE(sf.uploader_id,$3),$4,$5,$6::bigint,$7,$8,m.created_at,c.is_nsfw
   FROM messages m JOIN channels c ON c.id=m.channel_id
   JOIN slack_files sf ON sf.team_id=$9 AND sf.slack_file_id=$10 AND sf.message_id=m.id AND sf.channel_id=c.id
-  WHERE m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted
+  WHERE m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted AND m.deleted_at IS NULL AND c.deleted_at IS NULL
+    AND (m.import_version IS NOT NULL OR false /* embedded */)
+    AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+    AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>now()
+    AND sf.job_id IS NOT DISTINCT FROM NULLIF($12,'')
+    AND $1=substr(encode(sha256(convert_to('slack-file:'||$9||':'||$10||':'||$2,'UTF8')),'hex'),1,32)::uuid::text
     AND $8='attachments/'||$4||'/'||$1
-  ON CONFLICT (id) DO NOTHING
+  FOR UPDATE OF m,sf
+  ON CONFLICT (id) DO UPDATE SET id=EXCLUDED.id WHERE attachments.message_id=EXCLUDED.message_id
+  RETURNING json_build_object('ok',true)::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_files(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 FROM users src WHERE src.id=$1 AND src.guest_kind='deactivated')
+UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+    JOIN users dest ON dest.id=l.user_id
+    WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;

@@ -42,9 +42,12 @@ mod core_import {
     pub use citadel_core::import::*;
     pub fn attach() -> &'static str {
         if restricted() {
-            "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+            "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
         } else {
-            citadel_media::import_body("attach")
+            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            BODY.get_or_init(|| {
+                citadel_media::import_body("attach").replace("false /* embedded */", "true")
+            })
         }
     }
     pub fn move_files() -> &'static str {

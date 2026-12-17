@@ -21,11 +21,11 @@ macro_rules! commands {
             if RESTRICTED.load(Ordering::Acquire) {
                 return concat!("SELECT * FROM slack_private.",stringify!($name),"(",$args,")");
             }
-            static BODY: OnceLock<&str>=OnceLock::new();
+            static BODY: OnceLock<String>=OnceLock::new();
             BODY.get_or_init(|| {
                 include_str!("import.sql")
                     .split_once(concat!("FUNCTION slack_private.",stringify!($name),"(")).unwrap()
-                    .1.split_once("$command$").unwrap().1.split_once("$command$").unwrap().0.trim()
+                    .1.split_once("$command$").unwrap().1.split_once("$command$").unwrap().0.trim().replace("false /* embedded */","true")
             })
         })*
         #[cfg(test)]
@@ -64,7 +64,7 @@ commands! {
     fill_edited("$1,$2,$3"),
     edit_message("$1,$2,$3,$4,$5"),
     pin_moves("$1"),
-    epoch("$1"),
+    epoch("$1,$2"),
     move_messages("$1,$2"),
     merge_reactions("$1,$2"),
     move_reactions("$1,$2"),
@@ -96,14 +96,22 @@ pub struct Revision<'a> {
 }
 
 /// 同じページの再送をまとめる。入力順を維持し、親を返信より先に確定する。
-pub fn batch<'a, T: 'a>(
+pub fn batch<'a, T: Clone + 'a>(
     items: impl IntoIterator<Item = &'a T>,
     key: impl Fn(&'a T) -> Revision<'a>,
-) -> impl Iterator<Item = &'a T> {
-    let mut seen = std::collections::HashSet::new();
-    items
-        .into_iter()
-        .filter(move |item| seen.insert(key(*item)))
+    merge: impl Fn(&mut T, &T),
+) -> Vec<T> {
+    let mut seen = std::collections::HashMap::new();
+    let mut result = Vec::new();
+    for item in items {
+        let index = *seen.entry(key(item)).or_insert(result.len());
+        if index == result.len() {
+            result.push(item.clone());
+        } else {
+            merge(&mut result[index], item);
+        }
+    }
+    result
 }
 
 #[test]
@@ -119,8 +127,5 @@ fn retries_keep_distinct_edits() {
         ..first
     };
     let rows = [first, first, edit, edit];
-    assert_eq!(
-        batch(&rows, |r| *r).copied().collect::<Vec<_>>(),
-        [first, edit]
-    );
+    assert_eq!(batch(&rows, |r| *r, |_, _| {}), [first, edit]);
 }
