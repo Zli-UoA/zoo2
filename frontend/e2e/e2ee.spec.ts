@@ -373,6 +373,10 @@ test("2 人 × 2 端末で初回設定・解錠・暗号化 DM・SAS・失効・
     await dialog.getByRole("option", { name: new RegExp(bob.name) }).click();
     await dialog.getByLabel("エンドツーエンドで暗号化する").check();
     await dialog.getByRole("button", { name: "会話を始める", exact: true }).click();
+    await a1.page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "暗号化する", exact: true })
+      .click();
     await expect(a1.page).toHaveURL(/\/channels\/[0-9a-f-]+$/);
     const dmId = new URL(a1.page.url()).pathname.split("/").at(-1)!;
     await hideDevtools(a1.page);

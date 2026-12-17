@@ -634,6 +634,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "blurhash",
+ "citadel-apps",
+ "citadel-calls",
+ "citadel-core",
+ "citadel-federation",
+ "citadel-media",
+ "citadel-notify",
+ "citadel-slack",
+ "citadel-zap",
  "dotenvy",
  "ece",
  "emojis",
@@ -1044,6 +1052,59 @@ dependencies = [
  "inout 0.2.6",
  "zeroize",
 ]
+
+[[package]]
+name = "citadel-apps"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "tokio",
+]
+
+[[package]]
+name = "citadel-calls"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "citadel-core"
+version = "0.1.0"
+
+[[package]]
+name = "citadel-federation"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "openssl",
+]
+
+[[package]]
+name = "citadel-media"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+]
+
+[[package]]
+name = "citadel-notify"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
+]
+
+[[package]]
+name = "citadel-slack"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
+ "uuid",
+]
+
+[[package]]
+name = "citadel-zap"
+version = "0.1.0"
 
 [[package]]
 name = "clang-sys"

@@ -7,6 +7,10 @@
 - ユーザーが言語や出力形式を明示した場合は、その指定を優先する。
 - 通常の実装依頼を、レビューだけの依頼として扱わない。
 
+# PR の画面撮影
+
+- 画面を追加する PR は、同じ PR で固定データの撮影用の入り口も追加する。Web は Pages の Story、Android は ui-preview または androidApp の撮影テスト、iOS は DEBUG の初期遷移と ScreenCaptureUITests の一覧に追加する。詳細は docs/pr-images.md を参照し、CI の画像を確認する。
+
 # Storybook
 
 - Storybookの追加・整理、またはUI変更に伴うStoryの要否を判断するときは `.agents/skills/storybook-coverage/SKILL.md` に従う。
@@ -69,6 +73,8 @@
 - CIで別の方法（`actions/setup-*` など）を使う場合も、開発シェルと版・設定をそろえる。プラットフォームによって入れられないものは、対象を限定して追加する。
 
 # DBマイグレーション
+
+- テーブルを追加・改名・削除するときは、所有する crate の `backend/domains/*/Cargo.toml` の `package.metadata.citadel.tables` を更新する。各実表の所有者は 1 つとし、[Citadel の所有権ルール](docs/citadel.md) に従って `backend/` で `python3 check_domains.py` を実行する。
 
 - `infra/db/migrations` のマイグレーションは、適用前のバックエンドが動いたままでも壊れない後方互換の変更にする。デプロイではマイグレーションの適用とアプリの入れ替えが同時に起きないため、旧アプリが新スキーマに接続する時間がある。
 - カラムやテーブルの削除・名前変更・型変更は1つのPRで行わない。新しいカラムやテーブルを追加するPR、コードの読み書きを新しい方へ移すPR、古い方を削除するPRに分け、削除は移行したコードが本番に出てから行う。

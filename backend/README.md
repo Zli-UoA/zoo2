@@ -15,9 +15,12 @@ Zoo2 の Rust バックエンドです。REST API、ElectricSQL の認可付き 
 
 ## 同梱バイナリ
 
+[Citadel の配備モード、資格情報とテーブル所有権](../docs/citadel.md)
+
 | バイナリ | エントリポイント | 役割 |
 | --- | --- | --- |
 | `zoo_backend`（既定） | `src/main.rs` | REST API・Shape プロキシ・WebSocket・定期ワーカーを担う本体サーバー |
+| `zoo_federation_worker` | `src/bin/zoo_federation_worker.rs` | ActivityPub の配送とリモート画像の BlurHash 生成 |
 | `zoo_dispatcher` | `src/bin/zoo_dispatcher.rs` | App の HTTP イベント配信を分離実行する独立プロセス |
 | `zoo_slack_worker` | `src/bin/zoo_slack_worker.rs` | Slack の ZIP 取り込み・添付取得・差分同期を分離実行する独立プロセス |
 | `zoo_slack_reformat` | `src/bin/zoo_slack_reformat.rs` | 取り込み済み Slack 投稿の書式変換を行う保守用コマンド（既定 dry-run） |

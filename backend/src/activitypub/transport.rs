@@ -12,9 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub fn digest(body: &[u8]) -> String {
-    format!("SHA-256={}", STANDARD.encode(openssl::sha::sha256(body)))
-}
+pub use citadel_federation::digest;
 fn signature_config() -> Config {
     Config::new()
         .mastodon_compat()
@@ -132,7 +130,7 @@ pub(crate) async fn resolve_public_https(
     Ok(addresses)
 }
 pub async fn request(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     method: reqwest::Method,
     raw_url: &str,
@@ -145,7 +143,7 @@ pub async fn request(
 }
 // Keep the signed request builder shared with the loopback transport test.
 pub(super) async fn request_with_client(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     method: reqwest::Method,
     url: &reqwest::Url,
@@ -177,7 +175,7 @@ pub(super) async fn request_with_client(
         .map_err(|_| AppError::BadGateway("Federation request failed".into()))
 }
 pub async fn fetch_json(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
 ) -> Result<Value, AppError> {
@@ -186,7 +184,7 @@ pub async fn fetch_json(
 // Unknown Announce originals can briefly be unavailable while their Create is being published.
 // Retry only transport failures and transient HTTP statuses; never bypass origin validation.
 pub(super) async fn fetch_json_with_retry(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
 ) -> Result<Value, AppError> {
@@ -254,7 +252,7 @@ fn retry_after(value: &str) -> Option<Duration> {
 }
 
 pub(super) async fn fetch_json_limit(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
     limit: usize,

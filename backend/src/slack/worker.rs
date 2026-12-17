@@ -26,7 +26,7 @@ use crate::{
     apps::{one, query},
     auth::{sanitize_for_display_name, sanitize_for_user_name},
     error::AppError,
-    state::AppState,
+    slack::WorkerState,
     storage::delete_storage_object,
     validation::{MAX_CHANNEL_DESCRIPTION_LENGTH, validate_channel_name},
 };
@@ -85,7 +85,12 @@ async fn stopped(stop: &mut Stop) {
 /// `attempts` は、デプロイによる中断で上限に近づかないよう 1 戻す (取得のときに増えた分)。
 /// 古い台が、まだ終了処理中に取り直さないよう、少し先から取れるようにする。
 /// トークンが違う (リースを奪われた) ときは何もしない。手放したら true
-pub async fn release_job(s: &AppState, id: &str, token: &str) -> Result<bool, AppError> {
+pub async fn release_job(
+    s: &impl super::WorkerSource,
+    id: &str,
+    token: &str,
+) -> Result<bool, AppError> {
+    let s = &*s.worker_state();
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let rows = query(
@@ -103,14 +108,14 @@ pub async fn release_job(s: &AppState, id: &str, token: &str) -> Result<bool, Ap
     Ok(!rows.is_empty())
 }
 
-pub async fn worker(s: AppState) {
+pub async fn worker(s: WorkerState) {
     // 合図を送らない (止まらない) ワーカー。送り手をここで持ち続ける
     let (_keep, stop) = tokio::sync::watch::channel(false);
     worker_until(s, stop).await;
 }
 
 /// `stop` が `true` になるまで動くワーカー。合図を受けたら、処理中のジョブを手放して戻る
-pub async fn worker_until(s: AppState, mut stop: Stop) {
+pub async fn worker_until(s: WorkerState, mut stop: Stop) {
     // 前のプロセスが取り込みの途中で止まると、ZIP が残る（Kubernetes の emptyDir は
     // コンテナの再起動では消えない）。残ったままだと、取り直したジョブの ZIP と合わせて
     // 容量の上限を超えることがあるので、始める前に片付ける。
@@ -179,7 +184,8 @@ pub enum Step {
 }
 
 /// 実行できるジョブを 1 件取り、1 段階進める。ジョブがあれば true。
-pub async fn run_once(s: &AppState) -> Result<bool, AppError> {
+pub async fn run_once(s: &impl super::WorkerSource) -> Result<bool, AppError> {
+    let s = &*s.worker_state();
     let (_keep, mut stop) = tokio::sync::watch::channel(false);
     Ok(matches!(run_once_until(s, &mut stop).await?, Step::Ran))
 }
@@ -187,7 +193,11 @@ pub async fn run_once(s: &AppState) -> Result<bool, AppError> {
 /// `run_once` と同じだが、`stop` が `true` になったら、段階を捨ててジョブを手放す。
 /// 段階は、トランザクションごとに完結し、冪等なので、途中で捨ててよい (書き込み中のトランザクションは、
 /// 捨てるとロールバックされる)。ZIP の取得・展開のような、止められない処理も、ここで待たずに捨てる。
-pub async fn run_once_until(s: &AppState, stop: &mut Stop) -> Result<Step, AppError> {
+pub async fn run_once_until(
+    s: &impl super::WorkerSource,
+    stop: &mut Stop,
+) -> Result<Step, AppError> {
+    let s = &*s.worker_state();
     if *stop.borrow() {
         return Ok(Step::Stopped);
     }
@@ -249,7 +259,7 @@ pub async fn run_once_until(s: &AppState, stop: &mut Stop) -> Result<Step, AppEr
     Ok(Step::Ran)
 }
 
-async fn claim(s: &AppState) -> Result<Option<Job>, AppError> {
+async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let token = uuid::Uuid::new_v4().to_string();
@@ -297,7 +307,7 @@ struct Lease {
 }
 
 impl Lease {
-    fn start(s: AppState, id: String, token: String) -> Self {
+    fn start(s: WorkerState, id: String, token: String) -> Self {
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         let handle = tokio::spawn(async move {
@@ -334,7 +344,7 @@ impl Drop for Lease {
     }
 }
 
-async fn extend_lease(s: &AppState, id: &str, token: &str) -> Result<bool, AppError> {
+async fn extend_lease(s: &WorkerState, id: &str, token: &str) -> Result<bool, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let rows = query(
@@ -374,7 +384,7 @@ pub(super) async fn suppress_app_events(tx: &mut toasty::Transaction<'_>) -> Res
     Ok(())
 }
 
-async fn fail(s: &AppState, job: &Job, error: &AppError) -> Result<(), AppError> {
+async fn fail(s: &WorkerState, job: &Job, error: &AppError) -> Result<(), AppError> {
     // ZIP の中身の不備はやり直しても直らない
     let permanent = matches!(error, AppError::BadRequest(_));
     let lost = matches!(error, AppError::Conflict(message) if message == LEASE_LOST);
@@ -410,7 +420,7 @@ async fn fail(s: &AppState, job: &Job, error: &AppError) -> Result<(), AppError>
 }
 
 /// ストレージに置いた ZIP を消す (失敗しても取り込みの結果には影響しない)
-async fn discard_zip(s: &AppState, key: &str) {
+async fn discard_zip(s: &WorkerState, key: &str) {
     if key.is_empty() {
         return;
     }
@@ -421,7 +431,8 @@ async fn discard_zip(s: &AppState, key: &str) {
 
 /// 新しいエクスポートが解析済みになった古いエクスポートを片付け、ZIP を消す。
 /// 取り込み中のジョブが使っているものは、終わってから片付ける。
-pub async fn retire_superseded(s: &AppState) -> Result<(), AppError> {
+pub async fn retire_superseded(s: &impl super::WorkerSource) -> Result<(), AppError> {
+    let s = &*s.worker_state();
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     // 先に行をロックして、取り込みの開始 (import::create_run) と入れ違わないようにする
@@ -456,7 +467,8 @@ pub async fn retire_superseded(s: &AppState) -> Result<(), AppError> {
 }
 
 /// アップロードされないまま残ったジョブを取り消し、置きかけの ZIP を消す
-pub async fn cleanup(s: &AppState) -> Result<(), AppError> {
+pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
+    let s = &*s.worker_state();
     retire_superseded(s).await?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
@@ -571,7 +583,7 @@ fn remove_orphan_zips(dir: &Path) -> std::io::Result<usize> {
     Ok(removed)
 }
 
-async fn download(s: &AppState, key: &str) -> Result<TempZip, AppError> {
+async fn download(s: &WorkerState, key: &str) -> Result<TempZip, AppError> {
     let dir = s.config.slack.import_tmp_dir.clone();
     let (tmp, writer) = blocking(move || {
         TempZip::create(&dir).map_err(|e| {
@@ -605,7 +617,7 @@ async fn download(s: &AppState, key: &str) -> Result<TempZip, AppError> {
 // 解析
 // ---------------------------------------------------------------------------
 
-async fn analyze(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> {
+async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let tmp = download(s, &job.storage_key).await?;
     lease.check()?;
     let path = tmp.path.clone();
@@ -675,7 +687,8 @@ pub(super) struct FilePolicy {
 }
 
 impl FilePolicy {
-    pub(super) fn new(s: &AppState) -> Self {
+    pub(super) fn new(s: &impl super::WorkerSource) -> Self {
+        let s = &*s.worker_state();
         Self {
             token: s.config.slack.import_bot_token.is_some(),
             max_size: s.config.s3.max_file_size,
@@ -1244,7 +1257,7 @@ async fn load_progress(
     Ok((progress, processed))
 }
 
-async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> {
+async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let team = job
         .team_id
         .clone()
@@ -2853,7 +2866,7 @@ async fn record_file_result(
     Ok(())
 }
 
-async fn fetch_files(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> {
+async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let mut db = s.db.clone();
     if let Some(token) = s.config.slack.import_bot_token.as_deref() {
         let client = file_client()?;
@@ -3003,12 +3016,12 @@ async fn fetch_files(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppEr
 // 進行中のジョブ (`analyzing`/`importing`/`fetching_files`) や、まだ始まっていないジョブの行は、ジョブの取得に任せる。
 
 /// 行単位の取得を動かすか。Bot トークンがあるか、連携したユーザーのトークンを復号できる (OAuth と暗号化キー) とき
-fn file_worker_enabled(s: &AppState) -> bool {
+fn file_worker_enabled(s: &WorkerState) -> bool {
     s.config.slack.import_bot_token.is_some() || user_tokens_enabled(s)
 }
 
-fn user_tokens_enabled(s: &AppState) -> bool {
-    s.config.slack.oauth_enabled() && s.config.slack.encryption_key().is_some()
+fn user_tokens_enabled(s: &WorkerState) -> bool {
+    s.config.slack.encryption_key().is_some()
 }
 
 /// 候補のユーザーがいないとき (まだ再連携が進んでいない)、行を戻して次に試すまで待つ秒数
@@ -3044,19 +3057,14 @@ fn is_own_file_url(url: &str, team: &str, file_id: &str) -> bool {
 /// ユーザーは、同じワークスペースの連携のうち、`files:read` を持つ人。
 /// 非公開チャンネルは、そのメンバーだけ。前回その Slack チャンネルを読めた人、メンバー、新しい連携の順。
 /// 人数では切らない (先頭の人が見えなくても、残りの人で取れるように)。
-async fn file_tokens(s: &AppState, file: &PendingFile) -> Result<FileTokens, AppError> {
+async fn file_tokens(s: &WorkerState, file: &PendingFile) -> Result<FileTokens, AppError> {
     let mut tokens = Vec::new();
     let own_url = file.job_id.is_none()
         && file.url.as_deref().is_some_and(|u| {
             allowed_file_url(u, &s.config.slack.files_base_url)
                 && is_own_file_url(u, &file.team_id, &file.slack_file_id)
         });
-    let key = s
-        .config
-        .slack
-        .oauth_enabled()
-        .then(|| s.config.slack.encryption_key())
-        .flatten();
+    let key = s.config.slack.encryption_key();
     let eligible = own_url && s.config.slack.team_allowed(&file.team_id) && key.is_some();
     // 連携の有無は、候補より先に調べる (あとで連携が増えても、待つ側に倒れるだけで、権限なしと確定しない)
     let mut workspace_has_links = false;
@@ -3119,7 +3127,7 @@ async fn file_tokens(s: &AppState, file: &PendingFile) -> Result<FileTokens, App
 
 /// 行単位の取得のワーカー。取得に使えるトークンがなければ何もせず戻る (呼び出し側で、使えるときだけ起動する)。
 /// `stop` が `true` になったら、取りかけの行を手放して戻る
-pub async fn orphan_files_worker(s: AppState, mut stop: Stop) {
+pub async fn orphan_files_worker(s: WorkerState, mut stop: Stop) {
     if !file_worker_enabled(&s) {
         return;
     }
@@ -3151,7 +3159,8 @@ pub async fn orphan_files_worker(s: AppState, mut stop: Stop) {
 
 /// 行単位の取得を 1 件だけ進める (テスト用)。`team` が空でなければ、そのワークスペースの行だけを取る。
 /// 取る行がなかったら `false`
-pub async fn orphan_files_once(s: &AppState, team: &str) -> Result<bool, AppError> {
+pub async fn orphan_files_once(s: &impl super::WorkerSource, team: &str) -> Result<bool, AppError> {
+    let s = &*s.worker_state();
     if !file_worker_enabled(s) {
         return Ok(false);
     }
@@ -3177,7 +3186,7 @@ pub enum FileStep {
 
 /// 取得を繰り返し失敗した (リースが切れても結果を書けなかった) 行を `failed` にする。
 /// 取り直すたびに試行回数が増えるので、落ちる行を永久に取り直さない
-async fn fail_exhausted_files(s: &AppState, team: &str) -> Result<(), AppError> {
+async fn fail_exhausted_files(s: &WorkerState, team: &str) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let condition = "status='pending' AND lease_token IS NOT NULL AND lease_until<now() AND attempts>=$2::integer \
@@ -3227,7 +3236,7 @@ async fn fail_exhausted_files(s: &AppState, team: &str) -> Result<(), AppError> 
 }
 
 async fn claim_file(
-    s: &AppState,
+    s: &WorkerState,
     team: &str,
     token: &str,
     bot: bool,
@@ -3275,7 +3284,7 @@ async fn claim_file(
 /// 取った行を手放す。停止・429・結果を書けなかったときに、リースの持ち主だけが戻す。
 /// `retry` は取得を試行に数えない (取るときに増やした分を戻す)。`secs` だけ待ってから、次に取れるようにする
 async fn release_file(
-    s: &AppState,
+    s: &WorkerState,
     file: &PendingFile,
     retry: bool,
     secs: u64,
@@ -3306,7 +3315,7 @@ async fn release_file(
 }
 
 async fn orphan_files_step(
-    s: &AppState,
+    s: &WorkerState,
     client: &reqwest::Client,
     stop: &mut Stop,
     team: &str,
@@ -3385,7 +3394,7 @@ async fn orphan_files_step(
 }
 
 async fn write_file_result(
-    s: &AppState,
+    s: &WorkerState,
     file: &PendingFile,
     status: &str,
     attachment: &str,
@@ -3542,7 +3551,7 @@ fn allowed_file_url(url: &str, base: &str) -> bool {
 }
 
 /// 取得中の行のリースを延ばす (リースの持ち主だけ)
-async fn renew_file_lease(s: &AppState, file: &PendingFile) -> Result<(), AppError> {
+async fn renew_file_lease(s: &WorkerState, file: &PendingFile) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     exec(
@@ -3567,7 +3576,7 @@ async fn renew_file_lease(s: &AppState, file: &PendingFile) -> Result<(), AppErr
 /// 一時的な失敗 (5xx・通信) も次へ進む (全部だめなら、その失敗を返す)。429 は、残りを試さずに待つ。
 /// 全部が権限なしなら `Denied`。ユーザーのトークンは、呼び出し側が、その行のファイルの URL のときだけ渡す
 async fn fetch_one(
-    s: &AppState,
+    s: &WorkerState,
     client: &reqwest::Client,
     tokens: &[String],
     file: &PendingFile,

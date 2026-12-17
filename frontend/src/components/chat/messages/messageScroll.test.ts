@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifyScrollChange,
+  isFarFromLatest,
   isNearBottom,
+  RETURN_TO_LATEST_THRESHOLD,
   resolveScrollBehavior,
   shouldStickToBottom,
   snapshot,
@@ -100,5 +102,25 @@ describe("resolveScrollBehavior", () => {
   it("forces instant scrolling when reduced motion is on", () => {
     expect(resolveScrollBehavior("smooth", true)).toBe("auto");
     expect(resolveScrollBehavior("auto", true)).toBe("auto");
+  });
+});
+
+describe("isFarFromLatest", () => {
+  it("uses 100 hidden messages as the threshold", () => {
+    expect(RETURN_TO_LATEST_THRESHOLD).toBe(100);
+  });
+
+  it("is false while fewer than the threshold are hidden below", () => {
+    // 1000 件中、下に 99 件隠れている。
+    expect(isFarFromLatest(900, 1000)).toBe(false);
+  });
+
+  it("is true once the threshold is hidden below", () => {
+    expect(isFarFromLatest(899, 1000)).toBe(true);
+  });
+
+  it("is false without rows", () => {
+    expect(isFarFromLatest(-1, 0)).toBe(false);
+    expect(isFarFromLatest(-1, 500)).toBe(false);
   });
 });

@@ -121,6 +121,9 @@ concurrency:
   group: ci-frontend-e2ee-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 # runner ジョブがDocker不要用とDocker必須用の実行先を選びます。
+permissions:
+  contents: read
+
 jobs:
   test-selection:
     uses: ./.github/workflows/select-tests.yaml

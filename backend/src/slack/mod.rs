@@ -16,49 +16,7 @@ pub mod reformat;
 pub mod sync;
 pub mod worker;
 
-use sha2::{Digest, Sha256};
-
-/// Slack 側の識別子から決定的な UUID を作る。再取り込み・差分同期でも同じ行を指すため冪等になる。
-pub fn stable_id(namespace: &str, parts: &[&str]) -> String {
-    let digest = Sha256::digest(format!("slack-{namespace}:{}", parts.join(":")));
-    uuid::Uuid::from_slice(&digest[..16])
-        .expect("16 bytes")
-        .to_string()
-}
-
-pub fn message_id(team: &str, channel: &str, ts: &str) -> String {
-    stable_id("message", &[team, channel, ts])
-}
-
-pub fn channel_id(team: &str, slack_channel: &str) -> String {
-    stable_id("channel", &[team, slack_channel])
-}
-
-pub fn user_id(team: &str, slack_user: &str) -> String {
-    stable_id("user", &[team, slack_user])
-}
-
-pub fn reaction_id(message: &str, user: &str, emoji: &str) -> String {
-    stable_id("reaction", &[message, user, emoji])
-}
-
-pub fn attachment_id(team: &str, slack_file: &str) -> String {
-    stable_id("file", &[team, slack_file])
-}
-
-/// Slack の ts (`1700000000.123456`) が数値として妥当か。SQL へ渡す前に検証する。
-pub fn is_valid_ts(ts: &str) -> bool {
-    let mut parts = ts.splitn(2, '.');
-    let secs = parts.next().unwrap_or("");
-    let frac = parts.next().unwrap_or("0");
-    !secs.is_empty()
-        && secs.len() <= 12
-        && secs.bytes().all(|b| b.is_ascii_digit())
-        && !frac.is_empty()
-        && frac.len() <= 9
-        && frac.bytes().all(|b| b.is_ascii_digit())
-}
-
+pub use citadel_slack::*;
 /// 直近の返信の境から引く余裕 (秒)。期間の端の返信は、再Openしても、活動時刻 (Slack の投稿時刻) がすぐ期間を
 /// 外れ、アーカイブの処理 (60 秒ごと、1 回に最大 1,000 件) に閉じ直される。再参加だけが残り、スレッドが一瞬
 /// ツリーに出て消えるので、処理の周期と少しの遅れの分だけ、境を内側へ寄せる。
@@ -195,5 +153,59 @@ mod worker_switch_tests {
             assert!(worker_enabled_from(Some(on)), "{on}");
         }
         assert!(worker_enabled_from(None));
+    }
+}
+
+/// 取り込みと同期には公開 API の認証情報や通話クライアントを渡さない。
+#[derive(Clone)]
+pub struct WorkerState {
+    db: toasty::Db,
+    s3_client: aws_sdk_s3::Client,
+    config: WorkerSettings,
+}
+#[derive(Clone)]
+struct WorkerSettings {
+    s3: crate::config::S3Config,
+    slack: crate::config::SlackConfig,
+    dev_auth_enabled: bool,
+}
+impl WorkerState {
+    pub fn new(db: toasty::Db, c: crate::config::SlackWorkerConfig) -> Self {
+        Self {
+            db,
+            s3_client: crate::storage::create_s3_client(&c.s3),
+            config: WorkerSettings {
+                s3: c.s3,
+                slack: c.slack,
+                dev_auth_enabled: c.dev_auth_enabled,
+            },
+        }
+    }
+}
+
+pub trait WorkerSource {
+    fn worker_state(&self) -> std::borrow::Cow<'_, WorkerState>;
+}
+impl WorkerSource for WorkerState {
+    fn worker_state(&self) -> std::borrow::Cow<'_, WorkerState> {
+        std::borrow::Cow::Borrowed(self)
+    }
+}
+impl WorkerSource for crate::state::AppState {
+    fn worker_state(&self) -> std::borrow::Cow<'_, WorkerState> {
+        let mut slack = self.config.slack.clone();
+        slack.client_id = None;
+        slack.client_secret = None;
+        slack.signing_secret = None;
+        slack.oauth_redirect_url = None;
+        std::borrow::Cow::Owned(WorkerState {
+            db: self.db.clone(),
+            s3_client: self.s3_client.clone(),
+            config: WorkerSettings {
+                s3: self.config.s3.clone(),
+                slack,
+                dev_auth_enabled: self.config.dev_auth_enabled,
+            },
+        })
     }
 }

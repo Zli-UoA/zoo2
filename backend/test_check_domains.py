@@ -1,0 +1,75 @@
+"""Regression cases for the ownership checks run by cargo test --lib."""
+from collections import Counter
+from pathlib import Path
+import os
+import tempfile
+import unittest
+
+import check_domains
+
+
+class OwnershipTests(unittest.TestCase):
+    def test_legacy_counts_must_match_in_both_directions(self):
+        key = "src/slack/reformat.rs update messages"
+        allowed = Counter({key: 2})
+        check_domains.check_budget(Counter({key: 2}), allowed)
+        for count in (0, 1, 3):
+            with self.subTest(count=count), self.assertRaisesRegex(SystemExit, key):
+                check_domains.check_budget(Counter({key: count}), allowed)
+
+    def test_repository(self):
+        check_domains.check()
+
+    def test_compatibility_view_shares_the_queue_write_budget(self):
+        queue = "home_image_deletion_queue"
+        view = "home_image_deletions"
+        tables = check_domains.schema_tables(Path("../infra/db/schema.sql").read_text())
+        self.assertIn(queue, tables)
+        self.assertNotIn(view, tables)
+        owners = {queue: "media"}
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                for path in [Path("src/storage/cleanup.rs"), Path("src/slack/sync.rs")]:
+                    path.parent.mkdir(parents=True)
+                    sql = f"DELETE FROM {view} WHERE id=$1; DELETE FROM {queue} WHERE id=$1;"
+                    path.with_suffix(".sql").write_text(sql)
+                    path.write_text(f'let direct = "{sql}"; include_str!("{path.stem}.sql");')
+                    self.assertEqual(list(check_domains.writes(path)), [("delete from", queue)] * 4)
+                self.assertEqual(check_domains.violations(owners), {
+                    f"src/slack/sync.rs delete {queue}": 4,
+                })
+            finally:
+                os.chdir(previous)
+
+    def test_renamed_table_and_shared_includes(self):
+        schema = """CREATE TABLE old_queue (id text);
+ALTER TABLE old_queue RENAME TO home_image_deletion_queue;
+CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
+"""
+        self.assertEqual(check_domains.schema_tables(schema), {"home_image_deletion_queue"})
+        owners = {"home_image_deletion_queue": "media", "messages": "core"}
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                Path("src/slack").mkdir(parents=True)
+                Path("src/storage").mkdir()
+                Path("src/shared.sql").write_text("UPDATE home_image_deletion_queue SET id='x'")
+                Path("src/storage/mod.rs").write_text('include_str!("../shared.sql")')
+                self.assertFalse(check_domains.violations(owners))
+                Path("src/slack/sync.rs").write_text(
+                    'include_str!(\n r#"../shared.sql"#\n); include_str!("claim.sql")'
+                )
+                Path("src/slack/claim.sql").write_text("UPDATE public.messages SET content='x'")
+                self.assertEqual(check_domains.violations(owners), {
+                    "src/slack/sync.rs update home_image_deletion_queue": 1,
+                    "src/slack/sync.rs update messages": 1,
+                })
+            finally:
+                os.chdir(previous)
+
+
+if __name__ == "__main__":
+    unittest.main()

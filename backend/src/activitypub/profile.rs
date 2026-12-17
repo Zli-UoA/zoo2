@@ -55,17 +55,32 @@ async fn update(
 
 /// Expand one coalesced Actor change into the existing ordered delivery queue.
 /// Generate keys before locking the pending row, so a small DB pool can also progress.
-pub(super) async fn queue_next_update(state: &AppState) -> Result<bool, AppError> {
-    let mut db = state.db.clone();
+pub(super) async fn queue_next_update(
+    state: &impl FederationStore,
+    stop: Stop<'_>,
+) -> Result<bool, AppError> {
+    let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     let candidates = query(&mut tx,
         "SELECT json_build_object('id',user_id)::text FROM apub_actor_updates ORDER BY queued_at,user_id LIMIT 1", &[]).await?;
     tx.commit().await?;
+    if stopping(stop) {
+        return Ok(false);
+    }
     let Some(candidate) = candidates.first() else {
         return Ok(false);
     };
     let user = string(candidate, "id")?;
-    let key = keys(state, user).await?;
+    let key = if let Some(rx) = stop {
+        let mut rx = rx.clone();
+        tokio::select! {
+            biased;
+            _ = rx.changed() => return Ok(false),
+            key = keys(state, user) => key?,
+        }
+    } else {
+        keys(state, user).await?
+    };
     let mut tx = db.transaction().await?;
     let pending = query(
         &mut tx,
@@ -73,7 +88,7 @@ pub(super) async fn queue_next_update(state: &AppState) -> Result<bool, AppError
         &[user],
     )
     .await?;
-    if pending.is_empty() {
+    if stopping(stop) || pending.is_empty() {
         return Ok(false);
     }
     let mut account = routes::local_user_in(&mut tx, user).await?;
@@ -82,14 +97,16 @@ pub(super) async fn queue_next_update(state: &AppState) -> Result<bool, AppError
     let followers = query(&mut tx,"SELECT json_build_object('id',f.actor_id)::text FROM apub_follows f JOIN apub_actors a ON a.id=f.actor_id WHERE f.user_id=$1 AND f.direction='incoming' AND f.accepted AND NOT a.blocked",&[user]).await?;
     let activity = json!({"@context":CONTEXT,"id":format!("{}/api/activitypub/activities/{}",base_url()?,uuid::Uuid::new_v4()),"type":"Update","actor":actor,"object":routes::actor_value(&account,&key,&actor),"to":[format!("{actor}/followers")]});
     for follower in followers {
+        if stopping(stop) {
+            return Ok(false);
+        }
         queue(&mut tx, user, string(&follower, "id")?, &activity).await?;
     }
     toasty::sql::statement("DELETE FROM apub_actor_updates WHERE user_id=$1")
         .bind(user)
         .exec(&mut tx)
         .await?;
-    tx.commit().await?;
-    Ok(true)
+    commit_claim(tx, stop).await
 }
 
 #[cfg(test)]

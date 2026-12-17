@@ -4,6 +4,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {inflateRawSync} from 'node:zlib';
+import {visuallyEqual} from './pr-images-png.mjs';
 
 export const MARKER = '<!-- pr-images -->';
 const BOT = 'github-actions[bot]';
@@ -118,10 +119,11 @@ export function diffImages(current, baseline, {excluded = new Set(), judgeRemove
   if (!baseline) return {changed: [], added: names, removed: [], unchanged: 0, removedUnknown};
   const changed = [], added = [];
   let unchanged = 0;
+  const budget = {remaining: 2 ** 31}; // 両側の展開量の合計。1 組ずつ処理する。
   for (const name of names) {
     const before = baseline.get(name);
     if (!before) added.push(name);
-    else if (before.hash !== current.get(name).hash) changed.push(name);
+    else if (before.hash !== current.get(name).hash && !visuallyEqual(before.data, current.get(name).data, budget)) changed.push(name);
     else unchanged++;
   }
   const removed = judgeRemoved ? [...baseline.keys()].filter(name => !current.has(name) && !excluded.has(name)).sort() : [];

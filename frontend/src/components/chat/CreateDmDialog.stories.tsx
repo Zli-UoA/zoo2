@@ -3,7 +3,7 @@ import { playForImplementation } from "../../../.storybook/play-for-implementati
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
 import { StoryShell } from "../../../.storybook/shell";
-import { storyCollections, storyUsers } from "../../../.storybook/fixtures";
+import { storyChannels, storyCollections, storyUsers } from "../../../.storybook/fixtures";
 import { CreateDmDialog } from "./CreateDmDialog";
 const meta = {
   title: "Features/DMs/Create",
@@ -129,5 +129,38 @@ export const BotCandidate: Story = {
     );
     await userEvent.type(search, "zoo");
     await expect(screen.queryByRole("option", { name: /Zoo Bot/ })).not.toBeInTheDocument();
+  }),
+};
+
+/** 既存の平文 1 対 1 DM がある相手に暗号化 DM を始めようとすると、切替の確認ダイアログを出す。 */
+export const ConfirmEncryptExistingDm: Story = {
+  parameters: {
+    collections: {
+      ...storyCollections,
+      channels: [
+        ...storyChannels,
+        {
+          ...storyChannels[0],
+          id: "dm-alice-bob",
+          channel_name: "dm:user-alice:user-bob",
+          is_private: true,
+          is_dm: true,
+          encrypted: false,
+        },
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    const search = await screen.findByRole("combobox");
+    await userEvent.type(search, "Bob");
+    await userEvent.click(await screen.findByRole("option", { name: /Bob/ }));
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "エンドツーエンドで暗号化する" }),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "会話を始める" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    await expect(confirmDialog).toHaveTextContent("この DM を暗号化しますか？");
+    await expect(confirmDialog).toHaveTextContent("ここから暗号化されています");
+    await expect(confirmDialog).toHaveTextContent("暗号化はあとから解除できません");
   }),
 };
