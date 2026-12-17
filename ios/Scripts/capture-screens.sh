@@ -96,7 +96,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 if ! prepare_simulator; then
-  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（$udid）。" >&2
+  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（${udid}）。" >&2
   prepare_simulator
 fi
 status_bar_set=1
