@@ -45,6 +45,30 @@ import zoo.android.update.UpdateScheduler
 /** 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（#359）。 */
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
+internal class ZapIntentHistory {
+    private var consumedZapUrl: String? = null
+
+    // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
+    fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
+        consumedZapUrl = savedState?.getString("consumedZapUrl")
+        return intent.action != Intent.ACTION_VIEW || consumedZapUrl == null || consumedZapUrl != intent.dataString
+    }
+
+    fun save(outState: Bundle) {
+        outState.putString("consumedZapUrl", consumedZapUrl)
+    }
+
+    fun consume(intent: Intent) {
+        consumedZapUrl = intent.dataString
+    }
+
+    fun openGuide(intent: Intent, guide: Uri, open: (Uri) -> Boolean): Boolean {
+        if (!open(guide)) return false
+        consume(intent)
+        return true
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val networkLifecycle = NetworkLifecycleObserver()
     private var unbackedKeysPrompt by mutableStateOf<UnbackedKeysPrompt?>(null)
@@ -61,7 +85,7 @@ class MainActivity : ComponentActivity() {
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
     private var shared by mutableStateOf<IncomingShare?>(null)
-    private var consumedZapUrl: String? = null
+    private val zapIntents = ZapIntentHistory()
     private var notificationIntent by mutableStateOf<Intent?>(null)
 
     private fun openZapWebGuide(url: Uri): Boolean {
@@ -224,10 +248,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
-        consumedZapUrl = savedInstanceState?.getString("consumedZapUrl")
-        if (intent.action != Intent.ACTION_VIEW || consumedZapUrl == null || consumedZapUrl != intent.dataString) {
-            receiveLaunchIntent(intent)
-        }
+        if (zapIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
@@ -273,12 +294,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("consumedZapUrl", consumedZapUrl)
+        zapIntents.save(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        consumedZapUrl = null
+        zapIntents.receive(intent)
         setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
@@ -406,7 +427,7 @@ class MainActivity : ComponentActivity() {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
-                            consumedZapUrl = intent.dataString
+                            zapIntents.consume(intent)
                             zapLaunch = launch
                             return@let
                         }
@@ -414,7 +435,7 @@ class MainActivity : ComponentActivity() {
                             ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
                         }
                         if (guide != null) {
-                            if (!openZapWebGuide(guide)) {
+                            if (!zapIntents.openGuide(intent, guide, ::openZapWebGuide)) {
                                 current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
                             }
                             return@let

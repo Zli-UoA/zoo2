@@ -1,6 +1,8 @@
 package zoo.android
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.webkit.WebResourceRequest
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.runBlocking
@@ -148,6 +150,27 @@ class ZapWebBundleTest {
         assertEquals(app, launch.value.appId)
         assertEquals("index.html", launch.value.page)
         assertEquals(version, launch.value.preview)
+    }
+
+    @Test
+    fun browserGuideConsumesOnlySuccessfulLaunchesAndAllowsNewIntents() {
+        val app = "96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        val url = Uri.parse("https://web.zoo.test/zap/$app?page=probe.html%3Fa%3D1&preview=$app")
+        val intent = Intent(Intent.ACTION_VIEW, url)
+        val guide = assertNotNull(ZapLaunchLink.webGuide(url, "web.zoo.test"))
+        val history = ZapIntentHistory()
+        assertTrue(history.receive(intent))
+        assertFalse(history.openGuide(intent, guide) { false })
+        val failed = Bundle().also(history::save)
+        assertTrue(ZapIntentHistory().receive(intent, failed))
+
+        assertTrue(history.openGuide(intent, guide) { it == url })
+        val saved = Bundle().also(history::save)
+        val restored = ZapIntentHistory()
+        assertFalse(restored.receive(Intent(intent), saved))
+        assertFalse(ZapIntentHistory().receive(intent, Bundle().also(restored::save)))
+        assertTrue(restored.receive(Intent(intent)))
+        assertTrue(ZapIntentHistory().receive(intent, Bundle().also(restored::save)))
     }
 
     @Test
