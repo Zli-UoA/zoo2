@@ -1,4 +1,4 @@
-h1:RhD6YY89lfqNQ2+ADyqJE2XNRV94bzemRcPzMQrQvj0=
+h1:hvyyQofWkfeBtREKmkO0wUtCD4jZlN68St0it8gydhI=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -170,5 +170,6 @@ h1:RhD6YY89lfqNQ2+ADyqJE2XNRV94bzemRcPzMQrQvj0=
 20261217073000_notify_jobs.sql h1:Y/14mY8Wp1LNkwyL/M774J5POB9zyjIPB4/JaYVbz8E=
 20261217083000_notify_pending.sql h1:vBGoe5ducjsHRkcyLXa0u3O/1O8h3TG9dWFm281id0c=
 20261217093000_notify_calls.sql h1:6AF1JAFI7gipOFgn05oGOcQTmCDPFY34K0syYSgsSns=
-20261217181708_message_import_version.sql h1:VollYT/9crL+oAUrtzEGyNjtPWs4rFXLtGvTUwj2Uh0=
-20261217184541_slack_import_approvals.sql h1:AJ1/VUlBWYDYAq2ZgoWHlWwW3uIuuy1IH15m73JKDjg=
+20261217181708_message_import_version.sql h1:1huS39u8gzy19Eo4XYnjKlGshuhuuEU5rzMKYDWGZjA=
+20261217181709_message_import_mentions.sql h1:bneJjNS9b7gzIUHSygiO+faDT7EZxtpLZ1664jfyuzk=
+20261217184541_slack_import_approvals.sql h1:cHVhRvCb+qsf7RS5x5taGbsmENOZHh38zsgPa0kV4/A=

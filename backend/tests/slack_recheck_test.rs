@@ -526,6 +526,77 @@ fn ts_at(offset: u64) -> String {
 }
 
 #[tokio::test]
+async fn recheck_updates_verified_legacy_slack_post() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let db = observe_connect(&f.state).await?;
+    let user: String = db
+        .query_one(
+            "SELECT user_id FROM slack_user_links WHERE team_id=$1 AND slack_user_id='UA'",
+            &[&f.team],
+        )
+        .await?
+        .get(0);
+    db.execute(
+        "INSERT INTO messages(id,user_id,channel_id,content,created_at)
+         VALUES($1,$2,$3,'legacy',(to_timestamp($4::text::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+        &[&id, &user, &f.channel, &ts],
+    ).await?;
+    db.execute(
+        "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+         VALUES($1,'C1',$2,$3,'slack')",
+        &[&f.team, &ts, &id],
+    )
+    .await?;
+    db.batch_execute(include_str!("../sql/slack-legacy.sql"))
+        .await?;
+    // The digest is made from the known historical fixture, not the row being migrated.
+    let digest: String = db.query_one(
+        "SELECT encode(sha256(convert_to(jsonb_build_array('legacy',NULL,NULL,NULL)::text,'UTF8')),'hex')",
+        &[],
+    ).await?.get(0);
+    let receipts = json!([{
+        "team_id":f.team, "slack_channel_id":"C1", "ts":ts, "edited_ts":"",
+        "slack_user_id":"UA", "channel_id":f.channel, "message_id":id, "user_id":user,
+        "revision":0, "payload_sha256":digest,
+    }])
+    .to_string();
+    let restore = "SELECT * FROM pg_temp.restore_slack_versions($1::text::jsonb)";
+    assert_eq!(db.query(restore, &[&receipts]).await?.len(), 1);
+    assert!(db.query(restore, &[&receipts]).await?.is_empty());
+
+    let sec = now_secs() - 15;
+    for (text, sub) in [("new", 3), ("late", 2), ("new", 3)] {
+        history(
+            &f,
+            json!([{"type":"message","ts":ts,"user":"UA","text":text,
+            "edited":{"user":"UA","ts":format!("{sec}.00000{sub}")},
+            "reactions":[{"name":"thumbsup","users":["UA"],"count":1}]}]),
+        )
+        .await;
+        trigger(&f, true).await?;
+        let saved = row(&f, &id).await;
+        assert_eq!(saved["content"], "new");
+        assert_eq!(saved["revision"], 1);
+    }
+    assert!(db.query(restore, &[&receipts]).await?.is_empty());
+    let reactions: i64 = db
+        .query_one(
+            "SELECT count(*) FROM message_reactions WHERE message_id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(reactions, 1);
+    history(&f, json!([])).await;
+    trigger(&f, true).await?;
+    assert_eq!(row(&f, &id).await["deleted"], true);
+    Ok(())
+}
+
+#[tokio::test]
 async fn recheck_keeps_newest_version_when_text_returns_to_original() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
     let f = fixture(Some(SECRET), None).await?;

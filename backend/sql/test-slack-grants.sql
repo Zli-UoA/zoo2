@@ -267,3 +267,97 @@ DO $$ BEGIN
   END IF;
 END $$;
 ROLLBACK;
+
+-- 旧版の ZIP（対応なし）、履歴同期、Zoo 由来、情報不足を同じバッチにする。
+BEGIN;
+\ir slack-legacy.sql
+INSERT INTO users(id,user_name,display_name) VALUES ('old','old','Old');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES ('old','T','U','dummy');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('old-ch','old-ch','old',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES ('T','C','old-ch');
+CREATE TEMP TABLE receipts ON COMMIT DROP AS
+ SELECT i,substr(encode(sha256(convert_to('slack-message:T:C:'||ts,'UTF8')),'hex'),1,32)::uuid::text AS message_id,
+   ts,'T' AS team_id,'C' AS slack_channel_id,'old-ch' AS channel_id,'old' AS user_id,
+   CASE WHEN i=6 THEN 'another' ELSE 'U' END AS slack_user_id,
+   CASE WHEN i=2 THEN '1704070999.000002' WHEN i=4 THEN NULL WHEN i=7 THEN 'bad' ELSE '' END AS edited_ts,
+   0 AS revision,encode(sha256(convert_to(jsonb_build_array('hi @slack-user',NULL,NULL,NULL)::text,'UTF8')),'hex') AS payload_sha256
+ FROM (SELECT i,(1704070000+i)::text||'.000001' AS ts FROM generate_series(1,9) i) f;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at)
+ SELECT message_id,user_id,channel_id,CASE WHEN i=5 THEN 'changed' ELSE 'hi @slack-user' END,
+   (to_timestamp(ts::numeric) AT TIME ZONE 'UTC')::timestamp(3),
+   CASE WHEN i=2 THEN to_timestamp(1704070999) AT TIME ZONE 'UTC' END FROM receipts;
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+ SELECT team_id,slack_channel_id,ts,message_id,CASE WHEN i=3 THEN 'zoo' ELSE 'slack' END FROM receipts WHERE i IN (2,3);
+-- 8 は移行の根拠がない。専用ロールが後から対応を作っても移行できない。
+GRANT SELECT ON receipts TO zoo_slack_worker;
+SET LOCAL ROLE zoo_slack_worker;
+INSERT INTO slack_private.import_map(team_id,slack_channel_id,ts,message_id,origin)
+ SELECT team_id,slack_channel_id,ts,message_id,'slack' FROM receipts WHERE i=8;
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-','["slack-user"]')) THEN
+    RAISE EXCEPTION 'Legacy body exposed before verification';
+  END IF;
+  BEGIN
+    PERFORM pg_temp.restore_slack_versions((SELECT jsonb_agg(r) FROM receipts r WHERE i=8));
+    RAISE EXCEPTION 'Worker promoted legacy post';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+UPDATE receipts SET ts='1704070030.000001' WHERE i=9;
+DO $$
+DECLARE batch jsonb := (SELECT jsonb_agg(r) FROM receipts r WHERE i<>8);
+BEGIN
+  BEGIN
+    PERFORM pg_temp.restore_slack_versions(batch||batch);
+    RAISE EXCEPTION 'Duplicate evidence accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM<>'Duplicate message in Slack receipts' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM pg_temp.restore_slack_versions((SELECT jsonb_agg(i) FROM generate_series(1,501) i));
+    RAISE EXCEPTION 'Oversized evidence accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM<>'Expected 1 to 500 verified Slack receipts' THEN RAISE; END IF;
+  END;
+  IF (SELECT count(*) FROM pg_temp.restore_slack_versions(batch))<>2 THEN
+    RAISE EXCEPTION 'Incorrect legacy promotion count';
+  END IF;
+  IF EXISTS(SELECT FROM pg_temp.restore_slack_versions(batch)) THEN
+    RAISE EXCEPTION 'Legacy replay changed a version';
+  END IF;
+  IF EXISTS(SELECT FROM messages m JOIN receipts r ON m.id=r.message_id
+      WHERE m.import_version IS DISTINCT FROM CASE r.i WHEN 1 THEN r.ts::numeric WHEN 2 THEN r.edited_ts::numeric END) THEN
+    RAISE EXCEPTION 'Unverified or rounded legacy version';
+  END IF;
+END $$;
+SET LOCAL ROLE zoo_slack_worker;
+DO $$
+DECLARE first_id text := (SELECT message_id FROM receipts WHERE i=1);
+        second_id text := (SELECT message_id FROM receipts WHERE i=2);
+        unknown_id text := (SELECT message_id FROM receipts WHERE i=8);
+BEGIN
+  IF (SELECT count(*) FROM slack_private.pin_mentions('T','@slack-','["slack-user"]'))<>2 THEN
+    RAISE EXCEPTION 'Verified mentions not found';
+  END IF;
+  PERFORM slack_private.rewrite_mentions(first_id,'hi @user','','');
+  IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','')) THEN
+    RAISE EXCEPTION 'Older sub-millisecond edit accepted';
+  END IF;
+  PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900');
+  PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900');
+  PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900');
+  PERFORM slack_private.remove_message(unknown_id,'old-ch');
+  PERFORM slack_private.remove_history((SELECT jsonb_agg(jsonb_build_object('id',message_id,'ts',ts))::text FROM receipts WHERE i=2),'old-ch');
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF NOT EXISTS(SELECT FROM messages m JOIN receipts r ON m.id=r.message_id
+        WHERE i=1 AND content='hi @user' AND m.revision=0 AND deleted_at IS NULL)
+     OR NOT EXISTS(SELECT FROM messages m JOIN receipts r ON m.id=r.message_id
+        WHERE i=2 AND content='' AND m.revision=0 AND deleted_at IS NOT NULL)
+     OR EXISTS(SELECT FROM messages m JOIN receipts r ON m.id=r.message_id WHERE i>=3 AND deleted_at IS NOT NULL)
+     OR (SELECT count(*) FROM message_reactions)<>1 THEN
+    RAISE EXCEPTION 'Legacy edit, mention, reaction or delete mismatch';
+  END IF;
+END $$;
+ROLLBACK;

@@ -162,6 +162,7 @@ mod tests {
     use super::*;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
     #[tokio::test]
+    #[ignore = "run explicitly with the isolated Slack worker database in CI"]
     async fn rejects_mismatched_team_before_calling_slack() -> anyhow::Result<()> {
         let mock = MockServer::start().await;
         let mut config = crate::config::Config::from_env();
