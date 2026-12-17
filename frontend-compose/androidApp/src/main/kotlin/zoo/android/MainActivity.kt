@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
     private var shared by mutableStateOf<IncomingShare?>(null)
+    private var consumedZapUrl: String? = null
     private var notificationIntent by mutableStateOf<Intent?>(null)
 
     private fun openZapWebGuide(url: Uri): Boolean {
@@ -223,7 +224,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
-        receiveLaunchIntent(intent)
+        consumedZapUrl = savedInstanceState?.getString("consumedZapUrl")
+        if (intent.action != Intent.ACTION_VIEW || consumedZapUrl == null || consumedZapUrl != intent.dataString) {
+            receiveLaunchIntent(intent)
+        }
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
@@ -267,8 +271,14 @@ class MainActivity : ComponentActivity() {
         } else notificationIntent = intent
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("consumedZapUrl", consumedZapUrl)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        consumedZapUrl = null
         setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
@@ -396,6 +406,7 @@ class MainActivity : ComponentActivity() {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
+                            consumedZapUrl = intent.dataString
                             zapLaunch = launch
                             return@let
                         }

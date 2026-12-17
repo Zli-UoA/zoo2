@@ -3,6 +3,7 @@ package zoo.android
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -22,6 +23,40 @@ import kotlin.test.assertTrue
 @Config(sdk = [35], manifest = Config.NONE)
 class ZapWebBundleTest {
     private val origin = "https://test-session.zap-runtime.invalid"
+
+    @Test
+    fun failedPhotoLaunchDoesNotBlockRetryAndRevocationDiscardsReadResult() = runBlocking {
+        val picker = ZapPhotoPicker()
+        assertFailsWith<IllegalStateException> { picker.pick { error("unavailable") } }
+        val uri = Uri.parse("content://test/photo")
+        assertEquals(uri, picker.pick { picker.complete(uri) })
+        val events = mutableListOf<String>()
+        assertFailsWith<IllegalStateException> {
+            checkedZapPhoto({
+                events.add("check")
+                if ("read" in events) error("revoked")
+            }) { events.add("read") }
+        }
+        assertEquals(listOf("check", "read", "check"), events)
+    }
+
+    @Test
+    fun usesAppendedLoginFieldsAndRejectsMismatchedState() {
+        val uri = Uri.parse("https://example.org/?code=old&state=old&code=new&state=nonce")
+        assertEquals("new", zapLoginCode(uri, "nonce"))
+        assertFailsWith<IllegalStateException> { zapLoginCode(uri, "old") }
+    }
+
+    @Test
+    fun validatesCombinedTimelineContentAndClearsBackState() {
+        assertTrue(validZapTimelinePost("🦁".repeat(1000)))
+        assertFalse(validZapTimelinePost("x".repeat(1001)))
+        assertFalse(validZapTimelinePost("x\u0000"))
+        val controls = ZapRuntimeControls()
+        controls.canGoBack = true
+        controls.detach()
+        assertFalse(controls.canGoBack)
+    }
 
     private fun bundle(css: String = "aDF7Y29sb3I6Z3JlZW59", api: Int = 2) = obj(
         "manifest" to obj(
@@ -62,6 +97,9 @@ class ZapWebBundleTest {
     @Test
     fun shareAndLaunchUseVerifiedPathsWithoutChangingQueryOrFragment() {
         val verified = assertNotNull(ZapWebBundle.parse(bundle()))
+        assertEquals(true, verified.containsPage("index.html"))
+        assertEquals(false, verified.containsPage("missing.html"))
+        assertEquals(false, verified.containsPage("main.js"))
         val suffix = "?via=share&next=./a%20b#C + D%2B"
         for (path in listOf("./index.html", "/index.html", "././index.html", "index.html")) {
             assertEquals("index.html$suffix", verified.canonicalPage(path + suffix))

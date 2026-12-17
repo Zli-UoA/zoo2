@@ -164,6 +164,44 @@ private data class ZapPrompt(
     val complete: (Int) -> Unit,
 )
 
+internal class ZapPhotoPicker {
+    private var pending: ((Uri?) -> Unit)? = null
+
+    fun complete(uri: Uri?) {
+        val result = pending
+        pending = null
+        result?.invoke(uri)
+    }
+
+    suspend fun pick(launch: () -> Unit): Uri = suspendCancellableCoroutine<Uri?> { result ->
+        if (pending != null) result.resume(null)
+        else {
+            pending = { if (result.isActive) result.resume(it) }
+            try {
+                launch()
+            } catch (failure: RuntimeException) {
+                pending = null
+                throw failure
+            }
+        }
+    } ?: error("ZAP_CANCELLED")
+}
+
+internal suspend fun <T> checkedZapPhoto(check: suspend () -> Unit, read: suspend () -> T): T {
+    check()
+    val result = read()
+    check()
+    return result
+}
+
+internal fun zapLoginCode(issued: Uri, nonce: String): String {
+    if (issued.getQueryParameters("state").lastOrNull() != nonce) error("ZAP_FAILED")
+    return issued.getQueryParameters("code").lastOrNull()?.takeIf { it.isNotEmpty() } ?: error("ZAP_FAILED")
+}
+
+internal fun validZapTimelinePost(content: String): Boolean =
+    content.codePointCount(0, content.length) <= 1000 && '\u0000' !in content
+
 internal class ZapRuntimeControls {
     var canGoBack by mutableStateOf(false)
     var title by mutableStateOf("")
@@ -173,6 +211,11 @@ internal class ZapRuntimeControls {
     fun send(value: Row) {
         // Quote the JSON as data. Untrusted strings cannot become JavaScript tokens.
         webView?.evaluateJavascript("globalThis.zapReceive(JSON.parse(${JsonPrimitive(value.toString())}))", null)
+    }
+
+    fun detach() {
+        webView = null
+        canGoBack = false
     }
 
     fun back() {
@@ -228,11 +271,10 @@ internal fun ZapRuntime(
     var prompt by remember { mutableStateOf<ZapPrompt?>(null) }
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var previousNotice by remember { mutableStateOf(-10000L) }
-    var photoResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+    val photoPicker = remember { ZapPhotoPicker() }
     var locationResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        photoResult?.invoke(uri)
-        photoResult = null
+        photoPicker.complete(uri)
     }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         locationResult?.invoke(allowed)
@@ -278,22 +320,21 @@ internal fun ZapRuntime(
         return value
     }
 
-    suspend fun readPhoto(maxBytes: Int): Pair<ByteArray, String> {
+    suspend fun readPhoto(maxBytes: Int, transform: (ByteArray, String) -> JsonElement): JsonElement {
         confirm(translations.getValue("media"))
-        val uri = suspendCancellableCoroutine<Uri?> { result ->
-            if (photoResult != null) result.resume(null)
-            else {
-                photoResult = { if (result.isActive) result.resume(it) }
-                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
-        } ?: error("ZAP_CANCELLED")
         check("media")
-        return withContext(Dispatchers.IO) {
-            val type = context.contentResolver.getType(uri)
-            if (type !in imageTypes) error("ZAP_INVALID_IMAGE")
-            val bytes = context.contentResolver.openInputStream(uri)?.use { readZapPhotoBytes(it, maxBytes) }
-                ?: error("ZAP_INVALID_IMAGE")
-            bytes to requireNotNull(type)
+        val uri = photoPicker.pick {
+            pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+        return checkedZapPhoto({ check("media") }) {
+            val (bytes, type) = withContext(Dispatchers.IO) {
+                val type = context.contentResolver.getType(uri)
+                if (type !in imageTypes) error("ZAP_INVALID_IMAGE")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { readZapPhotoBytes(it, maxBytes) }
+                    ?: error("ZAP_INVALID_IMAGE")
+                bytes to requireNotNull(type)
+            }
+            withContext(Dispatchers.Default) { transform(bytes, type) }
         }
     }
 
@@ -310,7 +351,8 @@ internal fun ZapRuntime(
                 val hosts = if (requested == "network") manifest.array("origins")
                     .joinToString(", ") { (it as JsonPrimitive).content } else ""
                 val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
-                confirm(description)
+                if (prompt != null) error("ZAP_BUSY")
+                if (choose(app.text("name"), description, listOf(allow)) != 0) return JsonPrimitive(false)
                 check(requested)
                 grants.add(requested)
                 JsonPrimitive(true)
@@ -325,6 +367,7 @@ internal fun ZapRuntime(
                 controls.barColor = Color(android.graphics.Color.parseColor(color))
                 JsonNull
             }
+            "validatePage" -> JsonPrimitive(verified?.containsPage(args.text("path")) == true)
             "readAssetChunk" -> {
                 val offset = args.text("offset").toIntOrNull() ?: error("ZAP_INVALID_ASSET")
                 JsonPrimitive(verified?.assetChunk(args.text("path"), offset) ?: error("ZAP_INVALID_ASSET"))
@@ -403,9 +446,7 @@ internal fun ZapRuntime(
                     "scopes" to JsonArray(emptyList()), "state" to nonce,
                 )) as Row
                 val issued = Uri.parse(response.text("redirect_uri"))
-                val code = issued.getQueryParameter("code") ?: error("ZAP_FAILED")
-                if (issued.getQueryParameter("state") != nonce) error("ZAP_FAILED")
-                obj("code" to code)
+                obj("code" to zapLoginCode(issued, nonce))
             }
             "share" -> {
                 val route = verified?.canonicalPage(limited(args.text("url"), 2048))
@@ -424,6 +465,7 @@ internal fun ZapRuntime(
                     "timeline", "channel" -> {
                         val content = listOf(limited(args.text("text"), 280).trim(), url)
                             .filter(String::isNotBlank).joinToString("\n\n")
+                        if (args.text("target") == "timeline" && !validZapTimelinePost(content)) error("ZAP_INVALID_ARGUMENT")
                         val options = eligibleChannels
                         val channel = if (args.text("target") == "channel") {
                             if (options.isEmpty()) error("ZAP_NO_DESTINATION")
@@ -460,16 +502,10 @@ internal fun ZapRuntime(
                     JsonNull
                 }
             }
-            "chooseImage" -> {
-                val (bytes, type) = readPhoto(mediaBytes)
+            "chooseImage" -> readPhoto(mediaBytes) { bytes, type ->
                 obj("body" to Base64.encodeToString(bytes, Base64.NO_WRAP), "contentType" to type)
             }
-            "scanCode" -> {
-                val (bytes) = readPhoto(zapScanInputBytes)
-                withContext(Dispatchers.Default) {
-                    obj("result" to scanZapCode(bytes))
-                }
-            }
+            "scanCode" -> readPhoto(zapScanInputBytes) { bytes, _ -> obj("result" to scanZapCode(bytes)) }
             "previewImage" -> {
                 if (args.text("contentType") !in imageTypes) error("ZAP_INVALID_IMAGE")
                 val bytes = Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT)
@@ -594,7 +630,7 @@ internal fun ZapRuntime(
                 browser
             },
             onRelease = { browser ->
-                controls.webView = null
+                controls.detach()
                 browser.stopLoading()
                 browser.destroy()
             },

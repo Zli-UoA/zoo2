@@ -20,7 +20,7 @@ import zoo.android.ui.TimelineItem
 
 /** ADB-only verification against the loopback development backend through adb reverse. */
 internal fun ComponentActivity.showZapSample(dark: Boolean) {
-    val user = "00000000-0000-4000-8000-000000000077"
+    val user = "00000000-0000-4000-8000-000000000001"
     enableEdgeToEdge()
     setContent {
         val http = remember { HttpClient(OkHttp) { followRedirects = false } }
