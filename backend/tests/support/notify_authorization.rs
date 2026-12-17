@@ -428,7 +428,12 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
     .exec(&mut core)
     .await?;
 
-    for expected in [StatusCode::NOT_FOUND, StatusCode::BAD_GATEWAY] {
+    for (race, expected) in [
+        ("missing", StatusCode::NOT_FOUND),
+        ("removed", StatusCode::NOT_FOUND),
+        ("locked", StatusCode::BAD_GATEWAY),
+        ("invalid", StatusCode::BAD_GATEWAY),
+    ] {
         let device = uuid::Uuid::new_v4().to_string();
         let mut tx = core.transaction().await?;
         let sub = ApnsSubscription::create()
@@ -448,37 +453,97 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
             .unwrap();
         assert_eq!(row["id"], key);
         if expected == StatusCode::NOT_FOUND {
-            // Deregistration between reservation and the worker's first lookup.
+            let mut tx = worker.transaction().await?;
+            let target = apps::one(&mut tx, TARGET, &[&key, lease]).await?;
+            tx.commit().await?;
             ApnsSubscription::filter(ApnsSubscription::fields().id().eq(device.as_str()))
                 .delete()
                 .exec(&mut core)
                 .await?;
-            super::process(
-                worker.clone(),
-                row,
-                lease.into(),
-                tokio::time::Instant::now(),
-            )
-            .await?;
+            if race == "removed" {
+                assert!(
+                    super::authorize_send(
+                        &mut worker,
+                        &key,
+                        lease,
+                        target["digest"].as_str().unwrap(),
+                        true
+                    )
+                    .await?
+                    .is_none()
+                );
+            } else {
+                super::process(
+                    worker.clone(),
+                    row,
+                    lease.into(),
+                    tokio::time::Instant::now(),
+                )
+                .await?;
+            }
         } else {
             // Simulate a failed delivery only after passing the actual authorization fence.
             let mut tx = worker.transaction().await?;
             let target = apps::one(&mut tx, TARGET, &[&key, lease]).await?;
             tx.commit().await?;
+            toasty::sql::statement("UPDATE apns_subscriptions SET created_at=created_at+interval '1 second' WHERE id=$1")
+              .bind(&device).exec(&mut core).await?;
+            if race == "locked" {
+                toasty::sql::statement("UPDATE notify_jobs SET ready_at=clock_timestamp()+interval '1 second' WHERE id=$1")
+                  .bind(&key).exec(&mut core).await?;
+                let mut guard = core.transaction().await?;
+                apps::one(
+                    &mut guard,
+                    "SELECT to_json(id)::text FROM notify_jobs WHERE id=$1 FOR UPDATE",
+                    &[&key],
+                )
+                .await?;
+                let mut attempt = Box::pin(super::begin_send(
+                    &mut worker,
+                    &key,
+                    lease,
+                    target["digest"].as_str().unwrap(),
+                ));
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(1200), &mut attempt)
+                        .await
+                        .is_err()
+                );
+                guard.commit().await?;
+                assert!(attempt.await?.is_none());
+                toasty::sql::statement("UPDATE notify_jobs SET ready_at=clock_timestamp()+interval '30 seconds' WHERE id=$1")
+                  .bind(&key).exec(&mut core).await?;
+            }
             assert!(
                 super::begin_send(&mut worker, &key, lease, target["digest"].as_str().unwrap())
                     .await?
                     .is_some()
             );
-            // Force a statement error in invalidate. The rejection still has to
-            // reach the waiting API and must never cause a second send.
-            super::finish_delivery(
-                &mut worker,
-                &key,
-                lease,
-                Ok(Some("invalid-timestamp".into())),
+            let mut guard = core.transaction().await?;
+            if race == "locked" {
+                toasty::sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text")
+                    .bind(&device)
+                    .exec(&mut guard)
+                    .await?;
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                super::finish_delivery(
+                    &mut worker,
+                    &key,
+                    lease,
+                    Ok(Some(
+                        if race == "locked" {
+                            "2099-01-01"
+                        } else {
+                            "invalid-timestamp"
+                        }
+                        .into(),
+                    )),
+                ),
             )
-            .await?;
+            .await??;
+            guard.commit().await?;
             assert!(
                 super::begin_send(&mut worker, &key, lease, target["digest"].as_str().unwrap())
                     .await?
@@ -1070,5 +1135,92 @@ async fn dedicated_fcm_scope() -> anyhow::Result<()> {
         observed.is_empty(),
         "kind,dm,missed,opt,queued,read,started,kept: {observed:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
+async fn busy_priority_tasks_do_not_starve_fifo() -> anyhow::Result<()> {
+    let mut core = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let key = uuid::Uuid::new_v4().to_string();
+    toasty::sql::statement("INSERT INTO notify_jobs(id,job,ready_at) SELECT $1||n::text,
+        jsonb_build_object('kind',CASE WHEN n=0 THEN 'event' ELSE 'end' END),
+        now()-CASE WHEN n=0 THEN interval '1 minute' ELSE interval '1 second' END FROM generate_series(0,16) n")
+        .bind(&key).exec(&mut core).await?;
+    let mut active = tokio::task::JoinSet::new();
+    for _ in 0..7 {
+        active.spawn(std::future::pending());
+    }
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let mut seen = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        super::claim_loop(
+            worker,
+            rx,
+            |_, row| {
+                seen.push(row["job"]["kind"].clone());
+                if seen.len() == 3 {
+                    stop.send_replace(true);
+                }
+            },
+            &tokio::sync::Notify::new(),
+            &mut active,
+        ),
+    )
+    .await?;
+    active.shutdown().await;
+    toasty::sql::statement("DELETE FROM notify_jobs WHERE id LIKE $1||'%'")
+        .bind(&key)
+        .exec(&mut core)
+        .await?;
+    assert_eq!(seen, ["event", "end", "end"]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL"]
+async fn sweep_repairs_join_before_blocked_outbox() -> anyhow::Result<()> {
+    if !super::dedicated() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["sweep_repairs_join_before_blocked_outbox", "--ignored"])
+            .env("ZOO_NOTIFY_MODE", "dedicated")
+            .status()?;
+        anyhow::ensure!(status.success());
+        return Ok(());
+    }
+    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut peer = db.clone();
+    let key = uuid::Uuid::new_v4().to_string();
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'sweep')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$1,$1,true)",
+        "INSERT INTO call_presence(channel_id,session_id,user_id,user_name,display_name,joined_at,expires_at) VALUES($1,gen_random_uuid(),$1,$1,$1,'now',now()+interval '1 hour')",
+        "INSERT INTO call_invites(channel_id,inviter_id,invitee_id,status,expires_at) SELECT $1,$1,$1,s,now()+interval '1 hour' FROM (VALUES('accepted'),('pending')) t(s)",
+    ] {
+        toasty::sql::statement(sql).bind(&key).exec(&mut db).await?;
+    }
+    let mut guard = peer.transaction().await?;
+    toasty::sql::statement("LOCK TABLE notify_jobs IN ACCESS EXCLUSIVE MODE")
+        .exec(&mut guard)
+        .await?;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::call_invites::sweep(&mut db)
+        )
+        .await
+        .is_err()
+    );
+    let repaired=apps::one(&mut guard,"SELECT to_json(joined_at IS NOT NULL)::text FROM call_invites WHERE channel_id=$1 AND status='accepted'",&[&key]).await?;
+    guard.commit().await?;
+    for sql in [
+        "DELETE FROM channels WHERE id=$1",
+        "DELETE FROM users WHERE id=$1",
+    ] {
+        toasty::sql::statement(sql).bind(&key).exec(&mut db).await?;
+    }
+    assert_eq!(repaired, true);
     Ok(())
 }

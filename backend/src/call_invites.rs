@@ -284,6 +284,18 @@ struct MissedRow {
 /// 複数のレプリカが同時に走っても、`FOR UPDATE SKIP LOCKED` で同じ招待を二重に処理しない。
 /// 通知の id は招待から決まる値なので、やり直しても重複しない。
 pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
+    // 別の招待の終了ジョブ投入に失敗しても、この補正は確定させる。
+    // 応答してから入った人で、入室の記録（`joined_at`）が残らなかったもの（記録の更新が失敗したときなど）を補う。
+    // 残らないと、入室して退出したあとに、席の予約が戻ってしまう。`responded_at` は変えない。
+    toasty::sql::statement(
+        "UPDATE call_invites c SET joined_at = statement_timestamp()
+         WHERE c.status = 'accepted' AND c.joined_at IS NULL AND EXISTS (
+             SELECT 1 FROM call_presence p
+             WHERE p.channel_id = c.channel_id AND p.user_id = c.invitee_id
+               AND p.expires_at > statement_timestamp())",
+    )
+    .exec(db)
+    .await?;
     // 参加と呼び出しが同時に起きて、入室済みの人に `pending` が残ったものを応答済みにする。
     let mut tx = db.transaction().await?;
     let rows = toasty::sql::query(format!(
@@ -301,17 +313,6 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
     push::worker::calls(&mut tx, &ended, true, false).await?;
     tx.commit().await?;
     push::dispatch_call_invite_ends(db.clone(), ended).await;
-    // 応答してから入った人で、入室の記録（`joined_at`）が残らなかったもの（記録の更新が失敗したときなど）を補う。
-    // 残らないと、入室して退出したあとに、席の予約が戻ってしまう。`responded_at` は変えない。
-    toasty::sql::statement(
-        "UPDATE call_invites c SET joined_at = statement_timestamp()
-         WHERE c.status = 'accepted' AND c.joined_at IS NULL AND EXISTS (
-             SELECT 1 FROM call_presence p
-             WHERE p.channel_id = c.channel_id AND p.user_id = c.invitee_id
-               AND p.expires_at > statement_timestamp())",
-    )
-    .exec(db)
-    .await?;
     let mut tx = db.transaction().await?;
     let rows = toasty::sql::query(
         "WITH due AS (

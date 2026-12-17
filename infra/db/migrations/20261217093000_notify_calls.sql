@@ -30,7 +30,10 @@ SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='end' THEN jsonb_build_object(
  'expires',CASE WHEN n.id IS NOT NULL THEN extract(epoch FROM n.created_at)+300
                 ELSE extract(epoch FROM i.expires_at) END,
  'expires_at',to_char(i.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-) END AS payload
+) END AS payload,
+ CASE WHEN q.job->>'kind'='test' THEN
+   encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
+ END AS send_generation
 FROM public.notify_jobs q
 JOIN public.users u ON u.id=q.job->>'recipient' AND NOT u.is_deactivated
 LEFT JOIN public.push_subscriptions p ON p.id=q.job->>'device' AND p.user_id=u.id
@@ -38,7 +41,8 @@ LEFT JOIN public.push_subscriptions p ON p.id=q.job->>'device' AND p.user_id=u.i
  AND encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
 LEFT JOIN public.apns_subscriptions a ON a.id=q.job->>'device' AND a.user_id=u.id
  AND a.environment=q.job->>'provider'
- AND encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
+ AND (encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
+   OR (q.job->>'kind'='test' AND encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')=q.job->>'generation'))
 LEFT JOIN public.notification_events n ON n.id=q.job->>'id' AND q.job->>'kind'='event'
  AND n.source='channel' AND n.user_id=u.id AND NOT n.message_deleted
 LEFT JOIN public.call_invites i ON i.id=(CASE WHEN q.job->>'kind' IN ('start','end') THEN q.job->>'id' END)::uuid AND i.invitee_id=u.id
@@ -52,7 +56,7 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
       WHEN 'event' THEN n.notification_type<>'missed_call'
       ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
  AND ((q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
-    c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
+    c.id IS NOT NULL AND (c.deleted_at IS NULL OR (q.job->>'kind'='end' AND q.job->>'provider'='web')) AND actor.id IS NOT NULL
     AND (q.job->>'kind'='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
       SELECT 1 FROM public.channel_user WHERE user_id=u.id AND channel_id=c.id))
     AND (q.job->>'kind'='end' OR NOT EXISTS(
@@ -109,8 +113,12 @@ REVOKE ALL ON FUNCTION notify_private.target(text,text) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION notify_private.begin_send(text,text,text)
 RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-UPDATE public.notify_jobs j SET outcome='started',ready_at=now()+interval '1 day'
-    FROM notify_private.delivery d WHERE j.id=$1 AND j.lease=$2 AND j.outcome IS NULL
+WITH locked AS MATERIALIZED (
+    SELECT id,ready_at FROM public.notify_jobs WHERE id=$1 AND lease=$2 AND outcome IS NULL FOR UPDATE
+)
+UPDATE public.notify_jobs j SET outcome='started',ready_at=now()+interval '1 day',
+    job=CASE WHEN d.send_generation IS NULL THEN j.job ELSE jsonb_set(j.job,'{generation}',to_jsonb(d.send_generation)) END
+    FROM notify_private.delivery d, locked l WHERE j.id=$1 AND l.id=j.id AND l.ready_at>clock_timestamp() AND j.lease=$2 AND j.outcome IS NULL
       AND j.ready_at>clock_timestamp() AND d.id=j.id AND d.lease=j.lease
       AND encode(sha256(convert_to(d.payload::text,'UTF8')),'hex')=$3
     RETURNING json_build_object('remaining',CASE WHEN j.job->>'kind' IN ('event','start')
@@ -150,7 +158,8 @@ REVOKE ALL ON FUNCTION notify_private.prepare_failed(text,text) FROM PUBLIC;
 
 -- Only the exact device generation marked for transmission can be revoked.
 CREATE OR REPLACE FUNCTION notify_private.invalidate(k text, owner_token text, invalid_at timestamp)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp
+SET lock_timeout='500ms' AS $$
 DECLARE
   j jsonb;
   device text;

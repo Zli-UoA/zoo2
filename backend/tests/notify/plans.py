@@ -87,7 +87,7 @@ def cases(i,digest):
         ("claim_call", "claim_call", "'mine'"),
         ("claim_end", "claim_call", "'mine'"),
     ]:
-        yield key, state(name), args, 8 if key.startswith("claim") else 2 if key in ("start","expired") else 1
+        yield key, state(name), args, 8 if key.startswith("claim") else 3 if key in ("start","expired") else 1
 
 
 def inspect(node, counts, limit, fcm_batch=False):
@@ -130,6 +130,11 @@ def run(total, mode, workers, barrier, i):
         request(f"SET search_path={SCHEMA}; SET jit=off; SET plan_cache_mode=force_{mode}_plan")
         connection = ms(t)
         results = {}
+        def renew_events():
+            if i == 1:
+                request("UPDATE notification_events SET created_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id IN ('1','2')")
+            barrier.wait(60)
+        renew_events()
         digest = request(f"SELECT encode(sha256(convert_to(payload::text,'UTF8')),'hex') FROM delivery WHERE id='owner{i}'").strip()
         assert len(digest)==64
         for key, query, args, limit in cases(i,digest):
@@ -140,6 +145,11 @@ def run(total, mode, workers, barrier, i):
                 if i==1:
                     request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
                 barrier.wait(60)
+            renew_events()
+            if key == "start":
+                current = request(f"SELECT encode(sha256(convert_to(payload::text,'UTF8')),'hex') FROM delivery WHERE id='owner{i}'").strip()
+                assert len(current)==64
+                args = args.replace(digest, current)
             t = time.perf_counter()
             types = "(text,text,text,boolean)" if key.startswith("voip") else ""
             request(f"PREPARE q{types} AS {query}")

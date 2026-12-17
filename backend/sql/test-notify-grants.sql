@@ -76,6 +76,36 @@ DO $$ BEGIN
  IF EXISTS(SELECT FROM apns_subscriptions WHERE id='probe')
     OR NOT EXISTS(SELECT FROM apns_revocations WHERE id='probe') THEN RAISE EXCEPTION 'invalidation failed'; END IF;
 END $$;
+-- A refreshed timestamp may pass the test fence, but a different hash cannot.
+INSERT INTO apns_subscriptions(id,user_id,device_token,environment,revocation_hash,created_at)
+ VALUES ('refresh','probe','refresh','sandbox','changed',now());
+INSERT INTO notify_jobs(id,job,lease,ready_at)
+ VALUES ('refresh',jsonb_build_object('kind','test','recipient','probe','provider','sandbox','device','refresh',
+ 'generation',encode(sha256(convert_to('original','UTF8')),'hex')),'mine',now()+interval '30 seconds');
+SET LOCAL ROLE zoo_notify_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM notify_private.target('refresh','mine')) THEN RAISE EXCEPTION 'changed registration'; END IF;
+END $$;
+RESET ROLE;
+UPDATE apns_subscriptions SET revocation_hash='original' WHERE id='refresh';
+SET LOCAL ROLE zoo_notify_worker;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM notify_private.begin_send('refresh','mine',
+    (SELECT t::jsonb->>'digest' FROM notify_private.target('refresh','mine') t))) THEN RAISE EXCEPTION 'refresh rejected'; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM notify_jobs j JOIN apns_subscriptions a ON a.id=j.id WHERE j.id='refresh'
+   AND j.job->>'generation'=encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex'))
+ THEN RAISE EXCEPTION 'missing send generation'; END IF;
+END $$;
+UPDATE apns_subscriptions SET created_at=created_at+interval '1 second' WHERE id='refresh';
+SET LOCAL ROLE zoo_notify_worker;
+SELECT notify_private.invalidate('refresh','mine',timestamp '2099-01-01');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM apns_subscriptions WHERE id='refresh') THEN RAISE EXCEPTION 'newer registration deleted'; END IF;
+END $$;
 -- Failed preparation must release the lease, fence stale retries and terminate.
 INSERT INTO notify_jobs(id,job,lease,ready_at) VALUES ('bad','{}','first',now()+interval '30 seconds');
 SET LOCAL ROLE zoo_notify_worker;
@@ -102,6 +132,8 @@ END $$;
 -- A full regular queue (including expired cleanup) cannot occupy the reserved slots.
 INSERT INTO notify_jobs(id,job,ready_at,outcome)
  SELECT n::text,'{"kind":"event"}',now()-interval '1 minute',CASE WHEN n%2=0 THEN 'ok' END FROM generate_series(1,240) n;
+INSERT INTO notify_jobs(id,job,ready_at,outcome)
+ VALUES ('old-end','{"kind":"end"}',now()-interval '10 seconds','ok');
 INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('probe','other',now());
 INSERT INTO push_subscriptions(id,user_id,endpoint,p256dh,auth_secret,created_at)
  VALUES ('web','probe','dummy','dummy','dummy',now());
@@ -136,6 +168,16 @@ DO $$ BEGIN
  END IF;
  IF EXISTS(SELECT FROM notify_private.claim_call('second')) THEN
     RAISE EXCEPTION 'duplicate reservation';
+ END IF;
+END $$;
+RESET ROLE;
+UPDATE channels SET deleted_at=now() WHERE id='other';
+SET LOCAL ROLE zoo_notify_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM notify_private.target('incoming','urgent'))
+ OR NOT EXISTS(SELECT FROM notify_private.target('accepted','answer') t
+   WHERE t::jsonb->'data'=jsonb_build_object('user','probe','endpoint','dummy','p256dh','dummy','auth','dummy')) THEN
+   RAISE EXCEPTION 'deleted channel must allow only a minimal dismissal';
  END IF;
 END $$;
 RESET ROLE;

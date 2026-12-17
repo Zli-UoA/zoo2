@@ -17,7 +17,7 @@ CREATE TABLE push_subscriptions (LIKE public.push_subscriptions INCLUDING ALL);
 INSERT INTO users SELECT n,'user','test',false,false FROM generate_series(1,:total) n;
 INSERT INTO channels SELECT id,'test',true,true,false FROM users;
 INSERT INTO messages SELECT id,id,'3','test' FROM users;
-INSERT INTO notification_events SELECT id,CASE WHEN id IN ('1','2') THEN id ELSE '3' END,'3',id,id,false,'dm',false,now(),'channel' FROM users;
+INSERT INTO notification_events SELECT id,CASE WHEN id IN ('1','2') THEN id ELSE '3' END,'3',id,id,false,'dm',false,clock_timestamp() AT TIME ZONE 'UTC','channel' FROM users;
 INSERT INTO call_invites SELECT md5(id)::uuid,id,'3',id,'pending',now()+interval '1 day' FROM users;
 INSERT INTO call_rooms SELECT id,'mesh' FROM users;
 INSERT INTO channel_user SELECT id,id FROM users;

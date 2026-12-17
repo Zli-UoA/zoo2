@@ -145,7 +145,8 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
             WHERE i.id=(j->>'id')::uuid AND i.invitee_id=p.user_id)
        ELSE false END
    UNION ALL
-   SELECT a.id,a.environment,encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
+   SELECT a.id,a.environment,CASE WHEN j->>'kind'='test' THEN encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')
+     ELSE encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex') END
    FROM apns_subscriptions a
    WHERE a.user_id=j->>'recipient' AND j->>'kind'<>'end'
      AND (j->>'kind'<>'test' OR a.id=j->>'device')
@@ -518,6 +519,25 @@ async fn within_preparation<T>(
     timeout_at(claimed_at + PREPARE_BUDGET, preparation).await
 }
 
+async fn authorize_send(
+    db: &mut toasty::Db,
+    id: &str,
+    lease: &str,
+    digest: &str,
+    test: bool,
+) -> anyhow::Result<Option<(Value, std::time::Instant)>> {
+    let started = begin_send(db, id, lease, digest).await?;
+    if test && started.is_none() {
+        // Registration vanished after target(). skip cannot reopen a started job.
+        toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
+            .bind(id)
+            .bind(lease)
+            .exec(db)
+            .await?;
+    }
+    Ok(started)
+}
+
 async fn process(
     mut db: toasty::Db,
     row: Value,
@@ -577,8 +597,14 @@ async fn process(
             }
         };
         // From begin_send onward a timeout must never become a preparation retry.
-        if let Some((deadline, timer)) =
-            begin_send(&mut db, id, &lease, text(&target, "digest")).await?
+        if let Some((deadline, timer)) = authorize_send(
+            &mut db,
+            id,
+            &lease,
+            text(&target, "digest"),
+            job["kind"] == "test",
+        )
+        .await?
         {
             break (client, prepared, target, timer, deadline);
         }
@@ -645,8 +671,8 @@ async fn listen(url: &str) -> anyhow::Result<crate::db::PgNotificationListener> 
 
 // Reserve the last two slots for both ringing and dismissal. Earlier slots
 // keep using FIFO so ordinary notifications progress under sustained call load.
-fn claim_query(active: usize, fifo: usize) -> &'static str {
-    if active >= 6 || fifo >= 2 {
+fn claim_query(active_fifo: usize, fifo: usize) -> &'static str {
+    if active_fifo >= 6 || fifo >= 2 {
         CLAIM_CALL
     } else {
         CLAIM
@@ -701,6 +727,9 @@ async fn claim_loop(
     active: &mut JoinSet<()>,
 ) {
     // Fast cleanups can keep the reserve empty forever. Probe even then.
+    // Count only FIFO work against the six general slots. A completed FIFO
+    // task must release its slot even when both priority tasks are still busy.
+    let general = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
     let mut fifo = 0;
     while !*stop.borrow() {
         while active.try_join_next().is_some() {}
@@ -710,7 +739,7 @@ async fn claim_loop(
         }
         let lease = uuid::Uuid::new_v4().to_string();
         let guard = stop.clone();
-        let query = claim_query(active.len(), fifo);
+        let query = claim_query(6 - general.available_permits(), fifo);
         if query == CLAIM_CALL {
             fifo = 0;
         }
@@ -719,12 +748,17 @@ async fn claim_loop(
             tokio::select! {_=stop.changed()=>break,r=claim(query, &mut db,&lease,&guard)=>r};
         match next {
             Ok(Some(row)) => {
-                if query == CLAIM {
+                let permit = (query == CLAIM).then(|| {
                     fifo += 1;
-                }
+                    general
+                        .clone()
+                        .try_acquire_owned()
+                        .expect("single claimant")
+                });
                 on_claim(active.len(), &row);
                 let db = db.clone();
                 active.spawn(async move {
+                    let _permit = permit;
                     if process(db, row, lease, claimed_at).await.is_err() {
                         tracing::warn!("Push job failed");
                     }
@@ -732,7 +766,7 @@ async fn claim_loop(
                 continue;
             }
             Err(_) => tracing::warn!("Push claim failed"),
-            Ok(None) if query == CLAIM_CALL && active.len() < 6 => continue,
+            Ok(None) if query == CLAIM_CALL && general.available_permits() > 0 => continue,
             Ok(None) => {}
         }
         tokio::select! {
