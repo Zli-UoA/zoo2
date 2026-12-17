@@ -151,8 +151,8 @@ def zip_approvals(start, total):
 def save_and_react(start, total):
     if start == 1:
         run("""
-        INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token)
-          VALUES ('T','F','hit','test','probe','test','text/plain','active');
+        INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until)
+          VALUES ('T','F','hit','test','probe','test','text/plain','active',now()+interval '1 hour');
         INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES('T','P','probe',true);
         INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES ('prior','root','probe','eyes');
         """)
@@ -162,10 +162,29 @@ def save_and_react(start, total):
       SELECT 'noise'||i,'load'||i,'probe','eyes' FROM generate_series({start},{total}) i;
     INSERT INTO attachments(id,message_id,channel_id,uploader_id,file_name,file_size,content_type,storage_key)
       SELECT 'att'||i,'load'||i,'other','probe','noise',1,'text/plain','noise'||i FROM generate_series({start},{total}) i;
+    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,upload_key,cleanup_started)
+      SELECT 'T','noise'||i,'load'||i,'other','probe','noise','text/plain','skipped','noise'||i,true
+      FROM generate_series({start},{total}) i;
+    UPDATE slack_files SET upload_key='attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c'
+      WHERE team_id='T' AND slack_file_id='F' AND message_id='hit';
+    ANALYZE slack_files;
     ANALYZE attachments;
     ANALYZE message_reactions;
     ANALYZE slack_users;
     """)
+    schema = (Path(__file__).parents[2] / "infra/db/schema.sql").read_text()
+    guard = schema.split("FOR reserved IN ", 1)[1].split("  LOOP", 1)[0].replace("NEW.storage_key", "$1")
+    for key in ("attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c", "missing"):
+        sql = f"""BEGIN;
+        SET LOCAL plan_cache_mode=force_generic_plan;
+        PREPARE guard(text) AS {guard};
+        {EXPLAIN} EXECUTE guard('{key}');
+        ROLLBACK;"""
+        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+        plan = result["Plan"]
+        print("upload_guard", total, visits(plan), result["Execution Time"])
+        if visits(plan) > 1 or "idx_slack_files_upload_key" not in str(plan):
+            raise RuntimeError(plan)
     for command, args, limit in [
         ("pin_zip", "'other','T','C20000','run','active'", 6),
         ("pin_zip", "'other','T','missing','run','active'", 6),

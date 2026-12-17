@@ -702,7 +702,7 @@ pub(super) async fn edit(
             query(
                 tx,
                 crate::core_import::fill_forwards(),
-                &[id, &forwarded_json],
+                &[id, &forwarded_json, &message.ts],
             )
             .await?;
         }
@@ -742,7 +742,7 @@ pub(super) async fn edit(
             query(
                 tx,
                 crate::core_import::fill_edited(),
-                &[id, &forwarded_json, edited.unwrap_or_default()],
+                &[id, &forwarded_json, edited.unwrap_or(&message.ts)],
             )
             .await?;
             return Ok(());
@@ -762,6 +762,7 @@ pub(super) async fn edit(
             &rendered.components,
             edited.unwrap_or_default(),
             &forwarded_json,
+            &message.ts,
         ],
     )
     .await?;

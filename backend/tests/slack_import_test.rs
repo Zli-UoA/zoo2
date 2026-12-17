@@ -6752,3 +6752,69 @@ async fn test_import_job_of_a_non_admin_fails_instead_of_running() -> anyhow::Re
     assert_eq!(status, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+#[tokio::test]
+async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let storage = MockServer::start().await;
+    let mut config = Config::from_env();
+    config.s3.endpoint = storage.uri();
+    config.s3.force_path_style = true;
+    let state = AppState::new(init_db(&config.database_url).await?, config.clone());
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let owner = uuid();
+    let export = uuid();
+    let key = format!("slack-imports/{export}/export.zip");
+    let other = format!("slack-imports/{}/export.zip", uuid());
+    sql(
+        &state,
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'export') RETURNING '{}'::text",
+        &[&owner],
+    )
+    .await?;
+    for (id, target) in [
+        (export.clone(), key.as_str()),
+        (uuid(), other.as_str()),
+        (uuid(), "attachments/c/ordinary"),
+    ] {
+        sql(&state,"INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,updated_at)
+                VALUES($1,$2,'test.zip',1,'cancelled',$3,now()-interval '30 days') RETURNING '{}'::text",&[&id,&owner,target]).await?;
+    }
+    let object = format!("/{}/{key}", config.s3.bucket);
+    Mock::given(method("DELETE"))
+        .and(path(&object))
+        .respond_with(ResponseTemplate::new(403))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&storage)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(&object))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&storage)
+        .await;
+    for expected in [&key, "", ""] {
+        backend::slack::worker::cleanup(&worker).await?;
+        let rows = sql(
+            &state,
+            "SELECT json_build_object('key',storage_key)::text FROM slack_import_jobs WHERE id=$1",
+            &[&export],
+        )
+        .await?;
+        assert_eq!(rows[0]["key"], expected);
+    }
+    let requests = storage.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.url.path().ends_with(&other) || r.url.path().contains("/attachments/"))
+    );
+    storage.verify().await;
+    Ok(())
+}

@@ -5,6 +5,9 @@ CREATE SCHEMA IF NOT EXISTS slack_private;
 REVOKE ALL ON SCHEMA slack_private FROM PUBLIC;
 -- 古い引数の関数にも権限が残らないようにする。
 DROP FUNCTION IF EXISTS slack_private.unreact(text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.forwards(text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.fill_forwards(text,text);
+DROP FUNCTION IF EXISTS slack_private.edit_message(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.pin_zip(text);
 DROP FUNCTION IF EXISTS slack_private.react(text,text,text,text,text);
@@ -26,7 +29,8 @@ GRANT SELECT,UPDATE(status,team_id,analysis,total_messages,attempts,error,lease_
   ON slack_private.exports TO zoo_slack_worker;
 REVOKE UPDATE(team_id,analysis) ON slack_import_jobs FROM zoo_slack_worker;
 REVOKE UPDATE ON slack_import_jobs FROM zoo_slack_worker;
-GRANT SELECT,UPDATE(status,storage_key,total_messages,processed_messages,
+REVOKE UPDATE(storage_key) ON slack_import_jobs FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(status,total_messages,processed_messages,
   total_files,processed_files,error,attempts,lease_until,lease_token,available_at,updated_at,
   finished_at,import_progress,handoffs) ON slack_import_jobs TO zoo_slack_worker;
 REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;

@@ -61,6 +61,8 @@ erDiagram
       text url_private_download
       text status
       text attachment_id
+      text upload_key
+      boolean cleanup_started
       text error
       integer attempts
       boolean in_content

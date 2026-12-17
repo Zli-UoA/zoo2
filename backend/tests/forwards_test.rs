@@ -2097,6 +2097,17 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     assert_eq!(commentless_row["content"], "");
     assert_eq!(commentless_row["fwd"], json!([id_src]));
 
+    // 引用を外した新版の後で、同じ旧 ZIP を 2 回再送する。
+    sql_exec(&state,"UPDATE messages SET forwarded_message_ids=NULL,import_version=1704067400.000001,revision=2 WHERE id=$1 RETURNING '{}'::text",&[&id_fwd]).await?;
+    for _ in 0..2 {
+        sql_exec(&state,"UPDATE slack_import_jobs SET status='importing',import_progress=NULL,lease_token=NULL,lease_until=NULL,available_at=now(),attempts=0 WHERE id=$1 RETURNING '{}'::text",&[&run_job]).await?;
+        assert!(worker::run_once(&state).await?);
+        let r=sql_one(&state,"SELECT json_build_object('refs',forwarded_message_ids,'rev',revision,'status',(SELECT status FROM slack_import_jobs WHERE id=$2))::text FROM messages WHERE id=$1",&[&id_fwd,&run_job]).await?;
+        assert_eq!(r["status"], "completed", "{r}");
+        assert!(r["refs"].is_null());
+        assert_eq!(r["rev"], 2);
+    }
+
     Ok(())
 }
 

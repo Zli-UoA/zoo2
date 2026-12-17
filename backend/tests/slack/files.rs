@@ -310,5 +310,191 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         assert!(!worker::orphan_files_once(&worker, &f.team).await?);
         storage.verify().await;
     }
+    for job in [false, true] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            lost_put_response(database_url, job),
+        )
+        .await??;
+    }
+    Ok(())
+}
+
+// 本体の受信後に接続を切り、DELETE の応答だけを別接続の検査が終わるまで止める。
+async fn lost_put_response(database_url: &str, job: bool) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+    let files = MockServer::start().await;
+    serve(&files, "F2", b"hello").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (send, mut events) = mpsc::channel(8);
+    let (resume, mut gate) = mpsc::channel(2);
+    let server = tokio::spawn(async move {
+        let mut stored = false;
+        let mut deletes = 0;
+        while deletes < 2 {
+            let (mut socket, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut buf = [0; 2048];
+            loop {
+                let n = socket.read(&mut buf).await?;
+                anyhow::ensure!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n")
+                    && (!request.starts_with(b"PUT ") || request.windows(5).any(|w| w == b"hello"))
+                {
+                    break;
+                }
+            }
+            let path = String::from_utf8_lossy(&request)
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .split('?')
+                .next()
+                .unwrap()
+                .to_owned();
+            if request.starts_with(b"PUT ") {
+                if !stored {
+                    send.send(("put", path)).await?;
+                    gate.recv().await.unwrap();
+                }
+                stored = true;
+                continue;
+            }
+            if request.starts_with(b"DELETE ") {
+                if deletes == 0 {
+                    anyhow::ensure!(stored);
+                    send.send(("delete", path)).await?;
+                    gate.recv().await.unwrap();
+                }
+                stored = false;
+                deletes += 1;
+            } else {
+                anyhow::ensure!(request.starts_with(b"HEAD "));
+            }
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await?;
+        }
+        anyhow::ensure!(!stored);
+        Ok::<_, anyhow::Error>(())
+    });
+    let f = fixture(&files, |c| {
+        c.database_url = database_url.to_owned();
+        c.s3.endpoint = endpoint.clone();
+        c.s3.force_path_style = true;
+    })
+    .await?;
+    let mut worker = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let job_id = if job {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        String::new()
+    };
+    if job {
+        sql(&f.state,"INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id) VALUES($1,$2,'fetching_files','test.zip',1,'test',$3) RETURNING '{}'::text",&[&job_id,&f.user,&f.team]).await?;
+    }
+    let message = f
+        .add(Row {
+            file: "F2",
+            job: &job_id,
+            content: "body",
+            in_content: false,
+            size: 5,
+        })
+        .await?;
+    let id = backend::slack::attachment_id(&f.team, &format!("F2:{message}"));
+    let key = format!("attachments/{}/{id}", f.channel);
+    let path = format!("/{}/{key}", f.state.config.s3.bucket);
+    let run = || {
+        let worker = worker.clone();
+        let team = f.team.clone();
+        tokio::spawn(async move {
+            if job {
+                worker::run_once(&worker).await
+            } else {
+                worker::orphan_files_once(&worker, &team).await
+            }
+        })
+    };
+    let mut task = run();
+    assert_eq!(events.recv().await, Some(("put", path.clone())));
+    sql(
+        &f.state,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&f.channel],
+    )
+    .await?;
+    resume.send(()).await?;
+    if !job {
+        assert!(task.await??);
+        f.expire_wait().await;
+        task = run();
+    }
+    assert_eq!(events.recv().await, Some(("delete", path)));
+    let row = f.file("F2").await;
+    assert!(
+        row["error"]
+            .as_str()
+            .unwrap()
+            .contains("Failed to store Slack file")
+    );
+    // 外部応答待ちでも同じ投稿・チャンネル・ジョブ・取得行を更新できる。
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    query(
+        &mut tx,
+        "SELECT json_build_object('timeout',set_config('lock_timeout','1s',true))::text",
+        &[],
+    )
+    .await?;
+    for (statement, param) in [
+        (
+            "UPDATE channels SET topic=topic WHERE id=$1 RETURNING '{}'::text",
+            &f.channel,
+        ),
+        (
+            "UPDATE messages SET revision=revision WHERE id=$1 RETURNING '{}'::text",
+            &message,
+        ),
+        (
+            "UPDATE slack_import_jobs SET updated_at=now() WHERE id=$1 RETURNING '{}'::text",
+            &job_id,
+        ),
+        (
+            "UPDATE slack_files SET lease_token='new-owner',lease_until=now()+interval '1 minute' WHERE team_id=$1 AND cleanup_started RETURNING '{}'::text",
+            &f.team,
+        ),
+    ] {
+        if !param.is_empty() {
+            assert_eq!(query(&mut tx, statement, &[param]).await?.len(), 1);
+        }
+    }
+    tx.commit().await?;
+    let mut tx = db.transaction().await?;
+    let err = toasty::sql::statement(
+        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+         VALUES($1,$2,$3,$4,'encrypted.bin',5,'application/octet-stream',$5)",
+    ).bind(id.as_str()).bind(message.as_str()).bind(f.user.as_str()).bind(f.channel.as_str()).bind(key.as_str())
+      .exec(&mut tx).await.unwrap_err();
+    tx.rollback().await?;
+    assert!(
+        format!("{err:?}").contains("Slack upload key retired"),
+        "{err:?}"
+    );
+    resume.send(()).await?;
+    assert!(task.await??);
+    assert_eq!(f.file("F2").await["status"], "pending");
+    f.expire_wait().await;
+    assert!(worker::orphan_files_once(&worker, &f.team).await?);
+    assert_eq!(f.file("F2").await["status"], "skipped");
+    assert!(!worker::orphan_files_once(&worker, &f.team).await?);
+    server.await??;
     Ok(())
 }

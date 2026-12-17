@@ -1,4 +1,4 @@
-h1:fykSRW0YB4ZYUzVTFx7S6Pc6qo0tPHU/9eJNueD8qA8=
+h1:iDiCMsa1J7Bg34n6rKsRcR2TJ+mZ1BUU+A7Ws74ZSEQ=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -177,3 +177,8 @@ h1:fykSRW0YB4ZYUzVTFx7S6Pc6qo0tPHU/9eJNueD8qA8=
 20261218000005_message_import_version.sql h1:R0SaYky4SsoYbm8kEFHKMQ0rA26fQlkLPKfUaPkDWe0=
 20261218000006_message_import_mentions.sql h1:WNRwnsn2jKnzASRmZK3b/eXPb38/qhZf3PFXCDz4Xdo=
 20261218000007_slack_import_approvals.sql h1:LPaQhLhOj7kI2HOuKB7stIcULHB1o//vzoqA7Aa40KA=
+20261218000008_slack_upload_state.sql h1:oFcvF1VMLh1HKM0A/kBTT98uuJ2W7PglxxglG2jCWu0=
+20261218000009_slack_upload_index.sql h1:dX9TYGF3tvwb+r0jxhVYiMDe6ie9JaTJkAnWhZTOg00=
+20261218000010_slack_upload_guard.sql h1:Ue2TBecBlTpNWU7rixX0ZBURx/MT5Z0kRc9mOrMDaLA=
+20261218000011_slack_upload_recovery.sql h1:K2rhwVoF1mvsDcX90oZU+Ke96AhnOeMuDAO+rDf9SKE=
+20261218000012_slack_zip_cleanup.sql h1:nhzxXCGDry1eeuKpzonuwqgt3/cd9x59Iah7D8Y1G7A=

@@ -52,7 +52,7 @@ BEGIN
     OR EXISTS(SELECT FROM slack_private.lookup_page('[{"id":"ordinary","ts":""}]','test')) THEN
     RAISE EXCEPTION 'Ordinary message exposed';
   END IF;
-  PERFORM slack_private.edit_message('ordinary','wrong','','','');
+  PERFORM slack_private.edit_message('ordinary','wrong','','','','1704070000');
   PERFORM slack_private.remove_message('ordinary','test');
   PERFORM slack_private.remove_history('[{"id":"ordinary","ts":"1704070020"}]','test');
   PERFORM slack_private.rewrite_mentions('ordinary','wrong','','');
@@ -94,9 +94,9 @@ BEGIN
     PERFORM slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','first','1704070000','','zoo','','','1','off','','T','C','P');
     PERFORM slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','changed','1704070000','1704070001.000002','zoo','','','1','off','','T','C','P');
     PERFORM slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','stale','1704070000','1704070001.000001','zoo','','','1','off','','T','C','P');
-    PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','');
+    PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','','1704070000');
     PERFORM slack_private.remove_message('zoo','test');
-    PERFORM slack_private.edit_message('zoo','echo','','1704070001','');
+    PERFORM slack_private.edit_message('zoo','echo','','1704070001','','1704070000');
     INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until)
       VALUES('T','F','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','active',now()+interval '1 minute') ON CONFLICT DO NOTHING;
     IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
@@ -162,7 +162,7 @@ COMMIT;
 BEGIN;
 SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','retry','1704070000','1704070001.000002','4865df11-921d-8503-a4d1-dfe0175de1c9','','1704069999','1','off','','T','C','P');
-SELECT slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070001.000001','');
+SELECT slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070001.000001','','1704070000');
 RESET ROLE;
 DO $$ BEGIN
   IF NOT EXISTS(SELECT FROM messages WHERE id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377' AND content='latest'
@@ -352,7 +352,7 @@ BEGIN
     RAISE EXCEPTION 'Unverified legacy reply reconnected';
   END IF;
   PERFORM slack_private.rewrite_mentions(first_id,'hi @user','','');
-  IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','')) THEN
+  IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','','1704070000')) THEN
     RAISE EXCEPTION 'Older sub-millisecond edit accepted';
   END IF;
   PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900','T','U');
@@ -420,6 +420,46 @@ RESET ROLE;
 DO $$ BEGIN
  IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['before','protected'] THEN
     RAISE EXCEPTION 'Forged or unlinked identity changed reactions';
+ END IF;
+END $$;
+ROLLBACK;
+
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES('owner','owner','Owner');
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key)
+ VALUES('c04b7a2a-20b1-4a86-899a-ca78c0fe47e1','owner','a.zip',1,'cancelled','slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e1/export.zip'),
+       ('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','owner','b.zip',1,'cancelled','attachments/ch/file'),
+       ('c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','owner','c.zip',1,'ready','slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e3/export.zip');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('test','test','owner',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
+INSERT INTO messages(id,user_id,channel_id,content,import_version) VALUES('m','owner','test','current',2.000003);
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF has_column_privilege(current_user,'slack_import_jobs','storage_key','UPDATE')
+    OR has_column_privilege(current_user,'slack_private.exports','storage_key','UPDATE')
+    OR to_regprocedure('slack_private.forwards(text,text,text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.fill_forwards(text,text)') IS NOT NULL THEN
+   RAISE EXCEPTION 'Unexpected worker privilege';
+ END IF;
+ BEGIN
+   UPDATE slack_import_jobs SET storage_key='attachments/ch/file' WHERE id='c04b7a2a-20b1-4a86-899a-ca78c0fe47e1';
+   RAISE EXCEPTION 'Worker changed the storage key';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+ PERFORM slack_private.zip_removed(jsonb_build_array('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')::text);
+ PERFORM slack_private.forwards('m','["old"]','test','','2.000002');
+ PERFORM slack_private.fill_forwards('m','["old"]','1');
+ PERFORM slack_private.fill_edited('m','["old"]','2.000002');
+ PERFORM slack_private.forwards('m','["current"]','test','','2.000003');
+ PERFORM slack_private.forwards('m','["old"]','test','','1');
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT storage_key FROM slack_import_jobs WHERE id='c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')<>''
+    OR (SELECT storage_key FROM slack_import_jobs WHERE id='c04b7a2a-20b1-4a86-899a-ca78c0fe47e2')<>'attachments/ch/file'
+    OR (SELECT storage_key FROM slack_import_jobs WHERE id='c04b7a2a-20b1-4a86-899a-ca78c0fe47e3')<>'slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e3/export.zip'
+    OR (SELECT forwarded_message_ids FROM messages WHERE id='m') IS DISTINCT FROM '["current"]'::jsonb THEN
+   RAISE EXCEPTION 'ZIP cleanup or forward version mismatch';
  END IF;
 END $$;
 ROLLBACK;

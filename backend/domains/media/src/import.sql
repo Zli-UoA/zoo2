@@ -7,7 +7,7 @@ INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size
   WHERE m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted AND m.deleted_at IS NULL AND c.deleted_at IS NULL
     AND (m.import_version IS NOT NULL OR false /* embedded */)
     AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
-    AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>now()
+    AND NOT sf.cleanup_started AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>now()
     AND sf.job_id IS NOT DISTINCT FROM NULLIF($12,'')
     AND $1=substr(encode(sha256(convert_to('slack-file:'||$9||':'||$10||':'||$2,'UTF8')),'hex'),1,32)::uuid::text
     AND $8='attachments/'||$4||'/'||$1
@@ -30,10 +30,11 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 SELECT json_build_object('encrypted', c.encrypted,
   'registered', EXISTS(SELECT FROM attachments WHERE id=$5 AND message_id=$3),
   'referenced', EXISTS(SELECT FROM attachments WHERE storage_key='attachments/'||c.id||'/'||$5),
-  'uploaded', sf.error='Slack upload awaiting confirmation')::text
+  'uploaded', sf.upload_key='attachments/'||c.id||'/'||$5,
+  'retired', sf.cleanup_started)::text
 FROM slack_files sf JOIN channels c ON c.id=sf.channel_id
 WHERE sf.team_id=$1 AND sf.slack_file_id=$2 AND sf.message_id=$3 AND c.id=$4
-  AND sf.status='pending' AND sf.lease_token=$6
+  AND sf.status='pending' AND sf.lease_token=$6 AND sf.lease_until>clock_timestamp()
   AND $5=substr(encode(sha256(convert_to('slack-file:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
 FOR SHARE OF c FOR UPDATE OF sf
 $command$;

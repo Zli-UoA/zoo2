@@ -61,7 +61,7 @@ async fn execute(
     }
 }
 
-fn zip(id: &str) -> Result<String, AppError> {
+pub(super) fn zip(id: &str) -> Result<String, AppError> {
     let id =
         uuid::Uuid::parse_str(id).map_err(|_| AppError::BadRequest("Invalid import ID".into()))?;
     Ok(format!("slack-imports/{id}/export.zip"))

@@ -51,3 +51,16 @@ pub fn register_zip(restricted: bool) -> &'static str {
         .nth(1)
         .expect("register_zip body")
 }
+
+pub fn zip_removed(restricted: bool) -> &'static str {
+    if restricted {
+        return "SELECT slack_private.zip_removed($1)";
+    }
+    include_str!("import.sql")
+        .split_once("FUNCTION slack_private.zip_removed(")
+        .unwrap()
+        .1
+        .split("$command$")
+        .nth(1)
+        .expect("zip_removed body")
+}

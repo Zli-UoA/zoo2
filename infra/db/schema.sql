@@ -2086,6 +2086,8 @@ CREATE TABLE slack_import_jobs (
 
 CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
+CREATE INDEX idx_slack_import_jobs_zip_cleanup ON slack_import_jobs (updated_at,id)
+  WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
 
 -- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
@@ -2263,6 +2265,8 @@ CREATE TABLE slack_files (
   url_private_download text,
   status text NOT NULL DEFAULT 'pending',
   attachment_id text,
+  upload_key text,
+  cleanup_started boolean NOT NULL DEFAULT false,
   error text,
   attempts integer NOT NULL DEFAULT 0,
   in_content boolean NOT NULL DEFAULT false,
@@ -2289,6 +2293,28 @@ CREATE TABLE slack_files (
 CREATE INDEX idx_slack_files_job_status ON slack_files (job_id, status);
 CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 -- ジョブに紐づかない (または終わったジョブの) 添付を、順番に取得する行単位のループが引くためのインデックス
+CREATE INDEX idx_slack_files_recovery ON slack_files (created_at,slack_file_id,message_id)
+  WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
+CREATE INDEX idx_slack_files_upload_key ON slack_files (upload_key) WHERE upload_key IS NOT NULL;
+-- 予約と競合した INSERT は予約側のコミットを待ち、削除中のキーを参照しない。
+CREATE FUNCTION guard_slack_upload_key() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE reserved boolean;
+BEGIN
+  FOR reserved IN SELECT cleanup_started FROM public.slack_files
+    WHERE upload_key=NEW.storage_key
+      AND upload_key='attachments/'||channel_id||'/'||substr(encode(sha256(convert_to(
+        'slack-file:'||team_id||':'||slack_file_id||':'||message_id,'UTF8')),'hex'),1,32)::uuid::text
+    FOR UPDATE
+  LOOP
+    IF reserved THEN
+      RAISE EXCEPTION 'Slack upload key retired' USING ERRCODE = '23514';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER attachments_guard_slack_upload BEFORE INSERT OR UPDATE OF storage_key ON attachments
+  FOR EACH ROW EXECUTE FUNCTION guard_slack_upload_key();
 CREATE INDEX idx_slack_files_pending_rows ON slack_files (created_at) WHERE status = 'pending';
 
 -- 過去ログの一括取り込みでアプリへイベントを大量配送しないよう、

@@ -1792,3 +1792,55 @@ async fn recheck_does_not_duplicate_former_members_reaction() -> anyhow::Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_forward_cannot_restore_a_removed_quote() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let src = ts_at(8);
+    let ts = ts_at(11);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let source = backend::slack::message_id(&f.team, "C1", &src);
+    let quote = json!([{"is_share":true,"channel_id":"C1","ts":src,"text":"source"}]);
+    let latest = now_secs() - 1;
+    for (edit, quoted, expected) in [
+        (None, false, false),
+        (None, true, true),
+        (Some(latest), false, false),
+        (None, true, false),
+        (Some(latest - 1), true, false),
+        (Some(latest), false, false),
+    ] {
+        let mut msg = m(&ts, "body");
+        if quoted {
+            msg["attachments"] = quote.clone();
+        }
+        if let Some(version) = edit {
+            msg["edited"] = json!({"ts":format!("{version}.000123"),"user":"UA"});
+        }
+        history(&f, json!([msg, m(&src, "source")])).await;
+        if sql(
+            &f.state,
+            "SELECT '{}'::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .is_empty()
+        {
+            deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+        } else {
+            trigger(&f, true).await?;
+        }
+        let rows=sql(&f.state,"SELECT json_build_object('refs',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&id]).await?;
+        assert_eq!(
+            rows[0]["refs"],
+            if expected {
+                json!([source])
+            } else {
+                Value::Null
+            },
+            "{edit:?} {quoted}"
+        );
+    }
+    Ok(())
+}
