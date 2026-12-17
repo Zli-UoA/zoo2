@@ -17,25 +17,26 @@ INSERT INTO notify_jobs(id,job,lease,ready_at)
  'mine',now()+interval '30 seconds' FROM apns_subscriptions WHERE id='probe';
 SET LOCAL ROLE zoo_notify_worker;
 DO $$
+DECLARE relation_name text;
 BEGIN
   BEGIN
     PERFORM content,ciphertext,card,components FROM messages WHERE id='other';
     RAISE EXCEPTION 'unexpected direct access';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
-  IF has_any_column_privilege('notification_events','UPDATE,INSERT,SELECT')
-     OR has_table_privilege('notification_events','DELETE')
-     OR has_any_column_privilege('user_channel_notification_settings','UPDATE,INSERT,SELECT')
-     OR has_any_column_privilege('messages','UPDATE,INSERT,SELECT')
-     OR has_any_column_privilege('users','SELECT')
-     OR has_any_column_privilege('notify_jobs','INSERT,SELECT,UPDATE')
-     OR has_table_privilege('notify_jobs','DELETE')
-     OR has_table_privilege('notify_private.delivery','SELECT')
-     OR has_column_privilege('notify_jobs','job','UPDATE')
-     OR has_any_column_privilege('user_identities','SELECT')
-     OR has_any_column_privilege('push_subscriptions','SELECT') OR has_table_privilege('push_subscriptions','DELETE')
-     OR has_any_column_privilege('apns_subscriptions','SELECT,INSERT,UPDATE') OR has_table_privilege('apns_subscriptions','DELETE') THEN
-    RAISE EXCEPTION 'unexpected notify worker privileges';
+  FOREACH relation_name IN ARRAY ARRAY[
+    'channel_notifications','notification_events','users','user_identities','channels','messages',
+    'channel_user','user_channel_notification_settings','user_event_settings','call_invites',
+    'call_rooms','attachments','home_posts','apns_subscriptions','push_subscriptions',
+    'apns_revocations','apns_revocation_capacity','notify_jobs','notify_private.delivery'
+  ] LOOP
+    IF has_any_column_privilege(relation_name,'SELECT,INSERT,UPDATE,REFERENCES')
+       OR has_table_privilege(relation_name,'SELECT,INSERT,UPDATE,DELETE,REFERENCES,TRIGGER,TRUNCATE') THEN
+      RAISE EXCEPTION 'unexpected notify worker privileges on %', relation_name;
+    END IF;
+  END LOOP;
+  IF has_schema_privilege('notify_private','CREATE') OR has_schema_privilege('public','CREATE') THEN
+    RAISE EXCEPTION 'unexpected schema creation privilege';
   END IF;
   BEGIN
     UPDATE notify_jobs SET outcome='started',lease='mine' WHERE id='probe';

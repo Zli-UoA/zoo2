@@ -217,6 +217,13 @@ async fn reserve_test(
     .exec(&mut tx)
     .await?
     .ok_or_else(unavailable)?;
+    if crate::push::worker::dedicated()
+        && !crate::push::worker::apns_enabled(&device.environment).map_err(AppError::Internal)?
+    {
+        return Err(AppError::ServiceUnavailable(
+            "端末の通知環境が設定されていません".into(),
+        ));
+    }
     // 応答が途切れても二重配送しないよう、Appleに送る前にこの端末の送信枠を確保する。
     let claimed = toasty::sql::query(
         "UPDATE apns_subscriptions SET last_test_at=statement_timestamp()
@@ -380,6 +387,20 @@ mod tests {
             id,
             revocation_secret: secret,
         };
+        if crate::push::worker::dedicated() && !crate::push::worker::apns_enabled("sandbox")? {
+            assert!(matches!(
+                reserve_test(&mut db, &user, &request, "test").await,
+                Err(AppError::ServiceUnavailable(_))
+            ));
+            let rows = toasty::sql::query(
+                "SELECT id FROM apns_subscriptions WHERE id=$1 AND last_test_at IS NULL",
+            )
+            .bind(request.id.as_str())
+            .exec(&mut db)
+            .await?;
+            assert_eq!(rows.len(), 1);
+            return Ok(());
+        }
         let mut other = db.clone();
         let (first, second) = tokio::join!(
             reserve_test(&mut db, &user, &request, "test"),

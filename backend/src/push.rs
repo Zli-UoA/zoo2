@@ -663,6 +663,14 @@ fn remaining(row: &serde_json::Value, timer: std::time::Instant, cap: u32) -> u3
     })
 }
 
+fn delivery_window(check: anyhow::Result<(u32, Option<u64>)>) -> (u32, Option<u64>) {
+    check.unwrap_or_else(|_| {
+        worker::record(false, false);
+        tracing::warn!("Push registration check failed");
+        (0, None)
+    })
+}
+
 /// 1 人のユーザーの、すべての購読へ送る。
 async fn push_to_user(
     client: &reqwest::Client,
@@ -690,7 +698,7 @@ async fn push_to_user(
                     continue;
                 };
                 let body = fcm::prepare_message(&subscription.endpoint, user_id, payload)?;
-                let (ttl, expires) = source.ttl(db, &subscription, delivery).await?;
+                let (ttl, expires) = delivery_window(source.ttl(db, &subscription, delivery).await);
                 if ttl == 0 {
                     continue;
                 }
@@ -734,7 +742,7 @@ async fn push_to_user(
             _ => None,
         };
         let request = web_request(client, config, endpoint, body, delivery)?;
-        let (ttl, _) = source.ttl(db, &subscription, delivery).await?;
+        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery).await);
         if ttl == 0 {
             continue;
         }

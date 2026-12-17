@@ -18,7 +18,9 @@ OUT.mkdir(parents=True, exist_ok=True)
 url = urlsplit(os.environ["NOTIFY_BUDGET_URL"])
 if not __debug__ or url.hostname not in ("127.0.0.1", "localhost"):
     raise ValueError("Run locally with Python assertions enabled")
-ENV = dict(os.environ, PGHOST=url.hostname, PGPORT=str(url.port or 5432), PGUSER=url.username, PGDATABASE=url.path[1:])
+ENV = dict(os.environ, PGHOST=url.hostname, PGPORT=str(url.port or 5432), PGDATABASE=url.path[1:])
+if url.username is not None:
+    ENV["PGUSER"] = url.username
 PSQL = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
 
 

@@ -12,7 +12,8 @@ SELECT q.id,q.lease,jsonb_build_object(
  'channel',c.channel_name,'channel_id',c.id,'dm',c.is_dm,
  'type',n.notification_type,'message_id',m.id,
  'content',CASE WHEN NOT c.encrypted THEN left(m.content,240) END,
- 'forwarded',CASE WHEN NOT c.encrypted THEN jsonb_typeof(m.forwarded_message_ids)='array' AND m.forwarded_message_ids<>'[]'::jsonb END,
+ 'forwarded',CASE WHEN NOT c.encrypted AND jsonb_typeof(m.forwarded_message_ids)='array' AND m.forwarded_message_ids<>'[]'::jsonb
+   THEN btrim(m.content,U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')='' END,
  'avatar_url',CASE WHEN NOT c.encrypted AND q.job->>'provider'='fcm' THEN actor.avatar_url END,
  'image_id',CASE WHEN q.job->>'provider'='fcm' AND NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
        AND n.notification_type<>'reaction' THEN (

@@ -15,7 +15,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
         "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
         "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '5 seconds')",
+        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
         "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,$1,now()),('second-'||$1,$1,'second-'||$1,now())",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -61,6 +61,18 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     let other = rows.iter().find(|r| r["device"] != id).unwrap()["key"]
         .as_str()
         .unwrap();
+    for (suffix, blank) in [("補足", false), ("　\t", true)] {
+        toasty::sql::statement("UPDATE messages SET forwarded_message_ids='[1]',content=repeat(' ',240)||$2 WHERE id=$1").bind(&id).bind(suffix).exec(&mut tx).await?;
+        let target = apps::one(&mut tx, TARGET, &[key, "test"]).await?;
+        assert_eq!(target["data"]["forwarded"], blank);
+        assert_eq!(target["data"]["content"], " ".repeat(240));
+    }
+    toasty::sql::statement(
+        "UPDATE messages SET forwarded_message_ids=NULL,content='test' WHERE id=$1",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
     let data = apps::one(&mut tx, TARGET, &[key, "test"]).await?;
     let digest = data["digest"].as_str().unwrap();
     assert!(
@@ -72,7 +84,46 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         .allowed_in(&mut tx, &sub)
         .await?
         .unwrap();
-    assert!((1..=5).contains(&crate::push::remaining(&ttl, std::time::Instant::now(), 30)));
+    assert_eq!(
+        crate::push::remaining(&ttl, std::time::Instant::now(), 30),
+        30
+    );
+    insert(
+        &mut tx,
+        vec![json!({"kind":"start","id":id,"recipient":id})],
+    )
+    .await?;
+    let call = apps::one(&mut tx, super::CLAIM_CALL, &["rename"]).await?;
+    let call_key = call["id"].as_str().unwrap();
+    let original = apps::one(&mut tx, TARGET, &[call_key, "rename"]).await?;
+    toasty::sql::statement("UPDATE users SET display_name='renamed' WHERE id=$1")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(
+        apps::query(
+            &mut tx,
+            START,
+            &[call_key, "rename", original["digest"].as_str().unwrap()]
+        )
+        .await?
+        .is_empty()
+    );
+    let refreshed = apps::one(&mut tx, TARGET, &[call_key, "rename"]).await?;
+    assert_eq!(refreshed["data"]["actor"], "renamed");
+    let args = &[call_key, "rename", refreshed["digest"].as_str().unwrap()];
+    assert_eq!(apps::query(&mut tx, START, args).await?.len(), 1);
+    assert!(apps::query(&mut tx, START, args).await?.is_empty());
+    toasty::sql::statement(
+        "DELETE FROM notify_jobs WHERE job->>'recipient'=$1 AND job->>'kind'='start'",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    toasty::sql::statement("UPDATE users SET display_name='test' WHERE id=$1")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     for (sql, event, call) in [
         ("SELECT $1::text", true, true),
         (
@@ -329,7 +380,7 @@ async fn stalled_requests_leave_two_call_slots() {
     let mut requests = tokio::task::JoinSet::new();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for _ in 0..6 {
-        assert_eq!(super::claim_query(requests.len()), super::CLAIM);
+        assert_eq!(super::claim_query(requests.len(), 0), super::CLAIM);
         requests.spawn(client.post(server.uri()).send());
     }
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -339,8 +390,8 @@ async fn stalled_requests_leave_two_call_slots() {
     })
     .await
     .unwrap();
-    assert_eq!(super::claim_query(requests.len()), super::CLAIM_CALL);
-    assert_eq!(super::claim_query(requests.len() + 1), super::CLAIM_CALL);
+    assert_eq!(super::claim_query(requests.len(), 0), super::CLAIM_CALL);
+    assert_eq!(super::claim_query(requests.len() + 1, 0), super::CLAIM_CALL);
     requests.shutdown().await;
 }
 
@@ -414,5 +465,66 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
         .bind(&user)
         .exec(&mut core)
         .await?;
+    Ok(())
+}
+
+#[test]
+fn subsecond_voip_and_failed_registration_checks() {
+    use std::time::{Duration, Instant};
+    let deadline = json!({"remaining":0.8});
+    assert!(super::voip_live(&deadline, Duration::from_millis(799)));
+    assert!(!super::voip_live(&deadline, Duration::from_millis(800)));
+    assert!(!super::voip_live(&deadline, Duration::from_secs(1)));
+    assert_eq!(crate::push::remaining(&deadline, Instant::now(), 30), 0);
+    let batch = [Err(anyhow::anyhow!("lookup failed")), Ok((12, Some(42)))];
+    assert_eq!(
+        batch.map(crate::push::delivery_window),
+        [(0, None), (12, Some(42))]
+    );
+}
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
+async fn fast_cleanup_does_not_starve_calls() -> anyhow::Result<()> {
+    let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
+    let db = crate::db::init_db_with_pool(&url, 1).await?;
+    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let prefix = uuid::Uuid::new_v4().to_string();
+    // No real recipients. Delivery checks must skip all three live jobs.
+    toasty::sql::statement("INSERT INTO notify_jobs(id,job,outcome,ready_at)
+        SELECT $1||n::text,'{}'::jsonb,'ok',now()-interval '1 minute' FROM generate_series(1,200) n
+        UNION ALL SELECT $1||k,jsonb_build_object('kind',k),NULL,now()+age
+        FROM (VALUES ('event',interval '-2 minutes'),('start',interval '-2 seconds'),('end',interval '-1 second')) q(k,age)")
+        .bind(&prefix).exec(&mut admin).await?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let mut seen = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        super::run_loop(db, url, rx, |active, row| {
+            seen.push((active, row.clone()));
+            if seen.len() == 12 {
+                stop.send_replace(true);
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(seen.len(), 12);
+    assert!(seen.iter().all(|(active, _)| *active < 6));
+    let ids: std::collections::HashSet<_> = seen
+        .iter()
+        .map(|(_, r)| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), seen.len());
+    for (index, kind) in [(0, "event"), (2, "start"), (5, "end")] {
+        assert_eq!(seen[index].1["job"]["kind"], kind);
+    }
+    let mut tx = admin.transaction().await?;
+    let remaining=apps::one(&mut tx,"SELECT json_build_array(count(*),count(*) FILTER(WHERE outcome='skipped'))::text FROM notify_jobs WHERE id LIKE $1||'%'",&[&prefix]).await?;
+    assert_eq!(remaining, json!([194, 3]));
+    toasty::sql::statement("DELETE FROM notify_jobs WHERE id LIKE $1||'%'")
+        .bind(prefix)
+        .exec(&mut tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }

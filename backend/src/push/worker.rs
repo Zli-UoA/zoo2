@@ -482,6 +482,12 @@ impl Prepared {
     }
 }
 
+fn voip_live(deadline: &Value, elapsed: Duration) -> bool {
+    deadline["remaining"]
+        .as_f64()
+        .is_some_and(|s| s > elapsed.as_secs_f64())
+}
+
 async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Result<()> {
     let id = text(&row, "id");
     if row["cleanup"] == true {
@@ -493,52 +499,66 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
         return Ok(());
     }
     let job = &row["job"];
-    let target = {
-        let mut tx = db.transaction().await?;
-        apps::query(&mut tx, TARGET, &[id, &lease]).await?.pop()
-    };
     let client = super::push_client()?;
-    let prepared = match target.as_ref() {
-        Some(t) => match prepare(&client, job, &t["data"]).await {
-            Ok(prepared) => prepared,
-            Err(_) => {
-                PREPARE_FAILED.fetch_add(1, Relaxed);
-                record(false, false);
-                let attempt = job["failures"].as_u64().unwrap_or(0) + 1;
-                tracing::warn!(
-                    provider = text(job, "provider"),
-                    attempt,
-                    "Push preparation failed"
-                );
-                toasty::sql::query("SELECT notify_private.prepare_failed($1,$2)::text")
-                    .bind(id)
-                    .bind(lease)
-                    .exec(&mut db)
-                    .await?;
-                return Ok(());
-            }
-        },
-        None => None,
-    };
-    let Some(prepared) = prepared else {
-        toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
-            .bind(id)
-            .bind(lease)
-            .exec(&mut db)
-            .await?;
-        return Ok(());
-    };
-    let target = target.unwrap();
-    let timer = std::time::Instant::now();
-    let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? else {
-        return Ok(());
+    let mut refresh = job["kind"] == "start";
+    let (prepared, target, timer, deadline) = loop {
+        let target = {
+            let mut tx = db.transaction().await?;
+            apps::query(&mut tx, TARGET, &[id, &lease]).await?.pop()
+        };
+        let prepared = match target.as_ref() {
+            Some(t) => match prepare(&client, job, &t["data"]).await {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    PREPARE_FAILED.fetch_add(1, Relaxed);
+                    record(false, false);
+                    let attempt = job["failures"].as_u64().unwrap_or(0) + 1;
+                    tracing::warn!(
+                        provider = text(job, "provider"),
+                        attempt,
+                        "Push preparation failed"
+                    );
+                    toasty::sql::query("SELECT notify_private.prepare_failed($1,$2)::text")
+                        .bind(id)
+                        .bind(lease)
+                        .exec(&mut db)
+                        .await?;
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        let Some(prepared) = prepared else {
+            toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
+                .bind(id)
+                .bind(lease)
+                .exec(&mut db)
+                .await?;
+            return Ok(());
+        };
+        let target = target.unwrap();
+        let timer = std::time::Instant::now();
+        if let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? {
+            break (prepared, target, timer, deadline);
+        }
+        // A changed caller name invalidates the digest. Re-read authorization
+        // once under the same lease, before any external send has started.
+        if !refresh {
+            return Ok(());
+        }
+        refresh = false;
     };
     let cap = if job["kind"] == "start" {
         super::CALL_INVITE_TTL_SECONDS
     } else {
         300
     };
-    let ttl = super::remaining(&deadline, timer, cap);
+    let ttl = if job["kind"] == "start" && matches!(prepared, Prepared::Apple(..)) {
+        // VoIP uses apns-expiration: 0. Only the live deadline matters.
+        u32::from(voip_live(&deadline, timer.elapsed()))
+    } else {
+        super::remaining(&deadline, timer, cap)
+    };
     let result = prepared.send(&client, job, &target["data"], ttl).await;
     if let Ok(Some(invalid)) = &result {
         toasty::sql::query(
@@ -572,11 +592,26 @@ async fn listen(url: &str) -> anyhow::Result<crate::db::PgNotificationListener> 
 
 // Reserve the last two slots for both ringing and dismissal. Earlier slots
 // keep using FIFO so ordinary notifications progress under sustained call load.
-fn claim_query(active: usize) -> &'static str {
-    if active >= 6 { CLAIM_CALL } else { CLAIM }
+fn claim_query(active: usize, fifo: usize) -> &'static str {
+    if active >= 6 || fifo >= 2 {
+        CLAIM_CALL
+    } else {
+        CLAIM
+    }
 }
 
-pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Receiver<bool>) {
+pub async fn worker_until(db: toasty::Db, url: String, stop: watch::Receiver<bool>) {
+    run_loop(db, url, stop, |_, _| {}).await
+}
+
+async fn run_loop(
+    mut db: toasty::Db,
+    url: String,
+    mut stop: watch::Receiver<bool>,
+    mut on_claim: impl FnMut(usize, &Value),
+) {
+    // Fast cleanups can keep the reserve empty forever. Probe even then.
+    let mut fifo = 0;
     let mut listener = None;
     let mut active = JoinSet::new();
     let poll = Duration::from_secs(2);
@@ -591,11 +626,18 @@ pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Rece
         }
         let lease = uuid::Uuid::new_v4().to_string();
         let guard = stop.clone();
-        let query = claim_query(active.len());
+        let query = claim_query(active.len(), fifo);
+        if query == CLAIM_CALL {
+            fifo = 0;
+        }
         let next =
             tokio::select! {_=stop.changed()=>break,r=claim(query, &mut db,&lease,&guard)=>r};
         match next {
             Ok(Some(row)) => {
+                if query == CLAIM {
+                    fifo += 1;
+                }
+                on_claim(active.len(), &row);
                 let db = db.clone();
                 active.spawn(async move {
                     if process(db, row, lease).await.is_err() {
@@ -605,6 +647,7 @@ pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Rece
                 continue;
             }
             Err(_) => tracing::warn!("Push claim failed"),
+            Ok(None) if query == CLAIM_CALL && active.len() < 6 => continue,
             Ok(None) => {}
         }
         tokio::select! {
@@ -685,8 +728,8 @@ mod tests {
             .exec(&mut admin)
             .await?;
             let (normal, priority) = tokio::try_join!(
-                claim(claim_query(5), &mut db, "fifo", &rx),
-                claim(claim_query(6), &mut peer, "priority", &rx)
+                claim(claim_query(5, 0), &mut db, "fifo", &rx),
+                claim(claim_query(6, 0), &mut peer, "priority", &rx)
             )?;
             assert_ne!(normal.is_some(), priority.is_some());
             assert_eq!(normal.or(priority).unwrap()["job"]["kind"], kind);

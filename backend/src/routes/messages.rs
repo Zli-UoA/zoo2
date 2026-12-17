@@ -1009,6 +1009,8 @@ pub(crate) async fn create_message_impl(
                                 && crate::apps::grants::is_context_limit(&err) =>
                         {
                             let _ = tx.rollback().await;
+                            #[cfg(test)]
+                            drop(bench_connection);
                             let mut retry_db = state.db.clone();
                             if let Some(msg_res) = stored_retry(
                                 &mut retry_db,
@@ -1304,6 +1306,8 @@ pub(crate) async fn create_message_impl(
         Ok(_) => Message::get_by_id(&mut tx, id.as_str()).await?,
         Err(err) if supplied_id.is_some() && AppError::is_unique_violation(&err, None) => {
             let _ = tx.rollback().await;
+            #[cfg(test)]
+            drop(bench_connection);
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
@@ -1406,7 +1410,11 @@ pub(crate) async fn create_message_impl(
         Vec::new()
     };
 
-    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行）の後、
+    let txid = get_current_txid(&mut tx).await?;
+    #[cfg(test)]
+    let enqueue_timer = Instant::now();
+    crate::push::worker::events(&mut tx, &notifications).await?;
+    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行・通知投入）の後、
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効・期限切れなら、投稿・監査・使用回数をまとめて
     // ロールバックする（401・403）。
     if unjoined_checked && let Some(unjoined) = &payload.app_unjoined {
@@ -1418,10 +1426,6 @@ pub(crate) async fn create_message_impl(
         )
         .await?;
     }
-    let txid = get_current_txid(&mut tx).await?;
-    #[cfg(test)]
-    let enqueue_timer = Instant::now();
-    crate::push::worker::events(&mut tx, &notifications).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
     #[cfg(test)]

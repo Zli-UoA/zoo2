@@ -40,6 +40,43 @@ async fn enqueue_api() -> anyhow::Result<()> {
         INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{A}','{CHANNEL}',now()),('{B}','{CHANNEL}',now());
         INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES ('stub','{B}','https://example.invalid',now())"
     )).await?;
+    // Force the race after the initial idempotency read. The unique violation
+    // must release the benchmark connection before stored_retry needs it.
+    {
+        let mut config = Config::from_env();
+        config.dev_auth_enabled = true;
+        config.database_url = url.clone();
+        let db = init_db_with_pool(&url, 1).await?;
+        let app = create_router(AppState::new_for_worker(db, config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/api/messages", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let guard = admin.transaction().await?;
+        let id = uuid::Uuid::new_v4().to_string();
+        guard
+            .execute(
+                "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$2,$3,'retry')",
+                &[&id, &A, &CHANNEL],
+            )
+            .await?;
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()?
+            .post(endpoint)
+            .header("X-Dev-User", A)
+            .json(&json!({"id":id,"channel_id":CHANNEL,"content":"retry"}));
+        let pending = tokio::spawn(async move { request.send().await });
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            while !guard.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))",&[]).await?.get::<_,bool>(0) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Ok::<_,anyhow::Error>(())
+        }).await??;
+        guard.commit().await?;
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), pending).await???;
+        assert_eq!(response.status(), 200);
+        server.abort();
+    }
     let mut groups = Vec::new();
     let mut previous = 0;
     for total in [300_000, 1_000_000] {

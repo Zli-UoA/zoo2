@@ -6193,3 +6193,51 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with ZOO_NOTIFY_MODE=dedicated"]
+async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::Result<()> {
+    assert_eq!(std::env::var("ZOO_NOTIFY_MODE")?, "dedicated");
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, ..) = fixture().await?;
+    let (_, installation, token, channel, command) =
+        unjoined_app(&router, &state, &owner, "Outbox bot").await?;
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &channel).await?;
+    sql(&state,"UPDATE user_channel_notification_settings SET notification_level='all' WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",&[&owner,&channel]).await?;
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    toasty::sql::statement("LOCK notify_jobs IN SHARE MODE")
+        .exec(&mut hold)
+        .await?;
+    let id = Uuid::new_v4().to_string();
+    let body =
+        json!({"id":id,"channel_id":channel,"content":"outbox wait","context":{"event_id":event}});
+    let post =
+        tokio::spawn(
+            async move { req(&router, "POST", "/api/apps/v1/messages", &token, body).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock_waiters(&state, &holder, "%notify_jobs%").await? == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    sql(&state,"UPDATE app_deliveries SET first_delivered_at=first_delivered_at-interval '20 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",&[&installation,&event]).await?;
+    hold.commit().await?;
+    let (status, value) = post.await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(code(&value), "APP_CONTEXT_EXPIRED");
+    assert!(
+        sql(
+            &state,
+            "SELECT '{}'::text FROM messages WHERE id=$1",
+            &[&id]
+        )
+        .await?
+        .is_empty()
+    );
+    Ok(())
+}
