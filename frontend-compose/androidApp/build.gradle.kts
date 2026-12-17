@@ -143,6 +143,7 @@ tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, zapBridge) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
