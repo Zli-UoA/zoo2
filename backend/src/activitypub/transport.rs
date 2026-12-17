@@ -138,6 +138,18 @@ pub async fn request(
 ) -> Result<reqwest::Response, AppError> {
     let url = reqwest::Url::parse(raw_url)
         .map_err(|_| AppError::BadRequest("Invalid federation URL".into()))?;
+    if bridge::enabled() {
+        if method != reqwest::Method::GET || payload.is_some() {
+            return Err(AppError::ServiceUnavailable(
+                "Delivery requires federation worker".into(),
+            ));
+        }
+        return bridge::call(bridge::Command::Get {
+            user: user.map(str::to_owned),
+            url: url.to_string(),
+        })
+        .await;
+    }
     let client = safe_client(&url).await?;
     request_with_client(state, user, method, &url, payload, &client).await
 }
@@ -156,7 +168,7 @@ pub(super) async fn request_with_client(
         .header("Accept", CONTENT_TYPE)
         .header("User-Agent", "Zoo-ActivityPub/1.0");
     if let Some(user) = user {
-        let key = keys(state, user).await?;
+        let key = local_keys(state, user).await?;
         for (k, v) in sign_headers(
             method.as_str(),
             url,

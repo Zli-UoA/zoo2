@@ -467,7 +467,32 @@ pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result
 /// 同じ条件を使い、両者が食い違わないようにする。失効・期限切れでなく、インストールが有効で、App が installed
 /// （停止・削除でない）で、トークンの scope がインストールの scope に含まれ、トークンの利用者（ユーザー代理なら
 /// その利用者、Bot トークンなら Bot の利用者）が停止されていないこと。期限は今の時刻（`clock_timestamp()`）で判定する。
-const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
+const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND i.revision=a.revision AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
+
+#[cfg(test)]
+async fn test_ui_installation(tx: &mut toasty::Transaction<'_>, id: &str) -> anyhow::Result<()> {
+    for statement in [
+        "INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES($1,$1,$1,$1,'installed')",
+        r#"INSERT INTO app_installations(id,app_id,scopes,revision) VALUES($1,$1,'["ui:write"]',1)"#,
+    ] {
+        toasty::sql::statement(statement)
+            .bind(id)
+            .exec(&mut *tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn session_active(
+    tx: &mut toasty::Transaction<'_>,
+    credential: &str,
+    revision: &str,
+) -> Result<bool, AppError> {
+    let sql = format!(
+        "SELECT json_build_object('ok',EXISTS(SELECT 1 {LIVE_CREDENTIAL} AND t.id=$1 AND i.revision::text=$2))::text"
+    );
+    Ok(one(tx, &sql, &[credential, revision]).await?["ok"] == true)
+}
 
 /// [`LIVE_CREDENTIAL`] のうち、App の承認だけが欠けている資格情報（設定の変更で `draft`・`pending` になり、再承認を
 /// 待っている App）。失効・期限切れ・無効化（`disabled` は資格情報を失効させる）・利用者の停止は含めない。
@@ -652,6 +677,7 @@ pub async fn lock_app_installation(
 
 #[derive(Clone, Debug)]
 pub struct Principal {
+    revision: String,
     pub credential_id: String,
     pub installation_id: String,
     pub app_id: String,
@@ -758,7 +784,7 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
+        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'revision',i.revision::text,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
         let Some(v) = rows.first() else {
             // 期限内で、App の再承認だけを待っている資格情報は 403（恒久的な 401 と分ける）。
             let waiting = query(
@@ -774,6 +800,14 @@ impl FromRequestParts<AppState> for Principal {
             });
         };
         let count=one(&mut tx,"INSERT INTO app_rate_limits(installation_id,window_start,requests) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests+1 RETURNING json_build_object('requests',requests)::text",&[v["installation_id"].as_str().unwrap()]).await?;
+        // A concurrent request can hold the rate-limit row across a revocation.
+        let revision = v["revision"].as_str().unwrap();
+        let credential = v["credential_id"].as_str().unwrap();
+        if !session_active(&mut tx, credential, revision).await? {
+            return Err(AppError::Unauthorized(
+                "Invalid or expired app token".into(),
+            ));
+        }
         tx.commit().await?;
         let limit = v["rate_limit"]
             .as_u64()
@@ -782,7 +816,8 @@ impl FromRequestParts<AppState> for Principal {
             return Err(AppError::RateLimited);
         }
         Ok(Self {
-            credential_id: v["credential_id"].as_str().unwrap().into(),
+            credential_id: credential.into(),
+            revision: revision.into(),
             installation_id: v["installation_id"].as_str().unwrap().into(),
             app_id: v["app_id"].as_str().unwrap().into(),
             user_id: v["user_id"].as_str().unwrap().into(),

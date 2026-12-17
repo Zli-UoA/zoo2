@@ -51,7 +51,8 @@ async fn socket(
     let v=one(&mut tx,"SELECT json_build_object('id',i.id)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND i.manifest::jsonb->>'transport'='websocket'",&[&credential]).await?;
     let installation = v["id"].as_str().unwrap().to_owned();
     lock_installation(&mut tx, &installation).await?;
-    one(&mut tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.user_id IS NULL AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb",&[&credential]).await?;
+    let live=one(&mut tx,&format!("SELECT json_build_object('revision',i.revision)::text {LIVE_CREDENTIAL} AND t.id=$1 AND t.user_id IS NULL AND i.manifest::jsonb->>'transport'='websocket'"),&[&credential]).await?;
+    let revision = live["revision"].to_string();
     let count=one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_socket_sessions WHERE installation_id=$1 AND expires_at>now()",&[&installation]).await?;
     if count["count"].as_u64().unwrap_or(0) >= 4 {
         return Err(AppError::RateLimited);
@@ -67,12 +68,12 @@ async fn socket(
     tx.commit().await?;
     Ok(upgrade
         .max_message_size(64 * 1024)
-        .on_upgrade(move |ws| run_socket(s, ws, installation, credential, session)))
+        .on_upgrade(move |ws| run_socket(s, ws, installation, credential, session, revision)))
 }
-pub(crate) async fn active(s: &AppState, credential: &str) -> Result<bool, AppError> {
+async fn active_revision(s: &AppState, credential: &str, revision: &str) -> Result<bool, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)))::text",&[credential]).await?["ok"]==true)
+    session_active(&mut tx, credential, revision).await
 }
 /// WebSocket 向け。リースは 3 秒。
 pub async fn claim(db: &toasty::Db, installation: &str) -> Result<Option<Value>, AppError> {
@@ -151,6 +152,7 @@ async fn claim_filtered(
 pub enum DeliveryTarget<'a> {
     Http(&'a str, &'a str),
     WebSocket(&'a str),
+    Session(&'a str, &'a str),
     Terminal,
 }
 
@@ -203,8 +205,13 @@ async fn can_send_before(
             params.extend([url, signing]);
             "i.manifest::jsonb->>'transport'='http' AND i.manifest::jsonb->>'event_url'=$3 AND i.signing_secret=$4"
         }
-        DeliveryTarget::WebSocket(credential) => {
-            params.push(credential);
+        DeliveryTarget::WebSocket(credential) | DeliveryTarget::Session(credential, _) => {
+            let revision = if let DeliveryTarget::Session(_, revision) = target {
+                revision
+            } else {
+                ""
+            };
+            params.extend([credential, revision]);
             r#"i.manifest::jsonb->>'transport'='websocket' AND i.active AND EXISTS (
                 WITH connected AS MATERIALIZED (
                     SELECT installation_id, user_id, revoked_at, expires_at, scopes
@@ -215,7 +222,8 @@ async fn can_send_before(
                 WHERE t.installation_id=i.id AND t.user_id IS NULL
                 AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
                 AND t.scopes::jsonb <@ i.scopes::jsonb
-                AND a.status='installed' AND a.deleted_at IS NULL AND NOT u.is_deactivated)"#
+                AND a.status='installed' AND a.deleted_at IS NULL AND NOT u.is_deactivated
+                AND a.revision=i.revision AND ($4='' OR i.revision::text=$4))"#
         }
         DeliveryTarget::Terminal => {
             r#"i.manifest::jsonb->>'transport'='websocket'
@@ -257,9 +265,10 @@ async fn run_socket(
     installation: String,
     credential: String,
     session: String,
+    revision: String,
 ) {
     let _ws_guard = crate::metrics::WsConnectionGuard::enter("app_delivery");
-    run_socket_inner(&s, &mut ws, &installation, &credential, &session).await;
+    run_socket_inner(&s, &mut ws, &installation, &credential, &session, &revision).await;
     let mut db = s.db.clone();
     if let Ok(mut tx) = db.transaction().await {
         let _ = toasty::sql::statement("DELETE FROM app_socket_sessions WHERE id=$1")
@@ -275,6 +284,7 @@ async fn run_socket_inner(
     installation: &str,
     credential: &str,
     session: &str,
+    revision: &str,
 ) {
     if ws
         .send(Message::Text(
@@ -295,18 +305,18 @@ async fn run_socket_inner(
     'socket: loop {
         tokio::select! {
         _=ticks.tick()=>{
-         if !active(s,credential).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
+         if !active_revision(s,credential,revision).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
          if !renew_socket(s,session).await.unwrap_or(false){break;}
          if !subscriptions.is_empty() && last_presence.elapsed()>=Duration::from_secs(5) {
           last_presence=std::time::Instant::now();
-          match presence_snapshot(s,credential,&subscriptions).await {
+          match presence_snapshot(s,credential,revision,&subscriptions).await {
            Ok(snapshot)=>{if snapshot!=previous_presence {previous_presence=snapshot.clone();if ws.send(Message::Text(json!({"type":"presence_snapshot","users":snapshot}).to_string().into())).await.is_err(){break;}}},Err(_)=>break
           }
          }
          for _ in 0..16 {match claim(&s.db,installation).await{
           Ok(Some(event))=>{
-           if !can_send(&s.db,&event,DeliveryTarget::WebSocket(credential)).await.unwrap_or(false){
-            if !active(s,credential).await.unwrap_or(false){
+           if !can_send(&s.db,&event,DeliveryTarget::Session(credential,revision)).await.unwrap_or(false){
+            if !active_revision(s,credential,revision).await.unwrap_or(false){
              terminal_socket(s,ws,installation,Some(event)).await;
              break 'socket;
             }
@@ -318,12 +328,12 @@ async fn run_socket_inner(
         },
         frame=ws.recv()=>{if !frames.allow(){break;}match frame{
          Some(Ok(Message::Text(text)))=>{
-          if !active(s,credential).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
+          if !active_revision(s,credential,revision).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
           if let Ok(v)=serde_json::from_str::<Value>(&text)
            && matches!(v["type"].as_str(),Some("presence_query"|"presence_sub")) {
             if !presence_allowed(s,installation).await.unwrap_or(false){if ws.send(Message::Text(json!({"type":"error","error":"presence_rate_limited"}).to_string().into())).await.is_err(){break;}continue;}
             let users=v["users"].as_array().filter(|ids|ids.len()<=500).and_then(|ids|ids.iter().map(|id|id.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>());
-            let result=match users.as_ref(){Some(ids)=>presence_snapshot(s,credential,ids).await,None=>Err(AppError::BadRequest("users must contain at most 500 user IDs".into()))};
+            let result=match users.as_ref(){Some(ids)=>presence_snapshot(s,credential,revision,ids).await,None=>Err(AppError::BadRequest("users must contain at most 500 user IDs".into()))};
             match result {Ok(snapshot)=>{if v["type"]=="presence_sub"{subscriptions=users.unwrap();previous_presence=snapshot.clone();}
             if ws.send(Message::Text(json!({"type":"presence_snapshot","request_id":v["id"],"users":snapshot}).to_string().into())).await.is_err(){break;}},Err(_)=>{if ws.send(Message::Text(json!({"type":"error","request_id":v["id"],"error":"Presence request denied or invalid"}).to_string().into())).await.is_err(){break;}}}
             continue;
@@ -346,11 +356,12 @@ async fn run_socket_inner(
 async fn presence_snapshot(
     s: &AppState,
     credential: &str,
+    revision: &str,
     users: &[String],
 ) -> Result<Value, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let identity=one(&mut tx,"SELECT json_build_object('id',COALESCE(t.user_id,a.bot_user_id))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb ? 'users:read' AND i.scopes::jsonb ? 'users:read'",&[credential]).await?;
+    let identity=one(&mut tx,&format!("SELECT json_build_object('id',COALESCE(t.user_id,a.bot_user_id))::text {LIVE_CREDENTIAL} AND t.id=$1 AND i.revision::text=$2 AND t.scopes::jsonb ? 'users:read' AND i.scopes::jsonb ? 'users:read'"),&[credential,revision]).await?;
     let rows=query(&mut tx,"SELECT json_build_object('user_id',u.id,'presence',CASE WHEN u.is_deactivated THEN 'away' ELSE COALESCE(e.presence,'away') END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE $1::jsonb ? u.id AND (u.id=$2 OR NOT EXISTS(SELECT 1 FROM users WHERE id=$2 AND is_guest) OR EXISTS(SELECT 1 FROM channel_user me JOIN channel_user other ON other.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.user_id=$2 AND other.user_id=u.id AND c.deleted_at IS NULL)) ORDER BY u.id",&[&json!(users).to_string(),identity["id"].as_str().unwrap()]).await?;
     Ok(json!(rows))
 }

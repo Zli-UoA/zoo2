@@ -823,6 +823,7 @@ mod tests {
     fn principal(delegated: bool, scopes: &[&str]) -> Principal {
         Principal {
             credential_id: "c".into(),
+            revision: "1".into(),
             installation_id: "i".into(),
             app_id: "a".into(),
             user_id: if delegated { "u" } else { "b" }.into(),

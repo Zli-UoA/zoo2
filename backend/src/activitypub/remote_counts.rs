@@ -16,8 +16,8 @@ const CACHE_LIMIT: usize = 2048;
 const RESPONSE_LIMIT: usize = 256 * 1024;
 static REQUESTS: Semaphore = Semaphore::const_new(12);
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Counts {
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Counts {
     reposts: Option<u64>,
     likes: Option<u64>,
     reactions: BTreeMap<String, u64>,
@@ -185,7 +185,16 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
 }
 
 async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Option<Option<Counts>> {
-    let mut counts = fetch(id, author).await?;
+    let mut counts = if super::bridge::enabled() {
+        super::bridge::json(super::bridge::Command::Counts {
+            id: id.to_owned(),
+            author: author.to_owned(),
+        })
+        .await
+        .ok()?
+    } else {
+        fetch(id, author).await?
+    };
     let images: Vec<_> = counts
         .iter()
         .flat_map(|counts| &counts.reaction_emojis)
@@ -223,7 +232,7 @@ async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Opti
 }
 
 // Outer None is a failed observation. Inner None confirms the origin no longer lists the post publicly.
-async fn fetch(id: &str, author: &str) -> Option<Option<Counts>> {
+pub(super) async fn fetch(id: &str, author: &str) -> Option<Option<Counts>> {
     let url = reqwest::Url::parse(id).ok()?;
     let client = transport::safe_client(&url).await.ok()?;
     if let Some(note_id) = misskey_note_id(&url) {

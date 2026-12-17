@@ -170,7 +170,7 @@ test('push, manual, deletions and missing diff always run all suites', () => {
   }
 });
 
-test('full Rust partitions cover every current test once and retain ignored ActivityPub checks', () => {
+test('full Rust partitions cover every current test once and retain ignored ActivityPub and ZAP checks', () => {
   const files = readdirSync(new URL('../../backend/tests/', import.meta.url));
   for (const name of [...slackTests, ...Object.values(routeTestTargets).flat()]) {
     assert.ok(files.includes(`${name}.rs`), name);
@@ -179,7 +179,7 @@ test('full Rust partitions cover every current test once and retain ignored Acti
   const targets = commands.flatMap(c => c[0].filter((_, i) => i > 0 && i % 2 === 0));
   assert.deepEqual(targets.sort(), files.filter(f => f.endsWith('.rs')).map(f => f.slice(0, -3)).sort());
   assert.deepEqual(commands[0][1], ['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
-  assert.equal(commands[1].length, 1);
+  assert.deepEqual(commands[1][1], ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
 });
 
 test('empty selected Rust partitions never invoke a bare cargo test, invalid targets fail', () => {
