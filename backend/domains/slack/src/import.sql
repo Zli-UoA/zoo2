@@ -124,15 +124,16 @@ CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,t
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,
   name,mimetype,size,url_private_download,in_content,slack_channel_id)
-SELECT $1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::bigint,$10,$11::boolean,$12
+SELECT $1,$2,NULLIF($3,''),$4,$5,m.user_id,$7,$8,$9::bigint,$10,$11::boolean,$12
 FROM messages m
 JOIN slack_channels sc ON sc.team_id=m.import_team_id AND sc.slack_channel_id=m.import_channel_id AND sc.channel_id=m.channel_id
-WHERE m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+-- 旧呼び出しの投稿者引数は型だけ維持し、帰属は投稿のロック下で決定する。
+WHERE $6::text IS NOT NULL AND m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
   AND m.import_team_id=$1 AND m.import_channel_id=$12
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
 FOR SHARE OF m,sc
 ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
-  SET job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),slack_channel_id=EXCLUDED.slack_channel_id,
+  SET uploader_id=EXCLUDED.uploader_id,job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),slack_channel_id=EXCLUDED.slack_channel_id,
     -- 本文の補完行は、取得後に同じ名前で取り除く。取得条件は一組で更新する。
     in_content=CASE WHEN slack_files.slack_channel_id IS NULL THEN EXCLUDED.in_content ELSE slack_files.in_content END,
     name=CASE WHEN slack_files.slack_channel_id IS NULL OR EXCLUDED.in_content OR ($13::boolean AND NOT slack_files.in_content AND EXCLUDED.name<>EXCLUDED.slack_file_id)
@@ -160,4 +161,19 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
                 OR (a.action='create' AND c.slack_import_kind='created'
                   AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$1||':'||$12,'UTF8')),'hex'),1,32)::uuid::text))
             FOR SHARE OF a,c)))))
+$command$;
+
+-- Core が本人へ移した投稿の待機行だけを、現在の連携を固定して移す。
+CREATE OR REPLACE FUNCTION slack_private.move_queued_files(text,text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+-- 投稿者の偏りが大きいと汎用計画の等値条件が全件走査になる。上下限を同じ ID にして索引の範囲を固定する。
+UPDATE slack_files f SET uploader_id=$2
+WHERE f.uploader_id BETWEEN $1 AND $1 AND f.team_id=(
+  SELECT l.team_id FROM slack_user_links l
+  JOIN users dest ON dest.id=l.user_id AND NOT dest.is_deactivated
+  JOIN users src ON src.id=$1 AND src.guest_kind='deactivated'
+  WHERE l.user_id=$2
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
+  FOR SHARE OF l)
+  AND EXISTS(SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.user_id=$2 FOR UPDATE)
 $command$;

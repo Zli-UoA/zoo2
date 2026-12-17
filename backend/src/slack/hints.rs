@@ -718,7 +718,7 @@ pub(super) async fn edit(
         }
         return Ok(());
     }
-    let rendered = render_message(tx, ctx, message).await?;
+    let rendered = render_message(tx, ctx, message, id).await?;
     // 書式の変換を入れる前に取り込んだ本文は、記号が変換されないまま保存されている。`edited` のない投稿 (bot) は、
     // 本文の違いが書式の変換だけなら書き換えない (内容は同じなのに、「編集済み」の印が付くため)
     let formatting_only = edited.is_none()
@@ -763,7 +763,7 @@ pub(super) async fn edit(
             .await?
             .is_empty()
             {
-                return super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await;
+                return super::worker::refresh_names(tx, ctx, id, &rendered.filled).await;
             }
         } else if forwards_missing_backfill {
             let version = edited.unwrap_or(&message.ts);
@@ -783,7 +783,7 @@ pub(super) async fn edit(
             .await?
             .is_empty()
             {
-                return super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await;
+                return super::worker::refresh_names(tx, ctx, id, &rendered.filled).await;
             }
             // 同版の引用だけを補う場合、現在の本文に対応する補完印を維持する。
             if !query(
@@ -821,7 +821,7 @@ pub(super) async fn edit(
     if updated.is_empty() {
         return Ok(());
     }
-    super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await
+    super::worker::refresh_names(tx, ctx, id, &rendered.filled).await
 }
 
 #[cfg(test)]

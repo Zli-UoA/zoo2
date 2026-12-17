@@ -338,6 +338,17 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             &[&message],
         )
         .await?;
+        // 旧待機行の投稿者が実際の投稿者と異なる状態で取得を始める。
+        let unrelated = uuid::Uuid::new_v4().to_string();
+        if !encrypt && !deleted && !remapped {
+            sql(&f.state,"INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Unrelated') RETURNING '{}'::text",&[&unrelated,&format!("old_{}",uuid::Uuid::new_v4().simple())]).await?;
+            sql(
+                &f.state,
+                "UPDATE slack_files SET uploader_id=$2 WHERE message_id=$1 RETURNING '{}'::text",
+                &[&message, &unrelated],
+            )
+            .await?;
+        }
         let attachment = backend::slack::attachment_id(&f.team, &format!("F1:{message}"));
         let key = format!("attachments/{}/{attachment}", f.channel);
         let object = format!("/{}/{key}", f.state.config.s3.bucket);
@@ -437,6 +448,36 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
                 .len(),
                 1
             );
+        } else if !encrypt && !deleted && !remapped {
+            assert!(result?);
+            assert_eq!(f.file("F1").await["attachment"], attachment);
+            let app = create_router(f.state.clone());
+            for (user, expected) in [(&f.user, true), (&unrelated, false)] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!(
+                                "/api/search?type=files&q=F1.txt&user_id={user}&channel_id={}",
+                                f.channel
+                            ))
+                            .header("X-Dev-User", &f.user)
+                            .body(Body::empty())?,
+                    )
+                    .await?;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body: Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+                assert_eq!(
+                    body["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["id"] == attachment && row["user_id"] == *user),
+                    expected,
+                    "{body}"
+                );
+            }
         } else if !cleanup {
             assert!(result?);
             assert_eq!(f.file("F1").await["attachment"], attachment);

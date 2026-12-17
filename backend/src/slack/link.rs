@@ -628,7 +628,7 @@ pub async fn move_content(
     }
     statements.extend([
         crate::core_import::move_files(),
-        "UPDATE slack_files SET uploader_id=$2 WHERE uploader_id=$1",
+        super::move_queued_files(crate::core_import::restricted()),
         crate::core_import::move_posts(),
         // Home の返信は、返信先の作者を reply_user_id に持つ (本人の Home に他人の返信を出すため)
         crate::core_import::move_replies(),

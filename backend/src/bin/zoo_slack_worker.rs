@@ -85,6 +85,8 @@ async fn main() -> anyhow::Result<()> {
                AND NOT has_column_privilege('slack_private.exports','status','UPDATE')
                AND NOT has_any_column_privilege('slack_files','INSERT')
                AND NOT has_column_privilege('slack_files','slack_channel_id','UPDATE')
+               AND NOT has_column_privilege('slack_files','uploader_id','UPDATE')
+               AND to_regprocedure('slack_private.move_queued_files(text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.upload_verified(text)') IS NULL

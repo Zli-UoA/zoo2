@@ -1,10 +1,11 @@
 CREATE OR REPLACE FUNCTION slack_private.attach(text,text,text,text,text,text,text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,created_at,is_sensitive)
-  SELECT $1,m.id,COALESCE(sf.uploader_id,$3),$4,$5,$6::bigint,$7,$8,m.created_at,c.is_nsfw
+  SELECT $1,m.id,m.user_id,$4,$5,$6::bigint,$7,$8,m.created_at,c.is_nsfw
   FROM messages m JOIN channels c ON c.id=m.channel_id
   JOIN slack_files sf ON sf.team_id=$9 AND sf.slack_file_id=$10 AND sf.message_id=m.id AND sf.channel_id=c.id
-  WHERE m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted AND m.deleted_at IS NULL AND c.deleted_at IS NULL
+  -- 取得中に本人連携が完了しても、古い待機行や呼び出し側の投稿者を使わない。
+  WHERE $3::text IS NOT NULL AND m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted AND m.deleted_at IS NULL AND c.deleted_at IS NULL
     AND (m.import_version IS NOT NULL OR false /* embedded */)
     AND m.import_team_id=sf.team_id AND m.import_channel_id=sf.slack_channel_id AND m.channel_id=sf.channel_id
     AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=sf.team_id AND sc.slack_channel_id=sf.slack_channel_id
@@ -15,16 +16,20 @@ INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size
     AND $1=substr(encode(sha256(convert_to('slack-file:'||$9||':'||$10||':'||$2,'UTF8')),'hex'),1,32)::uuid::text
     AND $8='attachments/'||$4||'/'||$1
   FOR UPDATE OF m,sf
-  ON CONFLICT (id) DO UPDATE SET id=EXCLUDED.id WHERE attachments.message_id=EXCLUDED.message_id
+  ON CONFLICT (id) DO UPDATE SET uploader_id=EXCLUDED.uploader_id WHERE attachments.message_id=EXCLUDED.message_id AND attachments.storage_key=EXCLUDED.storage_key
   RETURNING json_build_object('ok',true)::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_files(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
+-- 投稿者の偏りが大きいと汎用計画の等値条件が全件走査になる。上下限を同じ ID にして索引の範囲を固定する。
+UPDATE attachments a SET uploader_id=$2
+WHERE a.uploader_id BETWEEN $1 AND $1
+  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
     JOIN users dest ON dest.id=l.user_id
     WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
-    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text FOR SHARE OF l)
+  AND EXISTS(SELECT FROM messages m WHERE m.id=a.message_id AND m.channel_id=a.channel_id AND m.user_id=$2 FOR UPDATE)
 $command$;
 
 -- 取得待ちの行から回収対象を選ぶ。投稿本文や版の値は返さない。

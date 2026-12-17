@@ -20,12 +20,23 @@ INSERT INTO messages(id,channel_id,user_id,content,created_at) VALUES
  ('ordinary','test','stopped','ordinary',to_timestamp(1704070020)),('owned','test','ccdbce9c-6020-be7d-0adf-2d9d980719af','owned',now());
 INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
  SELECT id,id,user_id,channel_id,'notes',4,'text/plain','test/'||id FROM messages WHERE id IN ('ordinary','owned');
+INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype)
+ SELECT 'T',id,id,channel_id,user_id,'notes','text/plain' FROM messages WHERE id IN ('ordinary','owned');
 SET LOCAL ROLE zoo_slack_worker;
 SET LOCAL zoo.suppress_app_events='on';
 SET LOCAL zoo.slack_import='on';
 DO $$
 DECLARE relation text;
 BEGIN
+  IF has_column_privilege('slack_files','uploader_id','UPDATE') THEN RAISE EXCEPTION 'Direct uploader grant'; END IF;
+  BEGIN
+    UPDATE slack_files SET uploader_id='normal' WHERE slack_file_id='owned';
+    RAISE EXCEPTION 'Direct uploader change';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM slack_private.move_queued_files('stopped','linked');
+  PERFORM slack_private.move_queued_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal');
+  PERFORM slack_private.move_queued_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+  IF EXISTS(SELECT FROM slack_files WHERE uploader_id IN ('linked','normal')) THEN RAISE EXCEPTION 'Premature move'; END IF;
   FOREACH relation IN ARRAY ARRAY['messages','channels','channel_user','users','attachments','user_role','slack_user_links','slack_import_approvals']
   LOOP
     IF has_any_column_privilege(relation,'INSERT,UPDATE') OR has_table_privilege(relation,'DELETE,TRUNCATE') THEN
@@ -96,20 +107,26 @@ BEGIN
     PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','','1704070000','T','C');
     PERFORM slack_private.remove_message('zoo','test','T','C');
     PERFORM slack_private.edit_message('zoo','echo','','1704070001','','1704070000','T','C');
-    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','4','','false','C','false');
+    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','normal','notes','text/plain','4','','false','C','false');
     UPDATE slack_files SET lease_token='active',lease_until=now()+interval '1 minute' WHERE team_id='T' AND slack_file_id='F';
     PERFORM slack_private.enqueue_file('T','F','retry','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','changed','text/plain','10','changed','false','C','true');
     IF to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
-      OR NOT EXISTS(SELECT FROM slack_files WHERE team_id='T' AND slack_file_id='F' AND lease_token='active' AND name='notes') THEN
+      OR NOT EXISTS(SELECT FROM slack_files WHERE team_id='T' AND slack_file_id='F' AND lease_token='active' AND name='notes' AND uploader_id='probe') THEN
       RAISE EXCEPTION 'Old command or overwritten lease';
     END IF;
-    IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
+    IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
       RAISE EXCEPTION 'Lease mismatch';
     END IF;
-    PERFORM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','');
+    PERFORM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','');
   END LOOP;
   IF NOT EXISTS(SELECT FROM slack_private.lookup_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','','T','C')) THEN RAISE EXCEPTION 'Missing import'; END IF;
 END $$;
+RESET ROLE;
+-- 旧待機行の誤った帰属も確定時に信用しない。
+UPDATE slack_files SET uploader_id='normal' WHERE slack_file_id='F';
+UPDATE attachments SET uploader_id='normal' WHERE id='820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','');
 RESET ROLE;
 UPDATE users SET guest_kind='multi' WHERE id='linked';
 SET LOCAL ROLE zoo_slack_worker;
@@ -118,13 +135,20 @@ DO $$ BEGIN IF EXISTS(SELECT FROM channel_user WHERE user_id='linked') THEN RAIS
 RESET ROLE;
 UPDATE users SET guest_kind='none' WHERE id='linked';
 SET LOCAL ROLE zoo_slack_worker;
-SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked'),slack_private.move_messages('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.transfer_members('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.move_messages('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.move_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.move_queued_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
+SELECT slack_private.move_queued_files('ccdbce9c-6020-be7d-0adf-2d9d980719af','linked');
 RESET ROLE;
 DO $$ BEGIN
   IF NOT EXISTS(SELECT FROM channels WHERE id='test' AND slack_import_kind='existing' AND created_user_id='probe')
     OR NOT EXISTS(SELECT FROM messages WHERE id='ordinary' AND content='ordinary' AND deleted_at IS NULL AND user_id='stopped')
     OR NOT EXISTS(SELECT FROM messages WHERE id='owned' AND user_id='linked')
     OR NOT EXISTS(SELECT FROM attachments WHERE id='ordinary' AND uploader_id='stopped')
+    OR NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='owned' AND uploader_id='linked')
+    OR NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='ordinary' AND uploader_id='stopped')
+    OR NOT EXISTS(SELECT FROM attachments WHERE id='820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8' AND uploader_id='probe')
     OR NOT EXISTS(SELECT FROM attachments WHERE id='owned' AND uploader_id='linked')
     OR (SELECT count(*) FROM channel_user WHERE user_id IN ('linked','probe'))<>2
     OR NOT EXISTS(SELECT FROM messages WHERE id='zoo' AND deleted_at IS NULL AND content='original')
@@ -136,7 +160,7 @@ END $$;
 SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.remove_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','T','C');
 DO $$ BEGIN
- IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','')) THEN
+ IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','')) THEN
     RAISE EXCEPTION 'Attached to deleted message';
  END IF;
 END $$;

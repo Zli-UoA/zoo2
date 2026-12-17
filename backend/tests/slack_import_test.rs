@@ -7223,5 +7223,70 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             assert_eq!(row["attached"], fetch);
         }
     }
+    // 取得後にトークンを外す。空本文・未取得との混在・本人の同名本文を新版と再送で確認する。
+    config.slack.import_bot_token = None;
+    let worker = AppState::new(worker_db, config);
+    for version in [5, 6, 6, 5] {
+        let file = |id: &str, name: &str| {
+            json!({"id":id,"name":name,"mimetype":"text/plain",
+            "url_private_download":format!("{}/files/report.pdf",files.uri())})
+        };
+        let edit = |n, text: &str, files: Vec<Value>| {
+            json!({"ts":format!("1704070000.00000{n}"),
+            "user":"U1","text":text,"edited":{"ts":format!("170407000{version}.000001")},"files":files})
+        };
+        let mut mixed = vec![file("F2", "report.pdf"), file("WAIT", "waiting.pdf")];
+        if version == 6 {
+            mixed.reverse();
+        }
+        let zip = build_zip(&[
+            (
+                "users.json".into(),
+                json!([{"id":"U1","team_id":team,"name":"alice"}]),
+            ),
+            (
+                "channels.json".into(),
+                json!([{"id":"C1","name":name,"members":["U1"]}]),
+            ),
+            (
+                format!("{name}/2024-01-01.json"),
+                json!([
+                    edit(1, "", vec![file("F1", "report.pdf")]),
+                    edit(2, "", mixed),
+                    edit(7, "report.pdf", vec![file("F7", "report.pdf")])
+                ]),
+            ),
+        ]);
+        let export = upload(&worker, &app, &admin, &zip).await?;
+        let target = &export["analysis"]["channels"][0]["existing_channel"]["id"];
+        let (status, run) = start(
+            &app,
+            &admin,
+            export["id"].as_str().unwrap(),
+            json!([{"slack_channel_id":"C1","action":"existing","channel_id":target}]),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        drive(
+            &worker,
+            &app,
+            &admin,
+            run["id"].as_str().unwrap(),
+            "completed",
+        )
+        .await?;
+        let rows=sql(&api,"SELECT json_build_object('text',m.content,'mark',f.in_content,'status',f.status)::text
+            FROM slack_files f JOIN messages m ON m.id=f.message_id
+            WHERE f.team_id=$1 AND f.slack_file_id IN ('F1','F2','F7','WAIT') ORDER BY f.slack_file_id",&[&team]).await?;
+        assert_eq!(rows.len(), 4);
+        for (i, text) in ["", "waiting.pdf", "report.pdf", "waiting.pdf"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(rows[i]["text"], *text, "{rows:?}");
+            assert_eq!(rows[i]["mark"], i == 3);
+            assert_eq!(rows[i]["status"], if i == 3 { "pending" } else { "done" });
+        }
+    }
     Ok(())
 }

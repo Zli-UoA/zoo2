@@ -67,7 +67,8 @@ GRANT SELECT,UPDATE(lease_until,lease_token,attempts,handoffs,available_at,updat
 REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;
 GRANT SELECT,UPDATE(last_ts,updated_at) ON slack_channels TO zoo_slack_worker;
 REVOKE INSERT,UPDATE ON slack_files FROM zoo_slack_worker;
-GRANT SELECT,UPDATE(uploader_id,status,attempts,error,lease_until,lease_token,updated_at,
+REVOKE UPDATE(uploader_id) ON slack_files FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(status,attempts,error,lease_until,lease_token,updated_at,
   in_content,attachment_id,upload_key,cleanup_started) ON slack_files TO zoo_slack_worker;
 GRANT SELECT,INSERT,UPDATE ON slack_users,slack_channel_syncs TO zoo_slack_worker;
 GRANT SELECT,INSERT ON slack_forward_targets TO zoo_slack_worker;
