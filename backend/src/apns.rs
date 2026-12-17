@@ -212,16 +212,12 @@ pub(crate) fn dispatch(db: toasty::Db, notifications: Vec<Notification>) {
     });
 }
 
-fn client() -> anyhow::Result<reqwest::Client> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client.clone());
-    }
-    let client = crate::push::push_client()?;
-    Ok(CLIENT.get_or_init(|| client).clone())
-}
+use crate::push::push_client as client;
 
-async fn deliver_batch(mut db: toasty::Db, notifications: &[Notification]) -> anyhow::Result<()> {
+pub(crate) async fn deliver_batch(
+    mut db: toasty::Db,
+    notifications: &[Notification],
+) -> anyhow::Result<()> {
     let configs = delivery_configs()?;
     if configs.is_empty() {
         return Ok(());
@@ -317,6 +313,9 @@ async fn authorized_payload(
            AND ($4::text IS NULL OR (c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
+           AND CASE WHEN $6 IN ('mention','missed_call') THEN true
+                    WHEN $6='channel_message' THEN EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='all')
+                    ELSE NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute') END
            AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
            AND (m.id IS NOT NULL OR ($5::text IS NULL AND $6='missed_call'))))",
     )
@@ -470,6 +469,79 @@ fn test_payload(user: &str, test_id: &str, revocation_hash: &str) -> Value {
     )
 }
 
+/// Prepare signing and encrypted content before the per-device send fence.
+pub(crate) async fn queued_request(
+    client: &reqwest::Client,
+    job: &Value,
+    data: &Value,
+    notification: Option<(&Notification, &NotificationPreview)>,
+) -> anyhow::Result<(reqwest::RequestBuilder, Value)> {
+    let environment = job["provider"].as_str().unwrap_or_default();
+    let config =
+        ApnsConfig::from_env(environment)?.ok_or_else(|| anyhow::anyhow!("APNs disabled"))?;
+    let auth = config.authorization().await?;
+    let token = data["token"].as_str().unwrap_or_default();
+    let id = job["id"].as_str().unwrap_or_default();
+    if job["kind"] == "start" {
+        let request = calls::call_request(client, environment, token, &auth)?;
+        let caller: String = data["actor"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect();
+        return Ok((
+            request,
+            json!({"type":"call_invite","invite_id":id,"channel_id":data["channel_id"],
+            "user_id":data["user"],"inviter_id":data["actor_id"],"caller_name":caller,
+            "expires_at":data["expires_at"],"aps":{"content-available":1}}),
+        ));
+    }
+    let hash = data["hash"].as_str().unwrap_or_default();
+    let body = if let Some((n, preview)) = notification {
+        let body = payload(n, preview, hash);
+        if data["encrypted"].is_null() {
+            body
+        } else {
+            preview::attach_e2ee(body, &n.user_id, data["encrypted"].clone())
+        }
+    } else {
+        anyhow::ensure!(job["kind"] == "test");
+        test_payload(data["user"].as_str().unwrap_or_default(), id, hash)
+    };
+    let request = client
+        .post(endpoint(environment, token)?)
+        .version(reqwest::Version::HTTP_2)
+        .bearer_auth(auth)
+        .header("apns-topic", "works.zli.zoo")
+        .header("apns-push-type", "alert")
+        .header("apns-priority", "10")
+        .header("apns-collapse-id", id);
+    let request = alert_expiration(request, data)?;
+    Ok((request, body))
+}
+fn alert_expiration(
+    request: reqwest::RequestBuilder,
+    data: &Value,
+) -> anyhow::Result<reqwest::RequestBuilder> {
+    let deadline = match data["expires"].as_f64() {
+        Some(deadline) => deadline as u64,
+        None => SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 300,
+    };
+    Ok(request.header("apns-expiration", deadline.to_string()))
+}
+
+pub(crate) async fn send_queued(
+    request: reqwest::RequestBuilder,
+    body: Value,
+) -> anyhow::Result<Option<String>> {
+    match send_if_allowed(request, async { Ok(Some(body)) }).await? {
+        DeliveryOutcome::Accepted => Ok(None),
+        DeliveryOutcome::Invalid(at) => Ok(Some(at.to_string())),
+        DeliveryOutcome::Skipped => anyhow::bail!("missing APNs payload"),
+    }
+}
+
 enum DeliveryOutcome {
     Skipped,
     Accepted,
@@ -488,6 +560,17 @@ impl ApnsConfig {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(anyhow::Error::from)?;
+        let expiry = match event {
+            PushEvent::Channel(n) => {
+                n.created_at
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .map_err(anyhow::Error::from)?
+                    .timestamp()
+                    .as_second()
+                    + 300
+            }
+            PushEvent::Test(_) => now.as_secs() as i64 + 300,
+        };
         let request = client
             .post(url)
             .version(reqwest::Version::HTTP_2)
@@ -495,9 +578,13 @@ impl ApnsConfig {
             .header("apns-topic", "works.zli.zoo")
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-expiration", (now.as_secs() + 300).to_string())
+            .header("apns-expiration", expiry.to_string())
             .header("apns-collapse-id", event.id());
-        send_if_allowed(request, authorized_payload(db, sub, event)).await
+        send_if_allowed(request, async {
+            let body = authorized_payload(db, sub, event).await?;
+            Ok(body.filter(|_| expiry > jiff::Timestamp::now().as_second()))
+        })
+        .await
     }
 }
 
@@ -508,14 +595,22 @@ async fn send_if_allowed(
     let Some(body) = authorized.await? else {
         return Ok(DeliveryOutcome::Skipped);
     };
-    let response = request
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| AppError::BadGateway("Appleに接続できませんでした".into()))?;
-    delivery_response(response)
-        .await
-        .map_err(|_| AppError::BadGateway("Appleが通知を受理しませんでした".into()))
+    let result = async {
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| AppError::BadGateway("Appleに接続できませんでした".into()))?;
+        delivery_response(response)
+            .await
+            .map_err(|_| AppError::BadGateway("Appleが通知を受理しませんでした".into()))
+    }
+    .await;
+    crate::push::worker::record(
+        matches!(result, Ok(DeliveryOutcome::Accepted)),
+        matches!(result, Ok(DeliveryOutcome::Invalid(_))),
+    );
+    result
 }
 
 async fn delivery_response(response: reqwest::Response) -> anyhow::Result<DeliveryOutcome> {
@@ -548,6 +643,24 @@ fn invalidation_time(body: &Value) -> anyhow::Result<jiff::civil::DateTime> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn queued_alert_keeps_absolute_deadline() -> anyhow::Result<()> {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::header};
+        let server = MockServer::start().await;
+        Mock::given(header("apns-expiration", "1950000017"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()?
+            .post(server.uri());
+        let request = super::alert_expiration(request, &json!({"expires":1950000017.9}))?;
+        assert!(super::send_queued(request, json!({})).await?.is_none());
+        Ok(())
+    }
+
     use super::*;
 
     async fn can_deliver(
@@ -620,6 +733,16 @@ mod tests {
         .exec(&mut tx)
         .await?;
         assert!(can_deliver(&mut tx, &sub, Some(&notification)).await?);
+        toasty::sql::statement("INSERT INTO user_channel_notification_settings(user_id,channel_id,notification_level) VALUES($1,$2,'mute') ON CONFLICT(user_id,channel_id) DO UPDATE SET notification_level='mute'")
+            .bind(user.as_str()).bind(channel.as_str()).exec(&mut tx).await?;
+        assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
+        toasty::sql::statement(
+            "DELETE FROM user_channel_notification_settings WHERE user_id=$1 AND channel_id=$2",
+        )
+        .bind(user.as_str())
+        .bind(channel.as_str())
+        .exec(&mut tx)
+        .await?;
         let other_device = ApnsSubscription::create()
             .id(digest(&channel))
             .user_id(user.as_str())

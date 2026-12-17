@@ -1,5 +1,5 @@
 use crate::{
-    apns::{ApnsConfig, digest, lock_registration, validate_registration},
+    apns::{digest, lock_registration, validate_registration},
     auth::AuthUser,
     error::AppError,
     models::ApnsSubscription,
@@ -24,8 +24,8 @@ pub fn router() -> Router<AppState> {
 async fn config(_actor: AuthUser) -> Result<Json<Value>, AppError> {
     Ok(Json(json!({
         "voip": true,
-        "sandbox": ApnsConfig::from_env("sandbox").map_err(AppError::Internal)?.is_some(),
-        "production": ApnsConfig::from_env("production").map_err(AppError::Internal)?.is_some(),
+        "sandbox": crate::push::worker::apns_enabled("sandbox").map_err(AppError::Internal)?,
+        "production": crate::push::worker::apns_enabled("production").map_err(AppError::Internal)?,
     })))
 }
 
@@ -49,10 +49,7 @@ async fn subscribe(
         &body.environment,
         &body.revocation_secret,
     )?;
-    if ApnsConfig::from_env(&body.environment)
-        .map_err(AppError::Internal)?
-        .is_none()
-    {
+    if !crate::push::worker::apns_enabled(&body.environment).map_err(AppError::Internal)? {
         return Err(AppError::BadRequest(
             "iPhoneへの通知が設定されていません".into(),
         ));
@@ -181,8 +178,12 @@ async fn test_device(
         ));
     }
     let mut db = state.db.clone();
-    let device = reserve_test(&mut db, &actor.id, &request.device).await?;
-    crate::apns::test_device(&mut db, &device, &request.test_id).await?;
+    let (device, key) = reserve_test(&mut db, &actor.id, &request.device, &request.test_id).await?;
+    if let Some(key) = key {
+        crate::push::worker::wait_test(&mut db, key).await?;
+    } else {
+        crate::apns::test_device(&mut db, &device, &request.test_id).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -190,7 +191,8 @@ async fn reserve_test(
     db: &mut toasty::Db,
     user: &str,
     request: &Revocation,
-) -> Result<ApnsSubscription, AppError> {
+    test: &str,
+) -> Result<(ApnsSubscription, Option<String>), AppError> {
     let unavailable = || AppError::NotFound("この端末の通知登録を確認できません".into());
     if !crate::apns::is_hex(&request.id, 64, 64)
         || !crate::apns::is_hex(&request.revocation_secret, 64, 64)
@@ -215,6 +217,13 @@ async fn reserve_test(
     .exec(&mut tx)
     .await?
     .ok_or_else(unavailable)?;
+    if crate::push::worker::dedicated()
+        && !crate::push::worker::apns_enabled(&device.environment).map_err(AppError::Internal)?
+    {
+        return Err(AppError::ServiceUnavailable(
+            "端末の通知環境が設定されていません".into(),
+        ));
+    }
     // 応答が途切れても二重配送しないよう、Appleに送る前にこの端末の送信枠を確保する。
     let claimed = toasty::sql::query(
         "UPDATE apns_subscriptions SET last_test_at=statement_timestamp()
@@ -224,8 +233,13 @@ async fn reserve_test(
     if claimed.is_empty() {
         return Err(AppError::RateLimited);
     }
+    let key = if crate::push::worker::dedicated() {
+        Some(crate::push::worker::reserve(&mut tx, &device, test).await?)
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(device)
+    Ok((device, key))
 }
 
 // サインアウト後も以前の端末登録を解除できるよう、登録ごとに固有の解除情報を使う。
@@ -373,10 +387,24 @@ mod tests {
             id,
             revocation_secret: secret,
         };
+        if crate::push::worker::dedicated() && !crate::push::worker::apns_enabled("sandbox")? {
+            assert!(matches!(
+                reserve_test(&mut db, &user, &request, "test").await,
+                Err(AppError::ServiceUnavailable(_))
+            ));
+            let rows = toasty::sql::query(
+                "SELECT id FROM apns_subscriptions WHERE id=$1 AND last_test_at IS NULL",
+            )
+            .bind(request.id.as_str())
+            .exec(&mut db)
+            .await?;
+            assert_eq!(rows.len(), 1);
+            return Ok(());
+        }
         let mut other = db.clone();
         let (first, second) = tokio::join!(
-            reserve_test(&mut db, &user, &request),
-            reserve_test(&mut other, &user, &request)
+            reserve_test(&mut db, &user, &request, "test"),
+            reserve_test(&mut other, &user, &request, "test")
         );
         assert!(matches!(
             (first, second),

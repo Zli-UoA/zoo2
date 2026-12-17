@@ -434,6 +434,13 @@ erDiagram
     notifications }o--o| channels : notifications_channel_id_fkey
     notifications }o--o| messages : notifications_message_id_fkey
     notifications }o--o| users : notifications_user_id_fkey
+    notify_jobs {
+      text id PK
+      jsonb job
+      timestamptz ready_at
+      text lease
+      text outcome
+    }
     phone_sessions {
       text id PK
       text user_id FK

@@ -379,6 +379,26 @@ jobs:
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
 
+      - name: Check notify role, lease fencing and delivery eligibility
+        if: matrix.leg == 'core'
+        working-directory: .
+        run: |
+          # Keep the role and fixtures in the disposable CI cluster only.
+          compose=(docker compose -f infra/db/compose.yml)
+          db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "CREATE DATABASE notify_test"
+          "${db[@]}" -d notify_test -1 < infra/db/schema.sql
+          "${compose[@]}" cp backend/sql/notify-grants.sql postgres:/tmp/notify-grants.sql
+          "${compose[@]}" cp backend/sql/test-notify-grants.sql postgres:/tmp/test-notify-grants.sql
+          "${db[@]}" -d notify_test -f /tmp/test-notify-grants.sql
+          password=$(openssl rand -hex 24)
+          printf "CREATE ROLE zoo_notify_worker LOGIN NOINHERIT PASSWORD '%s';\n" "$password" | "${db[@]}" -d postgres
+          "${db[@]}" -d notify_test -f /tmp/notify-grants.sql
+          export DATABASE_URL="${DATABASE_URL/\/zoo\?/\/notify_test?}"
+          export NOTIFY_TEST_DATABASE_URL="${DATABASE_URL/root:password@/zoo_notify_worker:$password@}"
+          cd backend
+          cargo test --locked -p backend --lib push::worker:: -- --include-ignored --skip enqueue_api --test-threads=1
+
       - name: e2e test
         env:
           DEV_AUTH_ENABLED: "true"
