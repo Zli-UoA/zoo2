@@ -2,8 +2,13 @@ package zoo.android
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.Decoder
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import kotlin.random.Random
 import kotlin.test.Test
@@ -19,6 +24,31 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZapScanCodeTest {
+    private fun shareUrl(title: String) = zapShareUrl(
+        "https://web.zoo.test", "96f706ae-daa2-41b9-b35d-14eaf3c8c340", "index.html?title=$title",
+    )
+
+    @Test
+    fun decodesShareQrWithLongPercentEncodedTitle() {
+        val title = "あ".repeat(60)
+        val url = shareUrl(title)
+        assertTrue(url.length > 512)
+        val modules = zapShareQr(url)
+        val bits = Array(modules.size) { y ->
+            val row = modules[y].jsonArray
+            BooleanArray(row.size) { x -> row[x].jsonPrimitive.boolean }
+        }
+        val decoded = Decoder().decode(bits).text
+        assertEquals(url, decoded)
+        assertEquals("index.html?title=$title", Uri.parse(decoded).getQueryParameter("page"))
+    }
+
+    @Test
+    fun reportsPayloadLimitWhenTheEncodedUrlExceedsQrCapacity() {
+        val failure = assertFailsWith<IllegalStateException> { zapShareQr(shareUrl("あ".repeat(400))) }
+        assertEquals("ZAP_PAYLOAD_LIMIT", failure.message)
+    }
+
     @Test
     fun readsQrFromCameraSizedJpegThatExceedsTheBridgeImageLimit() {
         val message = "ZAP camera QR"

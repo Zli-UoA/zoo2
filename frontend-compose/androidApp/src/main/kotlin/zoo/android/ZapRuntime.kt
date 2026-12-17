@@ -56,7 +56,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatReader
+import com.google.zxing.WriterException
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
@@ -197,6 +199,22 @@ internal suspend fun <T> checkedZapPhoto(check: suspend () -> Unit, read: suspen
 internal fun zapLoginCode(issued: Uri, nonce: String): String {
     if (issued.getQueryParameters("state").lastOrNull() != nonce) error("ZAP_FAILED")
     return issued.getQueryParameters("code").lastOrNull()?.takeIf { it.isNotEmpty() } ?: error("ZAP_FAILED")
+}
+
+internal fun zapShareUrl(origin: String, appId: String, route: String): String =
+    Uri.parse(origin).buildUpon().appendPath("zap").appendPath(appId)
+        .appendQueryParameter("page", route).build().toString()
+
+internal fun zapShareQr(url: String): JsonArray {
+    // The mini app draws the quiet zone. Let ZXing choose the smallest version that fits.
+    val matrix = try {
+        QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
+    } catch (_: WriterException) {
+        error("ZAP_PAYLOAD_LIMIT")
+    }
+    return JsonArray((0 until matrix.height).map { y ->
+        JsonArray((0 until matrix.width).map { x -> JsonPrimitive(matrix[x, y]) })
+    })
 }
 
 internal fun zapShareText(text: String, timeline: Boolean): String {
@@ -457,17 +475,9 @@ internal fun ZapRuntime(
             "share" -> {
                 val route = verified?.canonicalPage(limited(args.text("url"), 2048))
                     ?: error("ZAP_INVALID_ROUTE")
-                val url = Uri.parse(webOrigin.ifBlank { api.config.apiBaseUrl }).buildUpon()
-                    .appendPath("zap").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
+                val url = zapShareUrl(webOrigin.ifBlank { api.config.apiBaseUrl }, app.text("id"), route)
                 when (args.text("target")) {
-                    "qr" -> {
-                        val matrix = QRCodeWriter().encode(limited(url, 512), BarcodeFormat.QR_CODE, 0, 0)
-                        // ZXing adds four white modules. The mini app adds that border.
-                        val modules = JsonArray((4 until matrix.height - 4).map { y ->
-                            JsonArray((4 until matrix.width - 4).map { x -> JsonPrimitive(matrix.get(x, y)) })
-                        })
-                        obj("url" to url, "qr" to modules)
-                    }
+                    "qr" -> withContext(Dispatchers.Default) { obj("url" to url, "qr" to zapShareQr(url)) }
                     "timeline", "channel" -> {
                         val isTimeline = args.text("target") == "timeline"
                         val content = listOf(zapShareText(args.text("text"), isTimeline), url)
