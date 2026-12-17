@@ -42,7 +42,7 @@ commands! {
     profile("$1,$2,$3,$4,$5,$6"),
     placeholder("$1,$2,$3,$4,$5,$6,$7"),
     mark_channel("$1,$2"),
-    join_member("$1,$2"),
+    join_member("$1,$2,$3,$4"),
     remove_history("$1,$2"),
     read_zip("$1,$2,$3"),
     finish_zip("$1"),

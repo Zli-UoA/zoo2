@@ -1574,7 +1574,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 exec(
                     &mut tx,
                     crate::core_import::join_member(),
-                    &[&user.id, channel_id],
+                    &[&user.id, channel_id, &team, &channel.id],
                 )
                 .await?;
             }

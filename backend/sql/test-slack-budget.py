@@ -107,6 +107,18 @@ def replay_and_lookup(total):
             # read_sync additionally returns the one saved participant.
             cases.append((f"{name}_{case}", f"{seed} PREPARE op(text,text,text) AS {read};",
                           "EXECUTE op('test','T','C')", 6 if name == "read_sync" else 5))
+    move = COMMAND.split("FUNCTION slack_private.move_reads(")[1].split("$command$")[1]
+    src = "46a88c21-0ed8-8e60-2dcf-22bbc6004fab"
+    seed = f"""INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('{src}','slack-p','p','deactivated');
+               INSERT INTO channel_user(user_id,channel_id,joined_at,import_team_id,import_channel_id)
+                  VALUES('{src}','test',now(),'T','C');
+               INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,cursors)
+                  VALUES('T','P','probe','{{"test":"4102444800"}}');
+               UPDATE slack_user_links SET created_at=now() WHERE user_id='probe';"""
+    for case in ["hit", "empty"]:
+        extra = "UPDATE messages SET import_channel_id='B' WHERE id='hit';" if case == "empty" else ""
+        cases.append((f"read_move_{case}", f"{seed} {extra} PREPARE op(text,text) AS {move};",
+                      f"EXECUTE op('{src}','probe')", 12))
     for name, setup, statement, limit in cases:
         sql = f"""
         BEGIN;
@@ -249,13 +261,14 @@ def measure():
     run("""INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
            VALUES ('T','C','1704070000','root','zoo');
            INSERT INTO messages(id,channel_id,user_id,content,import_version)
-           VALUES ('hit','test','probe','@slack-probe',1);""")
+           VALUES ('hit','test','probe','@slack-probe',1);
+           UPDATE messages SET import_team_id='T',import_channel_id='C' WHERE id='hit';""")
     baseline = {}
     for start, total in [(1, 300000), (300001, 1000000)]:
         run(f"""
         SET session_replication_role=replica;
-        INSERT INTO messages(id,channel_id,user_id,content,import_version)
-          SELECT 'load'||i,'other','probe','unrelated',1 FROM generate_series({start},{total}) i;
+        INSERT INTO messages(id,channel_id,user_id,content,import_version,import_team_id,import_channel_id)
+          SELECT 'load'||i,'test','probe','unrelated',1,'T','B' FROM generate_series({start},{total}) i;
         ANALYZE messages;
         """)
         zip_approvals(start, total)

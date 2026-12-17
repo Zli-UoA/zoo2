@@ -59,7 +59,7 @@ BEGIN
   PERFORM slack_private.rewrite_mentions('zoo','wrong','','');
   PERFORM slack_private.mark_channel('test','created');
   PERFORM slack_private.join_creator('normal','test');
-  PERFORM slack_private.join_member('normal','test');
+  PERFORM slack_private.join_member('normal','test','T','C');
   PERFORM slack_private.join_creator('probe','test');
   IF EXISTS(SELECT FROM channel_user WHERE user_id='probe' AND channel_id='test') THEN
     RAISE EXCEPTION 'Rejoined without approval';
@@ -153,8 +153,10 @@ INSERT INTO slack_private.import_map(team_id,slack_channel_id,ts,message_id,orig
   SELECT 'T','C','1704070000','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','slack';
 SELECT slack_private.apply_message('4865df11-921d-8503-a4d1-dfe0175de1c9','probe','test','parent','1704069999','','','','','1','off','','T','C','P');
 SELECT slack_private.apply_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','latest','1704070000','1704070001.000002','4865df11-921d-8503-a4d1-dfe0175de1c9','','1704069999','1','off','','T','C','P');
+RESET ROLE;
 DO $$ BEGIN
-  IF NOT EXISTS(SELECT FROM messages WHERE id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377' AND parent_id='4865df11-921d-8503-a4d1-dfe0175de1c9') THEN
+  IF NOT EXISTS(SELECT FROM messages WHERE id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377' AND parent_id='4865df11-921d-8503-a4d1-dfe0175de1c9'
+    AND import_team_id='T' AND import_channel_id='C') THEN
     RAISE EXCEPTION 'Edit missed its parent';
   END IF;
 END $$;
@@ -221,8 +223,8 @@ DO $$ BEGIN
   END IF;
   PERFORM slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','approved','','admin','false','0','T','N','run','active');
   PERFORM slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active');
-  PERFORM slack_private.join_member('other','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');
-  PERFORM slack_private.join_member('member','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');
+  PERFORM slack_private.join_member('other','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','T','N');
+  PERFORM slack_private.join_member('member','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','T','N');
   UPDATE slack_users SET user_id='other' WHERE team_id='T' AND slack_user_id='M';
   PERFORM slack_private.set_owner('T','N','["cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"]');
   IF NOT EXISTS(SELECT FROM channels WHERE id='cc7c4ee9-4781-66d6-9bd2-b835dfd122b2' AND created_user_id='admin') THEN
@@ -241,7 +243,7 @@ DO $$ BEGIN
       RAISE EXCEPTION 'Private approval or replay rejected';
     END IF;
   END LOOP;
-  PERFORM slack_private.join_member('ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b');
+  PERFORM slack_private.join_member('ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','T','H');
   PERFORM slack_private.set_owner('T','H','["4f5d0cae-89a9-7bbc-4e98-48a60dd2285b"]');
   PERFORM slack_private.apply_message('f9bd4500-0c0a-cb40-9090-ccfb96717c44','ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','from Slack','1704070000','','','','','1','off','','T','H','U');
   PERFORM slack_private.apply_message('f9bd4500-0c0a-cb40-9090-ccfb96717c44','ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','from Slack','1704070000','1704070001.000003','','','','1','off','','T','H','U');
@@ -503,6 +505,7 @@ INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version,del
  ('elsewhere','reader','elsewhere','other','2025-01-01',1,NULL),
  ('future','reader','read','future',now()+interval '1 year',2,NULL),
  ('removed','reader','read','removed','2025-01-01',3,now());
+UPDATE messages SET import_team_id='T',import_channel_id='C' WHERE import_version IS NOT NULL;
 SET LOCAL ROLE zoo_slack_worker;
 UPDATE slack_channels SET last_ts='4102444800' WHERE team_id='T';
 SELECT slack_private.read_zip('read','T','C');
@@ -512,6 +515,7 @@ DO $$ BEGIN
  IF EXISTS(SELECT FROM channel_read_states WHERE channel_id='read') THEN RAISE EXCEPTION 'Read without history'; END IF;
 END $$;
 INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version) VALUES ('past','reader','read','past','2024-01-01',1);
+UPDATE messages SET import_team_id='T',import_channel_id='C' WHERE id='past';
 INSERT INTO channel_read_states VALUES ('other','read','2025-01-01');
 SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.read_zip('read','other','C');
@@ -527,6 +531,7 @@ DO $$ BEGIN
  IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='read' AND user_id='reader') IS DISTINCT FROM timestamp '2024-01-01' THEN RAISE EXCEPTION 'ZIP read ceiling'; END IF;
 END $$;
 INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version,parent_id) VALUES ('reply','reader','read','reply','2024-02-01',2,'past');
+UPDATE messages SET import_team_id='T',import_channel_id='C' WHERE id='reply';
 SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.read_sync('read','T','C');
 SELECT slack_private.read_sync('read','T','C');
@@ -557,4 +562,71 @@ DO $$ BEGIN
  OR (SELECT count(*) FROM users WHERE guest_kind='deactivated' AND user_name IN ('slack-alice','slack-alice_83ecfd','slack_39171280bf096c6a05311063976a9ab1'))<>3
  THEN RAISE EXCEPTION 'Invalid placeholder identity or name'; END IF;
 END $$;
+ROLLBACK;
+
+-- A と B が同じチャンネルにあるときも、A 由来の所属と履歴だけを使う。
+BEGIN;
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES
+ ('reader','reader','Reader','none'),('dest','dest','Dest','none'),
+ ('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-u','U','deactivated');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc,created_at)
+ VALUES ('dest','T','U','dummy','2024-01-01 10:30+00');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('shared','shared','reader',false);
+INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('reader','shared',now());
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts)
+ VALUES ('T','A','shared','4102444800'),('T','B','shared','4102444800'),('other','A','shared','4102444800');
+INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,linked_at,cursors)
+ VALUES ('T','U','dest','2100-01-01','{"shared":"4102444800"}');
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE col text; BEGIN
+ FOREACH col IN ARRAY ARRAY['team_id','slack_user_id','user_id','linked_at','cursors','created_at'] LOOP
+   IF has_column_privilege(current_user,'slack_link_moves',col,'UPDATE') THEN RAISE EXCEPTION 'Mutable queue column %',col; END IF;
+ END LOOP;
+ BEGIN
+   UPDATE slack_link_moves SET cursors='{}',linked_at=now();
+   RAISE EXCEPTION 'Changed link snapshot';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+ IF to_regprocedure('slack_private.join_member(text,text)') IS NOT NULL THEN RAISE EXCEPTION 'Old join_member'; END IF;
+END $$;
+UPDATE slack_link_moves SET attempts=attempts+1,lease_until=now(),available_at=now(),last_error=NULL,updated_at=now() WHERE team_id='T';
+SELECT slack_private.join_member('ccdbce9c-6020-be7d-0adf-2d9d980719af','shared','T','A');
+SELECT slack_private.join_member('ccdbce9c-6020-be7d-0adf-2d9d980719af','shared','T','B');
+RESET ROLE;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version,deleted_at) VALUES
+ ('z','reader','shared','Zoo','2024-01-01 11:00',NULL,NULL,NULL,NULL),
+ ('b','reader','shared','B','2024-01-01 12:00','T','B',1,NULL),
+ ('x','reader','shared','other','2024-01-01 13:00','other','A',1,NULL),
+ ('legacy','reader','shared','unknown','2024-01-01 14:00',NULL,NULL,1,NULL),
+ ('deleted','reader','shared','deleted','2024-01-01 10:05','T','A',1,now()),
+ ('future','reader','shared','future',now()+interval '1 day','T','A',1,NULL);
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.read_zip('shared','T','A');
+SELECT slack_private.read_sync('shared','T','A');
+SELECT slack_private.move_reads('ccdbce9c-6020-be7d-0adf-2d9d980719af','dest');
+RESET ROLE;
+DO $$ BEGIN IF EXISTS(SELECT FROM channel_read_states WHERE channel_id='shared') THEN RAISE EXCEPTION 'Unknown source'; END IF; END $$;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+ VALUES ('a','reader','shared','A','2024-01-01 10:00','T','A',1);
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.read_zip('shared','T','A');
+SELECT slack_private.read_sync('shared','T','A');
+RESET ROLE;
+DO $$ BEGIN IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='shared' AND user_id='reader') IS DISTINCT FROM timestamp '2024-01-01 10:00'
+ THEN RAISE EXCEPTION 'A read B'; END IF; END $$;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+ VALUES ('after','reader','shared','after link','2024-01-01 10:31','T','A',1);
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.move_reads('ccdbce9c-6020-be7d-0adf-2d9d980719af','dest');
+SELECT slack_private.move_reads('ccdbce9c-6020-be7d-0adf-2d9d980719af','dest');
+RESET ROLE;
+DO $$ BEGIN IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='shared' AND user_id='dest') IS DISTINCT FROM timestamp '2024-01-01 10:00'
+ THEN RAISE EXCEPTION 'Read past the link'; END IF; END $$;
+UPDATE channel_read_states SET last_read_at='2024-01-01 09:00' WHERE user_id='dest';
+SET LOCAL ROLE zoo_slack_worker;
+DELETE FROM slack_link_moves WHERE user_id='dest';
+SELECT slack_private.move_reads('ccdbce9c-6020-be7d-0adf-2d9d980719af','dest');
+RESET ROLE;
+DO $$ BEGIN IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='shared' AND user_id='dest') IS DISTINCT FROM timestamp '2024-01-01 09:00'
+ THEN RAISE EXCEPTION 'Replaced existing read'; END IF; END $$;
 ROLLBACK;

@@ -1027,7 +1027,7 @@ pub(super) async fn start_for(
             exec(
                 &mut tx,
                 crate::core_import::join_member(),
-                &[&zoo_user.id, &target.0],
+                &[&zoo_user.id, &target.0, &link.team, &pick.slack_channel_id],
             )
             .await?;
         }

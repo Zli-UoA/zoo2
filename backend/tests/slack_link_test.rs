@@ -269,6 +269,9 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&team, &channel],
     )
     .await?;
+    exec(&state, "UPDATE channel_user SET import_team_id=$1,import_channel_id='C1' WHERE channel_id=$2 AND user_id=$3",&[&team,&channel,&placeholder]).await?;
+    exec(&state, "INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+         VALUES(gen_random_uuid()::text,$1,$2,'history','2024-01-01 00:00:02',$3,'C1',1704067202)",&[&bob,&channel,&team]).await?;
     let p = &placeholder_name;
     let mentions = format!("@{p} hi (@{p}), @{p}. @{p}x @{p}.more mail@{p}");
     let (mentioned, unrelated) = (
@@ -492,7 +495,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     .await?;
     assert_eq!(moves.len(), 1);
     assert_eq!(moves[0]["user_id"], alice.as_str());
-    // プレースホルダが参加しているチャンネルの、連携の時点の同期カーソルを保存する
+    // プレースホルダが参加しているチャンネルの、連携時点で保存していた最後の取り込み投稿の時刻を保存する
     assert_eq!(
         moves[0]["cursors"],
         json!({ channel.as_str(): "1704067202.000000" })
@@ -546,7 +549,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     .await?;
     assert!(members.iter().any(|m| m["user_id"] == alice.as_str()));
     assert!(!members.iter().any(|m| m["user_id"] == placeholder.as_str()));
-    // 新しく参加したチャンネルの既読位置は、チャンネル全体の最新ではなく同期カーソルまで
+    // 新しく参加したチャンネルの既読位置は、参加元から取り込んだ最後の投稿まで
     let read = sql(
         &state,
         "SELECT json_build_object('at',last_read_at)::text FROM channel_read_states WHERE user_id=$1 AND channel_id=$2",
@@ -2517,7 +2520,12 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
 /// `run_moves` を回す。並行するテストの `run_moves` が行を貸し出し中のこともあるので、行が消えるまで待つ。
 /// ほかのテストの行も処理するが、何度移しても同じ結果になる
 async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow::Result<()> {
-    let mut db = state.db.clone();
+    let mut db = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        init_db(&url).await?
+    } else {
+        state.db.clone()
+    };
     // 付け替えが失敗し続けても `run_moves` は `last_error` に残して正常に戻るので、期限を設けて原因を出す
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
@@ -2616,6 +2624,8 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
         )
         .await?;
     }
+    exec(&state,"UPDATE channel_user SET import_team_id=$1,import_channel_id='C1' WHERE channel_id=$2 AND user_id<>$3",&[&team,&channel,&owner]).await?;
+    exec(&state,"UPDATE messages SET import_team_id=$1,import_channel_id='C1',import_version=extract(epoch FROM created_at) WHERE channel_id=$2",&[&team,&channel]).await?;
     // U1: 前のワーカーが途中で落ちた行 (貸し出しが切れている。連携の時点のカーソルを持たない古い行)。
     // U2: ほかのワーカーが貸し出し中。連携した時点の同期カーソルは 00:00:03 で、その後に同期が 00:00:05 まで進んだ
     exec(

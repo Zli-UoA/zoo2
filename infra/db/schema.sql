@@ -37,6 +37,8 @@ CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
+  import_team_id text,
+  import_channel_id text,
   import_version numeric,
   import_local_edited_at timestamp,
   display_data jsonb NOT NULL DEFAULT '{}',
@@ -63,6 +65,8 @@ CREATE TABLE messages (
 );
 
 CREATE TABLE channel_user (
+  import_team_id text,
+  import_channel_id text,
   user_id text NOT NULL,
   channel_id text NOT NULL,
   joined_at timestamp(3) NOT NULL,
@@ -327,7 +331,7 @@ CREATE INDEX idx_messages_root_history ON messages (channel_id, created_at DESC,
   WHERE parent_id IS NULL AND deleted_at IS NULL;
 
 -- 既読位置は、通常投稿や削除済み行を走査せず、保存済みの取り込み投稿から決める。
-CREATE INDEX idx_messages_import_latest ON messages (channel_id, created_at DESC)
+CREATE INDEX idx_messages_import_latest ON messages (channel_id, import_team_id, import_channel_id, created_at DESC)
   WHERE import_version IS NOT NULL AND deleted_at IS NULL;
 
 -- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
@@ -2618,8 +2622,8 @@ CREATE TABLE slack_link_moves (
   user_id text NOT NULL,
   -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
   linked_at timestamptz NOT NULL DEFAULT now(),
-  -- 連携した時点で、プレースホルダが参加していたチャンネルの同期カーソル ({"<channels.id>": "<last_ts>" か null})。
-  -- 新しく参加するチャンネルの既読の位置にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
+  -- 連携した時点で、参加元ごとの保存済み投稿時刻 ({"<channels.id>": "<last_ts>" か null})。
+  -- 新しく参加するチャンネルの既読の上限にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
   cursors jsonb,
   available_at timestamptz NOT NULL DEFAULT now(),
   lease_until timestamptz,

@@ -31,7 +31,7 @@ BEGIN
     version := coalesce(nullif(r.edited_ts,''),r.ts)::numeric;
     IF version<r.ts::numeric OR (r.edited_ts='' AND r.revision<>0) THEN CONTINUE; END IF;
 
-    UPDATE messages m SET import_version=version
+    UPDATE messages m SET import_version=version,import_team_id=r.team_id,import_channel_id=r.slack_channel_id
     WHERE m.id=r.message_id AND m.channel_id=r.channel_id AND m.user_id=r.user_id
       AND m.import_version IS NULL AND m.deleted_at IS NULL AND m.app_origin_id IS NULL
       AND m.id=substr(encode(sha256(convert_to('slack-message:'||r.team_id||':'||r.slack_channel_id||':'||r.ts,'UTF8')),'hex'),1,32)::uuid::text

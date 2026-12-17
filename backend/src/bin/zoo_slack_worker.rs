@@ -65,6 +65,10 @@ async fn main() -> anyhow::Result<()> {
                AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
                AND NOT has_any_column_privilege('slack_import_approvals','UPDATE,INSERT')
                AND NOT has_table_privilege('slack_import_approvals','DELETE,TRUNCATE')
+               AND NOT has_column_privilege('slack_link_moves','cursors','UPDATE')
+               AND NOT has_column_privilege('slack_link_moves','linked_at','UPDATE')
+               AND to_regprocedure('slack_private.join_member(text,text)') IS NULL
+               AND to_regprocedure('slack_private.join_member(text,text,text,text)') IS NOT NULL
                AND NOT has_column_privilege('slack_import_jobs','storage_key','UPDATE')
                AND to_regprocedure('slack_private.zip_removed(text)') IS NOT NULL
                AND to_regprocedure('slack_private.forwards(text,text,text,text,text)') IS NOT NULL

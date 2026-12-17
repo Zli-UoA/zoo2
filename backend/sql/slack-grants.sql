@@ -11,6 +11,7 @@ DROP FUNCTION IF EXISTS slack_private.edit_message(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.advance_version(text,text);
 DROP FUNCTION IF EXISTS slack_private.fill_edited(text,text,text);
+DROP FUNCTION IF EXISTS slack_private.join_member(text,text);
 DROP FUNCTION IF EXISTS slack_private.placeholder(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.profile(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
@@ -51,7 +52,11 @@ CREATE OR REPLACE VIEW slack_private.import_map AS
 REVOKE ALL ON slack_private.import_map FROM PUBLIC;
 GRANT SELECT,INSERT,DELETE ON slack_private.import_map TO zoo_slack_worker;
 GRANT UPDATE ON slack_channel_wakes TO zoo_slack_worker;
-GRANT SELECT,UPDATE,DELETE ON slack_link_moves,slack_message_hints TO zoo_slack_worker;
+GRANT SELECT,UPDATE,DELETE ON slack_message_hints TO zoo_slack_worker;
+REVOKE SELECT,UPDATE ON slack_link_moves FROM zoo_slack_worker;
+REVOKE UPDATE(team_id,slack_user_id,user_id,linked_at,cursors,created_at) ON slack_link_moves FROM zoo_slack_worker;
+GRANT SELECT(team_id,slack_user_id,user_id,available_at,lease_until,attempts,last_error),
+  UPDATE(lease_until,attempts,last_error,available_at,updated_at),DELETE ON slack_link_moves TO zoo_slack_worker;
 GRANT SELECT(user_id,team_id,slack_user_id,access_token_enc,scopes,updated_at) ON slack_user_links TO zoo_slack_worker;
 GRANT SELECT(id,user_name,display_name,avatar_url,is_bot,is_guest,guest_kind,is_deactivated) ON users TO zoo_slack_worker;
 -- 遅延トリガー app_conversation_created は COMMIT 時に to_jsonb(c) で全列を読む。

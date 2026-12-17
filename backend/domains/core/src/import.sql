@@ -24,11 +24,13 @@ UPDATE channels SET imported_from_slack=true,slack_import_kind=COALESCE(slack_im
   WHERE id=$1 AND $2 IN ('existing','created') AND EXISTS(SELECT FROM slack_channels WHERE channel_id=$1)
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.join_member(text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.join_member(text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $1,$2,CURRENT_TIMESTAMP
+INSERT INTO channel_user(user_id,channel_id,joined_at,import_team_id,import_channel_id)
+  SELECT $1,$2,CURRENT_TIMESTAMP,$3,$4
   WHERE EXISTS(SELECT 1 FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id
-    WHERE sc.channel_id=$2 AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
+    WHERE sc.channel_id=$2 AND sc.team_id=$3 AND sc.slack_channel_id=$4
+      AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
       AND (NOT c.is_private OR false /* embedded */))
   AND NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND guest_kind IN ('single','multi'))
   ON CONFLICT DO NOTHING
@@ -49,7 +51,8 @@ CREATE OR REPLACE FUNCTION slack_private.read_zip(text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 WITH history AS MATERIALIZED (
   SELECT m.created_at FROM messages m
-  WHERE m.channel_id=$1 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+  WHERE m.channel_id=$1 AND m.import_team_id=$2 AND m.import_channel_id=$3
+    AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
     AND m.created_at<=(statement_timestamp() AT TIME ZONE 'UTC')
     AND EXISTS(SELECT FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1)
   ORDER BY m.created_at DESC LIMIT 1
@@ -168,13 +171,13 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
       OR extract(epoch FROM updated_at)<NULLIF($6,'')::numeric)
   RETURNING id
 ), inserted AS (
-  INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version)
+  INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version,import_team_id,import_channel_id)
   SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3),
   CASE WHEN $6='' THEN NULL ELSE (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
   (SELECT m.id FROM messages m WHERE m.id=NULLIF($7,'') AND m.channel_id=$3 AND m.parent_id IS NULL
   AND ($9='' OR m.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3))),
   NULLIF($8,''),
-  NULLIF($12,'')::jsonb,COALESCE(NULLIF($6,''),$5)::numeric
+  NULLIF($12,'')::jsonb,COALESCE(NULLIF($6,''),$5)::numeric,$13,$14
   FROM live
   WHERE NOT EXISTS(SELECT FROM edited)
   AND NOT EXISTS(SELECT 1 FROM messages existing WHERE existing.id=$1 AND existing.parent_id IS NOT NULL)
@@ -251,7 +254,8 @@ CREATE OR REPLACE FUNCTION slack_private.read_sync(text,text,text) RETURNS SETOF
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 WITH history AS MATERIALIZED (
   SELECT m.created_at FROM messages m
-  WHERE m.channel_id=$1 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+  WHERE m.channel_id=$1 AND m.import_team_id=$2 AND m.import_channel_id=$3
+    AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
     AND m.created_at<=(statement_timestamp() AT TIME ZONE 'UTC')
     AND EXISTS(SELECT FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1)
   ORDER BY m.created_at DESC LIMIT 1
@@ -402,24 +406,31 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_reads(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+-- 待ち行列は削除できる。本人連携の作成日時と保存した取り込み元は必ず照合する。
 INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
-  SELECT $2,cu.channel_id,CASE WHEN s.saved THEN
-  (to_timestamp(s.last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) ELSE m.latest END
-  FROM channel_user cu
-  CROSS JOIN LATERAL (SELECT CASE WHEN max(sc.last_ts::numeric) IS NOT NULL THEN
-  LEAST((to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3),
-  (SELECT (min(l.linked_at) AT TIME ZONE 'UTC')::timestamp(3) FROM slack_link_moves l WHERE l.user_id=$2)) END
-  AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m
-  LEFT JOIN LATERAL (SELECT true AS saved,l.cursors->>cu.channel_id AS last_ts FROM slack_link_moves l
-  WHERE l.user_id=$2 AND l.cursors->cu.channel_id IS NOT NULL ORDER BY l.linked_at LIMIT 1) s ON true
-  WHERE cu.user_id=$1
-  AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END
-  AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id)
-
-  AND EXISTS(SELECT 1 FROM users src JOIN slack_user_links l ON l.user_id=$2
-    JOIN users dest ON dest.id=l.user_id
-    WHERE src.id=$1 AND src.guest_kind='deactivated' AND dest.guest_kind='none'
-    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text) ON CONFLICT (user_id,channel_id) DO NOTHING
+  SELECT $2,cu.channel_id,h.created_at
+  FROM slack_user_links l
+  JOIN users dest ON dest.id=l.user_id AND dest.guest_kind='none'
+  JOIN users src ON src.id=$1 AND src.guest_kind='deactivated'
+    AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
+  JOIN channel_user cu ON cu.user_id=src.id AND cu.import_team_id=l.team_id
+  JOIN slack_channels sc ON sc.team_id=l.team_id AND sc.slack_channel_id=cu.import_channel_id AND sc.channel_id=cu.channel_id
+  LEFT JOIN slack_link_moves q ON q.team_id=l.team_id AND q.slack_user_id=l.slack_user_id AND q.user_id=l.user_id
+  CROSS JOIN LATERAL (
+    SELECT m.created_at FROM messages m
+    WHERE m.channel_id=cu.channel_id AND m.import_team_id=cu.import_team_id AND m.import_channel_id=cu.import_channel_id
+      AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+      AND m.created_at<=LEAST(statement_timestamp(),l.created_at,q.linked_at) AT TIME ZONE 'UTC'
+      AND m.created_at<=CASE
+        WHEN q.cursors->cu.channel_id IS NULL THEN 'infinity'::timestamp
+        WHEN q.cursors->>cu.channel_id ~ '^[0-9]{1,12}([.][0-9]{1,9})?$'
+          THEN (to_timestamp((q.cursors->>cu.channel_id)::numeric) AT TIME ZONE 'UTC')::timestamp(3)
+        END
+    ORDER BY m.created_at DESC LIMIT 1
+  ) h
+  WHERE l.user_id=$2
+    AND NOT EXISTS(SELECT FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id)
+  ON CONFLICT (user_id,channel_id) DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.move_members(text,text) RETURNS void
@@ -528,8 +539,8 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.join_archived(text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-WITH joined AS (INSERT INTO channel_user(user_id,channel_id,joined_at)
-  SELECT su.user_id,c.id,CURRENT_TIMESTAMP FROM slack_channels sc
+WITH joined AS (INSERT INTO channel_user(user_id,channel_id,joined_at,import_team_id,import_channel_id)
+  SELECT su.user_id,c.id,CURRENT_TIMESTAMP,sc.team_id,sc.slack_channel_id FROM slack_channels sc
   CROSS JOIN LATERAL (SELECT c.id,c.created_user_id,c.archive_at IS NOT NULL AND NOT c.is_private AS joinable
   FROM channels c WHERE c.id=sc.channel_id
   AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL OFFSET 0) c
