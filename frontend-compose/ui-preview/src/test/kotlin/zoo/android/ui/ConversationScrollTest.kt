@@ -350,6 +350,47 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun farFromLatestOffersAShortcutBackToTheEnd() {
+        val many = (1..300).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
+        ui.setContent { AndroidScreens(channel.copy(entries = many), false, true, dispatch = {}) { _, _ -> } }
+        val timeline = ui.onNodeWithTag("conversation-timeline")
+        ui.onNodeWithTag("timeline-entry-e300").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+
+        // 下に 100 件未満しか隠れていなければ出さない。
+        timeline.performScrollToIndex(250)
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+
+        timeline.performScrollToIndex(150)
+        ui.onNodeWithText("最新のメッセージへ").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("timeline-entry-e300").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").assertDoesNotExist()
+    }
+
+    @Test
+    fun aLongConversationSettlesAtTheEndAndReportsRead() {
+        // 末尾の目印 (高さ 0) だけが下に残る配置でも、末尾への追従を繰り返さずに落ち着き、既読を送る。
+        val reported = mutableListOf<String>()
+        val long = (1..60).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
+        ui.setContent {
+            AndroidScreens(
+                channel.copy(entries = long, onReadThrough = { id -> if (id != null) reported += id }),
+                false, true, dispatch = {},
+            ) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-e60").assertIsDisplayed()
+        ui.runOnIdle { assertEquals("e60", reported.lastOrNull()) }
+    }
+
+    @Test
+    fun farFromLatestIsCountedInMessages() {
+        assertEquals(100, ReturnToLatestThreshold)
+        assertTrue(!isFarFromLatest(900, 1000))
+        assertTrue(isFarFromLatest(899, 1000))
+        assertTrue(!isFarFromLatest(-1, 1000))
+    }
+
+    @Test
     fun olderUnreadHistoryOffersAFloatingShortcutWithoutBlockingTheTimeline() {
         var jumpRequests = 0
         ui.setContent {

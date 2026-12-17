@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1288,6 +1289,29 @@ private fun ChannelThreadRow(
 
 private const val ConversationEndKey = "conversation:end"
 
+/**
+ * 末尾の目印 (高さ 0) だけが表示範囲の下に残っているか。目印の直前の行が下端に揃うと、目印は表示範囲に
+ * 入らず `canScrollForward` が真のまま残る。そこで末尾へのスクロールを要求すると同じ位置に戻り、
+ * 再描画が止まらなくなるため、この状態は末尾にいるとみなす。
+ */
+private fun onlyEndAnchorBelow(layout: LazyListLayoutInfo, hasEndAnchor: Boolean): Boolean {
+    if (!hasEndAnchor) return false
+    val last = layout.visibleItemsInfo.lastOrNull() ?: return false
+    return last.index == layout.totalItemsCount - 2 &&
+        last.offset + last.size <= layout.viewportEndOffset - layout.afterContentPadding
+}
+
+/** 末尾まで表示しているか。末尾の目印だけが下に残っている状態も末尾とみなす。 */
+private fun LazyListState.reachedEnd(hasEndAnchor: Boolean): Boolean =
+    !canScrollForward || onlyEndAnchorBelow(layoutInfo, hasEndAnchor)
+
+/** 「最新のメッセージへ」を出す、画面の下に隠れたメッセージの件数。Web・TUI と同じ値。 */
+internal const val ReturnToLatestThreshold = 100
+
+/** 画面の下端にある行の位置から、最新までに隠れている件数がしきい値以上かを返す。 */
+internal fun isFarFromLatest(lastVisibleIndex: Int, count: Int, threshold: Int = ReturnToLatestThreshold): Boolean =
+    lastVisibleIndex >= 0 && count > 0 && count - 1 - lastVisibleIndex >= threshold
+
 @Composable
 private fun ConversationJumpButton(
     label: String,
@@ -1389,7 +1413,7 @@ internal fun ColumnScope.TimelineWithInput(
     val atTop by remember(historicalWindow) {
         derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
     }
-    val atEnd by remember { derivedStateOf { !scroll.canScrollForward } }
+    val atEnd by remember(allowThreads) { derivedStateOf { scroll.reachedEnd(allowThreads) } }
     TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
         requireGesture = !allowThreads && !historicalWindow)
     TimelinePageTrigger(atEnd, readyToPage, drags, entries.lastOrNull()?.entryKey, loadLater)
@@ -1422,6 +1446,16 @@ internal fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
+    // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
+    // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
+    val farFromLatest by remember(scroll, allowThreads) {
+        derivedStateOf {
+            val layout = scroll.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
+            val latestItemIndex = layout.totalItemsCount - 1 - (if (allowThreads) 1 else 0)
+            isFarFromLatest(lastVisible?.index ?: -1, latestItemIndex + 1)
+        }
+    }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
@@ -1502,7 +1536,7 @@ internal fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                followEnd = !scroll.canScrollForward
+                followEnd = scroll.reachedEnd(allowThreads)
                 positioned = true
                 onUnreadPositioned?.invoke()
             }
@@ -1547,7 +1581,7 @@ internal fun ColumnScope.TimelineWithInput(
                     latestItem.offset >= layout.viewportStartOffset + currentHeaderHeight &&
                     latestItem.offset + latestItem.size <= layout.viewportEndOffset
                 entry?.id?.takeIf { positioned && !restorePending && latestItem != null &&
-                    (!scroll.canScrollForward || unreadFitsInViewport) && !scroll.isScrollInProgress &&
+                    (scroll.reachedEnd(allowThreads) || unreadFitsInViewport) && !scroll.isScrollInProgress &&
                     (focusRequest == null || openedTarget == focusRequest) }
             }.collect { report(it) }
         } finally {
@@ -1573,11 +1607,11 @@ internal fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !showingHistoricalWindow && !scroll.canScrollForward
+                        followEnd = !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
-                        if (followEnd && canFollowEnd && scroll.canScrollForward) {
+                        if (followEnd && canFollowEnd && !scroll.reachedEnd(allowThreads)) {
                             val lastIndex = layout.totalItemsCount - 1
                             val offset = layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == lastIndex }?.size ?: 0
                             scroll.requestScrollToItem(lastIndex, offset)
@@ -1629,6 +1663,17 @@ internal fun ColumnScope.TimelineWithInput(
                             else scrollScope.launch {
                                 followEnd = false
                                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                            }
+                        }
+                    }
+                }
+                // 履歴の窓では読み込んだ末尾が最新ではないため出さない。
+                if (!historicalWindow && !overlayInput && farFromLatest) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
+                        ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
+                            scrollScope.launch {
+                                followEnd = true
+                                scroll.scrollToItem(endIndex)
                             }
                         }
                     }

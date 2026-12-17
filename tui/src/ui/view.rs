@@ -920,6 +920,18 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
+    // 画面の下端にあるメッセージの位置。範囲は行の順に並ぶので二分探索で求め、既読判定と
+    // 「最新のメッセージへ」の案内で共有する（さかのぼった量に比例して走査しない）。
+    let last_shown = built
+        .ranges
+        .partition_point(|(_, range)| range.start < scroll + height)
+        .checked_sub(1);
+    // `G` がメッセージ欄に効くとき（通常の操作で、メッセージ欄にフォーカスがあり、キーを先に受け取る
+    // 検証のダイアログが開いていない）だけ案内する。
+    let far_from_latest = app.mode == Mode::Normal
+        && app.focus == Focus::Messages
+        && !app.devices.has_open_verification()
+        && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
@@ -927,14 +939,29 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && !matches!(app.mode, Mode::Links { .. } | Mode::Forward(_))
         && !app.devices.has_open_verification()
     {
-        app.newest_shown = built
-            .ranges
-            .iter()
-            .rfind(|(_, range)| range.start < scroll + height)
+        app.newest_shown = last_shown
+            .and_then(|index| built.ranges.get(index))
             .map(|(id, _)| (channel_id.clone(), id.clone()));
     }
     let visible: Vec<Line> = built.lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
+    if far_from_latest {
+        // Web・Android の「最新のメッセージへ」ボタンに当たる案内。枠の下辺に重ねる。
+        frame.render_widget(
+            Block::new().title_bottom(
+                Line::styled(" ↓ G: 最新のメッセージへ ", Style::new().fg(ACCENT)).centered(),
+            ),
+            area,
+        );
+    }
+}
+
+/// 「最新のメッセージへ」を案内する、画面の下に隠れたメッセージの件数。Web・Android と同じ値。
+const RETURN_TO_LATEST_THRESHOLD: usize = 100;
+
+/// 画面の下端にあるメッセージの位置から、最新までに隠れている件数がしきい値以上かを返す。
+fn is_far_from_latest(last_shown: usize, count: usize) -> bool {
+    count.saturating_sub(1).saturating_sub(last_shown) >= RETURN_TO_LATEST_THRESHOLD
 }
 
 /// 表示範囲と、その前後の半画面にあるメッセージの、取得が要るリンク先。
@@ -2397,6 +2424,83 @@ mod tests {
             ],
         );
         app
+    }
+
+    #[test]
+    fn far_from_latest_counts_messages_below_the_screen() {
+        assert_eq!(RETURN_TO_LATEST_THRESHOLD, 100);
+        assert!(!is_far_from_latest(900, 1000));
+        assert!(is_far_from_latest(899, 1000));
+        assert!(!is_far_from_latest(0, 0));
+        assert!(!is_far_from_latest(5, 3));
+    }
+
+    #[tokio::test]
+    async fn scrolling_far_from_latest_shows_the_jump_hint() {
+        let mut app = app();
+        let rows: Vec<(String, serde_json::Value)> = (0..300)
+            .map(|i| {
+                let id = format!("far-{i:03}");
+                let row = json!({ "id": id, "user_id": "u2", "channel_id": "c1",
+                    "content": format!("message {i}"),
+                    "created_at": format!("2026-11-02 {:02}:{:02}:00", i / 60, i % 60) });
+                (id, row)
+            })
+            .collect();
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c1".into()),
+            batch(
+                rows.iter()
+                    .map(|(id, row)| (id.as_str(), row.clone()))
+                    .collect(),
+            ),
+        ));
+        app.current = Some("c1".into());
+        app.focus = Focus::Messages;
+        // 最新を表示しているうちは出さない。
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        // 下に 100 件未満しか隠れていなければ出さない。
+        app.selected = Some("far-250".into());
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        app.selected = Some("far-150".into());
+        let screen = render(&mut app);
+        assert!(screen.contains("G: 最新のメッセージへ"), "{screen}");
+        // `G` がメッセージ欄に効かないあいだ（ほかの欄にフォーカスがある、入力中）は案内しない。
+        app.focus = Focus::Sidebar;
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        app.focus = Focus::Messages;
+        app.mode = Mode::Insert;
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+        app.mode = Mode::Normal;
+        assert!(render(&mut app).contains("G: 最新のメッセージへ"));
+        // G で末尾へ移ると消える。
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('G'),
+            KeyModifiers::NONE,
+        )));
+        assert!(!render(&mut app).contains("最新のメッセージへ"));
+
+        // 検証のダイアログが開いている間は、G がダイアログに渡るので案内しない。
+        app.selected = Some("far-150".into());
+        assert!(render_sized(&mut app, 100, 40).contains("G: 最新のメッセージへ"));
+        let (_tx, stores) = tokio::sync::watch::channel(None);
+        app.attach_encryption(crate::ui::encryption::E2eeContext {
+            oidc: None,
+            stores,
+            crypto_root: None,
+            events: None,
+        });
+        app.on_app_event(AppEvent::Verification(
+            crate::e2ee::verification::VerificationEvent::View(sas_view(
+                zoo_crypto::SasPhase::Incoming,
+            )),
+        ));
+        assert!(app.devices.has_open_verification());
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.focus, Focus::Messages);
+        let screen = render_sized(&mut app, 100, 40);
+        assert!(screen.contains("さんが検証を求めています"), "{screen}");
+        assert!(!screen.contains("最新のメッセージへ"), "{screen}");
     }
 
     /// 画面を文字列にする。全角文字の後ろのセルは空白で埋まっているので読み飛ばす。
