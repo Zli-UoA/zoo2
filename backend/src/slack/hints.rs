@@ -732,19 +732,36 @@ pub(super) async fn edit(
         }
     };
     if content_and_components_same {
+        // 同じバッチの先行編集で stored が古い場合は、通常の版比較付き更新に進む。
+        let content = stored["content"].as_str().unwrap_or_default();
+        let components = stored["components"].as_str().unwrap_or_default();
         if stored_forwards == forwarded_ids {
-            if let Some(version) = edited {
-                query(tx, crate::core_import::advance_version(), &[id, version]).await?;
+            let Some(version) = edited else { return Ok(()) };
+            if !query(
+                tx,
+                crate::core_import::advance_version(),
+                &[id, version, content, components, &forwarded_json],
+            )
+            .await?
+            .is_empty()
+            {
+                return Ok(());
             }
-            return Ok(());
-        }
-        if forwards_missing_backfill {
-            query(
+        } else if forwards_missing_backfill
+            && !query(
                 tx,
                 crate::core_import::fill_edited(),
-                &[id, &forwarded_json, edited.unwrap_or(&message.ts)],
+                &[
+                    id,
+                    &forwarded_json,
+                    edited.unwrap_or(&message.ts),
+                    content,
+                    components,
+                ],
             )
-            .await?;
+            .await?
+            .is_empty()
+        {
             return Ok(());
         }
         // `edited` のない bot 投稿では、古い Slack 応答で転送参照が空に見えただけで

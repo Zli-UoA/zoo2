@@ -619,6 +619,29 @@ async fn recheck_keeps_newest_version_when_text_returns_to_original() -> anyhow:
         .await?;
         assert_eq!(version[0]["v"], format!("{sec}.000003"));
     }
+    let edit = |text: &str, sub| json!({"type":"message","ts":ts,"user":"UA","text":text,"edited":{"user":"UA","ts":format!("{sec}.00000{sub}")}});
+    for (batch, latest) in [
+        (json!([edit("B", 4), edit("A", 5)]), 5),
+        (json!([edit("A", 5), edit("B", 4)]), 5),
+        (json!([edit("B", 4), edit("A", 5)]), 5),
+        (json!([edit("A", 7), edit("B", 6)]), 7),
+    ] {
+        history(&f, batch).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], "A");
+        assert_eq!(
+            current["revision"],
+            initial["revision"].as_i64().unwrap() + 2
+        );
+        let version = sql(
+            &f.state,
+            "SELECT json_build_object('v',import_version::text)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(version[0]["v"], format!("{sec}.00000{latest}"));
+    }
     Ok(())
 }
 

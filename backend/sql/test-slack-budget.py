@@ -84,7 +84,15 @@ def replay_and_lookup(total):
     orphan = ARGS.replace("'root'", "''")
     edit = ARGS.replace("'1704070100',''", "'1704070100','1704070101.000001'")
     params = ",".join(["text"] * 15)
+    advance = COMMAND.split("FUNCTION slack_private.advance_version(")[1].split("$command$")[1]
+    refresh = (Path(__file__).parents[1] / "src/slack/refresh_names.sql").read_text()
+    file_setup = """INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,in_content)
+                    VALUES ('T','F','72a3b9ac-6d01-147e-70c4-a1a599ece2d4','test','probe','test','text/plain',true);"""
     cases = [
+        ("advance", f"PREPARE op(text,text,text,text,text) AS {advance};",
+         "EXECUTE op('hit','2','@slack-probe','','')", 4),
+        ("edit_file", f"PREPARE seed({params}) AS {BODY}; EXECUTE seed{orphan}; {file_setup} PREPARE op(text,text,text) AS {refresh};",
+         "EXECUTE op('T','72a3b9ac-6d01-147e-70c4-a1a599ece2d4','{}')", 1),
         ("edit", f"PREPARE op({params}) AS {BODY}; EXECUTE op{orphan};",
          f"EXECUTE op{edit}", 12),
         ("lookup", f"PREPARE op(text,text) AS {page};",
@@ -105,6 +113,8 @@ def replay_and_lookup(total):
         rows = visits(plan)
         print(name, total, rows, result["Execution Time"],
               plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if name == "edit_file" and "idx_slack_files_message" not in str(plan):
+            raise RuntimeError(plan)
         if rows > limit or (name == "lookup" and plan["Actual Rows"] != 2):
             raise RuntimeError(plan)
 

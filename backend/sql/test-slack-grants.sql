@@ -435,7 +435,9 @@ INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','
 INSERT INTO messages(id,user_id,channel_id,content,import_version) VALUES('m','owner','test','current',2.000003);
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
- IF has_column_privilege(current_user,'slack_import_jobs','storage_key','UPDATE')
+ IF to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.fill_edited(text,text,text)') IS NOT NULL
+    OR has_column_privilege(current_user,'slack_import_jobs','storage_key','UPDATE')
     OR has_column_privilege(current_user,'slack_private.exports','storage_key','UPDATE')
     OR to_regprocedure('slack_private.forwards(text,text,text,text)') IS NOT NULL
     OR to_regprocedure('slack_private.fill_forwards(text,text)') IS NOT NULL THEN
@@ -449,9 +451,15 @@ DO $$ BEGIN
  PERFORM slack_private.zip_removed(jsonb_build_array('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')::text);
  PERFORM slack_private.forwards('m','["old"]','test','','2.000002');
  PERFORM slack_private.fill_forwards('m','["old"]','1');
- PERFORM slack_private.fill_edited('m','["old"]','2.000002');
+ PERFORM slack_private.fill_edited('m','["old"]','2.000002','current','');
  PERFORM slack_private.forwards('m','["current"]','test','','2.000003');
  PERFORM slack_private.forwards('m','["old"]','test','','1');
+ IF EXISTS(SELECT FROM slack_private.advance_version('m','3','previous','','["current"]'))
+    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','changed','["current"]'))
+    OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','',''))
+    OR NOT EXISTS(SELECT FROM slack_private.advance_version('m','3','current','','["current"]')) THEN
+   RAISE EXCEPTION 'Version advance ignored the current message';
+ END IF;
 END $$;
 RESET ROLE;
 DO $$ BEGIN

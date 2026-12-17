@@ -2767,7 +2767,7 @@ pub(super) async fn insert_message(
     // 期間を区切った ZIP では返信だけが先に入ることがある。後から親を取り込んだら、返信をスレッドに戻す。
     // 既存返信はON CONFLICTでも更新しない。BEFORE INSERTで削除済みの親を
     // 再検証しないよう、主キーで先に除外する。新規返信の制約はそのまま通す。
-    exec(
+    let updated = query(
         tx,
         crate::core_import::apply_message(),
         &[
@@ -2791,6 +2791,29 @@ pub(super) async fn insert_message(
         ],
     )
     .await?;
+    // Core が新版を保存した場合に限り、外された添付も含めて補完印を更新する。
+    if !updated.is_empty() {
+        let mut filled_files = serde_json::Map::new();
+        if filled {
+            for file in message
+                .files
+                .iter()
+                .filter(|f| f.is_importable() && !ctx.files.will_fetch(f))
+            {
+                filled_files.insert(file.id.clone(), json!(true));
+            }
+        }
+        exec(
+            tx,
+            include_str!("refresh_names.sql"),
+            &[
+                &ctx.team,
+                &id,
+                &serde_json::Value::Object(filled_files).to_string(),
+            ],
+        )
+        .await?;
+    }
     // 確認と INSERT の間に、別の行が同じ ID で確定していた場合も、その行には何も結び付けない
     // 解決後に連携解除などで Core が拒否した場合、進捗だけを確定させない。
     let saved = one(

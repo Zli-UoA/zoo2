@@ -408,6 +408,8 @@ jobs:
           cargo test --locked -p backend --test slack_recheck_test -- recheck_updates_verified_legacy_slack_post --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_does_not_duplicate_former_members_reaction --exact
           cargo test --locked -p backend --test slack_import_test -- cleanup_retries_only_the_exports_own_zip --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_newest_version_when_text_returns_to_original --exact
+          cargo test --locked -p backend --test slack_import_test -- zip_edit_preserves_author_file_line_after_fetch --exact
           cargo test --locked -p backend --test slack_recheck_test -- stale_forward_cannot_restore_a_removed_quote --exact
           SLACK_IMPORT_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p backend --test slack_import_test -- private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error --exact --ignored
 

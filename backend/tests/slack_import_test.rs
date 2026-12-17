@@ -6818,3 +6818,112 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
     storage.verify().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(vec![b'x'; 64]),
+        )
+        .expect(2)
+        .mount(&files)
+        .await;
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.slack.import_bot_token = None;
+    config.slack.files_base_url = format!("{}/files/", files.uri());
+    let db = init_db(&config.database_url).await?;
+    let api = AppState::new(db.clone(), config.clone());
+    ensure_bucket_exists(&api.s3_client, &config.s3.bucket).await;
+    let app = create_router(api.clone());
+    let admin = create_user(&app, "zip_edit_files").await?;
+    sql(
+        &api,
+        "INSERT INTO user_role(user_id,role_id) VALUES($1,'role_admin') RETURNING '{}'::text",
+        &[&admin],
+    )
+    .await?;
+    let worker_db = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        init_db(&url).await?
+    } else {
+        db
+    };
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let team = format!("T{suffix}");
+    let name = format!("edited-{suffix}");
+    let body = "report.pdf\n説明";
+    // 1件目は取得前に新版・同版・旧版、2件目はトークン設定時に初めて新版を渡す。
+    for (version, text, fetch, marked) in [
+        (1, "", false, true),
+        (3, body, false, false),
+        (3, "", false, false),
+        (2, "", false, false),
+        (3, body, true, false),
+    ] {
+        if fetch {
+            config.slack.import_bot_token = Some("xoxb-test".into());
+        }
+        let worker = AppState::new(worker_db.clone(), config.clone());
+        let msg = |n, ver, content: &str| {
+            json!({"ts":format!("1704070000.00000{n}"),"user":"U1","text":content,
+            "edited":{"ts":format!("170407000{ver}.000001"),"user":"U1"},
+            "files":[{"id":format!("F{n}"),"name":"report.pdf","mimetype":"text/plain","url_private_download":format!("{}/files/report.pdf",files.uri())}]})
+        };
+        let zip = build_zip(&[
+            (
+                "users.json".into(),
+                json!([{"id":"U1","team_id":team,"name":"alice"}]),
+            ),
+            (
+                "channels.json".into(),
+                json!([{"id":"C1","name":name,"members":["U1"]}]),
+            ),
+            (
+                format!("{name}/2024-01-01.json"),
+                json!([
+                    msg(1, version, text),
+                    if fetch {
+                        msg(2, 3, body)
+                    } else {
+                        msg(2, 1, "")
+                    }
+                ]),
+            ),
+        ]);
+        let export = upload(&worker, &app, &admin, &zip).await?;
+        let mapping = match export["analysis"]["channels"][0]["existing_channel"]["id"].as_str() {
+            Some(id) => json!({"slack_channel_id":"C1","action":"existing","channel_id":id}),
+            None => json!({"slack_channel_id":"C1","action":"create","name":name}),
+        };
+        let (status, run) = start(
+            &app,
+            &admin,
+            export["id"].as_str().unwrap(),
+            json!([mapping]),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        drive(
+            &worker,
+            &app,
+            &admin,
+            run["id"].as_str().unwrap(),
+            "completed",
+        )
+        .await?;
+        let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 ORDER BY f.slack_file_id",&[&team]).await?;
+        assert_eq!(rows.len(), 2);
+        for (row, expected) in rows.iter().zip([marked, !fetch]) {
+            assert_eq!(row["marked"], expected, "{rows:?}");
+            assert_eq!(row["body"], if expected { "report.pdf" } else { body });
+            assert_eq!(row["attached"], fetch);
+        }
+    }
+    Ok(())
+}
