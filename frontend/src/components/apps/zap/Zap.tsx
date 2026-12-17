@@ -123,15 +123,16 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
           title="ZAP"
           titleId="zap-catalog-title"
           leading={
-            <Button
-              variant="ghost"
-              size="icon-touch"
-              className="md:hidden"
-              aria-label={t("channels.back")}
-              onClick={showSidebar}
-            >
-              <ArrowLeftIcon />
-            </Button>
+            <span className="md:hidden">
+              <Button
+                variant="ghost"
+                size="icon-touch"
+                aria-label={t("channels.back")}
+                onClick={showSidebar}
+              >
+                <ArrowLeftIcon />
+              </Button>
+            </span>
           }
         />
         <div className="min-h-0 flex-1 overflow-y-auto">
