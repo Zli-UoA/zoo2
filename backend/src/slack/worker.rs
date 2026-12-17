@@ -1224,6 +1224,8 @@ async fn ensure_user(
             &display,
             if is_bot { "true" } else { "false" },
             avatar,
+            team,
+            slack_id,
         ],
     )
     .await?;
@@ -1719,7 +1721,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
         }
 
         // 既存メンバーに過去ログが未読として大量に出ないよう、既読位置を取り込んだ過去ログの最新まで進める。
-        // チャンネル全体の最新ではなく同期カーソルを使い、それより新しい通常の投稿の未読は残す。
+        // Core が保存した取り込み投稿のうち現在までの最新を使い、それより新しい通常の投稿の未読は残す。
         let mut tx = db.transaction().await?;
         suppress_app_events(&mut tx).await?;
         exec(

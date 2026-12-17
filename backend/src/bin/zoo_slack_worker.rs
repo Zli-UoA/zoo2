@@ -76,6 +76,8 @@ async fn main() -> anyhow::Result<()> {
                AND to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.unreact(text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.react(text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.placeholder(text,text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.placeholder(text,text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.profile(text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.profile(text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NOT NULL

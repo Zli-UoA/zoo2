@@ -1872,6 +1872,14 @@ async fn stale_forward_cannot_restore_a_removed_quote() -> anyhow::Result<()> {
 async fn recheck_respects_zoo_edit_and_later_slack_microseconds() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
     let f = fixture(Some(SECRET), None).await?;
+    sql(
+        &f.state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked)
+         SELECT team_id,slack_user_id,user_id,true FROM slack_user_links
+         WHERE team_id=$1 AND slack_user_id='UA' RETURNING '{}'::text",
+        &[&f.team],
+    )
+    .await?;
     let ts = ts_at(14);
     let id = backend::slack::message_id(&f.team, "C1", &ts);
     history(&f, json!([m(&ts, "original")])).await;
@@ -1891,6 +1899,58 @@ async fn recheck_respects_zoo_edit_and_later_slack_microseconds() -> anyhow::Res
         let current = row(&f, &id).await;
         assert_eq!(current["content"], expected, "{version}");
         assert_eq!(current["revision"], revision);
+    }
+    // 実際の本人編集が Slack 版を残し、表示時刻と同じ時計から原時刻を保存する。
+    let db = observe_connect(&f.state).await?;
+    let author: String = db
+        .query_one("SELECT user_id FROM messages WHERE id=$1", &[&id])
+        .await?
+        .get(0);
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/messages/{id}"))
+                .header("X-Dev-User", author)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"content":"Zoo again"}"#))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let tracked:bool=db.query_one("SELECT import_local_edited_at IS NOT NULL AND import_local_edited_at::timestamp(3)=updated_at AND import_version=$2::text::numeric FROM messages WHERE id=$1",&[&id,&format!("{sec}.000702")]).await?.get(0);
+    assert!(tracked);
+    // 時刻だけを固定。直前の Slack 版と Zoo 編集の両方が表示上 .001 になる。
+    db.execute("UPDATE messages SET updated_at=t, import_local_edited_at=t FROM (SELECT to_timestamp($2::text::numeric) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1",&[&id,&format!("{sec}.000900")]).await?;
+    for (sub, text, expected, revision) in [
+        (800, "Zoo again", "Zoo again", 4),
+        (801, "late", "Zoo again", 4),
+        (900, "equal", "Zoo again", 4),
+        (901, "new", "new", 5),
+        (902, "last", "last", 6),
+        (901, "new", "last", 6),
+        (902, "last", "last", 6),
+    ] {
+        let version = format!("{sec}.000{sub}");
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"ts":version,"user":"UA"}}])).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], expected, "{version}");
+        assert_eq!(current["revision"], revision);
+        let saved=db.query_one("SELECT import_version::text,import_local_edited_at IS NOT NULL FROM messages WHERE id=$1",&[&id]).await?;
+        assert_eq!(
+            saved.get::<_, String>(0),
+            format!(
+                "{sec}.000{}",
+                match revision {
+                    4 => 702,
+                    5 => 901,
+                    _ => 902,
+                }
+            )
+        );
+        assert_eq!(saved.get::<_, bool>(1), revision == 4);
     }
     Ok(())
 }

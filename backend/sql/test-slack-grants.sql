@@ -491,3 +491,70 @@ DO $$ BEGIN
   THEN RAISE EXCEPTION 'Profile identity mismatch'; END IF;
 END $$;
 ROLLBACK;
+
+-- 同期カーソルは専用ロールが変更できる。既読の根拠は同じチャンネルに保存した履歴だけ。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES ('reader','reader','Reader'),('other','other','Other');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('read','read','reader',false),('elsewhere','elsewhere','reader',false);
+INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('reader','read',now()),('other','read',now());
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','read');
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version,deleted_at) VALUES
+ ('normal','reader','read','normal','2025-01-01',NULL,NULL),
+ ('elsewhere','reader','elsewhere','other','2025-01-01',1,NULL),
+ ('future','reader','read','future',now()+interval '1 year',2,NULL),
+ ('removed','reader','read','removed','2025-01-01',3,now());
+SET LOCAL ROLE zoo_slack_worker;
+UPDATE slack_channels SET last_ts='4102444800' WHERE team_id='T';
+SELECT slack_private.read_zip('read','T','C');
+SELECT slack_private.read_sync('read','T','C');
+RESET ROLE;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM channel_read_states WHERE channel_id='read') THEN RAISE EXCEPTION 'Read without history'; END IF;
+END $$;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version) VALUES ('past','reader','read','past','2024-01-01',1);
+INSERT INTO channel_read_states VALUES ('other','read','2025-01-01');
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.read_zip('read','other','C');
+SELECT slack_private.read_sync('read','T','other');
+RESET ROLE;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM channel_read_states WHERE channel_id='read' AND user_id='reader') THEN RAISE EXCEPTION 'Wrong mapping'; END IF;
+END $$;
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.read_zip('read','T','C');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='read' AND user_id='reader') IS DISTINCT FROM timestamp '2024-01-01' THEN RAISE EXCEPTION 'ZIP read ceiling'; END IF;
+END $$;
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version,parent_id) VALUES ('reply','reader','read','reply','2024-02-01',2,'past');
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.read_sync('read','T','C');
+SELECT slack_private.read_sync('read','T','C');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='read' AND user_id='reader') IS DISTINCT FROM timestamp '2024-02-01'
+ OR (SELECT last_read_at FROM channel_read_states WHERE channel_id='read' AND user_id='other') IS DISTINCT FROM timestamp '2025-01-01'
+ THEN RAISE EXCEPTION 'Sync read ceiling or rewind'; END IF;
+END $$;
+ROLLBACK;
+
+-- プレースホルダーの予約名、衝突時の候補、最終候補と不正な ID を検証。
+BEGIN;
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.placeholder('invalid','slack-bad','bad','false','','T','U');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','normal','bad','false','','T','U');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack_other','bad','false','','T','U');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-other','bad','false','','X','U');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-other','bad','false','','T','X');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-alice','Alice','false','','T','U');
+SELECT slack_private.placeholder('83ecfda0-3e34-7b3c-681e-e407778e5340','slack-alice_83ecfd','Alice 2','false','','T','V');
+SELECT slack_private.placeholder('39171280-bf09-6c6a-0531-1063976a9ab1','slack_39171280bf096c6a05311063976a9ab1','Alice 3','false','','T','W');
+SELECT slack_private.placeholder('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-alice_new','retry','false','','T','U');
+RESET ROLE;
+DO $$ BEGIN
+ IF to_regprocedure('slack_private.placeholder(text,text,text,text,text)') IS NOT NULL
+ OR EXISTS(SELECT FROM users WHERE id='invalid' OR display_name='bad')
+ OR (SELECT count(*) FROM users WHERE guest_kind='deactivated' AND user_name IN ('slack-alice','slack-alice_83ecfd','slack_39171280bf096c6a05311063976a9ab1'))<>3
+ THEN RAISE EXCEPTION 'Invalid placeholder identity or name'; END IF;
+END $$;
+ROLLBACK;

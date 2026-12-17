@@ -98,6 +98,15 @@ def replay_and_lookup(total):
         ("lookup", f"PREPARE op(text,text) AS {page};",
          """EXECUTE op('[{"id":"root","ts":""},{"id":"hit","ts":""}]','test')""", 10),
     ]
+    for name in ["read_zip", "read_sync"]:
+        read = COMMAND.split(f"FUNCTION slack_private.{name}(")[1].split("$command$")[1]
+        for case in ["hit", "empty"]:
+            seed = "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('probe','test',now());"
+            if case == "empty":
+                seed += "UPDATE messages SET import_version=NULL WHERE id='hit';"
+            # read_sync additionally returns the one saved participant.
+            cases.append((f"{name}_{case}", f"{seed} PREPARE op(text,text,text) AS {read};",
+                          "EXECUTE op('test','T','C')", 6 if name == "read_sync" else 5))
     for name, setup, statement, limit in cases:
         sql = f"""
         BEGIN;
@@ -113,6 +122,8 @@ def replay_and_lookup(total):
         rows = visits(plan)
         print(name, total, rows, result["Execution Time"],
               plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if name.startswith("read_") and "idx_messages_import_latest" not in str(plan):
+            raise RuntimeError(plan)
         if name == "edit_file" and "idx_slack_files_message" not in str(plan):
             raise RuntimeError(plan)
         if rows > limit or (name == "lookup" and plan["Actual Rows"] != 2):

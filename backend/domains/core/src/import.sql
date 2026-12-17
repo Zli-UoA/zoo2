@@ -8,10 +8,14 @@ UPDATE users SET display_name=$2,is_bot=$3::boolean,avatar_url=NULLIF($4,'') WHE
   AND id=substr(encode(sha256(convert_to('slack-user:'||$5||':'||$6,'UTF8')),'hex'),1,32)::uuid::text
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.placeholder(text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.placeholder(text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO users(id,user_name,display_name,is_bot,avatar_url,guest_kind)
-  VALUES($1,$2,$3,$4::boolean,NULLIF($5,''),'deactivated') ON CONFLICT (id) DO NOTHING
+  SELECT $1,$2,$3,$4::boolean,NULLIF($5,''),'deactivated'
+  WHERE $6<>'' AND $7<>'' AND strpos($6,':')=0 AND strpos($7,':')=0
+    AND $1=substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text
+    AND ($2 COLLATE "C" ~ '^slack-[a-z0-9._-]{1,74}$' OR $2='slack_'||replace($1,'-',''))
+  ON CONFLICT (id) DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.mark_channel(text,text) RETURNS void
@@ -43,11 +47,17 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.read_zip(text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+WITH history AS MATERIALIZED (
+  SELECT m.created_at FROM messages m
+  WHERE m.channel_id=$1 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+    AND m.created_at<=(statement_timestamp() AT TIME ZONE 'UTC')
+    AND EXISTS(SELECT FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1)
+  ORDER BY m.created_at DESC LIMIT 1
+)
 INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
-  SELECT cu.user_id,cu.channel_id,m.latest FROM channel_user cu JOIN users u ON u.id=cu.user_id
-  CROSS JOIN (SELECT (to_timestamp(last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) AS latest
-  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1 AND last_ts IS NOT NULL) m
-  WHERE cu.channel_id=$1 AND NOT u.is_deactivated
+  SELECT cu.user_id,cu.channel_id,h.created_at FROM history h
+  JOIN channel_user cu ON cu.channel_id=$1 JOIN users u ON u.id=cu.user_id
+  WHERE NOT u.is_deactivated
   ON CONFLICT (user_id,channel_id) DO UPDATE
   SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)
 $command$;
@@ -149,12 +159,13 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
     updated_at=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
       THEN target.updated_at ELSE (to_timestamp(NULLIF($6,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
     revision=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
-      THEN revision ELSE revision+1 END,import_version=NULLIF($6,'')::numeric
+      THEN revision ELSE revision+1 END,import_version=NULLIF($6,'')::numeric,import_local_edited_at=NULL
   FROM live WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL
-    -- Slack の版に対応する updated_at はミリ秒丸め済み。Zoo でそれより後に編集した場合だけ追加の下限にする。
+    -- Zoo 編集の原時刻を優先する。移行前の行だけは従来どおりミリ秒の更新日時を照合する。
     AND import_version<NULLIF($6,'')::numeric
-    AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
-    OR extract(epoch FROM updated_at)<NULLIF($6,'')::numeric)
+    AND COALESCE(extract(epoch FROM import_local_edited_at)<NULLIF($6,'')::numeric,
+      updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+      OR extract(epoch FROM updated_at)<NULLIF($6,'')::numeric)
   RETURNING id
 ), inserted AS (
   INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version)
@@ -179,7 +190,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.forwards(text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE ((messages.import_version=$5::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
+  WHERE import_local_edited_at IS NULL AND ((messages.import_version=$5::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
     AND (updated_at IS NULL OR updated_at<=(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND channel_id=$3 AND deleted_at IS NULL
@@ -238,14 +249,17 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.read_sync(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+WITH history AS MATERIALIZED (
+  SELECT m.created_at FROM messages m
+  WHERE m.channel_id=$1 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+    AND m.created_at<=(statement_timestamp() AT TIME ZONE 'UTC')
+    AND EXISTS(SELECT FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1)
+  ORDER BY m.created_at DESC LIMIT 1
+)
 INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
-  SELECT cu.user_id,cu.channel_id,m.latest FROM channel_user cu JOIN users u ON u.id=cu.user_id
-  CROSS JOIN (SELECT GREATEST((to_timestamp(last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3),
-  COALESCE((SELECT max(x.created_at) FROM messages x WHERE x.channel_id=$1 AND x.deleted_at IS NULL
-  AND x.created_at<(SELECT (t.created_at AT TIME ZONE 'UTC') FROM slack_channel_syncs t
-  WHERE t.team_id=$2 AND t.slack_channel_id=$3)),'-infinity'::timestamp)) AS latest
-  FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND channel_id=$1 AND last_ts IS NOT NULL AND last_ts<>'0') m
-  WHERE cu.channel_id=$1 AND NOT u.is_deactivated
+  SELECT cu.user_id,cu.channel_id,h.created_at FROM history h
+  JOIN channel_user cu ON cu.channel_id=$1 JOIN users u ON u.id=cu.user_id
+  WHERE NOT u.is_deactivated
   ON CONFLICT (user_id,channel_id) DO UPDATE
   SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)
   RETURNING json_build_object('ok',true)::text
@@ -280,7 +294,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.fill_forwards(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE ((messages.import_version=$3::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
+  WHERE import_local_edited_at IS NULL AND ((messages.import_version=$3::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
     AND (updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
@@ -291,10 +305,11 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.advance_version(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE messages SET import_version=$2::numeric
+UPDATE messages SET import_version=$2::numeric,import_local_edited_at=NULL
   WHERE id=$1 AND deleted_at IS NULL AND import_version<$2::numeric
-  AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
-    OR extract(epoch FROM updated_at)<NULLIF($2,'')::numeric)
+  AND COALESCE(extract(epoch FROM import_local_edited_at)<NULLIF($2,'')::numeric,
+      updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+      OR extract(epoch FROM updated_at)<NULLIF($2,'')::numeric)
   AND content=$3 AND COALESCE(components,'')=$4
   AND forwarded_message_ids IS NOT DISTINCT FROM NULLIF($5,'')::jsonb
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
@@ -305,13 +320,14 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.fill_edited(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb,
-  import_version=CASE WHEN import_version IS NULL OR $3='' THEN import_version ELSE NULLIF($3,'')::numeric END
+  import_local_edited_at=NULL,import_version=CASE WHEN import_version IS NULL OR $3='' THEN import_version ELSE NULLIF($3,'')::numeric END
   WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
   AND content=$4 AND COALESCE(components,'')=$5
-  AND ((import_version<NULLIF($3,'')::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
-    OR extract(epoch FROM updated_at)<NULLIF($3,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp(NULLIF($3,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
+  AND ((import_version<NULLIF($3,'')::numeric AND COALESCE(extract(epoch FROM import_local_edited_at)<NULLIF($3,'')::numeric,
+      updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+      OR extract(epoch FROM updated_at)<NULLIF($3,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp(NULLIF($3,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
   RETURNING json_build_object('ok',true)::text
@@ -322,12 +338,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 UPDATE messages SET content=$2,components=NULLIF($3,''),card=NULL,forwarded_message_ids=NULLIF($5,'')::jsonb,
   updated_at=CASE WHEN $4='' THEN (now() AT TIME ZONE 'UTC')::timestamp(3)
   ELSE (to_timestamp(NULLIF($4,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
-  revision=revision+1, import_version=CASE WHEN import_version IS NULL OR $4='' THEN import_version ELSE NULLIF($4,'')::numeric END
+  revision=revision+1, import_local_edited_at=NULL, import_version=CASE WHEN import_version IS NULL OR $4='' THEN import_version ELSE NULLIF($4,'')::numeric END
   WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL
-  AND (($4='' AND (import_version IS NULL OR import_version=$6::numeric)) OR (import_version<NULLIF($4,'')::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
-    OR extract(epoch FROM updated_at)<NULLIF($4,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<(to_timestamp(NULLIF($4,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
+  AND (($4='' AND import_local_edited_at IS NULL AND (import_version IS NULL OR import_version=$6::numeric)) OR (import_version<NULLIF($4,'')::numeric AND COALESCE(extract(epoch FROM import_local_edited_at)<NULLIF($4,'')::numeric,
+      updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+      OR extract(epoch FROM updated_at)<NULLIF($4,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<(to_timestamp(NULLIF($4,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
   RETURNING json_build_object('ok',true)::text

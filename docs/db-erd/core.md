@@ -367,6 +367,7 @@ erDiagram
     message_reactions }o--o| users : message_reactions_user_id_fkey
     messages {
       numeric import_version
+      timestamp import_local_edited_at
       jsonb display_data
       text id PK
       text user_id FK

@@ -6861,9 +6861,20 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     // 1件目は取得前に新版・同版・旧版、2件目はトークン設定時に初めて新版を渡す。
     // 3件目は初回後に Zoo で編集し、遅着・同じミリ秒の新版・逆順を検証する。
     let edited_id = backend::slack::message_id(&team, "C1", "1704070000.000003");
-    for (version, text, fetch, marked, edit, expected) in [
-        (1, "", false, true, "1704070001.000000", "Zoo"),
-        (3, body, false, false, "1704070001.999999", "Zoo"),
+    let same_ms_id = backend::slack::message_id(&team, "C1", "1704070000.000004");
+    // 4件目は Slack の .000601 と Zoo の .000900 がともに .001 と表示される。
+    for (version, text, fetch, marked, edit, expected, sub, same_ms_expected) in [
+        (1, "", false, true, "1704070001.000000", "Zoo", 601, "Zoo"),
+        (
+            3,
+            body,
+            false,
+            false,
+            "1704070001.999999",
+            "Zoo",
+            702,
+            "Zoo",
+        ),
         (
             3,
             "",
@@ -6871,6 +6882,8 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             false,
             "1704070002.000701",
             "1704070002.000701",
+            901,
+            "901",
         ),
         (
             2,
@@ -6879,6 +6892,8 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             false,
             "1704070002.000702",
             "1704070002.000702",
+            902,
+            "902",
         ),
         (
             3,
@@ -6887,6 +6902,8 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             false,
             "1704070002.000701",
             "1704070002.000702",
+            901,
+            "902",
         ),
     ] {
         if fetch {
@@ -6916,7 +6933,8 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     } else {
                         msg(2, 1, "")
                     },
-                    {"ts":"1704070000.000003","user":"U1","text":edit,"edited":{"ts":edit,"user":"U1"}}
+                    {"ts":"1704070000.000003","user":"U1","text":edit,"edited":{"ts":edit,"user":"U1"}},
+                    {"ts":"1704070000.000004","user":"U1","text":sub.to_string(),"edited":{"ts":format!("1704070002.000{sub}"),"user":"U1"}}
                 ]),
             ),
         ]);
@@ -6943,7 +6961,11 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         .await?;
         if version == 1 {
             sql(&api,"UPDATE messages SET content='Zoo',updated_at=to_timestamp(1704070002) AT TIME ZONE 'UTC',revision=revision+1 WHERE id=$1 RETURNING '{}'::text",&[&edited_id]).await?;
+            sql(&api,"UPDATE messages SET content='Zoo',updated_at=t,import_local_edited_at=t,revision=revision+1 FROM (SELECT to_timestamp(1704070002.000900) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1 RETURNING '{}'::text",&[&same_ms_id]).await?;
         }
+        let same_ms=sql(&api,"SELECT json_build_object('text',content,'local',import_local_edited_at IS NOT NULL)::text FROM messages WHERE id=$1",&[&same_ms_id]).await?;
+        assert_eq!(same_ms[0]["text"], same_ms_expected);
+        assert_eq!(same_ms[0]["local"], same_ms_expected == "Zoo");
         let saved = sql(
             &api,
             "SELECT json_build_object('text',content)::text FROM messages WHERE id=$1",

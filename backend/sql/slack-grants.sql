@@ -11,6 +11,7 @@ DROP FUNCTION IF EXISTS slack_private.edit_message(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.advance_version(text,text);
 DROP FUNCTION IF EXISTS slack_private.fill_edited(text,text,text);
+DROP FUNCTION IF EXISTS slack_private.placeholder(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.profile(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.pin_zip(text);

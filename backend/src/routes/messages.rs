@@ -1638,9 +1638,8 @@ pub(crate) async fn update_message(
     if current.encrypted && row["legacy"] == true {
         return Err(e2ee_channels::legacy_immutable());
     }
-    let now = crate::models::now_utc_millis();
-
     if current.encrypted {
+        let now = crate::models::now_utc_millis();
         if !payload.content.is_empty() {
             return Err(e2ee_channels::plaintext_forbidden());
         }
@@ -1701,8 +1700,13 @@ pub(crate) async fn update_message(
             };
             validate_message_content_with_options(&payload.content, has_extras)?;
         }
+        // 表示用の updated_at はミリ秒。Slack 取り込み済みの投稿だけ、遅着判定に同じ時計の元の時刻を残す。
+        let now = jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .datetime();
         toasty::sql::statement(
-            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1
+            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1,
+               import_local_edited_at = CASE WHEN import_version IS NOT NULL THEN $3::timestamp END
              WHERE id = $1",
         )
         .bind(id.as_str())
