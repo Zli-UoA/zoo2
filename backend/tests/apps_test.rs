@@ -6205,6 +6205,21 @@ async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::
     let event =
         delivered_command(&router, &state, &installation, &owner, &command, &channel).await?;
     sql(&state,"UPDATE user_channel_notification_settings SET notification_level='all' WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",&[&owner,&channel]).await?;
+    sql(&state,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'https://example.invalid/'||$1,now()) RETURNING '{}'::text",&[&owner]).await?;
+    let control =
+        delivered_command(&router, &state, &installation, &owner, &command, &channel).await?;
+    let (status, value) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        json!({"channel_id":channel,"content":"in time","context":{"event_id":control}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let jobs = "SELECT json_build_object('id',id)::text FROM notify_jobs WHERE job->>'device'=$1";
+    let before = sql(&state, jobs, &[&owner]).await?;
+    assert_eq!(before.len(), 1);
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
@@ -6239,5 +6254,6 @@ async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::
         .await?
         .is_empty()
     );
+    assert_eq!(sql(&state, jobs, &[&owner]).await?, before);
     Ok(())
 }

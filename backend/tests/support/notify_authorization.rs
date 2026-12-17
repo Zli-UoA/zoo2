@@ -293,6 +293,16 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     .exec(&mut tx)
     .await?;
     let current = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(
+        Source::Call(&i, true)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_none()
+    );
     toasty::sql::statement(
         "UPDATE user_event_settings SET dnd_until=now()+interval '1 hour' WHERE user_id=$1",
     )
@@ -316,7 +326,13 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         let target = apps::query(&mut tx, TARGET, &[job["id"].as_str().unwrap(), "calls"]).await?;
         assert_eq!(job["job"]["kind"], "end");
         assert_eq!(job["job"]["device"], id);
-        assert!(!target.is_empty());
+        assert_eq!(
+            target[0]["data"],
+            json!({"user":id,"endpoint":id,"p256dh":"key","auth":"auth"})
+        );
+        let close = super::browser_payload(&job["job"], &target[0]["data"])?;
+        assert!(close.url.is_empty() && close.title.is_empty() && close.body.is_empty());
+        assert_eq!(close.tag, crate::push::call_invite_tag(&id));
     }
     assert!(
         apps::query(&mut tx, super::CLAIM, &["none"])
@@ -454,11 +470,20 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
                     .await?
                     .is_some()
             );
-            toasty::sql::query("SELECT notify_private.finish($1,$2,'error')::text")
-                .bind(&key)
-                .bind(lease)
-                .exec(&mut worker)
-                .await?;
+            // Force a statement error in invalidate. The rejection still has to
+            // reach the waiting API and must never cause a second send.
+            super::finish_delivery(
+                &mut worker,
+                &key,
+                lease,
+                Ok(Some("invalid-timestamp".into())),
+            )
+            .await?;
+            assert!(
+                super::begin_send(&mut worker, &key, lease, target["digest"].as_str().unwrap())
+                    .await?
+                    .is_none()
+            );
         }
         let err = super::wait_test(&mut core, key.clone()).await.unwrap_err();
         assert_eq!(err.into_response().status(), expected);
@@ -623,6 +648,153 @@ async fn stalled_oauth_counts_every_waiter_before_lease_expiry() -> anyhow::Resu
                 ));
             }
             Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_lock_wait_uses_original_fifteen_second_budget() {
+    use tokio::time::{Duration, Instant};
+    let claimed = Instant::now();
+    let lock = tokio::sync::Mutex::new(());
+    let _held = lock.lock().await;
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(
+        super::within_preparation(claimed, lock.lock())
+            .await
+            .is_err()
+    );
+    assert_eq!(claimed.elapsed(), Duration::from_secs(15));
+}
+
+#[tokio::test]
+async fn worker_clients_reuse_connections_without_following_redirects() -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        for _ in 0..2 {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                bytes.push(stream.read_u8().await?);
+            }
+            stream
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+        }
+        Ok::<_, std::io::Error>(())
+    });
+    for _ in 0..2 {
+        let response = crate::push::push_client()?
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 302);
+        response.bytes().await?;
+    }
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
+async fn pool_wait_is_already_in_the_database_ttl() -> anyhow::Result<()> {
+    use crate::push::{Delivery, fcm, push_to_user};
+    use std::time::Duration;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    let mut db = crate::db::init_db_with_pool(&std::env::var("DATABASE_URL")?, 1).await?;
+    let mut worker =
+        crate::db::init_db_with_pool(&std::env::var("NOTIFY_TEST_DATABASE_URL")?, 1).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut tx = db.transaction().await?;
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'ttl')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$1,$1,true)",
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
+        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
+        "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
+        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,$1,now())",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    let sub = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    let notification = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    let invite = CallInvitePush {
+        id: id.clone(),
+        channel_id: id.clone(),
+        inviter_id: id.clone(),
+        invitee_id: id.clone(),
+    };
+    insert(
+        &mut tx,
+        vec![json!({"kind":"start","id":id,"recipient":id})],
+    )
+    .await?;
+    let key=apps::one(&mut tx,"UPDATE notify_jobs SET lease='pool',ready_at=now()+interval '30 seconds' WHERE job->>'recipient'=$1 RETURNING to_json(id)::text",&[&id]).await?;
+    let key = key.as_str().unwrap();
+    tx.commit().await?;
+    let mut peer = db.clone();
+    let mut admin = db.transaction().await?;
+    let mut blocker = worker.clone();
+    let hold = blocker.transaction().await?;
+    toasty::sql::statement("UPDATE call_invites SET expires_at=clock_timestamp()+interval '5.5 seconds' WHERE id=$1::text::uuid").bind(&id).exec(&mut admin).await?;
+    let target = apps::one(&mut admin, TARGET, &[key, "pool"]).await?;
+    let digest = target["digest"].as_str().unwrap();
+    let source = Source::Call(&invite, false);
+    let (_, (ttl, _), started) = tokio::try_join!(
+        async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            admin.commit().await?;
+            hold.commit().await?;
+            Ok::<_, anyhow::Error>(())
+        },
+        source.ttl(&mut peer, &sub, &Delivery::NORMAL),
+        super::begin_send(&mut worker, key, "pool", digest)
+    )?;
+    let (deadline, timer) = started.unwrap();
+    assert!((1..=2).contains(&ttl));
+    assert!((1..=2).contains(&crate::push::remaining(&deadline, timer, 30)));
+    assert!(super::voip_live(&deadline, timer.elapsed()));
+
+    // A malformed registration must not fail the batch or suppress the valid device.
+    toasty::sql::statement("INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES('bad-'||$1,$1,'fcm:bad-'||$1,now()),('good-'||$1,$1,'fcm:valid:'||$1,now())").bind(&id).exec(&mut db).await?;
+    let server = MockServer::start().await;
+    Mock::given(path("/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"mock","expires_in":3600})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/send"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name":"mock"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let key = openssl::rsa::Rsa::generate(2048)?.private_key_to_pem()?;
+    let account=json!({"project_id":"test","client_email":"mock@test.iam.gserviceaccount.com","private_key":String::from_utf8(key)?}).to_string();
+    let payload = super::browser_payload(
+        &json!({"kind":"event","id":id}),
+        &json!({"type":"dm","user":id,"channel_id":id,"message_id":id}),
+    )?;
+    fcm::MOCK_AUTH
+        .scope((account, server.uri()), async {
+            let config = fcm::FcmConfig::from_env()?.unwrap();
+            push_to_user(
+                &crate::push::push_client()?,
+                None,
+                Some(&config),
+                &mut db,
+                Source::Event(&notification),
+                &payload,
+                &Delivery::NORMAL,
+            )
+            .await
         })
         .await?;
     Ok(())

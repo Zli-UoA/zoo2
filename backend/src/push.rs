@@ -482,10 +482,15 @@ async fn android_preview(
 }
 
 pub(crate) fn push_client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
-        .build()?)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
 }
 
 /// Web Push の送り方。通話の着信は、短い TTL と `Urgency: high` で送る。
@@ -580,9 +585,9 @@ impl Source<'_> {
         sub: &PushSubscription,
         delivery: &Delivery,
     ) -> anyhow::Result<(u32, Option<u64>)> {
-        let timer = std::time::Instant::now();
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
+        let timer = std::time::Instant::now();
         Ok(match row {
             None => (0, None),
             Some(value) => (
@@ -639,7 +644,7 @@ impl Source<'_> {
             LEFT JOIN notification_events n ON $6='event' AND n.id=$4 AND n.user_id=$1 AND n.channel_id=$2
             LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
             WHERE u.id=$1 AND NOT u.is_deactivated AND c.deleted_at IS NULL
-            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
+            AND ($6='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
@@ -650,13 +655,13 @@ impl Source<'_> {
                            ELSE coalesce(s.notification_level,'mentions')<>'mute' END
                   AND (m.id IS NOT NULL OR n.notification_type='missed_call'))
             WHEN $6='end' THEN i.status<>'pending'
-                AND (p.endpoint LIKE 'fcm:%' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
+                AND ((p.endpoint LIKE 'fcm:%' AND c.is_dm) OR (p.endpoint NOT LIKE 'fcm:%' AND p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
             ELSE c.archive_at IS NULL AND i.status='pending' AND i.expires_at>clock_timestamp() END", &params).await?;
         Ok(rows.into_iter().next())
     }
 }
 
-// Use the DB clock for both ends of the interval; subtract the full round trip conservatively.
+// The DB already counted pool and query waits. Age its sample from receipt.
 fn remaining(row: &serde_json::Value, timer: std::time::Instant, cap: u32) -> u32 {
     row["remaining"].as_f64().map_or(cap, |seconds| {
         ((seconds - timer.elapsed().as_secs_f64()) as u32).min(cap)
@@ -697,7 +702,12 @@ async fn push_to_user(
                     worker::record(false, false);
                     continue;
                 };
-                let body = fcm::prepare_message(&subscription.endpoint, user_id, payload)?;
+                let Ok(body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
+                else {
+                    worker::record(false, false);
+                    tracing::warn!("Android push preparation failed");
+                    continue;
+                };
                 let (ttl, expires) = delivery_window(source.ttl(db, &subscription, delivery).await);
                 if ttl == 0 {
                     continue;
@@ -850,7 +860,7 @@ fn call_invite_end_notification(
         NotificationPayload {
             title: String::new(),
             body: String::new(),
-            url: format!("/channels/{}", invite.channel_id),
+            url: String::new(),
             tag: call_invite_tag(&invite.id),
             notification_type: "call_invite_end".into(),
             e2ee: None,
@@ -1004,7 +1014,7 @@ mod tests {
         let (payload, send_android) = super::call_invite_end_notification(&invite, false);
         assert!(!send_android);
         assert_eq!(payload.notification_type, "call_invite_end");
-        assert_eq!(payload.url, "/channels/channel");
+        assert!(payload.url.is_empty());
         assert_eq!(payload.invite_id.as_deref(), Some("invite"));
 
         let (_, send_android) = super::call_invite_end_notification(&invite, true);

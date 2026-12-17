@@ -147,16 +147,15 @@ impl FcmConfig {
     ) -> anyhow::Result<bool> {
         set_deadline(&mut body, deadline);
 
-        post_message(
-            client,
-            &format!(
-                "https://fcm.googleapis.com/v1/projects/{}/messages:send",
-                self.project_id
-            ),
-            access,
-            &body,
-        )
-        .await
+        let url = format!(
+            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
+            self.project_id
+        );
+        #[cfg(test)]
+        let url = MOCK_AUTH
+            .try_with(|(_, base)| format!("{base}/send"))
+            .unwrap_or(url);
+        post_message(client, &url, access, &body).await
     }
 }
 

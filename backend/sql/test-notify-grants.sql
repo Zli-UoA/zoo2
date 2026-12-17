@@ -47,6 +47,7 @@ BEGIN
   PERFORM notify_private.finish('probe','mine','started');
   PERFORM notify_private.cleanup('probe','mine');
   IF NOT EXISTS (SELECT FROM notify_private.target('probe','mine') t WHERE t::jsonb->'data'->>'token'='dummy')
+     OR EXISTS (SELECT FROM notify_private.target('probe','stale'))
      OR EXISTS (SELECT FROM notify_private.target('other','mine'))
      OR EXISTS (SELECT FROM notify_private.begin_send('probe','mine','wrong')) THEN
     RAISE EXCEPTION 'wrong delivery scope or invalid transition';

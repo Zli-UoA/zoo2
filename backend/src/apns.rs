@@ -212,14 +212,7 @@ pub(crate) fn dispatch(db: toasty::Db, notifications: Vec<Notification>) {
     });
 }
 
-fn client() -> anyhow::Result<reqwest::Client> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client.clone());
-    }
-    let client = crate::push::push_client()?;
-    Ok(CLIENT.get_or_init(|| client).clone())
-}
+use crate::push::push_client as client;
 
 pub(crate) async fn deliver_batch(
     mut db: toasty::Db,

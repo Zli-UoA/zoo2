@@ -5,7 +5,9 @@ CREATE SCHEMA IF NOT EXISTS notify_private;
 REVOKE ALL ON SCHEMA notify_private FROM PUBLIC;
 -- The worker can neither supply an arbitrary message id nor rewrite job data.
 CREATE OR REPLACE VIEW notify_private.delivery WITH (security_barrier=true) AS
-SELECT q.id,q.lease,jsonb_build_object(
+SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='end' THEN jsonb_build_object(
+ 'user',u.id,'endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret
+) ELSE jsonb_build_object(
  'user',u.id,'device',q.job->>'device','endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret,
  'token',a.device_token,'hash',a.revocation_hash,
  'actor',coalesce(nullif(actor.display_name,''),actor.user_name),'actor_id',actor.id,
@@ -28,7 +30,7 @@ SELECT q.id,q.lease,jsonb_build_object(
  'expires',CASE WHEN n.id IS NOT NULL THEN extract(epoch FROM n.created_at)+300
                 ELSE extract(epoch FROM i.expires_at) END,
  'expires_at',to_char(i.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-) AS payload
+) END AS payload
 FROM public.notify_jobs q
 JOIN public.users u ON u.id=q.job->>'recipient' AND NOT u.is_deactivated
 LEFT JOIN public.push_subscriptions p ON p.id=q.job->>'device' AND p.user_id=u.id
@@ -48,7 +50,7 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (p.id IS NOT NULL OR a.id IS NOT NULL)
  AND ((q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
     c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
-    AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
+    AND (q.job->>'kind'='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
       SELECT 1 FROM public.channel_user WHERE user_id=u.id AND channel_id=c.id))
     AND (q.job->>'kind'='end' OR NOT EXISTS(
       SELECT 1 FROM public.user_event_settings WHERE user_id=u.id AND dnd_until>now()))
@@ -61,7 +63,7 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
         AND NOT actor.is_deactivated
         AND (a.id IS NULL OR q.job->>'sfu'<>'true' OR NOT EXISTS(
           SELECT 1 FROM public.call_rooms WHERE channel_id=c.id AND mode='sfu'))
-      WHEN 'end' THEN i.status<>'pending' AND (q.job->>'provider'='fcm' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
+      WHEN 'end' THEN i.status<>'pending' AND ((q.job->>'provider'='fcm' AND c.is_dm) OR (q.job->>'provider'='web' AND p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
       ELSE false END));
 
 -- Owner-only relations. Each entry point enforces its own transition.

@@ -256,13 +256,15 @@ async fn begin_send(
     id: &str,
     lease: &str,
     digest: &str,
-) -> anyhow::Result<Option<Value>> {
+) -> anyhow::Result<Option<(Value, std::time::Instant)>> {
     let mut tx = db.transaction().await?;
     let claimed = apps::query(&mut tx, START, &[id, lease, digest])
         .await?
         .pop();
+    // The returned interval already includes pool and UPDATE waits.
+    let sampled = std::time::Instant::now();
     tx.commit().await?;
-    Ok(claimed)
+    Ok(claimed.map(|row| (row, sampled)))
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -322,7 +324,7 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
             }
             .into(),
             url: if end {
-                format!("/channels/{channel}")
+                String::new()
             } else {
                 format!("/channels/{channel}?call_invite={id}")
             },
@@ -418,7 +420,7 @@ async fn prepare(
         }
         "fcm" => {
             let payload = browser_payload(job, data)?;
-            if (job["kind"] != "event" && data["dm"] != true)
+            if (job["kind"] == "start" && data["dm"] != true)
                 || !fcm::accepts_notification(text(data, "endpoint"), &payload.notification_type)
             {
                 return Ok(None);
@@ -492,6 +494,13 @@ fn voip_live(deadline: &Value, elapsed: Duration) -> bool {
 // delivery slots wait for the same OAuth refresh. Never reset on reprepare.
 const PREPARE_BUDGET: Duration = Duration::from_secs(15);
 
+async fn within_preparation<T>(
+    claimed_at: Instant,
+    preparation: impl Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    timeout_at(claimed_at + PREPARE_BUDGET, preparation).await
+}
+
 async fn process(
     mut db: toasty::Db,
     row: Value,
@@ -523,7 +532,7 @@ async fn process(
             let prepared = prepare(&client, job, &target["data"]).await?;
             Ok(prepared.map(|p| (client, p, target)))
         };
-        let (client, prepared, target) = match timeout_at(prepare_by, preparation).await {
+        let (client, prepared, target) = match within_preparation(claimed_at, preparation).await {
             Ok(Ok(Some(result))) if Instant::now() < prepare_by => result,
             Ok(Ok(None)) => {
                 toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
@@ -551,8 +560,9 @@ async fn process(
             }
         };
         // From begin_send onward a timeout must never become a preparation retry.
-        let timer = std::time::Instant::now();
-        if let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? {
+        if let Some((deadline, timer)) =
+            begin_send(&mut db, id, &lease, text(&target, "digest")).await?
+        {
             break (client, prepared, target, timer, deadline);
         }
         // A changed caller name invalidates the digest. Re-read authorization
@@ -574,15 +584,27 @@ async fn process(
         super::remaining(&deadline, timer, cap)
     };
     let result = prepared.send(&client, job, &target["data"], ttl).await;
-    if let Ok(Some(invalid)) = &result {
-        toasty::sql::query(
+    finish_delivery(&mut db, id, &lease, result).await
+}
+
+async fn finish_delivery(
+    db: &mut toasty::Db,
+    id: &str,
+    lease: &str,
+    result: anyhow::Result<Option<String>>,
+) -> anyhow::Result<()> {
+    if let Ok(Some(invalid)) = &result
+        && toasty::sql::query(
             "SELECT notify_private.invalidate($1,$2,NULLIF($3,'')::timestamp)::text",
         )
         .bind(id)
-        .bind(&lease)
+        .bind(lease)
         .bind(invalid)
-        .exec(&mut db)
-        .await?;
+        .exec(db)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Rejected push registration could not be invalidated");
     }
     let status = if matches!(result, Ok(None)) {
         "ok"
@@ -593,7 +615,7 @@ async fn process(
         .bind(id)
         .bind(lease)
         .bind(status)
-        .exec(&mut db)
+        .exec(db)
         .await?;
     result.map(|_| ())
 }
