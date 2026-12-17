@@ -999,7 +999,7 @@ async fn rewrite_mentions(
     };
     // 書き換える名前へのメンションを含む投稿だけをロックして読む。`@slack-` だけで絞ると、
     // 未連携の人へのメンションを含む投稿までチーム全体でロックし、長いトランザクションになる
-    let targets = keys;
+
     // 並行して本文を編集した人の変更を上書きしないよう、読む行をロックしてから書き換える。
     // 暗号化に切り替えたチャンネル (#367) の取り込み済みの投稿は、本文を変えない (DB のトリガーも拒否する)。
     // チャンネルの行を FOR KEY SHARE でロックするので、切り替えの途中なら待ち、切り替わった行は条件を
@@ -1007,7 +1007,7 @@ async fn rewrite_mentions(
     let rows = query(
         tx,
         crate::core_import::pin_mentions(),
-        &[team, needle, &targets],
+        &[team, needle, &pairs],
     )
     .await?;
     for row in rows {
@@ -1044,6 +1044,9 @@ async fn rewrite_mentions(
                 rewritten.as_deref().unwrap_or_default(),
                 &components,
                 &card,
+                team,
+                row["source"].as_str().unwrap_or_default(),
+                &pairs,
             ],
         )
         .await?;

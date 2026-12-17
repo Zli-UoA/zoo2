@@ -79,7 +79,21 @@ async fn main() -> anyhow::Result<()> {
                AND NOT has_column_privilege('slack_import_jobs','total_messages','UPDATE')
                AND to_regprocedure('slack_private.finish_zip(text)') IS NULL
                AND to_regprocedure('slack_private.finish_zip(text,text,text,text,text)') IS NOT NULL
-               AND to_regprocedure('slack_private.upload_verified(text)') IS NOT NULL
+               AND NOT has_column_privilege('slack_import_jobs','status','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_token','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_until','UPDATE')
+               AND NOT has_column_privilege('slack_private.exports','status','UPDATE')
+               AND NOT has_any_column_privilege('slack_files','INSERT')
+               AND NOT has_column_privilege('slack_files','slack_channel_id','UPDATE')
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.upload_verified(text)') IS NULL
+               AND to_regprocedure('slack_private.upload_verified(text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.remove_history(text,text)') IS NULL
+               AND to_regprocedure('slack_private.remove_history(text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.rewrite_mentions(text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.rewrite_mentions(text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.saved_message(text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.finish_import(text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.lookup_message(text,text,text)') IS NULL
                AND to_regprocedure('slack_private.lookup_message(text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.lookup_page(text,text)') IS NULL

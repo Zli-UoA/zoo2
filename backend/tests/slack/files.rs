@@ -59,7 +59,15 @@ pub(super) struct Fixture {
 /// モックのファイルサーバー (`/files/…`) を許可 URL にした状態と、ユーザー・チャンネルを作る
 pub(super) async fn fixture(
     files: &MockServer,
+    tune: impl FnMut(&mut Config),
+) -> anyhow::Result<Fixture> {
+    fixture_with_db(files, tune, None).await
+}
+
+async fn fixture_with_db(
+    files: &MockServer,
     mut tune: impl FnMut(&mut Config),
+    db: Option<&toasty::Db>,
 ) -> anyhow::Result<Fixture> {
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
@@ -68,7 +76,10 @@ pub(super) async fn fixture(
     config.slack.import_bot_token = Some("xoxb-test".into());
     config.slack.files_base_url = format!("{}/files/", files.uri());
     tune(&mut config);
-    let db = init_db(&config.database_url).await?;
+    let db = match db {
+        Some(db) => db.clone(),
+        None => init_db(&config.database_url).await?,
+    };
     let state = AppState::new(db, config.clone());
     ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
     let app = create_router(state.clone());
@@ -90,9 +101,11 @@ pub(super) async fn fixture(
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    let team = format!("TFILES{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    sql(&state,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'FILES',$2) RETURNING '{}'::text",&[&team,&channel]).await?;
     Ok(Fixture {
         state,
-        team: format!("TFILES{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        team,
         user,
         channel,
     })
@@ -120,15 +133,15 @@ impl Fixture {
         let message = uuid::Uuid::new_v4().to_string();
         sql(
             &self.state,
-            "INSERT INTO messages(id,user_id,channel_id,content,created_at) VALUES($1,$2,$3,$4,'2026-01-01 00:00:00') \
+            "INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id) VALUES($1,$2,$3,$4,'2026-01-01 00:00:00',$5,'FILES') \
              RETURNING json_build_object('ok',true)::text",
-            &[&message, &self.user, &self.channel, row.content],
+            &[&message, &self.user, &self.channel, row.content,&self.team],
         )
         .await?;
         sql(
             &self.state,
             "INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,name,mimetype,size,\
-             url_private_download,in_content) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,'text/plain',$8::bigint,$9,$10::boolean) \
+             url_private_download,in_content,slack_channel_id) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,'text/plain',$8::bigint,$9,$10::boolean,'FILES') \
              RETURNING json_build_object('ok',true)::text",
             &[
                 &self.team,
@@ -186,18 +199,104 @@ pub(super) async fn serve(files: &MockServer, file: &str, body: &[u8]) {
         .await;
 }
 
+// Slack の GET 応答を返す前に対応を外す。最初の照合が通っていても PUT は許可しない。
+async fn remap_during_download(
+    database_url: &str,
+    db: &toasty::Db,
+    restricted: Option<&toasty::Db>,
+) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let storage = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&storage)
+        .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/files/", listener.local_addr()?);
+    let f = fixture_with_db(
+        &storage,
+        |c| {
+            c.database_url = database_url.into();
+            c.slack.files_base_url = base.clone();
+            c.s3.endpoint = storage.uri();
+            c.s3.force_path_style = true;
+        },
+        Some(db),
+    )
+    .await?;
+    let message = f
+        .add(Row {
+            file: "MOVE",
+            job: "",
+            content: "body",
+            in_content: false,
+            size: 5,
+        })
+        .await?;
+    sql(
+        &f.state,
+        "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+        &[&message],
+    )
+    .await?;
+    let mut state = f.state.clone();
+    if let Some(pool) = restricted {
+        state.db = pool.clone();
+    }
+    let response = async {
+        let (mut socket, _) = listener.accept().await?;
+        let mut bytes = [0; 1024];
+        let mut request = Vec::new();
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut bytes).await?;
+            anyhow::ensure!(n > 0);
+            request.extend_from_slice(&bytes[..n]);
+        }
+        assert!(request.starts_with(b"GET /files/MOVE/"));
+        sql(
+            &f.state,
+            "DELETE FROM slack_channels WHERE team_id=$1 RETURNING '{}'::text",
+            &[&f.team],
+        )
+        .await?;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello").await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (served, result) = tokio::join!(response, worker::orphan_files_once(&state, &f.team));
+    served?;
+    assert!(result?);
+    assert_eq!(f.file("MOVE").await["status"], "skipped");
+    assert!(
+        storage
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method == "HEAD")
+    );
+    Ok(())
+}
+
 pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
     database_url: &str,
 ) -> anyhow::Result<()> {
-    for (encrypt, existing, deleted) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (false, false, true),
-        (false, true, true),
-        (true, false, true),
+    // モックごとの接続プールを残さず、同じ試験 DB の接続を再利用する。
+    let db = init_db(database_url).await?;
+    let restricted = match std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        Ok(url) => Some(init_db(&url).await?),
+        Err(_) => None,
+    };
+    for (encrypt, existing, deleted, remapped) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (false, false, false, true),
+        (false, true, false, true),
     ] {
-        let cleanup = (encrypt || deleted) && !existing;
+        let cleanup = (encrypt || deleted || remapped) && !existing;
         let files = MockServer::start().await;
         serve(&files, "F1", b"hello").await;
         let storage = MockServer::start().await;
@@ -205,11 +304,15 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             .respond_with(ResponseTemplate::new(200))
             .mount(&storage)
             .await;
-        let f = fixture(&files, |c| {
-            c.database_url = database_url.to_owned();
-            c.s3.endpoint = storage.uri();
-            c.s3.force_path_style = true;
-        })
+        let f = fixture_with_db(
+            &files,
+            |c| {
+                c.database_url = database_url.to_owned();
+                c.s3.endpoint = storage.uri();
+                c.s3.force_path_style = true;
+            },
+            Some(&db),
+        )
         .await?;
         let message = f
             .add(Row {
@@ -251,8 +354,8 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             .mount(&storage)
             .await;
         let mut worker = f.state.clone();
-        if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
-            worker.db = init_db(&url).await?;
+        if let Some(db) = &restricted {
+            worker.db = db.clone();
             citadel_core::import::use_restricted_role();
         }
         // PUT が終わるまで、結果確定の最初の行ロックを別接続で止める。
@@ -280,7 +383,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         })
         .await?;
         // 同一 ID の登録と、別の添付から同じキーを参照する場合を分ける。
-        let shared = existing && deleted;
+        let shared = existing && (deleted || remapped);
         if existing {
             let reference = if shared {
                 uuid::Uuid::new_v4().to_string()
@@ -290,6 +393,9 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             query(&mut tx,"INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
                 VALUES($1,$2,$3,$4,'F1.txt',5,'text/plain',$5) RETURNING '{}'::text",
                 &[&reference,&message,&f.user,&f.channel,&key]).await?;
+        }
+        if remapped {
+            query(&mut tx,"DELETE FROM slack_channels WHERE team_id=$1 AND slack_channel_id='FILES' RETURNING '{}'::text",&[&f.team]).await?;
         }
         if deleted {
             query(
@@ -345,10 +451,24 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         assert!(!worker::orphan_files_once(&worker, &f.team).await?);
         storage.verify().await;
     }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        remap_during_download(database_url, &db, restricted.as_ref()),
+    )
+    .await??;
     // 切替前の取得待ち・登録前の PUT・共有キーを、同じ旧投稿で確認する。
-    let restricted = std::env::var("SLACK_WORKER_TEST_DATABASE_URL").ok();
-    for (uploaded, shared) in [(false, false), (true, false), (true, true)] {
-        if uploaded && restricted.is_none() {
+    for (source, uploaded, shared) in [
+        ("legacy", false, false),
+        ("legacy", true, false),
+        ("legacy", true, true),
+        ("other-team", false, false),
+        ("other-conversation", false, false),
+        ("unknown", false, false),
+        ("other-conversation", true, false),
+        ("other-team", true, true),
+    ] {
+        let permitted = source == "legacy" && restricted.is_none();
+        if uploaded && permitted {
             continue;
         }
         let files = MockServer::start().await;
@@ -358,11 +478,15 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             .respond_with(ResponseTemplate::new(200))
             .mount(&storage)
             .await;
-        let f = fixture(&files, |c| {
-            c.database_url = database_url.to_owned();
-            c.s3.endpoint = storage.uri();
-            c.s3.force_path_style = true;
-        })
+        let f = fixture_with_db(
+            &files,
+            |c| {
+                c.database_url = database_url.to_owned();
+                c.s3.endpoint = storage.uri();
+                c.s3.force_path_style = true;
+            },
+            Some(&db),
+        )
         .await?;
         let message = f
             .add(Row {
@@ -373,12 +497,29 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
                 size: 5,
             })
             .await?;
+        if source != "legacy" {
+            let team = if source == "other-team" {
+                format!("{}x", f.team)
+            } else {
+                f.team.clone()
+            };
+            let conversation = if source == "other-conversation" {
+                "OTHER"
+            } else {
+                "FILES"
+            };
+            sql(&f.state,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING '{}'::text",&[&team,conversation,&f.channel]).await?;
+            sql(&f.state,"UPDATE messages SET import_version=1,import_team_id=$2,import_channel_id=$3 WHERE id=$1 RETURNING '{}'::text",&[&message,&team,conversation]).await?;
+            if source == "unknown" {
+                sql(&f.state,"UPDATE slack_files SET slack_channel_id=NULL WHERE message_id=$1 RETURNING '{}'::text",&[&message]).await?;
+            }
+        }
         let id = backend::slack::attachment_id(&f.team, &format!("OLD:{message}"));
         let key = format!("attachments/{}/{id}", f.channel);
         let path = format!("/{}/{key}", f.state.config.s3.bucket);
         let mut worker = f.state.clone();
-        if let Some(url) = &restricted {
-            worker.db = init_db(url).await?;
+        if let Some(db) = &restricted {
+            worker.db = db.clone();
         }
         if uploaded {
             sql(&f.state,"UPDATE slack_files SET upload_key=$2,status='skipped',attempts=99 WHERE message_id=$1 RETURNING '{}'::text",&[&message,&key]).await?;
@@ -391,7 +532,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         Mock::given(method("PUT"))
             .and(wiremock::matchers::path(&path))
             .respond_with(ResponseTemplate::new(200))
-            .expect(if restricted.is_some() { 0 } else { 1 })
+            .expect(if permitted { 1 } else { 0 })
             .mount(&storage)
             .await;
         Mock::given(method("DELETE"))
@@ -404,15 +545,11 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         assert!(!worker::orphan_files_once(&worker, &f.team).await?);
         assert_eq!(
             files.received_requests().await.unwrap().len(),
-            usize::from(restricted.is_none())
+            usize::from(permitted)
         );
         assert_eq!(
             f.file("OLD").await["status"],
-            if restricted.is_some() {
-                "skipped"
-            } else {
-                "done"
-            }
+            if !permitted { "skipped" } else { "done" }
         );
         storage.verify().await;
     }
@@ -424,11 +561,15 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             .respond_with(ResponseTemplate::new(200))
             .mount(&storage)
             .await;
-        let f = fixture(&files, |c| {
-            c.database_url = database_url.to_owned();
-            c.s3.endpoint = storage.uri();
-            c.s3.force_path_style = true;
-        })
+        let f = fixture_with_db(
+            &files,
+            |c| {
+                c.database_url = database_url.to_owned();
+                c.s3.endpoint = storage.uri();
+                c.s3.force_path_style = true;
+            },
+            Some(&db),
+        )
         .await?;
         let message = f
             .add(Row {
@@ -449,8 +590,8 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             sql(&f.state,"UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",&[&f.channel]).await?;
         }
         let mut worker = f.state.clone();
-        if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
-            worker.db = init_db(&url).await?;
+        if let Some(db) = &restricted {
+            worker.db = db.clone();
         }
         worker::orphan_files_once(&worker, &f.team).await?;
         if !encrypted {

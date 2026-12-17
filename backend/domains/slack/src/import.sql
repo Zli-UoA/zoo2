@@ -47,3 +47,85 @@ INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
     AND m.id=substr(encode(sha256(convert_to('slack-message:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
   ON CONFLICT DO NOTHING
 $command$;
+
+CREATE OR REPLACE FUNCTION slack_private.exhaust_jobs(text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status='failed',finished_at=now(),lease_until=NULL,lease_token=NULL,
+  updated_at=now(),error=COALESCE(error,'The import stopped repeatedly and was given up')
+WHERE status IN ('analyzing','importing','fetching_files') AND attempts>=$1::integer
+  AND (lease_until IS NULL OR lease_until<now())
+RETURNING json_build_object('id',id,'key',CASE WHEN source_id IS NULL THEN storage_key END)::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.fail_job(text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET error=$3,lease_until=NULL,lease_token=NULL,updated_at=now(),
+  status=CASE WHEN $4::boolean OR attempts>=$5::integer THEN 'failed' ELSE status END,
+  finished_at=CASE WHEN $4::boolean OR attempts>=$5::integer THEN now() END,
+  available_at=now()+make_interval(secs=>LEAST(600,10*power(2,attempts))::integer)
+WHERE id=$1 AND lease_token=$2 AND status IN ('analyzing','importing','fetching_files')
+RETURNING json_build_object('failed',status='failed',
+  'id',id,'key',CASE WHEN source_id IS NULL THEN storage_key END)::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.retire_export(text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status='cancelled',finished_at=now(),updated_at=now()
+WHERE id=$1 AND status='ready' AND NOT EXISTS(SELECT 1 FROM slack_import_jobs r
+  WHERE r.source_id=$1 AND r.status='importing') AND source_id IS NULL
+RETURNING json_build_object('id',id,'key',storage_key)::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.cancel_stale() RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status='cancelled',finished_at=now(),updated_at=now()
+WHERE source_id IS NULL AND status='uploading' AND created_at<now()-interval '1 day'
+RETURNING json_build_object('id',id,'key',storage_key)::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.finish_analysis(text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status='ready',team_id=$3,analysis=$4,
+  total_messages=$5::bigint,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
+WHERE id=$1 AND lease_token=$2 AND status='analyzing' AND source_id IS NULL AND lease_until>clock_timestamp()
+RETURNING '{}'::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.finish_import(text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status=$3,processed_messages=$4::bigint,total_files=$5::bigint,
+  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),
+  attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,available_at=now(),updated_at=now(),
+  finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2 AND status='importing' AND source_id IS NOT NULL AND $3 IN ('fetching_files','completed') AND processed_messages=total_messages AND $4::bigint=total_messages AND lease_until>clock_timestamp()
+RETURNING json_build_object('ok',true)::text
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.finish_files(text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_import_jobs SET status='completed',finished_at=now(),attempts=0,error=NULL,
+  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),
+  lease_until=NULL,lease_token=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='fetching_files' AND lease_until>clock_timestamp()
+RETURNING '{}'::text
+$command$;
+
+-- 投稿の取り込み元と現在の対応を固定してから取得待ちに入れる。旧行の URL は引き継がない。
+CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,
+  name,mimetype,size,url_private_download,in_content,slack_channel_id)
+SELECT $1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::bigint,$10,$11::boolean,$12
+FROM messages m
+JOIN slack_channels sc ON sc.team_id=m.import_team_id AND sc.slack_channel_id=m.import_channel_id AND sc.channel_id=m.channel_id
+WHERE m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+  AND m.import_team_id=$1 AND m.import_channel_id=$12
+  AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+FOR SHARE OF m,sc
+ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
+  SET job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),slack_channel_id=EXCLUDED.slack_channel_id,
+    name=EXCLUDED.name,mimetype=EXCLUDED.mimetype,size=EXCLUDED.size,url_private_download=EXCLUDED.url_private_download,
+    status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
+  WHERE NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
+    AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
+    AND ((slack_files.slack_channel_id IS NULL AND slack_files.status IN ('pending','failed','skipped'))
+      OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND slack_files.status IN ('pending','failed') AND $3<>''))
+$command$;

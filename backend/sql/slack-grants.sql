@@ -29,6 +29,9 @@ DROP FUNCTION IF EXISTS slack_private.attach(text,text,text,text,text,text,text,
 DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.remove_history(text,text);
+DROP FUNCTION IF EXISTS slack_private.rewrite_mentions(text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.upload_verified(text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
 \ir ../domains/slack/src/import.sql
@@ -39,17 +42,24 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA slack_private TO zoo_slack_worker;
 CREATE OR REPLACE VIEW slack_private.exports AS
   SELECT * FROM public.slack_import_jobs WHERE source_id IS NULL WITH CASCADED CHECK OPTION;
 REVOKE ALL ON slack_private.exports FROM PUBLIC;
-GRANT SELECT,UPDATE(status,team_id,analysis,total_messages,attempts,error,lease_until,lease_token,updated_at)
-  ON slack_private.exports TO zoo_slack_worker;
-REVOKE UPDATE(team_id,analysis) ON slack_import_jobs FROM zoo_slack_worker;
+REVOKE UPDATE(status,team_id,analysis,total_messages,attempts,error,lease_until,lease_token,updated_at)
+  ON slack_private.exports FROM zoo_slack_worker;
 REVOKE UPDATE ON slack_import_jobs FROM zoo_slack_worker;
-REVOKE UPDATE(storage_key,total_messages) ON slack_import_jobs FROM zoo_slack_worker;
-GRANT SELECT,UPDATE(status,processed_messages,
-  total_files,processed_files,error,attempts,lease_until,lease_token,available_at,updated_at,
+REVOKE UPDATE(status,team_id,analysis,storage_key,total_messages,lease_until,lease_token) ON slack_import_jobs FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(processed_messages,total_files,processed_files,error,attempts,available_at,updated_at,
   finished_at,import_progress,handoffs) ON slack_import_jobs TO zoo_slack_worker;
+-- 完了後のファイル再取得は管理者 API が開始する。実行中の行だけでリースを交代する。
+CREATE OR REPLACE VIEW slack_private.runnable_jobs AS
+  SELECT * FROM public.slack_import_jobs WHERE status IN ('analyzing','importing','fetching_files') WITH CASCADED CHECK OPTION;
+REVOKE ALL ON slack_private.runnable_jobs FROM PUBLIC;
+GRANT SELECT,UPDATE(lease_until,lease_token,attempts,handoffs,available_at,updated_at)
+  ON slack_private.runnable_jobs TO zoo_slack_worker;
 REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;
 GRANT SELECT,UPDATE(last_ts,updated_at) ON slack_channels TO zoo_slack_worker;
-GRANT SELECT,INSERT,UPDATE ON slack_files,slack_users,slack_channel_syncs TO zoo_slack_worker;
+REVOKE INSERT,UPDATE ON slack_files FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(uploader_id,status,attempts,error,lease_until,lease_token,updated_at,
+  in_content,attachment_id,upload_key,cleanup_started) ON slack_files TO zoo_slack_worker;
+GRANT SELECT,INSERT,UPDATE ON slack_users,slack_channel_syncs TO zoo_slack_worker;
 GRANT SELECT,INSERT ON slack_forward_targets TO zoo_slack_worker;
 GRANT SELECT,INSERT,DELETE ON slack_channel_wakes TO zoo_slack_worker;
 -- Zoo 由来の対応は API だけが作る。ワーカーには Slack 由来の行だけを書けるビューを渡す。

@@ -6,8 +6,11 @@ INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size
   JOIN slack_files sf ON sf.team_id=$9 AND sf.slack_file_id=$10 AND sf.message_id=m.id AND sf.channel_id=c.id
   WHERE m.id=$2 AND m.channel_id=$4 AND NOT c.encrypted AND m.deleted_at IS NULL AND c.deleted_at IS NULL
     AND (m.import_version IS NOT NULL OR false /* embedded */)
+    AND m.import_team_id=sf.team_id AND m.import_channel_id=sf.slack_channel_id AND m.channel_id=sf.channel_id
+    AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=sf.team_id AND sc.slack_channel_id=sf.slack_channel_id
+      AND sc.channel_id=sf.channel_id FOR SHARE)
     AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
-    AND NOT sf.cleanup_started AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>now()
+    AND NOT sf.cleanup_started AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>clock_timestamp()
     AND sf.job_id IS NOT DISTINCT FROM NULLIF($12,'')
     AND $1=substr(encode(sha256(convert_to('slack-file:'||$9||':'||$10||':'||$2,'UTF8')),'hex'),1,32)::uuid::text
     AND $8='attachments/'||$4||'/'||$1
@@ -25,9 +28,11 @@ UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 F
 $command$;
 
 -- 取得待ちの行から回収対象を選ぶ。投稿本文や版の値は返さない。
-CREATE OR REPLACE FUNCTION slack_private.upload_verified(text) RETURNS boolean
+CREATE OR REPLACE FUNCTION slack_private.upload_verified(text,text,text,text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT EXISTS(SELECT FROM messages m WHERE m.id=$1 AND m.import_version IS NOT NULL
+  AND m.import_team_id=$2 AND m.import_channel_id=$3 AND m.channel_id=$4
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$2 AND sc.slack_channel_id=$3 AND sc.channel_id=$4)
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo'))
 $command$;
 
@@ -38,6 +43,9 @@ SELECT json_build_object('encrypted', c.encrypted,
   'deleted', c.deleted_at IS NOT NULL OR NOT EXISTS(
     SELECT FROM messages WHERE id=$3 AND channel_id=$4 AND deleted_at IS NULL),
   'unverified', NOT EXISTS(SELECT FROM messages m WHERE m.id=$3 AND (m.import_version IS NOT NULL OR false /* embedded */)
+    AND m.import_team_id=sf.team_id AND m.import_channel_id=sf.slack_channel_id AND m.channel_id=sf.channel_id
+    AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=sf.team_id AND sc.slack_channel_id=sf.slack_channel_id
+      AND sc.channel_id=sf.channel_id FOR SHARE)
     AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')),
   'registered', EXISTS(SELECT FROM attachments WHERE id=$5 AND message_id=$3),
   'referenced', EXISTS(SELECT FROM attachments WHERE storage_key='attachments/'||c.id||'/'||$5),

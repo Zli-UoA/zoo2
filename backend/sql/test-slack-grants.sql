@@ -53,9 +53,9 @@ BEGIN
   END IF;
   PERFORM slack_private.edit_message('ordinary','wrong','','','','1704070000','T','C');
   PERFORM slack_private.remove_message('ordinary','test','T','C');
-  PERFORM slack_private.remove_history('[{"id":"ordinary","ts":"1704070020"}]','test');
-  PERFORM slack_private.rewrite_mentions('ordinary','wrong','','');
-  PERFORM slack_private.rewrite_mentions('zoo','wrong','','');
+  PERFORM slack_private.remove_history('[{"id":"ordinary","ts":"1704070020"}]','test','T','C');
+  PERFORM slack_private.rewrite_mentions('ordinary','wrong','','','T','C','[]');
+  PERFORM slack_private.rewrite_mentions('zoo','wrong','','','T','C','[]');
   PERFORM slack_private.mark_channel('test','created');
   PERFORM slack_private.join_creator('normal','test');
   PERFORM slack_private.join_member('normal','test','T','C');
@@ -96,8 +96,8 @@ BEGIN
     PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','','1704070000','T','C');
     PERFORM slack_private.remove_message('zoo','test','T','C');
     PERFORM slack_private.edit_message('zoo','echo','','1704070001','','1704070000','T','C');
-    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until)
-      VALUES('T','F','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','active',now()+interval '1 minute') ON CONFLICT DO NOTHING;
+    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','4','','false','C');
+    UPDATE slack_files SET lease_token='active',lease_until=now()+interval '1 minute' WHERE team_id='T' AND slack_file_id='F';
     IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
       RAISE EXCEPTION 'Lease mismatch';
     END IF;
@@ -277,7 +277,8 @@ ROLLBACK;
 -- 旧版の ZIP（対応なし）、履歴同期、Zoo 由来、情報不足を同じバッチにする。
 BEGIN;
 \ir slack-legacy.sql
-INSERT INTO users(id,user_name,display_name) VALUES ('old','old','Old');
+INSERT INTO users(id,user_name,display_name) VALUES ('old','user','Old');
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-user','Slack','deactivated');
 INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES ('old','T','U','dummy');
 INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('old-ch','old-ch','old',false);
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES ('T','C','old-ch');
@@ -300,7 +301,7 @@ INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
  SELECT team_id,slack_channel_id,ts,message_id,'slack' FROM receipts WHERE i=8;
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
-  IF EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-','["slack-user"]')) THEN
+  IF EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-','[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"old"}]')) THEN
     RAISE EXCEPTION 'Legacy body exposed before verification';
   END IF;
   BEGIN
@@ -342,7 +343,7 @@ DECLARE first_id text := (SELECT message_id FROM receipts WHERE i=1);
         second_id text := (SELECT message_id FROM receipts WHERE i=2);
         unknown_id text := (SELECT message_id FROM receipts WHERE i=8);
 BEGIN
-  IF (SELECT count(*) FROM slack_private.pin_mentions('T','@slack-','["slack-user"]'))<>2 THEN
+  IF (SELECT count(*) FROM slack_private.pin_mentions('T','@slack-','[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"old"}]'))<>2 THEN
     RAISE EXCEPTION 'Verified mentions not found';
   END IF;
   -- 返信の ts と決定的 ID が合っても、専用ロールは未照合の旧投稿を接続しない。
@@ -351,7 +352,7 @@ BEGIN
   IF EXISTS(SELECT FROM messages WHERE id=unknown_id AND parent_id IS NOT NULL) THEN
     RAISE EXCEPTION 'Unverified legacy reply reconnected';
   END IF;
-  PERFORM slack_private.rewrite_mentions(first_id,'hi @user','','');
+  PERFORM slack_private.rewrite_mentions(first_id,'hi @user','','','T','C','[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"old"}]');
   IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','','1704070000','T','C')) THEN
     RAISE EXCEPTION 'Older sub-millisecond edit accepted';
   END IF;
@@ -359,7 +360,7 @@ BEGIN
   PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900','T','U','C');
   PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900','T','U','C');
   PERFORM slack_private.remove_message(unknown_id,'old-ch','T','C');
-  PERFORM slack_private.remove_history((SELECT jsonb_agg(jsonb_build_object('id',message_id,'ts',ts))::text FROM receipts WHERE i=2),'old-ch');
+  PERFORM slack_private.remove_history((SELECT jsonb_agg(jsonb_build_object('id',message_id,'ts',ts))::text FROM receipts WHERE i=2),'old-ch','T','C');
 END $$;
 RESET ROLE;
 DO $$ BEGIN
@@ -682,9 +683,11 @@ SELECT slack_private.finish_zip('ch','B','C','run','active');
 SELECT slack_private.finish_zip('ch','T','D','run','active');
 SELECT slack_private.finish_zip('ch','T','C','src','active');
 SELECT slack_private.finish_zip('ch','T','C','run','stale');
-UPDATE slack_import_jobs SET lease_until=now()-interval '1 minute' WHERE id='run';
+UPDATE slack_private.runnable_jobs SET lease_until=now()-interval '1 minute' WHERE id='run';
 SELECT slack_private.finish_zip('ch','T','C','run','active');
+RESET ROLE;
 UPDATE slack_import_jobs SET status='failed',lease_until=now()+interval '1 hour' WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.finish_zip('ch','T','C','run','active');
 RESET ROLE;
 DO $$ BEGIN
@@ -766,15 +769,128 @@ DO $$ DECLARE n text := '{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}'; BEGIN
  OR EXISTS(SELECT FROM slack_private.archive_channels('{"H":"4f5d0cae-89a9-7bbc-4e98-48a60dd2285b"}','T','run','active'))
  OR EXISTS(SELECT FROM slack_private.archive_channels('{"N":"4f5d0cae-89a9-7bbc-4e98-48a60dd2285b"}','T','run','active'))
  THEN RAISE EXCEPTION 'Unapproved archive'; END IF;
- UPDATE slack_import_jobs SET lease_until=now()-interval '1 second' WHERE id='run';
+ UPDATE slack_private.runnable_jobs SET lease_until=now()-interval '1 second' WHERE id='run';
  IF EXISTS(SELECT FROM slack_private.archive_channels(n,'T','run','active')) THEN RAISE EXCEPTION 'Expired archive'; END IF;
- UPDATE slack_import_jobs SET status='completed' WHERE id='run';
- UPDATE slack_import_jobs SET status='importing' WHERE id='next';
+ IF has_column_privilege('slack_import_jobs','status','UPDATE')
+ OR has_column_privilege('slack_import_jobs','lease_token','UPDATE')
+ OR has_column_privilege('slack_import_jobs','lease_until','UPDATE')
+ OR has_column_privilege('slack_private.exports','status','UPDATE')
+ OR has_column_privilege('slack_files','slack_channel_id','UPDATE')
+ OR to_regprocedure('slack_private.remove_history(text,text)') IS NOT NULL
+ OR to_regprocedure('slack_private.rewrite_mentions(text,text,text,text)') IS NOT NULL
+ OR to_regprocedure('slack_private.upload_verified(text)') IS NOT NULL THEN RAISE EXCEPTION 'Old privileges'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET status='failed' WHERE id='run';
+UPDATE slack_import_jobs SET status='importing' WHERE id='next';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE n text := '{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}'; BEGIN
  IF EXISTS(SELECT FROM slack_private.archive_channels(n,'T','next','active')) THEN RAISE EXCEPTION 'Historical archive'; END IF;
- UPDATE slack_import_jobs SET status='completed' WHERE id='next';
- UPDATE slack_import_jobs SET status='importing',lease_until=now()+interval '1 hour' WHERE id='run';
- FOR i IN 1..2 LOOP
-   IF NOT EXISTS(SELECT FROM slack_private.archive_channels(n,'T','run','active')) THEN RAISE EXCEPTION 'Approved archive rejected'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET status='completed' WHERE id='next';
+UPDATE slack_import_jobs SET status='importing' WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
+UPDATE slack_private.runnable_jobs SET lease_token='fresh',lease_until=now()+interval '1 hour' WHERE id='run';
+SAVEPOINT abandoned;
+SELECT slack_private.archive_channels('{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','fresh');
+ROLLBACK TO abandoned;
+DO $$ DECLARE n text := '{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}'; BEGIN
+ IF EXISTS(SELECT FROM slack_private.archive_channels(n,'T','run','active'))
+ OR NOT EXISTS(SELECT FROM slack_private.archive_channels(n,'T','run','fresh')) THEN RAISE EXCEPTION 'Lease swap'; END IF;
+ IF EXISTS(SELECT FROM slack_private.finish_import('run','fresh','importing','0','0'))
+ OR NOT EXISTS(SELECT FROM slack_private.finish_import('run','fresh','completed','0','0')) THEN RAISE EXCEPTION 'Bad transition'; END IF;
+END $$;
+RESET ROLE;
+UPDATE channels SET archive_at=NULL WHERE channel_name='approved';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ BEGIN
+   UPDATE slack_import_jobs SET status='importing',lease_token='fresh',lease_until=now()+interval '1 hour' WHERE id='run';
+   RAISE EXCEPTION 'Restarted completed job';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ UPDATE slack_private.runnable_jobs SET lease_token='fresh',lease_until=now()+interval '1 hour' WHERE id='run';
+ IF FOUND OR EXISTS(SELECT FROM slack_private.archive_channels('{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','fresh'))
+ THEN RAISE EXCEPTION 'Reused archive approval'; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM channels WHERE channel_name='approved' AND archive_at IS NULL AND slack_creation_job_id IS NULL)
+ THEN RAISE EXCEPTION 'Did not consume archive approval'; END IF;
+END $$;
+ROLLBACK;
+
+-- 旧版が作れた越境対応と取得待ち。正しい取り込み元の本人連携だけを反映する。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES('alice','alice','Alice'),('other','other','Other');
+INSERT INTO users(id,user_name,display_name,guest_kind)
+ VALUES('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-user','Placeholder','deactivated');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('alice','T','U','dummy');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('ch','ch','alice',false),('else','else','alice',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','ch'),('T','D','ch'),('B','C','ch');
+INSERT INTO messages(id,user_id,channel_id,content,created_at,import_version,import_team_id,import_channel_id,components,card)
+ VALUES ('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','ch','mail@slack-user @slack-user',to_timestamp(1704070000),1704070000,'T','C',
+ '{"components":[{"type":10,"content":"@slack-user"}]}','{"title":"Slack","description":"@slack-user"}');
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+ VALUES('T','D','1704070000','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','slack');
+INSERT INTO slack_files(team_id,slack_channel_id,slack_file_id,channel_id,message_id,uploader_id,name,mimetype,lease_token,lease_until)
+ SELECT team,src,'F','ch','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','old','text/plain','token',now()+interval '1 hour'
+ FROM (VALUES('T','D'),('B','C')) f(team,src);
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE
+ mid text := '75b2b88a-6ff7-d80e-dc8d-a5073bebc377';
+ pairs text := '[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"alice"}]';
+ changed text := 'mail@slack-user @alice';
+ r record;
+ fid text;
+BEGIN
+ IF has_any_column_privilege('slack_files','INSERT') OR EXISTS(SELECT FROM slack_private.pin_mentions('B','@slack-',pairs))
+ THEN RAISE EXCEPTION 'Untrusted access'; END IF;
+ FOR r IN SELECT * FROM (VALUES ('T','D'),('B','C')) x(team,src) LOOP
+   PERFORM slack_private.remove_history(jsonb_build_array(jsonb_build_object('id',mid,'ts','1704070000'))::text,'ch',r.team,r.src);
+   PERFORM slack_private.rewrite_mentions(mid,changed,'','',r.team,r.src,pairs);
+   PERFORM slack_private.enqueue_file(r.team,'new','',mid,'ch','alice','file','text/plain','1','','false',r.src);
+   fid:=substr(encode(sha256(convert_to('slack-file:'||r.team||':F:'||mid,'UTF8')),'hex'),1,32)::uuid::text;
+   IF EXISTS(SELECT FROM slack_files WHERE slack_file_id='new')
+     OR slack_private.upload_verified(mid,r.team,r.src,'ch')
+     OR NOT EXISTS(SELECT FROM slack_private.pin_upload(r.team,'F',mid,'ch',fid,'token') v WHERE v::jsonb->>'unverified'='true')
+     OR EXISTS(SELECT FROM slack_private.attach(fid,mid,'alice','ch','old','1','text/plain','attachments/ch/'||fid,r.team,'F','token',''))
+   THEN RAISE EXCEPTION 'Cross-source file'; END IF;
  END LOOP;
+ PERFORM slack_private.remove_history(jsonb_build_array(jsonb_build_object('id',mid,'ts','1704070000.000001'))::text,'ch','T','C');
+ PERFORM slack_private.rewrite_mentions(mid,'changed','','','T','C',pairs);
+ PERFORM slack_private.rewrite_mentions(mid,'@alice @alice','','','T','C',pairs);
+ PERFORM slack_private.rewrite_mentions(mid,'','{"components":[{"type":10,"content":"arbitrary"}]}','','T','C',pairs);
+ PERFORM slack_private.rewrite_mentions(mid,'','','{"title":"changed","description":"@alice"}','T','C',pairs);
+ PERFORM slack_private.rewrite_mentions(mid,'mail@slack-user @other','','','T','C',replace(pairs,'alice','other'));
+ IF NOT EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-',pairs) v WHERE v::jsonb->>'content'='mail@slack-user @slack-user'
+   AND v::jsonb->>'card'='{"title":"Slack","description":"@slack-user"}'
+   AND v::jsonb->>'components'='{"components":[{"type":10,"content":"@slack-user"}]}')
+ THEN RAISE EXCEPTION 'Changed without verified link'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_channels SET channel_id='else' WHERE team_id='T' AND slack_channel_id='C';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE pairs text := '[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"alice"}]'; BEGIN
+ PERFORM slack_private.remove_history('[{"id":"75b2b88a-6ff7-d80e-dc8d-a5073bebc377","ts":"1704070000"}]','ch','T','C');
+ PERFORM slack_private.rewrite_mentions('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','mail@slack-user @alice','','','T','C',pairs);
+ IF EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-',pairs)) THEN RAISE EXCEPTION 'Exposed moved source'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_channels SET channel_id='ch' WHERE team_id='T' AND slack_channel_id='C';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE pairs text := '[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"alice"}]'; BEGIN
+ IF NOT EXISTS(SELECT FROM slack_private.pin_mentions('T','@slack-',pairs) v WHERE v::jsonb->>'content'='mail@slack-user @slack-user')
+ THEN RAISE EXCEPTION 'Changed after remap'; END IF;
+ FOR i IN 1..2 LOOP
+   PERFORM slack_private.rewrite_mentions('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','mail@slack-user @alice',
+     '{"components":[{"type":10,"content":"@alice"}]}','{"title":"Slack","description":"@alice"}','T','C',pairs);
+ END LOOP;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM messages WHERE content='mail@slack-user @alice' AND deleted_at IS NULL
+   AND components::jsonb#>>'{components,0,content}'='@alice' AND card::jsonb->>'description'='@alice')
+ THEN RAISE EXCEPTION 'Valid replacement rejected'; END IF;
 END $$;
 ROLLBACK;

@@ -49,6 +49,7 @@ erDiagram
     }
     slack_channels }o--o| channels : slack_channels_channel_id_fkey
     slack_files {
+      text slack_channel_id
       text team_id PK
       text slack_file_id PK
       text job_id FK

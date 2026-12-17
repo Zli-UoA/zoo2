@@ -68,8 +68,9 @@ def mentions(total):
         sql = f"""
         BEGIN;
         SET LOCAL plan_cache_mode=force_generic_plan;
+        INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('46a88c21-0ed8-8e60-2dcf-22bbc6004fab','slack-probe','Slack','deactivated');
         PREPARE lookup(text,text,text) AS {body};
-        {EXPLAIN} EXECUTE lookup('T','{needle}','["{needle[1:]}"]');
+        {EXPLAIN} EXECUTE lookup('T','{needle}','[{{"f":"46a88c21-0ed8-8e60-2dcf-22bbc6004fab","t":"probe"}}]');
         ROLLBACK;
         """
         result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
@@ -205,8 +206,8 @@ def zip_approvals(start, total):
 def save_and_react(start, total):
     if start == 1:
         run("""
-        INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until)
-          VALUES ('T','F','hit','test','probe','test','text/plain','active',now()+interval '1 hour');
+        INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until,slack_channel_id)
+          VALUES ('T','F','hit','test','probe','test','text/plain','active',now()+interval '1 hour','C');
         INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES('T','P','probe',true);
         INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES ('prior','root','probe','eyes');
         """)

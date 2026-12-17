@@ -598,11 +598,17 @@ async fn recheck_updates_verified_legacy_slack_post() -> anyhow::Result<()> {
         history(
             &f,
             json!([{"type":"message","ts":ts,"user":"UA","text":"wrong",
+            "files":[{"id":"F-CROSS","name":"wrong.txt","size":5,"url_private_download":"https://files.slack.com/wrong"}],
             "edited":{"user":"UA","ts":format!("{sec}.000004")}}]),
         )
         .await;
         trigger(&f, true).await?;
         assert_eq!(row(&f, &id).await["content"], "new");
+        assert!(
+            db.query("SELECT FROM slack_files WHERE message_id=$1", &[&id])
+                .await?
+                .is_empty()
+        );
         history(&f, json!([])).await;
         trigger(&f, true).await?;
         assert_eq!(row(&f, &id).await["deleted"], false);

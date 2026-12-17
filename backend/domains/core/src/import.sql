@@ -36,14 +36,15 @@ INSERT INTO channel_user(user_id,channel_id,joined_at,import_team_id,import_chan
   ON CONFLICT DO NOTHING
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.remove_history(text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.remove_history(text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages m SET deleted_at=CURRENT_TIMESTAMP
   FROM jsonb_to_recordset($1::jsonb) AS s(id text,ts text)
-  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+  WHERE m.import_version IS NOT NULL AND m.import_team_id=$3 AND m.import_channel_id=$4
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
   AND m.id=s.id AND m.channel_id=$2 AND m.deleted_at IS NULL
-  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=$2)
+  AND s.id=substr(encode(sha256(convert_to('slack-message:'||$3||':'||$4||':'||s.ts,'UTF8')),'hex'),1,32)::uuid::text
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=$2 AND sc.team_id=$3 AND sc.slack_channel_id=$4)
   AND m.created_at=(to_timestamp(s.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
 $command$;
 
@@ -512,24 +513,92 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.pin_mentions(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-SELECT json_build_object('id',m.id,'content',m.content,'card',m.card,'components',m.components)::text FROM messages m
-  JOIN channels c ON c.id=m.channel_id
-  WHERE (m.import_version IS NOT NULL OR false /* embedded */)
+WITH linked AS MATERIALIZED (
+  SELECT p.user_name FROM jsonb_to_recordset($3::jsonb) x(f text,t text)
+  JOIN LATERAL (SELECT team_id,slack_user_id FROM slack_user_links WHERE user_id=x.t AND team_id=$1 OFFSET 0) l ON true
+  JOIN users p ON p.id=x.f AND p.guest_kind='deactivated'
+  WHERE p.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
+)
+SELECT json_build_object('id',m.id,'source',m.import_channel_id,'content',m.content,'card',m.card,'components',m.components)::text
+  FROM messages m
+  WHERE m.import_version IS NOT NULL AND m.import_team_id=$1
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
-  AND m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1)
-  AND NOT c.encrypted
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$1 AND sc.slack_channel_id=m.import_channel_id
+    AND sc.channel_id=m.channel_id FOR SHARE)
+  AND m.deleted_at IS NULL AND EXISTS(SELECT FROM channels c WHERE c.id=m.channel_id
+    AND NOT c.encrypted AND c.deleted_at IS NULL FOR SHARE)
   AND (m.content || E'\n' || COALESCE(m.components,'')) LIKE '%' || $2 || '%'
-  AND EXISTS(SELECT 1 FROM json_array_elements_text($3::json) AS n(name)
-  WHERE strpos(m.content,'@'||n.name)>0 OR strpos(COALESCE(m.components,''),'@'||n.name)>0)
-  FOR UPDATE OF m FOR KEY SHARE OF c
+  AND EXISTS(SELECT FROM linked n
+    WHERE strpos(m.content,'@'||n.user_name)>0 OR strpos(COALESCE(m.components,''),'@'||n.user_name)>0)
+  FOR UPDATE OF m
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.rewrite_mentions(text,text,text,text) RETURNS void
+-- 置換結果を信頼せず、連携と保存内容から変更可能な文字列を復元する。
+CREATE OR REPLACE FUNCTION slack_private.rewrite_mentions(text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE messages SET content=COALESCE(NULLIF($2,''),content),components=COALESCE(NULLIF($3,''),components),card=COALESCE(NULLIF($4,''),card) WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
-  AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
-  AND id=$1
-  AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
+WITH RECURSIVE target AS MATERIALIZED (
+  SELECT m.id,m.content,m.components,m.card FROM messages m
+  JOIN slack_channels sc ON sc.team_id=m.import_team_id AND sc.slack_channel_id=m.import_channel_id AND sc.channel_id=m.channel_id
+  JOIN channels c ON c.id=m.channel_id
+  WHERE m.id=$1 AND m.import_team_id=$5 AND m.import_channel_id=$6 AND m.import_version IS NOT NULL
+    AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.encrypted
+    AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  FOR UPDATE OF m FOR SHARE OF c,sc
+), linked AS MATERIALIZED (
+  SELECT p.user_name AS old_name,u.user_name AS new_name
+  FROM jsonb_to_recordset($7::jsonb) x(f text,t text)
+  JOIN slack_user_links l ON l.user_id=x.t AND l.team_id=$5
+  JOIN users p ON p.id=x.f AND p.guest_kind='deactivated'
+  JOIN users u ON u.id=l.user_id AND NOT u.is_deactivated
+  WHERE p.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
+  FOR SHARE OF l,p,u
+), parts(a,b,writable,depth) AS (
+  SELECT components::jsonb,NULLIF($3,'')::jsonb,false,0 FROM target WHERE $3<>''
+  UNION ALL
+  SELECT child.a,child.b,child.writable,p.depth+1 FROM parts p
+  CROSS JOIN LATERAL (
+    SELECT v,p.b->k,k='content' AND p.a->'type'='10'::jsonb
+      FROM jsonb_each(CASE WHEN jsonb_typeof(p.a)='object' THEN p.a END) e(k,v)
+    UNION ALL
+    SELECT v,p.b->(i::int-1),false
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.a)='array' THEN p.a END) WITH ORDINALITY e(v,i)
+  ) child(a,b,writable)
+  WHERE p.depth<32 AND child.a IS DISTINCT FROM child.b
+), cards AS (
+  SELECT card::jsonb AS a,NULLIF($4,'')::jsonb AS b,
+    CASE WHEN card::jsonb?'cards' THEN ARRAY['cards','0'] ELSE ARRAY[]::text[] END AS path
+  FROM target WHERE $4<>''
+), fields(original,proposed,cap) AS (
+  SELECT content,$2,NULL::int FROM target WHERE $2<>''
+  UNION ALL SELECT a#>>'{}',b#>>'{}',NULL FROM parts WHERE writable AND jsonb_typeof(a)='string'
+  UNION ALL SELECT a#>>(path||ARRAY['description']),b#>>(path||ARRAY['description']),4000 FROM cards
+)
+UPDATE messages m SET content=COALESCE(NULLIF($2,''),m.content),
+  components=COALESCE(NULLIF($3,''),m.components),card=COALESCE(NULLIF($4,''),m.card)
+FROM target WHERE m.id=target.id
+  AND NOT EXISTS(SELECT FROM parts WHERE a IS DISTINCT FROM b AND (
+    a IS NULL OR b IS NULL OR jsonb_typeof(a)<>jsonb_typeof(b) OR depth>=32 OR
+    CASE jsonb_typeof(a)
+      WHEN 'object' THEN EXISTS(SELECT FROM jsonb_object_keys(b) k WHERE NOT a?k)
+      WHEN 'array' THEN jsonb_array_length(a)<>jsonb_array_length(b)
+      ELSE NOT COALESCE(writable AND jsonb_typeof(a)='string',false) END))
+  AND NOT EXISTS(SELECT FROM cards WHERE (a#>path)->>'title' IS DISTINCT FROM 'Slack'
+    OR jsonb_typeof(a#>(path||ARRAY['description'])) IS DISTINCT FROM 'string'
+    OR jsonb_typeof(b#>(path||ARRAY['description'])) IS DISTINCT FROM 'string'
+    OR jsonb_set(a,path||ARRAY['description'],b#>(path||ARRAY['description'])) IS DISTINCT FROM b)
+  AND NOT EXISTS(
+    SELECT FROM fields f
+    CROSS JOIN LATERAL (
+      -- @ の前の区切りと名前全体を照合。メールアドレスや別人の名前は置換しない。
+      SELECT string_agg(CASE WHEN prev ~ '[[:space:]([{<（「『"''。、]$' OR (i=2 AND prev='')
+        THEN COALESCE((SELECT new_name||substr(piece,length(old_name)+1) FROM linked
+          WHERE old_name=token OR (old_name=rtrim(token,'.') AND new_name NOT LIKE '%.'
+            AND NOT EXISTS(SELECT FROM users WHERE user_name=token OR user_name=new_name||substr(token,length(old_name)+1)))
+          LIMIT 1),piece) ELSE piece END,'@' ORDER BY i) AS expected
+      FROM (SELECT piece,i,lag(piece) OVER (ORDER BY i) AS prev,substring(piece FROM '^[-A-Za-z0-9_.]+') AS token
+        FROM string_to_table(f.original,'@') WITH ORDINALITY t(piece,i)) tokens
+    ) check_text WHERE f.proposed IS DISTINCT FROM CASE WHEN cap IS NULL THEN expected ELSE left(expected,cap) END
+      OR (f.original IS DISTINCT FROM f.proposed AND f.original=expected))
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.pin_encryption(text) RETURNS SETOF text
@@ -564,7 +633,8 @@ WITH targets AS MATERIALIZED (
     AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL AND c.slack_imported_at IS NOT NULL
   FOR UPDATE OF c FOR SHARE OF sc,a,j
 )
-UPDATE channels c SET archive_at=COALESCE(c.archive_at,CURRENT_TIMESTAMP)
+-- 作成記録を同時に消費する。失敗時にはジョブ確定と一緒にロールバックされる。
+UPDATE channels c SET archive_at=COALESCE(c.archive_at,CURRENT_TIMESTAMP),slack_creation_job_id=NULL
 FROM targets t WHERE c.id=t.id AND t.lease_until>clock_timestamp()
 RETURNING '{}'::text
 $command$;
@@ -660,4 +730,13 @@ JOIN LATERAL (SELECT ts FROM slack_message_map WHERE message_id=r.id AND team_id
 WHERE r.parent_id IS NULL AND z.ts::numeric>$3::numeric
   AND EXISTS(SELECT FROM slack_channels WHERE team_id=$1 AND slack_channel_id=$2 AND channel_id=$4)
   AND NOT EXISTS(SELECT FROM recent OFFSET 1000)
+$command$;
+
+CREATE OR REPLACE FUNCTION slack_private.saved_message(text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+SELECT json_build_object('other',m.channel_id<>$2 OR m.created_at<>(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3),
+  'verified',m.import_version IS NOT NULL AND m.import_team_id=$4 AND m.import_channel_id=$5 AND m.channel_id=$2
+    AND m.deleted_at IS NULL AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+    AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$4 AND sc.slack_channel_id=$5 AND sc.channel_id=$2))::text
+FROM messages m WHERE m.id=$1
 $command$;

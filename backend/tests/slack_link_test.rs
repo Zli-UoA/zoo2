@@ -325,6 +325,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&long_card, &bob, &channel, &format!("@{p} short"), &long_card_json],
     )
     .await?;
+    exec(&state, "UPDATE messages SET import_team_id=$1,import_channel_id='C1',import_version=extract(epoch FROM created_at) WHERE channel_id=$2",&[&team,&channel]).await?;
     // 書き換えると上限 (40,000 文字) を超える本文は、切り詰めずにそのまま残す
     let long = uuid::Uuid::new_v4().to_string();
     let long_content = format!("@{p} {}", "x".repeat(40_000 - p.chars().count() - 2));

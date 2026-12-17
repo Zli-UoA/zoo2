@@ -96,10 +96,10 @@ pub async fn release_job(
     let rows = query(
         &mut tx,
         &format!(
-            "UPDATE slack_import_jobs SET attempts=GREATEST(attempts-1,0),handoffs=handoffs+1,\
+            "UPDATE {jobs} SET attempts=GREATEST(attempts-1,0),handoffs=handoffs+1,\
              lease_until=NULL,lease_token=NULL,available_at=now()+{HANDOFF_DELAY_SQL},updated_at=now() \
              WHERE id=$1 AND lease_token=$2 \
-             RETURNING json_build_object('id',id)::text"
+             RETURNING json_build_object('id',id)::text", jobs=if crate::core_import::restricted() {"slack_private.runnable_jobs"} else {"slack_import_jobs"}
         ),
         &[id, token],
     )
@@ -267,11 +267,7 @@ async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
     // 処理中にプロセスが落ちると fail() を通らないので、試行回数の上限はここでも見る
     let exhausted = query(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='failed',finished_at=now(),lease_until=NULL,lease_token=NULL,\
-         updated_at=now(),error=COALESCE(error,'The import stopped repeatedly and was given up') \
-         WHERE status IN ('analyzing','importing','fetching_files') AND attempts>=$1::integer \
-         AND (lease_until IS NULL OR lease_until<now()) \
-         RETURNING json_build_object('id',id,'key',CASE WHEN source_id IS NULL THEN storage_key END)::text",
+        super::exhaust_jobs(crate::core_import::restricted()),
         &[&MAX_ATTEMPTS.to_string()],
     )
     .await?;
@@ -282,11 +278,11 @@ async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
              WHERE status IN ('analyzing','importing','fetching_files') AND available_at<=now() \
              AND (lease_until IS NULL OR lease_until<now()) AND attempts<{MAX_ATTEMPTS} \
              ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) \
-             UPDATE slack_import_jobs j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
+             UPDATE {jobs} j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
              lease_token=$1,updated_at=now() FROM c WHERE j.id=c.id \
              RETURNING json_build_object('id',j.id,'status',j.status,'storage_key',j.storage_key,'file_size',j.file_size,\
              'team_id',j.team_id,'mappings',j.mappings,'created_by',j.created_by,\
-             'attempts',j.attempts,'token',j.lease_token)::text"
+             'attempts',j.attempts,'token',j.lease_token)::text", jobs=if crate::core_import::restricted() {"slack_private.runnable_jobs"} else {"slack_import_jobs"}
         ),
         &[&token],
     )
@@ -351,8 +347,13 @@ async fn extend_lease(s: &WorkerState, id: &str, token: &str) -> Result<bool, Ap
     let rows = query(
         &mut tx,
         &format!(
-            "UPDATE slack_import_jobs SET lease_until=now()+{LEASE_SQL} WHERE id=$1 AND lease_token=$2 \
-             RETURNING json_build_object('id',id)::text"
+            "UPDATE {jobs} SET lease_until=now()+{LEASE_SQL} WHERE id=$1 AND lease_token=$2 \
+             RETURNING json_build_object('id',id)::text",
+            jobs = if crate::core_import::restricted() {
+                "slack_private.runnable_jobs"
+            } else {
+                "slack_import_jobs"
+            }
         ),
         &[id, token],
     )
@@ -396,13 +397,7 @@ async fn fail(s: &WorkerState, job: &Job, error: &AppError) -> Result<(), AppErr
     let mut tx = db.transaction().await?;
     let failed = query(
         &mut tx,
-        "UPDATE slack_import_jobs SET error=$3,lease_until=NULL,lease_token=NULL,updated_at=now(),\
-         status=CASE WHEN $4::boolean OR attempts>=$5::integer THEN 'failed' ELSE status END,\
-         finished_at=CASE WHEN $4::boolean OR attempts>=$5::integer THEN now() END,\
-         available_at=now()+make_interval(secs=>LEAST(600,10*power(2,attempts))::integer) \
-         WHERE id=$1 AND lease_token=$2 \
-         RETURNING json_build_object('failed',status='failed',\
-         'id',id,'key',CASE WHEN source_id IS NULL THEN storage_key END)::text",
+        super::fail_job(crate::core_import::restricted()),
         &[
             &job.id,
             &job.token,
@@ -459,10 +454,7 @@ pub async fn retire_superseded(s: &impl super::WorkerSource) -> Result<(), AppEr
         keys.extend(
             query(
                 &mut tx,
-                "UPDATE slack_import_jobs SET status='cancelled',finished_at=now(),updated_at=now() \
-                 WHERE id=$1 AND status='ready' AND NOT EXISTS(SELECT 1 FROM slack_import_jobs r \
-                 WHERE r.source_id=$1 AND r.status='importing') \
-                 RETURNING json_build_object('id',id,'key',storage_key)::text",
+                super::retire_export(crate::core_import::restricted()),
                 &[candidate["id"].as_str().unwrap_or_default()],
             )
             .await?,
@@ -483,9 +475,7 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
     let mut tx = db.transaction().await?;
     let stale = query(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='cancelled',finished_at=now(),updated_at=now() \
-         WHERE source_id IS NULL AND status='uploading' AND created_at<now()-interval '1 day' \
-         RETURNING json_build_object('id',id,'key',storage_key)::text",
+        super::cancel_stale(crate::core_import::restricted()),
         &[],
     )
     .await?;
@@ -670,9 +660,7 @@ async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErr
     let analysis = json!({ "team_id": team, "user_count": user_count, "channels": entries });
     exec(
         &mut tx,
-        &format!("UPDATE {} SET status='ready',team_id=$3,analysis=$4,\
-         total_messages=$5::bigint,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() \
-         WHERE id=$1 AND lease_token=$2", if crate::core_import::restricted() {"slack_private.exports"} else {"slack_import_jobs"}),
+        super::finish_analysis(crate::core_import::restricted()),
         &[
             &job.id,
             &job.token,
@@ -1684,7 +1672,12 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 exec(
                     &mut tx,
                     crate::core_import::remove_history(),
-                    &[&serde_json::json!(stale).to_string(), channel_id],
+                    &[
+                        &serde_json::json!(stale).to_string(),
+                        channel_id,
+                        &team,
+                        &channel.id,
+                    ],
                 )
                 .await?;
             }
@@ -1789,11 +1782,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
     // ほかのワーカーがジョブを取り直していたら、チャンネルの変更ごとロールバックする (進捗の更新と同じ)
     let completed = query(
         &mut tx,
-        "UPDATE slack_import_jobs SET status=$3,processed_messages=$4::bigint,total_files=$5::bigint,\
-         processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),\
-         attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,available_at=now(),updated_at=now(),\
-         finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2 \
-         RETURNING json_build_object('ok',true)::text",
+        super::finish_import(crate::core_import::restricted()),
         &[
             &job.id,
             &job.token,
@@ -2869,10 +2858,8 @@ pub(super) async fn insert_message(
     // 解決後に連携解除などで Core が拒否した場合、進捗だけを確定させない。
     let saved = one(
         tx,
-        "SELECT json_build_object('other',channel_id<>$2 OR \
-          created_at<>(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))::text \
-         FROM messages WHERE id=$1",
-        &[&id, channel_id, &message.ts],
+        crate::core_import::saved_message(),
+        &[&id, channel_id, &message.ts, &ctx.team, slack_channel],
     )
     .await?;
     if derived && saved["other"] == true {
@@ -2938,6 +2925,9 @@ pub(super) async fn insert_message(
 
     insert_reactions(slack_channel, tx, ctx, &id, message).await?;
 
+    if saved["verified"] != true {
+        return Ok(());
+    }
     for file in message.files.iter().filter(|f| f.is_importable()) {
         let url = file.url_private_download.as_deref().unwrap_or_default();
         let name: String = file
@@ -2957,12 +2947,7 @@ pub(super) async fn insert_message(
             .unwrap_or("application/octet-stream");
         exec(
             tx,
-            "INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,\
-             name,mimetype,size,url_private_download,in_content) \
-             SELECT $1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::bigint,$10,$11::boolean WHERE EXISTS(SELECT 1 FROM messages WHERE id=$4) \
-             ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE SET job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),\
-             status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() \
-             WHERE slack_files.status IN ('pending','failed') AND NOT slack_files.cleanup_started AND $3<>''",
+            super::enqueue_file(crate::core_import::restricted()),
             &[
                 &ctx.team,
                 &file.id,
@@ -2979,6 +2964,7 @@ pub(super) async fn insert_message(
                 } else {
                     "false"
                 },
+                slack_channel,
             ],
         )
         .await?;
@@ -3226,9 +3212,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
     exec(
         &mut tx,
         // 行単位の取得が先に取った行 (書き込みを飛ばした行) があっても合うよう、完了時に数え直す
-        "UPDATE slack_import_jobs SET status='completed',finished_at=now(),attempts=0,error=NULL,\
-         processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),\
-         lease_until=NULL,lease_token=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2",
+        super::finish_files(crate::core_import::restricted()),
         &[&job.id, &job.token],
     )
     .await?;
@@ -3476,9 +3460,11 @@ async fn claim_file(
     // Bot トークンがなければ、差分同期の行 (`job_id` なし) だけを取る。ジョブの行は、ユーザーのトークンでは取らない
     // (Bot を設定するまで、未取得のまま残す)。
     let verified = if crate::core_import::restricted() {
-        "slack_private.upload_verified(m.id)"
+        "slack_private.upload_verified(m.id,f.team_id,f.slack_channel_id,f.channel_id)"
     } else {
-        "NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')"
+        "m.import_team_id=f.team_id AND m.import_channel_id=f.slack_channel_id \
+         AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=f.team_id AND sc.slack_channel_id=f.slack_channel_id AND sc.channel_id=f.channel_id) \
+         AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')"
     };
     // 削除・暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)

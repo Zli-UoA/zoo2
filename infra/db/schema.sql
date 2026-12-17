@@ -2098,6 +2098,8 @@ CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
 CREATE INDEX idx_slack_import_jobs_zip_cleanup ON slack_import_jobs (updated_at,id)
   WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_import_jobs_uploading ON slack_import_jobs (created_at)
+  WHERE source_id IS NULL AND status='uploading';
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
 
 -- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
@@ -2264,6 +2266,7 @@ CREATE TABLE slack_forward_targets (
 -- エクスポートに実体が含まれない添付ファイル。トークンで取得して attachments に移す。
 -- 同じファイルが複数のメッセージに共有されることがあるため、メッセージごとに 1 行持つ。
 CREATE TABLE slack_files (
+  slack_channel_id text,
   team_id text NOT NULL,
   slack_file_id text NOT NULL,
   job_id text,

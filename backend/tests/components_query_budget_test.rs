@@ -148,7 +148,9 @@ FROM generate_series(1,{n}) i;
 UPDATE messages SET components='{{"flags":32768,"components":[{{"type":10,"content":"'||(SELECT string_agg(md5(id||j::text),'') FROM generate_series(1,100) j)||'"}}]}}' WHERE id IN (SELECT 'm-'||lpad(i::text,8,'0') FROM generate_series(4,{n},{DENSITY}) i);
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T1','C1','cb-ch');
 -- 部品だけにメンションを含む Slack 投稿を 1 件入れ、空振りだけの計測を防ぐ。
-UPDATE messages SET import_version=1, components=replace(components,'"content":"','"content":"@slack-bob.x ') WHERE id='m-00000004';
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('681353a2-f862-3817-b319-c3ab2dd7ac96','slack-bob.x','Bob','deactivated');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('cb-noise','T1','U1','dummy');
+UPDATE messages SET import_team_id='T1',import_channel_id='C1',import_version=1, components=replace(components,'"content":"','"content":"@slack-bob.x ') WHERE id='m-00000004';
 UPDATE messages SET user_id='cb-bot',channel_id='cb-ch',app_origin_id='cb-app',card=NULL,app_blocks=NULL,app_unfurls=NULL,
   components='{{"flags":32768,"components":[{{"type":1,"components":[{{"type":2,"style":1,"label":"Go","custom_id":"go"}}]}}]}}'
   WHERE id='{mid}';
@@ -465,7 +467,11 @@ ANALYZE;
                 .split("$command$")
                 .nth(1)
                 .unwrap(),
-            &["T1", "@slack-", r#"["slack-bob.x"]"#],
+            &[
+                "T1",
+                "@slack-",
+                r#"[{"f":"681353a2-f862-3817-b319-c3ab2dd7ac96","t":"cb-noise"}]"#,
+            ],
             &[("messages", 1.2 * n as f64), ("channels", 1.2 * n as f64)],
         ),
         q(
