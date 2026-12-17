@@ -526,7 +526,15 @@ pub async fn live_credential(
     let scopes = scopes.join(",");
     let live = query(
         tx,
-        &format!("SELECT '{{}}'::text {LIVE_CREDENTIAL} AND t.id=$1 AND t.installation_id=$2 AND t.scopes::jsonb ?& string_to_array($3,',') AND i.scopes::jsonb ?& string_to_array($3,',')"),
+        // installation_id も同時に絞ると、generic plan が app_credentials_live で
+        // 同じ installation の全トークンを調べる。主キーで候補を確定してから比較する。
+        &format!(
+            "WITH authorized AS MATERIALIZED (
+            SELECT t.installation_id {LIVE_CREDENTIAL} AND t.id=$1
+            AND t.scopes::jsonb ?& string_to_array($3,',')
+            AND i.scopes::jsonb ?& string_to_array($3,',')
+        ) SELECT '{{}}'::text FROM authorized WHERE installation_id=$2"
+        ),
         &[credential, installation, &scopes],
     )
     .await?;

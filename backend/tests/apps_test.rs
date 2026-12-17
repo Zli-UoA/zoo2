@@ -6903,3 +6903,28 @@ async fn authorization_rechecks_after_waiting_for_the_rate_limit_row() -> anyhow
     assert_eq!(request.await?.0, StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+#[tokio::test]
+async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> anyhow::Result<()> {
+    let (state, _, _, _, app, _, _) = fixture().await?;
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = backend::apps::one(
+        &mut tx,
+        "SELECT json_build_object('credential',t.id,'installation',i.id)::text
+        FROM app_installations i JOIN app_credentials t ON t.installation_id=i.id
+        WHERE i.app_id=$1 AND t.user_id IS NULL AND t.revoked_at IS NULL",
+        &[&app],
+    )
+    .await?;
+    let credential = row["credential"].as_str().unwrap();
+    let installation = row["installation"].as_str().unwrap();
+    backend::apps::live_credential(&mut tx, credential, installation, &["messages:read"]).await?;
+    for (requested, scope) in [("other", "messages:read"), (installation, "users:read")] {
+        assert!(matches!(
+            backend::apps::live_credential(&mut tx, credential, requested, &[scope]).await,
+            Err(backend::error::AppError::Unauthorized(_))
+        ));
+    }
+    Ok(())
+}
