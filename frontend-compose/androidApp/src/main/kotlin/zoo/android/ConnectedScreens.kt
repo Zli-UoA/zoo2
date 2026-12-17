@@ -785,7 +785,7 @@ internal fun ConnectedScreens(
     var showZap by remember(session) { mutableStateOf(false) }
     val zapCovering = showZap || zapLaunch != null
     if (zapCovering) SessionTranslation(session) {
-        key(zapLaunch) {
+        key(zapLaunch?.requestId) {
             val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
             val shareChannels = remember(channels, memberships, session) {
                 val joined = memberships.filter { it.text("user_id") == session.config.userId }

@@ -2,6 +2,7 @@ package zoo.android
 
 import android.net.Uri
 import android.webkit.WebResourceRequest
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -11,7 +12,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -74,6 +77,26 @@ class ZapWebBundleTest {
         assertEquals(app, ZapLaunchLink.parse(link, Uri.parse("https://api.zoo.test:443"))?.appId)
         assertNull(ZapLaunchLink.parse(link, Uri.parse("https://web.zoo.test")))
         assertNull(ZapLaunchLink.parse(link, Uri.parse("https://api.zoo.test:8443")))
+    }
+
+    @Test
+    fun reopeningTheSameLinkReplacesTheLaunchButReadingStateKeepsItsIdentity() {
+        val workspace = Uri.parse("https://api.zoo.test")
+        val app = "96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        val version = "fd4a90b5-11e1-4343-9c32-d3283e3f2fe3"
+        val link = Uri.parse("$workspace/zap/$app?page=index.html&preview=$version")
+        val first = assertNotNull(ZapLaunchLink.parse(link, workspace))
+        val launch = mutableStateOf(first)
+        assertSame(first, launch.value)
+
+        // The running WebView may have navigated to probe.html before the next intent.
+        val reopened = assertNotNull(ZapLaunchLink.parse(link, workspace))
+        launch.value = reopened
+        assertSame(reopened, launch.value)
+        assertNotEquals(first.requestId, launch.value.requestId)
+        assertEquals(app, launch.value.appId)
+        assertEquals("index.html", launch.value.page)
+        assertEquals(version, launch.value.preview)
     }
 
     @Test

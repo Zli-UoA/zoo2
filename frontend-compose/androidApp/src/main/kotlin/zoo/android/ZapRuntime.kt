@@ -120,7 +120,13 @@ internal fun zapScopeLabel(scope: String): String = when (scope) {
     else -> scope
 }
 
-internal data class ZapLaunchLink(val appId: String, val page: String?, val preview: String? = null) {
+internal data class ZapLaunchLink(
+    val appId: String,
+    val page: String?,
+    val preview: String? = null,
+    // 同じ URL の再受信でも、現在のページ履歴を破棄して指定ページを開く。
+    val requestId: UUID = UUID.randomUUID(),
+) {
     companion object {
         fun parse(incoming: Uri, workspace: Uri): ZapLaunchLink? {
             val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
