@@ -2562,13 +2562,16 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
     });
     expect(jumpButton()).toBeNull();
 
+    // 実装と同じく、表示領域の下端から 1px 内側の点を含む行を、画面の下端にある行とする。
     const lastVisibleIndex = () => {
-      const bottom = scroller.getBoundingClientRect().bottom;
-      return Math.max(
-        ...Array.from(scroller.querySelectorAll<HTMLElement>("[data-index]"))
-          .filter((row) => row.getBoundingClientRect().top < bottom)
-          .map((row) => Number(row.dataset.index)),
+      const y = scroller.getBoundingClientRect().bottom - 1;
+      const row = Array.from(scroller.querySelectorAll<HTMLElement>("[data-index]")).find(
+        (candidate) => {
+          const rect = candidate.getBoundingClientRect();
+          return rect.top <= y && y < rect.bottom;
+        },
       );
+      return row ? Number(row.dataset.index) : -1;
     };
     const scrollToIndex = async (index: number) => {
       const row = () => scroller.querySelector<HTMLElement>(`[data-index="${index}"]`);
@@ -2580,13 +2583,18 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
           await new Promise((resolve) => requestAnimationFrame(resolve));
         });
       }
-      await act(async () => {
-        const target = row()!;
-        scroller.scrollTop +=
-          target.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
-        fireEvent.scroll(scroller);
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      });
+      // 表示領域の下端を対象の行の中ほどに置き、小数ピクセルの誤差で隣の行に移らないようにする。
+      // 行の実測で位置が動くことがあるので、もう一度合わせ直す。
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await act(async () => {
+          const rect = row()!.getBoundingClientRect();
+          scroller.scrollTop +=
+            rect.top + rect.height / 2 - scroller.getBoundingClientRect().bottom;
+          fireEvent.scroll(scroller);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+      }
+      expect(lastVisibleIndex()).toBe(index);
     };
 
     // 下に 99 件しか隠れていなければ出さない。
