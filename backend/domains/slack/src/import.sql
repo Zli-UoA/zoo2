@@ -163,6 +163,24 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
             FOR SHARE OF a,c)))))
 $command$;
 
+-- 取得先やリースを変えず、今回本文に補った行だけを取得時に取り除けるようにする。
+CREATE OR REPLACE FUNCTION slack_private.refresh_names(text,text,text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_files f SET in_content=($3::jsonb ? f.slack_file_id),
+  name=COALESCE($3::jsonb->>f.slack_file_id,f.name)
+FROM messages m
+WHERE f.team_id=$1 AND f.message_id=$2 AND m.id=$2 AND m.deleted_at IS NULL
+  AND f.status<>'done' AND f.channel_id=m.channel_id AND f.team_id=m.import_team_id
+  AND f.slack_channel_id=m.import_channel_id
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$1 AND sc.slack_channel_id=f.slack_channel_id
+    AND sc.channel_id=f.channel_id FOR SHARE)
+  AND (NOT ($3::jsonb ? f.slack_file_id) OR (
+    length($3::jsonb->>f.slack_file_id) BETWEEN 1 AND 255
+    AND ($3::jsonb->>f.slack_file_id)=ANY(string_to_array(m.content,E'\n'))))
+  AND (f.in_content IS DISTINCT FROM ($3::jsonb ? f.slack_file_id)
+    OR f.name IS DISTINCT FROM COALESCE($3::jsonb->>f.slack_file_id,f.name))
+$command$;
+
 -- Core が本人へ移した投稿の待機行だけを、現在の連携を固定して移す。
 CREATE OR REPLACE FUNCTION slack_private.move_queued_files(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$

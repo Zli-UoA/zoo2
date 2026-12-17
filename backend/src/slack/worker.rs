@@ -2259,10 +2259,27 @@ pub(super) async fn render_message(
         if content.trim().is_empty() {
             let include =
                 |file: &SlackFile| !done.contains(&file.id) && !ctx.files.will_fetch(file);
-            content = super::convert::truncate_content(message.files_text(include));
-            for file in &message.files {
-                if include(file) && file.is_importable() && file.display_name().is_some() {
-                    filled.insert(file.id.clone(), json!(true));
+            // 新版で URL が欠けても、旧版から待機中の添付は後で取得できる。
+            // 本文と同じ名前を ID ごとに覚え、切り詰めで欠けた行は対象にしない。
+            let mut names = Vec::new();
+            for file in message.files.iter().filter(|f| include(f)) {
+                if let Some(name) = file.display_name() {
+                    names.push((file, attachment_name(name)));
+                }
+            }
+            content = super::convert::truncate_content(
+                names
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            for ((file, name), line) in names.into_iter().zip(content.split('\n')) {
+                if name == line
+                    && !name.is_empty()
+                    && (file.is_importable() || queued.contains_key(&file.id))
+                {
+                    filled.insert(file.id.clone(), json!(name));
                 }
             }
         }
@@ -2716,6 +2733,10 @@ fn duplicate_revision_keeps_late_thread_and_files() {
     assert_eq!(first.text, "first");
 }
 
+fn attachment_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(255).collect()
+}
+
 /// 新版の保存と同じトランザクションで、本文に補った名前だけを記録する。
 pub(super) async fn refresh_names(
     tx: &mut toasty::Transaction<'_>,
@@ -2725,7 +2746,7 @@ pub(super) async fn refresh_names(
 ) -> Result<(), AppError> {
     exec(
         tx,
-        include_str!("refresh_names.sql"),
+        super::refresh_names(crate::core_import::restricted()),
         &[&ctx.team, id, &json!(filled_files).to_string()],
     )
     .await
@@ -3017,16 +3038,7 @@ pub(super) async fn insert_message(
                 *retry || !updated.is_empty() || !ctx.files.can_download(old)
             });
         let url = file.url_private_download.as_deref().unwrap_or_default();
-        let name: String = file
-            .name
-            .as_deref()
-            .or(file.title.as_deref())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or(&file.id)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(255)
-            .collect();
+        let name = attachment_name(file.display_name().unwrap_or(&file.id));
         let mimetype = file
             .mimetype
             .as_deref()

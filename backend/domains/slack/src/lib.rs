@@ -93,6 +93,7 @@ macro_rules! job_commands {
 }
 
 job_commands! {
+    refresh_names("$1,$2,$3"),
     move_queued_files("$1,$2"),
     enqueue_file("$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13"),
     exhaust_jobs("$1"),

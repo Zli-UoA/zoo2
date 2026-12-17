@@ -6880,7 +6880,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 .insert_header("content-type", "text/plain")
                 .set_body_bytes(vec![b'x'; 64]),
         )
-        .expect(9)
+        .expect(13)
         .mount(&files)
         .await;
     Mock::given(method("GET"))
@@ -6983,6 +6983,19 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     "mimetype":if valid {"text/plain"} else {"text/html"},
                     "url_private_download":if valid {format!("{}/files/report.pdf",files.uri())} else {"https://example.invalid/denied".to_owned()}}]})
         };
+        // URL は初回だけ。新版で改名、本人の同名本文、取得できない別の添付を含める。
+        let missing_url = |n: i32| {
+            let mut file = json!({"id":format!("M{n}"),"name":if n==2 && version==3 {"renamed.pdf"} else {"report.pdf"},"mimetype":"text/plain"});
+            if version == 1 {
+                file["url_private_download"] = json!(format!("{}/files/report.pdf", files.uri()));
+            }
+            let mut attachments = vec![file];
+            if n == 4 {
+                attachments.push(json!({"id":"external","name":"other.txt"}));
+            }
+            json!({"ts":format!("1704070000.00002{n}"),"user":"U1","text":if n==3 && version!=1 {"report.pdf"} else {""},
+                "edited":{"ts":format!("170407000{version}.000001")},"files":attachments})
+        };
         let zip = build_zip(&[
             (
                 "users.json".into(),
@@ -7001,6 +7014,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     {"ts":"1704070000.000001","user":"U1","text":"ignored",
                      "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
                      "files":[{"id":"F1","url_private_download":"https://example.invalid/denied"}]},
+                    missing_url(1), missing_url(2), missing_url(3), missing_url(4),
                     pending(1, version == 1),
                     pending(2, version != 1),
                     pending(3, fetch),
@@ -7131,6 +7145,38 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         )
         .await?;
         assert_eq!(saved[0]["text"], expected);
+        if fetch {
+            for _ in 0..4 {
+                if !backend::slack::worker::orphan_files_once(&worker, &team).await? {
+                    break;
+                }
+            }
+        }
+        let missing=sql(&api,"SELECT json_build_object('body',m.content,'name',f.name,'url',f.url_private_download,
+            'marked',f.in_content,'status',f.status)::text FROM slack_files f JOIN messages m ON m.id=f.message_id
+            WHERE f.team_id=$1 AND f.slack_file_id LIKE 'M%' ORDER BY f.slack_file_id",&[&team]).await?;
+        assert_eq!(missing.len(), 4);
+        for (i, row) in missing.iter().enumerate() {
+            let name = if i == 1 && version != 1 {
+                "renamed.pdf"
+            } else {
+                "report.pdf"
+            };
+            let authored = i == 2 && version != 1;
+            let content = match (i, fetch) {
+                (3, true) => "other.txt",
+                (3, false) => "report.pdf\nother.txt",
+                (_, true) if !authored => "",
+                _ => name,
+            };
+            assert_eq!(row["body"], content, "{row}");
+            assert_eq!(row["name"], name);
+            assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+            assert_eq!(row["status"], if fetch { "done" } else { "pending" });
+            if !fetch {
+                assert_eq!(row["marked"], !authored, "{row}");
+            }
+        }
         let pending_rows = sql(
             &api,
             "SELECT json_build_object('src',f.slack_channel_id,'url',f.url_private_download,'name',f.name,'mime',f.mimetype,
