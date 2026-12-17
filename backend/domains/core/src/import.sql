@@ -145,9 +145,10 @@ INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
     (NOT a.is_deactivated AND EXISTS(SELECT FROM slack_user_links l
       WHERE l.user_id=a.id AND l.team_id=$6 AND l.slack_user_id=$7))
     OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text)))
-  AND EXISTS(SELECT FROM messages m WHERE m.id=$2 AND (
-    (m.import_version IS NOT NULL AND m.import_team_id=$6 AND m.import_channel_id=$8
-      AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$6 AND sc.slack_channel_id=$8))
+  AND EXISTS(SELECT FROM messages m WHERE m.id=$2
+    AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id
+      AND sc.team_id=$6 AND sc.slack_channel_id=$8 FOR SHARE)
+    AND ((m.import_version IS NOT NULL AND m.import_team_id=$6 AND m.import_channel_id=$8)
     OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$6
       AND z.slack_channel_id=$8 AND z.origin='zoo')))
   ON CONFLICT DO NOTHING
@@ -341,9 +342,10 @@ DELETE FROM message_reactions r WHERE r.message_id=$1 AND r.emoji=$3
     (NOT a.is_deactivated AND EXISTS(SELECT FROM slack_user_links l
       WHERE l.user_id=a.id AND l.team_id=$4 AND l.slack_user_id=$5))
     OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$4||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)))
-  AND EXISTS(SELECT FROM messages m WHERE m.id=$1 AND (
-    (m.import_version IS NOT NULL AND m.import_team_id=$4 AND m.import_channel_id=$6
-      AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$4 AND sc.slack_channel_id=$6))
+  AND EXISTS(SELECT FROM messages m WHERE m.id=$1
+    AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id
+      AND sc.team_id=$4 AND sc.slack_channel_id=$6 FOR SHARE)
+    AND ((m.import_version IS NOT NULL AND m.import_team_id=$4 AND m.import_channel_id=$6)
     OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$4
       AND z.slack_channel_id=$6 AND z.origin='zoo')))
   RETURNING json_build_object('ok',true)::text

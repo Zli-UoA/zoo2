@@ -96,8 +96,13 @@ BEGIN
     PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','','1704070000','T','C');
     PERFORM slack_private.remove_message('zoo','test','T','C');
     PERFORM slack_private.edit_message('zoo','echo','','1704070001','','1704070000','T','C');
-    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','4','','false','C');
+    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','notes','text/plain','4','','false','C','false');
     UPDATE slack_files SET lease_token='active',lease_until=now()+interval '1 minute' WHERE team_id='T' AND slack_file_id='F';
+    PERFORM slack_private.enqueue_file('T','F','retry','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','changed','text/plain','10','changed','false','C','true');
+    IF to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
+      OR NOT EXISTS(SELECT FROM slack_files WHERE team_id='T' AND slack_file_id='F' AND lease_token='active' AND name='notes') THEN
+      RAISE EXCEPTION 'Old command or overwritten lease';
+    END IF;
     IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','probe','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
       RAISE EXCEPTION 'Lease mismatch';
     END IF;
@@ -410,6 +415,27 @@ BEGIN
    RAISE EXCEPTION 'Wrong actor or placeholder';
  END IF;
  PERFORM slack_private.react('before','target','actor','heart','1','T','U','C');
+END $$;
+RESET ROLE;
+-- 投稿対応が残っていても、現在の取り込み先から外れた投稿は変更できない。
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('dest','dest','actor',false);
+UPDATE slack_channels SET channel_id='dest' WHERE team_id='T' AND slack_channel_id='C';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.react('cross','target','actor','cross','1','T','U','C');
+SELECT slack_private.unreact('target','actor','heart','T','U','C');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['before','protected'] THEN
+    RAISE EXCEPTION 'Old destination changed reactions';
+ END IF;
+END $$;
+UPDATE slack_channels SET channel_id='test' WHERE team_id='T' AND slack_channel_id='C';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ PERFORM slack_private.react('back','target','actor','restored','1','T','U','C');
+ IF NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','restored','T','U','C')) THEN
+    RAISE EXCEPTION 'Restored destination rejected';
+ END IF;
 END $$;
 RESET ROLE;
 DELETE FROM slack_user_links WHERE user_id='actor';
@@ -849,7 +875,7 @@ BEGIN
  FOR r IN SELECT * FROM (VALUES ('T','D'),('B','C')) x(team,src) LOOP
    PERFORM slack_private.remove_history(jsonb_build_array(jsonb_build_object('id',mid,'ts','1704070000'))::text,'ch',r.team,r.src);
    PERFORM slack_private.rewrite_mentions(mid,changed,'','',r.team,r.src,pairs);
-   PERFORM slack_private.enqueue_file(r.team,'new','',mid,'ch','alice','file','text/plain','1','','false',r.src);
+   PERFORM slack_private.enqueue_file(r.team,'new','',mid,'ch','alice','file','text/plain','1','','false',r.src,'false');
    fid:=substr(encode(sha256(convert_to('slack-file:'||r.team||':F:'||mid,'UTF8')),'hex'),1,32)::uuid::text;
    IF EXISTS(SELECT FROM slack_files WHERE slack_file_id='new')
      OR slack_private.upload_verified(mid,r.team,r.src,'ch')

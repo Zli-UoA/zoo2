@@ -2940,7 +2940,22 @@ pub(super) async fn insert_message(
 
     insert_reactions(slack_channel, tx, ctx, &id, message).await?;
 
+    // 新規投稿には取得待ちの行がない。再投入時だけ、同じ投稿の候補をまとめてロックする。
+    let mut queued = HashMap::new();
+    if !message.files.is_empty() && !updated.first().is_some_and(|row| row["edited"] == false) {
+        for row in query(tx, include_str!("queued_files.sql"), &[&ctx.team, &id]).await? {
+            let retry = row["retry"] == true;
+            let stored: SlackFile =
+                serde_json::from_value(row).map_err(|e| AppError::Internal(e.into()))?;
+            queued.insert(stored.id.clone(), (stored, retry));
+        }
+    }
     for file in message.files.iter().filter(|f| f.is_importable()) {
+        // トークンの有無とは独立に判定する。同版・旧版では取得できる既存情報を優先する。
+        let replace = ctx.files.can_download(file)
+            && queued.get(&file.id).is_some_and(|(old, retry)| {
+                *retry || !updated.is_empty() || !ctx.files.can_download(old)
+            });
         let url = file.url_private_download.as_deref().unwrap_or_default();
         let name: String = file
             .name
@@ -2977,6 +2992,7 @@ pub(super) async fn insert_message(
                     "false"
                 },
                 slack_channel,
+                if replace { "true" } else { "false" },
             ],
         )
         .await?;

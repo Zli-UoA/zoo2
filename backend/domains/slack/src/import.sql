@@ -120,7 +120,7 @@ RETURNING '{}'::text
 $command$;
 
 -- 投稿の取り込み元と現在の対応を固定してから取得待ちに入れる。旧行の URL は引き継がない。
-CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,
   name,mimetype,size,url_private_download,in_content,slack_channel_id)
@@ -133,10 +133,17 @@ WHERE m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted
 FOR SHARE OF m,sc
 ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
   SET job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),slack_channel_id=EXCLUDED.slack_channel_id,
-    name=EXCLUDED.name,mimetype=EXCLUDED.mimetype,size=EXCLUDED.size,url_private_download=EXCLUDED.url_private_download,
+    -- 本文の補完行は、取得後に同じ名前で取り除く。取得条件は一組で更新する。
+    name=CASE WHEN EXCLUDED.in_content OR ($13::boolean AND NOT slack_files.in_content AND EXCLUDED.name<>EXCLUDED.slack_file_id)
+              THEN EXCLUDED.name ELSE slack_files.name END,
+    mimetype=CASE WHEN $13::boolean THEN EXCLUDED.mimetype ELSE slack_files.mimetype END,
+    size=CASE WHEN $13::boolean THEN EXCLUDED.size ELSE slack_files.size END,
+    url_private_download=CASE WHEN $13::boolean THEN EXCLUDED.url_private_download ELSE slack_files.url_private_download END,
     status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
   WHERE NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
-    AND ((slack_files.slack_channel_id IS NULL AND slack_files.status IN ('pending','failed','skipped'))
-      OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND slack_files.status IN ('pending','failed') AND $3<>''))
+    AND (slack_files.slack_channel_id IS NULL OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND $3<>''))
+    AND (slack_files.status IN ('pending','failed') OR (slack_files.status='skipped' AND $13::boolean
+      AND (slack_files.error IN ('Unsupported file URL','Unsupported content type')
+        OR slack_files.error LIKE 'File exceeds % bytes')))
 $command$;

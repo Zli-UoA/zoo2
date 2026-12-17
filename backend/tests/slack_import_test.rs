@@ -6880,7 +6880,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 .insert_header("content-type", "text/plain")
                 .set_body_bytes(vec![b'x'; 64]),
         )
-        .expect(3)
+        .expect(6)
         .mount(&files)
         .await;
     let mut config = Config::from_env();
@@ -6965,6 +6965,15 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             "edited":{"ts":format!("170407000{ver}.000001"),"user":"U1"},
             "files":[{"id":format!("F{n}"),"name":"report.pdf","mimetype":"text/plain","url_private_download":format!("{}/files/report.pdf",files.uri())}]})
         };
+        // トークンがない間に同版・旧版の ZIP が届く。Z2 は逆順、Z3 は旧処理で拒否済み。
+        let pending = |n, valid: bool| {
+            json!({"ts":format!("1704070000.00001{n}"),"user":"U1","text":"report.pdf",
+                "edited":{"ts":if version==1 || (!text.is_empty() && !fetch) {"1704070004.000001"} else {"1704070002.000001"}},
+                "files":[{"id":format!("Z{n}"),"name":if valid {"report.pdf"} else {"wrong.exe"},
+                    "size":if valid {64i64} else {999999999999i64},
+                    "mimetype":if valid {"text/plain"} else {"text/html"},
+                    "url_private_download":if valid {format!("{}/files/report.pdf",files.uri())} else {"https://example.invalid/denied".to_owned()}}]})
+        };
         let zip = build_zip(&[
             (
                 "users.json".into(),
@@ -6983,6 +6992,10 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     {"ts":"1704070000.000001","user":"U1","text":"ignored",
                      "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
                      "files":[{"id":"F1","url_private_download":"https://example.invalid/denied"}]},
+                    pending(1, version == 1),
+                    pending(2, version != 1),
+                    pending(3, fetch),
+                    pending(4, false),
                     msg(1, version, "ignored"),
                     msg(1, version, "replay"),
                     if fetch {
@@ -7103,7 +7116,40 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         )
         .await?;
         assert_eq!(saved[0]["text"], expected);
-        let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 ORDER BY f.slack_file_id",&[&team]).await?;
+        let pending_rows = sql(
+            &api,
+            "SELECT json_build_object('url',f.url_private_download,'name',f.name,'mime',f.mimetype,
+             'size',f.size,'body',m.content,'status',f.status,'marked',f.in_content,
+             'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text
+             FROM slack_files f JOIN messages m ON m.id=f.message_id
+             WHERE f.team_id=$1 AND f.slack_file_id LIKE 'Z%' ORDER BY f.slack_file_id",
+            &[&team],
+        )
+        .await?;
+        assert_eq!(pending_rows.len(), 4);
+        for (row, valid) in pending_rows.iter().zip([true, version != 1, fetch, false]) {
+            assert_eq!(row["attached"], valid && fetch, "{row}");
+            if valid {
+                assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+                assert_eq!(row["size"], 64);
+                assert_eq!(row["name"], "report.pdf");
+                assert_eq!(row["mime"], "text/plain");
+                assert_eq!(row["body"], "report.pdf");
+                assert_eq!(row["marked"], false);
+            } else if fetch {
+                assert_eq!(row["status"], "skipped");
+            }
+        }
+        if version == 1 {
+            sql(
+                &api,
+                "UPDATE slack_files SET status='skipped',error='Unsupported file URL'
+                WHERE team_id=$1 AND slack_file_id='Z3' RETURNING '{}'::text",
+                &[&team],
+            )
+            .await?;
+        }
+        let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 AND f.slack_file_id LIKE 'F%' ORDER BY f.slack_file_id",&[&team]).await?;
         assert_eq!(rows.len(), if version == 1 { 2 } else { 3 });
         if version != 1 {
             assert_eq!(rows[2]["marked"], false);
