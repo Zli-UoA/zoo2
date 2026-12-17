@@ -11,7 +11,10 @@ use std::sync::OnceLock;
 
 // A slow peer must not consume the permits used to accept local writes.
 static FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
-static KEYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+// Anonymous Actor reads can require RSA generation. Reserve separate capacity
+// for writes even when every read permit is occupied.
+static READ_KEYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static WRITE_KEYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const REJECTED: &str = "x-zoo-destination-rejected";
 static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
@@ -56,6 +59,7 @@ fn client(path: std::path::PathBuf) -> anyhow::Result<reqwest::Client> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Command {
     PublicKey(String),
+    ActorKey(String),
     Get { user: Option<String>, url: String },
     Image { url: String, media: bool },
     Counts { id: String, author: String },
@@ -107,13 +111,21 @@ async fn handle(
     Json(command): Json<Command>,
 ) -> Result<Response, StatusCode> {
     let capacity = match &command {
-        Command::PublicKey(_) => &KEYS,
+        Command::ActorKey(_) => &READ_KEYS,
+        Command::PublicKey(_) => &WRITE_KEYS,
         _ => &FETCHES,
     };
+    run_bounded(capacity, execute(&db, command)).await
+}
+
+async fn run_bounded(
+    capacity: &tokio::sync::Semaphore,
+    operation: impl Future<Output = Result<Response, AppError>>,
+) -> Result<Response, StatusCode> {
     let _permit = capacity
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    match tokio::time::timeout(Duration::from_secs(21), execute(&db, command)).await {
+    match tokio::time::timeout(Duration::from_secs(21), operation).await {
         Err(_) => Err(StatusCode::GATEWAY_TIMEOUT),
         Ok(Err(AppError::BadRequest(_))) => {
             Ok((StatusCode::BAD_REQUEST, [(REJECTED, "1")]).into_response())
@@ -125,7 +137,7 @@ async fn handle(
 
 async fn execute(db: &toasty::Db, command: Command) -> Result<Response, AppError> {
     Ok(match command {
-        Command::PublicKey(user) => {
+        Command::PublicKey(user) | Command::ActorKey(user) => {
             let key = local_keys(db, &user).await?;
             Json(json!({"public_key":string(&key,"public_key")?})).into_response()
         }
@@ -186,6 +198,35 @@ async fn document(mut upstream: reqwest::Response) -> Result<Response, AppError>
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn overload_does_not_queue_and_timeout_releases_capacity() {
+        let capacity = tokio::sync::Semaphore::new(1);
+        let start = tokio::time::Instant::now();
+        let held = capacity.acquire().await.unwrap();
+        assert_eq!(
+            run_bounded(&capacity, std::future::pending())
+                .await
+                .unwrap_err(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        drop(held);
+        assert_eq!(
+            run_bounded(&capacity, std::future::pending())
+                .await
+                .unwrap_err(),
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(21));
+        assert_eq!(capacity.available_permits(), 1);
+        assert!(
+            run_bounded(&capacity, async { Ok(StatusCode::OK.into_response()) })
+                .await
+                .is_ok()
+        );
+        assert_eq!(capacity.available_permits(), 1);
+    }
 
     #[tokio::test]
     async fn permanent_document_errors_are_not_retried() {
@@ -271,6 +312,8 @@ mod tests {
                 .unwrap();
             api.clone().oneshot(req).await.unwrap().status()
         };
+        toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,accepted,activity_id) VALUES($1,$2,'incoming',true,$3)")
+            .bind(user.as_str()).bind(actor.as_str()).bind(format!("{actor}/follow")).exec(&mut db).await?;
         let occupied = FETCHES.acquire_many(24).await?;
         let worker = router(db.clone());
         let task = tokio::spawn(async move { axum::serve(listener, worker).await });
@@ -287,6 +330,10 @@ mod tests {
         for path in [search, &format!("{image}-busy")] {
             assert_eq!(request(path, None).await, StatusCode::BAD_GATEWAY, "{path}");
         }
+        // Four public Actor lookups are still generating keys for other users.
+        let reads = READ_KEYS.acquire_many(4).await?;
+        let profile = format!("/api/activitypub/users/{user}");
+        assert_eq!(request(&profile, None).await, StatusCode::BAD_GATEWAY);
         assert_eq!(
             request(
                 "/api/home",
@@ -299,16 +346,21 @@ mod tests {
             request("/api/activitypub/reactions", Some(json!({"post_id":note}))).await,
             StatusCode::OK
         );
-        // The integration suite also consumes the global queue. Remove only this fixture's Like.
+        // The integration suite also consumes the global queue. Remove only this fixture's deliveries.
         let mut tx = db.transaction().await?;
-        let queued = one(
+        let queued = query(
             &mut tx,
             "DELETE FROM apub_deliveries WHERE user_id=$1 RETURNING payload",
             &[&user],
         )
         .await?;
-        assert_eq!(queued["type"], "Like");
+        assert_eq!(queued.len(), 2);
+        for kind in ["Create", "Like"] {
+            assert!(queued.iter().any(|item| item["type"] == kind));
+        }
         tx.commit().await?;
+        drop(reads);
+        assert_eq!(request(&profile, None).await, StatusCode::OK);
         drop(occupied);
         for path in [search, image.as_str()] {
             assert_eq!(request(path, None).await, StatusCode::BAD_REQUEST, "{path}");
