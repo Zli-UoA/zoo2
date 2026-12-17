@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
             "SELECT json_build_object('ready',current_user='zoo_slack_worker'
                AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
                AND has_schema_privilege('slack_private','USAGE')
-               AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",
+               AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",
             &[],
         ).await?;
         anyhow::ensure!(

@@ -395,7 +395,12 @@ async fn sync_now(f: &Fixture) -> anyhow::Result<()> {
     .await?;
     age_wake(&f.state, &f.team, "10 seconds").await?;
     set_sync_state(&f.state, &f.team, "1 hour", "1 hour").await?;
-    drain(&f.state).await;
+    let mut worker = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    drain(&worker).await;
     Ok(())
 }
 
@@ -518,6 +523,25 @@ async fn trigger(f: &Fixture, due: bool) -> anyhow::Result<()> {
 
 fn ts_at(offset: u64) -> String {
     format!("{}.000{:03}", now_secs() - 3000 + offset, offset % 1000)
+}
+
+#[tokio::test]
+async fn recheck_restores_zoo_reaction_without_editing_body() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(11);
+    let id = zoo_post(&f, &ts).await?;
+    history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":"not the Zoo body","reactions":[{"name":"thumbsup","users":["UA"],"count":1}]}])).await;
+    trigger(&f, true).await?;
+    assert_eq!(row(&f, &id).await["content"], "from zoo");
+    let counts = sql(
+        &f.state,
+        "SELECT json_build_object('n',count(*))::text FROM message_reactions WHERE message_id=$1",
+        &[&id],
+    )
+    .await?;
+    assert_eq!(counts[0]["n"], 1);
+    Ok(())
 }
 
 #[tokio::test]

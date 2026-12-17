@@ -40,3 +40,14 @@ pub fn is_valid_ts(ts: &str) -> bool {
         && frac.len() <= 9
         && frac.bytes().all(|b| b.is_ascii_digit())
 }
+
+/// 専用ロールでは同じ登録処理を権限を限定した DB 関数で行う。
+pub fn register_zip(restricted: bool) -> &'static str {
+    if restricted {
+        return "SELECT * FROM slack_private.register_zip($1,$2,$3,$4,$5)";
+    }
+    include_str!("import.sql")
+        .split("$command$")
+        .nth(1)
+        .expect("register_zip body")
+}

@@ -32,12 +32,12 @@ pub async fn record_creator(
     slack_channel: &str,
     creator: &str,
 ) -> Result<(), AppError> {
-    if creator.is_empty() {
+    if creator.is_empty() || crate::core_import::restricted() {
         return Ok(());
     }
     let mut statement = toasty::sql::statement(
         "UPDATE slack_channels SET creator_slack_user_id=$3,updated_at=now() \
-         WHERE team_id=$1 AND slack_channel_id=$2 AND creator_slack_user_id IS DISTINCT FROM $3",
+         WHERE team_id=$1 AND slack_channel_id=$2 AND creator_slack_user_id IS NULL",
     );
     statement = statement.bind(team).bind(slack_channel).bind(creator);
     statement.exec(tx).await?;

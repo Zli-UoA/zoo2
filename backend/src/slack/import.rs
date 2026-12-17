@@ -616,7 +616,20 @@ pub(crate) async fn create_run(
     total_messages: i64,
 ) -> Result<Value, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let mappings = serde_json::to_string(mappings).map_err(|e| AppError::Internal(e.into()))?;
+    // 作成者はクライアント入力から受け取らず、開始時の解析結果をジョブに固定する。
+    let creators: std::collections::HashMap<_, _> = export["analysis"]["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c["slack_channel_id"].as_str()?, c["creator"].as_str()?)))
+        .collect();
+    let mut approved = serde_json::to_value(mappings).map_err(|e| AppError::Internal(e.into()))?;
+    for (entry, mapping) in approved.as_array_mut().into_iter().flatten().zip(mappings) {
+        if let Some(creator) = creators.get(mapping.slack_channel_id.as_str()) {
+            entry["creator"] = json!(creator);
+        }
+    }
+    let mappings = approved.to_string();
     toasty::sql::statement(
         "INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
          mappings,total_messages,source_id) \

@@ -1017,28 +1017,10 @@ pub(super) async fn start_for(
             pick.name.trim(),
             true,
             &user_id,
+            "",
         )
         .await?;
-        // カーソルを 0 にして同期のキューに入れると、同期が全履歴から取る
-        let inserted = query(
-            &mut tx,
-            "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts) VALUES($1,$2,$3,'0') \
-             ON CONFLICT DO NOTHING RETURNING json_build_object('ok',true)::text",
-            &[&link.team, &pick.slack_channel_id, &target.0],
-        )
-        .await?;
-        if inserted.is_empty() {
-            return Err(AppError::Conflict(format!(
-                "Slack channel {} has already been imported",
-                pick.slack_channel_id
-            )));
-        }
-        exec(
-            &mut tx,
-            crate::core_import::mark_channel(),
-            &[&target.0, "created"],
-        )
-        .await?;
+        // 新規チャンネルと初期カーソルは Core が同じ文で作成する。
         for zoo_user in &imported_users {
             // 連携したゲストは、管理者が決めたチャンネルにだけ参加する (取り込みでは足さない)。
             // 未連携のプレースホルダは、連携時に本人へ移せるよう参加情報を残す (エクスポートの取り込みと同じ)

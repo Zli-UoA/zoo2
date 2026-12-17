@@ -2200,6 +2200,7 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
 
     let importer = create_user(&app, "owner_locked_admin").await?;
     let carol = create_user(&app, "owner_locked_carol").await?;
+    link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
     sql(
         &state,
         "INSERT INTO slack_users(team_id,slack_user_id,user_id,name,linked) VALUES($1,'UC',$2,'carol',true) \

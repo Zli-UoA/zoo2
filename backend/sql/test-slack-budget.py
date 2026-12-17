@@ -17,7 +17,7 @@ else:
 PSQL += ["-XAtq", "-v", "ON_ERROR_STOP=1"]
 COMMAND = (Path(__file__).parents[1] / "domains/core/src/import.sql").read_text()
 BODY = COMMAND.split("FUNCTION slack_private.apply_message(")[1].split("$command$")[1]
-ARGS = "('72a3b9ac-6d01-147e-70c4-a1a599ece2d4','probe','test','a','1704070100','','root','','','1','off','','T','C')"
+ARGS = "('72a3b9ac-6d01-147e-70c4-a1a599ece2d4','probe','test','a','1704070100','','root','','','1','off','','T','C','P')"
 EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
 
 
@@ -46,7 +46,7 @@ def sample(_):
     {EXPLAIN} SELECT * FROM slack_private.apply_message{ARGS};
     ROLLBACK;
     """
-    sql = "SET plan_cache_mode=force_generic_plan; PREPARE op(" + ",".join(["text"] * 14)
+    sql = "SET plan_cache_mode=force_generic_plan; PREPARE op(" + ",".join(["text"] * 15)
     sql += ") AS " + BODY + ";" + pair * 30
     raw = subprocess.check_output(PSQL, input=sql, text=True)
     decoder = json.JSONDecoder()
@@ -78,18 +78,51 @@ def mentions(total):
             raise RuntimeError(plan)
 
 
+def replay_and_lookup(total):
+    page = COMMAND.split("FUNCTION slack_private.lookup_page(")[1].split("$command$")[1]
+    orphan = ARGS.replace("'root'", "''")
+    edit = ARGS.replace("'1704070100',''", "'1704070100','1704070101.000001'")
+    params = ",".join(["text"] * 15)
+    cases = [
+        ("edit", f"PREPARE op({params}) AS {BODY}; EXECUTE op{orphan};",
+         f"EXECUTE op{edit}", 12),
+        ("lookup", f"PREPARE op(text,text) AS {page};",
+         """EXECUTE op('[{"id":"root","ts":""},{"id":"hit","ts":""}]','test')""", 10),
+    ]
+    for name, setup, statement, limit in cases:
+        sql = f"""
+        BEGIN;
+        SET LOCAL plan_cache_mode=force_generic_plan;
+        SET LOCAL zoo.suppress_app_events='on';
+        SET LOCAL zoo.slack_import='on';
+        {setup}
+        {EXPLAIN} {statement};
+        ROLLBACK;
+        """
+        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+        plan = result["Plan"]
+        rows = visits(plan)
+        print(name, total, rows, result["Execution Time"],
+              plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if rows > limit or (name == "lookup" and plan["Actual Rows"] != 2):
+            raise RuntimeError(plan)
+
+
 def measure():
     run("""
     DO $$ BEGIN
       IF EXISTS(SELECT FROM messages) THEN RAISE EXCEPTION 'Expected empty DB'; END IF;
     END $$;
     INSERT INTO users(id,user_name,display_name) VALUES ('probe','probe','Test');
+    INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('probe','T','P','dummy');
     INSERT INTO channels(id,channel_name,created_user_id,is_private)
       VALUES ('other','other','probe',true),('test','test','probe',true);
     INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
     INSERT INTO messages(id,channel_id,user_id,content) VALUES ('root','test','probe','test');
     """)
-    run("""INSERT INTO messages(id,channel_id,user_id,content,import_version)
+    run("""INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+           VALUES ('T','C','1704070000','root','zoo');
+           INSERT INTO messages(id,channel_id,user_id,content,import_version)
            VALUES ('hit','test','probe','@slack-probe',1);""")
     baseline = {}
     for start, total in [(1, 300000), (300001, 1000000)]:
@@ -100,6 +133,7 @@ def measure():
         ANALYZE messages;
         """)
         mentions(total)
+        replay_and_lookup(total)
         for count in [1, 8]:
             with ThreadPoolExecutor(count) as pool:
                 rows = [row for group in pool.map(lambda i: list(sample(i)), range(count))

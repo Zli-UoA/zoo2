@@ -646,9 +646,9 @@ async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErr
     let analysis = json!({ "team_id": team, "user_count": user_count, "channels": entries });
     exec(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='ready',team_id=$3,analysis=$4,\
+        &format!("UPDATE {} SET status='ready',team_id=$3,analysis=$4,\
          total_messages=$5::bigint,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() \
-         WHERE id=$1 AND lease_token=$2",
+         WHERE id=$1 AND lease_token=$2", if crate::core_import::restricted() {"slack_private.exports"} else {"slack_import_jobs"}),
         &[
             &job.id,
             &job.token,
@@ -1409,7 +1409,16 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                     // 非公開チャンネルは常に非公開で作る (start で拒否済みだが、古いジョブにも備える)。
                     // 以前作ったチャンネルを使うときは、その実際の公開・非公開を返す
                     let private = channel.is_private || is_private.unwrap_or(false);
-                    create_channel(&mut tx, &team, channel, name, private, &job.created_by).await?
+                    create_channel(
+                        &mut tx,
+                        &team,
+                        channel,
+                        name,
+                        private,
+                        &job.created_by,
+                        &job.id,
+                    )
+                    .await?
                 }
                 MappingAction::Existing { channel_id } => {
                     let found = one(
@@ -1437,18 +1446,18 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                     )
                 }
             };
-            exec(
+            if query(
                 &mut tx,
-                // Slack でチャンネルを作った人も記録する (取り込みで作ったチャンネルの所有者にする。`owner`)
-                "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_user_id) \
-                 VALUES($1,$2,$3,NULLIF($4,'')) \
-                 ON CONFLICT (team_id,slack_channel_id) DO UPDATE SET channel_id=EXCLUDED.channel_id,\
-                 last_ts=CASE WHEN slack_channels.channel_id IS DISTINCT FROM EXCLUDED.channel_id THEN NULL ELSE slack_channels.last_ts END,\
-                 creator_slack_user_id=COALESCE(EXCLUDED.creator_slack_user_id,slack_channels.creator_slack_user_id),\
-                 updated_at=now()",
-                &[&team, &channel.id, &target.0, &channel.creator],
+                super::register_zip(crate::core_import::restricted()),
+                &[&team, &channel.id, &target.0, &job.id, &job.token],
             )
-            .await?;
+            .await?
+            .is_empty()
+            {
+                return Err(AppError::Conflict(
+                    "Slack import target or lease changed".into(),
+                ));
+            }
             if !private {
                 ctx.channel_names
                     .insert(channel.id.clone(), target.1.clone());
@@ -1817,6 +1826,7 @@ pub(super) async fn create_channel(
     name: &str,
     is_private: bool,
     admin: &str,
+    job_id: &str,
 ) -> Result<((String, String), bool), AppError> {
     validate_channel_name(name)?;
     let id = super::channel_id(team, &channel.id);
@@ -1839,7 +1849,11 @@ pub(super) async fn create_channel(
     }
     let inserted = query(
         tx,
-        crate::core_import::create_channel(),
+        if job_id.is_empty() && crate::core_import::restricted() {
+            "SELECT * FROM slack_private.create_private($1,$2,$3,$4,$5,$6,$7,$8,$9)"
+        } else {
+            crate::core_import::create_channel()
+        },
         &[
             &id,
             name,
@@ -1847,9 +1861,17 @@ pub(super) async fn create_channel(
             admin,
             if is_private { "true" } else { "false" },
             &channel.created.max(0).to_string(),
+            team,
+            &channel.id,
+            job_id,
         ],
     )
     .await?;
+    if job_id.is_empty() && !crate::core_import::restricted() && !inserted.is_empty() {
+        exec(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
+         SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1",
+         &[team,&channel.id,&id,admin]).await?;
+    }
     // 決定的な ID のチャンネルがすでにあるのに、この Slack チャンネルの取り込み先として記録されていなければ、
     // 取り込みで作ったものではない (`POST /api/channels` は任意の ID を受け付ける)。他人のチャンネルを再利用して
     // 履歴を流し込まないよう、名前を出さずに断る。存在の確認と INSERT を別の文にすると、その間に作られた
@@ -2673,6 +2695,7 @@ pub(super) async fn insert_message(
             &forwarded_json,
             &ctx.team,
             slack_channel,
+            author,
         ],
     )
     .await?;

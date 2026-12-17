@@ -6,16 +6,28 @@ REVOKE ALL ON SCHEMA slack_private FROM PUBLIC;
 -- 古い引数の関数にも権限が残らないようにする。
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.attach(text,text,text,text,text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
+\ir ../domains/slack/src/import.sql
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA slack_private FROM PUBLIC;
 GRANT USAGE ON SCHEMA public, slack_private TO zoo_slack_worker;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA slack_private TO zoo_slack_worker;
+-- チーム ID は解析する元 ZIP だけに書き込める。実行ジョブは API が確定させる。
+CREATE OR REPLACE VIEW slack_private.exports AS
+  SELECT * FROM public.slack_import_jobs WHERE source_id IS NULL WITH CASCADED CHECK OPTION;
+REVOKE ALL ON slack_private.exports FROM PUBLIC;
+GRANT SELECT,UPDATE(status,team_id,analysis,total_messages,attempts,error,lease_until,lease_token,updated_at)
+  ON slack_private.exports TO zoo_slack_worker;
+REVOKE UPDATE(team_id,analysis) ON slack_import_jobs FROM zoo_slack_worker;
 REVOKE UPDATE ON slack_import_jobs FROM zoo_slack_worker;
-GRANT SELECT,UPDATE(status,storage_key,team_id,analysis,total_messages,processed_messages,
+GRANT SELECT,UPDATE(status,storage_key,total_messages,processed_messages,
   total_files,processed_files,error,attempts,lease_until,lease_token,available_at,updated_at,
   finished_at,import_progress,handoffs) ON slack_import_jobs TO zoo_slack_worker;
-GRANT SELECT,INSERT,UPDATE ON slack_channels,slack_files,slack_users,slack_channel_syncs TO zoo_slack_worker;
+REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(last_ts,updated_at) ON slack_channels TO zoo_slack_worker;
+GRANT SELECT,INSERT,UPDATE ON slack_files,slack_users,slack_channel_syncs TO zoo_slack_worker;
 GRANT SELECT,INSERT ON slack_forward_targets TO zoo_slack_worker;
 GRANT SELECT,INSERT,DELETE ON slack_channel_wakes TO zoo_slack_worker;
 -- Zoo 由来の対応は API だけが作る。ワーカーには Slack 由来の行だけを書けるビューを渡す。
