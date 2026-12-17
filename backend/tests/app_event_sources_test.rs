@@ -4,6 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use backend::apps::delivery::DeliveryTarget;
 use backend::{apps, config::Config, db::init_db, routes::create_router, state::AppState};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -279,9 +280,16 @@ async fn fixture() -> anyhow::Result<Fixture> {
 }
 
 async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
+    fixture_with_pool(events, backend::db::configured_max_pool_size()).await
+}
+
+async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    let state = AppState::new(
+        backend::db::init_db_with_pool(&config.database_url, pool).await?,
+        config,
+    );
     let app = create_router(state.clone());
     let owner = Uuid::new_v4().to_string();
     let other = Uuid::new_v4().to_string();
@@ -1250,11 +1258,11 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     // Avoid unrelated events from other parallel fixtures occupying the socket.
-    let f = fixture_with_events(json!([
-        "app.uninstalled",
-        "tokens.revoked",
-        "app.rate_limited"
-    ]))
+    // ロック保持、claim の待機、無効化の要求が同時に接続を使う。
+    let f = fixture_with_pool(
+        json!(["app.uninstalled", "tokens.revoked", "app.rate_limited"]),
+        backend::db::configured_max_pool_size().max(3),
+    )
     .await?;
     let ticket = ok(
         &f.app,
@@ -1317,6 +1325,18 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     .await
     .context("waiting for active presence subscription update")?;
     exhaust_event_quota(&f).await?;
+    // 通常の claim が active の確認を終え、ロック待ちになった時点で無効化する。
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let waiting=apps::one(&mut holder,"SELECT to_json(EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks w USING(locktype,database,classid,objid,objsubid) WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND NOT w.granted))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
     ok(
         &f.app,
         "POST",
@@ -1325,6 +1345,7 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
         Value::Null,
     )
     .await;
+    holder.commit().await?;
     let mut terminal_types = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
@@ -1592,6 +1613,18 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     assert_eq!(link["data"]["links"], json!(["https://example.com/item"]));
     assert!(link["data"]["content"].is_null());
     assert!(!link.to_string().contains("secret surrounding"));
+    let claimed = apps::delivery::claim(&f.state.db, &f.installation)
+        .await?
+        .unwrap();
+    assert_eq!(claimed["event"]["data"]["links"], link["data"]["links"]);
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(
+        !apps::delivery::can_send(&db, &claimed, DeliveryTarget::WebSocket(&credential)).await?
+    );
     assert_eq!(
         request(
             &f.app,
@@ -2379,6 +2412,14 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
 }
 
 async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::Result<String> {
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"candidate"}),
+    )
+    .await;
     let prefix = format!("review-http-{}-", Uuid::new_v4());
     let manifest=json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"}).to_string();
     let mut db = f.state.db.clone();
@@ -2389,7 +2430,7 @@ async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::
     if joined {
         apps::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
     }
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created','{}','messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
+    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created',$4,'messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel,&json!({"data":{"id":message["data"]["id"]}}).to_string()]).await?;
     tx.commit().await?;
     Ok(prefix)
 }
@@ -3450,6 +3491,18 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     let event = apps::delivery::claim(&db, &f.installation)
         .await?
         .expect("a fresh delivery is claimable");
+    // ループバック宛ては DNS 検査で止まるので、再認可も配送ロールで直接実行する。
+    let mut role_db = db.clone();
+    let mut tx = role_db.transaction().await?;
+    let key = apps::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = DeliveryTarget::Http("https://127.0.0.1:1/events", key.as_str().unwrap());
+    assert!(apps::delivery::can_send(&db, &event, target).await?);
     assert!(
         apps::delivery::ack(
             &db,
@@ -3557,5 +3610,391 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
             "the delivery role must be denied (not fail for another reason): {sql}: {err:?}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!([
+        "message.created",
+        "message.updated",
+        "message.deleted"
+    ]))
+    .await?;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"original fixture"}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/messages/{id}");
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert_eq!(first["event"]["data"]["content"], "original fixture");
+    ok(
+        &f.app,
+        "PATCH",
+        &path,
+        &f.owner,
+        json!({"content":"edited fixture"}),
+    )
+    .await;
+    ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/channels/{}", f.id, f.channel),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(
+        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
+    assert_eq!(deletion["event"]["type"], "message.deleted");
+    assert_eq!(deletion["event"]["data"]["id"], id);
+    assert!(!deletion.to_string().contains("fixture"));
+    let mut cursor = None;
+    loop {
+        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let expired=apps::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
+    assert_eq!(expired, 2);
+    tx.commit().await?;
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    // 回収は再取得だけを止める。送出済みの試行への 2xx / ACK は一度だけ受理する。
+    let delivery = first["delivery_id"].as_str().unwrap();
+    let lease = first["ack_token"].as_str().unwrap();
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, "wrong")
+            .await?
+            .is_none()
+    );
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_some()
+    );
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
+    let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
+    let f = fixture().await?;
+    let url = "https://127.0.0.1:1/events";
+    reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":url})).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let key = apps::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = DeliveryTarget::Http(url, key.as_str().unwrap());
+    let (_, stop) = tokio::sync::watch::channel(false);
+    let first = apps::delivery::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert!(apps::delivery::can_send(&db, &first, target).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = apps::delivery::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(!apps::delivery::can_send(&db, &first, target).await?);
+    assert!(apps::delivery::can_send(&db, &retry, target).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &retry, target).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created", "message.deleted"])).await?;
+    post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "INSERT INTO e2ee_bot_grants(channel_id,bot_user_id) VALUES($1,$2) RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    apps::query(
+        &mut tx,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&f.channel],
+    )
+    .await?;
+    let data = json!({"id":first["event"]["data"]["id"],"channel_id":f.channel,"parent_id":null,"user_id":f.owner,"encrypted":true,"epoch":7,"revision":3,"message_kind":"message","created_at":"a","updated_at":"b","deleted_at":"c","ciphertext":null});
+    let mut raw = data.clone();
+    raw["ciphertext"] = json!("omit");
+    raw["previous"] = json!({"content":"omit"});
+    apps::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(deletion["event"]["data"], data);
+    assert!(
+        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(
+        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(
+        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -> anyhow::Result<()>
+{
+    let f = fixture_with_events(json!(["message.metadata_deleted"])).await?;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let metadata = json!({"event_type":"issue","event_payload":{"id":42}});
+    let posted = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"fixture body","metadata":metadata}),
+    )
+    .await;
+    let id = posted["data"]["id"].as_str().unwrap();
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}/metadata"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(
+        event["event"]["data"],
+        json!({"id":id,"previous_metadata":metadata})
+    );
+    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    let delivery = event["delivery_id"].as_str().unwrap();
+    let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'metadata:read')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    let revoked = apps::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    let deleted = apps::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    // 同じ投稿に対する権限のない候補を先頭に置く。日時が同じ場合の順序も固定する。
+    apps::one(
+        &mut tx,
+        r#"WITH seeded AS (INSERT INTO app_deliveries
+        (id,event_id,installation_id,event_type,channel_id,payload,subject_user_id,created_at)
+        SELECT $1||'-'||n,$1||'-'||n,$1,event_type,channel_id,payload,
+               CASE WHEN n<=300 THEN $2 END,created_at-CASE WHEN n<=300 THEN interval '2 seconds' ELSE interval '1 second' END
+        FROM app_deliveries CROSS JOIN generate_series(1,302) n
+        WHERE installation_id=$1 AND event_type='message.created' RETURNING id) SELECT to_json(count(*))::text FROM seeded"#,
+        &[&f.installation, &f.other],
+    )
+    .await?;
+    apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload) VALUES($1,$1,$1,'app.uninstalled','{}') RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    for expected in [
+        f.installation.clone(),
+        format!("{}-301", f.installation),
+        format!("{}-302", f.installation),
+    ] {
+        let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+        assert_eq!(event["delivery_id"], expected);
+        apps::delivery::ack(
+            &db,
+            &f.installation,
+            &expected,
+            event["ack_token"].as_str().unwrap(),
+        )
+        .await?;
+    }
+    let original = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(original["attempt"], 1);
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let id = first["delivery_id"].as_str().unwrap();
+    let mut tx = db.transaction().await?;
+    let before=apps::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
+    tx.commit().await?;
+    let mut cursor = None;
+    loop {
+        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let history=apps::one(&mut tx,"SELECT json_build_object('expiry',expires_at,'removed',available_at='infinity','error',last_error,'attempts',attempts,'ack',acked_at,'token',lease_token)::text FROM app_deliveries WHERE id=$1",&[id]).await?;
+    assert_eq!(
+        history,
+        json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
+    );
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/deliveries/{id}/retry", f.id),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["delivery_id"], id);
+    assert_eq!(retry["attempt"], 2);
+    assert_ne!(retry["ack_token"], first["ack_token"]);
+    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    Ok(())
+}
+
+async fn socket_credential(f: &Fixture) -> anyhow::Result<String> {
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let id = apps::one(&mut tx, "SELECT to_json(id)::text FROM app_credentials WHERE installation_id=$1 AND user_id IS NULL AND revoked_at IS NULL", &[&f.installation]).await?;
+    Ok(id.as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
+-> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    let credential = socket_credential(&f).await?;
+    let other = socket_credential(&fixture_with_events(json!(["message.created"])).await?).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::Terminal).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&other)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(
+        &mut tx,
+        "UPDATE app_credentials SET expires_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
+    apps::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(
+        &mut tx,
+        "UPDATE app_credentials SET revoked_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
     Ok(())
 }
