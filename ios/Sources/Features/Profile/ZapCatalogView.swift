@@ -454,6 +454,32 @@ private final class ZapMessageHandler: NSObject, WKScriptMessageHandlerWithReply
     }
 }
 
+// Fragment changes and history.pushState do not finish a document navigation.
+@MainActor @Observable
+final class ZapBackHistory {
+    private(set) var canGoBack = false
+    @ObservationIgnored private var observation: NSKeyValueObservation?
+    @ObservationIgnored private weak var browser: WKWebView?
+
+    init(_ browser: WKWebView) {
+        self.browser = browser
+        canGoBack = browser.canGoBack
+        observation = browser.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let browser = self.browser else { return }
+                self.canGoBack = browser.canGoBack
+            }
+        }
+    }
+
+    func stop() {
+        observation?.invalidate()
+        observation = nil
+        browser = nil
+        canGoBack = false
+    }
+}
+
 @MainActor @Observable
 private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     struct Call: Decodable {
@@ -503,7 +529,8 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     var barColor: Color?
 
     private(set) var webView: WKWebView?
-    private(set) var canGoBack = false
+    private var history: ZapBackHistory?
+    var canGoBack: Bool { history?.canGoBack == true }
     private(set) var prompt: Prompt?
     private(set) var title: String
 
@@ -564,6 +591,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         browser.uiDelegate = self
         browser.allowsBackForwardNavigationGestures = true
         webView = browser
+        history = ZapBackHistory(browser)
         let entry = assets.origin.appending(path: bundle.manifest.entry)
         let target = page.flatMap { URL(string: $0, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL }
         browser.load(URLRequest(url: target.flatMap { assets.path($0)?.hasSuffix(".html") == true ? $0 : nil } ?? entry))
@@ -578,8 +606,6 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         decisionHandler(.allow)
     }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { canGoBack = webView.canGoBack }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
@@ -681,6 +707,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func shutdown() {
         active = false
+        history?.stop()
         selectChannel(nil)
         finishChannelSelection()
         toastRemoval?.cancel()
