@@ -2741,7 +2741,7 @@
   "zap": {
     "launchQrUnavailable": "无法为此启动链接生成二维码。",
     "webViewUpdate": "请将 Android System WebView 更新到 152 或更高版本以使用 ZAP。",
-    "origins": "通信源",
+    "origins": "通信目的地",
     "none": "无",
     "bytes": "包大小",
     "openMobile": "在 Android / iOS 应用中打开",
