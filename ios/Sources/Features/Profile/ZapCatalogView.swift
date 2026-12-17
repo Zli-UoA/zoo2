@@ -25,6 +25,16 @@ struct ZapLink: Identifiable {
     let preview: UUID?
     let page: String?
 
+    static func shareURL(server: URL, appID: UUID, page: String) -> URL? {
+        let appURL = server.appending(path: "zap/\(appID.uuidString.lowercased())")
+        guard !page.isEmpty else { return appURL }
+        guard var parts = URLComponents(url: appURL, resolvingAgainstBaseURL: false) else { return nil }
+        parts.queryItems = [URLQueryItem(name: "page", value: page)]
+        // Web と Android のフォーム形式のクエリで「+」が空白に変わるのを防ぐ。
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return parts.url
+    }
+
     static func destination(_ incoming: URL) -> URL? {
         let url: URL
         if incoming.scheme == "zoo2-zap", incoming.host == "open",
@@ -884,7 +894,6 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             UIPasteboard.general.string = string("data", limit: 4096)
         case "share":
             let server = try ConnectionSettings.secureURL(webOrigin ?? api.settings.server)
-            var url = URLComponents(url: server.appending(path: "zap/\(app.id.uuidString.lowercased())"), resolvingAgainstBaseURL: false)!
             let page: String
             if let argument = args["url"] {
                 guard case .string(let value) = argument, value.utf8.count <= 2048
@@ -897,8 +906,8 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 guard let target = URL(string: page, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL,
                       assets.path(target)?.hasSuffix(".html") == true else { throw ZapError("ZAP_INVALID_ROUTE") }
             }
-            if !page.isEmpty { url.queryItems = [URLQueryItem(name: "page", value: page)] }
-            guard let href = url.url?.absoluteString else { throw ZapError("ZAP_INVALID_ARGUMENT") }
+            guard let href = ZapLink.shareURL(server: server, appID: app.id, page: page)?.absoluteString
+            else { throw ZapError("ZAP_INVALID_ARGUMENT") }
             switch string("target") {
             case "qr":
                 let filter = CIFilter.qrCodeGenerator()

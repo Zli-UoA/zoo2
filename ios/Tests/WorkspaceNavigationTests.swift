@@ -24,6 +24,22 @@ struct WorkspaceNavigationTests {
         #expect(link.page == "probe.html")
     }
 
+    @Test("ZAP 共有リンクのプラス、空白、エンコード済み文字を区別する")
+    func preservesZapPageThroughFormQueryDecoding() throws {
+        let server = try #require(URL(string: "https://web.zoo.test"))
+        let appID = UUID()
+        for page in ["index.html#C++", "index.html#C + %2B", "index.html?q=a+b&literal=%20#C++"] {
+            let url = try #require(ZapLink.shareURL(server: server, appID: appID, page: page))
+            let query = try #require(url.query(percentEncoded: true))
+            #expect(!query.contains("+"))
+            let link = try #require(ZapLink(url, server: server))
+            #expect(link.appID == appID)
+            #expect(link.page == page)
+        }
+        let entry = try #require(ZapLink.shareURL(server: server, appID: appID, page: ""))
+        #expect(entry.query() == nil)
+    }
+
     @Test("同じ App の別の起動リンクは新しい表示要求として扱う")
     func differentiatesZapLaunchesForTheSameApp() throws {
         let server = try #require(URL(string: "https://api.zoo.test"))
