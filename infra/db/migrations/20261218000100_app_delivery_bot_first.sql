@@ -8,6 +8,10 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
   UNION ALL
   SELECT t.user_id,false FROM app_credentials t JOIN users u ON u.id=t.user_id
    WHERE t.installation_id=i.id AND t.revoked_at IS NULL AND t.expires_at>now() AND NOT u.is_deactivated
+   -- Without a subject, membership or departure already qualifies the Bot.
+   -- Only public channels:read can admit a delegate but exclude a guest Bot.
+   AND (subject IS NOT NULL OR scope_name='channels:read'
+        AND EXISTS(SELECT 1 FROM users b WHERE b.id=a.bot_user_id AND b.is_guest))
    AND t.scopes::jsonb <@ i.scopes::jsonb AND (scope_name IS NULL OR t.scopes::jsonb ? scope_name)
  ) identity
  WHERE i.id=installation AND ((i.active AND a.status='installed' AND a.deleted_at IS NULL) OR terminal AND scope_name IS NULL)

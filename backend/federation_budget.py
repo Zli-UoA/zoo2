@@ -92,7 +92,7 @@ def bench(db, query, args, clients):
     return [latencies[math.ceil(p * len(latencies)) - 1] for p in (.5, .95, 1)]
 
 
-def nested_delivery(db, prepare, execute, path):
+def nested_delivery(db, prepare, execute, path, delegated=False):
     # Capture only these synthetic SQL-function plans, never cluster logs.
     query = """
         LOAD 'auto_explain';
@@ -111,13 +111,15 @@ def nested_delivery(db, prepare, execute, path):
     if not any('SELECT identity.user_id' in plan['Query Text'] for plan in plans):
         raise RuntimeError('Missing nested app_event_access plan')
     path.write_text(json.dumps(plans, indent=2))
-    root, = (p['Plan'] for p in plans if 'SELECT identity.user_id' in p['Query Text'])
+    root = [p['Plan'] for p in plans if 'SELECT identity.user_id' in p['Query Text']][-1]
     nodes = list(walk(root))
     scans = [n for n in nodes if 'Relation Name' in n and n['Actual Loops']]
     removed = sum(n.get('Rows Removed by Filter', 0) * n['Actual Loops'] for n in scans)
     scanned = rows(scans) + removed
     sort = rows(n['Plans'][0] for n in nodes if 'Sort' in n['Node Type'])
     buffers = root['Shared Hit Blocks'] + root['Shared Read Blocks']
+    if delegated:
+        return result.stdout.strip(), root, scans, scanned, removed, sort, buffers
     print(path.name, scanned, removed, sort, buffers)
     if scanned > 8 or removed or sort or buffers > 48 or any(
             n['Relation Name'] == 'app_credentials' or n['Node Type'] == 'Seq Scan' for n in scans):
@@ -167,12 +169,44 @@ def check_plan(plan, name, case, path):
             root['Shared Hit Blocks'] + root['Shared Read Blocks'], ' '.join(indexes)]
 
 
+def delegated_access(db, size, out):
+    # Installation 3 contains the Bot credential and delegates 4..10003.
+    # The subject is the last inserted delegate, or a non-delegate.
+    cases = [('last', '3', "'10003'", '10003'), ('denied', '3', "'10004'", ''),
+             ('unjoined', '1', 'NULL', ''), ('guest', '2', 'NULL', '10003')]
+    for mode in ('generic', 'custom'):
+        prepare = (f'SET plan_cache_mode=force_{mode}_plan; '
+                   'PREPARE q AS SELECT app_event_access($1,$2,$3,$4);')
+        for name, channel, subject, expected in cases:
+            scope = 'channels:read' if name == 'guest' else 'messages:read'
+            call = f"EXECUTE q('3','{scope}','{channel}',{subject});"
+            for run in (1, 2):
+                key = f'{mode}-{name}-{run}'
+                path = out / f'{size}-{key}.json'
+                value, root, scans, scanned, removed, sort, buffers = nested_delivery(
+                    db, prepare, call * run, path, delegated=True)
+                if value != "\n".join([expected] * run).strip():
+                    raise RuntimeError(f'{path}: unexpected identity')
+                print(path.name, scanned, removed, sort, buffers, root['Actual Total Time'])
+                if scanned > 10001 + 8 or sort or buffers > 256 or any(
+                        n['Node Type'] == 'Seq Scan' for n in scans):
+                    raise RuntimeError(f'{path}: excessive delegate scan')
+                if name == 'unjoined' and any(n['Relation Name'] == 'app_credentials' for n in scans):
+                    raise RuntimeError(f'{path}: unnecessary delegate scan')
+                if size == 1000000:
+                    earlier = json.loads((out / f'300000-{key}.json').read_text())
+                    first = [p['Plan'] for p in earlier if 'SELECT identity.user_id' in p['Query Text']][-1]
+                    if buffers > first['Shared Hit Blocks'] + first['Shared Read Blocks'] + 16:
+                        raise RuntimeError(f'{path}: excessive delegate buffer growth')
+
+
 def measure(db, size, out):
     access = sql(db, """SELECT app_event_access('3','messages:read','3',NULL),
                            app_event_access('3','messages:read','3','4'),
                            app_event_access('3','messages:read','3','10004')""")
     if access != '3|4|':
         raise RuntimeError('Expected Bot priority, delegated access and denial')
+    delegated_access(db, size, out)
     old_scope(db, size, out)
     keys = sql(db, """SELECT r.release_id,c.xmin,extract(epoch from i.authorized_at)::text FROM zap_releases r JOIN zap_consents c
                        USING(app_id) JOIN app_installations i USING(app_id) WHERE r.app_id='1'""").split('|')

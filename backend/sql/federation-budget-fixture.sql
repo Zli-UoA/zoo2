@@ -26,5 +26,10 @@ INSERT INTO zap_versions(app_id,id,label,definition,status,manifest)
  SELECT k,k,k,'{"manifest":{}}','approved',CASE WHEN n<>2 THEN '{}'::jsonb END FROM ids;
 INSERT INTO zap_releases(app_id,version_id,installation_revision) SELECT k,k,1 FROM ids;
 INSERT INTO zap_consents(app_id,version_id,user_id) SELECT k,k,CASE WHEN n%10=0 THEN '1' ELSE k END FROM ids;
+-- A guest Bot outside public channel 2 cannot read it, but the last delegate can.
+UPDATE users SET is_guest=true, guest_kind='multi' WHERE id='3' AND :lo=1;
+UPDATE channels SET is_private=false WHERE id='2' AND :lo=1;
+UPDATE app_installations SET scopes='["ui:write","users:read","messages:read","channels:read"]' WHERE id='3' AND :lo=1;
+UPDATE app_credentials SET scopes='["users:read","messages:read","channels:read"]' WHERE id='10003' AND :lo=1;
 RESET session_replication_role;
 ANALYZE;
