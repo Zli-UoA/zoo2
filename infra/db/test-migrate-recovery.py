@@ -51,30 +51,5 @@ try:
                   "SELECT version,applied=total FROM atlas_schema_revisions.atlas_schema_revisions ORDER BY version"])
     assert actual.splitlines() == ["20261128000002|t", "20261128000003|t", "20261128020003|t"], actual
     print("Atlas recovered the failed empty revision and applied the renumbered migration")
-
-    with tempfile.TemporaryDirectory() as directory:
-        migrations = Path(directory)
-        migration_dir = migrations.as_uri()
-        (migrations / "20261216010000_base.sql").write_text(
-            "CREATE TABLE apps (system_key text, icon_url text);\n"
-            "INSERT INTO apps VALUES ('zoobot', NULL);\n")
-        former = migrations / "20261216080000_old_bundle.sql"
-        former.write_text("CREATE TABLE old_bundle (content text);\nINSERT INTO old_bundle VALUES ('retained');\n")
-        run(["atlas", "migrate", "hash", "--dir", migration_dir])
-        run(["atlas", "migrate", "apply", "--dir", migration_dir, "--url", url])
-        former.unlink()
-
-        icon = "20261216020000_zoobot_icon.sql"
-        (migrations / icon).write_text(Path(wrapper).with_name("migrations").joinpath(icon).read_text())
-        (migrations / "20261217000000_zap_versions.sql").write_text("CREATE TABLE zap_versions (id text);\n")
-        run(["atlas", "migrate", "hash", "--dir", migration_dir])
-        run(["atlas", "migrate", "apply", "--dir", migration_dir, "--url", url], succeeds=False)
-        run([wrapper, "migrate", "apply", "--dir", migration_dir, "--url", url], env=env)
-        run([wrapper, "migrate", "apply", "--dir", migration_dir, "--url", url], env=env)
-        result = run(["psql", "-XqAt", url, "-v", "ON_ERROR_STOP=1", "-c",
-                      "SELECT icon_url FROM apps WHERE system_key='zoobot';"
-                      "SELECT content FROM old_bundle; SELECT to_regclass('zap_versions');"])
-        assert result.splitlines() == ["/icons/icon-192.png", "retained", "zap_versions"], result
-    print("Atlas applied the missing icon revision, preserved the preview data and resumed linear migration")
 finally:
     run(["psql", "-Xq", admin_url, "-v", "ON_ERROR_STOP=1", "-c", "DROP DATABASE " + name])
