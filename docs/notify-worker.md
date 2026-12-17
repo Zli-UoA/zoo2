@@ -29,8 +29,60 @@ LISTEN の取りこぼしとリース切れを拾うため、空のときは最�
 スキーマ適用済みの空 DB でロール作成前に psql から backend/sql/test-notify-grants.sql を実行する。ロール作成と権限 SQL の適用後、DATABASE_URL に隔離 DB 所有者、NOTIFY_TEST_DATABASE_URL に同じ DB の専用ロールを指定する。backend で次を実行する。
 
 ```sh
-cargo test -p backend --lib -- --include-ignored push:: apns:: --skip incoming_call_query_budget --test-threads=1
+cargo test -p backend --lib -- --include-ignored push:: apns:: --skip incoming_call_query_budget --skip enqueue_api --test-threads=1
 cargo test -p backend --bin zoo_notify_worker
 ```
 
 backend/sql/test-notify-budget.sql は psql の -v total=300000 と -v total=1000000 で実行する。通話の計測は既存の incoming_call_query_budget を使う。
+
+### 追加計測の上限
+
+投入 1 回の P 件に対して JSON 展開と競合確認は P 件、各行の索引更新は最大 2 本。
+状態照会・送信開始・テスト完了・掃除・購読世代確認と削除は主キー各 1 行。
+同時に取得中の W 接続に対して先頭から最大 W 行を検査する（別の長時間ロックを除く）。
+権限確認は users が受信者と送信者の合計 2 行、他表は各 1 行。
+1 チャンネルへの投稿 API は参加者 2 人、宛先 1 人で固定する。
+
+[条件別の実測値](notify-worker-results.md) は Docker Desktop（12 vCPU、約 7.75 GiB）上の
+PostgreSQL 16.15、shared_buffers 128 MiB、work_mem 4 MiB、effective_cache_size 4 GiB、
+random_page_cost 4、統計目標 100、JIT 無効で測った。データ投入後に ANALYZE し、キャッシュは捨てていない。
+初回も含めて各接続 30 回、単独と 8 同時、custom と generic の両方で実行した。
+
+再現には schema.sql を適用した使い捨て DB を使う。API テストは投稿とジョブを残すため、毎回空の DB を用意する。
+NOTIFY_BUDGET_URL は 127.0.0.1 のテスト用接続先、NOTIFY_BUDGET_OUTPUT はローカルの出力先に設定する。
+ワーカーや外部サービスを起動せず、配送資格情報も設定しない。backend から実行する。
+
+```sh
+mkdir -p "$NOTIFY_BUDGET_OUTPUT"
+python3 tests/notify/plans.py
+ZOO_NOTIFY_MODE=dedicated cargo test -p backend --lib push::worker::budget::enqueue_api -- --ignored
+python3 tests/notify/report.py > ../docs/notify-worker-results.md
+```
+
+- plans.py は本体の SQL リテラルと、Toasty のモデル・登録照合条件に対応する SELECT と DELETE を使う。
+  参照表の検索キーと型を再現した別スキーマを作り、履歴の大半を同じ受信者に集中させる。
+  対象あり（末尾 1）、ミュート（末尾 2）、存在しない通知、終了前の招待、失効したリースも検査する。
+  SQL の初回計画と全標本は規模・計画・同時数別の JSON に保存する。NOTIFY は実行計画を持たず、API 計測に含める。
+- 全標本で除外行と loops を含む走査・中間行数を検査し、ソートと再帰を禁止する。
+  100 万件時の最大論理ブロック数は同条件の 30 万件時の 2 倍 + 32 以下とした。索引高の差やページ分割を許容する。
+  書き込みは ROLLBACK する。空の取得でも直前に取り消した挿入の索引エントリを処理しうるため、
+  表の可視行数と論理ブロック数は区別する。新設キューにはトリガーがない。
+- API は本物のスキーマ上で、開発用認証とローカル HTTP を使い、非公開チャンネルの 1 人をメンションする
+  POST /api/messages を実行する。履歴件数は処理済みキューの行数で、試行ごとの未処理ジョブは残す。
+  プール上限は競合を観測できるよう 4 とし、テストビルドのみ、投入時に Toasty の接続取得を明示して計時する。
+  プールの時間には新規接続も含む。投稿本体の接続取得は HTTP 全体にだけ含む。
+  強制競合は通常計測と別に、テスト側でキューを排他ロックし、投入の RowExclusiveLock 待ち開始から
+  10 ms 以上経過したことを pg_locks.waitstart で観測してから解放する。観測値には解放後の再開時間を含めない。
+  外部配信時間と本番 OIDC は対象外。送信・失効処理は別途 HTTP モックで検証する。
+
+### 障害時の範囲と対策候補
+
+Core のコミット後、キューのコミット前に API が停止すると、その一括投入の全宛先で Push が欠けうる。
+投稿・招待・通知一覧は残り、API は投入エラーを記録しても投稿の成功を返す。
+対策候補は、宛先決定と同一トランザクションで配送参照を書き込む outbox 方式。
+キュー障害が投稿を止める場合の扱いと、旧 API との混在期間を決めてから導入する。
+
+取得後でも started を記録する前ならリース切れで再取得できる。記録後に停止すると、そのジョブの
+利用者の未送信端末（初回送信前なら全端末）に欠落しうる。他のジョブはそれぞれの状態に従う。
+端末・登録世代ごとの進捗を保存すれば、未着手の端末だけを再開できる。
+事業者が受理してから記録するまでの通信断には、事業者側の冪等性保証がない限り重複リスクが残る。

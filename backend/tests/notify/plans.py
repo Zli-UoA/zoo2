@@ -1,0 +1,180 @@
+"""Run against an isolated PostgreSQL with schema.sql applied, using psql and stdlib."""
+import concurrent.futures
+import json
+import math
+import os
+import pathlib
+import subprocess
+import time
+import uuid
+from urllib.parse import urlsplit
+import threading
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+SCHEMA = "notify_" + uuid.uuid4().hex
+OUT = pathlib.Path(os.environ["NOTIFY_BUDGET_OUTPUT"])
+OUT.mkdir(parents=True, exist_ok=True)
+url = urlsplit(os.environ["NOTIFY_BUDGET_URL"])
+if not __debug__ or url.hostname not in ("127.0.0.1", "localhost"):
+    raise ValueError("Run locally with Python assertions enabled")
+ENV = dict(os.environ, PGHOST=url.hostname, PGPORT=str(url.port or 5432), PGUSER=url.username, PGDATABASE=url.path[1:])
+PSQL = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
+
+
+def sql(file, start):
+    source = (ROOT / "src" / file).read_text()
+    pos = source.index(start)
+    end = source.index('"',pos)
+    while source[end - 1] == "\\":
+        end = source.index('"',end+1)
+    return source[pos:end]
+
+
+def cases(i):
+    owner = f"'owner{i}'"
+    auth = sql("push.rs", "SELECT 'true'::text FROM users u JOIN channels")
+    apns = sql("apns.rs", "SELECT COALESCE(NULLIF(actor.display_name")
+    voip = sql("apns/calls.rs", "WITH device AS MATERIALIZED").replace(r'\"', '"')
+    # Projection and registration predicates mirror the Toasty models.
+    reg = " FROM push_subscriptions WHERE id=$1 AND user_id=$2 AND endpoint=$3 AND created_at=$4 AND p256dh IS NULL AND auth_secret IS NULL"
+    yield "event", "SELECT * FROM channel_notifications WHERE id=$1", "'1'", 1
+    yield "test_device", "SELECT * FROM apns_subscriptions WHERE id=$1", "'1'", 1
+    yield "current", "SELECT *"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
+    yield "revoke", "DELETE"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
+    for n in (1, 2):
+        yield f"event_{n}", auth, f"'{n}','{n}','3','{n}','{n}','event'", 2
+        yield f"invite_{n}", auth, f"'{n}','{n}','3',md5('{n}'),'','start'", 2
+        yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3'", 2
+        yield f"voip_{n}", voip, f"md5('{n}'),'{n}','test',true", 2
+    yield "end_call", auth, "'1','1','3',md5('1'),'','end'", 2
+    yield "test", apns, "'1','test','1',NULL,NULL,'',NULL", 2
+    yield "absent", auth, "'1','1','3','absent','1','event'", 2
+    for p in (1, 32):
+        rows = [{"id": f"new{i}-{n}", "job": {"Event": str(n)}} for n in range(p)]
+        yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", p
+    for key, start, args in [
+        ("status", "SELECT json_build_object('status'", owner),
+        ("start", "UPDATE notify_jobs SET outcome='started'", owner+",'mine'"),
+        ("expired", "UPDATE notify_jobs SET outcome='started'", owner+",'stale'"),
+        ("finish", "UPDATE notify_jobs SET outcome=$3", owner+",'mine','ok'"),
+        ("cleanup", "DELETE FROM notify_jobs WHERE id", owner+",'mine'"),
+        ("empty", "WITH candidate AS MATERIALIZED", "'mine'"),
+        ("claim", "WITH candidate AS MATERIALIZED", "'mine'"),
+    ]:
+        yield key, sql("push/worker.rs", start), args, 8 if key=="claim" else 1
+
+
+def inspect(node, counts, limit):
+    work = (node["Actual Rows"] + node.get("Rows Removed by Filter",0)
+            + node.get("Rows Removed by Index Recheck",0)
+            + node.get("Rows Removed by Join Filter",0)) * node["Actual Loops"]
+    name = node.get("Relation Name")
+    if name and node["Node Type"] != "ModifyTable":
+        counts[name] = counts.get(name,0)+work
+        assert counts[name] <= (2 if name=="users" else limit if name=="notify_jobs" else 1), counts
+    assert work <= limit and node["Node Type"] not in ("Sort","Recursive Union"), node
+    for child in node.get("Plans",[]):
+        inspect(child, counts, limit)
+
+
+def ms(t):
+    return (time.perf_counter()-t)*1000
+
+
+def stats(x):
+    x = sorted(x)
+    return [round(v,4) for v in (x[math.ceil(len(x)*.5)-1],x[math.ceil(len(x)*.95)-1],x[-1])]
+
+
+def run(total, mode, workers, barrier, i):
+    t = time.perf_counter()
+    proc = subprocess.Popen(PSQL, stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=ENV)
+
+    def request(command):
+        proc.stdin.write(command+";\n\\echo done\n")
+        proc.stdin.flush()
+        lines = []
+        for line in proc.stdout:
+            if line=="done\n":
+                return "".join(lines)
+            lines.append(line)
+        raise RuntimeError(command)
+
+    try:
+        request(f"SET search_path={SCHEMA}; SET jit=off; SET plan_cache_mode=force_{mode}_plan")
+        connection = ms(t)
+        results = {}
+        for key, query, args, limit in cases(i):
+            barrier.wait(60)
+            t = time.perf_counter()
+            types = "(text,text,text,boolean)" if key.startswith("voip") else ""
+            request(f"PREPARE q{types} AS {query}")
+            prep = ms(t)
+            samples = []
+            for attempt in range(30):
+                request("BEGIN")
+                if key=="claim":
+                    request(f"INSERT INTO notify_jobs(id,job) VALUES ('pending{i}','{{}}')")
+                t = time.perf_counter()
+                raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q({args})")
+                elapsed = ms(t)
+                request("ROLLBACK")
+                plan = json.loads(raw)[0]
+                root = plan["Plan"]
+                counts = {}
+                inspect(root,counts,limit)
+                if key.endswith(("_1","_2")) and not key.startswith("insert"):
+                    assert root["Actual Rows"] == int(key.endswith("_1")), key
+                if key in ("claim","empty","expired","start","absent","end_call"):
+                    assert root["Actual Rows"] == int(key in ("claim","start")), key
+                samples.append([plan["Planning Time"],plan["Execution Time"],elapsed,
+                                root["Shared Hit Blocks"]+root["Shared Read Blocks"]])
+                if not attempt:
+                    results[key] = dict(connect=connection,prepare=prep,first=plan,scans=counts)
+            results[key]["samples"] = samples
+            request("DEALLOCATE q")
+        return results
+    except BaseException:
+        barrier.abort()
+        raise
+    finally:
+        proc.stdin.close()
+        proc.wait()
+
+
+def execute(command):
+    subprocess.run(PSQL,input=command,text=True,env=ENV,check=True)
+
+
+def main():
+    summary = {}
+    for total in (300000,1000000):
+        execute(f"CREATE SCHEMA {SCHEMA}")
+        try:
+            fixture = (HERE/"fixture.sql").read_text().replace(":total",str(total))
+            analyze = "".join(f"ANALYZE {line.split()[2].split('(')[0]};" for line in fixture.splitlines() if line.startswith("CREATE TABLE"))
+            execute(f"SET search_path={SCHEMA};"+fixture+analyze)
+            for mode in ("custom","generic"):
+                for workers in (1,8):
+                    tag = f"{total}-{mode}-{workers}"
+                    print(tag,flush=True)
+                    barrier = threading.Barrier(workers)
+                    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+                        batch = list(pool.map(lambda i:run(total,mode,workers,barrier,i),range(1,workers+1)))
+                    (OUT/(tag+".json")).write_text(json.dumps(batch))
+                    summary[tag] = {}
+                    for key in batch[0]:
+                        rows = [b[key] for b in batch]
+                        summary[tag][key] = [stats(r[k] for r in rows) for k in ("connect","prepare")]
+                        summary[tag][key] += [stats(col) for col in zip(*(s for r in rows for s in r["samples"]))]
+                        if total==1000000:
+                            small = summary[tag.replace("1000000","300000")][key][-1][-1]
+                            assert summary[tag][key][-1][-1] <= 2*small+32,(tag,key,small,summary[tag][key])
+        finally:
+            execute(f"DROP SCHEMA {SCHEMA} CASCADE")
+    (OUT/"summary.json").write_text(json.dumps(summary,indent=1))
+
+
+if __name__ == "__main__":
+    main()

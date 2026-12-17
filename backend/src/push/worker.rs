@@ -141,6 +141,12 @@ async fn insert(db: &mut toasty::Db, jobs: Vec<Job>) -> anyhow::Result<String> {
         .into_iter()
         .map(|job| json!({"id":job.key(),"job":job}))
         .collect();
+    #[cfg(test)]
+    let timer = std::time::Instant::now();
+    #[cfg(test)]
+    let mut db = db.connection().await?;
+    #[cfg(test)]
+    let pool_ms = timer.elapsed().as_secs_f64() * 1000.;
     let mut tx = db.transaction().await?;
     toasty::sql::statement(
         "INSERT INTO notify_jobs(id,job)
@@ -154,6 +160,8 @@ async fn insert(db: &mut toasty::Db, jobs: Vec<Job>) -> anyhow::Result<String> {
         .exec(&mut tx)
         .await?;
     tx.commit().await?;
+    #[cfg(test)]
+    budget::record(pool_ms, timer.elapsed().as_secs_f64() * 1000.);
     Ok(rows[0]["id"].as_str().unwrap().to_owned())
 }
 pub(super) async fn enqueue(mut db: toasty::Db, jobs: Vec<Job>) {
@@ -382,3 +390,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../../tests/support/notify_authorization.rs"]
 mod authorization_tests;
+
+#[cfg(test)]
+#[path = "../../tests/notify/api.rs"]
+mod budget;
