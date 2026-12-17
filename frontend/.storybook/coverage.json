@@ -275,7 +275,8 @@
         "Mobile",
         "UserAvatar",
         "Encrypted",
-        "BotCandidate"
+        "BotCandidate",
+        "ConfirmEncryptExistingDm"
       ]
     },
     {
@@ -305,6 +306,7 @@
         "SelfNotes",
         "SelfNotesWithoutDms",
         "SelfDmCreated",
+        "SelfDmEncrypted",
         "PinFromMenu",
         "UserAvatar"
       ]
@@ -661,7 +663,14 @@
         "LeftWithNoParticipants",
         "PostingForbidden",
         "NoRepliesYet",
-        "PostingForbiddenNotJoined"
+        "PostingForbiddenNotJoined",
+        "PostingForbiddenArchived",
+        "DarkNotParticipating",
+        "DarkReopenArchived",
+        "DarkReopenAndJoin",
+        "MobileNotParticipating",
+        "MobileReopenAndJoin",
+        "NarrowPaneReopenAndJoin"
       ]
     },
     {
@@ -1707,9 +1716,9 @@
     },
     {
       "file": "src/components/chat/messages/JoinPrompt.tsx",
-      "story": "src/components/chat/messages/ThreadPane.stories.tsx",
+      "story": "src/components/chat/messages/MessagePane.stories.tsx",
       "composed": true,
-      "reason": "ThreadPaneのNotParticipating・ReopenAndJoin・PostingForbiddenNotJoinedで、参加の案内・再Openして参加・権限がないときの理由だけの表示を確認する。チャンネルの参加案内はMessagePaneのNotJoinedで確認する。"
+      "reason": "チャンネル未参加時の参加案内をMessagePaneのNotJoinedで確認する。スレッドは既定で通常入力欄を出し送信で自動参加する方針に変更したため、ThreadPaneでは使用しない。"
     },
     {
       "file": "src/components/chat/messages/ThreadParticipantsDialog.tsx",

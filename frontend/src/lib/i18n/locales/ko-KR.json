@@ -496,6 +496,7 @@
     "leave": "스레드 나가기",
     "reopen": "다시 열기",
     "reopenOnSend": "답글을 보내면 스레드를 다시 엽니다.",
+    "reopenAndJoinOnSend": "답글을 보내면 스레드를 다시 열고 참여합니다.",
     "membershipError": "스레드 참여 상태를 변경하지 못했습니다.",
     "participants_one": "참여자 {{count}}명",
     "participants_other": "참여자 {{count}}명",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "불러온 처음 {{loaded}}명 중에서만 검색합니다(외 {{count}}명은 검색할 수 없습니다).",
     "participantsDescription": "이 스레드에 참여 중인 사람입니다.",
     "joinToReply": "스레드에 참여하면 답글을 보낼 수 있습니다.",
+    "joinChannelToReply": "스레드에 답글을 보내려면 먼저 채널에 참여하세요.",
     "reopenAndJoin": "다시 열고 참여하기",
+    "reopenAndJoinHeader": "다시 열고 참여",
+    "joinedAnnouncement": "스레드에 참여했습니다.",
+    "reopenedAnnouncement": "스레드를 다시 열었습니다.",
+    "reopenedAndJoinedAnnouncement": "스레드를 다시 열고 참여했습니다.",
     "errors": {
       "busy": "스레드가 혼잡합니다. 잠시 후 다시 시도해 주세요."
     }
@@ -1743,7 +1749,7 @@
     "encryptChannelHelp": "멤버의 확인된 기기만 메시지를 읽을 수 있습니다. 암호화는 나중에 해제할 수 없습니다.",
     "encryptChannelPrivateOnly": "비공개 채널만 암호화할 수 있습니다.",
     "encryptDm": "종단 간 암호화",
-    "encryptDmHelp": "참여자의 확인된 기기만 메시지를 읽을 수 있습니다. 암호화는 나중에 해제할 수 없습니다. 봇(App)은 받는 사람으로 추가할 수 없습니다.",
+    "encryptDmHelp": "참여자의 확인된 기기만 메시지를 읽을 수 있습니다. 1대1 DM의 경우 이 상대와의 DM이 이미 있으면 그 DM이 암호화로 전환됩니다. 암호화는 나중에 해제할 수 없습니다. 봇(App)은 받는 사람으로 추가할 수 없습니다.",
     "undecryptable": {
       "unlockLink": "암호화 설정 열기",
       "keyMissing": "이 메시지를 복호화할 키가 아직 도착하지 않았습니다.",
@@ -1959,7 +1965,7 @@
       "description": "암호화하면 다음과 같이 됩니다.",
       "points": {
         "future": "앞으로의 메시지와 첨부 파일은 멤버의 검증된 기기에서만 읽을 수 있습니다.",
-        "earlier": "지금까지의 메시지는 암호화되지 않고 서버에 그대로 남으며, 편집할 수 없게 됩니다(삭제는 할 수 있습니다).",
+        "earlier": "지금까지의 메시지는 암호화되지 않고 '여기부터 암호화되어 있습니다' 구분선 위에 평문 그대로 남으며, 편집할 수 없게 됩니다(삭제는 할 수 있습니다).",
         "published": "Home이나 ActivityPub에 이미 공개한 게시물은 취소되지 않습니다.",
         "integrations": "Slack 가져오기와 동기화가 멈춥니다. App(Bot)과 Incoming Webhook을 먼저 제거해 주세요.",
         "irreversible": "암호화는 나중에 해제할 수 없습니다."

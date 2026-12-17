@@ -2459,6 +2459,73 @@ class AndroidSamplesTest {
         capture("channel-call-short-window")
     }
 
+    @Test
+    fun threadHeaderActionsAndArchivedNotices() {
+        val root = TimelineItem("root", "はる", "リリースノートの下書きを共有しました。", "12:00")
+        val reply = TimelineItem("reply-1", "あおい", "確認しました。2 点だけコメントしました。", "12:01")
+        var openedSetting by mutableStateOf<String?>(null)
+        var screen by mutableStateOf(
+            AndroidScreen.Thread(
+                "開発", root, listOf(reply), InputState(),
+                headerAction = ThreadHeaderAction("thread-join", "参加する"),
+            ),
+        )
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = { action ->
+                if (action is AndroidUiAction.OpenSetting) openedSetting = action.id
+            }) { _, _ -> }
+        }
+
+        // Open × 未参加: ヘッダー「参加する」+ 通常入力欄
+        ui.onNodeWithTag("thread-header-action").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("thread-join", openedSetting) }
+        capture("thread-open-not-joined-light")
+        dark = true
+        capture("thread-open-not-joined-dark")
+
+        // アーカイブ済み × 参加済み: ヘッダー「再Open」+ 注記
+        dark = false
+        openedSetting = null
+        screen = AndroidScreen.Thread(
+            "開発", root, listOf(reply),
+            InputState(notices = listOf("送信すると再Openします。")),
+            headerAction = ThreadHeaderAction("thread-unarchive", "再Open"),
+        )
+        ui.onNodeWithText("送信すると再Openします。").assertIsDisplayed()
+        ui.onNodeWithTag("thread-header-action").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("thread-unarchive", openedSetting) }
+        capture("thread-archived-joined-light")
+        dark = true
+        capture("thread-archived-joined-dark")
+
+        // アーカイブ済み × 未参加: ヘッダー「再Openして参加」1ボタン + 注記
+        dark = false
+        openedSetting = null
+        screen = AndroidScreen.Thread(
+            "開発", root, listOf(reply),
+            InputState(notices = listOf("送信すると再Openして参加します。")),
+            headerAction = ThreadHeaderAction("thread-reopen-and-join", "再Openして参加"),
+        )
+        ui.onNodeWithText("送信すると再Openして参加します。").assertIsDisplayed()
+        ui.onNodeWithTag("thread-header-action").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("thread-reopen-and-join", openedSetting) }
+        capture("thread-archived-not-joined-light")
+        dark = true
+        capture("thread-archived-not-joined-dark")
+
+        // アーカイブ済み × 再Open不可: 静的「アーカイブ済み」表記 + 入力無効
+        dark = false
+        screen = AndroidScreen.Thread(
+            "開発", root, listOf(reply),
+            InputState(canSend = false, notices = listOf("このスレッドはアーカイブされています。")),
+            archivedBadge = true,
+        )
+        ui.onNodeWithTag("thread-archived-badge").assertIsDisplayed()
+        ui.onNodeWithTag("thread-header-action").assertDoesNotExist()
+        capture("thread-archived-readonly-light")
+    }
+
     private fun captureMenu(name: String) {
         ui.runOnIdle {
             val popup = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.javaClass.simpleName == "PopupLayout" }

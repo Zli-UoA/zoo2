@@ -35,6 +35,12 @@ val ApiException.requiresThreadJoin: Boolean
         return message?.contains(THREAD_JOIN_REQUIRED_MESSAGE) == true
     }
 
+private const val CHANNEL_JOIN_REQUIRED_CODE = "CHANNEL_JOIN_REQUIRED"
+
+/** 公開チャンネルのメンバーでない人がスレッドへ返信したときの 403。先にチャンネルへ参加すれば送れる。 */
+val ApiException.requiresChannelJoin: Boolean
+    get() = status == 403 && (body?.get("code") as? JsonPrimitive)?.contentOrNull == CHANNEL_JOIN_REQUIRED_CODE
+
 /** REST is the only write path. Authentication is resolved again for every request. */
 class ZooApi(val config: Config, val platform: Platform, private val http: HttpClient) {
     suspend fun request(

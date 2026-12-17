@@ -460,6 +460,9 @@ final class PreviewChatClient: ChatClient {
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
         if let members = memberOverrides[channelID] { return members }
+        // このプレビューで作った DM（自分だけのメモを含む）は、作成時のメンバーをそのまま返す。
+        let created = memberships.filter { $0.channel_id == channelID }
+        if !created.isEmpty, allChannels.contains(where: { $0.id == channelID && $0.is_dm }) { return created }
         let people = ProcessInfo.processInfo.arguments.contains("--uitesting-member-management")
             ? [currentUser, colleague] : try await people()
         return people.filter { !unjoinedPublicIDs.contains(channelID) || $0.id != currentUser.id }
@@ -843,7 +846,7 @@ final class PreviewChatClient: ChatClient {
         memberOverrides[id] = try await members(channelID: id).filter { $0.user_id != userID }
     }
 
-    func threadDetails(id: String) async throws -> ThreadDetails {
+    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails {
         guard let root = allMessages.first(where: { $0.id == id }),
               let channel = allChannels.first(where: { $0.id == root.channel_id }) else { throw ZooError.rejected(404, "スレッドがありません。") }
         let membership = threadMemberships[id] ?? (ProcessInfo.processInfo.arguments.contains("--uitesting-thread-management") ? "none" : "joined")
@@ -860,7 +863,7 @@ final class PreviewChatClient: ChatClient {
         case .leave: threadMemberships[id] = "left"
         case .unarchive: reopenedThreads.insert(id)
         }
-        return try await threadDetails(id: id)
+        return try await threadDetails(id: id, participants: true)
     }
 
     func joinChannel(id: String) async throws {
@@ -873,14 +876,15 @@ final class PreviewChatClient: ChatClient {
 
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {
         let id = UUID().uuidString.lowercased()
-        let name = userIDs.count == 1 ? "dm:\(currentUser.id):\(userIDs[0])" : "dm:group:\(id)"
+        let prefix = encrypted ? "edm" : "dm"
+        let name = userIDs.count == 1 ? "\(prefix):\(currentUser.id):\(userIDs[0])" : "dm:group:\(id)"
         if let channel = allChannels.first(where: { $0.channel_name == name }) {
             // 暗号化を求めたのに、すでにある DM が平文なら、本番と同じく格下げとして拒む。
             if encrypted, channel.encrypted != true { throw MessageEncryptionError.downgraded }
             return channel
         }
         let channel = Channel(id: id, channel_name: name, is_private: true, is_dm: true, encrypted: encrypted ? true : nil)
-        memberships += ([currentUser.id] + userIDs).map { ChannelMembership(channel_id: id, user_id: $0) }
+        memberships += Array(Set([currentUser.id] + userIDs)).sorted().map { ChannelMembership(channel_id: id, user_id: $0) }
         allChannels.append(channel)
         return channel
     }

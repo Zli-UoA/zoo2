@@ -496,6 +496,7 @@
     "leave": "退出討論串",
     "reopen": "重新開啟",
     "reopenOnSend": "傳送回覆將重新開啟此討論串。",
+    "reopenAndJoinOnSend": "傳送回覆將重新開啟並參與此討論串。",
     "membershipError": "無法更新討論串參與狀態。",
     "participants_one": "參與者 {{count}} 人",
     "participants_other": "參與者 {{count}} 人",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "僅在已載入的前 {{loaded}} 人中篩選（另有 {{count}} 人無法搜尋）。",
     "participantsDescription": "已加入此討論串的人。",
     "joinToReply": "參與後才能回覆此討論串。",
+    "joinChannelToReply": "請先加入頻道，才能回覆此討論串。",
     "reopenAndJoin": "重新開啟並參與",
+    "reopenAndJoinHeader": "重新開啟並參與",
+    "joinedAnnouncement": "已加入此討論串。",
+    "reopenedAnnouncement": "已重新開啟此討論串。",
+    "reopenedAndJoinedAnnouncement": "已重新開啟並加入此討論串。",
     "errors": {
       "busy": "此討論串目前繁忙，請稍後再試。"
     }
@@ -1743,7 +1749,7 @@
     "encryptChannelHelp": "只有成員已驗證的裝置才能讀取訊息。加密之後無法取消。",
     "encryptChannelPrivateOnly": "只有私人頻道可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。加密之後無法取消。無法加入機器人（App）。",
+    "encryptDmHelp": "只有參與者已驗證的裝置才能讀取訊息。對於一對一私訊，如果與此人已有私訊，該私訊將切換為加密。加密之後無法取消。無法加入機器人（App）。",
     "undecryptable": {
       "unlockLink": "開啟加密設定",
       "keyMissing": "解密此訊息的金鑰尚未送達。",
@@ -1959,7 +1965,7 @@
       "description": "開啟加密後：",
       "points": {
         "future": "之後的訊息和附件只有成員已驗證的裝置可以讀取。",
-        "earlier": "之前的訊息不會加密，會原樣保留在伺服器上，並且無法再編輯（仍可刪除）。",
+        "earlier": "之前的訊息不會加密，會以明文形式保留在「以下訊息已加密」分隔線之前，並且無法再編輯（仍可刪除）。",
         "published": "已發佈到 Home 或 ActivityPub 的貼文不會撤回。",
         "integrations": "Slack 匯入和同步將停止。請先移除應用程式（機器人）和 Incoming Webhook。",
         "irreversible": "加密之後無法關閉。"

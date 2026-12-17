@@ -10,16 +10,24 @@
 | --- | --- |
 | `involvedObject.kind`、`name`、`namespace` | 本番の両 Kustomization に限定する |
 | `reportingController` | `kustomize-controller` であることを確認する |
-| `metadata.release-tag` | 3イメージに共通の `0.0.<実行番号>` |
-| `metadata.digest` | そのリリースの `zoo2-migrate` イメージの digest |
+| `metadata.release-tag` | 公開時のリリースタグ `1.0.<実行番号>`（移行前は `0.0.<実行番号>`） |
+| `metadata.digest` | 通知が指すコンポーネントの digest |
+| `metadata.<component>-digest` | アプリが通知する migrate、backend、frontend、sfu-bridge の実効 digest |
+| `metadata.release-component` | `migrate`、`frontend`、`sfu-bridge`。省略時は `migrate` |
 | `severity`、`reason` | 完了・失敗・途中経過を判定する |
 | `timestamp` | 古いイベントの上書きを抑制する |
 
 `info` かつ `ReconciliationSucceeded` を成功、`error` を失敗として扱います。`Progressing`、`ProgressingWithRetry` は Check Run だけに記録します（[進行中の表示](#進行中の表示check-run)）。完了以外の info は結果を投稿しません。不正な対象・リリースタグ・digest・timestamp は、完了・失敗のイベントでは workflow を失敗させます。進行中のイベントは、リリースタグ・digest・timestamp のいずれかが不正なら記録せず無視します。
 
-GHCR `zoo2-migrate` package のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
+GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
 
-`Publish images` は main の3イメージを同じ SHA から公開し、migrate に共通リリースタグを最後に付けます。このため、migrate のタグと digest をリリースの識別に使います。通知の追加に伴うビルド・昇格方法の変更はありません。[イメージ公開の仕様](ghcr-images.md)も参照してください。
+migrate と backend の更新は migrate のタグと digest で識別します。frontend または sfu-bridge の更新がより新しい場合、`zoo2` の通知はそのコンポーネントのタグと digest を使います。[イメージ公開の仕様](ghcr-images.md)
+
+新方式の `1.0.N` では、通知対象に付いた `plan-1.0.N-<対象一覧>` を読みます。全対象の実効 digest が GHCR で同じ公開計画、タグ、SHA に対応するまで、アプリのステータスは pending、部分的な反映の Check Run は neutral とします。frontend と sfu-bridge だけの配備には `app-only` を付けます。zoobot は独立して配備します。
+
+backend と migrate が対象なら、同じタグ・digest・SHA の migration 成功と、それ以降のアプリ成功が必要です。通知が逆順に届いた場合は、全対象を照合済みのアプリ成功を保存し、先に発生した migration 成功が届いた時点で配備を記録します。migration が失敗したら同じリリースのアプリ成功を pending に戻し、復旧以降のアプリ成功を待ちます。migration の成功が続く間は、最新通知時刻とは別に最初の成功時刻を保持します。定期的な成功通知が先に届いても、この期間内に発生したアプリ成功は有効です。
+
+同じタグ・digest・SHA の失敗が成功通知より遅れて届いた場合は、最新の migration 成功を維持し、失敗後に確認できた最初の成功から期間を数え直します。復旧より前のアプリ成功は pending に戻します。時刻を照合するため、直近 100 件の migration 成功時刻を保持します。古い記録が欠けているときは、失敗後に確認できる成功まで判定を保留します。
 
 コミットステータス名は `flux/zoo2-migrate` と `flux/zoo2`、詳細リンクは受信 Actions の実行です。アプリのヘルスチェック完了時だけ、environment `production`、URL `https://zli.chat` の Deployment を成功として記録します。migration 失敗時はアプリの成功を記録せず、アプリ失敗時も新たな成功 Deployment は作りません。過去の成功 Deployment は履歴に残ります。
 
@@ -27,7 +35,7 @@ workflow は default branch の main で動くため、Actions の実行 SHA と
 
 ## 重複・順序逆転・再配備
 
-全イベントは共通 concurrency group で直列処理し、`queue: max` で最大100件を待機させます。各 Kustomization の最終処理時刻と結果（成功・失敗）を `flux-production-state` artifact に保存し、古いイベントを抑制します。同じ main の受信 workflow が作った artifact だけを復元し、保存後は最新2件を残します。保持期限は90日です。復元や状態ファイルの異常、削除 API のエラーは workflow を失敗させます。
+全イベントは共通 concurrency group で直列処理し、`queue: max` で最大100件を待機させます。各 Kustomization の最終処理時刻と結果（成功・失敗・保留）を `flux-production-state` artifact に保存し、古いイベントを抑制します。同じ main の受信 workflow が作った artifact だけを復元し、保存後は最新2件を残します。保持期限は90日です。復元や状態ファイルの異常、削除 API のエラーは workflow を失敗させます。
 
 Flux のイベント時刻は秒単位で、concurrency の直列化も発生順を保証しません。そのため、処理済みの失敗と同じ時刻の成功は前後を判定できないものとして扱い、warning を残して何も記録しません（失敗ステータスを成功で上書きせず、Deployment も作りません）。同じ時刻の成功の後に届いた失敗は記録します。ワークロードが回復していれば、次の reconcile が後の時刻で成功を送るため、そこで成功と Deployment が記録されます。
 
@@ -37,10 +45,10 @@ artifact がすべて削除・期限切れになると過去の処理時刻を�
 
 ## 権限と導入順
 
-workflow は `GITHUB_TOKEN` の `contents: read`、`packages: read`、`statuses: write`、`deployments: write`、Check Run 用の `checks: write`、状態の復元・古い artifact の削除用の `actions: write` を使います。artifact に保存するのは、処理済み時刻・結果・直前のリリースタグと digest だけです。専用 PAT や App 秘密鍵を zoo2 の Actions Secret に保存する必要はありません。
+workflow は `GITHUB_TOKEN` の `contents: read`、`packages: read`、`statuses: write`、`deployments: write`、Check Run 用の `checks: write`、状態の復元・古い artifact の削除用の `actions: write` を使います。artifact に保存するのは、処理済み時刻・結果・直前のリリースタグと digest、照合済みの migration とその通知を待つアプリの SHA、migration の成功期間・直近の成功時刻と失敗時刻です。専用 PAT や App 秘密鍵を zoo2 の Actions Secret に保存する必要はありません。
 
 1. この受信 workflow を zoo2 の main に反映します。
-2. GHCR `zoo2-migrate` package の「Manage Actions access」で zoo2 から読み取れることを確認します。
+2. GHCR の対象コンポーネントのパッケージ の「Manage Actions access」で zoo2 から読み取れることを確認します。
 3. 組織所有の専用 App を zoo2 のみにインストールし、Contents: write を与えます。
 4. infra 側で `flux-zoo2-dispatch` と `flux-zoo2-relay` を準備してから通知を有効化します。[infra の通知運用手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/github-notifications.md)を参照してください。
 

@@ -15,6 +15,9 @@ on:
     types: [closed]
   pull_request:
     paths:
+      - ios/Sources/Features/**
+      - frontend/src/**
+      - frontend-compose/**/*.kt
       - .github/pr-images.json
       - .github/scripts/pr-images*.mjs
       - .github/workflows/pr-images.yaml
@@ -40,10 +43,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
       - run: node --test .github/scripts/pr-images.test.mjs
+      - run: node .github/scripts/pr-images-coverage.mjs
 
   publish:
     # fork の PR と、PR 以外の実行では何もしない。Dependabot の実行は読み取り専用のトークンなので、スクリプトが 403 を見て何もしない。

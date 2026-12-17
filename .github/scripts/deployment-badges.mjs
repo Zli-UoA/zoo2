@@ -48,6 +48,22 @@ export function summarize(statuses, required, mode) {
         : status.context;
     if (key && !latest.has(key)) latest.set(key, status);
   }
+  // Only a verified app-only plan can waive migration. A frontend notification
+  // alone may be the first observation of a partially published release.
+  const app = latest.get("flux/zoo2");
+  const release = /^zoo2: success (1\.0\.[1-9][0-9]*) (sha256:[a-f0-9]{64})(.*)$/.exec(app?.description ?? "");
+  if (mode === "app" && release && app.state === "success") {
+    const [, tag, digest, scope] = release;
+    const migration = latest.get("flux/zoo2-migrate");
+    const migrationTag = /^zoo2-migrate: \w+ (\S+) /.exec(migration?.description ?? "")?.[1];
+    if (/^ (frontend|sfu-bridge) app-only$/.test(scope) &&
+        (!migration || (migrationTag && migrationTag !== tag))) {
+      required = required.filter(name => name !== "flux/zoo2-migrate");
+    } else if (scope || (migration?.state === "success" &&
+               migration.description !== `zoo2-migrate: success ${tag} ${digest}`)) {
+      latest.set("flux/zoo2", { ...app, state: "pending" });
+    }
+  }
   const entries = required.map((name) => ({ name, ...latest.get(name) }));
   const state = entries.some((entry) =>
     ["failure", "error"].includes(entry.state),

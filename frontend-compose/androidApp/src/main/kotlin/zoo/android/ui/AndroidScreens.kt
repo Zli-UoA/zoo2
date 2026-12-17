@@ -182,6 +182,9 @@ internal data class TimelineItem(
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
 
+/** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
+internal const val SelfDmPendingId = "self-dm:pending"
+
 internal data class ChannelItem(
     val id: String,
     val title: String,
@@ -210,6 +213,8 @@ internal enum class FollowState(val key: String, val fallback: String) {
     CancelRequest("android.profile.cancelFollowRequest", "申請を取り消す"),
 }
 
+internal data class ThreadHeaderAction(val id: String, val label: String, val enabled: Boolean = true)
+
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
@@ -234,6 +239,8 @@ internal sealed interface AndroidScreen {
     data class Conversation(
         val id: String, val name: String, val description: String,
         val entries: List<TimelineItem>, val input: InputState, val canCall: Boolean = false,
+        /** 暗号化 DM。名前は省略されうるので、印は名前とは別に出す。 */
+        val lockedTitle: Boolean = false,
         val focusMessage: String? = null,
         /** Changes on each request to show [focusMessage] (a search result opened again), unlike the id. */
         val focusRequest: String? = focusMessage,
@@ -265,6 +272,9 @@ internal sealed interface AndroidScreen {
         val historicalWindow: Boolean = false,
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
+        val headerAction: ThreadHeaderAction? = null,
+        val archivedBadge: Boolean = false,
+        val lockedTitle: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -624,10 +634,32 @@ private fun RenderAndroidScreen(
                 screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
             )
             is AndroidScreen.Thread -> {
-                PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
-                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
-                Text("# ${screen.channelName}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.secondary, fontSize = 13.sp)
+                PageHeader(
+                    androidLabel("threads.title", "スレッド"), colors, onBack = back,
+                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) },
+                ) {
+                    when {
+                        screen.headerAction != null -> TextAction(
+                            screen.headerAction.label, colors, enabled = screen.headerAction.enabled,
+                            style = TextActionStyle.Neutral,
+                            modifier = Modifier.testTag("thread-header-action"),
+                        ) { dispatch(AndroidUiAction.OpenSetting(screen.headerAction.id)) }
+                        screen.archivedBadge -> Text(
+                            androidLabel("moderation.archived", "アーカイブ済み"),
+                            Modifier.testTag("thread-archived-badge"),
+                            color = colors.secondary, fontSize = 13.sp, maxLines = 1,
+                        )
+                    }
+                }
+                val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+                    Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
+                        color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     historicalWindow = screen.historicalWindow,
@@ -968,7 +1000,7 @@ internal fun ColumnScope.ConversationPage(
     showLoadingDetail: Boolean = false,
 ) {
     CollapsingHeader(header = {
-        PageHeader(screen.name, colors, screen.description, onBack = back,
+        PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
             if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
                 { dispatch(AndroidUiAction.StartCall) })
@@ -1017,7 +1049,8 @@ internal fun ColumnScope.ChannelPage(
     var collapsedSections by collapsedState
     val themeTopicFolderState = LocalThemeTopicFolderState.current
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
-    val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
+    // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
+    val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
     val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
     fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
@@ -1175,7 +1208,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
     val status = buildList {
         if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
-        if (!channel.direct && channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
+        if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")
     Row(
         modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
@@ -1204,7 +1237,11 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f))
+        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
+        if (channel.direct && channel.encrypted) {
+            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        }
     }
 }
 

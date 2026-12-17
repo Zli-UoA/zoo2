@@ -496,6 +496,7 @@
     "leave": "타래 나가기",
     "reopen": "다시 열기",
     "reopenOnSend": "회답을 보내면 타래를 다시 엽니다.",
+    "reopenAndJoinOnSend": "회답을 보내면 타래를 다시 열고 참가합니다.",
     "membershipError": "타래 참가 상태를 변경하지 못했습니다.",
     "participants_one": "참가자 {{count}}명",
     "participants_other": "참가자 {{count}}명",
@@ -506,7 +507,12 @@
     "participantsFilterPartial": "불러온 처음 {{loaded}}명 가운데서만 검색합니다(그밖에 {{count}}명은 검색할수 없습니다).",
     "participantsDescription": "이 타래에 참가중인 사람입니다.",
     "joinToReply": "타래에 참가하면 회답을 보낼수 있습니다.",
+    "joinChannelToReply": "타래에 회답을 보내려면 먼저 통로에 참가하십시오.",
     "reopenAndJoin": "다시 열고 참가하기",
+    "reopenAndJoinHeader": "다시 열고 참가",
+    "joinedAnnouncement": "타래에 참가하였습니다.",
+    "reopenedAnnouncement": "타래를 다시 열었습니다.",
+    "reopenedAndJoinedAnnouncement": "타래를 다시 열고 참가하였습니다.",
     "errors": {
       "busy": "타래가 혼잡합니다. 잠시 기다렸다가 다시 시도하십시오."
     }
@@ -1743,7 +1749,7 @@
     "encryptChannelHelp": "성원의 확인된 장치만 통보문을 읽을수 있습니다. 암호화는 후에 해제할수 없습니다.",
     "encryptChannelPrivateOnly": "비공개 통로만 암호화할수 있습니다.",
     "encryptDm": "종단간 암호화하기",
-    "encryptDmHelp": "참가자의 확인된 장치만 통보문을 읽을수 있습니다. 암호화는 후에 해제할수 없습니다. 봇(App)은 받는 사람으로 할수 없습니다.",
+    "encryptDmHelp": "참가자의 확인된 장치만 통보문을 읽을수 있습니다. 1대1 DM의 경우 이 상대와의 DM이 이미 있으면 그 DM이 암호화로 전환됩니다. 암호화는 후에 해제할수 없습니다. 봇(App)은 받는 사람으로 할수 없습니다.",
     "undecryptable": {
       "unlockLink": "암호화설정 열기",
       "keyMissing": "이 통보문을 해독할 열쇠가 아직 오지 않았습니다.",
@@ -1959,7 +1965,7 @@
       "description": "암호화하면 다음과 같이 됩니다.",
       "points": {
         "future": "앞으로의 통보문과 첨부화일은 성원들의 검증된 장치에서만 읽을수 있습니다.",
-        "earlier": "지금까지의 통보문은 암호화되지 않고 봉사기에 그대로 남으며 편집할수 없게 됩니다(삭제는 할수 있습니다).",
+        "earlier": "지금까지의 통보문은 암호화되지 않고 《여기부터 암호화되여있습니다》 구분선 우에 평문 그대로 남으며 편집할수 없게 됩니다(삭제는 할수 있습니다).",
         "published": "Home이나 ActivityPub에 이미 내보낸 게시물은 취소되지 않습니다.",
         "integrations": "Slack 들여오기와 동기화가 멈춥니다. App(로보트)과 Incoming Webhook을 먼저 제거하십시오.",
         "irreversible": "암호화는 후에 해제할수 없습니다."
