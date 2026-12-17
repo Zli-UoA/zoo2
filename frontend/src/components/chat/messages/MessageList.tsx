@@ -222,6 +222,8 @@ interface MessageScrollViewportProps {
   onForward?: (message: FeedMessage, attachments: AttachmentRow[]) => void;
   loadOlder: () => void;
   historyNewerEdgeId?: string;
+  /** 一覧の下に既存の「最新のメッセージへ」があるか。あれば浮かせるボタンを重ねて出さない。 */
+  hasReturnToLatestAction: boolean;
   waitForScrollInput: boolean;
   hasOlder: boolean;
   isLoadingOlder: boolean;
@@ -470,6 +472,7 @@ export function MessageList({
           onForward={onForward}
           loadOlder={loadOlder}
           historyNewerEdgeId={historyNewerEdgeId}
+          hasReturnToLatestAction={onReturnToLatest !== undefined}
           waitForScrollInput={readState !== undefined && !targetMessageId}
           hasOlder={hasOlder}
           isLoadingOlder={isLoadingOlder}
@@ -557,6 +560,7 @@ function MessageScrollViewport({
   onForward,
   loadOlder,
   historyNewerEdgeId,
+  hasReturnToLatestAction,
   waitForScrollInput,
   hasOlder,
   isLoadingOlder,
@@ -1754,8 +1758,9 @@ function MessageScrollViewport({
             {t("messages.new")}
           </Button>
         </div>
-      ) : farFromLatest && !historyNewerEdgeId ? (
-        // 履歴の表示中は、読み込んだ末尾が最新ではない。一覧の下の「最新のメッセージへ」を使う。
+      ) : farFromLatest && !historyNewerEdgeId && !hasReturnToLatestAction ? (
+        // 履歴の表示中や、未読位置を取得できず既読の更新を止めているときは、一覧の下にある既存の
+        // 「最新のメッセージへ」を使う（押すと既読の更新を再開する）。同じボタンを重ねて出さない。
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
           <Button shape="circle" size="sm" variant="outline" onClick={jumpToLatest}>
             <ArrowDownIcon />

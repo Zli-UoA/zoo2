@@ -2642,4 +2642,44 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("does not duplicate the existing jump-to-latest action when far from latest", async () => {
+    const messages = Array.from({ length: 300 }, (_, index) =>
+      makeMessage(`dup-${index}`, index, 1, "chan-dup"),
+    );
+    const onReturnToLatest = vi.fn();
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-dup", messages, { unreadBoundaryId: null, onReturnToLatest })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    const jumpButtons = () =>
+      screen.queryAllByRole("button", { name: /最新のメッセージへ|Jump to latest messages/ });
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+    });
+    // 未読位置を取得できないときなど、既読の更新を再開する既存のボタンだけを出す。
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await act(async () => {
+        scroller.scrollTop = 0;
+        fireEvent.scroll(scroller);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    }
+    expect(scroller.querySelector('[data-index="0"]')).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(jumpButtons()).toHaveLength(1);
+    fireEvent.click(jumpButtons()[0]!);
+    expect(onReturnToLatest).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
 });
