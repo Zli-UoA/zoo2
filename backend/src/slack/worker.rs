@@ -3109,7 +3109,7 @@ async fn record_file_result(
 ) -> Result<(), AppError> {
     if matches!(
         error,
-        "Encrypted channel" | "Message deleted" | "Unverified message"
+        "Encrypted channel" | "Message deleted" | "Unverified message" | "Upload retired"
     ) {
         return Ok(());
     }
@@ -3558,15 +3558,15 @@ async fn claim_file(
          AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=f.team_id AND sc.slack_channel_id=f.slack_channel_id AND sc.channel_id=f.channel_id) \
          AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')"
     };
-    // 削除・暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
+    // 削除予約は対応が復旧しても取り消さない。取得上限に達してもリース切れ後に DELETE を再試行する。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)
     let rows = query(
         &mut tx,
         &format!(
             "WITH c AS (SELECT f.team_id,f.slack_file_id,f.message_id FROM slack_files f \
              JOIN channels ch ON ch.id=f.channel_id \
-             CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND NOT EXISTS(\
-               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL AND {verified} OFFSET 0)) AS blocked OFFSET 0) guard \
+             CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND (f.cleanup_started OR NOT EXISTS(\
+               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL AND {verified} OFFSET 0))) AS blocked OFFSET 0) guard \
              WHERE ($1='' OR f.team_id=$1) \
              AND (f.status='pending' OR (f.upload_key IS NOT NULL AND NOT f.cleanup_started AND f.status IN ('failed','skipped'))) \
              AND ((f.status='pending' AND f.attempts<$3::integer AND NOT ch.encrypted) \
@@ -4096,8 +4096,10 @@ fn blocked_reason(row: &serde_json::Value) -> &'static str {
         "Message deleted"
     } else if row["unverified"] == true {
         "Unverified message"
-    } else {
+    } else if row["encrypted"] == true {
         "Encrypted channel"
+    } else {
+        "Upload retired"
     }
 }
 

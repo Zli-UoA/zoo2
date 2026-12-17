@@ -616,18 +616,37 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         );
         assert!(files.received_requests().await.unwrap().is_empty());
     }
-    for (job, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+    use UploadChange::*;
+    for (job, change) in [
+        (false, Encrypt),
+        (true, Encrypt),
+        (false, Delete),
+        (true, Delete),
+        (false, RestoreMapping),
+    ] {
         tokio::time::timeout(
             std::time::Duration::from_secs(45),
-            lost_put_response(database_url, job, deleted),
+            lost_put_response(database_url, job, change),
         )
         .await??;
     }
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum UploadChange {
+    Encrypt,
+    Delete,
+    RestoreMapping,
+}
+
 // 本体の受信後に接続を切り、DELETE の応答だけを別接続の検査が終わるまで止める。
-async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyhow::Result<()> {
+async fn lost_put_response(
+    database_url: &str,
+    job: bool,
+    change: UploadChange,
+) -> anyhow::Result<()> {
+    let restore = change == UploadChange::RestoreMapping;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
     let files = MockServer::start().await;
@@ -639,7 +658,7 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
     let server = tokio::spawn(async move {
         let mut stored = false;
         let mut deletes = 0;
-        while deletes < 2 {
+        while deletes < if restore { 3 } else { 2 } {
             let (mut socket, _) = listener.accept().await?;
             let mut request = Vec::new();
             let mut buf = [0; 2048];
@@ -662,6 +681,7 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
                 .unwrap()
                 .to_owned();
             if request.starts_with(b"PUT ") {
+                anyhow::ensure!(deletes == 0);
                 if !stored {
                     send.send(("put", path)).await?;
                     gate.recv().await.unwrap();
@@ -675,8 +695,12 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
                     send.send(("delete", path)).await?;
                     gate.recv().await.unwrap();
                 }
-                stored = false;
                 deletes += 1;
+                if restore && deletes <= 2 {
+                    socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+                    continue;
+                }
+                stored = false;
             } else {
                 anyhow::ensure!(request.starts_with(b"HEAD "));
             }
@@ -710,7 +734,7 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
         .add(Row {
             file: "F2",
             job: &job_id,
-            content: "body",
+            content: if restore { "" } else { "body" },
             in_content: false,
             size: 5,
         })
@@ -735,16 +759,25 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
             }
         })
     };
+    if restore {
+        // 次の PUT が通常の取得の最終試行になる。
+        sql(
+            &f.state,
+            "UPDATE slack_files SET attempts=2 WHERE team_id=$1 RETURNING '{}'::text",
+            &[&f.team],
+        )
+        .await?;
+    }
     let mut task = run();
     assert_eq!(events.recv().await, Some(("put", path.clone())));
-    if deleted {
+    if change == UploadChange::Delete {
         sql(
             &f.state,
             "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
             &[&message],
         )
         .await?;
-    } else {
+    } else if !restore {
         sql(
             &f.state,
             "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
@@ -755,6 +788,18 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
     resume.send(()).await?;
     if !job {
         assert!(task.await??);
+        if restore {
+            let failed = f.file("F2").await;
+            assert_eq!(failed["status"], "failed");
+            assert_eq!(failed["attempts"], 3);
+            assert!(!run().await??);
+            sql(
+                &f.state,
+                "DELETE FROM slack_channels WHERE team_id=$1 RETURNING '{}'::text",
+                &[&f.team],
+            )
+            .await?;
+        }
         f.expire_wait().await;
         task = run();
     }
@@ -766,6 +811,40 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
             .unwrap()
             .contains("Failed to store Slack file")
     );
+    if restore {
+        assert!(!run().await??);
+        resume.send(()).await?;
+        assert!(task.await?.is_err());
+        sql(&f.state,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'FILES',$2) RETURNING '{}'::text",&[&f.team,&f.channel]).await?;
+        for retry in 1..=2 {
+            let pending = f.file("F2").await;
+            assert_eq!(pending["status"], "pending");
+            assert_eq!(pending["waiting"], true);
+            assert!(!run().await??);
+            f.expire_wait().await;
+            let result = run().await?;
+            if retry == 1 {
+                assert!(result.is_err());
+            } else {
+                assert!(result?);
+            }
+        }
+        let finished = f.file("F2").await;
+        assert_eq!(finished["status"], "skipped");
+        assert_eq!(finished["error"], "Upload retired");
+        assert!(finished["attachment"].is_null());
+        let body = sql(
+            &f.state,
+            "SELECT json_build_object('content',content)::text FROM messages WHERE id=$1",
+            &[&message],
+        )
+        .await?;
+        assert_eq!(body[0]["content"], "");
+        assert!(!run().await??);
+        assert_eq!(files.received_requests().await.unwrap().len(), 1);
+        server.await??;
+        return Ok(());
+    }
     // 外部応答待ちでも同じ投稿・チャンネル・ジョブ・取得行を更新できる。
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
