@@ -39,7 +39,7 @@ macro_rules! commands {
 commands! {
     lookup_message("$1,$2,$3"),
     lookup_page("$1,$2"),
-    profile("$1,$2,$3,$4"),
+    profile("$1,$2,$3,$4,$5,$6"),
     placeholder("$1,$2,$3,$4,$5"),
     mark_channel("$1,$2"),
     join_member("$1,$2"),

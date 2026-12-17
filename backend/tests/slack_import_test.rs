@@ -6859,12 +6859,35 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     let name = format!("edited-{suffix}");
     let body = "report.pdf\n説明";
     // 1件目は取得前に新版・同版・旧版、2件目はトークン設定時に初めて新版を渡す。
-    for (version, text, fetch, marked) in [
-        (1, "", false, true),
-        (3, body, false, false),
-        (3, "", false, false),
-        (2, "", false, false),
-        (3, body, true, false),
+    // 3件目は初回後に Zoo で編集し、遅着・同じミリ秒の新版・逆順を検証する。
+    let edited_id = backend::slack::message_id(&team, "C1", "1704070000.000003");
+    for (version, text, fetch, marked, edit, expected) in [
+        (1, "", false, true, "1704070001.000000", "Zoo"),
+        (3, body, false, false, "1704070001.999999", "Zoo"),
+        (
+            3,
+            "",
+            false,
+            false,
+            "1704070002.000701",
+            "1704070002.000701",
+        ),
+        (
+            2,
+            "",
+            false,
+            false,
+            "1704070002.000702",
+            "1704070002.000702",
+        ),
+        (
+            3,
+            body,
+            true,
+            false,
+            "1704070002.000701",
+            "1704070002.000702",
+        ),
     ] {
         if fetch {
             config.slack.import_bot_token = Some("xoxb-test".into());
@@ -6892,7 +6915,8 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                         msg(2, 3, body)
                     } else {
                         msg(2, 1, "")
-                    }
+                    },
+                    {"ts":"1704070000.000003","user":"U1","text":edit,"edited":{"ts":edit,"user":"U1"}}
                 ]),
             ),
         ]);
@@ -6917,6 +6941,16 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             "completed",
         )
         .await?;
+        if version == 1 {
+            sql(&api,"UPDATE messages SET content='Zoo',updated_at=to_timestamp(1704070002) AT TIME ZONE 'UTC',revision=revision+1 WHERE id=$1 RETURNING '{}'::text",&[&edited_id]).await?;
+        }
+        let saved = sql(
+            &api,
+            "SELECT json_build_object('text',content)::text FROM messages WHERE id=$1",
+            &[&edited_id],
+        )
+        .await?;
+        assert_eq!(saved[0]["text"], expected);
         let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 ORDER BY f.slack_file_id",&[&team]).await?;
         assert_eq!(rows.len(), 2);
         for (row, expected) in rows.iter().zip([marked, !fetch]) {

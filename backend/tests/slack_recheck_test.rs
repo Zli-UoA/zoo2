@@ -1867,3 +1867,85 @@ async fn stale_forward_cannot_restore_a_removed_quote() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn recheck_respects_zoo_edit_and_later_slack_microseconds() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(14);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    history(&f, json!([m(&ts, "original")])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let sec = now_secs() - 20;
+    sql(&f.state,"UPDATE messages SET content='Zoo',revision=revision+1,updated_at=to_timestamp($2::numeric) AT TIME ZONE 'UTC' WHERE id=$1 RETURNING '{}'::text",&[&id,&sec.to_string()]).await?;
+    for (version, text, expected, revision) in [
+        (format!("{}.999999", sec - 1), "late", "Zoo", 1),
+        (format!("{sec}.000000"), "equal", "Zoo", 1),
+        (format!("{sec}.000701"), "first", "first", 2),
+        (format!("{sec}.000702"), "latest", "latest", 3),
+        (format!("{sec}.000701"), "first", "latest", 3),
+        (format!("{sec}.000702"), "latest", "latest", 3),
+    ] {
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"ts":version,"user":"UA"}}])).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], expected, "{version}");
+        assert_eq!(current["revision"], revision);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recheck_keeps_authored_single_filename_after_fetch() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let mut f = fixture(Some(SECRET), None).await?;
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(b"data"),
+        )
+        .expect(1)
+        .mount(&files)
+        .await;
+    f.state.config.slack.files_base_url = format!("{}/files/", files.uri());
+    f.state.config.slack.import_bot_token = None;
+    let ts = ts_at(15);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let mut msg = m(&ts, "");
+    msg["files"] = json!([{"id":"F1","name":"report.pdf","mimetype":"text/plain","url_private_download":format!("{}/files/report.pdf",files.uri())}]);
+    history(&f, json!([msg])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let check = "SELECT json_build_object('marked',in_content,'status',status)::text FROM slack_files WHERE team_id=$1 AND message_id=$2";
+    assert_eq!(
+        sql(&f.state, check, &[&f.team, &id]).await?[0]["marked"],
+        true
+    );
+    let sec = now_secs() - 30;
+    for (sub, text) in [(2, "report.pdf"), (1, ""), (2, "")] {
+        msg["text"] = json!(text);
+        msg["edited"] = json!({"user":"UA","ts":format!("{sec}.00000{sub}")});
+        history(&f, json!([msg])).await;
+        trigger(&f, true).await?;
+        assert_eq!(
+            sql(&f.state, check, &[&f.team, &id]).await?[0]["marked"],
+            false
+        );
+        assert_eq!(row(&f, &id).await["revision"], 0);
+    }
+    let mut worker = f.state.clone();
+    worker.config.slack.import_bot_token = Some("xoxb-test".into());
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+    }
+    backend::storage::ensure_bucket_exists(&worker.s3_client, &worker.config.s3.bucket).await;
+    assert!(backend::slack::worker::orphan_files_once(&worker, &f.team).await?);
+    assert_eq!(
+        sql(&f.state, check, &[&f.team, &id]).await?[0]["status"],
+        "done"
+    );
+    assert_eq!(row(&f, &id).await["content"], "report.pdf");
+    Ok(())
+}

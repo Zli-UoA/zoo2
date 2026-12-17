@@ -1,9 +1,11 @@
 -- このファイルは slack-grants.sql のトランザクション内で読み込む。
 -- 引数はすべて text。コマンド本体は旧構成でも使うため動的 SQL を含めない。
 
-CREATE OR REPLACE FUNCTION slack_private.profile(text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.profile(text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE users SET display_name=$2,is_bot=$3::boolean,avatar_url=NULLIF($4,'') WHERE id=$1 AND guest_kind='deactivated'
+  AND $5<>'' AND $6<>'' AND strpos($5,':')=0 AND strpos($6,':')=0
+  AND id=substr(encode(sha256(convert_to('slack-user:'||$5||':'||$6,'UTF8')),'hex'),1,32)::uuid::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.placeholder(text,text,text,text,text) RETURNS void
@@ -149,7 +151,10 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
     revision=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
       THEN revision ELSE revision+1 END,import_version=NULLIF($6,'')::numeric
   FROM live WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL
+    -- Slack の版に対応する updated_at はミリ秒丸め済み。Zoo でそれより後に編集した場合だけ追加の下限にする。
     AND import_version<NULLIF($6,'')::numeric
+    AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+    OR extract(epoch FROM updated_at)<NULLIF($6,'')::numeric)
   RETURNING id
 ), inserted AS (
   INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version)
@@ -174,7 +179,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.forwards(text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE (messages.import_version=$5::numeric OR (false /* embedded */ AND import_version IS NULL
+  WHERE ((messages.import_version=$5::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
     AND (updated_at IS NULL OR updated_at<=(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND channel_id=$3 AND deleted_at IS NULL
@@ -275,7 +280,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.fill_forwards(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
-  WHERE (messages.import_version=$3::numeric OR (false /* embedded */ AND import_version IS NULL
+  WHERE ((messages.import_version=$3::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
     AND (updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
@@ -288,6 +293,8 @@ CREATE OR REPLACE FUNCTION slack_private.advance_version(text,text,text,text,tex
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET import_version=$2::numeric
   WHERE id=$1 AND deleted_at IS NULL AND import_version<$2::numeric
+  AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+    OR extract(epoch FROM updated_at)<NULLIF($2,'')::numeric)
   AND content=$3 AND COALESCE(components,'')=$4
   AND forwarded_message_ids IS NOT DISTINCT FROM NULLIF($5,'')::jsonb
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
@@ -303,7 +310,8 @@ UPDATE messages SET forwarded_message_ids=$2::jsonb,
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
   AND content=$4 AND COALESCE(components,'')=$5
-  AND (import_version<=NULLIF($3,'')::numeric OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp(NULLIF($3,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
+  AND ((import_version<NULLIF($3,'')::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+    OR extract(epoch FROM updated_at)<NULLIF($3,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp(NULLIF($3,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
   RETURNING json_build_object('ok',true)::text
@@ -318,7 +326,8 @@ UPDATE messages SET content=$2,components=NULLIF($3,''),card=NULL,forwarded_mess
   WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL
-  AND (($4='' AND (import_version IS NULL OR import_version=$6::numeric)) OR import_version<NULLIF($4,'')::numeric OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<(to_timestamp(NULLIF($4,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
+  AND (($4='' AND (import_version IS NULL OR import_version=$6::numeric)) OR (import_version<NULLIF($4,'')::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
+    OR extract(epoch FROM updated_at)<NULLIF($4,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<(to_timestamp(NULLIF($4,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
   AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
   RETURNING json_build_object('ok',true)::text

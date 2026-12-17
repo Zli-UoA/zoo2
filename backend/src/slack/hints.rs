@@ -745,24 +745,31 @@ pub(super) async fn edit(
             .await?
             .is_empty()
             {
-                return Ok(());
+                return super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await;
             }
-        } else if forwards_missing_backfill
-            && !query(
+        } else if forwards_missing_backfill {
+            let version = edited.unwrap_or(&message.ts);
+            if !query(
                 tx,
                 crate::core_import::fill_edited(),
-                &[
-                    id,
-                    &forwarded_json,
-                    edited.unwrap_or(&message.ts),
-                    content,
-                    components,
-                ],
+                &[id, &forwarded_json, version, content, components],
             )
             .await?
             .is_empty()
-        {
-            return Ok(());
+            {
+                return super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await;
+            }
+            // 同版の引用だけを補う場合、現在の本文に対応する補完印を維持する。
+            if !query(
+                tx,
+                crate::core_import::fill_forwards(),
+                &[id, &forwarded_json, version],
+            )
+            .await?
+            .is_empty()
+            {
+                return Ok(());
+            }
         }
         // `edited` のない bot 投稿では、古い Slack 応答で転送参照が空に見えただけで
         // 既に保存済みの転送参照を消したり revision / updated_at を進めない。
@@ -786,23 +793,7 @@ pub(super) async fn edit(
     if updated.is_empty() {
         return Ok(());
     }
-    // 補ったファイル名の行を、新しい本文に合わせる (取得できたら、補った名前だけを外すため)
-    for file in message.files.iter().filter(|f| f.is_importable()) {
-        let in_content = rendered.filled && !ctx.files.will_fetch(file);
-        query(
-            tx,
-            "UPDATE slack_files SET in_content=$3::boolean WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$4 \
-             RETURNING json_build_object('ok',true)::text",
-            &[
-                &ctx.team,
-                &file.id,
-                if in_content { "true" } else { "false" },
-                id,
-            ],
-        )
-        .await?;
-    }
-    Ok(())
+    super::worker::refresh_names(tx, ctx, id, message, rendered.filled).await
 }
 
 #[cfg(test)]

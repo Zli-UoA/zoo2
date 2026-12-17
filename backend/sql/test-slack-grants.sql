@@ -471,3 +471,23 @@ DO $$ BEGIN
  END IF;
 END $$;
 ROLLBACK;
+
+-- 停止中の一般利用者と、Slack の決定的なプレースホルダーを区別する。
+BEGIN;
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES
+  ('disabled','disabled','Disabled','deactivated'),
+  ('ccdbce9c-6020-be7d-0adf-2d9d980719af','placeholder','Before','deactivated');
+SET LOCAL ROLE zoo_slack_worker;
+INSERT INTO slack_users(team_id,slack_user_id,user_id) VALUES('T','U','disabled');
+SELECT slack_private.profile('disabled','wrong','true','wrong','T','U');
+SELECT slack_private.profile('ccdbce9c-6020-be7d-0adf-2d9d980719af','After','true','avatar','T','U');
+SELECT slack_private.profile('ccdbce9c-6020-be7d-0adf-2d9d980719af','wrong','false','','OTHER','U');
+SELECT slack_private.profile('ccdbce9c-6020-be7d-0adf-2d9d980719af','wrong','false','','T','OTHER');
+RESET ROLE;
+DO $$ BEGIN
+  IF to_regprocedure('slack_private.profile(text,text,text,text)') IS NOT NULL
+    OR NOT EXISTS(SELECT FROM users WHERE id='disabled' AND display_name='Disabled' AND NOT is_bot AND avatar_url IS NULL)
+    OR NOT EXISTS(SELECT FROM users WHERE id='ccdbce9c-6020-be7d-0adf-2d9d980719af' AND display_name='After' AND is_bot AND avatar_url='avatar')
+  THEN RAISE EXCEPTION 'Profile identity mismatch'; END IF;
+END $$;
+ROLLBACK;

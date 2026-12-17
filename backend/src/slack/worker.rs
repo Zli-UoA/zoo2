@@ -1146,6 +1146,8 @@ async fn ensure_user(
                         &merged.display,
                         if merged.is_bot { "true" } else { "false" },
                         merged.avatar,
+                        team,
+                        slack_id,
                     ],
                 )
                 .await?;
@@ -2603,6 +2605,36 @@ fn duplicate_revision_keeps_late_thread_and_files() {
     assert_eq!(first.text, "first");
 }
 
+/// 新版の保存と同じトランザクションで、本文に補った名前だけを記録する。
+pub(super) async fn refresh_names(
+    tx: &mut toasty::Transaction<'_>,
+    ctx: &Context,
+    id: &str,
+    message: &SlackMessage,
+    filled: bool,
+) -> Result<(), AppError> {
+    let mut filled_files = serde_json::Map::new();
+    if filled {
+        for file in message
+            .files
+            .iter()
+            .filter(|f| f.is_importable() && !ctx.files.will_fetch(f))
+        {
+            filled_files.insert(file.id.clone(), json!(true));
+        }
+    }
+    exec(
+        tx,
+        include_str!("refresh_names.sql"),
+        &[
+            &ctx.team,
+            id,
+            &serde_json::Value::Object(filled_files).to_string(),
+        ],
+    )
+    .await
+}
+
 pub(super) async fn apply_batch(
     tx: &mut toasty::Transaction<'_>,
     ctx: &mut Context,
@@ -2793,26 +2825,7 @@ pub(super) async fn insert_message(
     .await?;
     // Core が新版を保存した場合に限り、外された添付も含めて補完印を更新する。
     if !updated.is_empty() {
-        let mut filled_files = serde_json::Map::new();
-        if filled {
-            for file in message
-                .files
-                .iter()
-                .filter(|f| f.is_importable() && !ctx.files.will_fetch(f))
-            {
-                filled_files.insert(file.id.clone(), json!(true));
-            }
-        }
-        exec(
-            tx,
-            include_str!("refresh_names.sql"),
-            &[
-                &ctx.team,
-                &id,
-                &serde_json::Value::Object(filled_files).to_string(),
-            ],
-        )
-        .await?;
+        refresh_names(tx, ctx, &id, message, filled).await?;
     }
     // 確認と INSERT の間に、別の行が同じ ID で確定していた場合も、その行には何も結び付けない
     // 解決後に連携解除などで Core が拒否した場合、進捗だけを確定させない。
