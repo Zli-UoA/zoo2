@@ -155,10 +155,14 @@ pub(super) async fn queue_media_blurhash(
 
 pub(super) async fn complete_next_media_blurhash(
     state: &impl FederationStore,
+    stop: Stop<'_>,
 ) -> Result<bool, AppError> {
     let mut db = state.store().clone();
     let lease = uuid::Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
+    if stopping(stop) {
+        return Ok(false);
+    }
     let rows = query(
         &mut tx,
         "WITH claimed AS (
@@ -175,7 +179,9 @@ pub(super) async fn complete_next_media_blurhash(
         &[&lease],
     )
     .await?;
-    tx.commit().await?;
+    if !commit_claim(tx, stop).await? {
+        return Ok(false);
+    }
     let Some(job) = rows.first() else {
         return Ok(false);
     };

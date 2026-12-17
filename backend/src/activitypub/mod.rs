@@ -407,7 +407,7 @@ pub async fn worker_until(state: impl FederationStore, stop: tokio::sync::watch:
     // All five loops share one task. A panic ends the task observed by /healthz.
     let blurhash_workers = futures_util::future::join_all((0..4).map(|_| {
         run_queue("blurhash", stop.clone(), || {
-            emoji::complete_next_media_blurhash(&state)
+            emoji::complete_next_media_blurhash(&state, Some(&stop))
         })
     }));
     let delivery = run_queue("delivery", stop.clone(), || {
@@ -442,25 +442,43 @@ pub async fn queue_next_actor_update(state: &impl FederationStore) -> Result<boo
     if base_url().is_err() {
         return Ok(false);
     }
-    profile::queue_next_update(state).await
+    profile::queue_next_update(state, None).await
 }
 
 pub async fn deliver_next(state: &impl FederationStore) -> Result<bool, AppError> {
     deliver_unless_stopping(state, None).await
 }
 
+// The decision to commit is the handoff to the in-flight operation. A stop
+// during pool or SQL lock waits must not leave a lease, attempt or queue edit.
+// Once COMMIT starts, always await its result and drain the claimed work.
+type Stop<'a> = Option<&'a tokio::sync::watch::Receiver<bool>>;
+
+fn stopping(stop: Stop<'_>) -> bool {
+    stop.is_some_and(|rx| *rx.borrow())
+}
+
+async fn commit_claim(tx: toasty::Transaction<'_>, stop: Stop<'_>) -> Result<bool, AppError> {
+    if stopping(stop) {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 async fn deliver_unless_stopping(
     state: &impl FederationStore,
-    stop: Option<&tokio::sync::watch::Receiver<bool>>,
+    stop: Stop<'_>,
 ) -> Result<bool, AppError> {
     if base_url().is_err() {
         return Ok(false);
     }
-    queue_next_actor_update(state).await?;
-    if stop.is_some_and(|rx| *rx.borrow()) {
+    profile::queue_next_update(state, stop).await?;
+    if stopping(stop) {
         return Ok(false);
     }
-    let Some(delivery) = claim_delivery(state).await? else {
+    let Some(delivery) = claim_delivery(state, stop).await? else {
         return Ok(false);
     };
     let delivery = &delivery;

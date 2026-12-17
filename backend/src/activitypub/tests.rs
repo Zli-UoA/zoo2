@@ -23,6 +23,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     let key = keys(&state, &user).await?;
     let local = actor_id(&user)?;
     toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)").bind(remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
+    check_stop_while_claims_are_blocked(&state, &user, &remote).await?;
     let mut tx = db.transaction().await?;
     for i in 0..2 {
         queue(&mut tx,&user,&remote,&json!({"id":format!("{local}/activities/{i}"),"type":"Follow","actor":local,"object":remote})).await?;
@@ -50,10 +51,10 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .await;
     let client = reqwest::Client::new();
     let url = reqwest::Url::parse(&format!("{}/inbox", server.uri()))?;
-    let first = claim_delivery(&state).await?.unwrap();
+    let first = claim_delivery(&state, None).await?.unwrap();
     assert_eq!(first["attempts"], 1);
     assert!(
-        claim_delivery(&state).await?.is_none(),
+        claim_delivery(&state, None).await?.is_none(),
         "A leased predecessor must prevent concurrent delivery to this recipient"
     );
     let payload: Value = serde_json::from_str(string(&first, "payload")?)?;
@@ -69,7 +70,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     assert_eq!(response.as_ref().unwrap().status(), 503);
     complete_delivery(&state, &first, response).await?;
     assert!(
-        claim_delivery(&state).await?.is_none(),
+        claim_delivery(&state, None).await?.is_none(),
         "Backoff must also hold subsequent activities"
     );
     toasty::sql::statement("UPDATE apub_deliveries SET next_attempt_at=now() WHERE id=$1")
@@ -78,7 +79,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .await?;
     let (stop, rx) = tokio::sync::watch::channel(false);
     run_queue("delivery", rx, || async {
-        let retry = claim_delivery(&state).await?.unwrap();
+        let retry = claim_delivery(&state, None).await?.unwrap();
         assert_eq!(retry["id"], first["id"]);
         assert_eq!(retry["attempts"], 2);
         // A stop after claim must allow the request and ACK, but no next claim.
@@ -98,7 +99,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         Ok(true)
     })
     .await;
-    let next = claim_delivery(&state).await?.unwrap();
+    let next = claim_delivery(&state, None).await?.unwrap();
     assert_ne!(next["id"], first["id"]);
     let mut tx = db.transaction().await?;
     let saved = one(
@@ -805,5 +806,92 @@ async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<
         }
     }
     // Dropping the transaction removes fixtures, role and grants.
+    Ok(())
+}
+
+// Use the signed delivery fixture before populating its normal queue. Give
+// each claim a connection even when DB_MAX_POOL_SIZE is small.
+async fn check_stop_while_claims_are_blocked(
+    state: &AppState,
+    user: &str,
+    remote: &str,
+) -> anyhow::Result<()> {
+    let url = &state.config.database_url;
+    let db = crate::db::init_db_with_pool(url, 3).await?;
+    let (mut client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await?;
+    let connection = tokio::spawn(connection);
+    let tx = client.transaction().await?;
+    tx.batch_execute("LOCK TABLE apub_deliveries, apub_media_blurhash_queue, apub_actor_updates IN ACCESS EXCLUSIVE MODE").await?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let claims = async {
+        tokio::try_join!(
+            claim_delivery(&db, Some(&rx)),
+            emoji::complete_next_media_blurhash(&db, Some(&rx)),
+            profile::queue_next_update(&db, Some(&rx)),
+        )
+    };
+    tokio::pin!(claims);
+    let waiting = async {
+        loop {
+            let row = tx
+                .query_one(
+                    "SELECT count(DISTINCT relation) FROM pg_locks
+                WHERE NOT granted AND relation IN ('apub_deliveries'::regclass,
+                'apub_media_blurhash_queue'::regclass, 'apub_actor_updates'::regclass)
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .await
+                .unwrap();
+            if row.get::<_, i64>(0) == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut claims => panic!("claims returned before lock release: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(10),waiting) => ready?,
+    }
+    stop.send_replace(true);
+    // now() in each claiming transaction predates these inserts.
+    tx.execute(
+        "INSERT INTO apub_deliveries(id,user_id,actor_id,payload,next_attempt_at)
+        VALUES($1,$1,$2,'{}','epoch')",
+        &[&user, &remote],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media)
+        VALUES($1,$2,'race','public',now(),now(),'[]')",
+        &[&user, &remote],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO apub_media_blurhash_queue(post_id,available_at) VALUES($1,'epoch')",
+        &[&user],
+    )
+    .await?;
+    tx.execute("INSERT INTO apub_actor_updates(user_id,queued_at) VALUES($1,'epoch') ON CONFLICT(user_id) DO UPDATE SET queued_at='epoch'", &[&user]).await?;
+    tx.commit().await?;
+    assert_eq!(claims.await?, (None, false, false));
+    let row = client.query_one("SELECT
+        EXISTS(SELECT 1 FROM apub_deliveries WHERE id=$1 AND attempts=0 AND lease_until IS NULL),
+        EXISTS(SELECT 1 FROM apub_media_blurhash_queue WHERE post_id=$1 AND lease_id IS NULL AND available_at='epoch'),
+        EXISTS(SELECT 1 FROM apub_actor_updates WHERE user_id=$1)", &[&user]).await?;
+    for i in 0..3 {
+        assert!(row.get::<_, bool>(i), "queue {i} changed after stop");
+    }
+    client
+        .execute("DELETE FROM apub_deliveries WHERE id=$1", &[&user])
+        .await?;
+    client
+        .execute("DELETE FROM apub_remote_posts WHERE id=$1", &[&user])
+        .await?;
+    client
+        .execute("DELETE FROM apub_actor_updates WHERE user_id=$1", &[&user])
+        .await?;
+    drop(client);
+    connection.await??;
     Ok(())
 }
