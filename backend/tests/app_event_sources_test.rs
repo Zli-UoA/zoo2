@@ -3815,3 +3815,44 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     tx.commit().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    // 同じ投稿に対する権限のない候補を先頭に置く。日時が同じ場合の順序も固定する。
+    apps::one(
+        &mut tx,
+        r#"WITH seeded AS (INSERT INTO app_deliveries
+        (id,event_id,installation_id,event_type,channel_id,payload,subject_user_id,created_at)
+        SELECT $1||'-'||n,$1||'-'||n,$1,event_type,channel_id,payload,
+               CASE WHEN n<=300 THEN $2 END,created_at-CASE WHEN n<=300 THEN interval '2 seconds' ELSE interval '1 second' END
+        FROM app_deliveries CROSS JOIN generate_series(1,302) n
+        WHERE installation_id=$1 AND event_type='message.created' RETURNING id) SELECT to_json(count(*))::text FROM seeded"#,
+        &[&f.installation, &f.other],
+    )
+    .await?;
+    apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload) VALUES($1,$1,$1,'app.uninstalled','{}') RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    for expected in [
+        f.installation.clone(),
+        format!("{}-301", f.installation),
+        format!("{}-302", f.installation),
+    ] {
+        let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+        assert_eq!(event["delivery_id"], expected);
+        apps::delivery::ack(
+            &db,
+            &f.installation,
+            &expected,
+            event["ack_token"].as_str().unwrap(),
+        )
+        .await?;
+    }
+    let original = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(original["attempt"], 1);
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    Ok(())
+}

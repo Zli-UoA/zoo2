@@ -124,9 +124,17 @@ async fn claim_filtered(
     // 待ちで開始から時間が経つと、リースが実質的に短くなり送信中に再取得されるため。
     // 初回の配信時刻（first_delivered_at。イベントを根拠にした書き込みの 15 分の起点）も、同じ理由で
     // advisory lock を取った後の clock_timestamp() にする。再配信では、保存済みの初回の時刻を変えない。
+    // 他のインストールの履歴が多いと、推定件数が少なくなり、全候補を認可してから
+    // ソートする計画が選ばれる。取得中だけ app_deliveries_claim_order の順に読み、
+    // 最初の認可済み行で止める。入れ子の関数でソートのコスト補正による JIT 起動も避ける。
+    one(
+        &mut tx,
+        "SELECT json_build_array(set_config('enable_sort','off',true),set_config('jit','off',true))::text",
+        &[],
+    ).await?;
     // ロック待ち中に作成された終了通知も、この文の開始時点で取得できるようにする。
     let lease = uuid::Uuid::new_v4().to_string();
-    let rows=query(&mut tx,"WITH candidate AS(SELECT d.id FROM app_deliveries d WHERE d.installation_id=$1 AND app_delivery_allowed(d) AND (NOT $4::boolean OR d.event_type IN('app.uninstalled','tokens.revoked','app.deleted')) AND (NOT $3::boolean OR d.first_delivered_at IS NOT NULL OR app_event_quota_exempt(d.event_type)) AND d.acked_at IS NULL AND d.available_at<=statement_timestamp() AND d.expires_at>statement_timestamp() AND (d.lease_until IS NULL OR d.lease_until<statement_timestamp()) ORDER BY CASE WHEN d.event_type='app.uninstalled' THEN 0 ELSE 1 END,d.created_at,d.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE app_deliveries d SET attempts=attempts+1,first_delivered_at=COALESCE(first_delivered_at,clock_timestamp()),lease_until=clock_timestamp()+make_interval(secs=>$5::text::int),lease_token=$2,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempts+1,12))::integer)) FROM candidate c WHERE d.id=c.id RETURNING json_build_object('delivery_id',d.id,'ack_token',d.lease_token,'event',app_delivery_payload(d),'attempt',d.attempts)::text",&[installation,&lease,if limited {"true"}else{"false"},if terminal_only {"true"}else{"false"},&lease_secs.to_string()]).await?;
+    let rows=query(&mut tx,"WITH candidate AS(SELECT d.id FROM app_deliveries d WHERE d.installation_id=$1 AND app_delivery_allowed(d) AND (NOT $4::boolean OR d.event_type IN('app.uninstalled','tokens.revoked','app.deleted')) AND (NOT $3::boolean OR d.first_delivered_at IS NOT NULL OR app_event_quota_exempt(d.event_type)) AND d.acked_at IS NULL AND d.available_at<'infinity'::timestamptz AND d.available_at<=statement_timestamp() AND d.expires_at>statement_timestamp() AND (d.lease_until IS NULL OR d.lease_until<statement_timestamp()) ORDER BY CASE WHEN d.event_type='app.uninstalled' THEN 0 ELSE 1 END,d.created_at,d.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE app_deliveries d SET attempts=attempts+1,first_delivered_at=COALESCE(first_delivered_at,clock_timestamp()),lease_until=clock_timestamp()+make_interval(secs=>$5::text::int),lease_token=$2,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempts+1,12))::integer)) FROM candidate c WHERE d.id=c.id RETURNING json_build_object('delivery_id',d.id,'ack_token',d.lease_token,'event',app_delivery_payload(d),'attempt',d.attempts)::text",&[installation,&lease,if limited {"true"}else{"false"},if terminal_only {"true"}else{"false"},&lease_secs.to_string()]).await?;
     tx.commit().await?;
     let value = rows.into_iter().next();
     if let Some(event) = &value {

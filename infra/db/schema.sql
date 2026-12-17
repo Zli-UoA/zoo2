@@ -5570,6 +5570,11 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
     OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type)))
 $$;
 
+-- claim_filtered は未 ACK を終了通知優先・作成時刻・ID 順で読み、取得できた時点で止める。
+-- 元の投稿が消えて回収済みの行は、手動再送で available_at が戻るまで索引から外す。
+CREATE INDEX app_deliveries_claim_order ON app_deliveries
+ (installation_id,(CASE WHEN event_type='app.uninstalled' THEN 0 ELSE 1 END),created_at,id)
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz;
 CREATE INDEX app_deliveries_expiry_cursor ON app_deliveries(expires_at,id) WHERE acked_at IS NULL;
 
 DO $$
