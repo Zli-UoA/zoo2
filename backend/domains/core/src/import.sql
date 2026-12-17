@@ -168,12 +168,16 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
     OR false /* embedded */))
   AND ($1=substr(encode(sha256(convert_to('slack-message:'||$13||':'||$14||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map sm WHERE sm.message_id=$1 AND sm.origin='zoo')
+), parent AS MATERIALIZED (
+  SELECT p.id FROM messages p WHERE p.id=NULLIF($7,'') AND p.channel_id=$3 AND p.parent_id IS NULL
+    AND ((p.import_team_id=$13 AND p.import_channel_id=$14 AND (p.import_version IS NOT NULL OR false /* embedded */)
+      AND ($9='' OR p.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3)))
+      OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=p.id AND z.team_id=$13
+        AND z.slack_channel_id=$14 AND z.origin='zoo'))
 ), edited AS (
   UPDATE messages target SET parent_id=CASE WHEN target.parent_id IS NULL AND target.id<>$7
       AND NOT EXISTS(SELECT FROM messages r WHERE r.parent_id=target.id)
-      THEN (SELECT p.id FROM messages p WHERE p.id=NULLIF($7,'') AND p.channel_id=$3 AND p.parent_id IS NULL
-        AND ($9='' OR p.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3)))
-      ELSE target.parent_id END,
+      THEN (SELECT id FROM parent) ELSE target.parent_id END,
     content=$4,components=NULLIF($8,''),card=NULL,forwarded_message_ids=NULLIF($12,'')::jsonb,
     updated_at=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
       THEN target.updated_at ELSE (to_timestamp(NULLIF($6,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
@@ -191,23 +195,26 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
   INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids,import_version,import_team_id,import_channel_id)
   SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3),
   CASE WHEN $6='' THEN NULL ELSE (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
-  (SELECT m.id FROM messages m WHERE m.id=NULLIF($7,'') AND m.channel_id=$3 AND m.parent_id IS NULL
-  AND ($9='' OR m.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3))),
+  (SELECT id FROM parent),
   NULLIF($8,''),
   NULLIF($12,'')::jsonb,COALESCE(NULLIF($6,''),$5)::numeric,$13,$14
   FROM live
   WHERE NOT EXISTS(SELECT FROM edited)
   AND NOT EXISTS(SELECT 1 FROM messages existing WHERE existing.id=$1 AND existing.parent_id IS NOT NULL)
-  ON CONFLICT (id) DO UPDATE SET parent_id=EXCLUDED.parent_id
-  WHERE (messages.import_version IS NOT NULL OR false /* embedded */) AND messages.deleted_at IS NULL
-  AND messages.parent_id IS NULL AND EXCLUDED.parent_id IS NOT NULL
-  AND messages.channel_id=EXCLUDED.channel_id AND messages.created_at=EXCLUDED.created_at
-  AND NOT EXISTS(SELECT 1 FROM messages r WHERE r.parent_id=messages.id)
+  ON CONFLICT (id) DO NOTHING RETURNING id
+), reconnected AS (
+  UPDATE messages m SET parent_id=$7 FROM live
+  WHERE m.id=$1 AND m.channel_id=$3 AND m.parent_id IS NULL AND m.deleted_at IS NULL
+    AND m.import_team_id=$13 AND m.import_channel_id=$14 AND (m.import_version IS NOT NULL OR false /* embedded */)
+    AND m.created_at=(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3)
+    AND EXISTS(SELECT FROM parent) AND NOT EXISTS(SELECT FROM edited)
+    AND NOT EXISTS(SELECT FROM messages r WHERE r.parent_id=m.id)
 )
 SELECT json_build_object('edited',true)::text FROM edited
+UNION ALL SELECT json_build_object('edited',false)::text FROM inserted
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.forwards(text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.forwards(text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
   WHERE import_local_edited_at IS NULL AND ((messages.import_version=$5::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
@@ -216,17 +223,24 @@ UPDATE messages SET forwarded_message_ids=$2::jsonb
   AND id=$1 AND channel_id=$3 AND deleted_at IS NULL
   AND forwarded_message_ids IS NULL
   AND ($4='' OR created_at=(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3))
-  AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
+  AND import_team_id=$6 AND import_channel_id=$7
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=messages.channel_id
+    AND sc.team_id=$6 AND sc.slack_channel_id=$7 FOR SHARE)
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.restore_replies(text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.restore_replies(text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages m SET parent_id=$1 FROM jsonb_to_recordset($3::jsonb) AS r(id text,ts text)
   WHERE (m.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
   AND m.id=r.id AND m.channel_id=$2 AND m.parent_id IS NULL AND m.id<>$1
+  AND m.import_team_id=$4 AND m.import_channel_id=$5
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$4 AND sc.slack_channel_id=$5 AND sc.channel_id=$2 FOR SHARE)
   AND m.created_at=(to_timestamp(r.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
-  AND EXISTS(SELECT 1 FROM messages p WHERE p.id=$1 AND p.channel_id=$2 AND p.parent_id IS NULL)
+  AND EXISTS(SELECT FROM messages p WHERE p.id=$1 AND p.channel_id=$2 AND p.parent_id IS NULL
+    AND ((p.import_team_id=$4 AND p.import_channel_id=$5 AND (p.import_version IS NOT NULL OR false /* embedded */))
+      OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=p.id AND z.origin='zoo'
+        AND z.team_id=$4 AND z.slack_channel_id=$5)))
   AND NOT EXISTS(SELECT 1 FROM messages c WHERE c.parent_id=m.id)
 $command$;
 
@@ -236,9 +250,13 @@ UPDATE messages m SET content=CASE WHEN m.content='' THEN f.name ELSE m.content|
   updated_at=m.updated_at FROM slack_files f
   WHERE (m.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.deleted_at IS NULL AND f.channel_id=m.channel_id AND f.team_id=m.import_team_id
+  AND f.slack_channel_id=m.import_channel_id
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=f.team_id AND sc.slack_channel_id=f.slack_channel_id
+    AND sc.channel_id=m.channel_id FOR SHARE)
   AND f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND NOT f.in_content AND m.id=$2
   AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted)
-  AND (m.content='' OR EXISTS(SELECT 1 FROM slack_files o WHERE o.team_id=$1 AND o.message_id=$2 AND o.in_content))
+  AND (m.content='' OR EXISTS(SELECT 1 FROM slack_files o WHERE o.team_id=$1 AND o.message_id=$2 AND o.slack_channel_id=f.slack_channel_id AND o.channel_id=m.channel_id AND o.in_content))
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -251,6 +269,10 @@ UPDATE messages m SET content=COALESCE((SELECT array_to_string(array_agg(t.l ORD
   updated_at=m.updated_at FROM slack_files f
   WHERE (m.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
+  AND m.deleted_at IS NULL AND f.channel_id=m.channel_id AND f.team_id=m.import_team_id
+  AND f.slack_channel_id=m.import_channel_id
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=f.team_id AND sc.slack_channel_id=f.slack_channel_id
+    AND sc.channel_id=m.channel_id FOR SHARE)
   AND f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND f.in_content AND m.id=$2
   AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted)
 $command$;
@@ -313,7 +335,7 @@ UPDATE messages SET deleted_at=(now() AT TIME ZONE 'UTC')::timestamp(3),
   RETURNING json_build_object('ok',true)::text
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.fill_forwards(text,text,text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.fill_forwards(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb
   WHERE import_local_edited_at IS NULL AND ((messages.import_version=$3::numeric AND (updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3))) OR (false /* embedded */ AND import_version IS NULL
@@ -321,7 +343,9 @@ UPDATE messages SET forwarded_message_ids=$2::jsonb
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL
 
-  AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
+  AND import_team_id=$4 AND import_channel_id=$5
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=messages.channel_id
+    AND sc.team_id=$4 AND sc.slack_channel_id=$5 FOR SHARE)
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -339,7 +363,7 @@ UPDATE messages SET import_version=$2::numeric,import_local_edited_at=NULL
   RETURNING json_build_object('ok',true)::text
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.fill_edited(text,text,text,text,text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.fill_edited(text,text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE messages SET forwarded_message_ids=$2::jsonb,
   import_local_edited_at=NULL,import_version=CASE WHEN import_version IS NULL OR $3='' THEN import_version ELSE NULLIF($3,'')::numeric END
@@ -351,7 +375,9 @@ UPDATE messages SET forwarded_message_ids=$2::jsonb,
       updated_at IS NULL OR updated_at<=(to_timestamp(import_version) AT TIME ZONE 'UTC')::timestamp(3)
       OR extract(epoch FROM updated_at)<NULLIF($3,'')::numeric)) OR (import_version IS NULL AND (updated_at IS NULL OR updated_at<=(to_timestamp(NULLIF($3,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3))))
 
-  AND EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
+  AND import_team_id=$6 AND import_channel_id=$7
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=messages.channel_id
+    AND sc.team_id=$6 AND sc.slack_channel_id=$7 FOR SHARE)
   RETURNING json_build_object('ok',true)::text
 $command$;
 

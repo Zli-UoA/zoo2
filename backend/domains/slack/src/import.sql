@@ -69,12 +69,23 @@ RETURNING json_build_object('failed',status='failed',
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.retire_export(text) RETURNS SETOF text
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE slack_import_jobs SET status='cancelled',finished_at=now(),updated_at=now()
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $retire$
+BEGIN
+  -- API の取り込み開始と同じ行を先に確保し、次の文で開始済みのジョブを読む。
+  -- embedded は呼び出し側の候補取得時に同じロックを取る。
+  PERFORM FROM slack_import_jobs WHERE id=$1 AND status='ready' AND source_id IS NULL FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN; END IF;
+  RETURN QUERY EXECUTE $command$
+UPDATE slack_import_jobs o SET status='cancelled',finished_at=now(),updated_at=now()
 WHERE id=$1 AND status='ready' AND NOT EXISTS(SELECT 1 FROM slack_import_jobs r
   WHERE r.source_id=$1 AND r.status='importing') AND source_id IS NULL
+  AND EXISTS(SELECT n.id FROM slack_import_jobs n WHERE n.source_id IS NULL AND n.status='ready'
+      AND n.team_id=o.team_id AND (n.created_at,n.id)>(o.created_at,o.id)
+    ORDER BY n.created_at DESC,n.id DESC LIMIT 1 FOR SHARE)
 RETURNING json_build_object('id',id,'key',storage_key)::text
-$command$;
+$command$ USING $1;
+END
+$retire$;
 
 CREATE OR REPLACE FUNCTION slack_private.cancel_stale() RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$

@@ -2098,6 +2098,10 @@ CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
 CREATE INDEX idx_slack_import_jobs_zip_cleanup ON slack_import_jobs (updated_at,id)
   WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_import_jobs_ready ON slack_import_jobs (team_id,created_at,id)
+  WHERE source_id IS NULL AND status='ready';
+CREATE INDEX idx_slack_import_jobs_importing ON slack_import_jobs (source_id)
+  WHERE status='importing';
 CREATE INDEX idx_slack_import_jobs_uploading ON slack_import_jobs (created_at)
   WHERE source_id IS NULL AND status='uploading';
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);

@@ -712,7 +712,7 @@ pub(super) async fn edit(
             query(
                 tx,
                 crate::core_import::fill_forwards(),
-                &[id, &forwarded_json, &message.ts],
+                &[id, &forwarded_json, &message.ts, &ctx.team, slack_channel],
             )
             .await?;
         }
@@ -762,7 +762,15 @@ pub(super) async fn edit(
             if !query(
                 tx,
                 crate::core_import::fill_edited(),
-                &[id, &forwarded_json, version, content, components],
+                &[
+                    id,
+                    &forwarded_json,
+                    version,
+                    content,
+                    components,
+                    &ctx.team,
+                    slack_channel,
+                ],
             )
             .await?
             .is_empty()
@@ -773,7 +781,7 @@ pub(super) async fn edit(
             if !query(
                 tx,
                 crate::core_import::fill_forwards(),
-                &[id, &forwarded_json, version],
+                &[id, &forwarded_json, version, &ctx.team, slack_channel],
             )
             .await?
             .is_empty()

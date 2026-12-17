@@ -631,22 +631,28 @@ async fn active_and_restorable_notes_block_encryption_but_expired_notes_do_not()
     assert_eq!(env.encrypt(&channel, &alice).await.0, StatusCode::OK);
 }
 
-async fn wait_for_lock(env: &Env, pattern: &str) {
-    for _ in 0..100 {
-        let waiting = env
-            .query(
-                "SELECT json_build_object('n', count(*))::text FROM pg_stat_activity
-                 WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'
-                   AND query NOT LIKE '%pg_stat_activity%'",
-                &[pattern],
-            )
-            .await;
-        if waiting[0]["n"].as_i64().unwrap_or(0) > 0 {
-            return;
+// 並行する Slack 取り込みなどが同じ種類のロックを待っていても、切り替えを進めない。
+async fn wait_for_lock(env: &Env, blocker: &str, pattern: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting = env
+                .query(
+                    "SELECT 'true'::text FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'
+                       AND query LIKE '%' || $1 || '%'
+                       AND $2::text::integer = ANY(pg_blocking_pids(pid))
+                     LIMIT 1",
+                    &[pattern, blocker],
+                )
+                .await;
+            if !waiting.is_empty() {
+                return;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("no statement waited on a lock: {pattern}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no statement blocked by {blocker}: {pattern}"));
 }
 
 #[tokio::test]
@@ -660,25 +666,28 @@ async fn plaintext_writes_wait_for_the_switch() {
     // 切り替えと同じく、チャンネルの行を FOR UPDATE でロックしたまま、平文の送信とメンバーの追加を待たせる。
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    toasty::sql::statement("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
-        .bind(channel.as_str())
-        .exec(&mut tx)
-        .await
-        .unwrap();
+    let blocker = backend::apps::query(
+        &mut tx,
+        "SELECT json_build_object('pid', pg_backend_pid())::text FROM channels WHERE id = $1 FOR UPDATE",
+        &[&channel],
+    )
+    .await
+    .unwrap()[0]["pid"]
+        .to_string();
     let send = {
         let app = env.app.clone();
         let body = json!({"channel_id": channel, "content": "racing"});
         let bob = bob.clone();
         tokio::spawn(async move { request(&app, "POST", "/api/messages", &bob, body).await })
     };
-    wait_for_lock(&env, "FOR KEY SHARE").await;
+    wait_for_lock(&env, &blocker, "FOR KEY SHARE").await;
     let add = {
         let app = env.app.clone();
         let (alice, path) = (alice.clone(), format!("/api/channels/{channel}/users"));
         let body = json!({"user_id": carol});
         tokio::spawn(async move { request(&app, "POST", &path, &alice, body).await })
     };
-    wait_for_lock(&env, "FOR NO KEY UPDATE").await;
+    wait_for_lock(&env, &blocker, "FOR NO KEY UPDATE").await;
     toasty::sql::statement(
         "UPDATE channels SET encrypted = true, membership_epoch = membership_epoch + 1 WHERE id = $1",
     )

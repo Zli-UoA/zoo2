@@ -228,7 +228,7 @@ async fn remap_during_download(
         .add(Row {
             file: "MOVE",
             job: "",
-            content: "body",
+            content: "",
             in_content: false,
             size: 5,
         })
@@ -265,7 +265,16 @@ async fn remap_during_download(
     let (served, result) = tokio::join!(response, worker::orphan_files_once(&state, &f.team));
     served?;
     assert!(result?);
-    assert_eq!(f.file("MOVE").await["status"], "skipped");
+    let skipped = f.file("MOVE").await;
+    assert_eq!(skipped["status"], "skipped");
+    assert_eq!(skipped["in_content"], false);
+    let stored = sql(
+        &f.state,
+        "SELECT json_build_object('body',content)::text FROM messages WHERE id=$1",
+        &[&message],
+    )
+    .await?;
+    assert_eq!(stored[0]["body"], "");
     assert!(
         storage
             .received_requests()

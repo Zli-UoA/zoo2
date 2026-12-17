@@ -433,7 +433,7 @@ INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_k
        ('c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','owner','c.zip',1,'ready','slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e3/export.zip');
 INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('test','test','owner',false);
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
-INSERT INTO messages(id,user_id,channel_id,content,import_version) VALUES('m','owner','test','current',2.000003);
+INSERT INTO messages(id,user_id,channel_id,content,import_version,import_team_id,import_channel_id) VALUES('m','owner','test','current',2.000003,'T','C');
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
  IF to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
@@ -450,11 +450,11 @@ DO $$ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  PERFORM slack_private.zip_removed(jsonb_build_array('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')::text);
- PERFORM slack_private.forwards('m','["old"]','test','','2.000002');
- PERFORM slack_private.fill_forwards('m','["old"]','1');
- PERFORM slack_private.fill_edited('m','["old"]','2.000002','current','');
- PERFORM slack_private.forwards('m','["current"]','test','','2.000003');
- PERFORM slack_private.forwards('m','["old"]','test','','1');
+ PERFORM slack_private.forwards('m','["old"]','test','','2.000002','T','C');
+ PERFORM slack_private.fill_forwards('m','["old"]','1','T','C');
+ PERFORM slack_private.fill_edited('m','["old"]','2.000002','current','','T','C');
+ PERFORM slack_private.forwards('m','["current"]','test','','2.000003','T','C');
+ PERFORM slack_private.forwards('m','["old"]','test','','1','T','C');
  IF EXISTS(SELECT FROM slack_private.advance_version('m','3','previous','','["current"]'))
     OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','changed','["current"]'))
     OR EXISTS(SELECT FROM slack_private.advance_version('m','3','current','',''))
@@ -892,5 +892,86 @@ DO $$ BEGIN
  IF NOT EXISTS(SELECT FROM messages WHERE content='mail@slack-user @alice' AND deleted_at IS NULL
    AND components::jsonb#>>'{components,0,content}'='@alice' AND card::jsonb->>'description'='@alice')
  THEN RAISE EXCEPTION 'Valid replacement rejected'; END IF;
+END $$;
+ROLLBACK;
+
+-- 同じチームの新しい解析済み ZIP だけが置き換え先になる。使用中と再送は変更しない。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES('owner','owner','Owner');
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,created_at)
+ VALUES ('old','owner','old',1,'old','T','ready',now()-interval '1 hour'),
+        ('other','owner','other',1,'other','B','ready',now()),
+        ('new','owner','new',1,'new','T','failed',now());
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM slack_private.retire_export('old')) THEN RAISE EXCEPTION 'Retired last ZIP'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET status='ready' WHERE id='new';
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id)
+ VALUES('active','owner','active',1,'active','T','importing','old');
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM slack_private.retire_export('old')) THEN RAISE EXCEPTION 'Retired active ZIP'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET status='completed' WHERE id='active';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM slack_private.retire_export('old')) THEN RAISE EXCEPTION 'Missed old ZIP'; END IF;
+ IF EXISTS(SELECT FROM slack_private.retire_export('old')) OR EXISTS(SELECT FROM slack_private.retire_export('new'))
+ THEN RAISE EXCEPTION 'Replayed retirement or retired newest ZIP'; END IF;
+END $$;
+ROLLBACK;
+
+-- 同じ取り込み先に複数の会話がある。親だけ、返信だけ、添付だけが別の会話でも更新しない。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES('owner','owner','Owner');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('ch','ch','owner',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','ch'),('B','C','ch'),('T','D','ch');
+INSERT INTO messages(id,user_id,channel_id,created_at,content,import_team_id,import_channel_id,import_version)
+ VALUES ('parent','owner','ch',to_timestamp(1),'parent','T','C',1),
+        ('child','owner','ch',to_timestamp(2),'','T','C',2),
+        ('alien','owner','ch',to_timestamp(3),'file','T','D',3),
+        ('native','owner','ch',to_timestamp(4),'native',NULL,NULL,NULL);
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin) VALUES('T','C','4','native','zoo');
+INSERT INTO slack_files(team_id,slack_channel_id,slack_file_id,channel_id,message_id,uploader_id,name,mimetype,in_content)
+ VALUES ('T','D','bad','ch','child','owner','file','text/plain',false),
+        ('B','C','bad','ch','alien','owner','file','text/plain',true),
+        ('T','C','good','ch','child','owner','file','text/plain',false);
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ DECLARE r record;
+BEGIN
+ IF to_regprocedure('slack_private.forwards(text,text,text,text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.fill_forwards(text,text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.fill_edited(text,text,text,text,text)') IS NOT NULL
+    OR to_regprocedure('slack_private.restore_replies(text,text,text)') IS NOT NULL
+ THEN RAISE EXCEPTION 'Old source-free function'; END IF;
+ FOR r IN SELECT * FROM (VALUES ('T','D'),('B','C')) x(team,src) LOOP
+   PERFORM slack_private.forwards('parent','["bad"]','ch','','1',r.team,r.src);
+   PERFORM slack_private.fill_forwards('parent','["bad"]','1',r.team,r.src);
+   PERFORM slack_private.fill_edited('parent','["bad"]','5','parent','',r.team,r.src);
+ END LOOP;
+ PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','C');
+ PERFORM slack_private.restore_replies('parent','ch','[{"id":"alien","ts":"3"}]','T','D');
+ PERFORM slack_private.restore_replies('native','ch','[{"id":"alien","ts":"3"}]','T','D');
+ PERFORM slack_private.add_name('T','child','bad');
+ PERFORM slack_private.remove_name('B','alien','bad');
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM messages WHERE channel_id='ch' AND (parent_id IS NOT NULL OR forwarded_message_ids IS NOT NULL
+   OR (id='child' AND content<>'') OR (id='alien' AND content<>'file')))
+ THEN RAISE EXCEPTION 'Changed unrelated message'; END IF;
+END $$;
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.restore_replies('native','ch','[{"id":"child","ts":"2"}]','T','C');
+SELECT slack_private.fill_forwards('parent','["child"]','1','T','C');
+SELECT slack_private.add_name('T','child','good');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM messages WHERE id='child' AND parent_id='native' AND content='file')
+ OR NOT EXISTS(SELECT FROM messages WHERE id='parent' AND forwarded_message_ids='["child"]'::jsonb)
+ THEN RAISE EXCEPTION 'Missed verified update'; END IF;
 END $$;
 ROLLBACK;

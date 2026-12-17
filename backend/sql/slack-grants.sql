@@ -32,6 +32,10 @@ DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,te
 DROP FUNCTION IF EXISTS slack_private.remove_history(text,text);
 DROP FUNCTION IF EXISTS slack_private.rewrite_mentions(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.upload_verified(text);
+DROP FUNCTION IF EXISTS slack_private.forwards(text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.fill_forwards(text,text,text);
+DROP FUNCTION IF EXISTS slack_private.fill_edited(text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.restore_replies(text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
 \ir ../domains/slack/src/import.sql

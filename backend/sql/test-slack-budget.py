@@ -143,7 +143,9 @@ def replay_and_lookup(total):
         SET LOCAL plan_cache_mode=force_generic_plan;
         SET LOCAL zoo.suppress_app_events='on';
         SET LOCAL zoo.slack_import='on';
+        \\o /dev/null
         {setup}
+        \\o
         {EXPLAIN} {statement};
         ROLLBACK;
         """

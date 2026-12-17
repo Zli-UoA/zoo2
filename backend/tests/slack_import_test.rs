@@ -6830,7 +6830,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 .insert_header("content-type", "text/plain")
                 .set_body_bytes(vec![b'x'; 64]),
         )
-        .expect(2)
+        .expect(3)
         .mount(&files)
         .await;
     let mut config = Config::from_env();
@@ -6940,6 +6940,16 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     } else {
                         msg(2, 1, "")
                     },
+                    {"ts":"1704070000.000009","user":"U1","text":"orphan"},
+                    {"ts":"1704070000.000010","user":"U1","text":"parent",
+                     "replies":[{"ts":"1704070000.000009","user":"U1"}],
+                     "attachments":[{"is_share":true,"channel_id":"C1","ts":"1704070000.000001"}]},
+                    // 添付なしの新版を先に保存。旧版で初めて届く添付と本人の本文は同名。
+                    if version == 1 {
+                        json!({"ts":"1704070000.000007","user":"U1","text":"report.pdf","edited":{"ts":"1704070004.000001"}})
+                    } else {
+                        msg(7, 2, "")
+                    },
                     {"ts":"1704070000.000006","user":"U1","text":"new","edited":{"ts":"1704070001.000001"}},
                     {"ts":"1704070000.000006","user":"U1","text":"old","attachments":[
                         {"is_share":true,"channel_id":"C1","ts":"1704070000.000001"}
@@ -6978,10 +6988,49 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             "completed",
         )
         .await?;
+        let parent = backend::slack::message_id(&team, "C1", "1704070000.000010");
+        let child = backend::slack::message_id(&team, "C1", "1704070000.000009");
         if version == 1 {
+            // 旧対応が同じ Zoo チャンネルの別会話を指す状態にしてから再送する。
+            let before = sql(
+                &api,
+                "SELECT json_build_object('parent',parent_id)::text FROM messages WHERE id=$1",
+                &[&child],
+            )
+            .await?;
+            assert_eq!(before[0]["parent"], parent);
+            sql(
+                &api,
+                "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id)
+                SELECT $1,'OTHER',channel_id FROM messages WHERE id=$2 RETURNING '{}'::text",
+                &[&team, &parent],
+            )
+            .await?;
+            sql(&api,"UPDATE messages SET import_channel_id='OTHER',forwarded_message_ids=NULL WHERE id=$1 RETURNING '{}'::text",&[&parent]).await?;
+            sql(
+                &api,
+                "UPDATE messages SET parent_id=NULL WHERE id=$1 RETURNING '{}'::text",
+                &[&child],
+            )
+            .await?;
+            sql(
+                &api,
+                "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+                VALUES($1,'C1','1704070000.000010',$2,'slack') RETURNING '{}'::text",
+                &[&team, &parent],
+            )
+            .await?;
             sql(&api,"UPDATE messages SET content='Zoo',updated_at=to_timestamp(1704070002) AT TIME ZONE 'UTC',revision=revision+1 WHERE id=$1 RETURNING '{}'::text",&[&edited_id]).await?;
             sql(&api,"UPDATE messages SET content='Zoo',updated_at=t,import_local_edited_at=t,revision=revision+1 FROM (SELECT to_timestamp(1704070002.000900) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1 RETURNING '{}'::text",&[&same_ms_id]).await?;
         }
+        let guarded = sql(
+            &api,
+            "SELECT json_build_object('parent',c.parent_id,'ids',p.forwarded_message_ids)::text
+            FROM messages c, messages p WHERE c.id=$1 AND p.id=$2",
+            &[&child, &parent],
+        )
+        .await?;
+        assert_eq!(guarded[0], json!({"parent":null,"ids":null}));
         let forwarded=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000005")]).await?;
         let newer=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000006")]).await?;
         assert_eq!(newer[0]["text"], "new");
@@ -7005,7 +7054,12 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         .await?;
         assert_eq!(saved[0]["text"], expected);
         let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 ORDER BY f.slack_file_id",&[&team]).await?;
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), if version == 1 { 2 } else { 3 });
+        if version != 1 {
+            assert_eq!(rows[2]["marked"], false);
+            assert_eq!(rows[2]["body"], "report.pdf");
+            assert_eq!(rows[2]["attached"], fetch);
+        }
         for (row, expected) in rows.iter().zip([marked, !fetch]) {
             assert_eq!(row["marked"], expected, "{rows:?}");
             assert_eq!(row["body"], if expected { "report.pdf" } else { body });

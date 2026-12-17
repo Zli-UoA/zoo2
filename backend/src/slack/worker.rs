@@ -2850,10 +2850,6 @@ pub(super) async fn insert_message(
         ],
     )
     .await?;
-    // Core が新版を保存した場合に限り、外された添付も含めて補完印を更新する。
-    if !updated.is_empty() {
-        refresh_names(tx, ctx, &id, message, filled).await?;
-    }
     // 確認と INSERT の間に、別の行が同じ ID で確定していた場合も、その行には何も結び付けない
     // 解決後に連携解除などで Core が拒否した場合、進捗だけを確定させない。
     let saved = one(
@@ -2871,6 +2867,13 @@ pub(super) async fn insert_message(
         );
         return Ok(());
     }
+    if saved["verified"] != true {
+        return Ok(());
+    }
+    // 新版を保存したときだけ、外された添付も含めて補完印を更新する。
+    if updated.first().is_some_and(|row| row["edited"] == true) {
+        refresh_names(tx, ctx, &id, message, filled).await?;
+    }
     // 既に取り込み済みのメッセージ（スレッド返信を含む）に forwarded_message_ids が未設定なら補完する（updated_at / revision は変えない）
     if !forwarded_json.is_empty() {
         exec(
@@ -2886,6 +2889,8 @@ pub(super) async fn insert_message(
                 } else {
                     edited
                 },
+                &ctx.team,
+                slack_channel,
             ],
         )
         .await?;
@@ -2918,6 +2923,8 @@ pub(super) async fn insert_message(
                 &id,
                 channel_id,
                 &serde_json::to_string(&replies).unwrap_or_default(),
+                &ctx.team,
+                slack_channel,
             ],
         )
         .await?;
@@ -2925,9 +2932,6 @@ pub(super) async fn insert_message(
 
     insert_reactions(slack_channel, tx, ctx, &id, message).await?;
 
-    if saved["verified"] != true {
-        return Ok(());
-    }
     for file in message.files.iter().filter(|f| f.is_importable()) {
         let url = file.url_private_download.as_deref().unwrap_or_default();
         let name: String = file
@@ -2959,7 +2963,7 @@ pub(super) async fn insert_message(
                 mimetype,
                 &file.size.unwrap_or(0).max(0).to_string(),
                 url,
-                if filled && !ctx.files.will_fetch(file) {
+                if !updated.is_empty() && filled && !ctx.files.will_fetch(file) {
                     "true"
                 } else {
                     "false"
@@ -3020,7 +3024,14 @@ async fn record_file_result(
     tx: &mut toasty::Transaction<'_>,
     file: &PendingFile,
     status: &str,
+    error: &str,
 ) -> Result<(), AppError> {
+    if matches!(
+        error,
+        "Encrypted channel" | "Message deleted" | "Unverified message"
+    ) {
+        return Ok(());
+    }
     // 暗号化に切り替えたチャンネル (#367) の取り込み済みの投稿は、本文を変えない (DB のトリガーも、切り替える前の
     // 平文の行に新しい本文を入れることを拒否する)。
     // 本文のファイル名は、取り込み時に補った行だけを `slack_files.in_content` で覚えて更新する。
@@ -3191,7 +3202,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                     tx.rollback().await?;
                     continue;
                 }
-                record_file_result(&mut tx, &file, status).await?;
+                record_file_result(&mut tx, &file, status, &error).await?;
                 exec(
                     &mut tx,
                     // 全件を数え直さず、処理済みになった分だけ進める
@@ -3673,7 +3684,7 @@ async fn write_file_result(
     )
     .await?;
     if !updated.is_empty() {
-        record_file_result(&mut tx, file, status).await?;
+        record_file_result(&mut tx, file, status, error).await?;
         if let Some(job_id) = file.job_id.as_deref() {
             exec(
                 &mut tx,
