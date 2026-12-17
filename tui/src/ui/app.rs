@@ -93,6 +93,13 @@ pub enum AppEvent {
         definite_rejection: bool,
         message: String,
     },
+    /// 暗号化の切り替え結果が不明な DM を開き直したときの主 DB 確認結果。
+    DmEncryptionChecked {
+        channel_id: String,
+        plain_name: String,
+        /// `Some((returned_channel_id, encrypted))` は主 DB の確定結果、`None` は確認失敗。
+        result: Option<(String, bool)>,
+    },
     /// 自分自身との DM の作成の成功。選び直しや別のチャンネルを開いたあとの古い応答では開かない。
     SelfDmCreated {
         seq: u64,
@@ -423,10 +430,12 @@ pub struct App {
     known_encrypted_channels: HashSet<String>,
     /// 暗号化 DM の切替要求を送信中で、応答を待っている対象（要求番号 -> 対象）。
     in_flight_encrypt_dms: HashMap<u64, PendingEncryptDm>,
-    /// 暗号化 DM の切替要求が通信失敗等で結果不明となり、Channels の再同期で再確認するまで
+    /// 暗号化 DM の切替要求が通信失敗等で結果不明となり、暗号化完了または主 DB 確認まで
     /// 平文送信を止めているチャンネル ID と `dm:` 名。
     uncertain_encrypt_channels: HashSet<String>,
     uncertain_encrypt_dm_names: HashSet<String>,
+    /// 主 DB への暗号化状態再確認が進行中のチャンネル ID。
+    checking_encrypt_dms: HashSet<String>,
     channels_resyncing: bool,
     channels_sync_gen: u64,
     channels_shape_tx: mpsc::UnboundedSender<(u64, ShapeEvent)>,
@@ -606,6 +615,7 @@ impl App {
             in_flight_encrypt_dms: HashMap::new(),
             uncertain_encrypt_channels: HashSet::new(),
             uncertain_encrypt_dm_names: HashSet::new(),
+            checking_encrypt_dms: HashSet::new(),
             channels_resyncing: false,
             channels_sync_gen: 0,
             channels_shape_tx,
@@ -1127,6 +1137,29 @@ impl App {
                 message,
             } => {
                 self.settle_encrypt_dm_failure(seq, definite_rejection, message);
+            }
+            AppEvent::DmEncryptionChecked {
+                channel_id,
+                plain_name,
+                result,
+            } => {
+                self.checking_encrypt_dms.remove(&channel_id);
+                if let Some((returned_id, encrypted)) = result {
+                    if encrypted && self.known_encrypted_channels.insert(returned_id.clone()) {
+                        self.record_encrypted(&returned_id);
+                        self.unrecorded_encrypted.insert(returned_id.clone());
+                    }
+                    let has_newer_in_flight = self.in_flight_encrypt_dms.values().any(|pending| {
+                        pending.channel_id.as_deref() == Some(channel_id.as_str())
+                            || pending.plain_name == plain_name
+                    });
+                    if !has_newer_in_flight {
+                        self.uncertain_encrypt_channels.remove(&channel_id);
+                        self.uncertain_encrypt_channels.remove(&returned_id);
+                        self.uncertain_encrypt_dm_names.remove(&plain_name);
+                    }
+                    self.refresh_forward_destinations();
+                }
             }
             AppEvent::Threads {
                 requested_at,
@@ -4253,9 +4286,66 @@ impl App {
         }
         self.subscribe(ShapeId::Messages(channel_id.clone()));
 
-        self.current = Some(channel_id);
+        self.current = Some(channel_id.clone());
         self.restore_sidebar_selection(selected);
         self.poll_typing();
+        self.verify_uncertain_dm_encryption(&channel_id);
+    }
+
+    /// 暗号化の切り替え結果が不明な DM を開き直したとき、主 DB（`POST /api/dms`）へ
+    /// 問い合わせて実際の暗号化状態を確認する（Electric の遅延による平文誤判定を避ける）。
+    fn verify_uncertain_dm_encryption(&mut self, channel_id: &str) {
+        let channel_name = self
+            .store
+            .channel(channel_id)
+            .map(|channel| channel.channel_name.clone());
+        let is_uncertain = self.uncertain_encrypt_channels.contains(channel_id)
+            || channel_name
+                .as_deref()
+                .is_some_and(|name| self.uncertain_encrypt_dm_names.contains(name));
+        if !is_uncertain || self.checking_encrypt_dms.contains(channel_id) {
+            return;
+        }
+        let has_in_flight = self.in_flight_encrypt_dms.values().any(|pending| {
+            pending.channel_id.as_deref() == Some(channel_id)
+                || channel_name
+                    .as_deref()
+                    .is_some_and(|name| pending.plain_name == name)
+        });
+        if has_in_flight {
+            return;
+        }
+        let Some(plain_name) = channel_name.filter(|name| name.starts_with("dm:")) else {
+            return;
+        };
+        let Some(rest) = plain_name.strip_prefix("dm:") else {
+            return;
+        };
+        let Some((a, b)) = rest.split_once(':') else {
+            return;
+        };
+        let target_id = if a == self.me.id {
+            b.to_owned()
+        } else if b == self.me.id {
+            a.to_owned()
+        } else {
+            return;
+        };
+        self.checking_encrypt_dms.insert(channel_id.to_owned());
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let channel_id = channel_id.to_owned();
+        tokio::spawn(async move {
+            let result = match api.create_dm(&[target_id], false).await {
+                Ok((channel, _)) => Some((channel.id, channel.encrypted)),
+                Err(_) => None,
+            };
+            let _ = tx.send(AppEvent::DmEncryptionChecked {
+                channel_id,
+                plain_name,
+                result,
+            });
+        });
     }
 
     fn back(&mut self) {
@@ -7114,11 +7204,12 @@ mod tests {
                 },
                 "txid": "1"
             })))
+            .up_to_n_times(1)
             .expect(1)
             .mount(&server)
             .await;
 
-        let (mut app, _rx) = api_test_app(&server.uri());
+        let (mut app, mut app_rx) = api_test_app(&server.uri());
         let sync = |app: &mut App, shape: ShapeId, rows: Vec<(&str, serde_json::Value)>| {
             app.on_shape(ShapeEvent::Batch(
                 shape,
@@ -7297,14 +7388,35 @@ mod tests {
         app.submit();
         assert_eq!(app.composer.lines().join("\n"), "secret draft");
 
-        // 主 DB の POST /api/dms 応答（平文要求で平文のまま確認）が届いたときに初めて保留を解除する。
-        let confirm_seq = app.create_seq + 1;
-        app.on_app_event(AppEvent::Created {
-            seq: confirm_seq,
-            channel_id: "d1".into(),
-            requested_encryption: false,
-            encrypted: false,
-        });
+        // サイドバー等から同じ DM を開き直すと、主 DB（POST /api/dms）へ問い合わせて
+        // 暗号化状態を確認し、平文のまま確認できたときに初めて保留を解除する。
+        Mock::given(method("POST"))
+            .and(path("/api/dms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {
+                    "id": "d1",
+                    "channel_name": "dm:u1:u2",
+                    "is_private": true,
+                    "is_dm": true,
+                    "encrypted": false
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        app.open_channel("d1".into());
+        let checked_event = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match app_rx.recv().await {
+                    Some(ev @ AppEvent::DmEncryptionChecked { .. }) => return ev,
+                    Some(_) => continue,
+                    None => panic!("app_rx closed before DmEncryptionChecked"),
+                }
+            }
+        })
+        .await
+        .expect("reopening uncertain DM must query POST /api/dms and emit DmEncryptionChecked");
+        app.on_app_event(checked_event);
         assert!(!app.is_pending_encrypt_dm("d1"));
         assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
 
