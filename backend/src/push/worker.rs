@@ -15,7 +15,7 @@ use std::{
 use tokio::{
     sync::watch,
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 fn setting(name: &str) -> Option<String> {
@@ -488,7 +488,16 @@ fn voip_live(deadline: &Value, elapsed: Duration) -> bool {
         .is_some_and(|s| s > elapsed.as_secs_f64())
 }
 
-async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Result<()> {
+// Leave half of the 30 s lease for recording failure, even when all
+// delivery slots wait for the same OAuth refresh. Never reset on reprepare.
+const PREPARE_BUDGET: Duration = Duration::from_secs(15);
+
+async fn process(
+    mut db: toasty::Db,
+    row: Value,
+    lease: String,
+    claimed_at: Instant,
+) -> anyhow::Result<()> {
     let id = text(&row, "id");
     if row["cleanup"] == true {
         toasty::sql::query("SELECT notify_private.cleanup($1,$2)::text")
@@ -499,47 +508,52 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
         return Ok(());
     }
     let job = &row["job"];
-    let client = super::push_client()?;
+    let prepare_by = claimed_at + PREPARE_BUDGET;
     let mut refresh = job["kind"] == "start";
-    let (prepared, target, timer, deadline) = loop {
-        let target = {
-            let mut tx = db.transaction().await?;
-            apps::query(&mut tx, TARGET, &[id, &lease]).await?.pop()
+    let (client, prepared, target, timer, deadline) = loop {
+        let preparation = async {
+            let target = {
+                let mut tx = db.transaction().await?;
+                apps::query(&mut tx, TARGET, &[id, &lease]).await?.pop()
+            };
+            let Some(target) = target else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            let client = super::push_client()?;
+            let prepared = prepare(&client, job, &target["data"]).await?;
+            Ok(prepared.map(|p| (client, p, target)))
         };
-        let prepared = match target.as_ref() {
-            Some(t) => match prepare(&client, job, &t["data"]).await {
-                Ok(prepared) => prepared,
-                Err(_) => {
-                    PREPARE_FAILED.fetch_add(1, Relaxed);
-                    record(false, false);
-                    let attempt = job["failures"].as_u64().unwrap_or(0) + 1;
-                    tracing::warn!(
-                        provider = text(job, "provider"),
-                        attempt,
-                        "Push preparation failed"
-                    );
-                    toasty::sql::query("SELECT notify_private.prepare_failed($1,$2)::text")
-                        .bind(id)
-                        .bind(lease)
-                        .exec(&mut db)
-                        .await?;
-                    return Ok(());
-                }
-            },
-            None => None,
+        let (client, prepared, target) = match timeout_at(prepare_by, preparation).await {
+            Ok(Ok(Some(result))) if Instant::now() < prepare_by => result,
+            Ok(Ok(None)) => {
+                toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
+                    .bind(id)
+                    .bind(lease)
+                    .exec(&mut db)
+                    .await?;
+                return Ok(());
+            }
+            _ => {
+                PREPARE_FAILED.fetch_add(1, Relaxed);
+                record(false, false);
+                let attempt = job["failures"].as_u64().unwrap_or(0) + 1;
+                tracing::warn!(
+                    provider = text(job, "provider"),
+                    attempt,
+                    "Push preparation failed"
+                );
+                toasty::sql::query("SELECT notify_private.prepare_failed($1,$2)::text")
+                    .bind(id)
+                    .bind(lease)
+                    .exec(&mut db)
+                    .await?;
+                return Ok(());
+            }
         };
-        let Some(prepared) = prepared else {
-            toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
-                .bind(id)
-                .bind(lease)
-                .exec(&mut db)
-                .await?;
-            return Ok(());
-        };
-        let target = target.unwrap();
+        // From begin_send onward a timeout must never become a preparation retry.
         let timer = std::time::Instant::now();
         if let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? {
-            break (prepared, target, timer, deadline);
+            break (client, prepared, target, timer, deadline);
         }
         // A changed caller name invalidates the digest. Re-read authorization
         // once under the same lease, before any external send has started.
@@ -630,6 +644,7 @@ async fn run_loop(
         if query == CLAIM_CALL {
             fifo = 0;
         }
+        let claimed_at = Instant::now();
         let next =
             tokio::select! {_=stop.changed()=>break,r=claim(query, &mut db,&lease,&guard)=>r};
         match next {
@@ -640,7 +655,7 @@ async fn run_loop(
                 on_claim(active.len(), &row);
                 let db = db.clone();
                 active.spawn(async move {
-                    if process(db, row, lease).await.is_err() {
+                    if process(db, row, lease, claimed_at).await.is_err() {
                         tracing::warn!("Push job failed");
                     }
                 });
@@ -701,8 +716,8 @@ mod tests {
             .exec(&mut admin)
             .await?;
         let current = claim(CLAIM, &mut db, "new", &rx).await?.unwrap();
-        process(db.clone(), stale, "old".into()).await?;
-        process(db.clone(), current, "new".into()).await?;
+        process(db.clone(), stale, "old".into(), Instant::now()).await?;
+        process(db.clone(), current, "new".into(), Instant::now()).await?;
         let mut tx = admin.transaction().await?;
         assert_eq!(apps::one(&mut tx,"SELECT json_build_object('state',outcome,'lease',lease)::text FROM notify_jobs WHERE id=$1",&[&id]).await?,json!({"state":"skipped","lease":"new"}));
         tx.commit().await?;
@@ -715,7 +730,7 @@ mod tests {
         stop.send_replace(false);
         let cleanup = claim(CLAIM, &mut db, "cleanup", &rx).await?.unwrap();
         assert_eq!(cleanup["cleanup"], true);
-        process(db.clone(), cleanup, "cleanup".into()).await?;
+        process(db.clone(), cleanup, "cleanup".into(), Instant::now()).await?;
         assert!(claim(CLAIM, &mut db, "last", &rx).await?.is_none());
 
         // Both paths may race for the same end event. Exactly one lease must win.

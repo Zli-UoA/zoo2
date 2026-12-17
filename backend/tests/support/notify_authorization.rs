@@ -437,7 +437,13 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
                 .delete()
                 .exec(&mut core)
                 .await?;
-            super::process(worker.clone(), row, lease.into()).await?;
+            super::process(
+                worker.clone(),
+                row,
+                lease.into(),
+                tokio::time::Instant::now(),
+            )
+            .await?;
         } else {
             // Simulate a failed delivery only after passing the actual authorization fence.
             let mut tx = worker.transaction().await?;
@@ -526,5 +532,98 @@ async fn fast_cleanup_does_not_starve_calls() -> anyhow::Result<()> {
         .exec(&mut tx)
         .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
+async fn stalled_oauth_counts_every_waiter_before_lease_expiry() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(90)))
+        .mount(&server)
+        .await;
+    let key = openssl::rsa::Rsa::generate(2048)?.private_key_to_pem()?;
+    let account=json!({"project_id":"test","client_email":"mock@test.iam.gserviceaccount.com","private_key":String::from_utf8(key)?}).to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut tx = admin.transaction().await?;
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'test')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
+        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,status,expires_at) VALUES($1::text::uuid,$1,$1,$1,'accepted',now()+interval '1 hour')",
+        "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) SELECT $1||n,$1,'fcm:device'||n||':'||$1||':dm-calls',now() FROM generate_series(1,6) n",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    insert(&mut tx, vec![json!({"kind":"end","id":id,"recipient":id})]).await?;
+    tx.commit().await?;
+    let (_, rx) = tokio::sync::watch::channel(false);
+    for attempt in 1..=3 {
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..6 {
+            let lease = uuid::Uuid::new_v4().to_string();
+            let claimed_at = tokio::time::Instant::now();
+            let row = super::claim(super::CLAIM_CALL, &mut worker, &lease, &rx)
+                .await?
+                .unwrap();
+            assert_eq!(row["job"]["recipient"], id);
+            tasks.spawn(super::fcm::MOCK_AUTH.scope(
+                (account.clone(), server.uri()),
+                super::process(worker.clone(), row, lease, claimed_at),
+            ));
+        }
+        while let Some(result) = tasks.join_next().await {
+            result??;
+        }
+        let mut tx = admin.transaction().await?;
+        let states=apps::query(&mut tx,"SELECT json_build_array(job->'failures',outcome,lease IS NULL)::text FROM notify_jobs WHERE job->>'recipient'=$1",&[&id]).await?;
+        let expected = if attempt == 3 { Some("error") } else { None };
+        assert_eq!(states, vec![json!([attempt, expected, true]); 6]);
+        if attempt < 3 {
+            toasty::sql::statement(
+                "UPDATE notify_jobs SET ready_at=now() WHERE job->>'recipient'=$1",
+            )
+            .bind(&id)
+            .exec(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    assert!(server.received_requests().await.unwrap().len() >= 3);
+    assert!(
+        super::claim(super::CLAIM_CALL, &mut worker, "again", &rx)
+            .await?
+            .is_none()
+    );
+    // Cancelled waiters must not leave the shared cache locked. A recovered
+    // provider should serve two normal preparations with a single exchange.
+    let recovered = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"mock","expires_in":3600})),
+        )
+        .expect(1)
+        .mount(&recovered)
+        .await;
+    let client = crate::push::push_client()?;
+    let job = json!({"kind":"end","provider":"fcm","id":id});
+    let data = json!({"dm":true,"channel_id":id,"user":id,"endpoint":format!("fcm:device1:{id}:dm-calls")});
+    super::fcm::MOCK_AUTH
+        .scope((account, recovered.uri()), async {
+            for _ in 0..2 {
+                assert!(matches!(
+                    super::prepare(&client, &job, &data).await?,
+                    Some(super::Prepared::Android(..))
+                ));
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
     Ok(())
 }

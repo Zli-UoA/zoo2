@@ -12,6 +12,11 @@ use tokio::sync::Mutex;
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static MOCK_AUTH: (String, String);
+}
+
 pub struct FcmConfig {
     pub project_id: String,
     email: String,
@@ -28,6 +33,10 @@ struct ServiceAccount {
 
 impl FcmConfig {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
+        #[cfg(test)]
+        if let Ok(config) = MOCK_AUTH.try_with(|(raw, _)| Self::parse(raw)) {
+            return config;
+        }
         Self::parse(&std::env::var("FCM_SERVICE_ACCOUNT_JSON").unwrap_or_default())
     }
 
@@ -94,8 +103,13 @@ impl FcmConfig {
             &self.key,
         )
         .map_err(|_| anyhow::anyhow!("FCM OAuth assertion failed"))?;
+        let token_url = TOKEN_URL;
+        #[cfg(test)]
+        let token_url = MOCK_AUTH
+            .try_with(|(_, url)| url.clone())
+            .unwrap_or_else(|_| token_url.to_owned());
         let response = client
-            .post(TOKEN_URL)
+            .post(token_url)
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                 ("assertion", assertion.as_str()),

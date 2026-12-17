@@ -55,6 +55,7 @@ BEGIN
       (SELECT t::jsonb->>'digest' FROM notify_private.target('probe','mine') t))) THEN
     RAISE EXCEPTION 'not started';
   END IF;
+  PERFORM notify_private.prepare_failed('probe','mine');
   IF EXISTS (SELECT FROM notify_private.target('probe','mine')) THEN
     RAISE EXCEPTION 'started job still readable';
   END IF;
@@ -62,6 +63,9 @@ BEGIN
 END $$;
 RESET ROLE;
 DO $$ BEGIN
+  IF NOT EXISTS(SELECT FROM notify_jobs WHERE id='probe' AND outcome='started' AND lease='mine' AND NOT job ? 'failures') THEN
+    RAISE EXCEPTION 'preparation failure reopened a started job';
+  END IF;
   IF NOT EXISTS(SELECT FROM apns_subscriptions WHERE id='probe') THEN RAISE EXCEPTION 'stale lease'; END IF;
 END $$;
 SET LOCAL ROLE zoo_notify_worker;
