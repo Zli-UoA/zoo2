@@ -151,7 +151,7 @@ function LegacyBlocks({
             <Button
               key={b.action_id}
               type="button"
-              size="sm"
+              size="sm-wrap"
               variant="outline"
               disabled={busy}
               onClick={() => void invoke("action", b.action_id, b.value)}

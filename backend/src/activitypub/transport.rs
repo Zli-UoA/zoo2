@@ -98,6 +98,20 @@ pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError
         ));
     }
     let host = url.host_str().unwrap();
+    let addresses = resolve_public_https(host).await?;
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(internal)
+}
+
+pub(crate) async fn resolve_public_https(
+    host: &str,
+) -> Result<Vec<std::net::SocketAddr>, AppError> {
     let addresses: Vec<_> =
         tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
             .await
@@ -113,14 +127,7 @@ pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError
             "Federation endpoint must resolve to public addresses".into(),
         ));
     }
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addresses)
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(internal)
+    Ok(addresses)
 }
 pub async fn request(
     state: &impl FederationStore,

@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "frontend-compose/**"
+      - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/call/**"
       - "!frontend/src/lib/call/**/*.test.*"
@@ -48,6 +49,7 @@ on:
     # 単独ビューアの検証も起動する。APK 公開は test-selection が別に判定する。
     paths:
       - "frontend-compose/**"
+      - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/call/**"
       - "!frontend/src/lib/call/**/*.test.*"

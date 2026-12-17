@@ -754,7 +754,7 @@ async fn invalidate_ui(tx: &mut toasty::Transaction<'_>, app: &str) -> Result<()
 }
 
 /// 標準 App（`system_key`）の名前・説明・アイコン・manifest は、Zoo のマイグレーションが管理する。
-fn standard_app_is_read_only(app: &Value) -> Result<(), AppError> {
+pub(super) fn standard_app_is_read_only(app: &Value) -> Result<(), AppError> {
     if app["system_key"].as_str().is_some() {
         return Err(AppError::Forbidden(
             "Standard apps are configured by Zoo and cannot be edited".into(),

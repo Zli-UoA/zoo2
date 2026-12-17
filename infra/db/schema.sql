@@ -5678,6 +5678,35 @@ INSERT INTO apps(id,owner_id,bot_user_id,name,description,status,manifest,system
 );
 UPDATE users SET app_id='7a6f6f62-6f74-4a00-8000-000000000001' WHERE id='7a6f6f62-6f74-4a00-8000-000000000002';
 
+CREATE TABLE zap_versions (
+ app_id text NOT NULL REFERENCES apps(id),
+ id text NOT NULL,
+ label text NOT NULL,
+ definition text NOT NULL,
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending','approved','rejected')),
+ reviewed_at timestamptz,
+ manifest jsonb,
+
+ PRIMARY KEY (app_id,id)
+);
+
+CREATE TABLE zap_releases (
+ app_id text PRIMARY KEY REFERENCES apps(id),
+ version_id text NOT NULL,
+ installation_revision integer NOT NULL,
+ release_id uuid NOT NULL DEFAULT gen_random_uuid(),
+ FOREIGN KEY (app_id,version_id) REFERENCES zap_versions(app_id,id)
+);
+
+CREATE TABLE zap_consents (
+ app_id text NOT NULL,
+ version_id text NOT NULL,
+ user_id text NOT NULL REFERENCES users(id),
+ PRIMARY KEY (app_id,version_id,user_id),
+ FOREIGN KEY (app_id,version_id) REFERENCES zap_versions(app_id,id)
+);
+CREATE INDEX zap_consents_user_id_idx ON zap_consents(user_id);
+
 -- Private delivery references only. Never publish through Electric.
 CREATE TABLE notify_jobs (
   id text PRIMARY KEY,

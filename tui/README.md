@@ -397,3 +397,7 @@ zoo2 TUI (`tui/` 配下) は [MIT License](LICENSE) で配布します。
 基盤設定時は `/api/emoji-shortcodes` のgemoji辞書を取得し、本文の表示とリアクション入力に使います。カスタム名・別名を先に解決し、取得失敗時は前回の一覧、成功履歴がなければ同梱辞書を使います。
 
 新規アカウントの自動参加先は、管理者が `zoo2-tui default-channels` で確認し、`zoo2-tui default-channels --set ID1 ID2` で設定できます。ID を省略した `--set` で無効化できます。詳細は [参加チャンネルの設定](../docs/default-channels.md) を参照してください。
+
+`zoo2-tui zap [APP_ID]` は接続先 Zoo の ZAP 一覧または指定したミニアプリのモバイル起動案内を既定のブラウザーで開きます。ミニアプリは Android または iOS の Zoo で実行します。ヘッドレス環境では表示された URL をブラウザーで開いてください。
+
+Web と API の接続先が異なる場合は、`ZOO_WEB_BASE_URL=http://localhost:5173 zoo2-tui zap` のように Web のオリジンを指定できます。未指定時は API と同じオリジンを使います。

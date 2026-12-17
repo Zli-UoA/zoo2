@@ -13,6 +13,7 @@ pub mod mcp_oauth;
 pub mod oauth;
 pub mod resources;
 pub mod ui;
+pub mod zap;
 
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 use axum::{extract::FromRequestParts, http::request::Parts};

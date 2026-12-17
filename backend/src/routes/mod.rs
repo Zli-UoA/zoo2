@@ -102,6 +102,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(home::router())
         .merge(crate::activitypub::router())
         .merge(crate::apps::management::router())
+        .merge(crate::apps::zap::router())
         .merge(crate::apps::api::router())
         .merge(crate::apps::e2ee::router())
         .merge(crate::apps::oauth::router())

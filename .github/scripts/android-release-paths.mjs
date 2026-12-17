@@ -13,6 +13,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/androidApp/firebase-public.properties',
   'frontend-compose/androidApp/proguard-rules.pro',
   'frontend-compose/androidApp/src/main/**',
+  'ios/Sources/Resources/zap-bridge.js',
   'frontend-compose/electric4k/*.gradle.kts',
   'frontend/src/android-phone/**',
   'frontend/src/lib/call/audio-media.ts',
